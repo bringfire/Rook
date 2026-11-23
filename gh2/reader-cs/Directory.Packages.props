@@ -1,0 +1,6 @@
+<Project>
+  <!-- Stops NuGet from picking up a central package file above gh2/reader-cs. -->
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+</Project>

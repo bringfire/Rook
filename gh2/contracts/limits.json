@@ -1,0 +1,31 @@
+{
+  "revision": "2",
+  "rule": "Operational ceilings chosen for what Rook should accept, not multiples of the example files. `corpus_maximum` is the largest value in the step 3 corpus (3,698 files, reserve excluded, GH2 build 9.1.26315.13001); `headroom` is value divided by that maximum, rounded down. A limit with less than tenfold headroom is marked tight.",
+  "counting": {
+    "total_work": "nodes + items + elements, as stored (elements as defined below: array elements and path folders)",
+    "result_bytes": "the number of bytes of the output itself — the canonical result of `inspect`, or of `tree` — counted as it is written; an output that would be longer is refused before anything is printed",
+    "elements": "array elements, and the folders of every stored path",
+    "expanded": "each reference to a shared inner document counts that whole document again (objects, nodes, items, elements, bytes), transitively through nested clusters, with arithmetic that refuses on overflow, before anything is built from a reference",
+    "shared_references": "per stored inner document"
+  },
+  "limits": {
+    "archive_bytes": {"value": 67108864, "corpus_maximum": 112499, "headroom": 596},
+    "declared_entries": {"value": 64, "corpus_maximum": 4, "headroom": 16},
+    "actual_entries": {"value": 64, "corpus_maximum": 4, "headroom": 16},
+    "directory_bytes": {"value": 65536, "corpus_maximum": 231, "headroom": 283},
+    "entry_uncompressed_bytes": {"value": 67108864, "corpus_maximum": 141723, "headroom": 473},
+    "total_uncompressed_bytes": {"value": 134217728, "corpus_maximum": 141950, "headroom": 945},
+    "node_depth": {"value": 64, "corpus_maximum": 16, "headroom": 4, "tight": true},
+    "total_nodes": {"value": 1000000, "corpus_maximum": 649, "headroom": 1540},
+    "total_items": {"value": 4000000, "corpus_maximum": 2833, "headroom": 1411},
+    "string_bytes": {"value": 4194304, "corpus_maximum": 600, "headroom": 6990},
+    "array_elements": {"value": 4000000, "corpus_maximum": 135596, "headroom": 29},
+    "cluster_nesting": {"value": 16, "corpus_maximum": 2, "headroom": 8, "tight": true},
+    "shared_references": {"value": 256, "corpus_maximum": 2, "headroom": 128},
+    "expanded_documents": {"value": 1024, "corpus_maximum": 6, "headroom": 170},
+    "expanded_objects": {"value": 200000, "corpus_maximum": 27, "headroom": 7407},
+    "expanded_bytes": {"value": 268435456, "corpus_maximum": null, "headroom": null, "note": "not measurable from the oracle's dumps; reported by the readers at acceptance"},
+    "total_work": {"value": 16000000, "corpus_maximum": 135878, "headroom": 117},
+    "result_bytes": {"value": 16777216, "corpus_maximum": 276166, "headroom": 60, "note": "the largest output in the corpus is a tree of 276,166 bytes; the largest inspection result is 8,045 bytes. Acceptance runs readers under an output ceiling of 33,554,432 bytes."}
+  }
+}

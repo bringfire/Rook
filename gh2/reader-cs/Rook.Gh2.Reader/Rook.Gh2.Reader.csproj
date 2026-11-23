@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- R1: the C# reader of Grasshopper 2 .ghz files. Base class library only: no PackageReference. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <AssemblyName>Rook.Gh2.Reader</AssemblyName>
+    <RootNamespace>Rook.Gh2.Reader</RootNamespace>
+    <Nullable>enable</Nullable>
+    <LangVersion>12.0</LangVersion>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <Deterministic>true</Deterministic>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Rook.Gh2.Reader.Tests" />
+    <InternalsVisibleTo Include="Rook.Gh2.Reader.Cli" />
+  </ItemGroup>
+
+</Project>

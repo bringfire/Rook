@@ -1,0 +1,10 @@
+[project]
+name = "rook-gh2-reader"
+version = "0.1.0"
+description = "R2: a bounded reader for Grasshopper 2 .ghz files (standard library only)"
+requires-python = ">=3.10"
+dependencies = []
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"

@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Tests of R1. Tests that read the frozen bundle find it through ROOK_GH2_FIXTURES and are skipped without it. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <AssemblyName>Rook.Gh2.Reader.Tests</AssemblyName>
+    <RootNamespace>Rook.Gh2.Reader.Tests</RootNamespace>
+    <Nullable>enable</Nullable>
+    <LangVersion>12.0</LangVersion>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Rook.Gh2.Reader\Rook.Gh2.Reader.csproj" />
+    <ProjectReference Include="..\Rook.Gh2.Reader.Cli\Rook.Gh2.Reader.Cli.csproj" />
+  </ItemGroup>
+
+</Project>

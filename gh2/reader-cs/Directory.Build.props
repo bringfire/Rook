@@ -1,0 +1,6 @@
+<Project>
+  <!-- Stops MSBuild from importing any Directory.Build.props above gh2/reader-cs: the reader builds on its own. -->
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+</Project>
