@@ -186,6 +186,40 @@ namespace Rook.Gh2.Support.Tests
         }
 
         [Fact]
+        public void Two_folders_that_differ_only_by_case_are_two_folders()
+        {
+            // In a case-sensitive folder `Trusted` and `trusted` are different folders. Trusting one must not admit the
+            // other. The file reached through each path says which real folder it is in.
+            string b = NewBase();
+            try
+            {
+                string parent = Path.Combine(b, "parent");
+                Directory.CreateDirectory(parent);
+                var p = Process.Start(new ProcessStartInfo("fsutil.exe", "file setCaseSensitiveInfo \"" + parent + "\" enable") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true })!;
+                p.WaitForExit();
+                Assert.True(p.ExitCode == 0, "case-sensitive folders cannot be set on this machine: " + p.StandardOutput.ReadToEnd());
+                foreach (string name in new[] { "Trusted", "trusted" })
+                {
+                    Directory.CreateDirectory(Path.Combine(parent, name));
+                    File.WriteAllText(Path.Combine(parent, name, "f.txt"), name);
+                }
+                Assert.Equal(2, Directory.GetDirectories(parent).Length);
+                string root = Path.Combine(parent, "Trusted");
+                var inside = Containment.IsContained(Path.Combine(parent, "Trusted", "f.txt"), root);
+                var other = Containment.IsContained(Path.Combine(parent, "trusted", "f.txt"), root);
+                var otherNew = Containment.IsContained(Path.Combine(parent, "trusted", "new.txt"), root);
+                Assert.Equal("trusted", File.ReadAllText(Path.Combine(parent, "trusted", "f.txt")));
+                Assert.True(inside.Contained);
+                Assert.Equal("inside", inside.Reason);
+                Assert.False(other.Contained, "a folder that differs only by case was taken for the trusted one");
+                Assert.Equal("outside", other.Reason);
+                Assert.False(otherNew.Contained);
+                Assert.Equal("outside", otherNew.Reason);
+            }
+            finally { Cleanup(b); }
+        }
+
+        [Fact]
         public void The_two_ancestor_cases_differ_an_ancestor_that_refuses_is_not_treated_as_absent()
         {
             Assert.True(SystemVolumeInformationRefuses(), "this user can open C:\\System Volume Information, or it does not exist: the case cannot be made on this machine");

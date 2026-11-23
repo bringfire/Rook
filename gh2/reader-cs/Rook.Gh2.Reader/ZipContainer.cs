@@ -25,14 +25,20 @@ namespace Rook.Gh2.Reader
         public uint UncompressedSize;
         public uint LocalOffset;
 
-        // Filled in phase 5.
+        // Filled in phase 5. The expanded bytes themselves are not kept: an entry is expanded again when it is needed.
         public byte[] Sha256 = Array.Empty<byte>();
-        public byte[]? Bytes;   // kept for node entries, the version entry and Plugins.txt only
 
-        // Filled in phase 7, for node entries.
-        public NodeTable? Tree;
+        // Filled in phase 7, for node entries: the number of nodes in the entry.
+        public int NodeCount;
 
         public bool IsNodeEntry => Name == "Document.root" || Name == "Requirements.root";
+
+        /// <summary>
+        /// A name reserved for node entries that is not one of the two known ones (format description §1, "Entries"):
+        /// it ends in .root or in .data, ASCII case-insensitive. Such an entry is refused whatever it holds.
+        /// </summary>
+        public bool IsUnlistedNodeEntry =>
+            (EndsWithIgnoreCase(Name, ".root") && !IsNodeEntry) || EndsWithIgnoreCase(Name, ".data");
 
         /// <summary>The kind is decided by the name alone (format description §1, "Entries").</summary>
         public EntryKind Kind
@@ -220,11 +226,11 @@ namespace Rook.Gh2.Reader
         /// <summary>
         /// A-10 and A-11 for one entry: the local record matches the directory record and lies before the directory;
         /// expanding yields exactly the recorded size, uses exactly the recorded compressed size and has the recorded CRC.
-        /// The recorded uncompressed size must already have been checked against the limits.
+        /// The recorded uncompressed size must already have been checked against the limits. The bytes are written
+        /// to the beginning of <paramref name="buffer"/>, which is at least as long as the recorded uncompressed size.
         /// </summary>
-        public bool TryExpand(ZipEntry entry, out byte[] bytes)
+        public bool TryExpand(ZipEntry entry, byte[] buffer)
         {
-            bytes = Array.Empty<byte>();
             ReadOnlySpan<byte> d = _file.AsSpan(0, _length);
 
             // A-10
@@ -251,21 +257,19 @@ namespace Rook.Gh2.Reader
             ReadOnlySpan<byte> compressed = d.Slice((int)dataStart, (int)entry.CompressedSize);
             if (entry.UncompressedSize > (uint)Array.MaxLength) return false;
             int size = (int)entry.UncompressedSize;
-            byte[] result;
+            if (buffer.Length < size) throw new ArgumentException("the buffer is shorter than the entry", nameof(buffer));
+            Span<byte> result = buffer.AsSpan(0, size);
             if (entry.Method == 0)
             {
                 if (entry.CompressedSize != entry.UncompressedSize) return false;
-                result = compressed.ToArray();
+                compressed.CopyTo(result);
             }
             else
             {
-                result = new byte[size];
                 if (!Inflater.TryInflate(compressed, result, out int consumed, out int produced)) return false;
                 if (consumed != compressed.Length || produced != size) return false;
             }
-            if (Crc32.Compute(result) != entry.Crc) return false;
-            bytes = result;
-            return true;
+            return Crc32.Compute(result) == entry.Crc;
         }
     }
 }

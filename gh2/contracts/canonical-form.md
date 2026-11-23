@@ -1,6 +1,6 @@
 # Canonical form of a reader's output
 
-Revision 2 (it adds `result_bytes`, and counts a stored path's folders as elements). Two readers given the same file, table and limits must print **the same bytes**. This file fixes every
+Revision 3. (Revision 2 added `result_bytes` and counted a stored path's folders as elements; two sentences of §4 and §6 were then corrected without a change of rule and without a new number. Revision 3 says what `archive.sha256` is the hash of, what `expanded` is and is not, and that a digest must not be made by holding the texts it covers.) Two readers given the same file, table and limits must print **the same bytes**. This file fixes every
 choice two implementers would otherwise make differently. Literal vectors are in `canonical-vectors.json`.
 
 ## 1. Serialisation
@@ -56,7 +56,9 @@ Type names: `Boolean`, `Byte`, `Integer32`, `DateTime64`, `Guid128`, `Float32`, 
 - of `Byte`: always `{"length": <count>, "sha256": "<of the stored bytes>"}` — whatever the count, 0 included;
 - of any other type, with 64 elements or fewer: a JSON array of the elements' values, in stored order;
 - of any other type, with 65 elements or more: `{"count": <count>, "sha256": "…"}`, the hash taken over the UTF-8 bytes
-  of the elements' canonical JSON texts joined by one line feed (U+000A), with none after the last.
+  of the elements' canonical JSON texts joined by one line feed (U+000A), with none after the last. A text can be six
+  times its stored bytes (U+0001 is written ``): feed the hash as the texts are produced and do not hold them —
+  an array within the limits must not make a reader pass the memory acceptance runs it under (`cli.md`).
 
 This digest rule is for stored value arrays only. `entries`, `items`, `nodes` and every array of the inspection result
 are always listed in full.
@@ -72,7 +74,7 @@ Every successful result has exactly these members.
 
 - `table_revision`, `limits_revision`: the `revision` strings of the table and limits files given.
 - **A** = `{"entries":[{"kind","name","sha256","uncompressed"}, …], "format_version": 2, "sha256": "<of the whole
-  file>", "size": <bytes of the whole file>, "version_entry_hex": "<50 characters>"}`. `entries` is in directory order
+  file: of exactly the bytes this result was read from, `cli.md`>", "size": <bytes of the whole file>, "version_entry_hex": "<50 characters>"}`. `entries` is in directory order
   and includes `version`; `kind` is `node`, `text` or `other` as the format description assigns it; `sha256` and
   `uncompressed` are of the entry's uncompressed bytes.
 - **D** = `{"doc": "<path>", "objects": <its No>, "references": <objects bound to it>}`. One per **stored** document, in
@@ -111,7 +113,8 @@ Every successful result has exactly these members.
     `elements` = the nodes, items and elements of **all node entries** (elements are array elements and the folders of
     every form of every stored path); `bytes` = the sum of the node entries'
     uncompressed sizes. `total_work` (limits) is `nodes + items + elements`.
-  - `expanded`: what GH2 would build. Define for a stored document its **own part**: everything in its document node
+  - `expanded`: the format's own count of what following every reference goes through. It is a counting model, not
+    a measure of what GH2 allocates when it opens the file (that was not measured). Define for a stored document its **own part**: everything in its document node
     except the `InnerDocument` nodes below it (for the root: everything in all node entries except the `InnerDocument`
     nodes). Then `live(D) = own(D) + Σ live(I)` over **every object of D that is bound to a stored inner document I**,
     carrier or not. `expanded` is `live(root)`, computed separately for each of the six counts, where `own` counts 1

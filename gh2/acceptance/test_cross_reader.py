@@ -11,9 +11,14 @@ Needs `ROOK_GH2_FIXTURES` (the folder of a frozen bundle) and a built R1 command
 need them are skipped by name with the reason. `ROOK_GH2_R1` may name another R1 executable. The comparison itself is
 tested without any fixture (`test_compare_*`), so that a difference is known to be reported.
 
+A bundle holds no expected tree, so for trees these tests can only require the same non-empty bytes from both readers
+— except for the fixtures named in KNOWN_TREES, whose tree form as McNeel's own library reads the file is fixed here
+by its SHA-256. Two readers that agree on a wrong tree for such a file fail.
+
 This is the regression form of acceptance. The acceptance run proper also bounds every run in memory, time and output
-(`bounded_run.ps1`) and compares with sources that are not in a bundle.
+(`bounded_run.ps1`) and compares every tree with McNeel's reading.
 """
+import hashlib
 import json
 import os
 import subprocess
@@ -32,6 +37,11 @@ READERS = {
     "r2": ([sys.executable, "-E", "-s", "-m", "rook_gh2_reader"], os.path.join(GH2, "reader-py")),
 }
 SECONDS = 120
+# fixture (SHA-256 of the .ghz file, which is its name in a bundle) -> SHA-256 of its canonical tree form, taken from
+# McNeel's library's reading of that file (`oracle.exe dump --canonical`), not from either reader.
+KNOWN_TREES = {
+    "10ab0a6b02435e07da8936023cf94376538cdf99676f50294ed85683a22c4e97": "2d6d7b8e7df4d9ab3c1ef8ecce0ed28a297d1bd7447969ce10605398713665f9",
+}
 
 
 def _why_not():
@@ -134,11 +144,22 @@ def test_fixtures_tree_is_the_same_bytes_from_both_readers():
             diffs = compare("tree " + row["id"], got, want_exit=0)
             if not diffs and not got["r1"][1]:
                 diffs.append("tree %s: empty output" % row["id"])
+            known = KNOWN_TREES.get(os.path.basename(row["file"])[:-len(".ghz")])
+            if known is not None:
+                for name in sorted(got):
+                    if hashlib.sha256(got[name][1]).hexdigest() != known:
+                        diffs.append("tree %s: %s is not the tree McNeel's library reads from this file" % (row["id"], name))
             return diffs
         return go
     rows = [r for r in _index()["fixtures"] if r["disposition"] != "unsupported"]
     assert rows, "the bundle lists no fixture with a tree"
     _report(_all([job(r) for r in rows]))
+
+
+@needs_bundle
+def test_the_bundle_holds_a_fixture_whose_tree_is_fixed_here():
+    names = {os.path.basename(r["file"])[:-len(".ghz")] for r in _index()["fixtures"]}
+    assert names & set(KNOWN_TREES), "no fixture of KNOWN_TREES is in this bundle: no tree is checked against an outside source"
 
 
 @needs_bundle
@@ -165,6 +186,8 @@ def test_cases_to_be_read_give_the_expected_bytes_and_tree_from_both_readers():
                 diffs += compare("tree " + row["id"], tree, want_exit=3, want_code=row["tree_code"], same=False)
             else:
                 diffs += compare("tree " + row["id"], tree, want_exit=0)
+                if not tree["r1"][1]:
+                    diffs.append("tree %s: empty output" % row["id"])
             return diffs
         return go
     rows = _index()["boundary"]

@@ -10,6 +10,7 @@ offsets and a flag, a manifest is read again when the result is written. The
 result is produced in pieces for the same reason.
 """
 
+import codecs
 import re
 from array import array
 
@@ -17,13 +18,15 @@ from . import _archive, _canon
 from ._nodes import (
     BOOLEAN, FILEPATH, GUID128, INTEGER32, STRING, VERSION,
     guid_text, iter_children, iter_items, node_name, path_forms, path_pieces, read_int32,
-    read_string,
+    read_string, stored_text, text_pieces, value_pieces,
 )
 from ._refusal import refusal
 from ._table import P_BLOB, P_OBJ, child_label, field_label
 
 SCHEMA = "rook.gh2.inspection/1"
 _BATCH = 2048
+_CHUNK = 1 << 16          # characters of output gathered before a piece is handed on
+_SHORT = 1 << 14          # a stored text of more bytes than this is written a slice at a time
 
 _BAG = b"CustomValues"
 _P_BAG = P_OBJ + ((_BAG, False),)
@@ -33,7 +36,7 @@ class _Doc:
     """One stored document: the root, or a document a cluster carries."""
 
     __slots__ = ("path", "node", "nesting", "no", "references", "base", "parent", "extra",
-                 "number", "declared")
+                 "number")
 
     def __init__(self, path, node, nesting, parent):
         self.path = path
@@ -45,19 +48,19 @@ class _Doc:
         self.base = 0                     # where its objects begin in the walk's object arrays
         self.extra = None                 # phase 10: what its carried documents add to its counts
         self.number = 0                   # its place in the walk's documents (pre-order)
-        self.declared = None              # object index -> (kind, the members of its kind)
 
 
 class _Walk:
     """What phase 8 gathers. Objects are in the order of the result's `objects`: a document's
     slots are reserved when the document is entered, and documents are entered in pre-order."""
 
-    __slots__ = ("docs", "type_pos", "instance_pos", "examined", "bound", "unexamined")
+    __slots__ = ("docs", "type_pos", "instance_pos", "obj_node", "examined", "bound", "unexamined")
 
     def __init__(self):
         self.docs = []
         self.type_pos = array("I")        # per object: where its type id is stored
         self.instance_pos = array("I")    # per object: where its instance id is stored
+        self.obj_node = array("I")        # per object: its `obj` node
         self.examined = bytearray()       # per object: 1 when its type is in the table
         # per object: 0 when it has no InnerDocumentHash, else 2 * (number of the document it
         # is bound to) + 1, + 1 more when it carries that document
@@ -116,6 +119,7 @@ def _enter(tree, walk, doc):
     zeros = array("I", bytes(4 * doc.no)) if array("I").itemsize == 4 else array("I", [0]) * doc.no
     walk.type_pos.extend(zeros)
     walk.instance_pos.extend(zeros)
+    walk.obj_node.extend(zeros)
     return _Frame(doc, objects + 1)
 
 
@@ -207,7 +211,7 @@ def _object_nodes(tree, blob, obj, row):
 
 
 def _examine(tree, blob, obj, row, index, doc):
-    """Steps 1 to 5 for an object of an examined type; returns the members of its kind."""
+    """Steps 1 to 5 for an object of an examined type."""
     data = tree.data
     specs = row.nodes
     path_failure = False                  # step 2
@@ -295,88 +299,141 @@ def _examine(tree, blob, obj, row, index, doc):
         if missing:
             raise refusal("examined_field_missing", index=index, doc=doc, field=label)
 
-    return _declare(tree, obj, row.kind, occurrences, present)
+
+# --- what an examined object declares (canonical-form section 4) -------------------------
+#
+# Nothing of it is kept while the file is judged: an object is remembered by its `obj`
+# node, and its members are read again from the validated bytes when the result is written.
+# A stored text goes out a slice at a time, never decoded or escaped as a whole.
+
+# kind -> the members of its own: (member, key of the bag, value type)
+_MEMBERS = {
+    "shout": (("stream_backup", b"StreamBackup", BOOLEAN), ("stream_data", b"StreamData", BOOLEAN),
+              ("stream_path", b"StreamPath", STRING)),
+    "data_to_file": (("file_path", b"FilePath", STRING), ("overwrite", b"Overwrite", BOOLEAN)),
+    "image": (("image_uri", b"ImageUri", STRING),),
+    "cluster": (),
+}
+_SLOT_KEYS = (b"SlotA", b"SlotB", b"SlotC")
 
 
-def _key(data, bag, key, code):
-    """The stored value of a key when it has the given type, else None."""
+def _key_pieces(data, bag, key, code):
+    """The canonical JSON text of a key's stored value when it has the given type, else
+    `null`, as pieces."""
     held = bag.get(key) if bag is not None else None
     if held is None or held[1] != code:
-        return None
-    pos = held[2]
-    if code == BOOLEAN:
-        return bool(data[pos])
-    if code == INTEGER32:
-        return read_int32(data, pos)
-    return read_string(data, pos).decode("utf-8")
+        yield "null"
+    elif code == BOOLEAN:
+        yield "true" if data[held[2]] else "false"
+    elif code == INTEGER32:
+        yield "%d" % read_int32(data, held[2])
+    else:
+        yield from value_pieces(data, held[2], STRING)
 
 
-def _declare(tree, obj, kind, occurrences, present):
-    """The members of a declared object's kind (canonical-form section 4). For a listen the
-    slots are kept as (slot, offset of the stored path) and written when the result is."""
+def _listen_slots(data, slots):
+    yield "["
+    lead = ""
+    for slot, pos in slots:
+        yield lead
+        lead = ","
+        yield from path_pieces(data, pos, ',"slot":%d}' % slot)
+    yield "]"
+
+
+def _file_slots(data, bag):
+    yield "["
+    lead = '{"path":'
+    for slot, key in enumerate(_SLOT_KEYS):
+        held = bag.get(key) if bag is not None else None
+        if held is None or held[1] != STRING:
+            continue
+        yield lead
+        lead = ',{"path":'
+        yield from value_pieces(data, held[2], STRING)
+        yield ',"slot":%d}' % slot
+    yield "]"
+
+
+def _declared_pieces(tree, doc, index, obj, row):
+    """One member of `declared`, as pieces of text; its members in sorted order. A member's
+    value is its text, or what yields the pieces of its text."""
     data = tree.data
-    bag = None
-    bags = occurrences.get(_P_BAG)
-    if bags:
-        held = present[bags[0]]
-        if isinstance(held, dict):
-            bag = held
+    kind = row.kind
+    type_id = row.type_id
+    members = [("doc", _canon.jstr(doc.path)), ("index", "%d" % index), ("kind", '"%s"' % kind),
+               ("type_id", '"%s"' % type_id)]
     if kind == "listen":
         active = None
         slots = []
-        for name, index, code, pos in iter_items(tree, obj):
-            if name == b"DependencyIndex" and index == -1 and code == INTEGER32:
+        for name, item_index, code, pos in iter_items(tree, obj):
+            if name == b"DependencyIndex" and item_index == -1 and code == INTEGER32:
                 active = read_int32(data, pos)
-            elif name == b"Dependency" and index != -1 and code == FILEPATH:
-                slots.append((index, pos))
-        return (active, slots)
-    if kind == "shout":
-        return {
-            "stream_backup": _key(data, bag, b"StreamBackup", BOOLEAN),
-            "stream_data": _key(data, bag, b"StreamData", BOOLEAN),
-            "stream_path": _key(data, bag, b"StreamPath", STRING),
-        }
-    if kind == "data_to_file":
-        return {
-            "file_path": _key(data, bag, b"FilePath", STRING),
-            "overwrite": _key(data, bag, b"Overwrite", BOOLEAN),
-        }
-    if kind == "data_from_file":
-        slots = []
-        for slot, key in enumerate((b"SlotA", b"SlotB", b"SlotC")):
-            path = _key(data, bag, key, STRING)
-            if path is not None:
-                slots.append({"path": path, "slot": slot})
-        return {"active_slot": _key(data, bag, b"ActiveSlot", INTEGER32), "slots": slots}
-    if kind == "image":
-        return {"image_uri": _key(data, bag, b"ImageUri", STRING)}
-    return {}
+            elif name == b"Dependency" and item_index != -1 and code == FILEPATH:
+                slots.append((item_index, pos))
+        members.append(("active_slot", "null" if active is None else "%d" % active))
+        members.append(("slots", _listen_slots(data, slots)))
+    else:
+        # the other kinds read the object's keyed bag: its child `CustomValues`, without an
+        # index, where the table lists that child for the type (it was judged in step 1 then)
+        bag = None
+        if _P_BAG in row.nodes:
+            for child in iter_children(tree, obj):
+                if tree.index[child] == -1 and node_name(tree, child) == _BAG:
+                    bag = _read_bag(tree, child)
+        if kind == "data_from_file":
+            members.append(("active_slot", _key_pieces(data, bag, b"ActiveSlot", INTEGER32)))
+            members.append(("slots", _file_slots(data, bag)))
+        else:
+            for member, key, code in _MEMBERS[kind]:
+                members.append((member, _key_pieces(data, bag, key, code)))
+    members.sort(key=lambda pair: pair[0])        # ASCII names: the order of their UTF-16 units
+    lead = "{"
+    for name, value in members:
+        yield '%s"%s":' % (lead, name)
+        lead = ","
+        if isinstance(value, str):
+            yield value
+        else:
+            yield from value
+    yield "}"
 
 
 # --- one object (D-4, D-5, then section 5's steps, then the cluster rules) ----------------
 
 
 def _carries(tree, blob, wanted):
-    """Whether `blob` is a later carrier for C-3: it has a child `obj` holding an item
-    `InnerDocumentHash` (no index, Guid128) equal to `wanted` and a child `InnerDocument`.
-    Nothing else about that later object is judged here."""
+    """Whether `blob` is a later carrier for C-3 (section 7, revision 3): among its children
+    exactly one is named `obj`, and it has no index; that `obj` has exactly one item named
+    `InnerDocumentHash`, without an index, a Guid128 that is not an array, equal to `wanted`;
+    and exactly one child named `InnerDocument`, without an index. The same name with an
+    index is another node or item and breaks "exactly one" (section 4), so it makes the blob
+    no carrier. Nothing else about that later object is judged here."""
     data = tree.data
-    for obj in iter_children(tree, blob):
-        # a child `obj`, an item `InnerDocumentHash` and a child `InnerDocument`: named, so
-        # without an index (description section 4, "Named nodes and items carry no index")
-        if tree.index[obj] != -1 or node_name(tree, obj) != b"obj":
-            continue
-        found = False
-        for name, index, code, pos in iter_items(tree, obj):
-            if name == b"InnerDocumentHash" and index == -1 and code == GUID128:
-                found = bytes(data[pos:pos + 16]) == wanted
-        if not found:
-            return False
-        for child in iter_children(tree, obj):
-            if tree.index[child] == -1 and node_name(tree, child) == b"InnerDocument":
-                return True
+    index_of = tree.index
+    obj = None
+    for child in iter_children(tree, blob):
+        if node_name(tree, child) == b"obj":
+            if obj is not None or index_of[child] != -1:
+                return False
+            obj = child
+    if obj is None:
         return False
-    return False
+    hashes = 0
+    for name, index, code, pos in iter_items(tree, obj):
+        if name == b"InnerDocumentHash":
+            hashes += 1
+            if hashes > 1 or index != -1 or code != GUID128 or bytes(data[pos:pos + 16]) != wanted:
+                return False
+    if hashes != 1:
+        return False
+    inner = 0
+    for child in iter_children(tree, obj):
+        if node_name(tree, child) == b"InnerDocument":
+            inner += 1
+            if inner > 1 or index_of[child] != -1:
+                return False
+    return inner == 1
 
 
 def _object(tree, rows, limits, walk, frame, blob, index):
@@ -413,14 +470,12 @@ def _object(tree, rows, limits, walk, frame, blob, index):
     slot = doc.base + index
     walk.type_pos[slot] = type_pos
     walk.instance_pos[slot] = instance_pos
+    walk.obj_node[slot] = obj
     type_raw = bytes(data[type_pos:type_pos + 16])
     row = rows.get(type_raw)
     if row is not None:
-        members = _examine(tree, blob, obj, row, index, where)        # steps 1 to 5
+        _examine(tree, blob, obj, row, index, where)                  # steps 1 to 5
         walk.examined[slot] = 1
-        if doc.declared is None:
-            doc.declared = {}
-        doc.declared[index] = (row.kind, members)
     else:
         walk.unexamined[type_raw] = walk.unexamined.get(type_raw, 0) + 1
 
@@ -530,14 +585,14 @@ def _requirement_ids(tree):
 def _requirement_pieces(tree):
     """The `requirements` member of a valid `Requirements.root`, as pieces of text."""
     data = tree.data
-    jstr = _canon.jstr
     yield "["
     first = True
     for child in iter_children(tree, 0):
         at = [pos for _name, _index, _code, pos in iter_items(tree, child)]
-        yield '%s{"core":%s,"id":"%s","name":%s,"objects":[' % (
-            "" if first else ",", "true" if data[at[0]] else "false", guid_text(data, at[1]),
-            jstr(read_string(data, at[2]).decode("utf-8")))
+        yield '%s{"core":%s,"id":"%s","name":' % (
+            "" if first else ",", "true" if data[at[0]] else "false", guid_text(data, at[1]))
+        yield from value_pieces(data, at[2], STRING)
+        yield ',"objects":['
         first = False
         count = read_int32(data, at[3])
         pos = at[3] + 4
@@ -556,58 +611,87 @@ _PLUGIN_LINE = re.compile(
     rb"(-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})"
     rb" +\(([0-9]+(?:\.[0-9]+){0,3})\) +\"([^\"]+)\" *"
 )
+_BLANK_LINE = re.compile(rb" *")
 
 
 class _NotAManifest(Exception):
     pass
 
 
+def _is_utf8(data):
+    """Whether the bytes are UTF-8, found out a piece at a time: nothing as long as the
+    entry is built to find it out."""
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    try:
+        for pos in range(0, len(data), _CHUNK):
+            decoder.decode(data[pos:pos + _CHUNK])
+        decoder.decode(b"", True)
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
 def _plugin_lines(data):
-    """The plug-in lines of `Plugins.txt`: (id, id as written, name, version as written).
-    Raises _NotAManifest at the first line that is not one, or is not UTF-8."""
+    """The plug-in lines of a `Plugins.txt` that is UTF-8: (id, id as written, where the
+    name begins and ends, where the version begins and ends). A line is matched where it
+    lies; neither it nor its name, which may be as long as the entry, is copied.
+    Raises _NotAManifest at the first line that is not a plug-in line."""
     pos = 0
     n = len(data)
     while pos < n:
         end = data.find(b"\n", pos)
         if end < 0:
-            line = bytes(data[pos:])
-            pos = n
+            stop = after = n
         else:
-            line = bytes(data[pos:end])
-            pos = end + 1
-            if line.endswith(b"\r"):
-                line = line[:-1]               # one carriage return directly before the line feed
-        if b"\r" in line:
+            after = end + 1
+            # one carriage return directly before the line feed belongs to the line end
+            stop = end - 1 if end > pos and data[end - 1] == 0x0D else end
+        if data.find(b"\r", pos, stop) >= 0:
             raise _NotAManifest()              # a carriage return anywhere else, or at the very end
-        try:
-            line.decode("utf-8")
-        except UnicodeDecodeError:
-            raise _NotAManifest() from None
-        if not line.strip(b" "):
-            continue
-        match = _PLUGIN_LINE.fullmatch(line)
-        if match is None:
-            raise _NotAManifest()
-        token, rest, version, name = match.groups()
-        head = b"00000000" if token == b"STANDARD" else token.lower()
-        yield ((head + rest.lower()).decode("ascii"), (token + rest).decode("ascii"),
-               name.decode("utf-8"), version.decode("ascii"))
+        if _BLANK_LINE.fullmatch(data, pos, stop) is None:
+            match = _PLUGIN_LINE.fullmatch(data, pos, stop)
+            if match is None:
+                raise _NotAManifest()
+            token = bytes(match.group(1))
+            rest = bytes(match.group(2))
+            head = b"00000000" if token == b"STANDARD" else token.lower()
+            yield ((head + rest.lower()).decode("ascii"), (token + rest).decode("ascii"),
+                   match.start(4), match.end(4), match.start(3), match.end(3))
+        pos = after
 
 
 def _plugin_pieces(data):
     """The `plugins_txt` member of a valid `Plugins.txt`, as pieces of text."""
     jstr = _canon.jstr
-    batch = ["["]
-    first = True
-    for ident, written, name, version in _plugin_lines(data):
-        batch.append('%s{"id":"%s","id_text":%s,"name":%s,"version":%s}' % (
-            "" if first else ",", ident, jstr(written), jstr(name), jstr(version)))
-        first = False
-        if len(batch) >= _BATCH:
-            yield "".join(batch)
+    lead = "[{"
+    for ident, written, name_at, name_end, version_at, version_end in _plugin_lines(data):
+        head = '%s"id":"%s","id_text":%s,"name":' % (lead, ident, jstr(written))
+        lead = ",{"
+        if name_end - name_at <= _SHORT and version_end - version_at <= _SHORT:
+            yield '%s%s,"version":%s}' % (head, stored_text(data, name_at, name_end - name_at),
+                                         stored_text(data, version_at, version_end - version_at))
+        else:
+            yield head
+            yield from text_pieces(data, name_at, name_end - name_at)
+            yield ',"version":'
+            yield from text_pieces(data, version_at, version_end - version_at)
+            yield "}"
+    yield "[]" if lead == "[{" else "]"
+
+
+def _batched(pieces):
+    """Pieces of text joined into pieces of some `_CHUNK` characters, as UTF-8."""
+    batch = []
+    size = 0
+    for piece in pieces:
+        batch.append(piece)
+        size += len(piece)
+        if size >= _CHUNK:
+            yield "".join(batch).encode("utf-8")
             batch = []
-    batch.append("]")
-    yield "".join(batch)
+            size = 0
+    if batch:
+        yield "".join(batch).encode("utf-8")
 
 
 # --- the whole of phases 8 to 10 --------------------------------------------------------------
@@ -640,6 +724,8 @@ def inspect_archive(archive, trees, totals, table, limits):
         raise refusal("manifest_malformed", entry="Requirements.root")
     agree = None
     if plugins_data is not None:
+        if not _is_utf8(plugins_data):
+            raise refusal("manifest_malformed", entry="Plugins.txt")
         try:
             if requirements_tree is None:
                 for _line in _plugin_lines(plugins_data):
@@ -721,29 +807,6 @@ def inspect_archive(archive, trees, totals, table, limits):
 # --- the result's bytes (canonical-form section 4) ----------------------------------------------
 
 
-def _declared_pieces(data, doc, index, kind, members, type_id):
-    """One member of `declared`, as pieces of text."""
-    jstr = _canon.jstr
-    if kind != "listen":
-        whole = dict(members)
-        whole["doc"] = doc.path
-        whole["index"] = index
-        whole["kind"] = kind
-        whole["type_id"] = type_id
-        yield _canon.text(whole)
-        return
-    active, slots = members
-    yield '{"active_slot":%s,"doc":%s,"index":%d,"kind":"listen","slots":[' % (
-        "null" if active is None else "%d" % active, jstr(doc.path), index)
-    first = True
-    for slot, pos in slots:
-        if not first:
-            yield ","
-        first = False
-        yield from path_pieces(data, pos, ',"slot":%d}' % slot)
-    yield '],"type_id":"%s"}' % type_id
-
-
 def result_pieces(result, archive, file_sha256, table, limits):
     """The inspection result as pieces of canonical JSON bytes, members in sorted order."""
     jstr = _canon.jstr
@@ -763,27 +826,23 @@ def result_pieces(result, archive, file_sha256, table, limits):
     yield ('{"archive":%s,"declared":[' % _canon.text(head)).encode("utf-8")
 
     # declared: one per object of an examined type, in the order of `objects`
-    batch = []
-    size = 0
-    first = True
-    for doc in docs:
-        if doc.declared is None:
-            continue
-        for index in sorted(doc.declared):
-            kind, members = doc.declared[index]
-            if not first:
-                batch.append(",")
-            first = False
-            type_id = guid_text(data, type_pos[doc.base + index])
-            for piece in _declared_pieces(data, doc, index, kind, members, type_id):
-                batch.append(piece)
-                size += len(piece)
-                if size >= 1 << 16:
-                    yield "".join(batch).encode("utf-8")
-                    batch = []
-                    size = 0
-    if batch:
-        yield "".join(batch).encode("utf-8")
+    def declared():
+        rows = table.rows
+        obj_node = walk.obj_node
+        first = True
+        for doc in docs:
+            base = doc.base
+            for index in range(doc.no):
+                slot = base + index
+                if not examined[slot]:
+                    continue
+                if not first:
+                    yield ","
+                first = False
+                row = rows[guid_text(data, type_pos[slot])]
+                yield from _declared_pieces(tree, doc, index, obj_node[slot], row)
+
+    yield from _batched(declared())
 
     yield b'],"documents":['
     batch = []
@@ -804,14 +863,12 @@ def result_pieces(result, archive, file_sha256, table, limits):
     agree = "null" if result.agree is None else ("true" if result.agree else "false")
     yield ('"agree":%s,"both_present":%s,"plugins_txt":' % (agree, "true" if both else "false")).encode("utf-8")
     if has_plugins:
-        for piece in _plugin_pieces(result.plugins_data):
-            yield piece.encode("utf-8")
+        yield from _batched(_plugin_pieces(result.plugins_data))
     else:
         yield b"null"
     yield b',"requirements":'
     if has_requirements:
-        for piece in _requirement_pieces(result.requirements_tree):
-            yield piece.encode("utf-8")
+        yield from _batched(_requirement_pieces(result.requirements_tree))
     else:
         yield b"null"
     yield b'},"objects":['
@@ -840,9 +897,14 @@ def result_pieces(result, archive, file_sha256, table, limits):
     if batch:
         yield "".join(batch).encode("utf-8")
 
-    unexamined = sorted(
-        ({"count": count, "type_id": guid_text(raw, 0)} for raw, count in walk.unexamined.items()),
-        key=lambda u: u["type_id"])
-    yield ('],"schema":%s,"table_revision":%s,"unexamined":%s,"work":%s}' % (
-        jstr(SCHEMA), jstr(table.revision), _canon.text(unexamined),
-        _canon.text({"expanded": result.expanded, "stored": result.stored}))).encode("utf-8")
+    yield ('],"schema":%s,"table_revision":%s,"unexamined":[' % (
+        jstr(SCHEMA), jstr(table.revision))).encode("utf-8")
+
+    def unexamined():
+        lead = '{"count":'
+        for type_id, count in sorted((guid_text(raw, 0), count) for raw, count in walk.unexamined.items()):
+            yield '%s%d,"type_id":"%s"}' % (lead, count, type_id)
+            lead = ',{"count":'
+
+    yield from _batched(unexamined())
+    yield ('],"work":%s}' % _canon.text({"expanded": result.expanded, "stored": result.stored})).encode("utf-8")

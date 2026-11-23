@@ -7,7 +7,9 @@ not kept: once an entry has passed, they are read again on demand from the
 validated bytes. Nothing here recurses on the depth of the tree.
 """
 
+import codecs
 import hashlib
+import re
 import struct
 from array import array
 
@@ -59,6 +61,7 @@ _STRING_ARRAY = -STRING
 
 LISTED_ELEMENTS = 64      # an array of more elements is given as a count and a digest
 _CHUNK = 1 << 16          # characters of output gathered before a chunk is handed on
+_SLICE = 1 << 14          # stored bytes of one text turned into output at a time
 _BATCH = 4096             # array elements turned into text at a time
 
 
@@ -98,6 +101,25 @@ def _malformed(offset):
     return refusal("tree_malformed", offset=offset)
 
 
+def is_utf8(raw):
+    """Whether the bytes are UTF-8. A long text is tried a slice at a time, so that it is
+    never decoded whole: decoded, a text can take four times its bytes."""
+    if len(raw) <= _SLICE:
+        try:
+            raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return False
+        return True
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    try:
+        for at in range(0, len(raw), _SLICE):
+            decoder.decode(raw[at:at + _SLICE])
+        decoder.decode(b"", True)
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
 def _long_length(data, pos, n):
     """A length of two to five bytes (the first byte, at pos, has its high bit set)."""
     result = 0
@@ -134,11 +156,8 @@ def _check_text(data, pos, n, string_bytes):
     end = pos + ln
     if ln:
         raw = data[pos:end]
-        if not raw.isascii():
-            try:
-                raw.decode("utf-8")
-            except UnicodeDecodeError:
-                raise refusal("string_not_utf8", offset=pos) from None
+        if not raw.isascii() and not is_utf8(raw):
+            raise refusal("string_not_utf8", offset=pos)
     return end
 
 
@@ -200,11 +219,8 @@ def _read_items(data, pos, n, count, string_bytes, array_elements):
             raise refusal("count_out_of_range", count=ln, offset=pos)
         end = pos + ln
         name = data[pos:end]
-        if not name.isascii():
-            try:
-                name.decode("utf-8")
-            except UnicodeDecodeError:
-                raise refusal("string_not_utf8", offset=pos) from None
+        if not name.isascii() and not is_utf8(name):
+            raise refusal("string_not_utf8", offset=pos)
         pos = end
         # index, then (name, index) against the preceding item
         if pos + 4 > n:
@@ -325,11 +341,8 @@ def parse_tree(data, limits, totals):
             raise refusal("count_out_of_range", count=ln, offset=pos)
         end = pos + ln
         name = data[pos:end]
-        if not name.isascii():
-            try:
-                name.decode("utf-8")
-            except UnicodeDecodeError:
-                raise refusal("string_not_utf8", offset=pos) from None
+        if not name.isascii() and not is_utf8(name):
+            raise refusal("string_not_utf8", offset=pos)
         pos = end
         if pos + 4 > n:
             raise _truncated(n)
@@ -534,16 +547,93 @@ def guid_text(data, pos):
         a, b, c, bytes(data[pos + 8:pos + 10]).hex(), bytes(data[pos + 10:pos + 16]).hex())
 
 
-def _text_at(data, pos):
-    ln, pos = _length_at(data, pos)
-    return bytes(data[pos:pos + ln]).decode("utf-8"), pos + ln
+# A stored text is valid UTF-8 (phase 7), and every character JSON escapes is one ASCII
+# byte that never occurs inside a longer character. So a text is escaped as bytes, without
+# decoding it: the backslash first, then each of the others, by its shared escape.
+_NEEDS_ESCAPE = re.compile(rb'[\x00-\x1f"\\]').search
+_ESCAPE_BYTES = [(b"\\", b"\\\\")] + [
+    (bytes([c]), _canon.escaped(chr(c)).encode("ascii")) for c in list(range(0x20)) + [0x22]]
+
+
+def escaped_bytes(raw):
+    """UTF-8 bytes as they stand between the quotes of their canonical JSON text."""
+    if _NEEDS_ESCAPE(raw) is None:
+        return raw
+    for plain, escape in _ESCAPE_BYTES:
+        if plain in raw:
+            raw = raw.replace(plain, escape)
+    return raw
+
+
+def _escaped_slices(data, pos, end):
+    """The stored bytes data[pos:end] as they stand between the quotes of a JSON string, in
+    pieces of whole characters, each from at most `_SLICE` stored bytes. An escaped text can
+    be six times its stored bytes; it is never held whole."""
+    while pos < end:
+        stop = min(pos + _SLICE, end)
+        while stop < end and (data[stop] & 0xC0) == 0x80:
+            stop -= 1                          # not inside a character
+        yield escaped_bytes(data[pos:stop])
+        pos = stop
+
+
+def _texts_bytes(data, pos, count, separator):
+    """The canonical JSON texts of the `count` stored texts that begin at pos, with
+    `separator` between them, as UTF-8 pieces of bounded size."""
+    out = []
+    size = 0
+    for done in range(count):
+        ln, pos = _length_at(data, pos)
+        end = pos + ln
+        out.append(separator + b'"' if done else b'"')
+        if ln <= _SLICE:
+            if ln:
+                out.append(escaped_bytes(data[pos:end]))
+            size += ln + 3
+        else:
+            yield b"".join(out)
+            yield from _escaped_slices(data, pos, end)
+            out = []
+            size = 0
+        out.append(b'"')
+        if size >= _SLICE:
+            yield b"".join(out)
+            out = []
+            size = 0
+        pos = end
+    if out:
+        yield b"".join(out)
+
+
+def texts_pieces(data, pos, count, separator):
+    """The canonical JSON texts of the `count` stored texts that begin at pos, with
+    `separator` between them, as pieces of text of bounded size."""
+    for piece in _texts_bytes(data, pos, count, separator.encode("ascii")):
+        yield str(piece, "utf-8")
+
+
+def stored_text(data, pos, ln):
+    """The canonical JSON text of the ln stored bytes at pos, whole: for a text known to
+    be short (at most `_SLICE` bytes)."""
+    return '"' + str(escaped_bytes(data[pos:pos + ln]), "utf-8") + '"'
+
+
+def text_pieces(data, pos, ln):
+    """The canonical JSON text of the ln stored bytes at pos, quotes included, in pieces."""
+    if ln <= _SLICE:
+        yield stored_text(data, pos, ln)
+    else:
+        yield '"'
+        for piece in _escaped_slices(data, pos, pos + ln):
+            yield str(piece, "utf-8")
+        yield '"'
 
 
 def path_pieces(data, pos, tail="}"):
     """The tree form of the stored path at pos, `{"absolute": form|null, "relative": form|null`
-    followed by `tail`, as pieces of canonical JSON text. The folders are never gathered: a
-    path may hold as many of them as its entry has bytes."""
-    jstr = _canon.jstr
+    followed by `tail`, as pieces of canonical JSON text. Neither the folders nor the text
+    of one of them is ever gathered: a path may hold as many folders as its entry has
+    bytes, and each may be as long as a text may be."""
     lead = '{"absolute":'
     for _ in (0, 1):
         present = data[pos]
@@ -559,22 +649,18 @@ def path_pieces(data, pos, tail="}"):
                 ln, pos = _length_at(data, pos)
                 pos += ln
                 left -= 1
-            file, pos = _text_at(data, pos)
-            extension, pos = _text_at(data, pos)
-            yield '%s{"extension":%s,"file":%s,"folders":[' % (lead, jstr(extension), jstr(file))
-            at = folders_at
-            done = 0
-            while done < count:
-                batch = []
-                for _ in range(min(_BATCH, count - done)):
-                    if data[at]:
-                        text, at = _text_at(data, at)
-                        batch.append(jstr(text))
-                    else:                      # an empty text
-                        at += 1
-                        batch.append('""')
-                yield ("," if done else "") + ",".join(batch)
-                done += len(batch)
+            file_at = pos
+            ln, pos = _length_at(data, pos)
+            pos += ln
+            extension_at = pos
+            ln, pos = _length_at(data, pos)
+            pos += ln
+            yield lead + '{"extension":'
+            yield from texts_pieces(data, extension_at, 1, "")
+            yield ',"file":'
+            yield from texts_pieces(data, file_at, 1, "")
+            yield ',"folders":['
+            yield from texts_pieces(data, folders_at, count, ",")
             yield "]}"
         lead = ',"relative":'
     yield tail
@@ -598,7 +684,8 @@ def path_forms(data, pos):
 
 
 def digest_of_texts(texts):
-    """SHA-256 over the texts' UTF-8 bytes joined by one line feed, none after the last."""
+    """SHA-256 over the texts' UTF-8 bytes joined by one line feed, none after the last.
+    For short texts only (numbers, GUIDs, hexadecimal): they are gathered by the batch."""
     h = hashlib.sha256()
     first = True
     batch = []
@@ -615,14 +702,18 @@ def digest_of_texts(texts):
     return h.hexdigest()
 
 
+def _digest_of_stored_texts(data, pos, count):
+    """The digest of a String array: the hash is fed as the texts are produced, a slice at a
+    time, so that neither the texts nor the escaped form of one of them is held."""
+    h = hashlib.sha256()
+    for piece in _texts_bytes(data, pos, count, b"\n"):
+        h.update(piece)
+    return h.hexdigest()
+
+
 def _element_texts(data, pos, code, count):
-    """The canonical JSON texts of an array's elements, in stored order (code is negative)."""
-    if code == _STRING_ARRAY:
-        jstr = _canon.jstr
-        for _ in range(count):
-            text, pos = _text_at(data, pos)
-            yield jstr(text)
-        return
+    """The canonical JSON texts of the elements of an array of fixed-size elements, in
+    stored order (code is negative)."""
     size = _ARRAY_FIXED[code]
     done = 0
     while done < count:
@@ -645,16 +736,15 @@ def _element_texts(data, pos, code, count):
         done += m
 
 
-def value_text(data, pos, code):
-    """The canonical JSON text of the value stored at pos (canonical-form sections 2 and 3)."""
+def _short_value_text(data, pos, code):
+    """The canonical JSON text of a value that holds no stored text: every type but String,
+    String[] and FilePath. Its length is bounded by the format, not by the input."""
     if code == BOOLEAN:
         return "true" if data[pos] else "false"
     if code == BYTE:
         return str(data[pos])
     if code == INTEGER32:
         return str(_I32(data, pos)[0])
-    if code == STRING:
-        return _canon.jstr(_text_at(data, pos)[0])
     if code == GUID128:
         return '"' + guid_text(data, pos) + '"'
     if code == DATETIME64:
@@ -664,62 +754,113 @@ def value_text(data, pos, code):
     size = _FIXED.get(code)
     if size is not None:                   # Float32, Float64, Decimal96, Complex128
         return '"' + bytes(data[pos:pos + size]).hex() + '"'
-    if code == FILEPATH:
-        return "".join(path_pieces(data, pos))
     count = _I32(data, pos)[0]
     pos += 4
     if code == -BYTE:
-        return '{"length":%d,"sha256":"%s"}' % (
-            count, hashlib.sha256(data[pos:pos + count]).hexdigest())
+        with memoryview(data) as view:
+            return '{"length":%d,"sha256":"%s"}' % (
+                count, hashlib.sha256(view[pos:pos + count]).hexdigest())
     if count <= LISTED_ELEMENTS:
         return "[" + ",".join(_element_texts(data, pos, code, count)) + "]"
     return '{"count":%d,"sha256":"%s"}' % (
         count, digest_of_texts(_element_texts(data, pos, code, count)))
 
 
+def value_pieces(data, pos, code):
+    """The canonical JSON text of the value stored at pos (canonical-form sections 2 and 3),
+    as pieces of bounded size: a stored text is given a slice at a time."""
+    if code == STRING:
+        ln, pos = _length_at(data, pos)
+        yield from text_pieces(data, pos, ln)
+    elif code == FILEPATH:
+        yield from path_pieces(data, pos)
+    elif code == _STRING_ARRAY:
+        count = _I32(data, pos)[0]
+        pos += 4
+        if count <= LISTED_ELEMENTS:
+            yield "["
+            yield from texts_pieces(data, pos, count, ",")
+            yield "]"
+        else:
+            yield '{"count":%d,"sha256":"%s"}' % (count, _digest_of_stored_texts(data, pos, count))
+    else:
+        yield _short_value_text(data, pos, code)
+
+
+def value_text(data, pos, code):
+    """The canonical JSON text of the value stored at pos, whole. For values known to be
+    short; the tree form is written with `value_pieces`."""
+    if code == STRING or code == FILEPATH or code == _STRING_ARRAY:
+        return "".join(value_pieces(data, pos, code))
+    return _short_value_text(data, pos, code)
+
+
 def node_chunks(tree):
-    """The tree form of a node entry's root node, as pieces of canonical JSON text."""
+    """The tree form of a node entry's root node, as pieces of canonical JSON text. No piece
+    is longer than a few times `_CHUNK`: what a text gives is handed on a slice at a time."""
     data = tree.data
     names = TYPE_NAMES
-    jstr = _canon.jstr
     out = []
     size = 0
     open_children = []                     # children still to come, for every open "nodes" list
     n_children = tree.n_children
+    n_items = tree.n_items
+    items_off = tree.items_off
     index_of = tree.index
+    off = tree.off
     for k in range(tree.count):
         out.append('{"index":%d,"items":[' % index_of[k])
-        first = True
-        for name, index, code, pos in iter_items(tree, k):
-            piece = '%s{"array":%s,"index":%d,"name":%s,"type":"%s","value":' % (
-                "" if first else ",",
-                "true" if code < 0 else "false",
-                index,
-                jstr(name.decode("utf-8")),
-                names[-code if code < 0 else code],
-            )
-            first = False
-            if code == FILEPATH:
-                out.append(piece)
-                size += len(piece)
-                for piece in path_pieces(data, pos, "}}"):
+        pos = items_off[k]
+        lead = '{"array":'
+        for _ in range(n_items[k]):
+            ln, pos = _length_at(data, pos)
+            name_at = pos
+            pos += ln
+            index, code = _I32X2(data, pos)
+            pos += 8
+            head = '%s%s,"index":%d,"name":' % (lead, "true" if code < 0 else "false", index)
+            lead = ',{"array":'
+            kind = ',"type":"%s","value":' % names[-code if code < 0 else code]
+            if ln <= _SLICE:
+                head += stored_text(data, name_at, ln) + kind
+            else:                          # a long name
+                out.append(head)
+                yield "".join(out)
+                yield from text_pieces(data, name_at, ln)
+                out = []
+                size = 0
+                head = kind
+            if code == STRING or code == FILEPATH or code == _STRING_ARRAY:
+                out.append(head)
+                size += len(head)
+                for piece in value_pieces(data, pos, code):
                     out.append(piece)
                     size += len(piece)
                     if size >= _CHUNK:
                         yield "".join(out)
                         out = []
                         size = 0
-                continue
-            piece += value_text(data, pos, code) + "}"
-            out.append(piece)
-            size += len(piece)
+                out.append("}")
+            else:
+                piece = head + _short_value_text(data, pos, code) + "}"
+                out.append(piece)
+                size += len(piece)
             if size >= _CHUNK:
                 yield "".join(out)
                 out = []
                 size = 0
-        piece = '],"name":%s,"nodes":[' % jstr(node_name(tree, k).decode("utf-8"))
-        out.append(piece)
-        size += len(piece) + 32
+            pos = _skip_value(data, pos, code)
+        ln, name_at = _length_at(data, off[k] + 1)
+        if ln <= _SLICE:
+            piece = '],"name":%s,"nodes":[' % stored_text(data, name_at, ln)
+            out.append(piece)
+            size += len(piece) + 32
+        else:                              # a long name
+            out.append('],"name":')
+            yield "".join(out)
+            yield from text_pieces(data, name_at, ln)
+            out = [',"nodes":[']
+            size = 0
         if n_children[k]:
             open_children.append(n_children[k])
         else:

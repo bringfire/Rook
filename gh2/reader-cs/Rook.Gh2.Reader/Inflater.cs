@@ -61,6 +61,22 @@ namespace Rook.Gh2.Reader
 
         private static readonly byte[] CodeLengthOrder = { 16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15 };
 
+        /// <summary>Reversed[v]: the nine low bits of v in the opposite order. A code is looked up by its bits as they arrive.</summary>
+        private static readonly ushort[] Reversed = MakeReversed();
+
+        private static ushort[] MakeReversed()
+        {
+            var reversed = new ushort[1 << PrimaryBits];
+            for (int v = 0; v < reversed.Length; v++)
+            {
+                int r = 0;
+                for (int bit = 0; bit < PrimaryBits; bit++)
+                    if ((v & (1 << bit)) != 0) r |= 1 << (PrimaryBits - 1 - bit);
+                reversed[v] = (ushort)r;
+            }
+            return reversed;
+        }
+
         private static readonly Huffman FixedLiterals = MakeFixedLiterals();
         private static readonly Huffman FixedDistances = MakeFixedDistances();
 
@@ -117,16 +133,17 @@ namespace Rook.Gh2.Reader
 
                 int code = 0;
                 int index = 0;
+                // A code that is not over-subscribed has, for each length, codes below 2^length: the table of nine bits holds them.
+                ushort[] table = Table;
                 for (int len = 1; len <= TableBits; len++)
                 {
                     int count = Count[len];
+                    int step = 1 << len;
                     for (int k = 0; k < count; k++, index++, code++)
                     {
-                        int reversed = 0;
-                        for (int bit = 0; bit < len; bit++)
-                            if ((code & (1 << bit)) != 0) reversed |= 1 << (len - 1 - bit);
+                        int reversed = Reversed[code] >> (PrimaryBits - len);
                         ushort entry = (ushort)((Symbol[index] << 4) | len);
-                        for (int slot = reversed; slot < size; slot += 1 << len) Table[slot] = entry;
+                        for (int slot = reversed; slot < size; slot += step) table[slot] = entry;
                     }
                     code <<= 1;
                 }
@@ -329,7 +346,8 @@ namespace Rook.Gh2.Reader
                                 repeat += 11;
                             }
                             if (index + repeat > total) return false;
-                            while (repeat-- > 0) lengths[index++] = repeated;
+                            lengths.Slice(index, repeat).Fill(repeated);
+                            index += repeat;
                         }
 
                         if (lengths[256] == 0) return false;   // no end-of-block code

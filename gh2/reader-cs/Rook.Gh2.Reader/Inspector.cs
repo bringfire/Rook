@@ -79,11 +79,11 @@ namespace Rook.Gh2.Reader
             if (!hasCount || Count != declared || typs != declared) return false;
 
             // K-1: children, if any, are named Val. K-3: a value is an item or a child node, not both.
-            int end = t.Nodes[node].Next;
-            for (int child = node + 1; child < end; child = t.Nodes[child].Next)
+            int end = t.Next(node);
+            for (int child = node + 1; child < end; child = t.Next(child))
             {
                 if (!t.NameIs(child, "Val"u8)) return false;
-                int i = t.Nodes[child].Index;
+                int i = t.Index(child);
                 if (i < 0 || i >= Count || Keys[i].HasValue) return false;
                 Keys[i].HasValue = true;
                 Keys[i].ValueNode = child;
@@ -120,11 +120,31 @@ namespace Rook.Gh2.Reader
         public int Nesting;
         public long References = 1;
         public int NextObject;
-        public readonly Dictionary<Guid, StoredDocument> Carried = new Dictionary<Guid, StoredDocument>();
-        public readonly List<StoredDocument> Inner = new List<StoredDocument>();   // in the order of their carriers
+        public Dictionary<Guid, StoredDocument>? Carried;   // the documents its objects carry, by hash; made when the first is found
+        public List<StoredDocument>? Inner;                 // the same, in the order of their carriers
 
-        // live(D) of canonical-form.md §4, filled in phase 10.
-        public long LiveDocuments, LiveObjects, LiveNodes, LiveItems, LiveElements, LiveBytes;
+        /// <summary>Its place in the list of stored documents (pre-order).</summary>
+        public int Order;
+
+        /// <summary>
+        /// Lets go of everything but the count of references. For a document all of whose objects are checked, once
+        /// the file holds more stored documents than may be expanded: the file will be refused, so no result and no
+        /// count is made from this document, but a later object of its carrier's list may still be bound to it.
+        /// </summary>
+        public void Release()
+        {
+            Path = string.Empty;
+            Blobs = Array.Empty<int>();
+            Objects = Array.Empty<ObjectInfo>();
+            Carried = null;
+            Inner = null;
+        }
+    }
+
+    /// <summary>live(D) of canonical-form.md §4 for one stored document, filled in phase 10.</summary>
+    internal struct LiveCounts
+    {
+        public long Documents, Objects, Nodes, Items, Elements, Bytes;
     }
 
     internal struct ObjectInfo
@@ -153,19 +173,26 @@ namespace Rook.Gh2.Reader
         private readonly ExaminedTypesTable _table;
         private readonly Limits _limits;
         private readonly List<ZipEntry> _entries;
-        private readonly ZipEntry? _requirements;
-        private readonly ZipEntry? _plugins;
+        private readonly ManifestPart? _requirements;
+        private readonly ManifestPart? _plugins;
         private readonly TreeTotals _totals;
         private readonly NodeTable _t;
+        private long _documentCount;
+        private bool _tooManyDocuments;   // more stored documents than expanded_documents: the file will be refused in phase 10
 
         private readonly List<StoredDocument> _documents = new List<StoredDocument>();
+        private readonly List<StoredDocument> _open = new List<StoredDocument>();   // the documents whose objects are being checked
+        private LiveCounts _live;                                                    // live(root), filled in phase 10
         private readonly List<Visit> _visits = new List<Visit>();
         private readonly List<int> _walkNext = new List<int>();
         private readonly List<PathNode?> _walkPath = new List<PathNode?>();
         private readonly KeyedBag _bag = new KeyedBag();
         private readonly Dictionary<ExaminedType, List<int>[]> _occurrences = new Dictionary<ExaminedType, List<int>[]>();
 
-        public Inspector(ExaminedTypesTable table, Limits limits, List<ZipEntry> entries, ZipEntry document, ZipEntry? requirements, ZipEntry? plugins, TreeTotals totals)
+        /// <param name="document">Document.root, parsed; the totals are those of all node entries.</param>
+        /// <param name="requirements">What phase 9 made of Requirements.root; null when the archive has none.</param>
+        /// <param name="plugins">What phase 9 made of Plugins.txt; null when the archive has none.</param>
+        public Inspector(ExaminedTypesTable table, Limits limits, List<ZipEntry> entries, NodeTable document, TreeTotals totals, ManifestPart? requirements, ManifestPart? plugins)
         {
             _table = table;
             _limits = limits;
@@ -173,50 +200,45 @@ namespace Rook.Gh2.Reader
             _requirements = requirements;
             _plugins = plugins;
             _totals = totals;
-            _t = document.Tree!;
+            _t = document;
         }
 
         private static string Text(ReadOnlySpan<byte> utf8) => Encoding.UTF8.GetString(utf8);
 
-        private List<int>? _requirementPlugins;
-        private List<PluginLine>? _pluginLines;
+        private static readonly List<StoredDocument> NoDocuments = new List<StoredDocument>();
+
         private StoredCounts _stored;
 
-        /// <summary>Phases 8, 9 and 10 up to the expanded limits. The size of the output is judged while it is written.</summary>
-        public void Check()
-        {
-            CheckDocuments();                              // phase 8
-            _requirementPlugins = CheckRequirements();     // phase 9
-            _pluginLines = CheckPluginsTxt();
-            CheckWork(out _stored);                        // phase 10
-        }
+        /// <summary>Phase 10 up to the expanded limits. The size of the output is judged while it is written.</summary>
+        public void CheckWork() => CheckWork(out _stored);
 
-        /// <summary>A first size for the output buffer: it grows if the result is longer.</summary>
-        public long OutputGuess => 4096 + _stored.Objects * 260;
-
-        /// <summary>Writes the inspection result. May be called more than once after <see cref="Check"/>: it changes nothing.</summary>
+        /// <summary>
+        /// Writes the inspection result. May be called more than once after <see cref="CheckDocuments"/> and
+        /// <see cref="CheckWork()"/>: it changes nothing.
+        /// </summary>
         public void Write(CanonWriter w, byte[] fileHash, int fileLength, byte[] versionBytes) =>
-            WriteResult(w, fileHash, fileLength, versionBytes, _requirementPlugins, _pluginLines, _stored);
+            WriteResult(w, fileHash, fileLength, versionBytes, _stored);
 
         // ------------------------------------------------------------------ phase 8: documents and objects
 
-        private void CheckDocuments()
+        public void CheckDocuments()
         {
             // D-1: Document.root holds one node named Document.
-            if (!_t.NameIs(0, "Document"u8) || _t.Nodes[0].Index != -1) throw Refuse.ObjectMalformed(-1, string.Empty);
-            var open = new List<StoredDocument> { OpenDocument(0, string.Empty, 0) };
-            while (open.Count > 0)
+            if (!_t.NameIs(0, "Document"u8) || _t.Index(0) != -1) throw Refuse.ObjectMalformed(-1, string.Empty);
+            _open.Add(OpenDocument(0, string.Empty, 0));
+            while (_open.Count > 0)
             {
-                StoredDocument doc = open[open.Count - 1];
+                StoredDocument doc = _open[_open.Count - 1];
                 if (doc.NextObject == doc.Blobs.Length)
                 {
-                    open.RemoveAt(open.Count - 1);
+                    _open.RemoveAt(_open.Count - 1);
+                    if (_tooManyDocuments) doc.Release();
                     continue;
                 }
                 int k = doc.NextObject++;
                 // An inner document is checked completely before the next object of its carrier's document.
                 StoredDocument? inner = CheckObject(doc, k);
-                if (inner != null) open.Add(inner);
+                if (inner != null) _open.Add(inner);
             }
         }
 
@@ -226,42 +248,51 @@ namespace Rook.Gh2.Reader
             // D-2: exactly one child named Objects.
             int objects = -1;
             int named = 0;
-            int end = _t.Nodes[docNode].Next;
-            for (int child = docNode + 1; child < end; child = _t.Nodes[child].Next)
+            int end = _t.Next(docNode);
+            for (int child = docNode + 1; child < end; child = _t.Next(child))
             {
                 if (!_t.NameIs(child, "Objects"u8)) continue;
                 named++;
                 objects = child;
             }
-            if (named != 1 || _t.Nodes[objects].Index != -1) throw Refuse.ObjectMalformed(-1, path);
+            if (named != 1 || _t.Index(objects) != -1) throw Refuse.ObjectMalformed(-1, path);
 
             // D-3: exactly one item, No, an Integer32 that is not negative; exactly No children, blob[0], blob[1], ...
-            NodeRec list = _t.Nodes[objects];
-            if (list.ItemCount != 1) throw Refuse.ObjectMalformed(-1, path);
+            if (_t.ItemCount(objects) != 1) throw Refuse.ObjectMalformed(-1, path);
             ItemReader items = _t.Items(objects);
             items.MoveNext();
             if (!items.NameIs("No"u8) || items.Index != -1 || items.Code != Wire.Integer32) throw Refuse.ObjectMalformed(-1, path);
             int no = Wire.Int32(_t.Data, items.ValueOff);
-            if (no < 0 || list.ChildCount != no) throw Refuse.ObjectMalformed(-1, path);
+            if (no < 0 || _t.ChildCount(objects) != no) throw Refuse.ObjectMalformed(-1, path);
             var blobs = new int[no];
             int blob = objects + 1;
             for (int k = 0; k < no; k++)
             {
                 // Every breach of D-3 reports object index -1, also a blob that is not the one its position calls for.
-                if (!_t.NameIs(blob, "blob"u8) || _t.Nodes[blob].Index != k) throw Refuse.ObjectMalformed(-1, path);
+                if (!_t.NameIs(blob, "blob"u8) || _t.Index(blob) != k) throw Refuse.ObjectMalformed(-1, path);
                 blobs[k] = blob;
-                blob = _t.Nodes[blob].Next;
+                blob = _t.Next(blob);
             }
 
+            // Every stored document is expanded at least once, so a file with more of them than expanded_documents
+            // will be refused in phase 10 (if nothing refuses it before). From then on nothing is kept for a result
+            // that will not be made: no list of the documents, and no record of their objects.
+            _documentCount++;
+            if (_documentCount > _limits.ExpandedDocuments && !_tooManyDocuments)
+            {
+                _tooManyDocuments = true;
+                foreach (StoredDocument above in _open) above.Objects = Array.Empty<ObjectInfo>();
+            }
             var doc = new StoredDocument
             {
                 Path = path,
                 DocNode = docNode,
                 Blobs = blobs,
-                Objects = new ObjectInfo[no],
+                Objects = _tooManyDocuments ? Array.Empty<ObjectInfo>() : new ObjectInfo[no],
                 Nesting = nesting,
+                Order = _documents.Count,
             };
-            _documents.Add(doc);
+            if (!_tooManyDocuments) _documents.Add(doc);
             return doc;
         }
 
@@ -271,9 +302,9 @@ namespace Rook.Gh2.Reader
             int blob = doc.Blobs[k];
 
             // Step 1. D-4: a blob has exactly one child, named obj.
-            if (_t.Nodes[blob].ChildCount != 1) throw Refuse.ObjectMalformed(k, doc.Path);
+            if (_t.ChildCount(blob) != 1) throw Refuse.ObjectMalformed(k, doc.Path);
             int obj = blob + 1;
-            if (!_t.NameIs(obj, "obj"u8) || _t.Nodes[obj].Index != -1) throw Refuse.ObjectMalformed(k, doc.Path);
+            if (!_t.NameIs(obj, "obj"u8) || _t.Index(obj) != -1) throw Refuse.ObjectMalformed(k, doc.Path);
 
             // D-5: exactly one item __ioid and one item id, both Guid128, not arrays.
             int ioids = 0, ids = 0, ioidOff = 0, idOff = 0;
@@ -299,7 +330,7 @@ namespace Rook.Gh2.Reader
             var typeId = new Guid(_t.Data.AsSpan(ioidOff, 16));
             var instanceId = new Guid(_t.Data.AsSpan(idOff, 16));
             ExaminedType? type = _table.Find(typeId);
-            doc.Objects[k] = new ObjectInfo { Obj = obj, TypeId = typeId, InstanceId = instanceId, Type = type };
+            if (!_tooManyDocuments) doc.Objects[k] = new ObjectInfo { Obj = obj, TypeId = typeId, InstanceId = instanceId, Type = type };
 
             if (type != null)
             {
@@ -322,7 +353,7 @@ namespace Rook.Gh2.Reader
             _visits.Clear();
             _walkNext.Clear();
             _walkPath.Clear();
-            int end = _t.Nodes[blob].Next;
+            int end = _t.Next(blob);
             int i = blob;
             while (i < end)
             {
@@ -339,15 +370,15 @@ namespace Rook.Gh2.Reader
                 }
                 else if (parentPath != null)
                 {
-                    parentPath.Children.TryGetValue((Text(_t.Name(i)), _t.Nodes[i].Index >= 0), out path);
+                    parentPath.Children.TryGetValue((Text(_t.Name(i)), _t.Index(i) >= 0), out path);
                 }
                 if (path != null && path.Traversed)
                 {
-                    i = _t.Nodes[i].Next;
+                    i = _t.Next(i);
                     continue;
                 }
                 _visits.Add(new Visit { Node = i, Path = path, ParentPath = parentPath });
-                _walkNext.Add(_t.Nodes[i].Next);
+                _walkNext.Add(_t.Next(i));
                 _walkPath.Add(path);
                 i++;
             }
@@ -428,7 +459,7 @@ namespace Rook.Gh2.Reader
                 {
                     // An unlisted child is named once and not descended into.
                     string parent = visit.ParentPath == null ? string.Empty : visit.ParentPath.Text;
-                    string field = parent + "/" + Text(_t.Name(visit.Node)) + (_t.Nodes[visit.Node].Index >= 0 ? "[*]" : string.Empty) + " (child)";
+                    string field = parent + "/" + Text(_t.Name(visit.Node)) + (_t.Index(visit.Node) >= 0 ? "[*]" : string.Empty) + " (child)";
                     throw Refuse.ExaminedFieldUnexpected(k, doc.Path, field);
                 }
                 occurrences[path.Id].Add(visit.Node);
@@ -482,9 +513,9 @@ namespace Rook.Gh2.Reader
 
         private bool HasChild(int parent, PathNode child)
         {
-            int end = _t.Nodes[parent].Next;
-            for (int node = parent + 1; node < end; node = _t.Nodes[node].Next)
-                if ((_t.Nodes[node].Index >= 0) == child.SegmentIndexed && _t.NameIs(node, child.SegmentUtf8)) return true;
+            int end = _t.Next(parent);
+            for (int node = parent + 1; node < end; node = _t.Next(node))
+                if ((_t.Index(node) >= 0) == child.SegmentIndexed && _t.NameIs(node, child.SegmentUtf8)) return true;
             return false;
         }
 
@@ -518,8 +549,8 @@ namespace Rook.Gh2.Reader
                 hashOff = items.ValueOff;
             }
             int inners = 0, innerNode = -1;
-            int end = _t.Nodes[obj].Next;
-            for (int child = obj + 1; child < end; child = _t.Nodes[child].Next)
+            int end = _t.Next(obj);
+            for (int child = obj + 1; child < end; child = _t.Next(child))
             {
                 if (!_t.NameIs(child, "InnerDocument"u8)) continue;
                 inners++;
@@ -529,7 +560,7 @@ namespace Rook.Gh2.Reader
 
             // C-1: a Guid128 hash, and at most one child InnerDocument; never the child without the hash.
             if (hashes != 1 || !hashGood) throw Refuse.ObjectMalformed(k, doc.Path);
-            if (inners > 1 || (inners == 1 && _t.Nodes[innerNode].Index != -1)) throw Refuse.ObjectMalformed(k, doc.Path);
+            if (inners > 1 || (inners == 1 && _t.Index(innerNode) != -1)) throw Refuse.ObjectMalformed(k, doc.Path);
             var hash = new Guid(_t.Data.AsSpan(hashOff, 16));
 
             if (inners == 1)
@@ -538,24 +569,30 @@ namespace Rook.Gh2.Reader
                 // carried in this list), C-6 with the carrier counted as the first reference, and only then its document.
                 int nesting = doc.Nesting + 1;
                 if (nesting > _limits.ClusterNesting) throw Refuse.ClusterNestingTooDeep(_limits.ClusterNesting);
-                if (doc.Carried.ContainsKey(hash)) throw Refuse.SharedReferenceAmbiguous(k, doc.Path);
+                if (doc.Carried != null && doc.Carried.ContainsKey(hash)) throw Refuse.SharedReferenceAmbiguous(k, doc.Path);
                 if (1 > _limits.SharedReferences) throw Refuse.TooManySharedReferences(_limits.SharedReferences);
                 StoredDocument inner = OpenDocument(innerNode, doc.Path + "/" + k.ToString(System.Globalization.CultureInfo.InvariantCulture), nesting);
-                doc.Carried.Add(hash, inner);
-                doc.Inner.Add(inner);
-                doc.Objects[k].Inner = inner;
-                doc.Objects[k].Stored = true;
+                (doc.Carried ??= new Dictionary<Guid, StoredDocument>()).Add(hash, inner);
+                if (!_tooManyDocuments)
+                {
+                    (doc.Inner ??= new List<StoredDocument>()).Add(inner);
+                    doc.Objects[k].Inner = inner;
+                    doc.Objects[k].Stored = true;
+                }
                 return inner;
             }
 
             // At a bound object: C-3, then C-6.
             // C-3: the object is bound to the document an earlier object of the same Objects list carries under this hash.
-            if (doc.Carried.TryGetValue(hash, out StoredDocument? target))
+            if (doc.Carried != null && doc.Carried.TryGetValue(hash, out StoredDocument? target))
             {
                 target.References++;
                 if (target.References > _limits.SharedReferences) throw Refuse.TooManySharedReferences(_limits.SharedReferences);
-                doc.Objects[k].Inner = target;
-                doc.Objects[k].Stored = false;
+                if (!_tooManyDocuments)
+                {
+                    doc.Objects[k].Inner = target;
+                    doc.Objects[k].Stored = false;
+                }
                 return null;
             }
             for (int later = k + 1; later < doc.Blobs.Length; later++)
@@ -563,196 +600,46 @@ namespace Rook.Gh2.Reader
             throw Refuse.SharedReferenceUnresolved(k, doc.Path);
         }
 
-        /// <summary>True when a later blob of the list holds an obj with this hash and a child InnerDocument.</summary>
+        /// <summary>
+        /// True when the blob is a later carrier of the hash (format description §7, revision 3): among its children
+        /// exactly one is named obj, without an index; that obj has exactly one item named InnerDocumentHash, without
+        /// an index, a Guid128 that is not an array, equal to the hash; and exactly one child named InnerDocument,
+        /// without an index. An indexed namesake of any of the three makes the blob no carrier; the blob's other
+        /// children do not matter, and nothing else about the object is judged here.
+        /// </summary>
         private bool CarriesHash(int blob, Guid hash)
         {
-            if (_t.Nodes[blob].ChildCount != 1) return false;
-            int obj = blob + 1;
-            if (!_t.NameIs(obj, "obj"u8) || _t.Nodes[obj].Index != -1) return false;
-            bool same = false;
+            int obj = -1;
+            int end = _t.Next(blob);
+            for (int child = blob + 1; child < end; child = _t.Next(child))
+            {
+                if (!_t.NameIs(child, "obj"u8)) continue;
+                if (_t.Index(child) != -1 || obj >= 0) return false;
+                obj = child;
+            }
+            if (obj < 0) return false;
+
+            bool found = false;
             ItemReader items = _t.Items(obj);
             while (items.MoveNext())
             {
-                if (items.NameIs("InnerDocumentHash"u8) && items.Index == -1 && items.Code == Wire.Guid128 &&
-                    new Guid(_t.Data.AsSpan(items.ValueOff, 16)) == hash) same = true;
+                if (!items.NameIs("InnerDocumentHash"u8)) continue;
+                if (items.Index != -1 || found) return false;
+                if (items.Code != Wire.Guid128 || new Guid(_t.Data.AsSpan(items.ValueOff, 16)) != hash) return false;
+                found = true;
             }
-            if (!same) return false;
-            int end = _t.Nodes[obj].Next;
-            for (int child = obj + 1; child < end; child = _t.Nodes[child].Next)
-                if (_t.NameIs(child, "InnerDocument"u8)) return true;
-            return false;
-        }
+            if (!found) return false;
 
-        // ------------------------------------------------------------------ phase 9: manifests
-
-        /// <summary>Requirements.root (format description §8); returns its plugin nodes, or null when the entry is absent.</summary>
-        private List<int>? CheckRequirements()
-        {
-            if (_requirements == null) return null;
-            NodeTable t = _requirements.Tree!;
-            const string entry = "Requirements.root";
-
-            // One node Requirements with exactly one item count and exactly count children plugin[0], plugin[1], ...
-            if (!t.NameIs(0, "Requirements"u8) || t.Nodes[0].Index != -1 || t.Nodes[0].ItemCount != 1) throw Refuse.ManifestMalformed(entry);
-            ItemReader items = t.Items(0);
-            items.MoveNext();
-            if (!items.NameIs("count"u8) || items.Index != -1 || items.Code != Wire.Integer32) throw Refuse.ManifestMalformed(entry);
-            int count = Wire.Int32(t.Data, items.ValueOff);
-            if (count < 0 || t.Nodes[0].ChildCount != count) throw Refuse.ManifestMalformed(entry);
-
-            var plugins = new List<int>();
-            int node = 1;
-            for (int k = 0; k < count; k++)
+            bool carried = false;
+            end = _t.Next(obj);
+            for (int child = obj + 1; child < end; child = _t.Next(child))
             {
-                NodeRec plugin = t.Nodes[node];
-                if (!t.NameIs(node, "plugin"u8) || plugin.Index != k || plugin.ChildCount != 0 || plugin.ItemCount != 5) throw Refuse.ManifestMalformed(entry);
-                // Exactly five items; in the order of the file they are core, id, name, objects, version.
-                ItemReader fields = t.Items(node);
-                if (!Next(ref fields, "core"u8, Wire.Boolean) ||
-                    !Next(ref fields, "id"u8, Wire.Guid128) ||
-                    !Next(ref fields, "name"u8, Wire.String) ||
-                    !Next(ref fields, "objects"u8, -Wire.Guid128) ||
-                    !Next(ref fields, "version"u8, Wire.Version))
-                {
-                    throw Refuse.ManifestMalformed(entry);
-                }
-                plugins.Add(node);
-                node = plugin.Next;
+                if (!_t.NameIs(child, "InnerDocument"u8)) continue;
+                if (_t.Index(child) != -1 || carried) return false;
+                carried = true;
             }
-            return plugins;
+            return carried;
         }
-
-        private static bool Next(ref ItemReader items, ReadOnlySpan<byte> name, int code) =>
-            items.MoveNext() && items.NameIs(name) && items.Index == -1 && items.Code == code;
-
-        private sealed class PluginLine
-        {
-            public string Id = string.Empty;
-            public string IdText = string.Empty;
-            public byte[] Name = Array.Empty<byte>();
-            public string Version = string.Empty;
-        }
-
-        /// <summary>Plugins.txt (format description §8); returns its lines, or null when the entry is absent.</summary>
-        private List<PluginLine>? CheckPluginsTxt()
-        {
-            if (_plugins == null) return null;
-            const string entry = "Plugins.txt";
-            ReadOnlySpan<byte> text = _plugins.Bytes!;
-            if (!Wire.IsValidUtf8(text)) throw Refuse.ManifestMalformed(entry);
-
-            var lines = new List<PluginLine>();
-            int start = 0;
-            while (start < text.Length)
-            {
-                int lf = text.Slice(start).IndexOf((byte)'\n');
-                int end = lf < 0 ? text.Length : start + lf;
-                ReadOnlySpan<byte> line = text.Slice(start, end - start);
-                start = lf < 0 ? text.Length : end + 1;
-                // A line ends with CR LF or LF.
-                if (lf >= 0 && line.Length > 0 && line[line.Length - 1] == (byte)'\r') line = line.Slice(0, line.Length - 1);
-                if (IsBlank(line)) continue;
-                PluginLine? parsed = ParsePluginLine(line);
-                if (parsed == null) throw Refuse.ManifestMalformed(entry);
-                lines.Add(parsed);
-            }
-            return lines;
-        }
-
-        private static bool IsBlank(ReadOnlySpan<byte> line)
-        {
-            foreach (byte b in line)
-                if (b != (byte)' ') return false;
-            return true;
-        }
-
-        private static bool IsHex(byte b) => (b >= (byte)'0' && b <= (byte)'9') || (b >= (byte)'a' && b <= (byte)'f') || (b >= (byte)'A' && b <= (byte)'F');
-
-        /// <summary>id token, spaces, (version), spaces, "name", then nothing but spaces. Null when the line does not fit.</summary>
-        private static PluginLine? ParsePluginLine(ReadOnlySpan<byte> line)
-        {
-            // A carriage return that does not end the line is not part of any element of a line.
-            if (line.IndexOf((byte)'\r') >= 0) return null;
-
-            // The id token: STANDARD or eight hexadecimal digits, then the remaining 27 characters of a GUID's text form.
-            if (line.Length < 36) return null;
-            ReadOnlySpan<byte> token = line.Slice(0, 36);
-            bool standard = token.Slice(0, 8).SequenceEqual("STANDARD"u8);
-            for (int i = 0; i < 36; i++)
-            {
-                byte b = token[i];
-                if (i == 8 || i == 13 || i == 18 || i == 23)
-                {
-                    if (b != (byte)'-') return null;
-                }
-                else if (i < 8 && standard)
-                {
-                    continue;
-                }
-                else if (!IsHex(b))
-                {
-                    return null;
-                }
-            }
-
-            int p = 36;
-            int spaces = 0;
-            while (p < line.Length && line[p] == (byte)' ') { p++; spaces++; }
-            if (spaces == 0) return null;
-
-            // ( one to four decimal numbers joined by dots )
-            if (p >= line.Length || line[p] != (byte)'(') return null;
-            p++;
-            int versionStart = p;
-            int numbers = 0;
-            while (true)
-            {
-                int digits = 0;
-                while (p < line.Length && line[p] >= (byte)'0' && line[p] <= (byte)'9') { p++; digits++; }
-                if (digits == 0) return null;
-                numbers++;
-                if (p < line.Length && line[p] == (byte)'.')
-                {
-                    p++;
-                    continue;
-                }
-                break;
-            }
-            if (numbers > 4) return null;
-            int versionEnd = p;
-            if (p >= line.Length || line[p] != (byte)')') return null;
-            p++;
-
-            spaces = 0;
-            while (p < line.Length && line[p] == (byte)' ') { p++; spaces++; }
-            if (spaces == 0) return null;
-
-            // " a name without " "
-            if (p >= line.Length || line[p] != (byte)'"') return null;
-            p++;
-            int nameStart = p;
-            while (p < line.Length && line[p] != (byte)'"') p++;
-            if (p >= line.Length) return null;
-            int nameEnd = p;
-            if (nameEnd == nameStart) return null;
-            p++;
-            while (p < line.Length)
-            {
-                if (line[p] != (byte)' ') return null;
-                p++;
-            }
-
-            string idText = Encoding.ASCII.GetString(token);
-            string id = (standard ? "00000000" + idText.Substring(8) : idText).ToLowerInvariant();
-            return new PluginLine
-            {
-                Id = id,
-                IdText = idText,
-                Name = line.Slice(nameStart, nameEnd - nameStart).ToArray(),
-                Version = Encoding.ASCII.GetString(line.Slice(versionStart, versionEnd - versionStart)),
-            };
-        }
-
         // ------------------------------------------------------------------ phase 10: work
 
         private struct StoredCounts
@@ -782,21 +669,25 @@ namespace Rook.Gh2.Reader
             stored.Items = _totals.Items;
             stored.Elements = _totals.Elements;
             foreach (ZipEntry entry in _entries)
-                if (entry.IsNodeEntry) stored.Bytes += entry.Bytes!.Length;
+                if (entry.IsNodeEntry) stored.Bytes += entry.UncompressedSize;
 
             if (stored.Nodes + stored.Items + stored.Elements > _limits.TotalWork)
                 throw Refuse.WorkLimitExceeded("total_work", _limits.TotalWork);
 
+            // live(root) counts every stored document at least once: more of them than the limit is more than the limit.
+            if (_tooManyDocuments) throw Refuse.WorkLimitExceeded("expanded_documents", _limits.ExpandedDocuments);
+
             // live(D) = own(D) + the sum of live(I) over every object of D bound to a stored inner document I.
             // Documents are in pre-order, so every inner document comes after the one that holds it.
+            var live = new LiveCounts[_documents.Count];
             for (int i = _documents.Count - 1; i >= 0; i--)
             {
                 StoredDocument doc = _documents[i];
-                NodeRec node = _t.Nodes[doc.DocNode];
-                long nodes = node.Next - doc.DocNode;
-                long items = _t.ItemsBefore(node.Next) - node.ItemsBefore;
-                long elements = _t.ElementsBefore(node.Next) - node.ElementsBefore;
-                long bytes = node.End - node.Start;
+                int after = _t.Next(doc.DocNode);
+                long nodes = after - doc.DocNode;
+                long items = _t.ItemsBefore(after) - _t.ItemsBefore(doc.DocNode);
+                long elements = _t.ElementsBefore(after) - _t.ElementsBefore(doc.DocNode);
+                long bytes = _t.End(doc.DocNode) - _t.Start(doc.DocNode);
                 if (i == 0)
                 {
                     // The root's own part is everything in all node entries except the stored inner documents.
@@ -805,42 +696,38 @@ namespace Rook.Gh2.Reader
                     elements = stored.Elements;
                     bytes = stored.Bytes;
                 }
-                foreach (StoredDocument inner in doc.Inner)
+                foreach (StoredDocument inner in doc.Inner ?? NoDocuments)
                 {
-                    NodeRec innerNode = _t.Nodes[inner.DocNode];
-                    nodes -= innerNode.Next - inner.DocNode;
-                    items -= _t.ItemsBefore(innerNode.Next) - innerNode.ItemsBefore;
-                    elements -= _t.ElementsBefore(innerNode.Next) - innerNode.ElementsBefore;
-                    bytes -= innerNode.End - innerNode.Start;
+                    int afterInner = _t.Next(inner.DocNode);
+                    nodes -= afterInner - inner.DocNode;
+                    items -= _t.ItemsBefore(afterInner) - _t.ItemsBefore(inner.DocNode);
+                    elements -= _t.ElementsBefore(afterInner) - _t.ElementsBefore(inner.DocNode);
+                    bytes -= _t.End(inner.DocNode) - _t.Start(inner.DocNode);
                 }
                 long documents = 1;
                 long objects = doc.Blobs.Length;
-                foreach (StoredDocument inner in doc.Inner)
+                foreach (StoredDocument inner in doc.Inner ?? NoDocuments)
                 {
-                    documents = Add(documents, Times(inner.References, inner.LiveDocuments));
-                    objects = Add(objects, Times(inner.References, inner.LiveObjects));
-                    nodes = Add(nodes, Times(inner.References, inner.LiveNodes));
-                    items = Add(items, Times(inner.References, inner.LiveItems));
-                    elements = Add(elements, Times(inner.References, inner.LiveElements));
-                    bytes = Add(bytes, Times(inner.References, inner.LiveBytes));
+                    LiveCounts of = live[inner.Order];
+                    documents = Add(documents, Times(inner.References, of.Documents));
+                    objects = Add(objects, Times(inner.References, of.Objects));
+                    nodes = Add(nodes, Times(inner.References, of.Nodes));
+                    items = Add(items, Times(inner.References, of.Items));
+                    elements = Add(elements, Times(inner.References, of.Elements));
+                    bytes = Add(bytes, Times(inner.References, of.Bytes));
                 }
-                doc.LiveDocuments = documents;
-                doc.LiveObjects = objects;
-                doc.LiveNodes = nodes;
-                doc.LiveItems = items;
-                doc.LiveElements = elements;
-                doc.LiveBytes = bytes;
+                live[i] = new LiveCounts { Documents = documents, Objects = objects, Nodes = nodes, Items = items, Elements = elements, Bytes = bytes };
             }
 
-            StoredDocument root = _documents[0];
-            if (root.LiveDocuments > _limits.ExpandedDocuments) throw Refuse.WorkLimitExceeded("expanded_documents", _limits.ExpandedDocuments);
-            if (root.LiveObjects > _limits.ExpandedObjects) throw Refuse.WorkLimitExceeded("expanded_objects", _limits.ExpandedObjects);
-            if (root.LiveBytes > _limits.ExpandedBytes) throw Refuse.WorkLimitExceeded("expanded_bytes", _limits.ExpandedBytes);
+            _live = live[0];
+            if (_live.Documents > _limits.ExpandedDocuments) throw Refuse.WorkLimitExceeded("expanded_documents", _limits.ExpandedDocuments);
+            if (_live.Objects > _limits.ExpandedObjects) throw Refuse.WorkLimitExceeded("expanded_objects", _limits.ExpandedObjects);
+            if (_live.Bytes > _limits.ExpandedBytes) throw Refuse.WorkLimitExceeded("expanded_bytes", _limits.ExpandedBytes);
         }
 
         // ------------------------------------------------------------------ the result
 
-        private void WriteResult(CanonWriter w, byte[] fileHash, int fileLength, byte[] versionBytes, List<int>? requirementPlugins, List<PluginLine>? pluginLines, StoredCounts stored)
+        private void WriteResult(CanonWriter w, byte[] fileHash, int fileLength, byte[] versionBytes, StoredCounts stored)
         {
 
             // "archive"
@@ -901,74 +788,16 @@ namespace Rook.Gh2.Reader
 
             // "manifests"
             w.Raw(",\"manifests\":{\"agree\":"u8);
-            bool both = requirementPlugins != null && pluginLines != null;
-            if (!both) w.Null(); else w.Bool(SameIds(requirementPlugins!, pluginLines!));
+            // Each manifest's array was made when the manifest was read (phase 9); here it is copied.
+            bool both = _requirements != null && _plugins != null;
+            if (!both) w.Null(); else w.Bool(_requirements!.Ids!.SetEquals(_plugins!.Ids!));
             w.Raw(",\"both_present\":"u8);
             w.Bool(both);
             w.Raw(",\"plugins_txt\":"u8);
-            if (pluginLines == null)
-            {
-                w.Null();
-            }
-            else
-            {
-                w.Raw((byte)'[');
-                for (int i = 0; i < pluginLines.Count; i++)
-                {
-                    PluginLine line = pluginLines[i];
-                    if (i > 0) w.Raw((byte)',');
-                    w.Raw("{\"id\":"u8);
-                    w.String(line.Id);
-                    w.Raw(",\"id_text\":"u8);
-                    w.String(line.IdText);
-                    w.Raw(",\"name\":"u8);
-                    w.StringUtf8(line.Name);
-                    w.Raw(",\"version\":"u8);
-                    w.String(line.Version);
-                    w.Raw((byte)'}');
-                }
-                w.Raw((byte)']');
-            }
+            if (_plugins == null) w.Null(); else _plugins.WriteTo(w);
             w.Raw(",\"requirements\":"u8);
-            if (requirementPlugins == null)
-            {
-                w.Null();
-            }
-            else
-            {
-                NodeTable t = _requirements!.Tree!;
-                w.Raw((byte)'[');
-                for (int i = 0; i < requirementPlugins.Count; i++)
-                {
-                    if (i > 0) w.Raw((byte)',');
-                    ItemReader fields = t.Items(requirementPlugins[i]);
-                    fields.MoveNext();
-                    w.Raw("{\"core\":"u8);
-                    w.Bool(t.Data[fields.ValueOff] != 0);
-                    fields.MoveNext();
-                    w.Raw(",\"id\":"u8);
-                    TreeValue.WriteGuid(w, t.Data.AsSpan(fields.ValueOff, 16));
-                    fields.MoveNext();
-                    w.Raw(",\"name\":"u8);
-                    int p = fields.ValueOff;
-                    TreeValue.WriteSingle(w, Wire.String, t.Data, ref p);
-                    fields.MoveNext();
-                    // "objects" is an array of the result: always listed in full.
-                    w.Raw(",\"objects\":["u8);
-                    for (int g = 0; g < fields.Count; g++)
-                    {
-                        if (g > 0) w.Raw((byte)',');
-                        TreeValue.WriteGuid(w, t.Data.AsSpan(fields.ValueOff + 16 * g, 16));
-                    }
-                    fields.MoveNext();
-                    w.Raw("],\"version\":"u8);
-                    TreeValue.WriteVersion(w, t.Data.AsSpan(fields.ValueOff, 16));
-                    w.Raw((byte)'}');
-                }
-                w.Raw((byte)']');
-            }
+            if (_requirements == null) w.Null(); else _requirements.WriteTo(w);
             w.Raw((byte)'}');
-
             // "objects": grouped by document in the order of "documents", by index within a document.
             w.Raw(",\"objects\":["u8);
             first = true;
@@ -1027,9 +856,8 @@ namespace Rook.Gh2.Reader
             }
 
             // "work"
-            StoredDocument root = _documents[0];
             w.Raw("],\"work\":{\"expanded\":"u8);
-            WriteCounts(w, root.LiveBytes, root.LiveDocuments, root.LiveElements, root.LiveItems, root.LiveNodes, root.LiveObjects);
+            WriteCounts(w, _live.Bytes, _live.Documents, _live.Elements, _live.Items, _live.Nodes, _live.Objects);
             w.Raw(",\"stored\":"u8);
             WriteCounts(w, stored.Bytes, stored.Documents, stored.Elements, stored.Items, stored.Nodes, stored.Objects);
             w.Raw("}}"u8);
@@ -1057,23 +885,6 @@ namespace Rook.Gh2.Reader
             Span<byte> stored = stackalloc byte[16];
             value.TryWriteBytes(stored);
             TreeValue.WriteGuid(w, stored);
-        }
-
-        /// <summary>True exactly when the set of ids of Requirements.root equals the set of ids of Plugins.txt.</summary>
-        private bool SameIds(List<int> requirementPlugins, List<PluginLine> pluginLines)
-        {
-            NodeTable t = _requirements!.Tree!;
-            var a = new HashSet<string>(StringComparer.Ordinal);
-            foreach (int node in requirementPlugins)
-            {
-                ItemReader fields = t.Items(node);
-                fields.MoveNext();
-                fields.MoveNext();
-                a.Add(new Guid(t.Data.AsSpan(fields.ValueOff, 16)).ToString("D"));
-            }
-            var b = new HashSet<string>(StringComparer.Ordinal);
-            foreach (PluginLine line in pluginLines) b.Add(line.Id);
-            return a.SetEquals(b);
         }
 
         // ------------------------------------------------------------------ "declared"
@@ -1173,9 +984,9 @@ namespace Rook.Gh2.Reader
         /// <summary>Reads the keyed bag obj/CustomValues; false when the obj has none.</summary>
         private bool ReadObjectBag(int obj)
         {
-            int end = _t.Nodes[obj].Next;
-            for (int child = obj + 1; child < end; child = _t.Nodes[child].Next)
-                if (_t.Nodes[child].Index == -1 && IsBag(child)) return _bag.TryRead(_t, child);
+            int end = _t.Next(obj);
+            for (int child = obj + 1; child < end; child = _t.Next(child))
+                if (_t.Index(child) == -1 && IsBag(child)) return _bag.TryRead(_t, child);
             return false;
         }
 

@@ -249,22 +249,20 @@ namespace Rook.Gh2.Reader
             w.Raw((byte)'}');
         }
 
-        /// <summary>SHA-256 over the elements' canonical JSON texts joined by one line feed, none after the last.</summary>
+        /// <summary>
+        /// SHA-256 over the elements' canonical JSON texts joined by one line feed, none after the last. The texts go
+        /// into the hash as they are produced, through a buffer of a fixed size: none of them is held, however long.
+        /// </summary>
         private static void Digest(int code, int count, ReadOnlySpan<byte> d, int pos, Span<byte> hash32)
         {
             using IncrementalHash sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            var scratch = new CanonWriter(4096);
+            var texts = new CanonWriter(new HashSink(sha), long.MaxValue, 4096);
             for (int i = 0; i < count; i++)
             {
-                if (i > 0) scratch.Raw((byte)'\n');
-                WriteSingle(scratch, code, d, ref pos);
-                if (scratch.Length >= 65536)
-                {
-                    sha.AppendData(scratch.Written);
-                    scratch.Reset();
-                }
+                if (i > 0) texts.Raw((byte)'\n');
+                WriteSingle(texts, code, d, ref pos);
             }
-            sha.AppendData(scratch.Written);
+            texts.Finish();
             sha.GetHashAndReset(hash32);
         }
 
@@ -301,44 +299,51 @@ namespace Rook.Gh2.Reader
     /// <summary>Writes the tree form of an archive (contract/canonical-form.md §3) from entries that passed phases 1 to 7.</summary>
     internal static class TreeEmitter
     {
-        public static void WriteNodeEntry(CanonWriter w, NodeTable table)
+        /// <summary>
+        /// Writes the node n of a node entry that passed phase 7, straight from its bytes (the first
+        /// <paramref name="length"/> of <paramref name="data"/>): nothing is kept but two numbers per level of nesting.
+        /// </summary>
+        public static void WriteNodeEntry(CanonWriter w, byte[] data, int length)
         {
-            // Nodes are in file order: a node, then its children. Each open node waits on a stack for its "nodes" list to end.
-            var open = new List<int>();          // table index after the open node's subtree
-            var hasChild = new List<bool>();
-            for (int i = 0; i < table.Count; i++)
+            // Nodes are in file order: a node, then its children. Each open node waits for its "nodes" list to end.
+            var childrenLeft = new List<int>();
+            var childrenInAll = new List<int>();
+            int pos = 0;
+            while (true)
             {
-                while (open.Count > 0 && i >= open[open.Count - 1])
-                {
-                    w.Raw("]}"u8);
-                    open.RemoveAt(open.Count - 1);
-                    hasChild.RemoveAt(hasChild.Count - 1);
-                }
-                if (open.Count > 0)
-                {
-                    if (hasChild[hasChild.Count - 1]) w.Raw((byte)',');
-                    hasChild[hasChild.Count - 1] = true;
-                }
+                int depth = childrenLeft.Count;
+                if (depth > 0 && childrenLeft[depth - 1] != childrenInAll[depth - 1]) w.Raw((byte)',');
 
-                NodeRec node = table.Nodes[i];
+                NodeHead head = NodeHead.Read(data, ref pos);
                 w.Raw("{\"index\":"u8);
-                w.Number(node.Index);
+                w.Number(head.Index);
                 w.Raw(",\"items\":["u8);
-                ItemReader items = table.Items(i);
+                var items = new ItemReader(data, pos, head.ItemCount);
                 bool first = true;
                 while (items.MoveNext())
                 {
                     if (!first) w.Raw((byte)',');
                     first = false;
-                    WriteItem(w, table.Data, ref items);
+                    WriteItem(w, data, ref items);
                 }
+                pos = items.Position;
                 w.Raw("],\"name\":"u8);
-                w.StringUtf8(table.Name(i));
+                w.StringUtf8(data.AsSpan(head.NameOff, head.NameLen));
                 w.Raw(",\"nodes\":["u8);
-                open.Add(node.Next);
-                hasChild.Add(false);
+                childrenLeft.Add(head.ChildCount);
+                childrenInAll.Add(head.ChildCount);
+
+                // A node whose children are all written ends; that is one child less for the node above it.
+                while (childrenLeft.Count > 0 && childrenLeft[childrenLeft.Count - 1] == 0)
+                {
+                    w.Raw("]}"u8);
+                    childrenLeft.RemoveAt(childrenLeft.Count - 1);
+                    childrenInAll.RemoveAt(childrenInAll.Count - 1);
+                    if (childrenLeft.Count > 0) childrenLeft[childrenLeft.Count - 1]--;
+                }
+                if (childrenLeft.Count == 0) break;
             }
-            for (int k = open.Count; k > 0; k--) w.Raw("]}"u8);
+            if (pos != length) throw new InvalidOperationException("the entry's nodes do not end where the entry ends");
         }
 
         private static void WriteItem(CanonWriter w, ReadOnlySpan<byte> data, ref ItemReader item)

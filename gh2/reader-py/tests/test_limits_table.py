@@ -206,7 +206,43 @@ def _broken_tables():
         change(lambda t: t["types"][0]["fields"].append(
             {"path": "obj", "name": "k", "indexed": False, "channel": "keyed-bag", "typ": [],
              "value_types": ["String"], "presence": "optional"})),
+        # cli.md of bundle v4: a value type twice in one `value_types`, a number twice in one `typ`,
+        # a path twice in `traversed_children`, a path that is both a child and a traversed child
+        change(lambda t: t["types"][0]["fields"][0].update(value_types=["String", "String"])),
+        change(lambda t: t["types"][0]["fields"][1].update(value_types=["FilePath", "String", "FilePath"])),
+        change(lambda t: t["types"][0]["children"][0]["fields"][0].update(value_types=["Float32[]", "Float32[]"])),
+        change(lambda t: t["types"][0]["children"][0]["fields"][0].update(typ=[102, 102])),
+        change(lambda t: t["types"][0]["children"][0]["fields"][0].update(typ=[1, 102, 1])),
+        change(lambda t: t["types"][0].update(traversed_children=["obj/InnerDocument", "obj/InnerDocument"])),
+        change(lambda t: t["types"][0].update(traversed_children=["obj/A", "obj/B[*]", "obj/A"])),
+        change(lambda t: t["types"][0].update(traversed_children=["obj/CustomValues"])),
+        change(lambda t: t["types"][0].update(traversed_children=["obj/InnerDocument", "obj/Parameters/in/i[*]"])),
     ]
+
+
+def test_what_is_listed_once_is_valid():
+    t = small_table()
+    # an array and a single value of one type are two value types; so are two numbers
+    t["types"][0]["fields"][0]["value_types"] = ["String", "String[]"]
+    t["types"][0]["children"][0]["fields"][0].update(typ=[102, 1], value_types=["Float32[]", "Float32"])
+    # a path and the same names with an index are two paths
+    t["types"][0]["traversed_children"] = ["obj/InnerDocument", "obj/InnerDocument[*]", "obj/CustomValues[*]"]
+    row = _table.Table(t).rows[TYPE]
+    assert row.nodes[_table.P_BLOB].store[(b"kind", False)] == frozenset([16384, -16384])
+    assert row.nodes[_table.P_OBJ + ((b"CustomValues", False),)].keys[b"Attr.Pivot"] == (
+        frozenset([-512, 512]), frozenset([102, 1]))
+    assert len(row.traversed) == 3
+
+
+@pytest.mark.parametrize("typ", [[10], [], [5, 5], "x", None, {"a": 1}, 7])
+def test_a_typ_member_on_a_store_field_is_ignored(typ):
+    t = small_table()
+    t["types"][0]["fields"][0]["typ"] = typ
+    t["types"][0]["children"][1]["fields"].append(
+        {"name": "x", "indexed": False, "channel": "store", "typ": typ, "value_types": ["String"],
+         "presence": "optional"})
+    row = _table.Table(t).rows[TYPE]
+    assert row.nodes[_table.P_BLOB].store[(b"kind", False)] == frozenset([16384])
 
 
 def test_members_a_reader_does_not_use_are_ignored():

@@ -30,13 +30,24 @@ Both readers honour exactly this. `<reader>` is `Rook.Gh2.Reader.Cli.exe` (R1) o
   the description's §3.4, with `[]` for an array) and `presence`, plus `path` (`blob` or `obj`) for a type's own field
   and `typ` for a keyed-bag field; each child `path` (beginning `obj/`), `multiplicity` and `fields`. Not valid
   (exit 2): anything missing or of another shape, an unknown kind or value type, a type, child path or field listed
-  twice, a member name that occurs twice in one object, a child whose path ends in `[*]` without `multiplicity`
-  `indexed` (or `indexed` without such a path), a keyed-bag field with `indexed` true, an empty `value_types`, an
-  empty `typ` of a keyed-bag field. Members a reader does not use (`rules`, `locations`, `left_out`, `variation`,
+  twice, a member name that occurs twice in one object (any object of the file, also inside members a reader does
+  not use; the same holds for a limits file), a child whose path ends in `[*]` without `multiplicity` `indexed` (or
+  `indexed` without such a path), a keyed-bag field with `indexed` true, an empty `value_types`, an empty `typ` of a
+  keyed-bag field, a value type listed twice in one `value_types`, a number listed twice in one `typ`, a path listed
+  twice in `traversed_children`, a path that is both a child and a traversed child. A `typ` member on a `store`
+  field is ignored. Members a reader does not use (`rules`, `locations`, `left_out`, `variation`,
   `witness`, …) are ignored. (The programmatic entry points take a parsed table and parsed limits; what only the text
   of a file shows — a member name twice, the form of a number literal — is checked by the command line.)
 - The output depends on the file's bytes, the table and the limits, and on nothing else: not on the file's name or
   location, the current directory, the time, or the machine.
+- **One reading.** A result describes one reading of the file: `archive.sha256`, `archive.size` and everything else
+  in it are computed from the same bytes. A reader takes the file's bytes once (at most `archive_bytes` + 1 of them)
+  and never goes back to the file for a second look; a file that changes while it is being inspected must not give a
+  result whose hash belongs to other bytes than the ones that were parsed.
+- **Bounded.** Acceptance runs every command in a job with 268,435,456 bytes of memory, 20 seconds and 33,554,432
+  bytes of output. Under the default limits no input may make a reader pass any of the three: it gives a result or a
+  refusal. In particular nothing whose size an input controls beyond its stored bytes is held in memory — not the
+  escaped texts of an array that is being digested, not an output that will be refused for its length.
 - A reader writes nothing but its output and never opens any file other than the three it is given.
 - A reader never starts another program and never uses the network.
 

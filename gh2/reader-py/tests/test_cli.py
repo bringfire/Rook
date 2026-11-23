@@ -190,14 +190,34 @@ def test_the_command_could_not_run_is_exit_2(files):
     key_indexed = variant("keyindexed.json", created, created.replace('"indexed": false', '"indexed": true'), ti.TABLE)
     no_types = variant("notypes.json", created, created.replace('["String"]', "[]"), ti.TABLE)
     no_typ = variant("notyp.json", created, created.replace("[10]", "[]"), ti.TABLE)
+    # bundle v4: listed twice
+    type_twice = variant("typetwice.json", created, created.replace('["String"]', '["String", "String"]'), ti.TABLE)
+    typ_twice = variant("typtwice.json", created, created.replace("[10]", "[10, 10]"), ti.TABLE)
+    walked = '"traversed_children": ["obj/InnerDocument"]'
+    traversed_twice = variant("traversedtwice.json", walked,
+                              '"traversed_children": ["obj/InnerDocument", "obj/InnerDocument"]', ti.TABLE)
+    child_and_traversed = variant("childandtraversed.json", walked,
+                                  '"traversed_children": ["obj/InnerDocument", "obj/CustomValues"]', ti.TABLE)
+    # a member name twice inside members a reader does not use, at any depth
+    deep_unused = variant("deepunused.json", '"revision": "tt"',
+                          '"revision": "tt", "rules": [{"id": "E-1", "note": {"a": 1, "a": 2}}]', ti.TABLE)
+    deep_unused_limits = variant("deepunusedlimits.json", depth,
+                                 '"node_depth": {"value": 64, "note": [{"x": 1, "x": 1}]}')
+    for args in (["inspect", g, "--table", t, "--limits", deep_unused_limits], ["tree", g, "--limits", deep_unused_limits]):
+        code, out, err = run(*args)
+        assert (code, out) == (2, b"") and _is_one_line(err), args
     for bad in (twice_in_table, twice_in_type, twice_in_child, twice_in_field, twice_unused, star_one,
-                plain_indexed, key_indexed, no_types, no_typ):
+                plain_indexed, key_indexed, no_types, no_typ, type_twice, typ_twice, traversed_twice,
+                child_and_traversed, deep_unused):
         code, out, err = run("inspect", g, "--table", bad, "--limits", l)
         assert (code, out) == (2, b""), bad.name
         assert _is_one_line(err), (bad.name, err)
     # members a reader does not use, once each, are fine
     unused = variant("unused.json", '"revision": "tt"', '"revision": "tt", "rules": [1], "gh2_build": "x"', ti.TABLE)
     assert run("inspect", g, "--table", unused, "--limits", l)[0] == 0
+    # a `typ` member on a `store` field is ignored, whatever it is
+    store_typ = variant("storetyp.json", access, access + ', "typ": [5, 5]', ti.TABLE)
+    assert run("inspect", g, "--table", store_typ, "--limits", l)[0] == 0
     # the largest value there is, and members a reader does not use, are fine
     largest = variant("largest.json", depth, '"node_depth": {"value": 9007199254740991, "note": "n", "tight": true}')
     assert run("tree", g, "--limits", largest)[0] == 0

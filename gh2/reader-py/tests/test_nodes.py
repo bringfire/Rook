@@ -356,6 +356,118 @@ def test_digest_of_texts():
     assert _nodes.digest_of_texts(_canon.jstr(e) for e in elements) == hashlib.sha256(joined.encode("utf-8")).hexdigest()
 
 
+# --- bounded: no escaped text is held (cli.md, "Bounded") ---------------------------
+
+def test_stored_bytes_are_escaped_as_the_text_is():
+    """A stored text is escaped as bytes, without decoding it; the result is the text's."""
+    import json
+    import random
+    rng = random.Random(7)
+    alphabet = [chr(c) for c in range(0x30)] + ['"', "\\", "/", "é", "€", "\U0001F600", "a", "z", "\x7f", " "]
+    for _ in range(400):
+        text = "".join(rng.choice(alphabet) for _ in range(rng.randrange(0, 120)))
+        raw = text.encode("utf-8")
+        assert _canon.jstr(text) == json.dumps(text, ensure_ascii=False)
+        for given in (raw, bytearray(raw)):
+            assert str(_nodes.escaped_bytes(given), "utf-8") == _canon.escaped(text)
+        assert _nodes.stored_text(raw, 0, len(raw)) == _canon.jstr(text)
+        assert "".join(_nodes.text_pieces(b"xx" + raw + b"yy", 2, len(raw))) == _canon.jstr(text)
+    every = "".join(chr(c) for c in range(0x80))
+    assert str(_nodes.escaped_bytes(every.encode("utf-8")), "utf-8") == _canon.escaped(every)
+    assert _canon.escaped(every) == json.dumps(every, ensure_ascii=False)[1:-1]
+    assert _nodes.escaped_bytes(b"plain") == b"plain"
+
+def _peak_while(fn):
+    """The most memory `fn` allocated at one time, in bytes, and what it returned."""
+    import gc
+    import tracemalloc
+    gc.collect()
+    tracemalloc.start()
+    try:
+        before = tracemalloc.get_traced_memory()[0]
+        tracemalloc.reset_peak()
+        result = fn()
+        peak = tracemalloc.get_traced_memory()[1] - before
+    finally:
+        tracemalloc.stop()
+    return peak, result
+
+
+LONG = 1 << 20                      # stored bytes of one long text; escaped it is six times that
+LONG_TEXT = b"\x01" * LONG
+LONG_ESCAPED = '"' + "\\u0001" * LONG + '"'
+HELD_AT_MOST = LONG // 2            # far below the stored text, let alone the escaped one
+
+
+def test_a_long_array_of_texts_is_digested_without_holding_them():
+    elements = [h.text("")] * 30 + [h.text(LONG_TEXT)] + [h.text("é\U0001F600")] * 34 + [h.text(LONG_TEXT)]
+    assert len(elements) == 66
+    raw = h.i32(len(elements)) + b"".join(elements)
+    texts = ['""'] * 30 + [LONG_ESCAPED] + ['"é\U0001F600"'] * 34 + [LONG_ESCAPED]
+    expected = '{"count":66,"sha256":"%s"}' % hashlib.sha256("\n".join(texts).encode("utf-8")).hexdigest()
+    del texts
+    peak, value = _peak_while(lambda: _nodes.value_text(raw, 0, -h.STRING))
+    assert value == expected
+    assert peak < HELD_AT_MOST, peak
+
+
+def test_a_long_text_cut_anywhere_gives_the_same_digest_and_the_same_text():
+    # multi-byte characters across every cut: the pieces are whole characters
+    text = ("a\x01é€\U0001F600\"\\\n" * 30000)
+    stored = h.text(text)
+    assert len(stored) > 4 * 65536
+    raw = h.i32(65) + stored + h.text("") * 64
+    expected = hashlib.sha256((_canon.jstr(text) + '\n""' * 64).encode("utf-8")).hexdigest()
+    assert _nodes.value_text(raw, 0, -h.STRING) == '{"count":65,"sha256":"%s"}' % expected
+    data = h.node("r", [h.string("s", text), h.array("t", h.STRING, [stored])])
+    items = node_json(data)["items"]
+    assert items[0]["value"] == text and items[1]["value"] == [text]
+
+
+def _tree_pieces_of(tree):
+    largest = 0
+    total = hashlib.sha256()
+    for piece in _nodes.node_chunks(tree):
+        largest = max(largest, len(piece))
+        total.update(piece.encode("utf-8"))
+    return largest, total.hexdigest()
+
+
+@pytest.mark.parametrize("what", ["string", "listed array", "node name", "item name", "folder", "file", "extension"])
+def test_the_tree_form_of_a_long_text_comes_in_pieces(what):
+    long_text = LONG_TEXT.decode("ascii")
+    if what == "string":
+        data = h.node("r", [h.string("s", long_text)])
+        expected = '{"index":-1,"items":[{"array":false,"index":-1,"name":"s","type":"String","value":%s}],"name":"r","nodes":[]}' % LONG_ESCAPED
+    elif what == "listed array":
+        data = h.node("r", [h.array("s", h.STRING, [h.text("a"), h.text(LONG_TEXT)])])
+        expected = '{"index":-1,"items":[{"array":true,"index":-1,"name":"s","type":"String","value":["a",%s]}],"name":"r","nodes":[]}' % LONG_ESCAPED
+    elif what == "node name":
+        data = h.node("r", [], [h.node(long_text, index=3)])
+        expected = '{"index":-1,"items":[],"name":"r","nodes":[{"index":3,"items":[],"name":%s,"nodes":[]}]}' % LONG_ESCAPED
+    elif what == "item name":
+        data = h.node("r", [h.int32(long_text, 7)])
+        expected = '{"index":-1,"items":[{"array":false,"index":-1,"name":%s,"type":"Integer32","value":7}],"name":"r","nodes":[]}' % LONG_ESCAPED
+    else:
+        form = {"folder": (["a", long_text], "f", ".x"), "file": (["a"], long_text, ".x"),
+                "extension": (["a"], "f", long_text)}[what]
+        data = h.node("r", [h.filepath("p", None, form)])
+        folders, file, extension = (
+            ",".join(LONG_ESCAPED if f is long_text else _canon.jstr(f) for f in form[0]),
+            LONG_ESCAPED if form[1] is long_text else _canon.jstr(form[1]),
+            LONG_ESCAPED if form[2] is long_text else _canon.jstr(form[2]))
+        expected = ('{"index":-1,"items":[{"array":false,"index":-1,"name":"p","type":"FilePath","value":'
+                    '{"absolute":null,"relative":{"extension":%s,"file":%s,"folders":[%s]}}}],"name":"r","nodes":[]}'
+                    % (extension, file, folders))
+    tree = parse(data)
+    largest, digest = _tree_pieces_of(tree)
+    assert digest == hashlib.sha256(expected.encode("utf-8")).hexdigest()
+    assert largest < HELD_AT_MOST, largest
+    del expected
+    peak, _ = _peak_while(lambda: _tree_pieces_of(tree))
+    assert peak < HELD_AT_MOST, peak
+
+
 # --- the contract's canonical vectors ---------------------------------------------
 
 def _vectors(kind):

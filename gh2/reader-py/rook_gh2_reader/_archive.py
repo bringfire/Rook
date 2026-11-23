@@ -1,8 +1,9 @@
 """The zip container: phases 1 to 6 (description sections 1 and 2).
 
-The end record and the directory are read and judged by this code, against
-the limits, before a single byte is expanded. ``zipfile`` is not used at all:
-one entry's bytes are inflated with ``zlib`` and the output is bounded by the
+The archive's bytes are taken once and nothing goes back to the file. The end
+record and the directory are read and judged by this code, against the
+limits, before a single byte is expanded. ``zipfile`` is not used at all: one
+entry's bytes are inflated with ``zlib`` and the output is bounded by the
 entry's recorded size.
 """
 
@@ -18,7 +19,7 @@ _RECORD = struct.Struct("<4sHHHHHHIIIHHHHHII")     # 46 bytes
 _LOCAL = struct.Struct("<4sHHHHHIIIHH")            # 30 bytes
 
 _READ = 1 << 16        # compressed bytes taken from the source at a time
-_PIECE = 1 << 20       # most bytes inflated in one step
+_PIECE = 1 << 18       # most bytes inflated, or copied, in one step: a step may take twice its bytes
 
 VERSION_SIZE = 25
 SUPPORTED_FORMAT = 2
@@ -28,48 +29,70 @@ PLUGINS = b"Plugins.txt"
 VERSION = b"version"
 
 
-class Source:
-    """The archive's bytes: given in memory, or a file read at offsets."""
+def _take(file, most, hint=None):
+    """At most `most` bytes from where an unbuffered file stands, in one pass over it.
 
-    def __init__(self, source):
-        self._file = None
-        if isinstance(source, (bytes, bytearray, memoryview)):
-            self._view = memoryview(source).cast("B") if not isinstance(source, bytes) else source
-            self.size = len(self._view)
+    The size the file reports is only a hint for the space to set aside: what counts is
+    what the one pass yields, whether the file grew or shrank in the meantime."""
+    if hint is None:
+        try:
+            hint = os.fstat(file.fileno()).st_size
+        except (OSError, ValueError, AttributeError):
+            hint = 0
+    hint = max(0, min(hint, most))
+    data = bytearray(hint)
+    got = 0
+    with memoryview(data) as view:
+        while got < hint:
+            count = file.readinto(view[got:])
+            if not count:
+                break
+            got += count
+    if got < hint:
+        del data[got:]                                      # shorter than it said
+        return data
+    while got < most:                                       # longer than it said, perhaps
+        piece = file.read(min(_PIECE, most - got))
+        if not piece:
+            break
+        data += piece
+        got += len(piece)
+    return data
+
+
+class Source:
+    """The archive's bytes, taken once (cli.md, "One reading"): given in memory, or the
+    first `most + 1` bytes of a file that is read in one pass and closed before anything is
+    judged. Everything a result says, its hash and size included, comes from these bytes."""
+
+    def __init__(self, source, most):
+        if isinstance(source, bytes):
+            self._data = source                             # cannot change: no copy
+        elif isinstance(source, (bytearray, memoryview)):
+            with memoryview(source) as view:
+                self._data = bytes(view.cast("B")[:most + 1])
         else:
-            self._view = None
-            self._file = open(os.fspath(source), "rb")     # OSError leaves from here
-            try:
-                self.size = self._file.seek(0, os.SEEK_END)
-            except BaseException:
-                self._file.close()
-                raise
+            with open(os.fspath(source), "rb", buffering=0) as file:     # OSError leaves from here
+                self._data = _take(file, most + 1)
+        self._view = memoryview(self._data)
+        self.size = len(self._data)
 
     def read(self, offset, count):
         """Up to `count` bytes at `offset` (fewer only at the end of the archive)."""
         if offset >= self.size or count <= 0:
             return b""
-        if self._view is not None:
-            return bytes(self._view[offset:offset + count])
-        self._file.seek(offset)
-        data = self._file.read(min(count, self.size - offset))
-        if len(data) != min(count, self.size - offset):
-            raise OSError("the file changed while it was read")
-        return data
+        return bytes(self._view[offset:offset + count])
 
     def sha256(self):
-        h = hashlib.sha256()
-        offset = 0
-        while offset < self.size:
-            piece = self.read(offset, _PIECE)
-            h.update(piece)
-            offset += len(piece)
-        return h.hexdigest()
+        return hashlib.sha256(self._view).hexdigest()
 
     def close(self):
-        if self._file is not None:
-            self._file.close()
-            self._file = None
+        """Let go of the bytes: nothing is read from a source after this."""
+        if self._view is not None:
+            self._view.release()
+            self._view = None
+            self._data = None
+            self.size = 0
 
 
 class Entry:
@@ -78,11 +101,15 @@ class Entry:
 
 
 def _kind(name):
+    """An entry's kind, decided by its name alone (section 1); None for a name that is
+    refused: a `.root` entry that is not one of the two known ones, and any `.data` entry."""
     if name == VERSION:
         return "other"
-    lower = name.lower()
-    if lower.endswith(b".root"):
+    if name == DOCUMENT or name == REQUIREMENTS:
         return "node"
+    lower = name.lower()
+    if lower.endswith(b".root") or lower.endswith(b".data"):
+        return None
     if lower.endswith(b".txt"):
         return "text"
     return "other"
@@ -327,7 +354,7 @@ def read_archive(source, limits, keep):
 
     # Phase 6: the entry names
     for entry in listed:
-        if entry.kind == "node" and entry.name != DOCUMENT and entry.name != REQUIREMENTS:
+        if entry.kind is None:
             raise refusal("node_entry_unlisted", index=entry.index)
     if not any(entry.name == DOCUMENT for entry in listed):
         raise refusal("document_entry_missing")

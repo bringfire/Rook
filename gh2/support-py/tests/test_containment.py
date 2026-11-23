@@ -174,3 +174,31 @@ def test_case_sensitive_folder(base):
     miss = is_contained(os.path.join(root, "sub", "f.txt"), root)
     assert hit["contained"] is True and same(hit["resolved_ancestor"], os.path.join(root, "Sub", "f.txt"))
     assert miss["contained"] is True and same(miss["resolved_ancestor"], root), "in a case-sensitive folder `sub` does not exist: the ancestor is the root"
+
+
+def test_two_folders_that_differ_only_by_case_are_two_folders(base):
+    """In a case-sensitive folder `Trusted` and `trusted` are different folders. Trusting one must not admit the
+    other: the answer compares the names the operating system reports, not their lower-case forms. The file reached
+    through each path says which real folder it is in (independent of is_contained)."""
+    import subprocess
+    from rook_gh2_support.containment import is_contained
+    parent = os.path.join(base, "parent")
+    os.makedirs(parent)
+    p = subprocess.run(["fsutil", "file", "setCaseSensitiveInfo", parent, "enable"], capture_output=True, text=True)
+    if p.returncode != 0:
+        pytest.skip("case-sensitive folders cannot be set on this machine: " + (p.stdout + p.stderr).strip()[:120])
+    for name in ("Trusted", "trusted"):
+        os.makedirs(os.path.join(parent, name))
+        with open(os.path.join(parent, name, "f.txt"), "w", encoding="utf-8") as fh:
+            fh.write(name)
+    assert sorted(os.listdir(parent)) == ["Trusted", "trusted"], "the machine did not make two folders"
+    root = os.path.join(parent, "Trusted")
+    inside = is_contained(os.path.join(parent, "Trusted", "f.txt"), root)
+    other = is_contained(os.path.join(parent, "trusted", "f.txt"), root)
+    other_new = is_contained(os.path.join(parent, "trusted", "new.txt"), root)
+    with open(os.path.join(parent, "trusted", "f.txt"), encoding="utf-8") as fh:
+        assert fh.read() == "trusted", "the path really does lead into the other folder"
+    assert (inside["contained"], inside["reason"]) == (True, "inside")
+    assert (other["contained"], other["reason"]) == (False, "outside"), "a folder that differs only by case was taken for the trusted one"
+    assert (other_new["contained"], other_new["reason"]) == (False, "outside")
+    assert other["resolved_path"].split("\\")[-2] == "trusted"

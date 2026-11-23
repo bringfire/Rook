@@ -8,7 +8,7 @@ import re
 
 import pytest
 
-from conftest import (bundle_index, bundle_root, cases, default_limits, limits_named, load_json,
+from conftest import (bundle_index, bundle_path, bundle_root, cases, default_limits, limits_named, load_json,
                       needs_bundle, read_bytes, table)
 import rook_gh2_reader as reader
 from rook_gh2_reader import Refusal, _canon
@@ -233,6 +233,11 @@ def test_truncated_development_fixture(case):
     ("plugins-not-utf8", "manifest_malformed"),
     ("plugins-five-part-version", "manifest_malformed"),
     ("limit-array_elements-over", "array_too_long"),
+    ("node-entry-unlisted-data-case", "node_entry_unlisted"),
+    ("node-entry-unlisted-data-empty", "node_entry_unlisted"),
+    ("node-entry-unlisted-case", "node_entry_unlisted"),
+    ("reference-later-inner-document-indexed", "shared_reference_unresolved"),
+    ("reference-later-obj-indexed", "shared_reference_unresolved"),
     ("multi-missing-child-and-field", "examined_field_missing"),
     ("empty-archive", "version_entry_missing"),
     ("path-folder-count-too-long", "array_too_long"),
@@ -305,7 +310,81 @@ def test_array_elements_cases_sit_exactly_at_the_limit():
 @needs_bundle
 def test_a_case_once_in_a_bundle_stays():
     names = {c["id"] for c in bundle_index()["negatives"]}
-    assert len(names) == 128
+    assert len(names) == 133
     assert {"inner-document-on-unexamined-object", "object-without-id", "plugins-five-part-version",
             "plugins-not-utf8", "zip-data-descriptor", "zip-entry-comment", "zip-multiple-disks",
             "zip64-locator"} <= names
+    # bundle v4
+    assert {"node-entry-unlisted-data-case", "node-entry-unlisted-data-empty", "node-entry-unlisted-case",
+            "reference-later-inner-document-indexed", "reference-later-obj-indexed"} <= names
+    read = {c["id"] for c in bundle_index()["boundary"]}
+    assert len(read) == 29
+    assert {"requirements-65-objects", "requirements-300-objects", "digest-strings-1x4MiB",
+            "digest-strings-15x4MiB"} <= read
+
+
+# --- bundle v4: bounded (cli.md) ----------------------------------------------------------
+
+def _stored_texts_of(ident, name):
+    """The texts of the String[] item `name` in a case's Document.root, read here from the
+    entry's bytes with nothing of the reader: (their number, the digest the tree form gives)."""
+    import hashlib
+    import io
+    import zipfile
+    import helpers as h
+    with zipfile.ZipFile(io.BytesIO(read_bytes("boundary", ident, "file.ghz"))) as z:
+        root = z.read("Document.root")
+    head = h.text(name) + h.i32(-1) + h.i32(-h.STRING)
+    assert root.count(head) == 1
+    pos = root.index(head) + len(head)
+    count = int.from_bytes(root[pos:pos + 4], "little")
+    pos += 4
+    digest = hashlib.sha256()
+    for k in range(count):
+        length, pos = h._read_len(root, pos)
+        text = root[pos:pos + length].decode("utf-8")
+        pos += length
+        digest.update(("\n" if k else "").encode() + json.dumps(text, ensure_ascii=False).encode("utf-8"))
+    return count, digest.hexdigest()
+
+
+@needs_bundle
+@pytest.mark.parametrize("ident", ["digest-strings-1x4MiB", "digest-strings-15x4MiB"])
+def test_a_long_array_of_long_texts_is_digested_within_the_ceiling(ident, tmp_path):
+    import scale_probe
+    count, digest = _stored_texts_of(ident, "Zz")
+    assert count == 65
+    path = bundle_path("boundary", ident, "file.ghz")
+    limits = bundle_path("contract", "limits.json")
+    tbl = bundle_path("contract", "examined-types-table.json")
+    for command in (["tree", path, "--limits", limits], ["inspect", path, "--table", tbl, "--limits", limits]):
+        out_path = str(tmp_path / "out.bin")
+        code, elapsed, peak, _working, size, _head, err, in_job = scale_probe.run(command, out_path)
+        assert (code, err) == (0, b""), err[-300:]
+        with open(out_path, "rb") as f:
+            out = f.read()
+        if command[0] == "tree":
+            root = json.loads(out)["entries"][1]["node"]
+            value = [i for i in root["items"] if i["name"] == "Zz"][0]["value"]
+            assert value == {"count": 65, "sha256": digest}
+            assert out == reader.tree(read_bytes("boundary", ident, "file.ghz"), default_limits())
+        else:
+            assert out == read_bytes("boundary", ident, "expected.json")
+        assert elapsed < 20 and size <= 33554432
+        if in_job:                      # Windows: the command ran in a job of 268,435,456 bytes
+            assert peak is not None and peak < scale_probe.CEILING // 2, peak
+
+
+@needs_bundle
+@pytest.mark.parametrize("ident,objects", [("requirements-65-objects", 65), ("requirements-300-objects", 300)])
+def test_a_plug_in_with_many_object_ids(ident, objects):
+    data = read_bytes("boundary", ident, "file.ghz")
+    result = json.loads(reader.inspect(data, table(), default_limits()))
+    listed = result["manifests"]["requirements"][0]["objects"]
+    assert len(listed) == objects
+    tree = json.loads(reader.tree(data, default_limits()))
+    entry = [e for e in tree["entries"] if e["name"] == "Requirements.root"][0]
+    value = [i for i in entry["node"]["nodes"][0]["items"] if i["name"] == "objects"][0]["value"]
+    import hashlib
+    joined = "\n".join('"%s"' % o for o in listed).encode("utf-8")
+    assert value == {"count": objects, "sha256": hashlib.sha256(joined).hexdigest()}

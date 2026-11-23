@@ -148,8 +148,15 @@ namespace Rook.Gh2.Support
             }
             string ancestor = Strip(final);
             string resolved = missing.Count > 0 ? ancestor.TrimEnd('\\') + string.Concat(missing.Select(m => @"\" + m)) : ancestor;
-            var a = Segments(resolved).Select(s => s.ToLowerInvariant()).ToList();
-            var b = Segments(resolvedRoot).Select(s => s.ToLowerInvariant()).ToList();
+            // Names are compared as the operating system reported them through the handles, exactly: lower-casing them
+            // would take `trusted` for `Trusted` where a folder is case-sensitive and both exist. Only the volume (a drive
+            // letter, or a server and share) is compared without regard to case. A segment that does not exist yet is
+            // compared as given: it cannot lie on the way to the root, because the root exists and would have been the
+            // resolved ancestor.
+            var a = Segments(resolved).ToList();
+            var b = Segments(resolvedRoot).ToList();
+            a[0] = a[0].ToLowerInvariant();
+            b[0] = b[0].ToLowerInvariant();
             if (a.SequenceEqual(b)) return new ContainmentResult(true, "is-root", resolved, resolvedRoot, ancestor);
             if (a.Count > b.Count && a.Take(b.Count).SequenceEqual(b)) return new ContainmentResult(true, "inside", resolved, resolvedRoot, ancestor);
             return new ContainmentResult(false, "outside", resolved, resolvedRoot, ancestor);

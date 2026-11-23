@@ -3,6 +3,8 @@
 Both return the canonical JSON as bytes or raise ``Refusal``. The limits and
 the table are validated first (``ValueError`` when they are not valid files);
 a source that cannot be opened raises ``OSError`` before any reading begins.
+The source's bytes are taken once, at most ``archive_bytes`` + 1 of them, and
+a file is closed before anything is judged.
 
 The output is produced in pieces and counted as it is produced: one that
 would be longer than ``result_bytes`` is refused when the count passes the
@@ -59,7 +61,7 @@ def _tree_pieces(archive, trees):
 def tree(source, limits):
     """The tree form of a ``.ghz`` file (phases 1 to 7, then the output limit), as canonical JSON bytes."""
     limits = limits if isinstance(limits, Limits) else Limits(limits)
-    src = _archive.Source(source)
+    src = _archive.Source(source, limits.archive_bytes)
     try:
         archive = _archive.read_archive(src, limits, (_archive.DOCUMENT, _archive.REQUIREMENTS))
     finally:
@@ -74,14 +76,15 @@ def inspect(source, table, limits):
 
     limits = limits if isinstance(limits, Limits) else Limits(limits)
     table = table if isinstance(table, Table) else Table(table)
-    src = _archive.Source(source)
+    src = _archive.Source(source, limits.archive_bytes)
     try:
         archive = _archive.read_archive(
             src, limits, (_archive.DOCUMENT, _archive.REQUIREMENTS, _archive.PLUGINS))
-        trees, totals = _read_trees(archive, limits)
-        result = _inspect.inspect_archive(archive, trees, totals, table, limits)
+        # of exactly the bytes that were just read; they are let go before the trees are built
         file_sha256 = src.sha256()
     finally:
         src.close()
+    trees, totals = _read_trees(archive, limits)
+    result = _inspect.inspect_archive(archive, trees, totals, table, limits)
     # the last check of all: the length of this very output
     return _bounded(_inspect.result_pieces(result, archive, file_sha256, table, limits), limits)

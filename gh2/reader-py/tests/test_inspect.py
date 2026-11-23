@@ -1017,8 +1017,148 @@ def test_what_counts_as_a_later_carrier():
     string_hash = h.node("obj", [h.string("InnerDocumentHash", "x")], [inner])
     indexed_inner = h.node("obj", [hash_item], [h.document(one, name="InnerDocument", index=0)])
     no_inner = h.node("obj", [hash_item])
-    for obj_node in (indexed_obj, other_hash, indexed_hash, string_hash, indexed_inner, no_inner):
+    array_hash = h.node("obj", [h.array("InnerDocumentHash", h.GUID, [h.guid(h.instance(1001))])], [inner])
+    for obj_node in (indexed_obj, other_hash, indexed_hash, string_hash, array_hash, indexed_inner, no_inner):
         assert code(archive([bound, later(obj_node)])) == "shared_reference_unresolved"
+    # "exactly one" of each of the three: the same name with an index beside the named thing is
+    # another node or item and breaks it (description 4 and 7, revision 3), so the blob is no carrier
+    indexed_twin = h.node("obj", [hash_item], [inner], index=0)
+    hash_twice = h.node("obj", [hash_item, h.guid_item("InnerDocumentHash", h.instance(1001), index=0)], [inner])
+    hash_and_other = h.node("obj", [hash_item, h.string("InnerDocumentHash", "x", index=3)], [inner])
+    inner_twice = h.node("obj", [hash_item], [inner, h.document(one, name="InnerDocument", index=0)])
+    inner_and_leaf = h.node("obj", [hash_item], [inner, h.node("InnerDocument", index=7)])
+    assert code(archive([bound, later(good_obj, [indexed_twin])])) == "shared_reference_unresolved"
+    assert code(archive([bound, later(good_obj, [h.node("obj", index=5)])])) == "shared_reference_unresolved"
+    for obj_node in (hash_twice, hash_and_other, inner_twice, inner_and_leaf):
+        assert code(archive([bound, later(obj_node)])) == "shared_reference_unresolved"
+    # other children of the blob, of the obj, and other items of the obj do not matter, indexed or not
+    busy_obj = h.node("obj", [h.int32("Aaa", 1, index=2), hash_item, h.string("Zzz", "z")],
+                      [h.node("Before", index=4), inner, h.node("Other")])
+    assert code(archive([bound, later(busy_obj, [h.node("aaa", index=0), h.node("zzz", index=9)])])) == (
+        "shared_reference_form_unsupported")
+    # a carrier further on is found past a blob that is none
+    blobs = [bound, later(hash_twice), h.node("blob", [], [good_obj], index=2)]
+    assert code(archive(blobs)) == "shared_reference_form_unsupported"
+
+
+# --- bounded (cli.md): a long text is written a slice at a time, and must be the same text ------------
+
+LONG = "\x01" * 40000 + "é\U0001F600\"\\\t" + "b" * 40000 + "€"       # longer than two slices
+
+
+def test_long_texts_in_the_result_are_the_same_texts():
+    blobs = [
+        examined(0, SHOUT, entries=(PIVOT, ("StreamPath", 10, sval(LONG)))),
+        examined(1, DTF, entries=(PIVOT, ("FilePath", 10, sval(LONG)), ("Overwrite", 1, bval(True)))),
+        examined(2, DFF, entries=(PIVOT, ("SlotB", 10, sval(LONG)), ("ActiveSlot", 2, ival(1)),
+                                  ("SlotC", 10, sval("c")))),
+        examined(3, IMAGE, entries=(PIVOT, ("ImageUri", 10, sval(LONG)))),
+        listen(4, [h.int32("DependencyIndex", 0),
+                   h.filepath("Dependency", ([LONG, "a"], LONG, LONG), (["."], "p", ""), index=0)]),
+        cluster(5, 1, [h.panel(0, 90)]),
+    ]
+    plugin_id = "00000000-390c-4df5-8778-eca7227dc7cb"
+    name = LONG.replace('"', "'")                       # a name in Plugins.txt holds no quote
+    version = "1" * 40000 + ".2"
+    line = ('STANDARD-390c-4df5-8778-eca7227dc7cb (%s) "%s"\n' % (version, name)).encode("utf-8")
+    data = archive(blobs, reqs=h.requirements([(plugin_id, LONG, [PANEL])]), extra=plugins(line + line))
+    r = inspect(data)
+    common = {"doc": ""}
+    assert r["declared"] == [
+        dict(common, index=0, kind="shout", stream_backup=None, stream_data=None, stream_path=LONG, type_id=SHOUT),
+        dict(common, index=1, kind="data_to_file", file_path=LONG, overwrite=True, type_id=DTF),
+        dict(common, index=2, kind="data_from_file", active_slot=1, type_id=DFF,
+             slots=[{"path": LONG, "slot": 1}, {"path": "c", "slot": 2}]),
+        dict(common, index=3, kind="image", image_uri=LONG, type_id=IMAGE),
+        dict(common, index=4, kind="listen", active_slot=0, type_id=LISTEN, slots=[{
+            "absolute": {"extension": LONG, "file": LONG, "folders": [LONG, "a"]},
+            "relative": {"extension": "", "file": "p", "folders": ["."]}, "slot": 0}]),
+        dict(common, index=5, kind="cluster", type_id=CLUSTER),
+    ]
+    m = r["manifests"]
+    assert m["requirements"][0]["name"] == LONG
+    assert m["plugins_txt"] == [{"id": plugin_id, "id_text": "STANDARD-390c-4df5-8778-eca7227dc7cb",
+                                 "name": name, "version": version}] * 2
+    assert m["agree"] is True
+    # and in the tree form
+    out = reader.tree(data, h.limits())
+    assert out == _canon.dumps(json.loads(out))
+    assert out.count(_canon.jstr(LONG).encode("utf-8")) == 8
+
+
+def test_a_bag_the_table_does_not_list_declares_nothing():
+    """What an object declares is read when the result is written, from the bag that step 1
+    judged: the child `obj/CustomValues` the table lists. A bag the table has traversed
+    instead was not judged, and declares nothing."""
+    walked = {"revision": "x", "types": [{
+        "type_id": SHOUT, "kind": "shout", "fields": COMMON, "children": [],
+        "traversed_children": ["obj/CustomValues"]}]}
+    nothing = [{"doc": "", "index": 0, "kind": "shout", "stream_backup": None, "stream_data": None,
+                "stream_path": None, "type_id": SHOUT}]
+    good = examined(0, SHOUT, entries=(PIVOT, ("StreamPath", 10, sval("p"))))
+    assert inspect(archive([good]), walked)["declared"] == nothing
+    broken = examined(0, SHOUT, obj_children=[bag(count=5)])
+    assert inspect(archive([broken]), walked)["declared"] == nothing
+    assert inspect(archive([good]))["declared"][0]["stream_path"] == "p"
+
+
+def test_plugin_lines_are_judged_where_they_lie():
+    def manifest(text):
+        return inspect(archive([], extra=plugins(text)))["manifests"]["plugins_txt"]
+
+    ident = b"STANDARD-390c-4df5-8778-eca7227dc7cb"
+    # no plug-in line at all, blank lines of every kind, a last line without its line feed
+    assert manifest(b"") == [] and manifest(b"\n \n\r\n   ") == []
+    assert [p["name"] for p in manifest(ident + b' (1) "a"\n\n' + ident + b' (2.3) "b c"   ')] == ["a", "b c"]
+    assert manifest(ident + b' (1) "a"\r\n')[0] == {
+        "id": "00000000-390c-4df5-8778-eca7227dc7cb", "id_text": ident.decode(), "name": "a", "version": "1"}
+    # a name of characters of every length, and one that is not UTF-8 in a line that is otherwise one
+    assert manifest(ident + ' (1) "é€\U0001F600\x01"\n'.encode("utf-8"))[0]["name"] == "é€\U0001F600\x01"
+    for bad in (ident + b' (1) "\xff"\n', b"\xc3\n" + ident + b' (1) "a"\n', ident + b' (1) "a\xe2\x82"',
+                ident + b' (1) "a"\n\x80', ident + b' (1) "a"\r', ident + b' (1) "a\rb"\n', b"\r\r\n"):
+        assert code(archive([], extra=plugins(bad))) == "manifest_malformed", bad
+
+
+def test_a_long_plugin_line_is_not_held(tmp_path):
+    import gc
+    import tracemalloc
+    size = 1 << 20
+    line = b'STANDARD-390c-4df5-8778-eca7227dc7cb (1.0) "' + b"\x01" * size + b'"\n'
+    for text in (line, b'STANDARD-390c-4df5-8778-eca7227dc7cb (' + b"7" * size + b') "n"'):
+        data = archive([], extra=plugins(text))
+        limits = h.limits(result_bytes=1000)
+        gc.collect()
+        tracemalloc.start()
+        try:
+            with pytest.raises(Refusal) as info:
+                reader.inspect(data, TABLE, limits)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert info.value.code == "work_limit_exceeded"
+        # the entry and the step that expands it: not the line, the name or its escaped text again
+        assert peak < 2 * size, peak
+
+
+def test_what_objects_declare_is_not_held_while_the_file_is_judged():
+    import gc
+    import tracemalloc
+    size = 1 << 20
+    text = "\U0001F600" + "\x01" * (size - 4)             # as a str four bytes a character
+    blobs = [examined(k, DTF, entries=(PIVOT, ("FilePath", 10, (h.STRING, h.text(text))))) for k in range(6)]
+    data = archive(blobs)
+    limits = h.limits(result_bytes=1000)
+    gc.collect()
+    tracemalloc.start()
+    try:
+        with pytest.raises(Refusal) as info:
+            reader.inspect(data, TABLE, limits)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert info.value.code == "work_limit_exceeded"
+    # the Document.root entry (six megabytes) and one bag's keys, not six decoded or escaped texts
+    assert peak < 8 * size, peak
 
 
 # --- large results: the output is written in pieces, and must be the same text ---------------------

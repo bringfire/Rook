@@ -3,17 +3,14 @@ using System.Buffers.Binary;
 
 namespace Rook.Gh2.Reader
 {
-    /// <summary>One node of a parsed node entry: where its parts are in the entry's bytes, and where its subtree ends in the table.</summary>
+    /// <summary>
+    /// One node of a parsed node entry: where it is in the entry's bytes, and where its subtree ends in the table.
+    /// Twenty bytes a node: what the entry's bytes say themselves (the name, the index, the counts) is read from them.
+    /// </summary>
     internal struct NodeRec
     {
         public int Start;        // offset of the marker
-        public int NameOff;
-        public int NameLen;
-        public int Index;        // -1: no index
-        public int ItemsStart;   // offset of the first item
-        public int ItemCount;
-        public int ChildCount;
-        public int End;          // offset after the last child
+        public int NameEnd;      // offset after the name: the index (4 bytes), the flag, the item count, the child count
         public int Next;         // table index after this node's subtree; the first child, if any, is at this node's index + 1
         public int ItemsBefore;  // items of the nodes before this one in the entry
         public int ElementsBefore; // array elements of the nodes before this one in the entry
@@ -27,18 +24,25 @@ namespace Rook.Gh2.Reader
         public long Elements;
     }
 
-    /// <summary>A node entry that passed phase 7: its bytes and its nodes in file order (a node, then its children).</summary>
+    /// <summary>
+    /// A node entry that passed phase 7: its bytes and its nodes in file order (a node, then its children).
+    /// The bytes are the first <see cref="Length"/> of <see cref="Data"/>, which may be a longer buffer.
+    /// </summary>
     internal sealed class NodeTable
     {
         public readonly byte[] Data;
-        public NodeRec[] Nodes = new NodeRec[16];
+        public readonly int Length;
+        public NodeRec[] Nodes;
         public int Count;
         public int TotalItems;
         public int TotalElements;
 
-        public NodeTable(byte[] data)
+        /// <param name="nodes">The number of nodes the entry holds when it is known, so that the table is made once.</param>
+        public NodeTable(byte[] data, int length, int nodes = 16)
         {
             Data = data;
+            Length = length;
+            Nodes = new NodeRec[Math.Max(nodes, 1)];
         }
 
         public int Add()
@@ -47,7 +51,32 @@ namespace Rook.Gh2.Reader
             return Count++;
         }
 
-        public ReadOnlySpan<byte> Name(int node) => Data.AsSpan(Nodes[node].NameOff, Nodes[node].NameLen);
+        public ReadOnlySpan<byte> Name(int node)
+        {
+            int pos = Nodes[node].Start + 1;
+            int length = Wire.ReadLength(Data, ref pos);
+            return Data.AsSpan(pos, length);
+        }
+
+        /// <summary>The node's index; -1 when it has none.</summary>
+        public int Index(int node) => Wire.Int32(Data, Nodes[node].NameEnd);
+
+        public int ItemCount(int node) => Wire.Int32(Data, Nodes[node].NameEnd + 5);
+
+        public int ChildCount(int node) => Wire.Int32(Data, Nodes[node].NameEnd + 9);
+
+        /// <summary>The table index after the node's subtree.</summary>
+        public int Next(int node) => Nodes[node].Next;
+
+        /// <summary>The offset of the node's marker.</summary>
+        public int Start(int node) => Nodes[node].Start;
+
+        /// <summary>The offset after the node's last child: where the node after its subtree begins, or the entry ends.</summary>
+        public int End(int node)
+        {
+            int next = Nodes[node].Next;
+            return next == Count ? Length : Nodes[next].Start;
+        }
 
         public bool NameIs(int node, ReadOnlySpan<byte> name) => Name(node).SequenceEqual(name);
 
@@ -55,7 +84,7 @@ namespace Rook.Gh2.Reader
 
         public int ElementsBefore(int node) => node == Count ? TotalElements : Nodes[node].ElementsBefore;
 
-        public ItemReader Items(int node) => new ItemReader(Data, Nodes[node].ItemsStart, Nodes[node].ItemCount);
+        public ItemReader Items(int node) => new ItemReader(Data, Nodes[node].NameEnd + 13, ItemCount(node));
     }
 
     /// <summary>The stored forms shared by the parser and by the code that reads a parsed entry again.</summary>
@@ -234,6 +263,32 @@ namespace Rook.Gh2.Reader
         }
     }
 
+    /// <summary>The head of a node of an entry that already passed phase 7, for code that walks the entry without a table.</summary>
+    internal struct NodeHead
+    {
+        public int NameOff;
+        public int NameLen;
+        public int Index;
+        public int ItemCount;
+        public int ChildCount;
+
+        /// <summary>Reads the head of the node at <paramref name="pos"/> and moves to its first item.</summary>
+        public static NodeHead Read(ReadOnlySpan<byte> data, ref int pos)
+        {
+            NodeHead head = default;
+            pos++;                                   // the marker
+            head.NameLen = Wire.ReadLength(data, ref pos);
+            head.NameOff = pos;
+            pos += head.NameLen;
+            head.Index = Wire.Int32(data, pos);
+            pos += 5;                                // the index and the flag
+            head.ItemCount = Wire.Int32(data, pos);
+            head.ChildCount = Wire.Int32(data, pos + 4);
+            pos += 8;
+            return head;
+        }
+    }
+
     /// <summary>Walks the items of one node of an entry that already passed phase 7. Nothing is checked here again.</summary>
     internal ref struct ItemReader
     {
@@ -269,6 +324,9 @@ namespace Rook.Gh2.Reader
             ValueOff = 0;
             ValueEnd = 0;
         }
+
+        /// <summary>The offset after the items read so far: after the last one, where the node's first child begins.</summary>
+        public int Position => _pos;
 
         public ReadOnlySpan<byte> Name => _data.Slice(NameOff, NameLen);
 
@@ -306,13 +364,14 @@ namespace Rook.Gh2.Reader
 
     /// <summary>
     /// Phase 7: reads one node entry in byte order with the checks of format description §3.6, in that order,
-    /// and records where each node is. It keeps no more than one small frame per level of nesting.
+    /// and, when a table is asked for, records where each node is. It keeps no more than one small frame per level
+    /// of nesting; without a table it keeps nothing else, whatever the entry holds.
     /// </summary>
     internal sealed class TreeParser
     {
         private struct Frame
         {
-            public int Node;
+            public int Node;         // the node's place in the table; -1 without a table
             public int ChildrenLeft;
             public bool HasPrevious;
             public int PreviousNameOff;
@@ -324,25 +383,37 @@ namespace Rook.Gh2.Reader
         private readonly int _len;
         private readonly Limits _limits;
         private readonly TreeTotals _totals;
-        private readonly NodeTable _table;
+        private readonly NodeTable? _table;
         private int _pos;
+        private int _nodes;
         private int _entryItems;
         private int _entryElements;
 
-        private TreeParser(byte[] data, Limits limits, TreeTotals totals)
+        private TreeParser(byte[] data, int length, Limits limits, TreeTotals totals, NodeTable? table)
         {
             _d = data;
-            _len = data.Length;
+            _len = length;
             _limits = limits;
             _totals = totals;
-            _table = new NodeTable(data);
+            _table = table;
         }
 
-        public static NodeTable Parse(byte[] data, Limits limits, TreeTotals totals)
+        /// <summary>Phase 7 for the first <paramref name="length"/> bytes of <paramref name="data"/>, with a table of its nodes.</summary>
+        public static NodeTable Parse(byte[] data, int length, Limits limits, TreeTotals totals, int nodes = 16)
         {
-            var parser = new TreeParser(data, limits, totals);
+            var table = new NodeTable(data, length, nodes);
+            new TreeParser(data, length, limits, totals, table).Run();
+            return table;
+        }
+
+        public static NodeTable Parse(byte[] data, Limits limits, TreeTotals totals) => Parse(data, data.Length, limits, totals);
+
+        /// <summary>Phase 7 for the first <paramref name="length"/> bytes of <paramref name="data"/>; returns the number of nodes and keeps nothing.</summary>
+        public static int Validate(byte[] data, int length, Limits limits, TreeTotals totals)
+        {
+            var parser = new TreeParser(data, length, limits, totals, null);
             parser.Run();
-            return parser._table;
+            return parser._nodes;
         }
 
         private void Run()
@@ -354,34 +425,35 @@ namespace Rook.Gh2.Reader
             if (1 > _limits.NodeDepth) throw Refuse.TreeTooDeep(_limits.NodeDepth);
             _totals.Nodes += 1;
             var none = default(Frame);
-            int root = ReadNode(ref none, isChild: false);
-            stack[depth++] = new Frame { Node = root, ChildrenLeft = _table.Nodes[root].ChildCount };
+            int root = ReadNode(ref none, isChild: false, out int rootChildren);
+            stack[depth++] = new Frame { Node = root, ChildrenLeft = rootChildren };
 
             while (depth > 0)
             {
                 ref Frame top = ref stack[depth - 1];
                 if (top.ChildrenLeft == 0)
                 {
-                    ref NodeRec done = ref _table.Nodes[top.Node];
-                    done.End = _pos;
-                    done.Next = _table.Count;
+                    if (_table != null) _table.Nodes[top.Node].Next = _table.Count;
                     depth--;
                     continue;
                 }
                 top.ChildrenLeft--;
                 // A child of a node at depth d is at depth d + 1: refused before any of its bytes is read.
                 if ((long)depth + 1 > _limits.NodeDepth) throw Refuse.TreeTooDeep(_limits.NodeDepth);
-                int child = ReadNode(ref top, isChild: true);
+                int child = ReadNode(ref top, isChild: true, out int children);
                 if (depth == stack.Length) Array.Resize(ref stack, stack.Length * 2);
-                stack[depth++] = new Frame { Node = child, ChildrenLeft = _table.Nodes[child].ChildCount };
+                stack[depth++] = new Frame { Node = child, ChildrenLeft = children };
             }
 
             if (_pos < _len) throw Refuse.TreeTrailingBytes(_len - _pos);
-            _table.TotalItems = _entryItems;
-            _table.TotalElements = _entryElements;
+            if (_table != null)
+            {
+                _table.TotalItems = _entryItems;
+                _table.TotalElements = _entryElements;
+            }
         }
 
-        private int ReadNode(ref Frame parent, bool isChild)
+        private int ReadNode(ref Frame parent, bool isChild, out int childCount)
         {
             int start = _pos;
             if (_pos >= _len) throw Refuse.TreeTruncated(_pos);
@@ -422,25 +494,24 @@ namespace Rook.Gh2.Reader
             _totals.Items += itemCount;
 
             int childCountOff = _pos;
-            int childCount = ReadInt32();
+            childCount = ReadInt32();
             if (childCount < 0) throw Refuse.TreeMalformed(childCountOff);
             if (_totals.Nodes + childCount > _limits.TotalNodes) throw Refuse.TreeTooManyNodes(_limits.TotalNodes);
             if (childCount > _len - _pos) throw Refuse.CountOutOfRange(childCount, childCountOff);
             _totals.Nodes += childCount;
 
-            int node = _table.Add();
-            ref NodeRec rec = ref _table.Nodes[node];
-            rec.Start = start;
-            rec.NameOff = nameOff;
-            rec.NameLen = nameLen;
-            rec.Index = index;
-            rec.ItemsStart = _pos;
-            rec.ItemCount = itemCount;
-            rec.ChildCount = childCount;
-            rec.End = 0;
-            rec.Next = 0;
-            rec.ItemsBefore = _entryItems;
-            rec.ElementsBefore = _entryElements;
+            _nodes++;
+            int node = -1;
+            if (_table != null)
+            {
+                node = _table.Add();
+                ref NodeRec rec = ref _table.Nodes[node];
+                rec.Start = start;
+                rec.NameEnd = indexOff;
+                rec.Next = 0;
+                rec.ItemsBefore = _entryItems;
+                rec.ElementsBefore = _entryElements;
+            }
 
             bool hasPrevious = false;
             int previousOff = 0, previousLen = 0, previousIndex = 0;

@@ -1,8 +1,8 @@
 # rook_gh2_reader (R2)
 
 A reader for Grasshopper 2 `.ghz` files, written from the frozen bundle
-(`format-description.md` and `contract/`, bundle v3: description, canonical form, refusal
-codes, limits and table at revision 2) and nothing else. Python standard library only,
+(`format-description.md` and `contract/`, bundle v4: description and canonical form at
+revision 3, limits and table at revision 2) and nothing else. Python standard library only,
 Python 3.10 or later. It opens nothing but the files it is given, runs nothing, and gives a
 complete canonical result or a refusal, never a partial result.
 
@@ -31,6 +31,14 @@ with this folder as the working directory or on `PYTHONPATH`.
 The output of either command is at most `result_bytes` long: it is counted as it is produced,
 a longer one is refused with `work_limit_exceeded`, and nothing of it is printed.
 
+**One reading.** The file's bytes are taken once, at most `archive_bytes` + 1 of them, and the
+file is closed before anything is judged; `archive.sha256` and `archive.size` are of those bytes.
+
+**Bounded.** Nothing whose size the input controls beyond its stored bytes is held. A stored text
+is escaped as bytes, a slice at a time, wherever it goes: into the digest of a long array, into
+the tree form, into `declared` and the manifests of a result. The archive's bytes are let go once
+its entries are expanded. `tests/scale_probe.py` measures it.
+
 ## Layout
 
 | Module | What it does |
@@ -44,9 +52,9 @@ a longer one is refused with `work_limit_exceeded`, and nothing of it is printed
 | `__main__.py` | The command line |
 
 Nothing recurses on the depth of a tree or on the nesting of clusters. Memory is kept to the
-entries' bytes plus a few integers a node and an object: items are read again from the
-validated bytes when they are needed, and the output is produced in pieces so that no more
-than `result_bytes` of it is ever held.
+entries' bytes plus a few integers a node and an object: items, and what an examined object
+declares, are read again from the validated bytes when they are needed, and the output is
+produced in pieces so that no more than `result_bytes` of it is ever held.
 
 ## Tests
 
@@ -60,4 +68,6 @@ Without it the tests that need the bundle are skipped with that reason and the r
 archives the tests build themselves (`tests/helpers.py`).
 
 `tests/scale_probe.py` is a manual probe, not a test: it runs the command line on archives at
-the default limits and on hostile ones and prints time, peak memory and output size.
+the default limits and on hostile ones and prints time, peak memory and output size. On Windows
+each command runs in a job that may commit 268,435,456 bytes, as the acceptance worker's does,
+and the figure is the job's own peak. A file given by its path is probed as it is.

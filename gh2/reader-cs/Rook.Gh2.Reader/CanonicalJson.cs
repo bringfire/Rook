@@ -31,17 +31,20 @@ namespace Rook.Gh2.Reader
         }
 
         /// <summary>A writer that hands its bytes to a stream as it goes, for an output that need not be held.</summary>
-        public CanonWriter(System.IO.Stream sink, long limit = long.MaxValue)
+        public CanonWriter(System.IO.Stream sink, long limit = long.MaxValue, int buffer = 1 << 16)
         {
             _sink = sink;
             _limit = limit;
-            _buffer = new byte[1 << 16];
+            _buffer = new byte[buffer];
         }
 
         /// <summary>A writer that keeps nothing: it only finds out whether the output is within the limit.</summary>
-        public static CanonWriter Counting(long limit) => new CanonWriter(System.IO.Stream.Null, limit);
+        public static CanonWriter Counting(long limit) => new CanonWriter(System.IO.Stream.Null, limit, 4096);
 
         public int Length => _length;
+
+        /// <summary>The number of bytes written so far, handed over or held.</summary>
+        public long Total => _handedOver + _length;
 
         public ReadOnlySpan<byte> Written => _buffer.AsSpan(0, _length);
 
@@ -70,7 +73,7 @@ namespace Rook.Gh2.Reader
                 _sink.Write(_buffer, 0, _length);
                 _handedOver += _length;
                 _length = 0;
-                if (more > _buffer.Length) _buffer = new byte[more];
+                if (more > _buffer.Length) throw new InvalidOperationException("more bytes at once than the writer's buffer holds");
                 return;
             }
             long capacity = Math.Max(need, (long)_buffer.Length * 2);
@@ -88,6 +91,16 @@ namespace Rook.Gh2.Reader
 
         public void Raw(ReadOnlySpan<byte> bytes)
         {
+            if (_sink != null && bytes.Length > _buffer.Length - _length)
+            {
+                // To a stream, a run of bytes that does not fit the buffer goes straight through: the buffer never grows.
+                if (Total + bytes.Length > _limit) throw Refuse.WorkLimitExceeded("result_bytes", _limit);
+                _sink.Write(_buffer, 0, _length);
+                _sink.Write(bytes);
+                _handedOver += _length + bytes.Length;
+                _length = 0;
+                return;
+            }
             Ensure(bytes.Length);
             bytes.CopyTo(_buffer.AsSpan(_length));
             _length += bytes.Length;
@@ -107,6 +120,7 @@ namespace Rook.Gh2.Reader
         /// <summary>Lower-case hexadecimal of bytes, between quotes.</summary>
         public void HexString(ReadOnlySpan<byte> bytes)
         {
+            if (bytes.Length > 64) throw new ArgumentException("hexadecimal is written for hashes and stored numbers only", nameof(bytes));
             Ensure(bytes.Length * 2 + 2);
             _buffer[_length++] = (byte)'"';
             foreach (byte b in bytes)
@@ -203,6 +217,74 @@ namespace Rook.Gh2.Reader
                     _buffer[_length++] = HexDigits[b & 15];
                     break;
             }
+        }
+    }
+
+    /// <summary>A stream that feeds what is written to it into a hash and keeps nothing.</summary>
+    internal sealed class HashSink : System.IO.Stream
+    {
+        private readonly System.Security.Cryptography.IncrementalHash _hash;
+
+        public HashSink(System.Security.Cryptography.IncrementalHash hash)
+        {
+            _hash = hash;
+        }
+
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, System.IO.SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => _hash.AppendData(buffer, offset, count);
+        public override void Write(ReadOnlySpan<byte> buffer) => _hash.AppendData(buffer);
+    }
+
+    /// <summary>
+    /// A stream that keeps what is written to it, in pieces of a fixed size: growing never copies what is already
+    /// held, so holding n bytes never takes more than n bytes and one piece.
+    /// </summary>
+    internal sealed class ChunkSink : System.IO.Stream
+    {
+        private const int PieceSize = 1 << 16;
+        private readonly List<byte[]> _pieces = new List<byte[]>();
+        private int _used = PieceSize;   // bytes used in the last piece
+
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, System.IO.SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            while (buffer.Length > 0)
+            {
+                if (_used == PieceSize)
+                {
+                    _pieces.Add(new byte[PieceSize]);
+                    _used = 0;
+                }
+                int take = Math.Min(PieceSize - _used, buffer.Length);
+                buffer.Slice(0, take).CopyTo(_pieces[_pieces.Count - 1].AsSpan(_used));
+                _used += take;
+                buffer = buffer.Slice(take);
+            }
+        }
+
+        /// <summary>Writes everything held, in order.</summary>
+        public void CopyTo(CanonWriter w)
+        {
+            for (int i = 0; i < _pieces.Count; i++)
+                w.Raw(_pieces[i].AsSpan(0, i == _pieces.Count - 1 ? _used : PieceSize));
         }
     }
 

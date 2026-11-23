@@ -86,6 +86,7 @@ def main(argv=None):
                 table = Table(_load(table_path, "table"))
             except ValueError:
                 raise _CannotRun("the table file is not valid") from None
+        refusal = None
         try:
             if command == "inspect":
                 output = inspect(file, table, limits)
@@ -95,7 +96,11 @@ def main(argv=None):
         except OSError:
             raise _CannotRun("the file cannot be opened") from None
         except Refusal as refused:
-            output = _canon.dumps({"refused": {"cause": refused.cause, "code": refused.code}})
+            refusal = {"cause": refused.cause, "code": refused.code}
+        if refusal is not None:
+            # written only here, when the refusal and with it everything that was read to
+            # reach it has been let go: a cause may name a text as long as a text may be
+            output = _canon.dumps({"refused": refusal})
             code = 3
     except _CannotRun as problem:
         sys.stderr.write("rook_gh2_reader: %s\n" % problem)

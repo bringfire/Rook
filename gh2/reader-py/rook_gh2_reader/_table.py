@@ -89,7 +89,10 @@ def _value_types(listed, what):
         code = TYPE_CODES.get(entry[:-2] if array else entry)
         if code is None:
             raise InvalidTable("%s has an unknown value type" % what)
-        codes.add(-code if array else code)
+        code = -code if array else code
+        if code in codes:
+            raise InvalidTable("%s lists a value type twice" % what)
+        codes.add(code)
     return frozenset(codes)
 
 
@@ -140,7 +143,7 @@ class Row:
             key = (raw, indexed)
             if key in spec.store:
                 raise InvalidTable("%s is listed twice" % what)
-            spec.store[key] = codes
+            spec.store[key] = codes            # a `typ` member on a store field is ignored
             if presence == "always":
                 self.required.append(
                     ("item", spec.path, raw, indexed, field_label(spec.path, raw, indexed)))
@@ -148,6 +151,8 @@ class Row:
             typ = field.get("typ")
             if not isinstance(typ, list) or not typ or any(type(t) is not int for t in typ):
                 raise InvalidTable("%s has no Typ values" % what)
+            if len(set(typ)) != len(typ):
+                raise InvalidTable("%s lists a Typ value twice" % what)
             if indexed or raw in spec.keys:
                 raise InvalidTable("%s is listed twice or carries an index" % what)
             spec.keys[raw] = (codes, frozenset(typ))
@@ -231,5 +236,9 @@ class Table:
             path = _parse_path(_text(text, "a traversed child of type %s" % type_id))
             if len(path) < 2 or path[0] != P_OBJ[0]:
                 raise InvalidTable("a traversed child of type %s is not below obj" % type_id)
+            if path in row.traversed:
+                raise InvalidTable("a traversed child of type %s is listed twice" % type_id)
+            if path in row.nodes:
+                raise InvalidTable("a path of type %s is both a child and a traversed child" % type_id)
             row.traversed.add(path)
         return row

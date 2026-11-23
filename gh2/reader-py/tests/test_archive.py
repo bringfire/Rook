@@ -119,6 +119,80 @@ def test_size_of_a_file_on_disk(tmp_path):
     assert info.value.code == "archive_too_large"
 
 
+def test_no_more_than_the_limit_and_one_byte_is_taken_from_a_file(tmp_path):
+    from rook_gh2_reader import _archive
+    p = tmp_path / "long.bin"
+    p.write_bytes(b"x" * 5000)
+    src = _archive.Source(p, 100)
+    assert src.size == 101
+    src.close()
+    src = _archive.Source(p, 10 ** 15)
+    assert src.size == 5000 and src.read(4990, 100) == b"x" * 10
+    src.close()
+    for given in (b"x" * 5000, bytearray(b"x" * 5000), memoryview(b"x" * 5000)):
+        assert _archive.Source(given, 100).size > 100
+    empty = tmp_path / "empty.bin"
+    empty.write_bytes(b"")
+    assert _archive.Source(empty, 100).size == 0
+
+
+# --- one reading (cli.md) ------------------------------------------------------------
+
+def _after_the_archive_is_read(monkeypatch, action):
+    """Run `action` once the container has been read and before the node trees are."""
+    from rook_gh2_reader import _api
+    real = _api._read_trees
+
+    def hooked(*args):
+        action()
+        return real(*args)
+    monkeypatch.setattr(_api, "_read_trees", hooked)
+
+
+def test_a_result_describes_one_reading_of_the_file(tmp_path, monkeypatch):
+    # longer than any buffer a file object keeps, so that a second look would see the change
+    data = h.make_zip(base(Member("Notes.txt", b"n"), Member("blob.bin", os.urandom(300_000), method=0)))
+    expected = reader.inspect(data, h.EMPTY_TABLE, h.limits())
+    assert json.loads(expected)["archive"]["sha256"] == hashlib.sha256(data).hexdigest()
+    p = tmp_path / "f.ghz"
+    p.write_bytes(data)
+    changed = bytearray(data)
+    changed[len(data) // 2] ^= 0xFF                       # the same length, other bytes
+    _after_the_archive_is_read(monkeypatch, lambda: p.write_bytes(bytes(changed)))
+    # the hash is of the bytes that were parsed, not of what the file holds afterwards
+    assert reader.inspect(p, h.EMPTY_TABLE, h.limits()) == expected
+    assert p.read_bytes() == bytes(changed)
+
+
+def test_the_file_is_not_gone_back_to(tmp_path, monkeypatch):
+    data = h.make_zip(base(Member("Notes.txt", b"n")))
+    expected = reader.inspect(data, h.EMPTY_TABLE, h.limits())
+    expected_tree = reader.tree(data, h.limits())
+    p = tmp_path / "f.ghz"
+    p.write_bytes(data)
+    # by then the file is closed (on Windows it could not be removed otherwise) and is not needed again
+    _after_the_archive_is_read(monkeypatch, lambda: os.remove(p))
+    assert reader.inspect(p, h.EMPTY_TABLE, h.limits()) == expected
+    assert not p.exists()
+    p.write_bytes(data)
+    assert reader.tree(p, h.limits()) == expected_tree
+    assert not p.exists()
+
+
+def test_a_file_that_grows_or_shrinks_is_read_as_what_was_taken(tmp_path):
+    """The size the file reports is only a hint for the one pass over its bytes."""
+    from rook_gh2_reader import _archive
+    data = h.make_zip(base())
+    p = tmp_path / "f.ghz"
+    p.write_bytes(data + b"tail")
+    with open(p, "rb", buffering=0) as f:
+        assert bytes(_archive._take(f, 10 ** 9, hint=len(data))) == data + b"tail"      # it grew
+    with open(p, "rb", buffering=0) as f:
+        assert bytes(_archive._take(f, 10 ** 9, hint=10 ** 6)) == data + b"tail"        # it shrank
+    with open(p, "rb", buffering=0) as f:
+        assert bytes(_archive._take(f, len(data), hint=0)) == data
+
+
 # --- phase 2 -----------------------------------------------------------------------
 
 @pytest.mark.parametrize("data", [
@@ -414,6 +488,34 @@ def test_unlisted_node_entries():
     # the first such record is named
     data = h.make_zip([Member("a.root", b""), Member("version", h.VERSION_ENTRY), Member("b.root", b"")])
     assert refused(data).cause.endswith("entry 0")
+
+
+def test_an_entry_whose_name_ends_in_data_is_refused():
+    """Description revision 3, section 1: the suffix is reserved, whatever the entry holds."""
+    cause = "the archive holds a node entry that is not a known one: entry 2"
+    for name, content in (("x.data", b""), ("EXTRA.DATA", h.node("x")), ("a/b.Data", b"anything"),
+                          (".data", b""), ("Document.root.dAtA", DOC)):
+        data = h.make_zip(base(Member(name, content)))
+        r = refused(data)
+        assert (r.code, r.cause) == ("node_entry_unlisted", cause), name
+        with pytest.raises(Refusal) as info:
+            reader.inspect(data, h.EMPTY_TABLE, h.limits())
+        assert (info.value.code, info.value.cause) == ("node_entry_unlisted", cause), name
+    # only the suffix counts
+    for name in ("data", "xdata", "x.dat", "x.data.bak", "x.datax", "x.data ", "x.data/y"):
+        assert tree(h.make_zip(base(Member(name, b"n"))))["entries"][2]["kind"] == "other", name
+    assert tree(h.make_zip(base(Member("x.data.txt", b"n"))))["entries"][2]["kind"] == "text"
+    # the first such record is named, a `.root` one or a `.data` one
+    data = h.make_zip([Member("a.data", b""), Member("version", h.VERSION_ENTRY), Member("b.root", b"")])
+    assert refused(data).cause.endswith("entry 0")
+    data = h.make_zip([Member("version", h.VERSION_ENTRY), Member("b.root", b""), Member("a.data", b"")])
+    assert refused(data).cause.endswith("entry 1")
+    # before the missing Document.root, after expansion, before the node trees
+    assert code(h.make_zip([Member("version", h.VERSION_ENTRY), Member("x.data", b"")])) == "node_entry_unlisted"
+    assert code(h.make_zip(base(Member("x.data", b"n", crc=1)))) == "zip_integrity_failure"
+    assert code(h.make_zip(base(Member("x.data", bytes(1000)))), entry_uncompressed_bytes=999) == "entry_too_large"
+    broken = h.make_zip([Member("version", h.VERSION_ENTRY), Member("Document.root", b"\x01"), Member("x.data", b"")])
+    assert code(broken) == "node_entry_unlisted"
 
 
 def test_document_entry_missing():

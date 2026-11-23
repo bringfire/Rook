@@ -15,14 +15,19 @@ _SHORT = {
     "\f": "\\f",
     "\r": "\\r",
 }
+# Every character that is escaped, with its escape: one shared string each, so that a text
+# full of them costs its own length and not a new string a character.
+_ESCAPES = {chr(c): _SHORT.get(chr(c), "\\u%04x" % c) for c in list(range(0x20)) + [0x22, 0x5C]}
 
 
-def _escape(match):
-    ch = match.group()
-    short = _SHORT.get(ch)
-    if short is not None:
-        return short
-    return "\\u%04x" % ord(ch)
+def _escape(match, escapes=_ESCAPES):
+    return escapes[match.group()]
+
+
+def escaped(text):
+    """A string as it stands between the quotes of its canonical JSON text. The text of a
+    long string is the texts of its parts, one after another."""
+    return _ESCAPED.sub(_escape, text)
 
 
 def jstr(text):

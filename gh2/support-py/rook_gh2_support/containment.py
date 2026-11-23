@@ -136,7 +136,12 @@ def is_contained(path: str, root: str) -> dict:
         current = current[:cut] if cut > 2 or current.startswith("\\\\") else current[:cut + 1]
     ancestor = _strip(final)
     resolved = ancestor.rstrip("\\") + "".join("\\" + m for m in missing) if missing else ancestor
-    a, b = [s.lower() for s in _segments(resolved)], [s.lower() for s in _segments(resolved_root)]
+    # Names are compared as the operating system reported them through the handles, exactly: lower-casing them would
+    # take `trusted` for `Trusted` where a folder is case-sensitive and both exist. Only the volume (a drive letter, or
+    # a server and share) is compared without regard to case. A segment that does not exist yet is compared as given:
+    # it cannot lie on the way to the root, because the root exists and would have been the resolved ancestor.
+    a, b = _segments(resolved), _segments(resolved_root)
+    a[0], b[0] = a[0].lower(), b[0].lower()
     if a == b:
         return _result(True, "is-root", resolved, resolved_root, ancestor)
     if len(a) > len(b) and a[:len(b)] == b:
