@@ -1,7 +1,7 @@
 """The refusal: the only exception a reader raises for input bytes.
 
 The codes and cause templates are the closed list of the contract's
-``refusal-codes.json`` (revision 1), copied here so that importing the package
+``refusal-codes.json`` (revision 3), copied here so that importing the package
 opens no file.
 """
 
@@ -40,8 +40,10 @@ TEMPLATES = {
     "examined_field_missing": "object {index} of document {doc} lacks a field its type always stores: {field}",
     "cluster_nesting_too_deep": "clusters are nested deeper than {limit}",
     "shared_reference_form_unsupported": "object {index} of document {doc} refers to an inner document in an arrangement no known file shows",
-    "shared_reference_unresolved": "object {index} of document {doc} refers to an inner document the file does not hold",
-    "shared_reference_ambiguous": "object {index} of document {doc} refers to an inner document the file holds more than once",
+    "shared_reference_unresolved": ("object {index} of document {doc} refers to an inner document that no earlier "
+                                    "object of its list or of an enclosing list stores"),
+    "shared_reference_ambiguous": ("object {index} of document {doc} stores an inner document under a hash that an "
+                                   "earlier object of its list or of an enclosing list already stores one under"),
     "too_many_shared_references": "an inner document is referred to more than {limit} times",
     "manifest_malformed": "the plug-in manifest {entry} is not laid out as a manifest",
     "work_limit_exceeded": "the file exceeds the limit {limit_name} of {limit}",

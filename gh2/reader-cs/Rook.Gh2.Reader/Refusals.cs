@@ -98,8 +98,8 @@ namespace Rook.Gh2.Reader
             new RefusalCode("examined_field_missing", 8, "object {index} of document {doc} lacks a field its type always stores: {field}", new[] { "index", "doc", "field" }),
             new RefusalCode("cluster_nesting_too_deep", 8, "clusters are nested deeper than {limit}", new[] { "limit" }),
             new RefusalCode("shared_reference_form_unsupported", 8, "object {index} of document {doc} refers to an inner document in an arrangement no known file shows", new[] { "index", "doc" }),
-            new RefusalCode("shared_reference_unresolved", 8, "object {index} of document {doc} refers to an inner document the file does not hold", new[] { "index", "doc" }),
-            new RefusalCode("shared_reference_ambiguous", 8, "object {index} of document {doc} refers to an inner document the file holds more than once", new[] { "index", "doc" }),
+            new RefusalCode("shared_reference_unresolved", 8, "object {index} of document {doc} refers to an inner document that no earlier object of its list or of an enclosing list stores", new[] { "index", "doc" }),
+            new RefusalCode("shared_reference_ambiguous", 8, "object {index} of document {doc} stores an inner document under a hash that an earlier object of its list or of an enclosing list already stores one under", new[] { "index", "doc" }),
             new RefusalCode("too_many_shared_references", 8, "an inner document is referred to more than {limit} times", new[] { "limit" }),
             new RefusalCode("manifest_malformed", 9, "the plug-in manifest {entry} is not laid out as a manifest", new[] { "entry" }),
             new RefusalCode("work_limit_exceeded", 10, "the file exceeds the limit {limit_name} of {limit}", new[] { "limit_name", "limit" }),
@@ -193,9 +193,36 @@ namespace Rook.Gh2.Reader
         public static RefusalException TreeTrailingBytes(long count) => Make("tree_trailing_bytes", N(count));
         public static RefusalException ObjectMalformed(long index, string doc) => Make("object_malformed", N(index), doc);
         public static RefusalException StoredPathFormUnsupported(long index, string doc) => Make("stored_path_form_unsupported", N(index), doc);
-        public static RefusalException ExaminedFieldWrongType(long index, string doc, string field) => Make("examined_field_wrong_type", N(index), doc, field);
-        public static RefusalException ExaminedFieldUnexpected(long index, string doc, string field) => Make("examined_field_unexpected", N(index), doc, field);
-        public static RefusalException ExaminedFieldMissing(long index, string doc, string field) => Make("examined_field_missing", N(index), doc, field);
+        public static RefusalException ExaminedFieldWrongType(long index, string doc, string field) => Make("examined_field_wrong_type", N(index), doc, Field(field));
+        public static RefusalException ExaminedFieldUnexpected(long index, string doc, string field) => Make("examined_field_unexpected", N(index), doc, Field(field));
+        public static RefusalException ExaminedFieldMissing(long index, string doc, string field) => Make("examined_field_missing", N(index), doc, Field(field));
+
+        /// <summary>The most bytes of UTF-8 that {field} holds of its text (format description §5, revision 4).</summary>
+        public const int FieldBytes = 512;
+
+        /// <summary>
+        /// {field} as a cause holds it: the text itself when it is at most 512 bytes of UTF-8; otherwise its longest
+        /// run of whole characters from the start that is at most 512 bytes, then "…(", the byte length of the whole
+        /// text in decimal, and " bytes)". It is the only parameter that holds text from the file.
+        /// </summary>
+        public static string Field(string text)
+        {
+            // A character of UTF-16 is at most three bytes of UTF-8: a text this short needs no count.
+            if (text.Length <= FieldBytes / 3) return text;
+            int whole = Encoding.UTF8.GetByteCount(text);
+            if (whole <= FieldBytes) return text;
+
+            int bytes = 0;
+            int kept = 0;
+            while (kept < text.Length)
+            {
+                Rune.DecodeFromUtf16(text.AsSpan(kept), out Rune character, out int units);
+                if (bytes + character.Utf8SequenceLength > FieldBytes) break;
+                bytes += character.Utf8SequenceLength;
+                kept += units;
+            }
+            return string.Concat(text.AsSpan(0, kept), "\u2026(", N(whole), " bytes)");
+        }
         public static RefusalException ClusterNestingTooDeep(long limit) => Make("cluster_nesting_too_deep", N(limit));
         public static RefusalException SharedReferenceFormUnsupported(long index, string doc) => Make("shared_reference_form_unsupported", N(index), doc);
         public static RefusalException SharedReferenceUnresolved(long index, string doc) => Make("shared_reference_unresolved", N(index), doc);

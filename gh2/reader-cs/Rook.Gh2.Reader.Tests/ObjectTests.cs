@@ -346,18 +346,23 @@ namespace Rook.Gh2.Reader.Tests
             N inner() => Doc("InnerDocument", Ghz.PlainObj(10));
 
             AssertCause(Inspect(Doc(Ghz.PlainObj(1), Ghz.ClusterObj(2, HashA))), "shared_reference_unresolved",
-                "object 1 of document  refers to an inner document the file does not hold");
+                "object 1 of document  refers to an inner document that no earlier object of its list or of an enclosing list stores");
             AssertCause(Inspect(Doc(Ghz.ClusterObj(1, HashA), Ghz.ClusterObj(2, HashA, inner()))), "shared_reference_form_unsupported",
                 "object 0 of document  refers to an inner document in an arrangement no known file shows");
             AssertCause(Inspect(Doc(Ghz.ClusterObj(1, HashA, inner()), Ghz.ClusterObj(2, HashA, inner()))), "shared_reference_ambiguous",
-                "object 1 of document  refers to an inner document the file holds more than once");
+                "object 1 of document  stores an inner document under a hash that an earlier object of its list or of an enclosing list already stores one under");
 
-            // The same hash in two different lists is two documents; a binding does not cross lists.
+            // Bundle v5 (description revision 4): an earlier carrier of an enclosing list is in scope. Under v4 the first
+            // of these two was refused (shared_reference_unresolved) and the second was read as two documents.
             N other = Doc("InnerDocument", Ghz.ClusterObj(30, HashA));
-            AssertCause(Inspect(Doc(Ghz.ClusterObj(1, HashA, inner()), Ghz.ClusterObj(2, HashB, other))), "shared_reference_unresolved",
-                "object 0 of document /1 refers to an inner document the file does not hold");
+            string bound = Ghz.AssertRead(Inspect(Doc(Ghz.ClusterObj(1, HashA, inner()), Ghz.ClusterObj(2, HashB, other))));
+            Assert.Contains("{\"doc\":\"/1\",\"examined\":true,\"index\":0,\"inner\":{\"doc\":\"/0\",\"stored\":false}", bound);
             N twice = Doc("InnerDocument", Ghz.ClusterObj(30, HashA, inner()));
-            Ghz.AssertRead(Inspect(Doc(Ghz.ClusterObj(1, HashA, inner()), Ghz.ClusterObj(2, HashB, twice))));
+            AssertCause(Inspect(Doc(Ghz.ClusterObj(1, HashA, inner()), Ghz.ClusterObj(2, HashB, twice))), "shared_reference_ambiguous",
+                "object 0 of document /1 stores an inner document under a hash that an earlier object of its list or of an enclosing list already stores one under");
+            // A carrier that is not in scope does not count: the deeper list first, then the list around it.
+            N first = Doc("InnerDocument", Ghz.ClusterObj(30, HashA, inner()));
+            Ghz.AssertRead(Inspect(Doc(Ghz.ClusterObj(1, HashB, first), Ghz.ClusterObj(2, HashA, inner()))));
 
             // C-1, on any object.
             N plainWithDoc = Ghz.PlainObj(1).Child(inner());

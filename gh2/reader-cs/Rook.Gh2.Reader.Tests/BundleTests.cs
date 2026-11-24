@@ -354,7 +354,7 @@ namespace Rook.Gh2.Reader.Tests
         public void Multi_fault_causes_name_the_first_fault()
         {
             Limits limits = Bundle.LimitsFor("contract/limits.json");
-            Assert.Equal("object 6 of document  refers to an inner document the file does not hold",
+            Assert.Equal("object 6 of document  refers to an inner document that no earlier object of its list or of an enclosing list stores",
                 Inspect(Bundle.Read("negatives/multi-unresolved-and-unlisted/file.ghz"), limits).Refusal!.Cause);
             Assert.EndsWith(": compression method",
                 Inspect(Bundle.Read("negatives/multi-unsafe-name-and-method/file.ghz"), limits).Refusal!.Cause);
@@ -407,7 +407,7 @@ namespace Rook.Gh2.Reader.Tests
                 Limits limits = Limits.Parse(File.ReadAllBytes(path));
                 Assert.StartsWith("2+", limits.Revision);
             }
-            Assert.Equal("2", Bundle.Table.Revision);
+            Assert.Equal("3", Bundle.Table.Revision);
         }
     }
 

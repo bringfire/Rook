@@ -1,11 +1,15 @@
 {
- "revision": "2",
+ "revision": "3",
  "gh2_build": "9.1.26315.13001",
  "rule": "A type listed here is examined. In an object of a listed type, every stored item and keyed-bag key must be listed at its exact path with one of its value types (otherwise examined_field_unexpected or examined_field_wrong_type), every child node must be a listed child or a traversed child (otherwise examined_field_unexpected), and every field and child marked always/one must be present in each occurrence of its parent (otherwise examined_field_missing). The keyed bag's own Count, Key, Typ and Val items and a document stored under a traversed child are rules of the format, not of a row. left_out names subtrees GH2 can store that this revision does not allow.",
  "rules": [
   {
    "id": "E-1",
    "rule": "The editor's stamp keys CreatedBy, CreatedAt, ModifiedBy and ModifiedAt, with the Typ and value types files show for them, are allowed at obj/CustomValues of every examined type, optional, whether or not a file shows them on that type. Decided by the owner on 2026-11-23; the table lists them on each type, so a reader needs no special case."
+  },
+  {
+   "id": "E-2",
+   "rule": "On the keyed bag of a parameter of an examined type (obj/Parameters/in/i[*]/CustomValues, obj/Parameters/out/i[*]/CustomValues) the layout keys Attr.Bounds and Attr.Pivot and the editor's stamp keys ModifiedBy and ModifiedAt are allowed, optional, with the Typ and value types that parameter bags of any type show for them in the corpus, whether or not a file shows the key at that position. Where no file made through the interface has such a bag (the output parameter of Data From File) the bag itself is optional. A key or bag that revision 2 listed keeps the presence revision 2 gave it. Shown at these positions by hand-saved files: Attr.Bounds on all four, Attr.Pivot on a cluster's inputs and outputs. Shown on parameters of other types only (McNeel's shipped examples): ModifiedBy, ModifiedAt. Not allowed, because what they do is not known: __hiddenWires, DefaultOutput and every other key. Written by the author on 2026-11-24 after the owner asked that the parameter bags be settled in one revision; the table lists the keys at each position, so a reader needs no special case."
   }
  ],
  "types": [
@@ -1999,6 +2003,45 @@
        ],
        "presence": "always",
        "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+      },
+      {
+       "name": "Attr.Pivot",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        102
+       ],
+       "value_types": [
+        "Float32[]"
+       ],
+       "presence": "optional",
+       "witness": "rule E-2 (not shown at this position; shown on parameter bags of 2 hand, 196 shipped, first by hand:h9-cluster-siblings.ghz)"
+      },
+      {
+       "name": "ModifiedAt",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        12
+       ],
+       "value_types": [
+        "DateTime64"
+       ],
+       "presence": "optional",
+       "witness": "rule E-2 (not shown at this position; shown on parameter bags of 859 shipped, first by shipped:AngularCoordinates.ghz/AngularCoordinates.ghz)"
+      },
+      {
+       "name": "ModifiedBy",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        10
+       ],
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "rule E-2 (not shown at this position; shown on parameter bags of 859 shipped, first by shipped:AngularCoordinates.ghz/AngularCoordinates.ghz)"
       }
      ]
     },
@@ -2965,6 +3008,65 @@
        ],
        "presence": "always",
        "witness": "pair:var-dff-loaded-param_out_0-ColourOverride-rgb-s/b.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/CustomValues",
+     "multiplicity": "optional",
+     "witness": "hand:h5-files.ghz",
+     "fields": [
+      {
+       "name": "Attr.Bounds",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        106
+       ],
+       "value_types": [
+        "Float32[]"
+       ],
+       "presence": "optional",
+       "witness": "hand:h5-files.ghz"
+      },
+      {
+       "name": "Attr.Pivot",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        102
+       ],
+       "value_types": [
+        "Float32[]"
+       ],
+       "presence": "optional",
+       "witness": "rule E-2 (not shown at this position; shown on parameter bags of 2 hand, 196 shipped, first by hand:h9-cluster-siblings.ghz)"
+      },
+      {
+       "name": "ModifiedAt",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        12
+       ],
+       "value_types": [
+        "DateTime64"
+       ],
+       "presence": "optional",
+       "witness": "rule E-2 (not shown at this position; shown on parameter bags of 859 shipped, first by shipped:AngularCoordinates.ghz/AngularCoordinates.ghz)"
+      },
+      {
+       "name": "ModifiedBy",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        10
+       ],
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "rule E-2 (not shown at this position; shown on parameter bags of 859 shipped, first by shipped:AngularCoordinates.ghz/AngularCoordinates.ghz)"
       }
      ]
     },
@@ -4662,6 +4764,19 @@
        "witness": "gen:cluster-boundary/cluster-boundary.ghz"
       },
       {
+       "name": "Attr.Pivot",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        102
+       ],
+       "value_types": [
+        "Float32[]"
+       ],
+       "presence": "optional",
+       "witness": "hand:h9-cluster-siblings.ghz"
+      },
+      {
        "name": "LoopAccess",
        "indexed": false,
        "channel": "keyed-bag",
@@ -4673,6 +4788,32 @@
        ],
        "presence": "optional",
        "witness": "shipped:LoopRepeatPin.ghz/LoopRepeatPin.ghz"
+      },
+      {
+       "name": "ModifiedAt",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        12
+       ],
+       "value_types": [
+        "DateTime64"
+       ],
+       "presence": "optional",
+       "witness": "rule E-2 (not shown at this position; shown on parameter bags of 859 shipped, first by shipped:AngularCoordinates.ghz/AngularCoordinates.ghz)"
+      },
+      {
+       "name": "ModifiedBy",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        10
+       ],
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "rule E-2 (not shown at this position; shown on parameter bags of 859 shipped, first by shipped:AngularCoordinates.ghz/AngularCoordinates.ghz)"
       },
       {
        "name": "__cluster",
@@ -5207,6 +5348,19 @@
        "witness": "gen:bindings/bindings.ghz"
       },
       {
+       "name": "Attr.Pivot",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        102
+       ],
+       "value_types": [
+        "Float32[]"
+       ],
+       "presence": "optional",
+       "witness": "hand:h9-cluster-siblings.ghz"
+      },
+      {
        "name": "LoopCycle",
        "indexed": false,
        "channel": "keyed-bag",
@@ -5218,6 +5372,32 @@
        ],
        "presence": "optional",
        "witness": "shipped:LoopRepeatPin.ghz/LoopRepeatPin.ghz"
+      },
+      {
+       "name": "ModifiedAt",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        12
+       ],
+       "value_types": [
+        "DateTime64"
+       ],
+       "presence": "optional",
+       "witness": "rule E-2 (not shown at this position; shown on parameter bags of 859 shipped, first by shipped:AngularCoordinates.ghz/AngularCoordinates.ghz)"
+      },
+      {
+       "name": "ModifiedBy",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        10
+       ],
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "rule E-2 (not shown at this position; shown on parameter bags of 859 shipped, first by shipped:AngularCoordinates.ghz/AngularCoordinates.ghz)"
       },
       {
        "name": "__cluster",

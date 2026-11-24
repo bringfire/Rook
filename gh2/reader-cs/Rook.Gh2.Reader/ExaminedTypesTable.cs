@@ -61,6 +61,7 @@ namespace Rook.Gh2.Reader
                 type.Steps.Add(new PresenceStep(node, spec));
             }
 
+            var named = new List<(PathNode Node, string Path)>();   // every child path and traversed path of the type
             foreach (JValue c in children.Items)
             {
                 if (c is not JObject co) throw Invalid("a child is an object");
@@ -74,6 +75,7 @@ namespace Rook.Gh2.Reader
                 if (co.Get("fields") is not JArray childFields) throw Invalid("a child has an array fields");
                 PathNode node = type.NodeAt(path.Value) ?? throw Invalid("a child path begins with obj/ and names one node per segment");
                 if (node.Listed) throw Invalid("a child path is listed twice: " + path.Value);
+                named.Add((node, path.Value));
                 node.Listed = true;
                 node.One = one;
                 type.Steps.Add(new PresenceStep(node, null));
@@ -93,7 +95,14 @@ namespace Rook.Gh2.Reader
                 if (node.Traversed) throw Invalid("a traversed child is listed twice: " + path.Value);
                 if (node.Listed) throw Invalid("a path is both a child and a traversed child: " + path.Value);
                 node.Traversed = true;
+                named.Add((node, path.Value));
             }
+
+            // What lies below a traversed child is not judged by the row, so the row names no path there: no child
+            // path (cli.md) and, by the reading that refuses more, no further traversed path.
+            foreach ((PathNode node, string path) in named)
+                for (PathNode? above = node.Parent; above != null; above = above.Parent)
+                    if (above.Traversed) throw Invalid("a path lies below a traversed child: " + path);
 
             return type;
         }

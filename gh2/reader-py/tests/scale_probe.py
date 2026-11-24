@@ -105,6 +105,33 @@ def many_documents(count=200_000):
     return h.ghz(h.node("Document", [], [h.node("Objects", [h.int32("No", count)], [b"".join(blobs)], n_children=count)]))
 
 
+def nested_documents(count=124_000):
+    """As many documents that carry a document as a million nodes hold. What each brings to
+    the counts of its carrier is kept while its list is open, in case a later object is
+    bound to it (description revision 4: the carriers in scope)."""
+    leaf = h.document([], name="InnerDocument")
+    held = h.guid_item("InnerDocumentHash", h.instance(7))
+    blobs = []
+    for k in range(count):
+        middle = h.document([h.blob(0, h.obj(h.PANEL, h.instance(k), [held], [leaf]))], name="InnerDocument")
+        own = h.guid_item("InnerDocumentHash", h.instance(1_000_000 + k))
+        blobs.append(h.blob(k, h.obj(h.PANEL, h.instance(k), [own], [middle])))
+    return h.ghz(h.node("Document", [], [h.node("Objects", [h.int32("No", count)], [b"".join(blobs)], n_children=count)]))
+
+
+def bound_everywhere(count=120_000):
+    """One document in the top list and as many clusters after it as fit, each carrying a
+    document whose one object is bound to the first: every binding crosses into the list around."""
+    one = h.guid_item("InnerDocumentHash", h.instance(7))
+    first = h.blob(0, h.obj(h.PANEL, h.instance(0), [one], [h.document([h.panel(0, 5)], name="InnerDocument")]))
+    blobs = [first]
+    for k in range(1, count):
+        inner = h.document([h.blob(0, h.obj(h.PANEL, h.instance(k), [one]))], name="InnerDocument")
+        own = h.guid_item("InnerDocumentHash", h.instance(1_000_000 + k))
+        blobs.append(h.blob(k, h.obj(h.PANEL, h.instance(k), [own], [inner])))
+    return h.ghz(h.node("Document", [], [h.node("Objects", [h.int32("No", count)], [b"".join(blobs)], n_children=count)]))
+
+
 def many_objects(count=190_000):
     blobs = b"".join(h.panel(k) for k in range(count))
     return h.ghz(h.node("Document", [], [h.node("Objects", [h.int32("No", count)], [blobs], n_children=count)]))
@@ -298,7 +325,8 @@ CASES = {
     "many_nodes": many_nodes, "many_items": many_items, "nodes_and_items": nodes_and_items,
     "big_arrays": big_arrays, "path_bomb": path_bomb, "requirements_big": requirements_big,
     "requirements_many": requirements_many, "requirements_most": requirements_most, "plugins_big": plugins_big,
-    "many_documents": many_documents, "many_objects": many_objects, "deep": deep,
+    "many_documents": many_documents, "nested_documents": nested_documents,
+    "bound_everywhere": bound_everywhere, "many_objects": many_objects, "deep": deep,
     "honest_large_entry": honest_large_entry, "bomb_past_recorded_size": bomb_past_recorded_size,
     "bomb_recorded_one_gib": bomb_recorded_one_gib, "two_large_node_entries": two_large_node_entries,
     "digest_strings": digest_strings, "listed_strings": listed_strings, "long_strings": long_strings,

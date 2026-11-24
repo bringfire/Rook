@@ -310,7 +310,7 @@ def test_array_elements_cases_sit_exactly_at_the_limit():
 @needs_bundle
 def test_a_case_once_in_a_bundle_stays():
     names = {c["id"] for c in bundle_index()["negatives"]}
-    assert len(names) == 133
+    assert len(names) == 141
     assert {"inner-document-on-unexamined-object", "object-without-id", "plugins-five-part-version",
             "plugins-not-utf8", "zip-data-descriptor", "zip-entry-comment", "zip-multiple-disks",
             "zip64-locator"} <= names
@@ -318,9 +318,126 @@ def test_a_case_once_in_a_bundle_stays():
     assert {"node-entry-unlisted-data-case", "node-entry-unlisted-data-empty", "node-entry-unlisted-case",
             "reference-later-inner-document-indexed", "reference-later-obj-indexed"} <= names
     read = {c["id"] for c in bundle_index()["boundary"]}
-    assert len(read) == 29
+    assert len(read) == 33
     assert {"requirements-65-objects", "requirements-300-objects", "digest-strings-1x4MiB",
             "digest-strings-15x4MiB"} <= read
+    # bundle v5: one negative was withdrawn (its bytes are now a case to be read); the rest stayed
+    assert "reference-across-lists" not in names
+    assert {"reference-enclosing-later", "reference-other-branch", "reference-deeper-earlier",
+            "carrier-in-scope-again", "examined-unlisted-key-long", "examined-unlisted-key-long-nonascii",
+            "examined-unlisted-item-long", "reference-later-hash-indexed", "reference-unresolved"} <= names
+    assert {"reference-enclosing-earlier", "limit-cluster_nesting-under", "limit-shared_references-under",
+            "requirements-64-objects"} <= read
+
+
+# --- bundle v5: the carriers in scope, and a cause of bounded length ------------------------------
+
+UNRESOLVED = (" refers to an inner document that no earlier object of its list or of an enclosing "
+              "list stores")
+AMBIGUOUS = (" stores an inner document under a hash that an earlier object of its list or of an "
+             "enclosing list already stores one under")
+
+
+@needs_bundle
+@pytest.mark.parametrize("ident,code,tail", [
+    ("reference-enclosing-later", "shared_reference_unresolved", UNRESOLVED),
+    ("reference-other-branch", "shared_reference_unresolved", UNRESOLVED),
+    ("reference-deeper-earlier", "shared_reference_unresolved", UNRESOLVED),
+    ("reference-unresolved", "shared_reference_unresolved", UNRESOLVED),
+    ("reference-later-hash-indexed", "shared_reference_unresolved", UNRESOLVED),
+    ("carrier-in-scope-again", "shared_reference_ambiguous", AMBIGUOUS),
+    ("reference-ambiguous", "shared_reference_ambiguous", AMBIGUOUS),
+])
+def test_carriers_in_scope_cases(ident, code, tail):
+    data = read_bytes("negatives", ident, "file.ghz")
+    with pytest.raises(Refusal) as info:
+        reader.inspect(data, table(), default_limits())
+    assert info.value.code == code == load_json("negatives", ident, "made.json")["expected"]["code"]
+    assert re.fullmatch(r"object [0-9]+ of document (/[0-9]+)*" + re.escape(tail), info.value.cause)
+
+
+@needs_bundle
+def test_a_cluster_bound_to_a_carrier_of_the_enclosing_list_is_read():
+    data = read_bytes("boundary", "reference-enclosing-earlier", "file.ghz")
+    out = reader.inspect(data, table(), default_limits())
+    assert out == read_bytes("boundary", "reference-enclosing-earlier", "expected.json")
+    result = json.loads(out)
+    across = [o for o in result["objects"]
+              if o["inner"] and not o["inner"]["stored"] and o["doc"] != "" and o["inner"]["doc"] == "/4"]
+    assert len(across) == 1 and across[0]["doc"].startswith("/7")
+    stored = {d["doc"]: d["references"] for d in result["documents"]}
+    assert stored["/4"] >= 2
+
+
+@needs_bundle
+def test_the_hand_saved_and_the_lookup_fixtures_are_read():
+    wanted = [c for c in bundle_index()["fixtures"] if c["id"].startswith(("hand:", "lookup:"))]
+    assert len(wanted) == 8
+    for case in wanted:
+        assert case["disposition"] == "read", case["id"]
+        data = read_bytes(*case["file"].split("/"))
+        out = reader.inspect(data, table(), default_limits())
+        assert out == read_bytes(*case["expected"].split("/")), case["id"]
+        assert json.loads(out)["table_revision"] == "3"
+    # a hash-only object in a list below its carrier's: the document it is bound to is not one
+    # of its own list (whose path would be the object's `doc` and one index more)
+    for ident in ("hand:h4-clusters.ghz", "lookup:enclosing-carrier-first", "lookup:three-places"):
+        case = [c for c in wanted if c["id"] == ident][0]
+        result = json.loads(read_bytes(*case["expected"].split("/")))
+        assert any(o["inner"] and not o["inner"]["stored"]
+                   and o["inner"]["doc"].rsplit("/", 1)[0] != o["doc"]
+                   for o in result["objects"]), ident
+    # the same hash carried twice where neither carrier is in scope at the other: two documents
+    case = [c for c in wanted if c["id"] == "lookup:deep-gives"][0]
+    result = json.loads(read_bytes(*case["expected"].split("/")))
+    assert all(d["references"] == 1 for d in result["documents"])
+
+
+def _long_name_of(ident, kind):
+    """The long name a made case added, found in the tree form: (its text, whether it has an index)."""
+    data = read_bytes("negatives", ident, "file.ghz")
+    stack = [json.loads(reader.tree(data, default_limits()))["entries"][1]["node"]]
+    found = []
+    while stack:
+        node = stack.pop()
+        stack.extend(node["nodes"])
+        for item in node["items"]:
+            if kind == "key" and item["name"] == "Key" and len(item["value"].encode("utf-8")) > 480:
+                found.append((item["value"], False))
+            if kind == "item" and len(item["name"].encode("utf-8")) > 480:
+                found.append((item["name"], item["index"] != -1))
+    assert len(found) == 1
+    return found[0]
+
+
+@needs_bundle
+@pytest.mark.parametrize("ident,kind,lead", [
+    ("examined-unlisted-key-long", "key", "obj/CustomValues | key:"),
+    ("examined-unlisted-key-long-nonascii", "key", "obj/CustomValues | key:"),
+    ("examined-unlisted-item-long", "item", "obj | "),
+])
+def test_a_long_field_is_cut_in_the_cause(ident, kind, lead):
+    name, indexed = _long_name_of(ident, kind)
+    whole = (lead + name + ("[*]" if indexed else "")).encode("utf-8")
+    assert len(whole) > 512
+    kept = whole[:512]
+    while True:                              # the longest run of whole characters within 512 bytes
+        try:
+            kept = kept.decode("utf-8")
+            break
+        except UnicodeDecodeError:
+            kept = kept[:-1]
+    data = read_bytes("negatives", ident, "file.ghz")
+    with pytest.raises(Refusal) as info:
+        reader.inspect(data, table(), default_limits())
+    assert info.value.code == "examined_field_unexpected"
+    assert info.value.cause.endswith(": %s…(%d bytes)" % (kept, len(whole)))
+    assert re.fullmatch(r"object [0-9]+ of document  stores a field its type is not known to store: .*",
+                        info.value.cause, re.S)
+    if ident == "examined-unlisted-key-long":
+        assert info.value.cause.endswith("key:" + "k" * 489 + "…(623 bytes)")
+    if ident == "examined-unlisted-key-long-nonascii":
+        assert len(kept.encode("utf-8")) == 511 and info.value.cause.endswith("…(625 bytes)")
 
 
 # --- bundle v4: bounded (cli.md) ----------------------------------------------------------

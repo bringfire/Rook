@@ -217,7 +217,31 @@ def _broken_tables():
         change(lambda t: t["types"][0].update(traversed_children=["obj/A", "obj/B[*]", "obj/A"])),
         change(lambda t: t["types"][0].update(traversed_children=["obj/CustomValues"])),
         change(lambda t: t["types"][0].update(traversed_children=["obj/InnerDocument", "obj/Parameters/in/i[*]"])),
+        # cli.md of bundle v5: a child path that lies below a traversed child
+        change(lambda t: t["types"][0].update(traversed_children=["obj/Parameters"])),
+        change(lambda t: t["types"][0].update(traversed_children=["obj/InnerDocument", "obj/Parameters/in"])),
+        change(lambda t: t["types"][0]["children"].append(
+            {"path": "obj/InnerDocument/Objects", "multiplicity": "one", "fields": []})),
+        change(lambda t: (t["types"][0].update(traversed_children=["obj/Things[*]"]),
+                          t["types"][0]["children"].append(
+                              {"path": "obj/Things[*]/Deep/er", "multiplicity": "optional", "fields": []}))),
+        # ... and, where the text is silent, a traversed path below a traversed path (never reached either)
+        change(lambda t: t["types"][0].update(traversed_children=["obj/InnerDocument", "obj/InnerDocument/Objects"])),
+        change(lambda t: t["types"][0].update(traversed_children=["obj/A/B/C[*]", "obj/A"])),
     ]
+
+
+def test_a_path_beside_or_above_a_traversed_child_is_valid():
+    t = small_table()
+    # a name that only begins like the traversed one, the same names with another index mark,
+    # a traversed child below a listed child
+    t["types"][0]["traversed_children"] = [
+        "obj/Param", "obj/Parameters[*]", "obj/Parameters/in/i", "obj/Parameters/i", "obj/CustomValues/Val[*]",
+        "obj/InnerDocument"]
+    t["types"][0]["children"].append({"path": "obj/InnerDocumentX/Objects", "multiplicity": "optional", "fields": []})
+    t["types"][0]["children"].append({"path": "obj/InnerDocumentX", "multiplicity": "optional", "fields": []})
+    row = _table.Table(t).rows[TYPE]
+    assert len(row.traversed) == 6
 
 
 def test_what_is_listed_once_is_valid():
@@ -269,7 +293,7 @@ def test_the_contract_files_are_valid():
     assert lim.node_depth == 64
     assert lim.result_bytes == 16777216
     t = _table.Table(table())
-    assert t.revision == "2"
+    assert t.revision == "3"
     assert len(t.rows) == 6
     assert {row.kind for row in t.rows.values()} == {
         "listen", "shout", "data_to_file", "data_from_file", "image", "cluster"}

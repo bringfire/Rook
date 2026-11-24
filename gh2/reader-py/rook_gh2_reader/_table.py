@@ -63,19 +63,56 @@ def path_text(path):
     )
 
 
+FIELD_BYTES = 512         # the most bytes of its whole text that `{field}` gives (description 5)
+
+
+def _bounded(parts):
+    """`{field}` from the pieces of its text, as UTF-8: the whole text when that is at most
+    `FIELD_BYTES` long; otherwise its longest run of whole characters from the start within
+    that many bytes, then the mark and the length of the whole. A name or a key from the
+    file can be as long as a text may be: only its first bytes are ever looked at."""
+    whole = 0
+    for part in parts:
+        whole += len(part)
+    if whole <= FIELD_BYTES:
+        return b"".join(parts).decode("utf-8")
+    head = bytearray()
+    for part in parts:
+        head += part[:FIELD_BYTES + 1 - len(head)]
+        if len(head) > FIELD_BYTES:
+            break
+    end = FIELD_BYTES
+    while (head[end] & 0xC0) == 0x80:
+        end -= 1                           # not inside a character
+    return "%s…(%d bytes)" % (head[:end].decode("utf-8"), whole)
+
+
+def _path_parts(path):
+    parts = []
+    for name, indexed in path:
+        if parts:
+            parts.append(b"/")
+        parts.append(name)
+        if indexed:
+            parts.append(b"[*]")
+    return parts
+
+
 def field_label(path, name, indexed, key=False):
     """`{field}` of a cause for an item or a key: `obj/Nomen | Name`, `obj/CustomValues | key:X`."""
-    text = name.decode("utf-8")
-    if key:
-        text = "key:" + text
-    elif indexed:
-        text += "[*]"
-    return path_text(path) + " | " + text
+    parts = _path_parts(path)
+    parts.append(b" | key:" if key else b" | ")
+    parts.append(name)
+    if indexed and not key:
+        parts.append(b"[*]")
+    return _bounded(parts)
 
 
 def child_label(path):
     """`{field}` of a cause for a child node: `obj/PersistentData (child)`."""
-    return path_text(path) + " (child)"
+    parts = _path_parts(path)
+    parts.append(b" (child)")
+    return _bounded(parts)
 
 
 def _value_types(listed, what):
@@ -241,4 +278,12 @@ class Table:
             if path in row.nodes:
                 raise InvalidTable("a path of type %s is both a child and a traversed child" % type_id)
             row.traversed.add(path)
+        # Nothing below a traversed child is judged by the row, so a path that lies below one
+        # could never be met: a child path (cli.md), and likewise another traversed path
+        # (the text is silent there; this is the reading that refuses more).
+        for listed in (row.nodes, row.traversed):
+            for path in listed:
+                for length in range(2, len(path)):
+                    if path[:length] in row.traversed:
+                        raise InvalidTable("a path of type %s lies below a traversed child" % type_id)
         return row

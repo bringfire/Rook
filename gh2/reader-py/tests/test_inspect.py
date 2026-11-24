@@ -608,24 +608,263 @@ def test_reference_rules():
         return r.code, r.cause
 
     one = [h.panel(0, 90)]
-    # bound to nothing in its list
-    assert r_of([cluster(0, 1)]) == (
-        "shared_reference_unresolved", "object 0 of document  refers to an inner document the file does not hold")
+    # bound to nothing in scope
+    assert r_of([cluster(0, 1)]) == ("shared_reference_unresolved", UNRESOLVED % (0, ""))
     # bound to a document carried later in the list
     assert r_of([cluster(0, 1), cluster(1, 1, one)]) == (
         "shared_reference_form_unsupported",
         "object 0 of document  refers to an inner document in an arrangement no known file shows")
     # two carriers under one hash
-    assert r_of([cluster(0, 1, one), cluster(1, 1, one)]) == (
-        "shared_reference_ambiguous", "object 1 of document  refers to an inner document the file holds more than once")
+    assert r_of([cluster(0, 1, one), cluster(1, 1, one)]) == ("shared_reference_ambiguous", AMBIGUOUS % (1, ""))
     assert r_of([cluster(0, 1, one), cluster(1, 1), cluster(2, 1, one)])[0] == "shared_reference_ambiguous"
-    # no lookup crosses from one Objects list to another
-    assert r_of([cluster(0, 1, one), cluster(1, 2, [cluster(0, 1, n=91)])]) == (
-        "shared_reference_unresolved", "object 0 of document /1 refers to an inner document the file does not hold")
-    assert r_of([cluster(0, 2, [cluster(0, 1, [h.panel(0, 92)], n=91)]), cluster(1, 1)])[0] == "shared_reference_unresolved"
-    # the same hash carried in two different lists is two documents
-    r = inspect(archive([cluster(0, 1, one), cluster(1, 2, [cluster(0, 1, [h.panel(0, 93)], n=91)])]))
-    assert [d["doc"] for d in r["documents"]] == ["", "/0", "/1", "/1/0"]
+    # a carrier in a deeper list is not in scope once that list is left
+    assert r_of([cluster(0, 2, [cluster(0, 1, [h.panel(0, 92)], n=91)]), cluster(1, 1)]) == (
+        "shared_reference_unresolved", UNRESOLVED % (1, ""))
+
+
+UNRESOLVED = ("object %d of document %s refers to an inner document that no earlier object of its list "
+              "or of an enclosing list stores")
+AMBIGUOUS = ("object %d of document %s stores an inner document under a hash that an earlier object of "
+             "its list or of an enclosing list already stores one under")
+
+
+def _documents(blobs, **changes):
+    r = inspect(archive(blobs), **changes)
+    return [(d["doc"], d["references"]) for d in r["documents"]]
+
+
+def test_a_bound_object_looks_in_its_own_list_and_in_every_enclosing_list():
+    """Description revision 4, section 7: the carriers in scope."""
+    one = [h.panel(0, 90)]
+    # the enclosing list, before the way down
+    blobs = [cluster(0, 1, one), cluster(1, 2, [h.panel(0, 80), cluster(1, 1, n=91)])]
+    r = inspect(archive(blobs))
+    assert r["documents"] == [{"doc": "", "objects": 2, "references": 1}, {"doc": "/0", "objects": 1, "references": 2},
+                              {"doc": "/1", "objects": 2, "references": 1}]
+    bound = [o for o in r["objects"] if o["doc"] == "/1" and o["index"] == 1][0]
+    assert bound["inner"] == {"doc": "/0", "stored": False}       # shorter than the object's own doc
+    # live(root) = own + live(/0) + live(/1), live(/1) = own + live(/0): the document is counted at each use
+    assert (r["work"]["expanded"]["documents"], r["work"]["expanded"]["objects"]) == (1 + 1 + (1 + 1), 2 + 1 + (2 + 1))
+    assert (r["work"]["stored"]["documents"], r["work"]["stored"]["objects"]) == (3, 5)
+    # two lists up, and the nearest list first
+    deep = [cluster(0, 1, one), cluster(1, 2, [cluster(0, 3, [cluster(0, 1, n=92)], n=91)])]
+    assert _documents(deep) == [("", 1), ("/0", 2), ("/1", 1), ("/1/0", 1)]
+    both = [cluster(0, 1, one), cluster(1, 1), cluster(2, 2, [cluster(0, 1, n=91), cluster(1, 1, n=92)])]
+    assert _documents(both) == [("", 1), ("/0", 4), ("/2", 1)]
+    # an earlier carrier of the list around resolves it also when the own list holds nothing before
+    mixed = [cluster(0, 1, one), cluster(1, 2, [cluster(0, 5, one, n=91), cluster(1, 5, n=92), cluster(2, 1, n=93)])]
+    assert _documents(mixed) == [("", 1), ("/0", 2), ("/1", 1), ("/1/0", 2)]
+
+
+def test_what_is_not_in_scope():
+    def r_of(blobs, **changes):
+        r = refused(archive(blobs), **changes)
+        return r.code, r.cause
+
+    one = [h.panel(0, 90)]
+    # later in an enclosing list: never looked at, so not "an arrangement no known file shows"
+    assert r_of([cluster(0, 2, [cluster(0, 1, n=91)]), cluster(1, 1, one)]) == (
+        "shared_reference_unresolved", UNRESOLVED % (0, "/0"))
+    # in another cluster's document
+    assert r_of([cluster(0, 2, [cluster(0, 1, one, n=91)]), cluster(1, 3, [cluster(0, 1, n=92)])]) == (
+        "shared_reference_unresolved", UNRESOLVED % (0, "/1"))
+    # in a deeper list
+    assert r_of([cluster(0, 2, [cluster(0, 1, one, n=91)]), cluster(1, 1)]) == (
+        "shared_reference_unresolved", UNRESOLVED % (1, ""))
+    # the object that carries the document the bound object sits in
+    assert r_of([cluster(0, 1, [cluster(0, 1, n=91)])]) == ("shared_reference_unresolved", UNRESOLVED % (0, "/0"))
+    assert r_of([cluster(0, 7, one), cluster(1, 1, [cluster(0, 2, [cluster(0, 1, n=92)], n=91)])]) == (
+        "shared_reference_unresolved", UNRESOLVED % (0, "/1/0"))
+    # later in its own list: the one arrangement that is named, wherever the list is
+    assert r_of([cluster(0, 2, [cluster(0, 1, n=91), cluster(1, 1, one, n=92)])]) == (
+        "shared_reference_form_unsupported",
+        "object 0 of document /0 refers to an inner document in an arrangement no known file shows")
+    # a later carrier of the own list does not matter when a carrier is in scope: the object is bound,
+    # and the later carrier is then the second one under that hash
+    assert r_of([cluster(0, 1, one), cluster(1, 2, [cluster(0, 1, n=91), cluster(1, 1, one, n=92)])]) == (
+        "shared_reference_ambiguous", AMBIGUOUS % (1, "/1"))
+
+
+def test_a_hash_is_carried_once_in_scope():
+    """C-4 of revision 4: about a carrier in scope, not about one list."""
+    one = [h.panel(0, 90)]
+    r = refused(archive([cluster(0, 1, one), cluster(1, 2, [cluster(0, 1, [h.panel(0, 93)], n=91)])]))
+    assert (r.code, r.cause) == ("shared_reference_ambiguous", AMBIGUOUS % (0, "/1"))
+    r = refused(archive([cluster(0, 1, one), cluster(1, 2, [cluster(0, 3, [cluster(0, 1, one, n=92)], n=91)])]))
+    assert (r.code, r.cause) == ("shared_reference_ambiguous", AMBIGUOUS % (0, "/1/0"))
+    # neither carrier in scope at the other: two stored documents, as GH2 writes them
+    siblings = [cluster(0, 2, [cluster(0, 1, one, n=91)]), cluster(1, 3, [cluster(0, 1, one, n=92)])]
+    assert _documents(siblings) == [("", 1), ("/0", 1), ("/0/0", 1), ("/1", 1), ("/1/0", 1)]
+    deeper_first = [cluster(0, 2, [cluster(0, 1, one, n=91)]), cluster(1, 1, one), cluster(2, 1)]
+    assert _documents(deeper_first) == [("", 1), ("/0", 1), ("/0/0", 1), ("/1", 2)]
+    # the object that carries the document an object sits in is not in scope at it: the hash may be
+    # carried again inside, and what is bound inside is bound to the inner one
+    inside = [cluster(0, 1, [cluster(0, 1, one, n=91), cluster(1, 1, n=92)]), cluster(1, 1)]
+    assert _documents(inside) == [("", 1), ("/0", 2), ("/0/0", 2)]
+
+
+def test_a_document_counts_at_the_depth_it_is_used():
+    """C-5 of revision 4: at a bound object, the nesting of its list plus the height of the document."""
+    one = [h.panel(0, 90)]
+    tall = cluster(0, 1, [cluster(0, 5, one, n=91)])                 # /0 has height 2
+    used_deeper = [tall, cluster(1, 2, [cluster(0, 1, n=92)])]       # bound in a list at nesting 1: 1 + 2
+    assert _documents(used_deeper, cluster_nesting=3) == [("", 1), ("/0", 2), ("/0/0", 1), ("/1", 1)]
+    r = refused(archive(used_deeper), cluster_nesting=2)
+    assert (r.code, r.cause) == ("cluster_nesting_too_deep", "clusters are nested deeper than 2")
+    # a document is as high as what its objects are bound to makes it: /1 has height 3, and is used at nesting 1
+    higher = used_deeper + [cluster(2, 3, [cluster(0, 2, n=93)])]
+    assert _documents(higher, cluster_nesting=4) == [("", 1), ("/0", 2), ("/0/0", 1), ("/1", 2), ("/2", 1)]
+    assert code(archive(higher), cluster_nesting=3) == "cluster_nesting_too_deep"
+    # in the carrier's own list the check cannot fail: the carrier passed it
+    same_list = [tall, cluster(1, 1)]
+    assert _documents(same_list, cluster_nesting=2) == [("", 1), ("/0", 2), ("/0/0", 1)]
+    assert code(archive(same_list), cluster_nesting=1) == "cluster_nesting_too_deep"     # at the carrier inside
+
+
+def test_the_order_at_a_bound_object():
+    """C-3, then C-5, then C-6."""
+    one = [h.panel(0, 90)]
+    tall = cluster(0, 1, [cluster(0, 5, one, n=91)])
+    blobs = [tall, cluster(1, 2, [cluster(0, 1, n=92)])]
+    assert code(archive(blobs), cluster_nesting=2, shared_references=1) == "cluster_nesting_too_deep"
+    assert code(archive(blobs), cluster_nesting=3, shared_references=1) == "too_many_shared_references"
+    unresolved = [tall, cluster(1, 2, [cluster(0, 9, n=92)])]
+    assert code(archive(unresolved), cluster_nesting=2, shared_references=1) == "shared_reference_unresolved"
+    # C-6 counts the objects bound to one document in whatever lists they are
+    spread = [cluster(0, 1, one), cluster(1, 2, [cluster(0, 1, n=91)]), cluster(2, 1)]
+    assert _documents(spread, shared_references=3) == [("", 1), ("/0", 3), ("/1", 1)]
+    r = refused(archive(spread), shared_references=2)
+    assert (r.code, r.cause) == ("too_many_shared_references", "an inner document is referred to more than 2 times")
+
+
+def test_expanded_work_follows_a_binding_into_an_enclosing_list():
+    """canonical-form section 4: live(D) = own(D) + the sum of live(I) over every object of D bound to I."""
+    leaf = [h.panel(0, 90), h.panel(1, 91)]
+    blobs = [cluster(0, 1, [cluster(0, 5, leaf, n=81), cluster(1, 5, n=82)]),         # /0 holds /0/0 twice
+             cluster(1, 2, [cluster(0, 1, n=83), cluster(1, 3, [cluster(0, 1, n=84)], n=85)]),
+             cluster(2, 1)]
+    data = archive(blobs)
+    r = inspect(data)
+    assert [(d["doc"], d["objects"], d["references"]) for d in r["documents"]] == [
+        ("", 3, 1), ("/0", 2, 4), ("/0/0", 2, 2), ("/1", 2, 1), ("/1/1", 1, 1)]
+    tree = json.loads(reader.tree(data, h.limits()))["entries"][1]["node"]
+
+    def measure(node, top=True):
+        """(nodes, items, elements) of a document node without the InnerDocument nodes below it."""
+        if not top and node["name"] == "InnerDocument":
+            return [0, 0, 0]
+        total = [1, len(node["items"]), 0]
+        for item in node["items"]:
+            if item["array"]:
+                total[2] += len(item["value"]) if isinstance(item["value"], list) else item["value"]["count"]
+        for child in node["nodes"]:
+            for k, v in enumerate(measure(child, False)):
+                total[k] += v
+        return total
+
+    def document_node(path):
+        node = tree
+        for index in path:
+            objects = [n for n in node["nodes"] if n["name"] == "Objects"][0]
+            obj = objects["nodes"][index]["nodes"][0]
+            node = [n for n in obj["nodes"] if n["name"] == "InnerDocument"][0]
+        return node
+
+    own = {path: measure(document_node(path)) for path in ((), (0,), (0, 0), (1,), (1, 1))}
+
+    def add(*parts):
+        return [sum(p[k] for p in parts) for k in range(3)]
+
+    leaf_live = own[(0, 0)]
+    first = add(own[(0,)], leaf_live, leaf_live)
+    inner = add(own[(1, 1)], first)
+    second = add(own[(1,)], first, inner)
+    root = add(own[()], first, second, first)
+    e = r["work"]["expanded"]
+    assert [e["nodes"], e["items"], e["elements"]] == root
+    # documents and objects the same way: /0/0 = (1, 2); /0 = (3, 6); /1/1 = (4, 7); /1 = (8, 15)
+    assert (e["documents"], e["objects"]) == (1 + 3 + 8 + 3, 3 + 6 + 15 + 6)
+    s = r["work"]["stored"]
+    assert (s["documents"], s["objects"]) == (5, 10)
+    assert e["bytes"] > s["bytes"]
+    # the limits are checked on these counts
+    assert code(data, expanded_documents=14) == "work_limit_exceeded"
+    assert inspect(data, expanded_documents=15, expanded_objects=30)
+    assert code(data, expanded_objects=29) == "work_limit_exceeded"
+
+
+# --- {field} in a cause: at most 512 bytes of the file's own text (description 5, revision 4) ------
+
+def _mark(whole):
+    return "…(%d bytes)" % whole
+
+
+def test_a_long_field_is_cut_at_512_bytes():
+    def field_of(blob):
+        r = refused(archive([blob]))
+        assert r.code == "examined_field_unexpected"
+        head = "object 0 of document  stores a field its type is not known to store: "
+        assert r.cause.startswith(head)
+        return r.cause[len(head):]
+
+    def with_key(key):
+        return examined(0, SHOUT, entries=(PIVOT, (key, 10, sval("v"))))
+
+    lead = "obj/CustomValues | key:"                          # 23 bytes
+    # the description's example
+    assert field_of(with_key("k" * 600)) == lead + "k" * 489 + _mark(623)
+    # exactly 512 bytes is the whole text; one more is cut, and the mark comes on top
+    assert field_of(with_key("k" * 489)) == lead + "k" * 489
+    assert field_of(with_key("k" * 490)) == lead + "k" * 489 + _mark(513)
+    # whole characters only: where byte 512 falls inside one, the run ends before it
+    assert field_of(with_key("aa" + "é" * 300)) == lead + "aa" + "é" * 243 + _mark(625)
+    assert field_of(with_key("a" + "é" * 300)) == lead + "a" + "é" * 244 + _mark(624)
+    assert field_of(with_key("€" * 200)) == lead + "€" * 163 + _mark(623)
+    assert field_of(with_key("\U0001F600" * 150)) == lead + "\U0001F600" * 122 + _mark(623)
+    # an item's name, with and without an index; a child's name
+    name = "z" * 2000
+    assert field_of(examined(0, SHOUT, [h.int32(name, 1)])) == "obj | " + "z" * 506 + _mark(2006)
+    assert field_of(examined(0, SHOUT, [h.int32(name, 1, index=4)])) == "obj | " + "z" * 506 + _mark(2009)
+    assert field_of(examined(0, SHOUT, obj_children=[bag(), h.node(name)])) == "obj/" + "z" * 508 + _mark(2012)
+    assert field_of(examined(0, SHOUT, obj_children=[bag(), h.node(name, index=2)])) == "obj/" + "z" * 508 + _mark(2015)
+    # the suffix is part of the text that is counted and cut: 506 letters and `[*]` are 515 bytes
+    assert field_of(examined(0, SHOUT, [h.int32("z" * 506, 1, index=0)])) == "obj | " + "z" * 506 + _mark(515)
+    assert field_of(examined(0, SHOUT, [h.int32("z" * 503, 1, index=0)])) == "obj | " + "z" * 503 + "[*]"
+    assert field_of(examined(0, SHOUT, [h.int32("z" * 505, 1, index=0)])) == "obj | " + "z" * 505 + "[" + _mark(514)
+
+
+def test_a_cause_is_short_however_long_the_name():
+    import gc
+    import tracemalloc
+    size = 1 << 20
+    key = "\U0001F600" + "\x01" * (size - 4)
+    data = archive([examined(0, SHOUT, entries=(PIVOT, (key, 10, sval("v"))))])
+    limits = h.limits()
+    gc.collect()
+    tracemalloc.start()
+    try:
+        with pytest.raises(Refusal) as info:
+            reader.inspect(data, TABLE, limits)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert info.value.code == "examined_field_unexpected"
+    assert info.value.cause.endswith("\x01" + _mark(23 + size))
+    assert len(info.value.cause.encode("utf-8")) < 512 + 120
+    assert peak < 5 * size, peak                 # the entry and its bag's keys, not the key as text
+
+
+def test_fields_the_table_names_are_bounded_the_same_way():
+    long_name = "N" * 700
+    table = {"revision": "x", "types": [_type(SHOUT, "shout", fields=[_f("obj", long_name, ["String"], "always")])]}
+    r = refused(archive([examined(0, SHOUT)]), table)
+    assert (r.code, r.cause) == (
+        "examined_field_missing",
+        "object 0 of document  lacks a field its type always stores: obj | " + "N" * 506 + _mark(706))
+    r = refused(archive([examined(0, SHOUT, [h.int32(long_name, 1)])]), table)
+    assert (r.code, r.cause) == (
+        "examined_field_wrong_type",
+        "object 0 of document  stores obj | " + "N" * 506 + _mark(706) + " with an unexpected value type")
 
 
 def test_reference_limits():

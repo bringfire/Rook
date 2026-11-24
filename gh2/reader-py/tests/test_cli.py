@@ -212,6 +212,20 @@ def test_the_command_could_not_run_is_exit_2(files):
         code, out, err = run("inspect", g, "--table", bad, "--limits", l)
         assert (code, out) == (2, b""), bad.name
         assert _is_one_line(err), (bad.name, err)
+    # bundle v5: a child path that lies below a traversed child
+    import copy
+    below = copy.deepcopy(ti.TABLE)
+    assert below["types"][-1]["traversed_children"] == ["obj/InnerDocument"]
+    below["types"][-1]["children"].append({"path": "obj/InnerDocument/Objects", "multiplicity": "optional", "fields": []})
+    below_path = files["tmp"] / "belowtraversed.json"
+    below_path.write_text(json.dumps(below), encoding="utf-8")
+    code, out, err = run("inspect", g, "--table", below_path, "--limits", l)
+    assert (code, out) == (2, b"") and _is_one_line(err), err
+    beside = copy.deepcopy(ti.TABLE)
+    beside["types"][-1]["children"].append({"path": "obj/InnerDocuments/Objects", "multiplicity": "optional", "fields": []})
+    beside_path = files["tmp"] / "besidetraversed.json"
+    beside_path.write_text(json.dumps(beside), encoding="utf-8")
+    assert run("inspect", g, "--table", beside_path, "--limits", l)[0] == 0
     # members a reader does not use, once each, are fine
     unused = variant("unused.json", '"revision": "tt"', '"revision": "tt", "rules": [1], "gh2_build": "x"', ti.TABLE)
     assert run("inspect", g, "--table", unused, "--limits", l)[0] == 0

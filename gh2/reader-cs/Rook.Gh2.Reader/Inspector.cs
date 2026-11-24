@@ -122,9 +122,16 @@ namespace Rook.Gh2.Reader
         public int NextObject;
         public Dictionary<Guid, StoredDocument>? Carried;   // the documents its objects carry, by hash; made when the first is found
         public List<StoredDocument>? Inner;                 // the same, in the order of their carriers
+        public List<StoredDocument>? BoundTo;               // for each object that is bound without carrying: the document it is bound to
 
         /// <summary>Its place in the list of stored documents (pre-order).</summary>
         public int Order;
+
+        /// <summary>
+        /// C-5: 1 when none of its objects carries or is bound to a document, otherwise 1 + the greatest height among
+        /// those documents. Complete when all its objects are checked.
+        /// </summary>
+        public long Height = 1;
 
         /// <summary>
         /// Lets go of everything but the count of references. For a document all of whose objects are checked, once
@@ -138,6 +145,7 @@ namespace Rook.Gh2.Reader
             Objects = Array.Empty<ObjectInfo>();
             Carried = null;
             Inner = null;
+            BoundTo = null;
         }
     }
 
@@ -181,7 +189,8 @@ namespace Rook.Gh2.Reader
         private bool _tooManyDocuments;   // more stored documents than expanded_documents: the file will be refused in phase 10
 
         private readonly List<StoredDocument> _documents = new List<StoredDocument>();
-        private readonly List<StoredDocument> _open = new List<StoredDocument>();   // the documents whose objects are being checked
+        private readonly List<StoredDocument> _open = new List<StoredDocument>();   // the lists on the way down to the object being checked: the root's first
+        private readonly List<StoredDocument> _closed = new List<StoredDocument>(); // the stored documents in the order their last object was checked
         private LiveCounts _live;                                                    // live(root), filled in phase 10
         private readonly List<Visit> _visits = new List<Visit>();
         private readonly List<int> _walkNext = new List<int>();
@@ -232,7 +241,13 @@ namespace Rook.Gh2.Reader
                 if (doc.NextObject == doc.Blobs.Length)
                 {
                     _open.RemoveAt(_open.Count - 1);
-                    if (_tooManyDocuments) doc.Release();
+                    // The document is read completely: its height is known, and it counts in the height of the one that carries it.
+                    if (_open.Count > 0)
+                    {
+                        StoredDocument holder = _open[_open.Count - 1];
+                        holder.Height = Math.Max(holder.Height, doc.Height + 1);
+                    }
+                    if (_tooManyDocuments) doc.Release(); else _closed.Add(doc);
                     continue;
                 }
                 int k = doc.NextObject++;
@@ -565,11 +580,11 @@ namespace Rook.Gh2.Reader
 
             if (inners == 1)
             {
-                // C-2: the object carries a stored inner document. At a carrier: C-5 (nesting), C-4 (the hash already
-                // carried in this list), C-6 with the carrier counted as the first reference, and only then its document.
+                // C-2: the object carries a stored inner document. At a carrier: C-5 (nesting), C-4 (a carrier in scope
+                // already carries under the hash), C-6 with the carrier counted as the first reference, and only then its document.
                 int nesting = doc.Nesting + 1;
                 if (nesting > _limits.ClusterNesting) throw Refuse.ClusterNestingTooDeep(_limits.ClusterNesting);
-                if (doc.Carried != null && doc.Carried.ContainsKey(hash)) throw Refuse.SharedReferenceAmbiguous(k, doc.Path);
+                if (CarrierInScope(hash) != null) throw Refuse.SharedReferenceAmbiguous(k, doc.Path);
                 if (1 > _limits.SharedReferences) throw Refuse.TooManySharedReferences(_limits.SharedReferences);
                 StoredDocument inner = OpenDocument(innerNode, doc.Path + "/" + k.ToString(System.Globalization.CultureInfo.InvariantCulture), nesting);
                 (doc.Carried ??= new Dictionary<Guid, StoredDocument>()).Add(hash, inner);
@@ -582,22 +597,49 @@ namespace Rook.Gh2.Reader
                 return inner;
             }
 
-            // At a bound object: C-3, then C-6.
-            // C-3: the object is bound to the document an earlier object of the same Objects list carries under this hash.
-            if (doc.Carried != null && doc.Carried.TryGetValue(hash, out StoredDocument? target))
+            // At a bound object: C-3, then C-5, then C-6.
+            // C-3: the object is bound to the document of the carrier in scope with this hash.
+            StoredDocument? target = CarrierInScope(hash);
+            if (target == null)
             {
-                target.References++;
-                if (target.References > _limits.SharedReferences) throw Refuse.TooManySharedReferences(_limits.SharedReferences);
-                if (!_tooManyDocuments)
-                {
-                    doc.Objects[k].Inner = target;
-                    doc.Objects[k].Stored = false;
-                }
-                return null;
+                // No carrier in scope. Only the object's own list is looked at for a later carrier.
+                for (int later = k + 1; later < doc.Blobs.Length; later++)
+                    if (CarriesHash(doc.Blobs[later], hash)) throw Refuse.SharedReferenceFormUnsupported(k, doc.Path);
+                throw Refuse.SharedReferenceUnresolved(k, doc.Path);
             }
-            for (int later = k + 1; later < doc.Blobs.Length; later++)
-                if (CarriesHash(doc.Blobs[later], hash)) throw Refuse.SharedReferenceFormUnsupported(k, doc.Path);
-            throw Refuse.SharedReferenceUnresolved(k, doc.Path);
+
+            // C-5: the document counts at the depth it is used. It was read completely before this object, so its height is known.
+            if (doc.Nesting + target.Height > _limits.ClusterNesting) throw Refuse.ClusterNestingTooDeep(_limits.ClusterNesting);
+            doc.Height = Math.Max(doc.Height, target.Height + 1);
+
+            // C-6: the objects bound to one stored document, in whatever lists they are.
+            target.References++;
+            if (target.References > _limits.SharedReferences) throw Refuse.TooManySharedReferences(_limits.SharedReferences);
+            if (!_tooManyDocuments)
+            {
+                (doc.BoundTo ??= new List<StoredDocument>()).Add(target);
+                doc.Objects[k].Inner = target;
+                doc.Objects[k].Stored = false;
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// The document of the carrier in scope with this hash at the object being checked, or null (format
+        /// description §7, "The carriers in scope"): in the object's own list and in every enclosing list, the
+        /// objects that come before the way down to it and carry a document. Not the object that carries the list
+        /// the way down goes through: its document is the next list on that way.
+        /// </summary>
+        private StoredDocument? CarrierInScope(Guid hash)
+        {
+            for (int i = _open.Count - 1; i >= 0; i--)
+            {
+                Dictionary<Guid, StoredDocument>? carried = _open[i].Carried;
+                if (carried == null || !carried.TryGetValue(hash, out StoredDocument? found)) continue;
+                if (i + 1 < _open.Count && ReferenceEquals(found, _open[i + 1])) continue;
+                return found;
+            }
+            return null;
         }
 
         /// <summary>
@@ -653,12 +695,6 @@ namespace Rook.Gh2.Reader
             return sum < 0 || sum > long.MaxValue / 2 ? long.MaxValue / 2 : sum;   // stops growing far above any limit
         }
 
-        private static long Times(long a, long b)
-        {
-            if (a == 0 || b == 0) return 0;
-            if (a > (long.MaxValue / 2) / b) return long.MaxValue / 2;
-            return a * b;
-        }
 
         private void CheckWork(out StoredCounts stored)
         {
@@ -678,11 +714,12 @@ namespace Rook.Gh2.Reader
             if (_tooManyDocuments) throw Refuse.WorkLimitExceeded("expanded_documents", _limits.ExpandedDocuments);
 
             // live(D) = own(D) + the sum of live(I) over every object of D bound to a stored inner document I.
-            // Documents are in pre-order, so every inner document comes after the one that holds it.
+            // A document is read completely before anything is bound to it and before the document that carries it
+            // is: in the order the documents were finished, each one's sum needs only sums already made.
             var live = new LiveCounts[_documents.Count];
-            for (int i = _documents.Count - 1; i >= 0; i--)
+            foreach (StoredDocument doc in _closed)
             {
-                StoredDocument doc = _documents[i];
+                int i = doc.Order;
                 int after = _t.Next(doc.DocNode);
                 long nodes = after - doc.DocNode;
                 long items = _t.ItemsBefore(after) - _t.ItemsBefore(doc.DocNode);
@@ -704,17 +741,22 @@ namespace Rook.Gh2.Reader
                     elements -= _t.ElementsBefore(afterInner) - _t.ElementsBefore(inner.DocNode);
                     bytes -= _t.End(inner.DocNode) - _t.Start(inner.DocNode);
                 }
+                // One more of live(I) for every object of this document that is bound to I: the one that carries it, if
+                // it is one of this document's, and each that is bound to it from here, wherever I is carried.
                 long documents = 1;
                 long objects = doc.Blobs.Length;
-                foreach (StoredDocument inner in doc.Inner ?? NoDocuments)
+                for (int pass = 0; pass < 2; pass++)
                 {
-                    LiveCounts of = live[inner.Order];
-                    documents = Add(documents, Times(inner.References, of.Documents));
-                    objects = Add(objects, Times(inner.References, of.Objects));
-                    nodes = Add(nodes, Times(inner.References, of.Nodes));
-                    items = Add(items, Times(inner.References, of.Items));
-                    elements = Add(elements, Times(inner.References, of.Elements));
-                    bytes = Add(bytes, Times(inner.References, of.Bytes));
+                    foreach (StoredDocument used in (pass == 0 ? doc.Inner : doc.BoundTo) ?? NoDocuments)
+                    {
+                        LiveCounts of = live[used.Order];
+                        documents = Add(documents, of.Documents);
+                        objects = Add(objects, of.Objects);
+                        nodes = Add(nodes, of.Nodes);
+                        items = Add(items, of.Items);
+                        elements = Add(elements, of.Elements);
+                        bytes = Add(bytes, of.Bytes);
+                    }
                 }
                 live[i] = new LiveCounts { Documents = documents, Objects = objects, Nodes = nodes, Items = items, Elements = elements, Bytes = bytes };
             }

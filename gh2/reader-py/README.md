@@ -1,8 +1,8 @@
 # rook_gh2_reader (R2)
 
 A reader for Grasshopper 2 `.ghz` files, written from the frozen bundle
-(`format-description.md` and `contract/`, bundle v4: description and canonical form at
-revision 3, limits and table at revision 2) and nothing else. Python standard library only,
+(`format-description.md` and `contract/`, bundle v5: description and canonical form at
+revision 4, table and refusal codes at revision 3, limits at revision 2) and nothing else. Python standard library only,
 Python 3.10 or later. It opens nothing but the files it is given, runs nothing, and gives a
 complete canonical result or a refusal, never a partial result.
 

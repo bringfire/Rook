@@ -35,26 +35,29 @@ _P_BAG = P_OBJ + ((_BAG, False),)
 class _Doc:
     """One stored document: the root, or a document a cluster carries."""
 
-    __slots__ = ("path", "node", "nesting", "no", "references", "base", "parent", "extra",
-                 "number")
+    __slots__ = ("path", "node", "nesting", "no", "references", "base", "extra", "number",
+                 "height")
 
-    def __init__(self, path, node, nesting, parent):
+    def __init__(self, path, node, nesting):
         self.path = path
         self.node = node
-        self.nesting = nesting
-        self.parent = parent              # the document whose object carries this one
+        self.nesting = nesting            # of its list: 0 for the root document's (C-5)
         self.no = 0                       # its objects
         self.references = 1               # the objects bound to it, the carrier included
         self.base = 0                     # where its objects begin in the walk's object arrays
-        self.extra = None                 # phase 10: what its carried documents add to its counts
+        # what the documents its objects carry or are bound to add to its own six counts
+        # (canonical-form section 4); kept while the document can still be bound to
+        self.extra = None
         self.number = 0                   # its place in the walk's documents (pre-order)
+        self.height = 1                   # 1, or 1 + the greatest height it carries or is bound to
 
 
 class _Walk:
     """What phase 8 gathers. Objects are in the order of the result's `objects`: a document's
     slots are reserved when the document is entered, and documents are entered in pre-order."""
 
-    __slots__ = ("docs", "type_pos", "instance_pos", "obj_node", "examined", "bound", "unexamined")
+    __slots__ = ("docs", "type_pos", "instance_pos", "obj_node", "examined", "bound", "unexamined",
+                 "root_extra")
 
     def __init__(self):
         self.docs = []
@@ -66,6 +69,7 @@ class _Walk:
         # is bound to) + 1, + 1 more when it carries that document
         self.bound = array("q")
         self.unexamined = {}              # raw type id -> stored objects of that type
+        self.root_extra = None            # what the root document's `extra` came to
 
 
 class _Frame:
@@ -75,7 +79,9 @@ class _Frame:
         self.doc = doc
         self.blob = blob                  # the next blob node to judge
         self.i = 0                        # its index
-        self.carriers = {}                # hash bytes -> the document carried under it in this list
+        # hash bytes -> the document an object of this list carries under it: the objects
+        # before the one being judged, and the one whose document is being walked
+        self.carriers = {}
 
 
 def _malformed(index, doc):
@@ -436,8 +442,34 @@ def _carries(tree, blob, wanted):
     return inner == 1
 
 
-def _object(tree, rows, limits, walk, frame, blob, index):
+def _in_scope(frames, wanted):
+    """The document of the carrier in scope with this hash, at the object now judged in the
+    innermost list (section 7, revision 4), or None. In scope are the carriers before that
+    object in its own list and, list by list outwards, the carriers before the object whose
+    document the way down goes through. That object itself is not in scope."""
+    below = None                          # the document the way down goes through, seen from the list around it
+    for frame in reversed(frames):
+        target = frame.carriers.get(wanted)
+        if target is not None and target is not below:
+            return target
+        below = frame.doc
+    return None
+
+
+def _live(tree, doc):
+    """live(doc), the six counts of canonical-form section 4, for a document that has been
+    read completely: documents, objects, nodes, items, elements, bytes."""
+    inside = tree.subtree_counts(doc.node)
+    live = [1, doc.no, inside[0], inside[1], inside[2], inside[3]]
+    if doc.extra is not None:
+        for k in range(6):
+            live[k] += doc.extra[k]
+    return live
+
+
+def _object(tree, rows, limits, walk, frames, blob, index):
     """Every check of one object. Returns the document it carries, or None."""
+    frame = frames[-1]
     doc = frame.doc
     where = doc.path
     data = tree.data
@@ -490,32 +522,45 @@ def _object(tree, rows, limits, walk, frame, blob, index):
     if len(inner_nodes) > 1 or (inner_nodes and tree.index[inner_nodes[0]] != -1):
         raise _malformed(index, where)
     wanted = bytes(data[hashes[0][2]:hashes[0][2] + 16])
-    carriers = frame.carriers
+    target = _in_scope(frames, wanted)
     if inner_nodes:
         # C-5, C-4, C-6 for an object that carries its document
         if doc.nesting + 1 > limits.cluster_nesting:
             raise refusal("cluster_nesting_too_deep", limit=limits.cluster_nesting)
-        if wanted in carriers:
+        if target is not None:
             raise refusal("shared_reference_ambiguous", index=index, doc=where)
         if 1 > limits.shared_references:
             raise refusal("too_many_shared_references", limit=limits.shared_references)
-        inner = _Doc("%s/%d" % (where, index), inner_nodes[0], doc.nesting + 1, doc)
-        carriers[wanted] = inner
+        inner = _Doc("%s/%d" % (where, index), inner_nodes[0], doc.nesting + 1)
+        frame.carriers[wanted] = inner
         walk.bound[slot] = 2 * len(walk.docs) + 2      # it is the next document entered
         return inner
-    # C-3, C-6 for an object that is bound
-    target = carriers.get(wanted)
+    # C-3, C-5, C-6 for an object that is bound
     if target is None:
+        # only a later object of its own list is looked at; a list around it never is
         later = frame.blob
         for _ in range(frame.i, doc.no):
             if _carries(tree, later, wanted):
                 raise refusal("shared_reference_form_unsupported", index=index, doc=where)
             later = tree.next[later]
         raise refusal("shared_reference_unresolved", index=index, doc=where)
+    # the document is used here, at this list's nesting, however shallow it is stored
+    if doc.nesting + target.height > limits.cluster_nesting:
+        raise refusal("cluster_nesting_too_deep", limit=limits.cluster_nesting)
     if target.references + 1 > limits.shared_references:
         raise refusal("too_many_shared_references", limit=limits.shared_references)
     target.references += 1
     walk.bound[slot] = 2 * target.number + 1
+    # the document it is bound to was read completely before this object was reached
+    if target.height + 1 > doc.height:
+        doc.height = target.height + 1
+    live = _live(tree, target)
+    if doc.extra is None:
+        doc.extra = live
+    else:
+        extra = doc.extra
+        for k in range(6):
+            extra[k] += live[k]
     return None
 
 
@@ -523,7 +568,7 @@ def _walk_documents(tree, table, limits):
     """Phase 8: the stored documents in pre-order, their objects, the unexamined counts."""
     rows = {_raw_guid(type_id): row for type_id, row in table.rows.items()}
     walk = _Walk()
-    root = _Doc("", 0, 0, None)
+    root = _Doc("", 0, 0)
     if tree.index[0] != -1 or node_name(tree, 0) != b"Document":      # D-1
         raise _malformed(-1, "")
     frames = [_enter(tree, walk, root)]
@@ -531,13 +576,36 @@ def _walk_documents(tree, table, limits):
     while frames:
         frame = frames[-1]
         if frame.i >= frame.doc.no:
+            # The list is done. What it carried is out of scope from here on, so nothing
+            # can be bound to those documents any more; this document's own counts go to
+            # the document whose object carries it, which is as high as this one and one.
             frames.pop()
+            for carried in frame.carriers.values():
+                carried.extra = None
+            doc = frame.doc
+            if not frames:
+                walk.root_extra = doc.extra
+                break
+            parent = frames[-1].doc
+            if doc.height + 1 > parent.height:
+                parent.height = doc.height + 1
+            inside = tree.subtree_counts(doc.node)
+            live = _live(tree, doc)
+            # its document node leaves the carrier's own part: only what it brings on top stays
+            for k in range(4):
+                live[k + 2] -= inside[k]
+            if parent.extra is None:
+                parent.extra = live
+            else:
+                extra = parent.extra
+                for k in range(6):
+                    extra[k] += live[k]
             continue
         blob = frame.blob
         index = frame.i
         frame.blob = nxt[blob]
         frame.i = index + 1
-        inner = _object(tree, rows, limits, walk, frame, blob, index)
+        inner = _object(tree, rows, limits, walk, frames, blob, index)
         if inner is not None:
             frames.append(_enter(tree, walk, inner))
     return walk
@@ -757,34 +825,15 @@ def inspect_archive(archive, trees, totals, table, limits):
               "items": totals.items, "nodes": totals.nodes, "objects": len(walk.examined)}
 
     # live(D) = own(D) + the sum of live(I) over every object of D bound to a stored document I,
-    # own(D) being D's document node without the document nodes its objects carry. A carried
-    # document comes after its carrier's document in pre-order, so going backwards each
-    # document is finished before the one that carries it, and hands it
-    # references * live - (what it takes out of the carrier's own part).
+    # own(D) being D's document node without the document nodes its objects carry. The walk
+    # added live(I) to D at each such object, in whatever list I is carried: a document is
+    # read completely before anything can be bound to it. The root's own part is everything
+    # in all node entries; the document nodes its objects carry were taken out as they closed.
     # Order of the six counts: documents, objects, nodes, items, elements, bytes.
-    total = None
-    for doc in reversed(docs):
-        if doc.parent is None:
-            inside = (totals.nodes, totals.items, totals.elements, stored_bytes)
-        else:
-            inside = document_tree.subtree_counts(doc.node)
-        live = [1, doc.no, inside[0], inside[1], inside[2], inside[3]]
-        if doc.extra is not None:
-            for k in range(6):
-                live[k] += doc.extra[k]
-            doc.extra = None
-        parent = doc.parent
-        if parent is None:
-            total = live
-        else:
-            if parent.extra is None:
-                parent.extra = [0, 0, 0, 0, 0, 0]
-            extra = parent.extra
-            references = doc.references
-            extra[0] += references * live[0]
-            extra[1] += references * live[1]
-            for k in range(2, 6):
-                extra[k] += references * live[k] - inside[k - 2]
+    total = [1, docs[0].no, totals.nodes, totals.items, totals.elements, stored_bytes]
+    if walk.root_extra is not None:
+        for k in range(6):
+            total[k] += walk.root_extra[k]
     for name, value in (("expanded_documents", total[0]), ("expanded_objects", total[1]),
                         ("expanded_bytes", total[5])):
         limit = getattr(limits, name)

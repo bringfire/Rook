@@ -1,173 +1,131 @@
 # R1 — C# reader of Grasshopper 2 `.ghz` files: report
 
-Brought up to bundle v4 (`artifacts\rhino9-gh2\step3\bundle\v4`, revision
-`2df9892cfbe9c8e04fa7d460ce38d9e9b1035cf3fccd5ce03989b68a10c7ae57` as announced; I did not open `v4.sha256`).
-Nothing is committed, staged or stashed.
+Brought up to bundle v5 (`artifacts\rhino9-gh2\step3\bundle\v5`, revision
+`e7a3c118d7ee790a5fcf2005d7ea4c6d931d0dca6ad66da9179181b28f5715c6` as announced; I did not open `v5.sha256`).
+Nothing is committed, staged or stashed. I changed files in `gh2\reader-cs\` only.
 
-## 1. Tests and the executable (v4)
+## 1. Tests and the executable (v5)
 
 Command: `dotnet test C:\UDEV\Rook\.claude\worktrees\gh2-reader\gh2\reader-cs\Rook.Gh2.Reader.Tests -c Release`
 
 | Run | Passed | Failed | Skipped |
 |---|---|---|---|
-| `ROOK_GH2_FIXTURES` = the v4 bundle path | 2505 | 0 | 13 (the scale probe, see §3) |
-| `ROOK_GH2_FIXTURES` not set | 312 | 0 | 33 (20 bundle tests and the 13 of the scale probe, each skipped by name with the reason) |
+| `ROOK_GH2_FIXTURES` = the v5 bundle path | 2559 | 0 | 13 (the scale probe, opt-in) |
+| `ROOK_GH2_FIXTURES` not set | 334 | 0 | 37 (24 bundle tests and the 13 of the scale probe, each skipped by name with the reason) |
 | the scale probe: `ROOK_GH2_SCALE=1`, filter `FullyQualifiedName~ScaleTests` | 14 | 0 | 0 |
 
-With the bundle: all 1,969 `fixtures\dev` files give exactly the bytes of `expected\dev`; all 133 negatives give their
-code with a cause that fits the template, and as a tree give what the README says; all 29 boundary cases give exactly
+With the bundle: all 1,977 `fixtures\dev` files give exactly the bytes of `expected\dev`; all 141 negatives give their
+code with a cause that fits the template, and as a tree give what the README says; all 33 boundary cases give exactly
 `expected.json`, and as a tree are read, or refused with their `tree_code`; all 27 vectors pass.
 
 Executable, rebuilt in Release with 0 warnings:
 `C:\UDEV\Rook\.claude\worktrees\gh2-reader\gh2\reader-cs\Rook.Gh2.Reader.Cli\bin\Release\net8.0\Rook.Gh2.Reader.Cli.exe`.
-Run by hand on v4: the two `.data` negatives (`inspect` and `tree` exit 3, `node_entry_unlisted`, entry 3); the two
-`reference-later-…` negatives (`inspect` exit 3, `shared_reference_unresolved`; `tree` exit 0); the four new cases to
-be read (`inspect` exit 0 and bytes identical to `expected.json`; `tree` exit 0); the bundle's table with a member
-name twice inside a member no reader uses (exit 2, one line on stderr, nothing on stdout).
+Run by hand on v5: the seven new negatives (exit 3, the expected code, the new cause texts; the three long ones are
+653 to 655 bytes of output and end in `…(623 bytes)`, `…(625 bytes)`, `…(2006 bytes)`); `reference-enclosing-earlier`,
+`limit-cluster_nesting-under`, `limit-shared_references-under` and `requirements-64-objects` (exit 0, bytes identical
+to `expected.json`, each under its own limits file).
 
-## 2. What changed for v4
+## 2. What changed for v5
 
-Each test was written first and seen to fail, except where the table says how else it was shown to be able to fail.
+Before any change, the whole suite ran against v5 with the v4 reader: 42 tests failed — the new tests below, the five
+new fixtures with a reference to an enclosing list, `reference-enclosing-earlier`, and ten negatives whose cause no
+longer fitted its template.
 
 | CHANGES item | Change in the reader | Seen to fail first |
 |---|---|---|
-| A1 | An entry whose name ends in `.data` (ASCII case-insensitive) is refused in phase 6 like an unlisted `.root`: the first such record of either kind, in directory order. | Yes: the reader read all five names, with a node tree, with opaque bytes and empty. |
-| A2 | The look-ahead for a later carrier is rewritten from the rule. **My reader was wrong on both probe differences:** it took a later `blob` with a second child for no carrier (it said `shared_reference_unresolved`), and it took an indexed `InnerDocument` for the named child (it said `shared_reference_form_unsupported`). | Yes, on exactly those, and on an indexed namesake beside the named item or child. |
-| B1 | See §3: the reader was not bounded. Most of this round's change is here. | Yes: the scale probe, 7 of 11 cases; and the digest test (64 MB allocated for one text of 4 MiB). |
-| B2 | None. The file's bytes are taken once into one array; the hash, the size and everything else are of that array. | Passed at once. Shown able to fail: a reader that touches the stream's position fails the new test. |
-| B3 | None: a member name twice in any object, at any depth, was already refused; the four duplicates and "`typ` on a `store` field is ignored" were as written. | Passed at once. Shown able to fail: with the duplicate check switched off, 6 tests fail. |
-| B4 | None. | — |
+| A1, A2 | A bound object's carrier is looked for in its own list and in every enclosing list, among the carriers that come before the way down to it. The object that carries a list on that way is not in scope. A later carrier is looked for in the object's own list only. | Yes. |
+| A3 | C-4 asks whether a carrier **in scope** already carries under the hash. The same hash in two clusters' documents, or in a deeper list and then the list around it, is two documents. | Yes. |
+| A4 | Each stored document has a height, complete when its last object is checked. At a bound object: nesting of its list + height of the document ≤ `cluster_nesting`. | Yes. |
+| A5 | At a bound object: C-3, C-5, C-6. References are counted across lists (they already were one counter per document). | Yes. |
+| `work.expanded` | Not a new rule, but my arithmetic assumed every object bound to a document sits in its carrier's list. It now adds a document's counts once for each object bound to it, in the list that object is in, and sums in the order the documents were finished. | Yes: a document used from a deeper list and then referred to twice gave 5 expanded documents, not 6. |
+| A7 | `{field}` longer than 512 bytes of UTF-8 is cut to its longest run of whole characters within 512 bytes, then `…(`, the whole length, ` bytes)`. Applied to the three codes that have `{field}`. | Yes. The rows "512 bytes or fewer is written whole" passed at once; shown able to fail: with the cut at 511 the row of exactly 512 fails. |
+| B2 | The two templates are those of `refusal-codes.json` revision 3. | Yes: the test that compares the embedded list with the contract's. |
+| B3 | A table with a child path below a traversed child is not valid. My reader accepted such a table too. | Yes. |
+| B1, A6, A8, B4, B5 | None. | — |
 
-Nine deliberate breakages of the new code were each caught by a test and then undone (duplicate names; the order
-of `expanded_documents` and `total_work`; a document let go while still open; a tree fault raised ahead of phases 5
-and 6; a too-long tree raised ahead of a later tree fault; the two manifests judged in the wrong order; an output
-held while it is counted; a manifest's array kept past its room; the stream sought).
+Seven deliberate breakages of the new code were each caught by a test and then undone: the cut at 511; the carrier of
+the list itself in scope; only the own list looked at; references counted before depth; height ignoring what a
+document's objects are bound to; a let-go document forgetting its height; expanded counts only where a document is
+carried.
 
-No result or refusal for any file of the bundle differs from the v3 state of the reader except through A1 and A2.
+**Five bundle rows passed at once**, because the v4 reader already gave the same code: `reference-enclosing-later`,
+`reference-other-branch`, `reference-deeper-earlier`, `reference-later-hash-indexed`, `reference-unresolved`. Only
+their cause text changed. That the scope is not wider than the rule is held by my own tests of the same five
+arrangements, which fail under the breakages above.
 
-## 3. B1: bounded — what was wrong, what changed, the peaks
+### Older tests of mine that had to change
 
-### The probe
+- **T1** `ObjectTests.Cluster_rules`: the two reworded cause texts; and two assertions turned round — a cluster bound to
+  an earlier carrier of the enclosing list was refused and is read; a carrier under a hash that an enclosing list
+  already carries was read as a second document and is `shared_reference_ambiguous`.
+- **T2** `V4OrderTests`, the file all "too many stored documents" tests build: its deepest carrier had the hash of
+  object 0 of the top list, which is refused now. It has a hash of its own.
+- **T3** `BundleTests.Multi_fault_causes_name_the_first_fault`: the reworded text of `shared_reference_unresolved`.
+- **T4** `BundleTests.Every_limits_file_and_the_table_of_the_bundle_are_valid`: table revision `"3"`. No other test
+  asserted `"2"` for the table; the limits' revision is still `"2"`.
 
-`Rook.Gh2.Reader.Tests\ScaleTests.cs` is new and stays. With `ROOK_GH2_SCALE=1` each case makes a file that is as
-bad as the default limits allow, then runs the Release command line on it — `inspect` and `tree` — inside a Windows
-job object whose memory limit is 268,435,456 bytes, and fails unless the run ends with exit 0 or 3, within 20 seconds
-and 33,554,432 bytes of output. The peak is the job's own figure (`PeakJobMemoryUsed`; it includes about 3 MiB of the
-command interpreter that starts the reader inside the job). `ROOK_GH2_SCALE_MEMORY` sets a smaller ceiling.
+## 3. Scale probe (memory was touched)
 
-### What it found in the v3 reader
+A stored document's record grew by two fields (its height, and the documents its objects are bound to), and the
+reader keeps the order in which documents were finished. Nothing else that holds memory changed, so the probe ran again.
 
-**Seven of eleven cases ended with exit −532462766 (out of memory), all near 200 MiB.** Two things you should know:
+| | Worst peak | Case |
+|---|---|---|
+| `inspect` | 164.8 MiB (172,806,144 bytes) | 249,999 stored documents (was 160.8 MiB on v4) |
+| `tree` | 138.6 MiB (145,383,424 bytes) | two node entries of 64 MB |
+| time | 7.5 s | a document of one-byte deflate blocks that is expanded twice |
 
-- **A .NET reader does not have 256 MiB under that job.** The runtime sees the job's limit and caps its managed heap
-  at 75% of it: 201,326,592 bytes. A run that "peaked at 208 MB" was at its cap, not 48 MB below the ceiling.
-- The v3 reader held the file, every node entry and `Plugins.txt` expanded, a table of 44 bytes a node, and one
-  object per line of `Plugins.txt` and per stored document, all at once. A `Plugins.txt` of 64 MiB of 45-byte lines
-  alone needed about 450 MB.
+All 14 pass under acceptance's ceilings (268,435,456 bytes, 20 s, 33,554,432 bytes of output). The other figures are
+within 1 MiB of v4's; the bundle's `digest-strings-15x4MiB` is 76.5 MiB for `tree`.
 
-### What changed
+How the reader is bounded is as on v4: the file's bytes are taken once; every entry is expanded into one buffer and
+not kept; `tree` is counted, then written; for `inspect` the manifests' arrays are made while the manifests are read,
+`Document.root` is expanded a second time, the file's bytes are let go and collected, and only then is the document's
+table (20 bytes a node) made. The floor is the file plus one expanded entry: 128 MiB at the limits, 144 MiB with the
+manifests' arrays. A .NET runtime caps its heap at 75% of a job's limit (192 MiB here). Still as on v4: for a file
+of 16 MiB or more `Inspect` forces one full collection; an out-of-memory error is an exception, not a refusal.
 
-1. **One buffer.** Every entry is expanded into one buffer as long as the largest entry. No expanded entry is kept.
-2. **Work ahead of its turn, refusals in their turn.** While an entry's bytes are in the buffer the reader does
-   what later phases need of it: phase 7 for a node entry (without a table), phase 9 for a manifest, and for `tree`
-   the count of the output's bytes. A refusal found that way is kept and raised when its phase is reached, if
-   nothing earlier refused the file. The order of refusals is that of the format description; new tests hold it
-   to that for every order of the entries.
-3. **`tree`** is counted in that first pass and written in a second, in which each node entry is expanded again.
-   The tree form is written straight from the entry's bytes; `tree` builds no table at all.
-4. **`inspect`**: each manifest's array of the result is made while the manifest is read, and given up once the
-   two together are longer than `result_bytes` (the refusal for that still comes last of all). `Document.root` is
-   expanded a second time, the file's bytes are let go, and only then is the document's table made.
-5. **The table of nodes** is 20 bytes a node (was 44) and is made once, at its exact length.
-6. **Stored documents**: once there are more than `expanded_documents` the file is bound to be refused in phase 10,
-   so the reader keeps no record of documents or objects for a result that will not be made. Phase 8 goes on
-   unchanged and refuses first if it has cause to.
-7. **Output**: counted first, then written into an array of exactly its length, or to stdout. An output that will
-   be refused for its length is now never held, also not through the entry points.
-8. **Digest**: the texts go into the hash through a buffer of 4 KiB.
-9. **Expanding is faster**: setting up a code table cost a loop per code; it is a table look-up now. This matters
-   because some entries are now expanded twice.
+## 4. Where v5 is unclear, silent or wrong
 
-### The peaks (acceptance's ceiling, this machine)
-
-| Case | `inspect` v3 | `inspect` v4 | `tree` v3 | `tree` v4 |
-|---|---|---|---|---|
-| two node entries of 64 MB, arrays (file 64 MB) | 199.7 MiB | 157.1 MiB | 200.1 MiB | **138.8 MiB** |
-| two node entries of 60 MiB, texts (file 63 MB) | 200.7 MiB | 151.9 MiB | 200.6 MiB | 136.6 MiB |
-| document of 60 MiB of texts, file 65 MB | not run | 138.8 MiB | not run | 138.4 MiB |
-| a million nodes, file 57 MB | out of memory | 129.0 MiB | out of memory | 128.6 MiB |
-| 249,999 stored documents, file 55 MB | out of memory | **160.8 MiB** | out of memory | 118.6 MiB |
-| 499,999 objects, file 55 MB | out of memory | 119.5 MiB | out of memory | 119.0 MiB |
-| `Plugins.txt` of 64 MiB of the shortest lines | out of memory | 110.8 MiB | 84.7 MiB | 84.1 MiB |
-| the same beside `Requirements.root` of 60 MiB | out of memory | 128.9 MiB | 179.5 MiB | 114.7 MiB |
-| digest over 15 texts of 4 MiB, file 63 MB | 196.6 MiB | 137.4 MiB | out of memory | 136.9 MiB |
-| the bundle's `digest-strings-15x4MiB` | — | 76.4 MiB | (you measured 208 MB) | 76.5 MiB |
-| 60 MiB of the smallest dynamic blocks, an `other` entry | 81.9 MiB, 3.9 s | 81.8 MiB, 3.8 s | 82.0 MiB, 3.8 s | 81.2 MiB, 3.8 s |
-| document of 60 MiB of one-byte dynamic blocks | 78.5 MiB, 6.5 s | 79.4 MiB, 3.9 s | 83.6 MiB, 6.7 s | 78.6 MiB, 3.8 s |
-| the same, not the last entry (expanded twice) | not run | 79.0 MiB, 7.4 s | not run | 78.5 MiB, **7.5 s** |
-
-**Worst peak: `inspect` 160.8 MiB (168,632,320 bytes), `tree` 138.8 MiB (145,489,920 bytes). Worst time 7.5 s.**
-No output above 15.7 MB.
-
-### How far inside
-
-- Under a ceiling of 192 MiB every case still passes. Under 176 MiB `inspect` fails on the two cases with two full
-  node entries. Under 160 MiB every case whose file and largest entry are both near 64 MiB fails, for both commands;
-  the others (a million nodes, the documents, the objects, the `Plugins.txt` cases, the slow streams) still pass.
-- That is the floor of this design: **the file's bytes and one expanded entry, 128 MiB at the limits**, plus for
-  `inspect` up to 16 MiB of manifest arrays: 144 MiB at worst, against a heap cap of 192 MiB. Going below it would
-  mean not holding the file in one piece.
-- The worst time is two expansions of the slowest stream I could make; the faster table set-up took it from 13 s
-  to 7.5 s. I do not know that no slower stream exists.
-
-### Three things you may not expect
-
-- **F1.** For a file of 16 MiB or more, `Inspect` asks the runtime for a full collection once, right after the
-  file's bytes are no longer needed (`GC.Collect`, aggressive mode). Without it the runtime keeps the freed 64 MiB
-  committed and the document's table does not fit under a tight ceiling. In a host with a large heap of its own
-  that one collection costs time. It happens for large files only.
-- **F2.** An out-of-memory error is still an exception: it is not turned into a refusal.
-- **F3.** The scale probe is opt-in: it takes a minute and needs Windows.
-
-## 4. Where v4 is unclear, silent or wrong
-
-- **N1** — format description §7, later carrier: a later `blob` that has both a child `obj` and a child `obj[k]`.
-  "Among its children exactly one is named `obj` and carries no index (other children … do not matter)" makes it a
-  carrier; "an indexed namesake of any of the three … makes the `blob` no carrier" makes it none. I follow the
-  second sentence: no carrier, `shared_reference_unresolved`. The same reading for an indexed `InnerDocumentHash`
-  or `InnerDocument` beside the named one. No case holds any of the three.
-- **N2** — format description §7 names four made cases as witnesses; the bundle holds two.
-  `reference-later-carrier-blob-extra-child` and `reference-later-hash-indexed` are not in `negatives\`.
-- **N3** — `contract\canonical-form.md` §3: "(U+0001 is written ``)" — the escape itself is missing from the
-  sentence. It is `\u0001`, six bytes.
-- **N4** — `contract\cli.md`, "Bounded": "nothing whose size an input controls beyond its stored bytes is held in
-  memory". Taken word for word no reader with a table of nodes meets it: a node is at least 15 stored bytes and my
-  table has 20 for it; an object's record is 56 bytes. I read it as: nothing is held twice, and nothing that will
-  be refused or digested is held. What this reader holds is in §3.
-- **N5** — `contract\cli.md`, "Bounded", is silent on what a runtime makes of the job's limit (§3: 75% for .NET).
-  A peak near 200 MiB from a .NET reader is a reader at its limit.
+- **N1** — `contract\cli.md`, table files (B3): it names a **child** path below a traversed child. It is silent on a
+  **traversed** path below a traversed path (`obj/A` and `obj/A/B` both in `traversed_children`). I treat that as not
+  valid too. The bundle's table has none.
+- **N2** — format description §5 (A7): the 512 bytes are of the text, before it is written as JSON. A name of control
+  characters is six bytes each in the refusal (`\u0001`), so a refusal can be about 3 KB, not about 650 bytes. I
+  measure the text as UTF-8, as §5 says, and do not count the escapes.
+- **N3** — format description §5 (A7): "the whole `{field}` text" is bounded whatever it is made of. My reader cuts a
+  `{field}` that comes from the table alone (a wrong type, a missing field) in the same way, though that text is
+  not "the file's own". The bundle's table has no name that long.
+- **N4** — format description §7, last paragraph: "for an object bound to a carrier of an enclosing list that path is
+  shorter than the object's own `doc`". One list up it is as long: object 0 of document `/1` bound to `/0`. I print
+  the carrier's document path, whatever its length; the expected results agree.
+- **N5** — `CHANGES.md` section C does not list five cases the bundle holds (as your message said):
+  `reference-later-hash-indexed`, `reference-unresolved`, `limit-cluster_nesting-under`,
+  `limit-shared_references-under`, `requirements-64-objects`. I went by `index.json`.
 - **Assumptions that stay mine, unchanged:** U12 (no check at a root node before its child count), U17 (a node named
   `InnerDocument` that is not a child of an `obj` stays in its document's own part), U18 (`declared` member `null`
   under a table whose kind lacks the field), U23 (`archive_bytes`, `entry_uncompressed_bytes` and `result_bytes` act
   as min(limit, 2,147,483,591)), U24 (an I/O error of the stream and a null argument are thrown).
 
-Nothing in v4 that I believe changes a result wrongly.
+Nothing in v5 that I believe changes a result wrongly.
 
-## 5. What I opened outside `bundle\v4\` and `gh2\reader-cs\`
+## 5. What I opened outside `bundle\v5\` and `gh2\reader-cs\`
 
-Nothing: not bundle v1, v2 or v3, not `v4.sha256`, not `gh2\reader-py\`, not `contracts\`, `support-*` or
-`acceptance\`, not the shared notes folder. I ran `dotnet`, file reads inside those two folders, and
-`git status` / `git diff --stat` limited to `gh2\reader-cs\`. Every file the tests make is under the test project's
-own output folder.
+Nothing: no other bundle, not `v5.sha256`, not `gh2\reader-py\`, not `gh2\contracts\`, `gh2\support-*` or
+`gh2\acceptance\`, not the shared notes folder. I ran `dotnet`, file reads inside those two folders, and `git status`
+(one of them for the whole worktree: it listed the names of your changed files and the Python reader's; I opened
+none). Every file the tests make is under the test project's own output folder.
 
 ## 6. Earlier rounds, for the record
 
 - **v1:** the reader was written from bundle v1; its report listed 24 assumptions (U1–U24) and four bundle issues.
 - **v2:** folder counts checked like array counts and counted as elements; `result_bytes`; eighteen limits; object
-  index −1 for every D-3 breach; C-5, C-4, C-6 at a carrier. The case `limit-array_elements-at` contradicted the
-  rule; the reader followed the rule, and v3 corrected the case.
-- **v3:** stricter table loading (a keyed-bag field with `indexed` true, an empty `value_types`, an empty `typ`,
-  and four duplicates cli.md did not name then and names now).
-- The scale figures of the v1 report (3.6 s, 226 MiB of working set) were from two files and are replaced by §3.
+  index −1 for every D-3 breach; C-5, C-4, C-6 at a carrier.
+- **v3:** stricter table loading.
+- **v4:** `.data` entries refused; the later carrier said exactly (my look-ahead was wrong both ways); the reader made
+  bounded — the v3 reader ran out of memory on 7 of 11 worst-case files under the job ceiling. `ScaleTests.cs` is
+  the probe: with `ROOK_GH2_SCALE=1` it runs the Release command line in a Windows job object on files made to be as
+  bad as the default limits allow; `ROOK_GH2_SCALE_MEMORY` sets a smaller ceiling. Under a ceiling of 192 MiB every
+  case passed on v4; under 176 MiB `inspect` failed on the two cases with two full node entries.
 - The library has no `PackageReference`. The zip container, the CRC-32 and the inflater are the reader's own code,
   because rule A-11 needs the number of compressed bytes a stream used.

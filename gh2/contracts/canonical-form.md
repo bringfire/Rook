@@ -1,6 +1,6 @@
 # Canonical form of a reader's output
 
-Revision 3. (Revision 2 added `result_bytes` and counted a stored path's folders as elements; two sentences of §4 and §6 were then corrected without a change of rule and without a new number. Revision 3 says what `archive.sha256` is the hash of, what `expanded` is and is not, and that a digest must not be made by holding the texts it covers.) Two readers given the same file, table and limits must print **the same bytes**. This file fixes every
+Revision 4. (Revision 4 restores an escape that revision 3's text had lost in §1 and says in §5 how long a cause can be; no rule of the form changed. Revision 2 added `result_bytes` and counted a stored path's folders as elements; two sentences of §4 and §6 were then corrected without a change of rule and without a new number. Revision 3 says what `archive.sha256` is the hash of, what `expanded` is and is not, and that a digest must not be made by holding the texts it covers.) Two readers given the same file, table and limits must print **the same bytes**. This file fixes every
 choice two implementers would otherwise make differently. Literal vectors are in `canonical-vectors.json`.
 
 ## 1. Serialisation
@@ -57,7 +57,7 @@ Type names: `Boolean`, `Byte`, `Integer32`, `DateTime64`, `Guid128`, `Float32`, 
 - of any other type, with 64 elements or fewer: a JSON array of the elements' values, in stored order;
 - of any other type, with 65 elements or more: `{"count": <count>, "sha256": "…"}`, the hash taken over the UTF-8 bytes
   of the elements' canonical JSON texts joined by one line feed (U+000A), with none after the last. A text can be six
-  times its stored bytes (U+0001 is written ``): feed the hash as the texts are produced and do not hold them —
+  times its stored bytes (U+0001 is written `\u0001`, six bytes for one): feed the hash as the texts are produced and do not hold them —
   an array within the limits must not make a reader pass the memory acceptance runs it under (`cli.md`).
 
 This digest rule is for stored value arrays only. `entries`, `items`, `nodes` and every array of the inspection result
@@ -130,6 +130,8 @@ Every successful result has exactly these members.
 
 `{"refused":{"cause":"…","code":"…"}}` — serialised by §1. `code` is one of `refusal-codes.json`; `cause` is that
 code's template with its parameters filled: a number in decimal, a name taken from the file, the table or the limits.
+Only `{field}` holds text from the file, and at most 512 bytes of it (the format description's §5), so a refusal is
+short whatever the file holds.
 Never a path of the machine, never a platform's message. Acceptance compares the code between readers and checks each
 cause against its template; a parameter named `offset` is not compared.
 

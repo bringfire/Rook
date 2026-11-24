@@ -236,13 +236,19 @@ namespace Rook.Gh2.Reader.Tests
 
         private static N Inner(params N[] objs) => Ghz.InnerDocument(objs);
 
-        /// <summary>Four stored documents: the root, /0, /1 and /1/0. Then whatever objects follow.</summary>
+        private const string HashDeep = "4d4d4d4d-0b0b-0c0c-0d0d-0e0e0e0e0e0e";
+
+        /// <summary>
+        /// Four stored documents: the root, /0, /1 and /1/0. Then whatever objects follow. (Until bundle v5 the
+        /// deepest carrier had the hash of object 0: an earlier carrier of an enclosing list is in scope now, and
+        /// that is refused, so it has a hash of its own.)
+        /// </summary>
         private static N Nested(params N[] more)
         {
             var objs = new List<N>
             {
                 Ghz.ClusterObj(1, HashA, Inner(Ghz.PlainObj(10))),
-                Ghz.ClusterObj(2, HashB, Inner(Ghz.ClusterObj(20, HashA, Inner()))),
+                Ghz.ClusterObj(2, HashB, Inner(Ghz.ClusterObj(20, HashDeep, Inner()))),
             };
             objs.AddRange(more);
             return Ghz.Document(objs.ToArray());
