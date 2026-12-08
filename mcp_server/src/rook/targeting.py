@@ -610,6 +610,14 @@ _ALL_KNOWN_TOOLS = {
     "session_list",
     "run_library_script",
     "script_library_search",
+    "speckle_accounts",
+    "speckle_diff",
+    "speckle_lineage",
+    "speckle_models",
+    "speckle_projects",
+    "speckle_query",
+    "speckle_status",
+    "speckle_versions",
 }
 
 _META_TOOLS = {
@@ -670,6 +678,14 @@ _RHINO_INDEPENDENT_READ_TOOLS = {
     "scene_object_semantic_context",
     "scene_relationship_profile",
     "scene_semantic_relationships",
+    "speckle_accounts",
+    "speckle_diff",
+    "speckle_lineage",
+    "speckle_models",
+    "speckle_projects",
+    "speckle_query",
+    "speckle_status",
+    "speckle_versions",
 }
 
 _RHINO_INDEPENDENT_MUTATE_TOOLS = {

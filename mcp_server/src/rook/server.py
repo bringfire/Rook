@@ -101,6 +101,7 @@ from .dispatch_registry import (
     collect_extracted_schemas,
     registry_revision,
 )
+from .handlers import speckle as _speckle_handlers
 from .gh_document_custody import (
     GhDispatchContext,
     GhDocumentCustodyError,

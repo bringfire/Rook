@@ -234,6 +234,14 @@ PUBLIC_READONLY_TOOL_NAMES = frozenset({
     "session_current",
     "session_history",
     "session_list",
+    "speckle_accounts",
+    "speckle_diff",
+    "speckle_lineage",
+    "speckle_models",
+    "speckle_projects",
+    "speckle_query",
+    "speckle_status",
+    "speckle_versions",
     # Progressive tool disclosure meta-tools (present in every profile; readonly discovery is
     # scoped to readonly-safe targets at call time, and rook_tools_call re-enters the wall).
     "rook_tools_ls",

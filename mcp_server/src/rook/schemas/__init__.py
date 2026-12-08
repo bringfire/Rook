@@ -15,6 +15,7 @@ from .rhino_vision import VISION_CAPTURE_AND_3D_TOOLS, VISION_GENERATION_TOOLS
 from .rookbim import ROOKBIM_TOOLS
 from .rookcad import ROOKCAD_TOOLS
 from .scene import SCENE_TOOLS
+from .speckle import SPECKLE_TOOLS
 from .session_agent_meta import (
     AGENT_TOOLS,
     KNOWLEDGE_PARSE_TOOLS,
@@ -51,6 +52,7 @@ _BUILTIN_TOOL_SCHEMAS: tuple[Tool, ...] = (
     *ROOKCAD_TOOLS,
     *VISION_GENERATION_TOOLS,
     *GH2_TOOLS,
+    *SPECKLE_TOOLS,
 )
 
 

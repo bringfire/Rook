@@ -77,9 +77,9 @@ def test_profile_surface_counts_are_authoritative(monkeypatch):
         "readonly": len(readonly),
         "lean": len(lean),
     } == {
-        "full": 424,
-        "full_with_deprecated": 427,
-        "readonly": 143,
+        "full": 432,
+        "full_with_deprecated": 435,
+        "readonly": 151,
         "lean": 20,
     }
     assert deprecated_enabled - full == _GATED
