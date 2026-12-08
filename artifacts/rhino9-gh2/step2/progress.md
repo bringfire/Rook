@@ -53,3 +53,9 @@ Ruling: if a case differs between its attended run (B0, at the screen) and its u
 `RUN-SHEET.md` rewritten for this: nothing to install; Part 2 has 2a (background) and 2b (at the screen).
 
 2026-12-07, owner, on getting the work to another machine: "wtf? Why would we chose anything but O3?" — `feat/gh2-reader` (`e289652f`, 3 commits, 81 files under `gh2\`) pushed to the private repository `origin`, upstream set. No PR, not merged. The plans, designs and `artifacts\rhino9-gh2\` (git-ignored, 2.96 GB, 152,666 files) are still only on this machine.
+
+2026-12-07, owner: "Yes, push them" (the plans, designs, ledgers and tools, on a second branch that is never merged). Done: `campaign/rhino9-gh2-workspace` = `e9553bd0`, main + one commit, 64 files, 4.7 MB, pushed to the private `origin`; no PR. Written without switching branches (temporary index, `git commit-tree`). Checks: each of the 64 working files has the blob the commit holds (0 differ; the check does tell two different files apart); the restore command in `WORKSPACE-BRANCH.md`, run in a throwaway checkout of `origin/main`, placed 64 of 64 identical files, nothing else, `git status` empty; the checkout was removed.
+Ruling: JSON files over 1 MB in the report folders are left out (14 files, 91.5 MB) — I had told the owner the working set was small, and these are result dumps the written reports summarise — cost if wrong: a report's figure cannot be re-derived on the other machine until the file is copied; `WORKSPACE-BRANCH.md` names them.
+This ledger as pushed ends before this entry; the branch is updated when the owner next asks.
+
+2026-12-07, owner: "Yes, add notes". A second commit on `campaign/rhino9-gh2-workspace` adds `artifacts\rhino9-gh2\notes\` (13 memory files and the hand-over note, as copies written straight into the commit; no such folder exists on the desktop) and brings this ledger and `WORKSPACE-BRANCH.md` up to date on the branch. No PR, not merged.

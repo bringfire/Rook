@@ -12,7 +12,19 @@ to another. It is `main` plus one or more commits that add files `main` delibera
 - From `artifacts\rhino9-gh2\`: `README.md`, `claims-ledger.md`, this file; each step's `progress.md` (the ledger);
   each step's `report\` folder; `step2\RUN-SHEET.md`; `step2\tools\`.
 
-Start reading at `artifacts\rhino9-gh2\claims-ledger.md`, then the newest step's `progress.md`.
+- `artifacts\rhino9-gh2\notes\`: copies, taken on the date of the commit, of the assistant's notes that bear on the
+  campaign. `notes\memory\` holds 13 memory files (the campaign's running state, and the owner's standing
+  instructions on review, branches, merging, pushing, builds and tooling). `notes\hand-over-note.md` is the note
+  kept for sessions working on the campaign. They are copies: the originals live under the desktop user's profile
+  and go on changing there.
+
+Start reading at `artifacts\rhino9-gh2\notes\memory\rhino9-gh2-campaign.md` (its last paragraphs are the newest
+state), then `artifacts\rhino9-gh2\claims-ledger.md`, then the newest step's `progress.md`.
+
+To make the notes standing memory on another machine, copy the files of `notes\memory\` into that machine's memory
+folder for this project (`%USERPROFILE%\.claude\projects\C--UDEV-Rook\memory\` when the checkout is at
+`C:\UDEV\Rook`) and add one index line per file to the `MEMORY.md` there. Do not replace that machine's
+`MEMORY.md`. A file of the same name already there is that machine's own note: compare before overwriting.
 
 ## What is not on it (still only on the desktop, user `bring`)
 
@@ -22,7 +34,8 @@ Start reading at `artifacts\rhino9-gh2\claims-ledger.md`, then the newest step's
 - Everything else under `artifacts\rhino9-gh2\`, about 2.9 GB: the probes and their output, the API graph, the
   research reports, the reviewer's rounds, the fixtures, the test corpora and every evidence folder, and
   Step 2's payload (the 93 plug-in files of Rook 1.8.0), inventory and evidence.
-- The assistant's memory notes, which live under the user profile, not in the repository.
+- The assistant's other memory notes (31 files about other work), and the notes folder on the desktop itself:
+  `notes\` exists only on this branch, so on the desktop it appears only after the restore command below.
 
 A statement in a ledger or report that points to one of those files cannot be checked on another machine until
 the file is brought over.
