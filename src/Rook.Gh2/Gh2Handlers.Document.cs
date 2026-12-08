@@ -345,6 +345,7 @@ namespace Rook.Gh2
                             }
 
                             var rec = _runtime.EnsureTrackedOnUiThread(openedDoc, rookCreatedUnsaved: false);
+                            _runtime.EnsureReferencesReconciledOnUiThread(openedDoc);
                             openedDocGuid = openedDoc.Identity;
                             openedEpoch = rec.Epoch;
                             Interlocked.Exchange(ref committedFlag, 1);

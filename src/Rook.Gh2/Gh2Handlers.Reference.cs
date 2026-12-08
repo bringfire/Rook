@@ -641,6 +641,15 @@ namespace Rook.Gh2
             param.Set(typedPears);
         }
 
+        internal static int ReconcileAllReferencedParametersOnUiThread(Document doc, RhinoDoc? rdoc)
+        {
+            if (rdoc == null)
+            {
+                return 0;
+            }
+            return RefreshReferencedParametersInternal(doc, rdoc, replacedRhinoGuid: null, replacementRhinoObj: null);
+        }
+
         internal static bool RefreshReferencedParametersForRhinoObjectOnUiThread(
             Document doc,
             RhinoDoc rdoc,
@@ -651,15 +660,23 @@ namespace Rook.Gh2
             {
                 return false;
             }
+            return RefreshReferencedParametersInternal(doc, rdoc, replacedRhinoGuid, replacementRhinoObj) > 0;
+        }
 
-            var anyRefreshed = false;
+        private static int RefreshReferencedParametersInternal(
+            Document doc,
+            RhinoDoc rdoc,
+            Guid? replacedRhinoGuid,
+            Rhino.DocObjects.RhinoObject? replacementRhinoObj)
+        {
+            var refreshedCount = 0;
             foreach (var obj in doc.Objects.Forwards)
             {
                 if (obj is AbstractParameter directAp)
                 {
                     if (TryRefreshSingleReferencedParam(directAp, rdoc, replacedRhinoGuid, replacementRhinoObj))
                     {
-                        anyRefreshed = true;
+                        refreshedCount++;
                     }
                 }
                 else if (obj is Component comp)
@@ -669,18 +686,18 @@ namespace Rook.Gh2
                         if (inp is AbstractParameter inAp &&
                             TryRefreshSingleReferencedParam(inAp, rdoc, replacedRhinoGuid, replacementRhinoObj))
                         {
-                            anyRefreshed = true;
+                            refreshedCount++;
                         }
                     }
                 }
             }
-            return anyRefreshed;
+            return refreshedCount;
         }
 
         private static bool TryRefreshSingleReferencedParam(
             AbstractParameter param,
             RhinoDoc rdoc,
-            Guid replacedRhinoGuid,
+            Guid? replacedRhinoGuid,
             Rhino.DocObjects.RhinoObject? replacementRhinoObj)
         {
             var tree = param.PersistentDataWeak;
@@ -689,56 +706,156 @@ namespace Rook.Gh2
                 return false;
             }
 
-            var orderedGuids = new List<Guid>();
-            var mentionsReplacedGuid = false;
+            if (!IsReferenceCapableParameter(param, out var elemKind))
+            {
+                if (replacedRhinoGuid.HasValue && TreeContainsRhinoGuid(tree, replacedRhinoGuid.Value))
+                {
+                    param.Expire();
+                    return true;
+                }
+                return false;
+            }
+
+            var branches = new List<(GhPath Path, List<(object? Value, MetaData? Meta)> Leaves)>(tree.PathCount);
+            var anyTargetSeen = false;
+            var anyLeafUpdated = false;
+
+            for (var ti = 0; ti < tree.PathCount; ti++)
+            {
+                var path = tree.Paths[ti];
+                var twig = tree.Twigs[ti];
+                var leaves = new List<(object? Value, MetaData? Meta)>(twig.LeafCount);
+
+                for (var ii = 0; ii < twig.LeafCount; ii++)
+                {
+                    var existingVal = twig.ItemAt(ii);
+                    var md = twig.MetaAt(ii);
+                    Guid rId = Guid.Empty;
+                    var hasRhinoId = md != null && md.Get(StandardNames.Rhino.Id, out rId) && rId != Guid.Empty;
+                    var isTarget = hasRhinoId && (!replacedRhinoGuid.HasValue || rId == replacedRhinoGuid.Value);
+
+                    if (!isTarget)
+                    {
+                        leaves.Add((existingVal, md));
+                        continue;
+                    }
+
+                    anyTargetSeen = true;
+                    var ro = replacedRhinoGuid.HasValue && replacementRhinoObj != null && !replacementRhinoObj.IsDeleted
+                        ? replacementRhinoObj
+                        : rdoc.Objects.FindId(rId);
+
+                    if (ro != null && !ro.IsDeleted && ro.Geometry != null &&
+                        TryExtractGeometryForParam(ro.Geometry, elemKind, param, out var freshGeom, out _) &&
+                        freshGeom != null)
+                    {
+                        leaves.Add((freshGeom, md));
+                        anyLeafUpdated = true;
+                    }
+                    else if (replacedRhinoGuid.HasValue)
+                    {
+                        // Specifically replaced/deleted target leaf becomes null while keeping its MetaData binding ID and all sibling leaves.
+                        leaves.Add((null, md));
+                        anyLeafUpdated = true;
+                    }
+                    else
+                    {
+                        // Full reconcile on reopen: preserve missing sibling leaf value and MetaData untouched.
+                        leaves.Add((existingVal, md));
+                    }
+                }
+
+                branches.Add((path, leaves));
+            }
+
+            if (!anyTargetSeen || !anyLeafUpdated)
+            {
+                return false;
+            }
+
+            AssignRebuiltTreePreservingLeaves(param, branches);
+            param.Expire();
+            return true;
+        }
+
+        private static bool TreeContainsRhinoGuid(ITree tree, Guid rhinoGuid)
+        {
             for (var ti = 0; ti < tree.PathCount; ti++)
             {
                 var twig = tree.Twigs[ti];
                 for (var ii = 0; ii < twig.LeafCount; ii++)
                 {
                     var md = twig.MetaAt(ii);
-                    if (md != null && md.Get(StandardNames.Rhino.Id, out Guid rId) && rId != Guid.Empty)
+                    if (md != null && md.Get(StandardNames.Rhino.Id, out Guid rId) && rId == rhinoGuid)
                     {
-                        orderedGuids.Add(rId);
-                        if (rId == replacedRhinoGuid)
-                        {
-                            mentionsReplacedGuid = true;
-                        }
+                        return true;
                     }
                 }
             }
+            return false;
+        }
 
-            if (!mentionsReplacedGuid)
+        private static void AssignRebuiltTreePreservingLeaves(
+            AbstractParameter param,
+            List<(GhPath Path, List<(object? Value, MetaData? Meta)> Leaves)> branches)
+        {
+            var elemClrType = GetParameterElementClrType(param);
+            var targetElemType = elemClrType != null && elemClrType != typeof(object) ? elemClrType : typeof(object);
+            var m = typeof(Gh2Handlers)
+                .GetMethod(nameof(AssignRebuiltTreeGeneric), System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!
+                .MakeGenericMethod(targetElemType);
+            m.Invoke(null, new object[] { param, branches });
+        }
+
+        private static void AssignRebuiltTreeGeneric<T>(
+            AbstractParameter param,
+            List<(GhPath Path, List<(object? Value, MetaData? Meta)> Leaves)> branches)
+        {
+            if (branches.Count == 0)
             {
-                return false;
+                param.PersistentDataWeak = Garden.ITreeEmpty();
+                return;
             }
 
-            if (!IsReferenceCapableParameter(param, out var elemKind))
+            var paths = new Paths(branches.Select(b => b.Path));
+            var twigs = new List<Twig<T>>(branches.Count);
+            foreach (var br in branches)
             {
-                param.Expire();
-                return true;
-            }
-
-            var refreshedItems = new List<(Guid RhinoGuid, object GeomValue)>(orderedGuids.Count);
-            foreach (var rGuid in orderedGuids)
-            {
-                var ro = rGuid == replacedRhinoGuid && replacementRhinoObj != null && !replacementRhinoObj.IsDeleted
-                    ? replacementRhinoObj
-                    : rdoc.Objects.FindId(rGuid);
-                if (ro == null || ro.IsDeleted || ro.Geometry == null ||
-                    !TryExtractGeometryForParam(ro.Geometry, elemKind, param, out var geomVal, out _) ||
-                    geomVal == null)
+                var values = new T[br.Leaves.Count];
+                var metas = new MetaData?[br.Leaves.Count];
+                var nulls = new bool[br.Leaves.Count];
+                var hasAnyNull = false;
+                for (var i = 0; i < br.Leaves.Count; i++)
                 {
-                    param.PersistentDataWeak = null;
-                    param.Expire();
-                    return true;
+                    var (raw, md) = br.Leaves[i];
+                    metas[i] = md;
+                    if (raw is T typed)
+                    {
+                        values[i] = typed;
+                    }
+                    else
+                    {
+                        values[i] = default!;
+                        nulls[i] = true;
+                        hasAnyNull = true;
+                    }
                 }
-                refreshedItems.Add((rGuid, geomVal));
+                twigs.Add(Garden.TwigFromList(values, metas, hasAnyNull ? nulls : null));
             }
 
-            AssignReferencedGeometryTree(param, elemKind, refreshedItems);
-            param.Expire();
-            return true;
+            var tree = Garden.TreeFromTwigs(paths, twigs);
+            if (param is Parameter<T> typedParam)
+            {
+                typedParam.Set(tree);
+            }
+            else if (param is Grasshopper2.Parameters.Parameter baseParam)
+            {
+                baseParam.Set(tree);
+            }
+            else
+            {
+                param.PersistentDataWeak = tree;
+            }
         }
     }
 }

@@ -90,6 +90,7 @@ namespace Rook.Gh2
         public Queue<Grasshopper2.Undo.Record> RecordCanvasOrderKeys { get; } = new();
         public Grasshopper2.Undo.Node? LastUndoCursor { get; set; }
         public bool RepairingReplaceOrder { get; set; }
+        public bool ReferencesReconciled { get; set; }
 
         public TrackedDocRecord(Guid identity, Document doc)
         {

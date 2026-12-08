@@ -1526,17 +1526,61 @@ namespace Rook.Gh2
             }
         }
 
-        public long? UpdateLastSolveState(Guid docId, string solveState, long solveSeq = 0)
-            => UpdateLastSolveState(docId, solveState, solveSeq, out _);
+        public long GetCurrentSolveGeneration(Guid docId)
+        {
+            lock (_sync)
+            {
+                return _docs.TryGetValue(docId, out var rec) ? rec.SolveGeneration : 0L;
+            }
+        }
 
-        public long? UpdateLastSolveState(Guid docId, string solveState, long solveSeq, out bool wasSuperseded)
+        public void EnsureReferencesReconciledOnUiThread(Document doc)
+        {
+            TrackedDocRecord rec;
+            lock (_sync)
+            {
+                rec = EnsureTrackedOnUiThread(doc);
+                if (rec.ReferencesReconciled)
+                {
+                    return;
+                }
+                rec.ReferencesReconciled = true;
+            }
+
+            var rdoc = RhinoDoc.ActiveDoc;
+            if (rdoc == null)
+            {
+                return;
+            }
+
+            var lease = EnterRookMutationScope(doc);
+            try
+            {
+                Gh2Handlers.ReconcileAllReferencedParametersOnUiThread(doc, rdoc);
+            }
+            finally
+            {
+                ExitRookMutationScope(doc, lease, mutated: false);
+            }
+        }
+
+        public long? UpdateLastSolveState(Guid docId, string solveState, long solveSeq = 0)
+            => UpdateLastSolveState(docId, solveState, solveSeq, out _, expectedCurrentSolveGen: null);
+
+        public long? UpdateLastSolveState(
+            Guid docId,
+            string solveState,
+            long solveSeq,
+            out bool wasSuperseded,
+            long? expectedCurrentSolveGen = null)
         {
             wasSuperseded = false;
             lock (_sync)
             {
                 if (_docs.TryGetValue(docId, out var rec))
                 {
-                    if (solveSeq > 0 && solveSeq < rec.LastSettledSolveSeq)
+                    if ((solveSeq > 0 && solveSeq < rec.LastSettledSolveSeq) ||
+                        (expectedCurrentSolveGen.HasValue && rec.SolveGeneration != expectedCurrentSolveGen.Value))
                     {
                         wasSuperseded = true;
                         return null;

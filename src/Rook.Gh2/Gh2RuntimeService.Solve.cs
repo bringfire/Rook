@@ -78,6 +78,7 @@ namespace Rook.Gh2
                     ErrorMessage: $"Request deadline ({deadline.TotalTimeoutMs} ms) exhausted before solve dispatch.");
             }
             long preEpoch = expectedPreSolveEpoch ?? 0;
+            long preStartGen = 0;
             long solveSeq = 0;
             bool callingStart = false;
             bool aboutToStartFired = false;
@@ -111,7 +112,7 @@ namespace Rook.Gh2
                 {
                     startedFired = true;
                 }
-                else if (!callingStart)
+                else
                 {
                     laterStartedId = args.SolutionId;
                 }
@@ -270,6 +271,10 @@ namespace Rook.Gh2
 
                 if (sol.Phase == SolutionPhase.Completed)
                 {
+                    if (laterStartedId.HasValue)
+                    {
+                        return ("superseded", solIdStr, phaseStr, $"Solution {solIdStr} was superseded by later solution {laterStartedId.Value}.");
+                    }
                     if (startedFired && completedFired)
                     {
                         return ("settled", solIdStr, phaseStr, faultMsg);
@@ -385,6 +390,7 @@ namespace Rook.Gh2
                         }
                     }
 
+                    EnsureReferencesReconciledOnUiThread(doc);
                     solutionsEnabled = SolutionServer.EnableSolutions;
                     Volatile.Write(ref solveSeq, EnterRookSolveScope(doc));
                     doc.Solution.SolutionAboutToStart += onAboutToStart;
@@ -393,6 +399,7 @@ namespace Rook.Gh2
                     doc.Solution.SolutionCancelled += onCancelled;
                     doc.Solution.SolutionStopped += onStopped;
                     doc.Solution.SolutionFaulted += onFaulted;
+                    preStartGen = GetCurrentSolveGeneration(doc.Identity);
 
                     callingStart = true;
                     Task<Solution> startedTask;
@@ -563,13 +570,20 @@ namespace Rook.Gh2
                     : $"{classifiedErr} (UI solve-handler detachment failed or timed out.)";
             }
             var (postConcurrent, postEpoch) = TryReadPostEpoch(preEpoch);
-            var postGenSettled = UpdateLastSolveState(doc.Identity, solveState, solveSeq, out var wasSuperseded);
-            if (wasSuperseded)
+            var expectedCurrentGen = startedFired ? preStartGen + 1 : preStartGen;
+            var postGenSettled = UpdateLastSolveState(
+                doc.Identity,
+                solveState,
+                solveSeq,
+                out var wasSuperseded,
+                expectedCurrentSolveGen: expectedCurrentGen);
+            if (wasSuperseded || laterStartedId.HasValue)
             {
                 solveState = "superseded";
+                postGenSettled = null;
                 classifiedErr = string.IsNullOrWhiteSpace(classifiedErr)
-                    ? "Solve was superseded by a newer settled solution."
-                    : $"{classifiedErr} (Solve was superseded by a newer settled solution.)";
+                    ? "Solve was superseded by a newer started/settled solution."
+                    : $"{classifiedErr} (Solve was superseded by a newer started/settled solution.)";
             }
 
             return new SolveSettlementResult(

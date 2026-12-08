@@ -112,6 +112,11 @@ namespace Rook.Gh2
 
                 foreach (var obj in targetDoc!.Objects.Forwards)
                 {
+                    if (objectIdFilter != null && !objectIdFilter.Contains(obj.InstanceId))
+                    {
+                        continue;
+                    }
+
                     if (obj is GroupObject grp)
                     {
                         groups.Add(new
@@ -123,11 +128,6 @@ namespace Rook.Gh2
                             colour = grp.GroupColour.ToString(),
                             memberIds = grp.ContentIds.Select(id => id.ToString("D")).ToList(),
                         });
-                    }
-
-                    if (objectIdFilter != null && !objectIdFilter.Contains(obj.InstanceId))
-                    {
-                        continue;
                     }
 
                     double? sliderMin = null, sliderMax = null, sliderVal = null;
@@ -337,7 +337,7 @@ namespace Rook.Gh2
             else
             {
                 var initialWireCursor = sendWiresOnPage && wireCandidates.Count > 0 ? EncodeNextWireCursor(wireOffset) : null;
-                objResult = Gh2Responses.BuildPagedEnvelope(
+                Gh2Result BuildSnapshotObjectsPage(bool includeGroupsOnPage, int omittedGroupsCount) => Gh2Responses.BuildPagedEnvelope(
                     maxBytes,
                     snapData.Items,
                     token!.Offset,
@@ -373,10 +373,17 @@ namespace Rook.Gh2
                         ["nextWireCursor"] = initialWireCursor,
                         ["wiresRequiresWiresOnly"] = sendWiresOnPage && wireCandidates.Count > 0 ? (bool?)true : null,
                         ["serializedUtf8Bytes"] = utf8Bytes,
-                        ["groups"] = token.Offset == 0 && snapData.Groups.Count > 0 ? snapData.Groups : null,
+                        ["groups"] = includeGroupsOnPage && token.Offset == 0 && snapData.Groups.Count > 0 ? snapData.Groups : null,
+                        ["groupsOmittedCount"] = token.Offset == 0 && omittedGroupsCount > 0 ? omittedGroupsCount : (int?)null,
                         ["objects"] = page,
                         ["wires"] = sendWiresOnPage ? Array.Empty<object>() : null,
                     });
+
+                objResult = BuildSnapshotObjectsPage(includeGroupsOnPage: true, omittedGroupsCount: 0);
+                if (objResult.StatusCode == 413 && token!.Offset == 0 && snapData.Groups.Count > 0)
+                {
+                    objResult = BuildSnapshotObjectsPage(includeGroupsOnPage: false, omittedGroupsCount: snapData.Groups.Count);
+                }
 
                 if (objResult.StatusCode != 200 || !sendWiresOnPage || wireCandidates.Count == 0)
                 {

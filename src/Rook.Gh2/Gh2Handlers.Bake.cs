@@ -195,13 +195,14 @@ namespace Rook.Gh2
                                 capturedSerial, 0L, 0L, null, new List<BakeTargetSpec>(), false);
                         }
 
-                        var rec = _runtime.EnsureTrackedOnUiThread(doc);
-                        if (rec.Epoch != expectedEpoch)
+                        var validationRec = _runtime.EnsureTrackedOnUiThread(doc);
+                        _runtime.EnsureReferencesReconciledOnUiThread(doc);
+                        if (validationRec.Epoch != expectedEpoch)
                         {
                             return new BakeValidationUiResult(409, "epoch_mismatch",
-                                $"Stale expected_epoch={expectedEpoch}; document '{doc.Identity:D}' is at epoch={rec.Epoch}.",
+                                $"Stale expected_epoch={expectedEpoch}; document '{doc.Identity:D}' is at epoch={validationRec.Epoch}.",
                                 "Call gh2_snapshot to read the current epoch before retrying.",
-                                capturedSerial, rec.Epoch, rec.SolveGeneration, doc, new List<BakeTargetSpec>(), false);
+                                capturedSerial, validationRec.Epoch, validationRec.SolveGeneration, doc, new List<BakeTargetSpec>(), false);
                         }
 
                         var targets = new List<BakeTargetSpec>();
@@ -216,7 +217,7 @@ namespace Rook.Gh2
                                 return new BakeValidationUiResult(404, "object_not_found",
                                     $"Object '{objId:D}' was not found in document '{doc.Identity:D}'.",
                                     "Call gh2_snapshot to verify object IDs.",
-                                    capturedSerial, rec.Epoch, rec.SolveGeneration, doc, targets, false);
+                                    capturedSerial, validationRec.Epoch, validationRec.SolveGeneration, doc, targets, false);
                             }
 
                             var hasSel = paramSelectors.TryGetValue(objId, out var selEl);
@@ -224,7 +225,7 @@ namespace Rook.Gh2
                             {
                                 return new BakeValidationUiResult(400, pCode, pMsg,
                                     "Select a valid output parameter using param_selectors.",
-                                    capturedSerial, rec.Epoch, rec.SolveGeneration, doc, targets, false);
+                                    capturedSerial, validationRec.Epoch, validationRec.SolveGeneration, doc, targets, false);
                             }
 
                             if (!seenParams.Add(param!.InstanceId))
@@ -249,10 +250,10 @@ namespace Rook.Gh2
                             return new BakeValidationUiResult(400, "duplicate_bake_key_across_outputs",
                                 $"bake_key '{bakeKey}' cannot be shared across {targets.Count} distinct output parameters in one request.",
                                 "Pass distinct bake_key values per parameter or bake one parameter at a time.",
-                                capturedSerial, rec.Epoch, rec.SolveGeneration, doc, targets, false);
+                                capturedSerial, validationRec.Epoch, validationRec.SolveGeneration, doc, targets, false);
                         }
 
-                        return new BakeValidationUiResult(200, "", "", "", capturedSerial, rec.Epoch, rec.SolveGeneration, doc, targets, anyNeedsSolve);
+                        return new BakeValidationUiResult(200, "", "", "", capturedSerial, validationRec.Epoch, validationRec.SolveGeneration, doc, targets, anyNeedsSolve);
                     },
                     onLateComplete: (_, _) => _ops.Complete(opRecord!.OperationId, "failed", false, message: "Late pre-bake UI validation finished after HTTP timeout."),
                     timeoutMs: Math.Max(1, deadline.RemainingMs));
@@ -310,16 +311,23 @@ namespace Rook.Gh2
 
                     if (settlement.TimedOut)
                     {
-                        opCompleted = true;
-                        _ops.MarkTimedOutCancelling(opRecord!.OperationId, editCommitted: false, settlement.ErrorMessage!);
+                        if (string.Equals(settlement.SolveState, "unsolved_deadline_exhausted", StringComparison.Ordinal))
+                        {
+                            CompleteOnce("failed", false, settlement.SolveState, settlement.ErrorMessage!);
+                        }
+                        else
+                        {
+                            opCompleted = true;
+                            _ops.MarkTimedOutCancelling(opRecord!.OperationId, editCommitted: false, settlement.ErrorMessage!);
+                        }
                         return Gh2Responses.Error(
                             504,
                             "solve_timed_out",
                             settlement.ErrorMessage!,
                             "Poll gh2_status(operation_id=...) and retry gh2_bake once settled.",
                             changed: false,
-                            operationId: opRecord.OperationId,
-                            details: new { timedOut = true, epoch = settlement.PostEpoch });
+                            operationId: opRecord!.OperationId,
+                            details: new { timedOut = true, solveState = settlement.SolveState, epoch = settlement.PostEpoch });
                     }
 
                     solveId = settlement.SolutionId;
@@ -407,21 +415,6 @@ namespace Rook.Gh2
                                 0, 0, 0, 0, new List<object>(), new List<string>(), false, true);
                         }
 
-                        var preGh2UndoDepth = reResolved.Undo.CentralUndoSequence.Count();
-                        var fallback = rdoc.CreateDefaultAttributes();
-                        var userPat = new UserPattern();
-                        var metaPat = new MetaPattern(honorMetadata, honorMetadata);
-                        if (layer != null)
-                        {
-                            userPat.Layer = layer;
-                            metaPat.UseLayer = false;
-                        }
-                        if (objName != null)
-                        {
-                            userPat.Name = objName;
-                            metaPat.UseName = false;
-                        }
-
                         var preLayerCount = rdoc.Layers.Count;
                         var bakedObjects = new List<object>();
                         var warnings = new List<string>();
@@ -437,6 +430,21 @@ namespace Rook.Gh2
 
                         try
                         {
+                            var preGh2UndoDepth = reResolved.Undo.CentralUndoSequence.Count();
+                            var fallback = rdoc.CreateDefaultAttributes();
+                            var userPat = new UserPattern();
+                            var metaPat = new MetaPattern(honorMetadata, honorMetadata);
+                            if (layer != null)
+                            {
+                                userPat.Layer = layer;
+                                metaPat.UseLayer = false;
+                            }
+                            if (objName != null)
+                            {
+                                userPat.Name = objName;
+                                metaPat.UseName = false;
+                            }
+
                             foreach (var (srcObjId, srcParamId, tree) in resolvedTrees)
                             {
                                 var processGuid = bakeKey != null
@@ -565,7 +573,8 @@ namespace Rook.Gh2
                         if (bakeEx != null)
                         {
                             var rolledBack = false;
-                            if (mutatedRhino)
+                            var topUndoSerial = rdoc.GetUndoRecords().FirstOrDefault()?.SerialNumber ?? 0u;
+                            if (mutatedRhino && topUndoSerial == undoSerial)
                             {
                                 try
                                 {
@@ -598,15 +607,21 @@ namespace Rook.Gh2
                                     {
                                         rolledBack = false;
                                     }
+                                    if (rolledBack && (rdoc.GetUndoRecords().FirstOrDefault()?.SerialNumber ?? 0u) == undoSerial)
+                                    {
+                                        rolledBack = false;
+                                    }
                                 }
                                 catch
                                 {
                                     rolledBack = false;
                                 }
                             }
-                            else
+                            else if (topUndoSerial != undoSerial)
                             {
-                                rolledBack = true;
+                                rolledBack = addedGuidsForRollbackCheck.Count == 0 &&
+                                    deletedPriorGuids.Count == 0 &&
+                                    rdoc.Layers.Count == preLayerCount;
                             }
 
                             if (rolledBack)
