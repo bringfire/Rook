@@ -153,6 +153,7 @@ namespace Rook.Gh2
                     "Poll gh2_status and retry shortly.");
             }
 
+            var deadline = Gh2Deadline.Start(timeoutMs);
             var opCompleted = false;
             void CompleteOnce(string state, bool committed, string? solveState = null, string? message = null, object? extra = null)
             {
@@ -169,7 +170,7 @@ namespace Rook.Gh2
                 BakeValidationUiResult validation;
                 try
                 {
-                    validation = _runtime.RunOnUiThread(() =>
+                    validation = _runtime.RunOnUiThreadTracked(() =>
                     {
                         var rdoc = RhinoDoc.ActiveDoc;
                         if (rdoc == null)
@@ -252,7 +253,13 @@ namespace Rook.Gh2
                         }
 
                         return new BakeValidationUiResult(200, "", "", "", capturedSerial, rec.Epoch, rec.SolveGeneration, doc, targets, anyNeedsSolve);
-                    });
+                    },
+                    onLateComplete: (_, _) => _ops.Complete(opRecord!.OperationId, "failed", false, message: "Late pre-bake UI validation finished after HTTP timeout."),
+                    timeoutMs: Math.Max(1, deadline.RemainingMs));
+                }
+                catch (UiDispatchInProgressException)
+                {
+                    throw;
                 }
                 catch (Exception ex)
                 {
@@ -292,7 +299,8 @@ namespace Rook.Gh2
                         late => _ops.Complete(opRecord!.OperationId, "completed", false, late.SolveState, late.ErrorMessage),
                         expectedPreSolveEpoch: capturedEpoch,
                         expectedRhinoSerial: capturedSerial,
-                        validateTargetsOnUiThread: ValidateDocumentTargetsOnUiThread);
+                        validateTargetsOnUiThread: ValidateDocumentTargetsOnUiThread,
+                        deadline: deadline);
 
                     if (settlement.BlockedStatus != 0)
                     {
@@ -316,14 +324,14 @@ namespace Rook.Gh2
 
                     solveId = settlement.SolutionId;
                     solveState = settlement.SolveState;
-                    expectedSolveGen = settlement.PostSolveGeneration ?? expectedSolveGen;
-                    if (solveState is not ("settled" or "no_op"))
+                    if (solveState is not ("settled" or "no_op") || !settlement.PostSolveGeneration.HasValue)
                     {
                         var faultMsg = $"Pre-bake solve did not settle cleanly (solveState='{solveState}'): {settlement.ErrorMessage}";
                         CompleteOnce("failed", false, solveState, faultMsg);
                         return Gh2Responses.Error(409, "bake_outputs_stale_or_faulted", faultMsg,
                             "Inspect gh2_errors and fix upstream issues before baking.", operationId: opRecord!.OperationId);
                     }
+                    expectedSolveGen = settlement.PostSolveGeneration.Value;
                 }
 
                 // Phase 3: Post-solve dual-document revalidation + RhinoDoc undo-bracketed bake
@@ -414,6 +422,7 @@ namespace Rook.Gh2
                             metaPat.UseName = false;
                         }
 
+                        var preLayerCount = rdoc.Layers.Count;
                         var bakedObjects = new List<object>();
                         var warnings = new List<string>();
                         var totalBaked = 0;
@@ -422,6 +431,7 @@ namespace Rook.Gh2
                         var totalSkipped = 0;
                         var pendingLedgerUpdates = new List<(Guid ParamId, List<Guid> NewIds)>();
                         var addedGuidsForRollbackCheck = new List<Guid>();
+                        var deletedPriorGuids = new List<Guid>();
                         var mutatedRhino = false;
                         Exception? bakeEx = null;
 
@@ -461,17 +471,21 @@ namespace Rook.Gh2
                                     // Rhino 9 BakeUpdateMode.Update skips unmatched/new items; replace atomically within this undo record.
                                     foreach (var pidToDel in priorAliveSet)
                                     {
-                                        if (rdoc.Objects.Delete(pidToDel, quiet: true))
+                                        if (!rdoc.Objects.Delete(pidToDel, quiet: true))
                                         {
-                                            mutatedRhino = true;
-                                            priorDeletedCount++;
+                                            throw new InvalidOperationException(
+                                                $"RhinoDoc refused deleting previously baked object '{pidToDel:D}' (object or layer may be locked).");
                                         }
+                                        mutatedRhino = true;
+                                        deletedPriorGuids.Add(pidToDel);
+                                        priorDeletedCount++;
                                     }
                                 }
 
                                 var newGuids = new List<Guid>();
                                 if (tree != null && tree.LeafCount > 0)
                                 {
+                                    mutatedRhino = true;
                                     BakeContext.EnsureLayers(tree, rdoc, fallback, userPat, metaPat);
                                     // Pass null attributes so BakeContext applies userPat overrides (layer, name).
                                     var ctx = new BakeContext(processName, processGuid, rdoc, (ObjectAttributes)null!, userPat, metaPat);
@@ -568,6 +582,22 @@ namespace Rook.Gh2
                                             }
                                         }
                                     }
+                                    if (rolledBack)
+                                    {
+                                        foreach (var dg in deletedPriorGuids)
+                                        {
+                                            var restored = rdoc.Objects.FindId(dg);
+                                            if (restored == null || restored.IsDeleted)
+                                            {
+                                                rolledBack = false;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    if (rolledBack && rdoc.Layers.Count != preLayerCount)
+                                    {
+                                        rolledBack = false;
+                                    }
                                 }
                                 catch
                                 {
@@ -635,7 +665,8 @@ namespace Rook.Gh2
                                     epoch = lateRes.Epoch,
                                 });
                         }
-                    });
+                    },
+                    timeoutMs: Math.Max(1, deadline.RemainingMs));
                 }
                 catch (UiDispatchInProgressException uiEx)
                 {
@@ -700,6 +731,11 @@ namespace Rook.Gh2
                     layer,
                     objName,
                     commitRes);
+            }
+            catch (UiDispatchInProgressException uiEx)
+            {
+                opCompleted = true;
+                return HandleUiDispatchTimeout(opRecord!.OperationId, false, uiEx);
             }
             catch (Exception ex)
             {

@@ -104,7 +104,7 @@ namespace Rook.Gh2
             bool Mod, int Mods, string Hash, string? FilePath, string CustodyMode,
             int UndoDepth, string? FirstUndo, string? FirstRedo,
             List<object> Items, List<object> Wires, List<object> Groups,
-            string TargetDocId = "", string[]? ClusterPath = null, string InnerRevisionToken = "");
+            string TargetDocId = "", string[]? ClusterPath = null, string InnerRevisionToken = "", long SolveGen = 0);
 
         private sealed record InspectOutputUiResult(
             int Status, string ErrCode, string ErrMsg, string Next,

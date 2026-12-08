@@ -492,7 +492,14 @@ namespace Rook.Gh2
                     : (!solutionsEnabled ? "disabled" : (laterStartedId.HasValue ? "superseded" : "cancelled"));
                 var detachErr = detached ? null : "UI solve-handler detachment failed or timed out.";
                 var (disabledConcurrent, postEpochDisabled) = TryReadPostEpoch(preEpoch);
-                var postGenDisabled = UpdateLastSolveState(doc.Identity, canceledState, solveSeq);
+                var postGenDisabled = UpdateLastSolveState(doc.Identity, canceledState, solveSeq, out var cancelSuperseded);
+                if (cancelSuperseded)
+                {
+                    canceledState = "superseded";
+                    detachErr = string.IsNullOrWhiteSpace(detachErr)
+                        ? "Solve was superseded by a newer settled solution."
+                        : $"{detachErr} (Solve was superseded by a newer settled solution.)";
+                }
                 return new SolveSettlementResult(
                     SolveState: canceledState,
                     SolutionId: matchedId?.ToString(),
@@ -510,7 +517,12 @@ namespace Rook.Gh2
                 var faultState = detached ? "task_faulted" : "indeterminate";
                 var faultMessage = detached ? ex.Message : $"{ex.Message} (UI solve-handler detachment failed or timed out.)";
                 var (faultConcurrent, postEpochFault) = TryReadPostEpoch(preEpoch);
-                var postGenFault = UpdateLastSolveState(doc.Identity, faultState, solveSeq);
+                var postGenFault = UpdateLastSolveState(doc.Identity, faultState, solveSeq, out var faultSuperseded);
+                if (faultSuperseded)
+                {
+                    faultState = "superseded";
+                    faultMessage = $"{faultMessage} (Solve was superseded by a newer settled solution.)";
+                }
                 return new SolveSettlementResult(
                     SolveState: faultState,
                     SolutionId: matchedId?.ToString(),
@@ -551,7 +563,14 @@ namespace Rook.Gh2
                     : $"{classifiedErr} (UI solve-handler detachment failed or timed out.)";
             }
             var (postConcurrent, postEpoch) = TryReadPostEpoch(preEpoch);
-            var postGenSettled = UpdateLastSolveState(doc.Identity, solveState, solveSeq);
+            var postGenSettled = UpdateLastSolveState(doc.Identity, solveState, solveSeq, out var wasSuperseded);
+            if (wasSuperseded)
+            {
+                solveState = "superseded";
+                classifiedErr = string.IsNullOrWhiteSpace(classifiedErr)
+                    ? "Solve was superseded by a newer settled solution."
+                    : $"{classifiedErr} (Solve was superseded by a newer settled solution.)";
+            }
 
             return new SolveSettlementResult(
                 SolveState: solveState,

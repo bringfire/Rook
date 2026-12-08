@@ -245,7 +245,8 @@ namespace Rook.Gh2
                     groups,
                     targetDoc.Identity.ToString("D"),
                     resolvedClusterPath,
-                    innerRevToken);
+                    innerRevToken,
+                    rec.SolveGeneration);
             });
 
             if (snapData.Status != 200)
@@ -256,8 +257,8 @@ namespace Rook.Gh2
             var resolvedClusterPathArr = snapData.ClusterPath is { Length: > 0 } cpArr ? cpArr : null;
             var innerDocIdField = resolvedClusterPathArr != null ? snapData.TargetDocId : null;
             var versionKey = resolvedClusterPathArr != null
-                ? $"{snapData.DocId}:{snapData.Epoch}|cp={clusterPathKey}|in={snapData.InnerRevisionToken}"
-                : $"{snapData.DocId}:{snapData.Epoch}";
+                ? $"{snapData.DocId}:{snapData.Epoch}:s{snapData.SolveGen}|cp={clusterPathKey}|in={snapData.InnerRevisionToken}"
+                : $"{snapData.DocId}:{snapData.Epoch}:s{snapData.SolveGen}";
             var filterHash = Gh2Json.ComputeSha256Hex($"wires={includeWires}|layout={includeLayout}|woff={wireOffset}|wo={wiresOnly}|src={includeScriptSource}|oids={canonicalOids}|cp={clusterPathKey}");
             var wireFilterHash = Gh2Json.ComputeSha256Hex($"wires={includeWires}|layout={includeLayout}|src={includeScriptSource}|oids={canonicalOids}|cp={clusterPathKey}");
 
@@ -763,7 +764,11 @@ namespace Rook.Gh2
                 return Gh2Responses.Error(409, "stale_cursor", cursorErr!, "Retry gh2_inspect_output without cursor.");
             }
 
-            Gh2Result RunPagedInspect(IReadOnlyList<object> pageMsgs, int omittedMsgs) => Gh2EditValueParsers.BuildPagedInspectWithMetaFallback(
+            Gh2Result RunPagedInspect(
+                IReadOnlyList<object> pageMsgs,
+                int omittedMsgs,
+                IReadOnlyList<object>? pageCommonMeta,
+                int omittedCommonMeta) => Gh2EditValueParsers.BuildPagedInspectWithMetaFallback(
                 maxBytes,
                 inspectData.Twigs,
                 token!.Offset,
@@ -785,7 +790,8 @@ namespace Rook.Gh2
                     ["stateKind"] = inspectData.StateKind,
                     ["componentFaulted"] = inspectData.ComponentFaulted,
                     ["componentPhase"] = inspectData.ComponentPhase,
-                    ["commonMeta"] = token.Offset == 0 ? inspectData.CommonMeta : null,
+                    ["commonMeta"] = token.Offset == 0 && pageCommonMeta is { Count: > 0 } ? pageCommonMeta : null,
+                    ["commonMetaOmittedCount"] = token.Offset == 0 && omittedCommonMeta > 0 ? omittedCommonMeta : (int?)null,
                     ["messages"] = token.Offset == 0 ? pageMsgs : null,
                     ["messagesOmittedCount"] = token.Offset == 0 && omittedMsgs > 0 ? omittedMsgs : (int?)null,
                     ["totalTwigs"] = inspectData.Twigs.Count,
@@ -797,20 +803,48 @@ namespace Rook.Gh2
                     ["twigs"] = page,
                 });
 
-            var resInspect = RunPagedInspect(inspectData.Messages, 0);
-            if (resInspect.StatusCode == 413 && token!.Offset == 0 && inspectData.Messages.Count > 0)
+            var fullCommonMeta = inspectData.CommonMeta;
+            var totalCommonMeta = fullCommonMeta?.Count ?? 0;
+            var resInspect = RunPagedInspect(inspectData.Messages, 0, fullCommonMeta, 0);
+            if (resInspect.StatusCode == 413 && token!.Offset == 0 && (inspectData.Messages.Count > 0 || totalCommonMeta > 0))
             {
-                var cap = Math.Max(1, inspectData.Messages.Count / 2);
-                while (cap >= 0)
+                if (inspectData.Messages.Count > 0)
                 {
-                    var subset = cap == 0 ? new List<object>() : inspectData.Messages.Take(cap).ToList();
-                    var omitted = inspectData.Messages.Count - subset.Count;
-                    var attempt = RunPagedInspect(subset, omitted);
-                    if (attempt.StatusCode == 200 || cap == 0)
+                    var msgCap = Math.Max(1, inspectData.Messages.Count / 2);
+                    while (msgCap >= 0)
                     {
-                        return attempt;
+                        var subset = msgCap == 0 ? new List<object>() : inspectData.Messages.Take(msgCap).ToList();
+                        var omittedMsgs = inspectData.Messages.Count - subset.Count;
+                        var attempt = RunPagedInspect(subset, omittedMsgs, fullCommonMeta, 0);
+                        if (attempt.StatusCode == 200)
+                        {
+                            return attempt;
+                        }
+                        if (msgCap == 0)
+                        {
+                            resInspect = attempt;
+                            break;
+                        }
+                        msgCap = msgCap == 1 ? 0 : msgCap / 2;
                     }
-                    cap = cap == 1 ? 0 : cap / 2;
+                }
+
+                if (resInspect.StatusCode == 413 && totalCommonMeta > 0)
+                {
+                    var emptyMsgs = Array.Empty<object>();
+                    var omittedAllMsgs = inspectData.Messages.Count;
+                    var metaCap = totalCommonMeta / 2;
+                    while (metaCap >= 0)
+                    {
+                        var metaSubset = metaCap == 0 ? new List<object>() : fullCommonMeta!.Take(metaCap).ToList();
+                        var omittedMeta = totalCommonMeta - metaSubset.Count;
+                        var attempt = RunPagedInspect(emptyMsgs, omittedAllMsgs, metaSubset, omittedMeta);
+                        if (attempt.StatusCode == 200 || metaCap == 0)
+                        {
+                            return attempt;
+                        }
+                        metaCap = metaCap == 1 ? 0 : metaCap / 2;
+                    }
                 }
             }
             return resInspect;

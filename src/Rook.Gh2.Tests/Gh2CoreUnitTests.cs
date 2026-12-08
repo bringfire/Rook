@@ -1579,5 +1579,43 @@ namespace Rook.Gh2.Tests
                 Assert.Equal("invalid_cluster_id", ec);
             }
         }
+
+        [Fact]
+        public void Gh2Cursor_RejectsSolveGenerationDriftAcrossSameEpoch()
+        {
+            var host = "host-1";
+            var filter = Gh2Json.ComputeSha256Hex("wires=true");
+            var v0 = "11111111-1111-1111-1111-111111111111:5:s1";
+            var v1 = "11111111-1111-1111-1111-111111111111:5:s2";
+
+            var c0 = Gh2Cursor.Encode(new Gh2CursorToken(host, "snapshot", v0, filter, 10));
+            Assert.True(Gh2Cursor.TryDecodeAndValidate(c0, host, "snapshot", v0, filter, out var tok, out var err), err);
+            Assert.Equal(10, tok!.Offset);
+            Assert.False(Gh2Cursor.TryDecodeAndValidate(c0, host, "snapshot", v1, filter, out _, out _));
+
+            var w0 = Gh2Cursor.Encode(new Gh2CursorToken(host, "snapshot_wires", v0, filter, 25));
+            Assert.False(Gh2Cursor.TryDecodeAndValidate(w0, host, "snapshot_wires", v1, filter, out _, out _));
+        }
+
+        [Fact]
+        public void OperationRegistry_RetainsTimedOutSlotUntilLateCompletion()
+        {
+            var reg = new Gh2OperationRegistry();
+            var docId = Guid.NewGuid();
+            Assert.True(reg.TryReserve("bake", docId, out var op));
+            Assert.NotNull(op);
+
+            reg.MarkTimedOutCancelling(op!.OperationId, editCommitted: false, "Timed out waiting for pre-bake solve.");
+            var mid = reg.TryGet(op.OperationId);
+            Assert.NotNull(mid);
+            Assert.Equal("timed_out_cancelling", mid!.State);
+            Assert.False(mid.EditCommitted);
+
+            reg.Complete(op.OperationId, "completed", editCommitted: false, solveState: "settled", message: "Late completion settled.");
+            var done = reg.TryGet(op.OperationId);
+            Assert.NotNull(done);
+            Assert.Equal("completed", done!.State);
+            Assert.Equal("settled", done.SolveState);
+        }
     }
 }

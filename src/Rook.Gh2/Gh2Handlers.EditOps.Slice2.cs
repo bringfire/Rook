@@ -1536,22 +1536,18 @@ namespace Rook.Gh2
                     {
                         return fail(400, "invalid_group_target", $"target '{groupId}' is {grpType.Name}, not a GroupObject.", "Target a group from gh2_snapshot.groups.");
                     }
-                    if (opItem.TryGetProperty("delete_members", out var dmEl) && dmEl.ValueKind != JsonValueKind.Null &&
-                        dmEl.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                    if (opItem.TryGetProperty("delete_members", out var dmEl) && dmEl.ValueKind != JsonValueKind.Null)
                     {
-                        return fail(400, "invalid_delete_members", "'delete_members' must be a boolean.", "Pass delete_members: true or false.");
+                        if (dmEl.ValueKind is not (JsonValueKind.True or JsonValueKind.False) || dmEl.ValueKind == JsonValueKind.True)
+                        {
+                            return fail(400, "unsupported_group_option",
+                                "remove_group removes the group wrapper only and never deletes member objects; delete_members=true is not supported.",
+                                "Omit delete_members or use explicit remove_object ops to delete members.");
+                        }
                     }
-                    var deleteMembers = GetBool(opItem, "delete_members") ?? false;
                     overlay.RecordRemoveObject(
                         tempIds.Contains(groupId) ? groupId : BatchWireOverlay.ExistingObjectKey(ParseGuidOrEmpty(groupId)),
                         Array.Empty<string>());
-                    if (deleteMembers && !tempIds.Contains(groupId) && doc.Objects.Find(ParseGuidOrEmpty(groupId)) is GroupObject existingGrp)
-                    {
-                        foreach (var cid in existingGrp.ContentIds)
-                        {
-                            overlay.RecordRemoveObject(BatchWireOverlay.ExistingObjectKey(cid), Array.Empty<string>());
-                        }
-                    }
                     return null;
                 }
 
@@ -1682,44 +1678,18 @@ namespace Rook.Gh2
                     var groupId = GetString(opItem, "group_id") ?? GetString(opItem, "object_id")!;
                     var grp = ResolveObject(doc, groupId, createdByTemp) as GroupObject
                         ?? throw new InvalidOperationException($"Target '{groupId}' is not a GroupObject.");
-                    var deleteMembers = GetBool(opItem, "delete_members") ?? false;
 
-                    var targets = new List<IDocumentObject> { grp };
-                    if (deleteMembers)
-                    {
-                        var seenIds = new HashSet<Guid> { grp.InstanceId };
-                        foreach (var cid in grp.ContentIds)
-                        {
-                            if (!seenIds.Add(cid))
-                            {
-                                continue;
-                            }
-                            var member = doc.Objects.Find(cid);
-                            if (member != null)
-                            {
-                                targets.Add(member);
-                            }
-                        }
-                    }
-
-                    var targetStates = targets
-                        .Select(t => (Obj: t, Pivot: t.Attributes.Pivot, CanvasIndex: GetCanvasObjectIndex(doc, t)))
-                        .ToList();
-                    var incidentWires = CaptureIncidentWiresForSet(doc, targets, out var priorOutputs, out var priorInputs);
-
+                    var priorLoc = grp.Attributes.Pivot;
+                    var priorCanvasIdx = GetCanvasObjectIndex(doc, grp);
                     rollbacks.Add(() =>
                     {
-                        foreach (var state in targetStates.OrderBy(s => s.CanvasIndex))
+                        if (doc.Objects.Find(grp.InstanceId) == null)
                         {
-                            if (doc.Objects.Find(state.Obj.InstanceId) == null)
-                            {
-                                InsertObjectAtCanvasIndex(doc, state.Obj, state.CanvasIndex);
-                                state.Obj.Attributes.Pivot = state.Pivot;
-                            }
+                            InsertObjectAtCanvasIndex(doc, grp, priorCanvasIdx);
+                            grp.Attributes.Pivot = priorLoc;
                         }
-                        RestoreCapturedWires(incidentWires, priorOutputs, priorInputs);
                     });
-                    doc.Methods.DeleteObjects(targets.ToArray(), Array.Empty<WireEnds>(), al);
+                    doc.Methods.DeleteObjects(new IDocumentObject[] { grp }, Array.Empty<WireEnds>(), al);
                     break;
                 }
             }

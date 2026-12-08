@@ -82,6 +82,7 @@ namespace Rook.Gh2
         private readonly ManualResetEventSlim _quiescentEvent = new(true);
         private readonly GlobalMutationScopeGate _mutationGate = new();
         private readonly PendingUnsubscribeCoordinator _pendingUnsub = new();
+        private bool _rhinoReplaceSubscribed;
 
         public Action<Document, IReadOnlyList<Grasshopper2.Undo.Record>, IReadOnlyList<Guid>?, bool, IReadOnlyDictionary<Guid, int>>? OnExternalUndoRepair { get; set; }
 
@@ -603,6 +604,7 @@ namespace Rook.Gh2
 
         public TrackedDocRecord EnsureTrackedOnUiThread(Document doc, bool rookCreatedUnsaved = false)
         {
+            EnsureRhinoReferenceWatcherSubscribed();
             lock (_sync)
             {
                 if (!_docs.TryGetValue(doc.Identity, out var rec))
@@ -1440,15 +1442,104 @@ namespace Rook.Gh2
             }
         }
 
-        public long? UpdateLastSolveState(Guid docId, string solveState, long solveSeq = 0)
+        private void EnsureRhinoReferenceWatcherSubscribed()
         {
+            var needSub = false;
+            lock (_sync)
+            {
+                if (!_rhinoReplaceSubscribed)
+                {
+                    _rhinoReplaceSubscribed = true;
+                    needSub = true;
+                }
+            }
+
+            if (needSub)
+            {
+                try
+                {
+                    RhinoDoc.ReplaceRhinoObject += OnRhinoObjectReplaced;
+                }
+                catch
+                {
+                    lock (_sync)
+                    {
+                        _rhinoReplaceSubscribed = false;
+                    }
+                }
+            }
+        }
+
+        private void OnRhinoObjectReplaced(object? sender, Rhino.DocObjects.RhinoReplaceObjectEventArgs e)
+        {
+            if (e?.Document == null || e.ObjectId == Guid.Empty)
+            {
+                return;
+            }
+
+            var targetDoc = e.Document;
+            var objId = e.ObjectId;
+            var newObj = e.NewRhinoObject;
+
+            void ApplyRefresh()
+            {
+                if (RhinoDoc.ActiveDoc == null || targetDoc.RuntimeSerialNumber != RhinoDoc.ActiveDoc.RuntimeSerialNumber)
+                {
+                    return;
+                }
+
+                List<Document> docsSnapshot;
+                lock (_sync)
+                {
+                    docsSnapshot = _docs.Values
+                        .Select(r => r.DocumentRef)
+                        .Where(d => d != null)
+                        .Cast<Document>()
+                        .ToList();
+                }
+
+                foreach (var ghDoc in docsSnapshot)
+                {
+                    try
+                    {
+                        Gh2Handlers.RefreshReferencedParametersForRhinoObjectOnUiThread(ghDoc, targetDoc, objId, newObj);
+                    }
+                    catch
+                    {
+                    }
+                }
+            }
+
+            try
+            {
+                if (RhinoApp.InvokeRequired)
+                {
+                    RhinoApp.InvokeOnUiThread((Action)ApplyRefresh);
+                }
+                else
+                {
+                    ApplyRefresh();
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        public long? UpdateLastSolveState(Guid docId, string solveState, long solveSeq = 0)
+            => UpdateLastSolveState(docId, solveState, solveSeq, out _);
+
+        public long? UpdateLastSolveState(Guid docId, string solveState, long solveSeq, out bool wasSuperseded)
+        {
+            wasSuperseded = false;
             lock (_sync)
             {
                 if (_docs.TryGetValue(docId, out var rec))
                 {
                     if (solveSeq > 0 && solveSeq < rec.LastSettledSolveSeq)
                     {
-                        return rec.SolveGeneration;
+                        wasSuperseded = true;
+                        return null;
                     }
                     if (solveSeq > rec.LastSettledSolveSeq)
                     {
@@ -1481,20 +1572,39 @@ namespace Rook.Gh2
                         _pendingUnsub.EnqueueRange(new[] { rec.UnsubscribeEvents });
                     }
                 }
+                PruneInnerDocsForRootLocked(docId);
             }
         }
 
         public void Shutdown()
         {
             List<TrackedDocRecord> toUnsubscribe;
+            List<InnerTrackedDocRecord> innerToUnsubscribe;
+            bool detachRhinoReplace;
             lock (_sync)
             {
                 toUnsubscribe = _docs.Values.ToList();
                 _docs.Clear();
+                innerToUnsubscribe = _innerDocs.Values.ToList();
+                _innerDocs.Clear();
+                detachRhinoReplace = _rhinoReplaceSubscribed;
+                _rhinoReplaceSubscribed = false;
                 _initialized = false;
             }
 
+            if (detachRhinoReplace)
+            {
+                try
+                {
+                    RhinoDoc.ReplaceRhinoObject -= OnRhinoObjectReplaced;
+                }
+                catch
+                {
+                }
+            }
+
             _pendingUnsub.EnqueueRange(toUnsubscribe.Select(r => r.UnsubscribeEvents));
+            _pendingUnsub.EnqueueRange(innerToUnsubscribe.Select(r => r.UnsubscribeEvents));
             if (_pendingUnsub.PendingCount > 0)
             {
                 _pendingUnsub.TryDrain(

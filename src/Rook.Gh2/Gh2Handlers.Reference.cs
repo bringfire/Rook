@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
+using Grasshopper2.Components;
 using Grasshopper2.Data;
 using Grasshopper2.Data.Meta;
 using Grasshopper2.Doc;
@@ -638,6 +639,106 @@ namespace Rook.Gh2
                 .Select(it => Garden.Pear((T)it.GeomValue, MetaData.Empty.AddRhinoId(it.RhinoGuid)))
                 .ToArray();
             param.Set(typedPears);
+        }
+
+        internal static bool RefreshReferencedParametersForRhinoObjectOnUiThread(
+            Document doc,
+            RhinoDoc rdoc,
+            Guid replacedRhinoGuid,
+            Rhino.DocObjects.RhinoObject? replacementRhinoObj = null)
+        {
+            if (replacedRhinoGuid == Guid.Empty)
+            {
+                return false;
+            }
+
+            var anyRefreshed = false;
+            foreach (var obj in doc.Objects.Forwards)
+            {
+                if (obj is AbstractParameter directAp)
+                {
+                    if (TryRefreshSingleReferencedParam(directAp, rdoc, replacedRhinoGuid, replacementRhinoObj))
+                    {
+                        anyRefreshed = true;
+                    }
+                }
+                else if (obj is Component comp)
+                {
+                    foreach (var inp in comp.Parameters.Inputs)
+                    {
+                        if (inp is AbstractParameter inAp &&
+                            TryRefreshSingleReferencedParam(inAp, rdoc, replacedRhinoGuid, replacementRhinoObj))
+                        {
+                            anyRefreshed = true;
+                        }
+                    }
+                }
+            }
+            return anyRefreshed;
+        }
+
+        private static bool TryRefreshSingleReferencedParam(
+            AbstractParameter param,
+            RhinoDoc rdoc,
+            Guid replacedRhinoGuid,
+            Rhino.DocObjects.RhinoObject? replacementRhinoObj)
+        {
+            var tree = param.PersistentDataWeak;
+            if (tree == null || tree.LeafCount == 0)
+            {
+                return false;
+            }
+
+            var orderedGuids = new List<Guid>();
+            var mentionsReplacedGuid = false;
+            for (var ti = 0; ti < tree.PathCount; ti++)
+            {
+                var twig = tree.Twigs[ti];
+                for (var ii = 0; ii < twig.LeafCount; ii++)
+                {
+                    var md = twig.MetaAt(ii);
+                    if (md != null && md.Get(StandardNames.Rhino.Id, out Guid rId) && rId != Guid.Empty)
+                    {
+                        orderedGuids.Add(rId);
+                        if (rId == replacedRhinoGuid)
+                        {
+                            mentionsReplacedGuid = true;
+                        }
+                    }
+                }
+            }
+
+            if (!mentionsReplacedGuid)
+            {
+                return false;
+            }
+
+            if (!IsReferenceCapableParameter(param, out var elemKind))
+            {
+                param.Expire();
+                return true;
+            }
+
+            var refreshedItems = new List<(Guid RhinoGuid, object GeomValue)>(orderedGuids.Count);
+            foreach (var rGuid in orderedGuids)
+            {
+                var ro = rGuid == replacedRhinoGuid && replacementRhinoObj != null && !replacementRhinoObj.IsDeleted
+                    ? replacementRhinoObj
+                    : rdoc.Objects.FindId(rGuid);
+                if (ro == null || ro.IsDeleted || ro.Geometry == null ||
+                    !TryExtractGeometryForParam(ro.Geometry, elemKind, param, out var geomVal, out _) ||
+                    geomVal == null)
+                {
+                    param.PersistentDataWeak = null;
+                    param.Expire();
+                    return true;
+                }
+                refreshedItems.Add((rGuid, geomVal));
+            }
+
+            AssignReferencedGeometryTree(param, elemKind, refreshedItems);
+            param.Expire();
+            return true;
         }
     }
 }

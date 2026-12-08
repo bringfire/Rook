@@ -268,8 +268,9 @@ namespace Rook.Gh2
                         {
                             var p = comp.Parameters.Output(outOffset + i);
                             Gh2ScriptValidator.TryNormalizeAccess(outputs[i].Access, out var normAcc);
+                            Gh2ScriptValidator.TryNormalizeTypeHint(outputs[i].TypeHint, out var normHint);
                             SetPinNames(p, outputs[i].Name);
-                            ApplyPinAccessOnly(p, normAcc);
+                            ApplyPinAccessAndTypeHint(p, langSpec, normAcc, normHint, resolvedHints[normHint]);
                         }
 
                         comp.VariableParameterMaintenance();
@@ -280,6 +281,15 @@ namespace Rook.Gh2
                             if (normHint != "auto" && !string.Equals(ReadPinTypeHint(comp.Parameters.Input(i)), normHint, StringComparison.Ordinal))
                             {
                                 ApplyPinTypeHint(comp.Parameters.Input(i), langSpec, normHint, resolvedHints[normHint]);
+                            }
+                        }
+
+                        for (var i = 0; i < outputs.Count; i++)
+                        {
+                            Gh2ScriptValidator.TryNormalizeTypeHint(outputs[i].TypeHint, out var normHint);
+                            if (normHint != "auto" && !string.Equals(ReadPinTypeHint(comp.Parameters.Output(outOffset + i)), normHint, StringComparison.Ordinal))
+                            {
+                                ApplyPinTypeHint(comp.Parameters.Output(outOffset + i), langSpec, normHint, resolvedHints[normHint]);
                             }
                         }
 
@@ -692,6 +702,9 @@ namespace Rook.Gh2
                     var beforeBody = ReadScriptText(comp, iscType);
                     var beforeInputSnaps = comp.Parameters.Inputs.Select(CapturePinSnapshot).ToList();
                     var beforeOutputSnaps = comp.Parameters.Outputs.Skip(outOffset).Select(CapturePinSnapshot).ToList();
+                    var beforeInputIds = beforeInputSnaps.Select(s => s.ParamId).ToList();
+                    var beforeOutputIds = beforeOutputSnaps.Select(s => s.ParamId).ToList();
+                    var beforeIncidentWires = CaptureIncidentWiresForSet(doc, new[] { comp }, out var priorOutputsByParam, out var priorInputsByParam);
 
                     var allComponentPinIds = new HashSet<Guid>(
                         comp.Parameters.Inputs.Select(p => p.InstanceId)
@@ -713,9 +726,9 @@ namespace Rook.Gh2
                     var undoCommitted = false;
                     var scopeExited = false;
                     var scriptLease = _runtime.EnterRookMutationScope(doc);
+                    var al = new ActionList();
                     try
                     {
-                        var al = new ActionList();
                         var beforeAction = new ScriptUpdateStateUndoAction(
                             comp, iscType, langSpec, outOffset,
                             restoreBeforeOnUndo: true,
@@ -874,7 +887,14 @@ namespace Rook.Gh2
                             var pin = orderedOutputParams[i];
                             anyRemovedOrMutated = true;
                             SetPinNames(pin, pSpec.Name);
+                            var applyHint = !pSpec.ExistingParamId.HasValue ||
+                                !existingHintById.TryGetValue(pSpec.ExistingParamId.Value, out var prevHint) ||
+                                !string.Equals(prevHint, pSpec.TypeHint, StringComparison.Ordinal);
                             ApplyPinAccessOnly(pin, pSpec.Access);
+                            if (applyHint)
+                            {
+                                ApplyPinTypeHint(pin, langSpec, pSpec.TypeHint, resolvedHints[pSpec.TypeHint]);
+                            }
                         }
 
                         // Reorder pins if physical order does not yet match planned order.
@@ -901,6 +921,16 @@ namespace Rook.Gh2
                                 !string.Equals(ReadPinTypeHint(orderedInputParams[i]), pSpec.TypeHint, StringComparison.Ordinal))
                             {
                                 ApplyPinTypeHint(orderedInputParams[i], langSpec, pSpec.TypeHint, pt);
+                            }
+                        }
+                        for (var i = 0; i < plan.FinalOutputs.Count; i++)
+                        {
+                            var pSpec = plan.FinalOutputs[i];
+                            if (pSpec.TypeHint != "auto" &&
+                                resolvedHints.TryGetValue(pSpec.TypeHint, out var pt) &&
+                                !string.Equals(ReadPinTypeHint(orderedOutputParams[i]), pSpec.TypeHint, StringComparison.Ordinal))
+                            {
+                                ApplyPinTypeHint(orderedOutputParams[i], langSpec, pSpec.TypeHint, pt);
                             }
                         }
                         comp.Expire();
@@ -953,34 +983,19 @@ namespace Rook.Gh2
                         {
                             try
                             {
-                                // Reverse any uncommitted mutations before doc.Undo.Do was reached
-                                foreach (var (side, createdPin) in createdPinsForRollback)
+                                // Reverse recorded ActionList entries in reverse order so removed pins return with original IDs and created pins are removed.
+                                var actions = al.ToArray();
+                                for (var i = actions.Length - 1; i >= 0; i--)
                                 {
-                                    if (side == Side.Input)
-                                    {
-                                        var idx = comp.Parameters.IndexOfInput(createdPin);
-                                        if (idx >= 0 && comp.CanRemoveParameter(Side.Input, idx))
-                                        {
-                                            comp.DoRemoveParameter(Side.Input, idx, null!);
-                                        }
-                                    }
-                                    else
-                                    {
-                                        var idx = comp.Parameters.IndexOfOutput(createdPin);
-                                        if (idx >= outOffset && comp.CanRemoveParameter(Side.Output, idx))
-                                        {
-                                            comp.DoRemoveParameter(Side.Output, idx, null!);
-                                        }
-                                    }
+                                    actions[i].PrepareUndo(doc);
+                                    actions[i].PerformUndo(doc);
                                 }
 
-                                ApplyPinSnapshotsAndOrder(comp, Side.Input, beforeInputSnaps, langSpec, 0);
-                                ApplyPinSnapshotsAndOrder(comp, Side.Output, beforeOutputSnaps, langSpec, outOffset);
+                                var inRestored = ApplyPinSnapshotsAndOrder(comp, Side.Input, beforeInputSnaps, langSpec, 0);
+                                var outRestored = ApplyPinSnapshotsAndOrder(comp, Side.Output, beforeOutputSnaps, langSpec, outOffset);
 
-                                foreach (var (src, dst) in disconnectedByRollback)
-                                {
-                                    Connections.Connect(src, dst, null!);
-                                }
+                                // Reconnect all prior incident wires and restore exact multi-source input ordering.
+                                RestoreCapturedWires(beforeIncidentWires, priorOutputsByParam, priorInputsByParam);
 
                                 comp.UserName = beforeTitle;
                                 WriteScriptText(comp, iscType, beforeBody);
@@ -988,8 +1003,19 @@ namespace Rook.Gh2
                                 comp.Expire();
 
                                 var postWires = new HashSet<(Guid, Guid)>(doc.Objects.AllWires.Select(w => (w.Source, w.Target)));
-                                rollbackOk = string.Equals(ReadScriptText(comp, iscType), beforeBody, StringComparison.Ordinal) &&
-                                             beforeWires.All(w => postWires.Contains(w));
+                                var inIdsOk = comp.Parameters.Inputs.Select(p => p.InstanceId).SequenceEqual(beforeInputIds);
+                                var outIdsOk = comp.Parameters.Outputs.Skip(outOffset).Select(p => p.InstanceId).SequenceEqual(beforeOutputIds);
+                                var orderOk = priorInputsByParam.All(kv =>
+                                {
+                                    var targetParam = FindParameterById(doc, kv.Key);
+                                    return targetParam != null && targetParam.Inputs.Forwards.SequenceEqual(kv.Value);
+                                });
+                                rollbackOk = inRestored && outRestored &&
+                                             inIdsOk && outIdsOk &&
+                                             string.Equals(comp.UserName ?? comp.Nomen.Name ?? "", beforeTitle, StringComparison.Ordinal) &&
+                                             string.Equals(ReadScriptText(comp, iscType), beforeBody, StringComparison.Ordinal) &&
+                                             beforeWires.All(w => postWires.Contains(w)) &&
+                                             orderOk;
                             }
                             catch
                             {
@@ -1738,7 +1764,7 @@ namespace Rook.Gh2
             SortOutputPinsVerified(comp, desiredOutputs, outOffset);
         }
 
-        private static void ApplyPinSnapshotsAndOrder(
+        private static bool ApplyPinSnapshotsAndOrder(
             Component comp,
             Side side,
             IReadOnlyList<UpdateScriptPinSnapshot> snaps,
@@ -1750,7 +1776,7 @@ namespace Rook.Gh2
 
             if (snaps.Count != byId.Count)
             {
-                return;
+                return false;
             }
 
             var ordered = new List<IParameter>(snaps.Count);
@@ -1758,7 +1784,7 @@ namespace Rook.Gh2
             {
                 if (!byId.TryGetValue(s.ParamId, out var p))
                 {
-                    return;
+                    return false;
                 }
 
                 SetPinNames(p, s.UserName);
@@ -1803,6 +1829,7 @@ namespace Rook.Gh2
             {
                 SortOutputPinsVerified(comp, ordered, physicalOffset);
             }
+            return true;
         }
 
         private sealed class ScriptUpdateStateUndoAction : Grasshopper2.Undo.Action
