@@ -605,9 +605,12 @@ namespace Rook.Gh2
         public TrackedDocRecord EnsureTrackedOnUiThread(Document doc, bool rookCreatedUnsaved = false)
         {
             EnsureRhinoReferenceWatcherSubscribed();
+            var newlyTracked = false;
+            List<Guid>? prunedIds = null;
+            TrackedDocRecord rec;
             lock (_sync)
             {
-                if (!_docs.TryGetValue(doc.Identity, out var rec))
+                if (!_docs.TryGetValue(doc.Identity, out var existing))
                 {
                     rec = new TrackedDocRecord(doc.Identity, doc)
                     {
@@ -618,9 +621,11 @@ namespace Rook.Gh2
                     rec.LastUndoCursor = doc.Undo.FirstUndo;
                     SubscribeDocumentEvents(doc, rec);
                     _docs[doc.Identity] = rec;
+                    newlyTracked = true;
                 }
                 else
                 {
+                    rec = existing;
                     rec.DocumentRef = doc;
                     if (rookCreatedUnsaved && !doc.File.HasPath)
                     {
@@ -655,13 +660,30 @@ namespace Rook.Gh2
                     }
 
                     PruneInnerDocsForRootLocked(staleId);
+                    prunedIds ??= new List<Guid>();
+                    prunedIds.Add(staleId);
                 }
 
                 // Prune any dead weak-referenced inner cluster documents
                 PruneDeadInnerDocsLocked();
-
-                return rec;
             }
+
+            if (prunedIds != null)
+            {
+                foreach (var staleId in prunedIds)
+                {
+                    Gh2PreservedNullBindingStore.ClearDocument(staleId);
+                    Gh2BoundRhinoGuidIndex.RemoveDocument(staleId);
+                }
+            }
+
+            if (newlyTracked && !rookCreatedUnsaved)
+            {
+                Gh2Handlers.RestorePreservedNullBindingsFromDocumentCustomValuesOnUiThread(doc);
+                Gh2Handlers.RebuildBoundRhinoGuidIndexOnUiThread(doc);
+            }
+
+            return rec;
         }
 
         private string ComputeCustodyMode(Document doc, bool rookCreatedUnsaved)
@@ -1511,6 +1533,11 @@ namespace Rook.Gh2
                 return;
             }
 
+            if (!Gh2BoundRhinoGuidIndex.TryGetDocsReferencing(objId, out var matchingDocIds))
+            {
+                return;
+            }
+
             void ApplyRefresh()
             {
                 if (RhinoDoc.ActiveDoc == null || targetDoc.RuntimeSerialNumber != RhinoDoc.ActiveDoc.RuntimeSerialNumber)
@@ -1521,11 +1548,14 @@ namespace Rook.Gh2
                 List<Document> docsSnapshot;
                 lock (_sync)
                 {
-                    docsSnapshot = _docs.Values
-                        .Select(r => r.DocumentRef)
-                        .Where(d => d != null)
-                        .Cast<Document>()
-                        .ToList();
+                    docsSnapshot = new List<Document>(matchingDocIds.Count);
+                    foreach (var docId in matchingDocIds)
+                    {
+                        if (_docs.TryGetValue(docId, out var r) && r.DocumentRef != null)
+                        {
+                            docsSnapshot.Add(r.DocumentRef);
+                        }
+                    }
                 }
 
                 foreach (var ghDoc in docsSnapshot)
@@ -1655,6 +1685,7 @@ namespace Rook.Gh2
                 PruneInnerDocsForRootLocked(docId);
             }
             Gh2PreservedNullBindingStore.ClearDocument(docId);
+            Gh2BoundRhinoGuidIndex.RemoveDocument(docId);
         }
 
         public void Shutdown()
@@ -1683,6 +1714,7 @@ namespace Rook.Gh2
             _pendingUnsub.EnqueueRange(toUnsubscribe.Select(r => r.UnsubscribeEvents));
             _pendingUnsub.EnqueueRange(innerToUnsubscribe.Select(r => r.UnsubscribeEvents));
             Gh2PreservedNullBindingStore.ClearAll();
+            Gh2BoundRhinoGuidIndex.ClearAll();
             if (_pendingUnsub.PendingCount > 0)
             {
                 _pendingUnsub.TryDrain(

@@ -367,13 +367,22 @@ namespace Rook.Gh2
             => new(totalTimeoutMs, Stopwatch.StartNew());
     }
 
+    public sealed record PersistedNullRhinoBinding(
+        Guid ParamId,
+        string PathStr,
+        int LeafIndex,
+        Guid RhinoId);
+
     /// <summary>
-    /// Thread-safe shadow cache preserving per-leaf MetaData bindings for twigs collapsed to TwigAllNulls.
+    /// Thread-safe shadow cache preserving per-leaf MetaData bindings for null leaves (e.g. TwigAllNulls
+    /// or empty PersistentData after .ghz round-trip) so live Rhino Undo/Replace and reopen survive cleanly.
     /// </summary>
     public static class Gh2PreservedNullBindingStore
     {
+        public const string PreservedNullBindingsCustomValueKey = "Rook.PreservedNullRhinoBindings.v1";
+
         private static readonly object Sync = new();
-        private static readonly Dictionary<Guid, (Guid RootDocId, Dictionary<(string PathStr, int LeafIndex), object> Entries)> ByParam = new();
+        private static readonly Dictionary<Guid, (Guid RootDocId, Dictionary<(string PathStr, int LeafIndex), (object Meta, Guid RhinoId)> Entries)> ByParam = new();
 
         public static bool TryGet(Guid paramId, string pathStr, int leafIndex, out object? meta)
         {
@@ -387,14 +396,60 @@ namespace Rook.Gh2
                 if (ByParam.TryGetValue(paramId, out var slot) &&
                     slot.Entries.TryGetValue((pathStr, leafIndex), out var found))
                 {
-                    meta = found;
+                    meta = found.Meta;
                     return true;
                 }
             }
             return false;
         }
 
-        public static void Set(Guid rootDocId, Guid paramId, Dictionary<(string PathStr, int LeafIndex), object> entries)
+        public static List<(string PathStr, int LeafIndex, object Meta, Guid RhinoId)> GetEntriesForParam(Guid paramId)
+        {
+            if (paramId == Guid.Empty)
+            {
+                return new List<(string, int, object, Guid)>();
+            }
+            lock (Sync)
+            {
+                if (!ByParam.TryGetValue(paramId, out var slot) || slot.Entries.Count == 0)
+                {
+                    return new List<(string, int, object, Guid)>();
+                }
+                return slot.Entries
+                    .OrderBy(kv => kv.Key.PathStr, StringComparer.Ordinal)
+                    .ThenBy(kv => kv.Key.LeafIndex)
+                    .Select(kv => (kv.Key.PathStr, kv.Key.LeafIndex, kv.Value.Meta, kv.Value.RhinoId))
+                    .ToList();
+            }
+        }
+
+        public static List<Guid> GetBoundRhinoGuidsForDocument(Guid rootDocId)
+        {
+            if (rootDocId == Guid.Empty)
+            {
+                return new List<Guid>();
+            }
+            lock (Sync)
+            {
+                var set = new HashSet<Guid>();
+                foreach (var kv in ByParam)
+                {
+                    if (kv.Value.RootDocId == rootDocId)
+                    {
+                        foreach (var e in kv.Value.Entries.Values)
+                        {
+                            if (e.RhinoId != Guid.Empty)
+                            {
+                                set.Add(e.RhinoId);
+                            }
+                        }
+                    }
+                }
+                return set.ToList();
+            }
+        }
+
+        public static void Set(Guid rootDocId, Guid paramId, Dictionary<(string PathStr, int LeafIndex), (object Meta, Guid RhinoId)> entries)
         {
             if (paramId == Guid.Empty)
             {
@@ -408,7 +463,7 @@ namespace Rook.Gh2
                 }
                 else
                 {
-                    ByParam[paramId] = (rootDocId, new Dictionary<(string PathStr, int LeafIndex), object>(entries));
+                    ByParam[paramId] = (rootDocId, new Dictionary<(string PathStr, int LeafIndex), (object Meta, Guid RhinoId)>(entries));
                 }
             }
         }
@@ -449,6 +504,178 @@ namespace Rook.Gh2
             lock (Sync)
             {
                 ByParam.Clear();
+            }
+        }
+
+        public static List<PersistedNullRhinoBinding> ExportForDocument(Guid rootDocId)
+        {
+            if (rootDocId == Guid.Empty)
+            {
+                return new List<PersistedNullRhinoBinding>();
+            }
+            lock (Sync)
+            {
+                var result = new List<PersistedNullRhinoBinding>();
+                foreach (var kv in ByParam)
+                {
+                    if (kv.Value.RootDocId != rootDocId)
+                    {
+                        continue;
+                    }
+                    foreach (var entry in kv.Value.Entries)
+                    {
+                        if (entry.Value.RhinoId != Guid.Empty)
+                        {
+                            result.Add(new PersistedNullRhinoBinding(kv.Key, entry.Key.PathStr, entry.Key.LeafIndex, entry.Value.RhinoId));
+                        }
+                    }
+                }
+                result.Sort((a, b) =>
+                {
+                    var cmp = a.ParamId.CompareTo(b.ParamId);
+                    if (cmp != 0) return cmp;
+                    cmp = string.CompareOrdinal(a.PathStr, b.PathStr);
+                    if (cmp != 0) return cmp;
+                    return a.LeafIndex.CompareTo(b.LeafIndex);
+                });
+                return result;
+            }
+        }
+
+        public static string? SerializeDocumentBindings(Guid rootDocId)
+        {
+            var list = ExportForDocument(rootDocId);
+            return list.Count == 0 ? null : Gh2Json.Serialize(list);
+        }
+
+        public static List<PersistedNullRhinoBinding> DeserializeBindings(string? json)
+        {
+            if (string.IsNullOrWhiteSpace(json))
+            {
+                return new List<PersistedNullRhinoBinding>();
+            }
+            try
+            {
+                var parsed = JsonSerializer.Deserialize<List<PersistedNullRhinoBinding>>(json, Gh2Json.Options);
+                if (parsed == null || parsed.Count == 0)
+                {
+                    return new List<PersistedNullRhinoBinding>();
+                }
+                return parsed
+                    .Where(b => b != null && b.ParamId != Guid.Empty && b.RhinoId != Guid.Empty && b.LeafIndex >= 0 && !string.IsNullOrWhiteSpace(b.PathStr))
+                    .ToList();
+            }
+            catch
+            {
+                return new List<PersistedNullRhinoBinding>();
+            }
+        }
+    }
+
+    /// <summary>
+    /// O(1) bidirectional index from active Rhino object GUIDs to referencing root GH2 document identities
+    /// so unrelated Rhino Add/Delete/Undelete events bypass GH2 document/parameter traversal cleanly.
+    /// </summary>
+    public static class Gh2BoundRhinoGuidIndex
+    {
+        private static readonly object Sync = new();
+        private static readonly Dictionary<Guid, HashSet<Guid>> DocToGuids = new();
+        private static readonly Dictionary<Guid, HashSet<Guid>> GuidToDocs = new();
+
+        public static void SetDocumentBindings(Guid rootDocId, IEnumerable<Guid> rhinoGuids)
+        {
+            if (rootDocId == Guid.Empty)
+            {
+                return;
+            }
+
+            var nextSet = new HashSet<Guid>(rhinoGuids.Where(g => g != Guid.Empty));
+            lock (Sync)
+            {
+                if (DocToGuids.TryGetValue(rootDocId, out var oldSet))
+                {
+                    foreach (var oldGuid in oldSet)
+                    {
+                        if (!nextSet.Contains(oldGuid) && GuidToDocs.TryGetValue(oldGuid, out var docs))
+                        {
+                            docs.Remove(rootDocId);
+                            if (docs.Count == 0)
+                            {
+                                GuidToDocs.Remove(oldGuid);
+                            }
+                        }
+                    }
+                }
+
+                if (nextSet.Count == 0)
+                {
+                    DocToGuids.Remove(rootDocId);
+                    return;
+                }
+
+                DocToGuids[rootDocId] = nextSet;
+                foreach (var g in nextSet)
+                {
+                    if (!GuidToDocs.TryGetValue(g, out var docs))
+                    {
+                        docs = new HashSet<Guid>();
+                        GuidToDocs[g] = docs;
+                    }
+                    docs.Add(rootDocId);
+                }
+            }
+        }
+
+        public static void RemoveDocument(Guid rootDocId)
+        {
+            if (rootDocId == Guid.Empty)
+            {
+                return;
+            }
+            lock (Sync)
+            {
+                if (!DocToGuids.Remove(rootDocId, out var oldSet))
+                {
+                    return;
+                }
+                foreach (var g in oldSet)
+                {
+                    if (GuidToDocs.TryGetValue(g, out var docs))
+                    {
+                        docs.Remove(rootDocId);
+                        if (docs.Count == 0)
+                        {
+                            GuidToDocs.Remove(g);
+                        }
+                    }
+                }
+            }
+        }
+
+        public static void ClearAll()
+        {
+            lock (Sync)
+            {
+                DocToGuids.Clear();
+                GuidToDocs.Clear();
+            }
+        }
+
+        public static bool TryGetDocsReferencing(Guid rhinoGuid, out List<Guid> rootDocIds)
+        {
+            rootDocIds = null!;
+            if (rhinoGuid == Guid.Empty)
+            {
+                return false;
+            }
+            lock (Sync)
+            {
+                if (!GuidToDocs.TryGetValue(rhinoGuid, out var docs) || docs.Count == 0)
+                {
+                    return false;
+                }
+                rootDocIds = docs.ToList();
+                return true;
             }
         }
     }

@@ -249,12 +249,14 @@ namespace Rook.Gh2
                             {
                                 targetParam.PersistentDataWeak = null;
                                 Gh2PreservedNullBindingStore.ClearParam(targetParam.InstanceId);
+                                SyncPreservedNullBindingsToDocumentCustomValuesOnUiThread(doc);
                                 targetParam.Expire();
                             }
                             else
                             {
                                 AssignReferencedGeometryTree(targetParam, elemKind, extractedItems);
                                 Gh2PreservedNullBindingStore.ClearParam(targetParam.InstanceId);
+                                SyncPreservedNullBindingsToDocumentCustomValuesOnUiThread(doc);
                                 targetParam.Expire();
                             }
 
@@ -289,6 +291,7 @@ namespace Rook.Gh2
                         }
 
                         scopeExited = true;
+                        RebuildBoundRhinoGuidIndexOnUiThread(doc);
                         var newEpoch = _runtime.ExitRookMutationScope(doc, scopeLease, mutated: true);
                         return new ReferenceCommitUiResult(
                             200, "", "", "", newEpoch, targetParam.InstanceId.ToString("D"),
@@ -654,13 +657,192 @@ namespace Rook.Gh2
             param.Set(typedPears);
         }
 
+        internal static GhPath ParsePathOrZero(string pathStr)
+        {
+            if (!string.IsNullOrWhiteSpace(pathStr))
+            {
+                var trimmed = pathStr.Trim().Trim('{', '}');
+                if (!string.IsNullOrEmpty(trimmed))
+                {
+                    var parts = trimmed.Split(';');
+                    var nums = new int[parts.Length];
+                    var allOk = true;
+                    for (var i = 0; i < parts.Length; i++)
+                    {
+                        if (!int.TryParse(parts[i], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out nums[i]))
+                        {
+                            allOk = false;
+                            break;
+                        }
+                    }
+                    if (allOk)
+                    {
+                        return new GhPath(nums);
+                    }
+                }
+            }
+            return new GhPath(0);
+        }
+
+        private static void CollectDocParameters(
+            Document doc,
+            Dictionary<Guid, AbstractParameter> paramMap,
+            int depth = 0,
+            HashSet<Guid>? visitedDocIds = null)
+        {
+            if (depth > Gh2EditValueParsers.MaxClusterTraversalDepth)
+            {
+                return;
+            }
+            visitedDocIds ??= new HashSet<Guid>();
+            if (!visitedDocIds.Add(doc.Identity))
+            {
+                return;
+            }
+
+            foreach (var obj in doc.Objects.Forwards)
+            {
+                if (obj is AbstractParameter directAp)
+                {
+                    paramMap[directAp.InstanceId] = directAp;
+                }
+                else if (obj is Component comp)
+                {
+                    foreach (var inp in comp.Parameters.Inputs)
+                    {
+                        if (inp is AbstractParameter inAp)
+                        {
+                            paramMap[inAp.InstanceId] = inAp;
+                        }
+                    }
+
+                    if (obj is Cluster clusterObj && clusterObj.InnerDocument != null)
+                    {
+                        CollectDocParameters(clusterObj.InnerDocument, paramMap, depth + 1, visitedDocIds);
+                    }
+                }
+            }
+        }
+
+        internal static void SyncPreservedNullBindingsToDocumentCustomValuesOnUiThread(Document rootDoc)
+        {
+            var key = Gh2PreservedNullBindingStore.PreservedNullBindingsCustomValueKey;
+            var json = Gh2PreservedNullBindingStore.SerializeDocumentBindings(rootDoc.Identity);
+            if (json == null)
+            {
+                if (rootDoc.CustomValues.IsDefined(key))
+                {
+                    rootDoc.CustomValues.Delete(key);
+                }
+                return;
+            }
+
+            var existing = rootDoc.CustomValues.Get(key, "");
+            if (!string.Equals(existing, json, StringComparison.Ordinal))
+            {
+                rootDoc.CustomValues.Set(key, json);
+            }
+        }
+
+        internal static void RestorePreservedNullBindingsFromDocumentCustomValuesOnUiThread(Document rootDoc)
+        {
+            var key = Gh2PreservedNullBindingStore.PreservedNullBindingsCustomValueKey;
+            if (!rootDoc.CustomValues.IsDefined(key))
+            {
+                return;
+            }
+
+            var json = rootDoc.CustomValues.Get(key, "");
+            var persisted = Gh2PreservedNullBindingStore.DeserializeBindings(json);
+            if (persisted.Count == 0)
+            {
+                return;
+            }
+
+            var paramMap = new Dictionary<Guid, AbstractParameter>();
+            CollectDocParameters(rootDoc, paramMap);
+
+            foreach (var grp in persisted.GroupBy(b => b.ParamId))
+            {
+                if (!paramMap.TryGetValue(grp.Key, out var param))
+                {
+                    continue;
+                }
+
+                var tree = param.PersistentDataWeak;
+                var twigMap = new Dictionary<string, ITwig>(StringComparer.Ordinal);
+                if (tree != null)
+                {
+                    for (var ti = 0; ti < tree.PathCount; ti++)
+                    {
+                        twigMap[tree.Paths[ti].ToString()] = tree.Twigs[ti];
+                    }
+                }
+
+                var entries = new Dictionary<(string PathStr, int LeafIndex), (object Meta, Guid RhinoId)>();
+                foreach (var item in grp)
+                {
+                    if (tree != null && tree.LeafCount > 0)
+                    {
+                        if (twigMap.TryGetValue(item.PathStr, out var twig) &&
+                            item.LeafIndex >= 0 &&
+                            item.LeafIndex < twig.LeafCount &&
+                            (twig.ItemAt(item.LeafIndex) != null || twig.MetaAt(item.LeafIndex) != null))
+                        {
+                            continue;
+                        }
+                    }
+
+                    entries[(item.PathStr, item.LeafIndex)] = (MetaData.Empty.AddRhinoId(item.RhinoId), item.RhinoId);
+                }
+
+                if (entries.Count > 0)
+                {
+                    Gh2PreservedNullBindingStore.Set(rootDoc.Identity, grp.Key, entries);
+                }
+            }
+        }
+
+        internal static void RebuildBoundRhinoGuidIndexOnUiThread(Document rootDoc)
+        {
+            var paramMap = new Dictionary<Guid, AbstractParameter>();
+            CollectDocParameters(rootDoc, paramMap);
+
+            var boundGuids = new HashSet<Guid>(Gh2PreservedNullBindingStore.GetBoundRhinoGuidsForDocument(rootDoc.Identity));
+            foreach (var param in paramMap.Values)
+            {
+                var tree = param.PersistentDataWeak;
+                if (tree == null || tree.LeafCount == 0)
+                {
+                    continue;
+                }
+
+                for (var ti = 0; ti < tree.PathCount; ti++)
+                {
+                    var twig = tree.Twigs[ti];
+                    for (var ii = 0; ii < twig.LeafCount; ii++)
+                    {
+                        var md = twig.MetaAt(ii);
+                        if (md != null && md.Get(StandardNames.Rhino.Id, out Guid rId) && rId != Guid.Empty)
+                        {
+                            boundGuids.Add(rId);
+                        }
+                    }
+                }
+            }
+
+            Gh2BoundRhinoGuidIndex.SetDocumentBindings(rootDoc.Identity, boundGuids);
+        }
+
         internal static int ReconcileAllReferencedParametersOnUiThread(Document doc, RhinoDoc? rdoc)
         {
-            if (rdoc == null)
-            {
-                return 0;
-            }
-            return RefreshReferencedParametersInternal(doc, doc.Identity, rdoc, replacedRhinoGuid: null, replacementRhinoObj: null);
+            RestorePreservedNullBindingsFromDocumentCustomValuesOnUiThread(doc);
+            var refreshed = rdoc != null
+                ? RefreshReferencedParametersInternal(doc, doc, rdoc, replacedRhinoGuid: null, replacementRhinoObj: null)
+                : 0;
+            SyncPreservedNullBindingsToDocumentCustomValuesOnUiThread(doc);
+            RebuildBoundRhinoGuidIndexOnUiThread(doc);
+            return refreshed;
         }
 
         internal static bool RefreshReferencedParametersForRhinoObjectOnUiThread(
@@ -677,7 +859,7 @@ namespace Rook.Gh2
             }
             return RefreshReferencedParametersInternal(
                 doc,
-                doc.Identity,
+                doc,
                 rdoc,
                 replacedRhinoGuid,
                 replacementRhinoObj,
@@ -687,7 +869,7 @@ namespace Rook.Gh2
 
         private static int RefreshReferencedParametersInternal(
             Document doc,
-            Guid rootDocId,
+            Document rootDoc,
             RhinoDoc rdoc,
             Guid? replacedRhinoGuid,
             Rhino.DocObjects.RhinoObject? replacementRhinoObj,
@@ -713,7 +895,7 @@ namespace Rook.Gh2
                 {
                     if (TryRefreshSingleReferencedParam(
                         directAp,
-                        rootDocId,
+                        rootDoc,
                         rdoc,
                         replacedRhinoGuid,
                         replacementRhinoObj,
@@ -730,7 +912,7 @@ namespace Rook.Gh2
                         if (inp is AbstractParameter inAp &&
                             TryRefreshSingleReferencedParam(
                                 inAp,
-                                rootDocId,
+                                rootDoc,
                                 rdoc,
                                 replacedRhinoGuid,
                                 replacementRhinoObj,
@@ -745,7 +927,7 @@ namespace Rook.Gh2
                     {
                         var innerRefreshed = RefreshReferencedParametersInternal(
                             clusterObj.InnerDocument,
-                            rootDocId,
+                            rootDoc,
                             rdoc,
                             replacedRhinoGuid,
                             replacementRhinoObj,
@@ -764,9 +946,19 @@ namespace Rook.Gh2
             return refreshedCount;
         }
 
+        private static bool TreeOrShadowContainsRhinoGuid(Guid paramId, ITree? tree, Guid rhinoGuid)
+        {
+            if (tree != null && tree.LeafCount > 0 && TreeContainsRhinoGuid(tree, rhinoGuid))
+            {
+                return true;
+            }
+            var shadow = Gh2PreservedNullBindingStore.GetEntriesForParam(paramId);
+            return shadow.Any(e => e.RhinoId == rhinoGuid);
+        }
+
         private static bool TryRefreshSingleReferencedParam(
             AbstractParameter param,
-            Guid rootDocId,
+            Document rootDoc,
             RhinoDoc rdoc,
             Guid? replacedRhinoGuid,
             Rhino.DocObjects.RhinoObject? replacementRhinoObj,
@@ -775,6 +967,98 @@ namespace Rook.Gh2
         {
             var tree = param.PersistentDataWeak;
             if (tree == null || tree.LeafCount == 0)
+            {
+                var shadowEntries = Gh2PreservedNullBindingStore.GetEntriesForParam(param.InstanceId);
+                if (shadowEntries.Count == 0)
+                {
+                    return false;
+                }
+                if (replacedRhinoGuid.HasValue && !shadowEntries.Any(e => e.RhinoId == replacedRhinoGuid.Value))
+                {
+                    return false;
+                }
+                if (!IsReferenceCapableParameter(param, out var shadowElemKind))
+                {
+                    return false;
+                }
+
+                var rebuiltBranches = new List<(GhPath Path, List<(object? Value, MetaData? Meta)> Leaves)>();
+                var anyRestored = false;
+                foreach (var pathGroup in shadowEntries.GroupBy(e => e.PathStr, StringComparer.Ordinal))
+                {
+                    var path = ParsePathOrZero(pathGroup.Key);
+                    var leaves = new List<(object? Value, MetaData? Meta)>();
+                    foreach (var entry in pathGroup.OrderBy(e => e.LeafIndex))
+                    {
+                        var md = entry.Meta as MetaData ?? MetaData.Empty.AddRhinoId(entry.RhinoId);
+                        var isTarget = !replacedRhinoGuid.HasValue || entry.RhinoId == replacedRhinoGuid.Value;
+                        if (!isTarget)
+                        {
+                            leaves.Add((null, md));
+                            continue;
+                        }
+
+                        Rhino.DocObjects.RhinoObject? ro;
+                        if (replacedRhinoGuid.HasValue && forceDeleted)
+                        {
+                            ro = null;
+                        }
+                        else if (replacedRhinoGuid.HasValue && replacementRhinoObj != null &&
+                                 (allowUndeletingObj || !replacementRhinoObj.IsDeleted))
+                        {
+                            ro = replacementRhinoObj;
+                        }
+                        else
+                        {
+                            ro = rdoc.Objects.FindId(entry.RhinoId);
+                        }
+
+                        var roUsable = ro != null && (allowUndeletingObj || !ro.IsDeleted);
+                        var roGeom = roUsable ? ro!.Geometry : null;
+                        if (roGeom != null &&
+                            TryExtractGeometryForParam(roGeom, shadowElemKind, param, out var freshGeom, out _) &&
+                            freshGeom != null)
+                        {
+                            leaves.Add((freshGeom, md));
+                            anyRestored = true;
+                        }
+                        else
+                        {
+                            leaves.Add((null, md));
+                        }
+                    }
+                    rebuiltBranches.Add((path, leaves));
+                }
+
+                if (!anyRestored)
+                {
+                    return false;
+                }
+
+                var remainingShadow = new Dictionary<(string PathStr, int LeafIndex), (object Meta, Guid RhinoId)>();
+                foreach (var (path, leaves) in rebuiltBranches)
+                {
+                    for (var li = 0; li < leaves.Count; li++)
+                    {
+                        if (leaves[li].Value == null &&
+                            leaves[li].Meta is MetaData lm &&
+                            lm.Get(StandardNames.Rhino.Id, out Guid rid) &&
+                            rid != Guid.Empty)
+                        {
+                            remainingShadow[(path.ToString(), li)] = (lm, rid);
+                        }
+                    }
+                }
+
+                AssignRebuiltTreePreservingLeaves(param, rebuiltBranches);
+                Gh2PreservedNullBindingStore.Set(rootDoc.Identity, param.InstanceId, remainingShadow);
+                SyncPreservedNullBindingsToDocumentCustomValuesOnUiThread(rootDoc);
+                param.Expire();
+                return true;
+            }
+
+            // Fast zero-allocation pre-scan when dispatching a targeted Rhino event.
+            if (replacedRhinoGuid.HasValue && !TreeOrShadowContainsRhinoGuid(param.InstanceId, tree, replacedRhinoGuid.Value))
             {
                 return false;
             }
@@ -862,26 +1146,26 @@ namespace Rook.Gh2
                 return false;
             }
 
-            // Grasshopper2 optimizes all-null twigs into TwigAllNulls and discards per-leaf MetaData.
-            // Keep a lightweight per-param shadow for any all-null branch so Rhino Undo/Replace restores the binding.
-            var preservedForAllNullTwigs = new Dictionary<(string PathStr, int LeafIndex), object>();
+            // Grasshopper2 drops MetaData on TwigAllNulls and omits null leaves from .ghz serialization.
+            // Track every unresolved null leaf with a Rhino.Id in Gh2PreservedNullBindingStore and mirror it into Document.CustomValues.
+            var preservedForNullLeaves = new Dictionary<(string PathStr, int LeafIndex), (object Meta, Guid RhinoId)>();
             foreach (var (path, leaves) in branches)
             {
-                if (leaves.Count > 0 && leaves.All(l => l.Value == null))
+                for (var li = 0; li < leaves.Count; li++)
                 {
-                    for (var li = 0; li < leaves.Count; li++)
+                    if (leaves[li].Value == null &&
+                        leaves[li].Meta is MetaData leafMeta &&
+                        leafMeta.Get(StandardNames.Rhino.Id, out Guid rid) &&
+                        rid != Guid.Empty)
                     {
-                        var leafMeta = leaves[li].Meta;
-                        if (leafMeta != null && leafMeta.Get(StandardNames.Rhino.Id, out Guid rid) && rid != Guid.Empty)
-                        {
-                            preservedForAllNullTwigs[(path.ToString(), li)] = leafMeta;
-                        }
+                        preservedForNullLeaves[(path.ToString(), li)] = (leafMeta, rid);
                     }
                 }
             }
 
             AssignRebuiltTreePreservingLeaves(param, branches);
-            Gh2PreservedNullBindingStore.Set(rootDocId, param.InstanceId, preservedForAllNullTwigs);
+            Gh2PreservedNullBindingStore.Set(rootDoc.Identity, param.InstanceId, preservedForNullLeaves);
+            SyncPreservedNullBindingsToDocumentCustomValuesOnUiThread(rootDoc);
             param.Expire();
             return true;
         }

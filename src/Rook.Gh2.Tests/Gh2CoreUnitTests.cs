@@ -1701,6 +1701,8 @@ namespace Rook.Gh2.Tests
             var otherDocId = Guid.NewGuid();
             var paramId = Guid.NewGuid();
             var otherParamId = Guid.NewGuid();
+            var rhinoId1 = Guid.NewGuid();
+            var rhinoId2 = Guid.NewGuid();
             var md1 = new object();
             var md2 = new object();
 
@@ -1709,32 +1711,82 @@ namespace Rook.Gh2.Tests
                 Gh2PreservedNullBindingStore.Set(
                     docId,
                     paramId,
-                    new Dictionary<(string PathStr, int LeafIndex), object>
+                    new Dictionary<(string PathStr, int LeafIndex), (object Meta, Guid RhinoId)>
                     {
-                        [("{0}", 0)] = md1,
+                        [("{0}", 0)] = (md1, rhinoId1),
                     });
                 Gh2PreservedNullBindingStore.Set(
                     otherDocId,
                     otherParamId,
-                    new Dictionary<(string PathStr, int LeafIndex), object>
+                    new Dictionary<(string PathStr, int LeafIndex), (object Meta, Guid RhinoId)>
                     {
-                        [("{0}", 0)] = md2,
+                        [("{0}", 0)] = (md2, rhinoId2),
                     });
 
                 Assert.True(Gh2PreservedNullBindingStore.TryGet(paramId, "{0}", 0, out var got));
                 Assert.Same(md1, got);
 
+                var json = Gh2PreservedNullBindingStore.SerializeDocumentBindings(docId);
+                Assert.NotNull(json);
+                var parsed = Gh2PreservedNullBindingStore.DeserializeBindings(json);
+                Assert.Single(parsed);
+                Assert.Equal(paramId, parsed[0].ParamId);
+                Assert.Equal("{0}", parsed[0].PathStr);
+                Assert.Equal(0, parsed[0].LeafIndex);
+                Assert.Equal(rhinoId1, parsed[0].RhinoId);
+
                 Gh2PreservedNullBindingStore.ClearDocument(docId);
                 Assert.False(Gh2PreservedNullBindingStore.TryGet(paramId, "{0}", 0, out _));
+                Assert.Null(Gh2PreservedNullBindingStore.SerializeDocumentBindings(docId));
                 Assert.True(Gh2PreservedNullBindingStore.TryGet(otherParamId, "{0}", 0, out var got2));
                 Assert.Same(md2, got2);
 
                 Gh2PreservedNullBindingStore.ClearParam(otherParamId);
                 Assert.False(Gh2PreservedNullBindingStore.TryGet(otherParamId, "{0}", 0, out _));
+                Assert.Empty(Gh2PreservedNullBindingStore.DeserializeBindings("{not json"));
             }
             finally
             {
                 Gh2PreservedNullBindingStore.ClearAll();
+            }
+        }
+
+        [Fact]
+        public void BoundRhinoGuidIndex_FiltersUnrelatedGuidsAndTracksMultiDocBindings()
+        {
+            var docA = Guid.NewGuid();
+            var docB = Guid.NewGuid();
+            var sharedGuid = Guid.NewGuid();
+            var onlyAGuid = Guid.NewGuid();
+            var unrelatedGuid = Guid.NewGuid();
+
+            try
+            {
+                Gh2BoundRhinoGuidIndex.SetDocumentBindings(docA, new[] { sharedGuid, onlyAGuid });
+                Gh2BoundRhinoGuidIndex.SetDocumentBindings(docB, new[] { sharedGuid });
+
+                Assert.False(Gh2BoundRhinoGuidIndex.TryGetDocsReferencing(unrelatedGuid, out _));
+                Assert.True(Gh2BoundRhinoGuidIndex.TryGetDocsReferencing(onlyAGuid, out var onlyADocs));
+                Assert.Single(onlyADocs);
+                Assert.Equal(docA, onlyADocs[0]);
+
+                Assert.True(Gh2BoundRhinoGuidIndex.TryGetDocsReferencing(sharedGuid, out var sharedDocs));
+                Assert.Equal(2, sharedDocs.Count);
+                Assert.Contains(docA, sharedDocs);
+                Assert.Contains(docB, sharedDocs);
+
+                Gh2BoundRhinoGuidIndex.RemoveDocument(docA);
+                Assert.False(Gh2BoundRhinoGuidIndex.TryGetDocsReferencing(onlyAGuid, out _));
+                Assert.True(Gh2BoundRhinoGuidIndex.TryGetDocsReferencing(sharedGuid, out var remainingDocs));
+                Assert.Single(remainingDocs);
+                Assert.Equal(docB, remainingDocs[0]);
+
+                Gh2BoundRhinoGuidIndex.ClearAll();
+                Assert.False(Gh2BoundRhinoGuidIndex.TryGetDocsReferencing(sharedGuid, out _));
+            }
+            finally
+            {
+                Gh2BoundRhinoGuidIndex.ClearAll();
             }
         }
     }

@@ -584,6 +584,8 @@ namespace Rook.Gh2
                     {
                         targetParam.PersistentDataWeak = null;
                         Gh2PreservedNullBindingStore.ClearParam(targetParam.InstanceId);
+                        SyncPreservedNullBindingsToDocumentCustomValuesOnUiThread(doc);
+                        RebuildBoundRhinoGuidIndexOnUiThread(doc);
                         targetParam.Expire();
                     }
                     else
@@ -597,6 +599,8 @@ namespace Rook.Gh2
 
                         AssignPersistentTree(targetParam, branches!, metaData);
                         Gh2PreservedNullBindingStore.ClearParam(targetParam.InstanceId);
+                        SyncPreservedNullBindingsToDocumentCustomValuesOnUiThread(doc);
+                        RebuildBoundRhinoGuidIndexOnUiThread(doc);
                         targetParam.Expire();
                     }
                     break;

@@ -1115,38 +1115,51 @@ namespace Rook.Gh2
 
         private static object? ExtractRhinoReferencesSummary(ITree? tree, Guid paramInstanceId = default)
         {
-            if (tree == null || tree.LeafCount == 0)
-            {
-                return null;
-            }
-
             var seen = new HashSet<Guid>();
             var refs = new List<object>();
             var activeDoc = RhinoDoc.ActiveDoc;
-            var scanned = 0;
-            for (var ti = 0; ti < tree.PathCount && scanned < 100; ti++)
+            void AddGuidRef(Guid rId)
             {
-                var twig = tree.Twigs[ti];
-                var path = tree.Paths[ti];
-                for (var ii = 0; ii < twig.LeafCount && scanned < 100; ii++)
+                if (rId != Guid.Empty && seen.Add(rId))
                 {
-                    scanned++;
-                    var md = twig.MetaAt(ii);
-                    if (md == null && paramInstanceId != Guid.Empty && twig.ItemAt(ii) == null &&
-                        Gh2PreservedNullBindingStore.TryGet(paramInstanceId, path.ToString(), ii, out var cachedMeta))
+                    var rObj = activeDoc?.Objects.FindId(rId);
+                    refs.Add(new
                     {
-                        md = cachedMeta as MetaData;
-                    }
-                    if (md != null && md.Get(StandardNames.Rhino.Id, out Guid rId) && rId != Guid.Empty && seen.Add(rId))
+                        rhinoObjectGuid = rId.ToString("D"),
+                        existsInActiveDoc = rObj != null && !rObj.IsDeleted,
+                        objectType = rObj?.ObjectType.ToString(),
+                    });
+                }
+            }
+
+            if (tree != null && tree.LeafCount > 0)
+            {
+                var scanned = 0;
+                for (var ti = 0; ti < tree.PathCount && scanned < 100; ti++)
+                {
+                    var twig = tree.Twigs[ti];
+                    var path = tree.Paths[ti];
+                    for (var ii = 0; ii < twig.LeafCount && scanned < 100; ii++)
                     {
-                        var rObj = activeDoc?.Objects.FindId(rId);
-                        refs.Add(new
+                        scanned++;
+                        var md = twig.MetaAt(ii);
+                        if (md == null && paramInstanceId != Guid.Empty && twig.ItemAt(ii) == null &&
+                            Gh2PreservedNullBindingStore.TryGet(paramInstanceId, path.ToString(), ii, out var cachedMeta))
                         {
-                            rhinoObjectGuid = rId.ToString("D"),
-                            existsInActiveDoc = rObj != null && !rObj.IsDeleted,
-                            objectType = rObj?.ObjectType.ToString(),
-                        });
+                            md = cachedMeta as MetaData;
+                        }
+                        if (md != null && md.Get(StandardNames.Rhino.Id, out Guid rId))
+                        {
+                            AddGuidRef(rId);
+                        }
                     }
+                }
+            }
+            else if (paramInstanceId != Guid.Empty)
+            {
+                foreach (var entry in Gh2PreservedNullBindingStore.GetEntriesForParam(paramInstanceId).Take(100))
+                {
+                    AddGuidRef(entry.RhinoId);
                 }
             }
 

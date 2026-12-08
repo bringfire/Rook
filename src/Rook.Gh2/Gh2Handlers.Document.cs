@@ -536,6 +536,7 @@ namespace Rook.Gh2
                             bool savedOk;
                             try
                             {
+                                SyncPreservedNullBindingsToDocumentCustomValuesOnUiThread(doc);
                                 var io = new DocumentIO(doc, false, false, false, false);
                                 savedOk = action == "save"
                                     ? io.Save(effectivePath, FileContents.All)
