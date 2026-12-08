@@ -195,6 +195,7 @@ namespace Rook.Gh2.Reader
         private readonly List<Visit> _visits = new List<Visit>();
         private readonly List<int> _walkNext = new List<int>();
         private readonly List<PathNode?> _walkPath = new List<PathNode?>();
+        private readonly List<int> _pdStack = new List<int>();
         private readonly KeyedBag _bag = new KeyedBag();
         private readonly Dictionary<ExaminedType, List<int>[]> _occurrences = new Dictionary<ExaminedType, List<int>[]>();
 
@@ -385,7 +386,9 @@ namespace Rook.Gh2.Reader
                 }
                 else if (parentPath != null)
                 {
-                    parentPath.Children.TryGetValue((Text(_t.Name(i)), _t.Index(i) >= 0), out path);
+                    ReadOnlySpan<byte> childName = _t.Name(i);
+                    if (childName.Length <= parentPath.MaxChildNameUtf8Bytes)
+                        parentPath.Children.TryGetValue((Text(childName), _t.Index(i) >= 0), out path);
                 }
                 if (path != null && path.Traversed)
                 {
@@ -435,7 +438,8 @@ namespace Rook.Gh2.Reader
                     {
                         BagKey key = _bag.Keys[i];
                         if (key.ValueNode >= 0) continue;   // a node-valued key is an unlisted child, not a field
-                        if (!path.BagFields.TryGetValue(Text(_t.Data.AsSpan(key.KeyOff, key.KeyLen)), out FieldSpec? spec)) continue;
+                        ReadOnlySpan<byte> keySpan = _t.Data.AsSpan(key.KeyOff, key.KeyLen);
+                        if (keySpan.Length > path.MaxBagKeyUtf8Bytes || !path.BagFields.TryGetValue(Text(keySpan), out FieldSpec? spec)) continue;
                         if (!spec.AllowsTyp(key.Typ) || !spec.AllowsType(key.ValueCode))
                             throw Refuse.ExaminedFieldWrongType(k, doc.Path, spec.Cause);
                     }
@@ -445,7 +449,8 @@ namespace Rook.Gh2.Reader
                     ItemReader items = _t.Items(visit.Node);
                     while (items.MoveNext())
                     {
-                        if (!path.StoreFields.TryGetValue((Text(items.Name), items.Index >= 0), out FieldSpec? spec)) continue;
+                        ReadOnlySpan<byte> itemSpan = items.Name;
+                        if (itemSpan.Length > path.MaxStoreNameUtf8Bytes || !path.StoreFields.TryGetValue((Text(itemSpan), items.Index >= 0), out FieldSpec? spec)) continue;
                         if (!spec.AllowsType(items.Code)) throw Refuse.ExaminedFieldWrongType(k, doc.Path, spec.Cause);
                     }
                 }
@@ -487,7 +492,7 @@ namespace Rook.Gh2.Reader
                         BagKey key = _bag.Keys[i];
                         if (key.ValueNode >= 0) continue;   // reported below, as the child node Val[i]
                         ReadOnlySpan<byte> keySpan = _t.Data.AsSpan(key.KeyOff, key.KeyLen);
-                        string? text = keySpan.Length <= 512 ? Text(keySpan) : null;
+                        string? text = keySpan.Length <= path.MaxBagKeyUtf8Bytes ? Text(keySpan) : null;
                         if (text == null || !path.BagFields.ContainsKey(text))
                             throw Refuse.ExaminedFieldUnexpectedParts(k, doc.Path, path.Text + " | key:", keySpan, string.Empty);
                     }
@@ -499,7 +504,7 @@ namespace Rook.Gh2.Reader
                     {
                         ReadOnlySpan<byte> itemSpan = items.Name;
                         bool indexed = items.Index >= 0;
-                        string? name = itemSpan.Length <= 512 ? Text(itemSpan) : null;
+                        string? name = itemSpan.Length <= path.MaxStoreNameUtf8Bytes ? Text(itemSpan) : null;
                         if (name == null || !path.StoreFields.ContainsKey((name, indexed)))
                             throw Refuse.ExaminedFieldUnexpectedParts(k, doc.Path, path.Text + " | ", itemSpan, indexed ? "[*]" : string.Empty);
                     }
@@ -887,7 +892,7 @@ namespace Rook.Gh2.Reader
             foreach (StoredDocument doc in _documents)
             {
                 for (int k = 0; k < doc.Objects.Length; k++)
-                    WriteObjectPersistentData(w, doc.Path, k, doc.Objects[k].Obj, "obj", ref firstPd);
+                    WriteObjectPersistentData(w, doc.Path, k, doc.Objects[k].Obj, ref firstPd);
             }
 
             w.Raw("],\"schema\":\"rook.gh2.inspection/2\",\"table_revision\":"u8);
@@ -1056,22 +1061,42 @@ namespace Rook.Gh2.Reader
             w.Null();
         }
 
-        private void WriteObjectPersistentData(CanonWriter w, string docPath, int objIndex, int node, string path, ref bool first)
+        private void WritePathSegment(CanonWriter w, int node)
         {
-            int end = _t.Next(node);
-            for (int child = node + 1; child < end; child = _t.Next(child))
+            w.Raw((byte)'/');
+            w.StringUtf8Content(_t.Name(node));
+            int idx = _t.Index(node);
+            if (idx >= 0)
             {
-                if (_t.NameIs(child, "InnerDocument"u8)) continue;
-                int idx = _t.Index(child);
-                string seg = Text(_t.Name(child)) + (idx >= 0 ? "[" + idx.ToString(System.Globalization.CultureInfo.InvariantCulture) + "]" : string.Empty);
-                string childPath = path + "/" + seg;
-                if (_t.NameIs(child, "PersistentData"u8))
+                w.Raw((byte)'[');
+                w.Number(idx);
+                w.Raw((byte)']');
+            }
+        }
+
+        private void WriteObjectPersistentData(CanonWriter w, string docPath, int objIndex, int objNode, ref bool first)
+        {
+            int objEnd = _t.Next(objNode);
+            _pdStack.Clear();
+            int node = objNode + 1;
+            while (node < objEnd)
+            {
+                while (_pdStack.Count > 0 && node >= _t.Next(_pdStack[_pdStack.Count - 1]))
+                    _pdStack.RemoveAt(_pdStack.Count - 1);
+
+                if (_t.NameIs(node, "InnerDocument"u8))
+                {
+                    node = _t.Next(node);
+                    continue;
+                }
+
+                if (_t.NameIs(node, "PersistentData"u8))
                 {
                     var treeSet = new HashSet<string>(StringComparer.Ordinal);
-                    CollectTauStrings(child, treeSet);
+                    CollectTauStrings(node, treeSet);
                     var twigSet = new HashSet<string>(StringComparer.Ordinal);
-                    int pdEnd = _t.Next(child);
-                    for (int desc = child + 1; desc < pdEnd; desc++)
+                    int pdEnd = _t.Next(node);
+                    for (int desc = node + 1; desc < pdEnd; desc++)
                     {
                         if (_t.NameIs(desc, "InnerDocument"u8))
                         {
@@ -1091,9 +1116,11 @@ namespace Rook.Gh2.Reader
                     w.String(docPath);
                     w.Raw(",\"index\":"u8);
                     w.Number(objIndex);
-                    w.Raw(",\"path\":"u8);
-                    w.String(childPath);
-                    w.Raw(",\"tree_types\":["u8);
+                    w.Raw(",\"path\":\"obj"u8);
+                    for (int s = 0; s < _pdStack.Count; s++)
+                        WritePathSegment(w, _pdStack[s]);
+                    WritePathSegment(w, node);
+                    w.Raw("\",\"tree_types\":["u8);
                     for (int i = 0; i < treeList.Count; i++)
                     {
                         if (i > 0) w.Raw((byte)',');
@@ -1106,11 +1133,13 @@ namespace Rook.Gh2.Reader
                         w.String(twigList[i]);
                     }
                     w.Raw("]}"u8);
+
+                    node = pdEnd;
+                    continue;
                 }
-                else
-                {
-                    WriteObjectPersistentData(w, docPath, objIndex, child, childPath, ref first);
-                }
+
+                _pdStack.Add(node);
+                node++;
             }
         }
 

@@ -5791,77 +5791,11 @@
     },
     {
      "path": "obj",
-     "name": "Activity",
-     "indexed": false,
-     "channel": "store",
-     "value_types": [
-      "Integer32"
-     ],
-     "presence": "optional",
-     "witness": "shipped:Emap.ghz"
-    },
-    {
-     "path": "obj",
-     "name": "Display",
-     "indexed": false,
-     "channel": "store",
-     "value_types": [
-      "Integer32"
-     ],
-     "presence": "optional",
-     "witness": "shipped:Emap.ghz"
-    },
-    {
-     "path": "obj",
-     "name": "DisplayStyle",
-     "indexed": false,
-     "channel": "store",
-     "value_types": [
-      "Integer32"
-     ],
-     "presence": "optional",
-     "witness": "shipped:Emap.ghz"
-    },
-    {
-     "path": "obj",
      "name": "EnvironmentMap",
      "indexed": false,
      "channel": "store",
      "value_types": [
       "String"
-     ],
-     "presence": "optional",
-     "witness": "shipped:Emap.ghz"
-    },
-    {
-     "path": "obj",
-     "name": "IconMode",
-     "indexed": false,
-     "channel": "store",
-     "value_types": [
-      "Integer32"
-     ],
-     "presence": "optional",
-     "witness": "shipped:Emap.ghz"
-    },
-    {
-     "path": "obj",
-     "name": "Relevance",
-     "indexed": false,
-     "channel": "store",
-     "value_types": [
-      "Integer32"
-     ],
-     "presence": "optional",
-     "witness": "shipped:Emap.ghz"
-    },
-    {
-     "path": "obj",
-     "name": "Selection",
-     "indexed": false,
-     "channel": "store",
-     "value_types": [
-      "Integer32"
      ],
      "presence": "optional",
      "witness": "shipped:Emap.ghz"
@@ -5875,17 +5809,6 @@
       "Integer32"
      ],
      "presence": "always",
-     "witness": "shipped:Emap.ghz"
-    },
-    {
-     "path": "obj",
-     "name": "UserName",
-     "indexed": false,
-     "channel": "store",
-     "value_types": [
-      "String"
-     ],
-     "presence": "optional",
      "witness": "shipped:Emap.ghz"
     },
     {
@@ -5928,7 +5851,7 @@
         "Float32[]"
        ],
        "presence": "always",
-       "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+       "witness": "shipped:Emap.ghz"
       },
       {
        "name": "Attr.Pivot",
@@ -5941,7 +5864,7 @@
         "Float32[]"
        ],
        "presence": "always",
-       "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+       "witness": "shipped:Emap.ghz"
       },
       {
        "name": "CreatedAt",
@@ -5954,7 +5877,7 @@
         "DateTime64"
        ],
        "presence": "optional",
-       "witness": "rule E-1 (not shown on this type; shown on cluster, listen, shout, first by shipped:BlurNumbers.ghz/BlurNumbers.ghz)"
+       "witness": "shipped:Emap.ghz"
       },
       {
        "name": "CreatedBy",
@@ -5967,7 +5890,7 @@
         "String"
        ],
        "presence": "optional",
-       "witness": "rule E-1 (not shown on this type; shown on cluster, listen, shout, first by shipped:BlurNumbers.ghz/BlurNumbers.ghz)"
+       "witness": "shipped:Emap.ghz"
       },
       {
        "name": "ModifiedAt",
@@ -5980,7 +5903,7 @@
         "DateTime64"
        ],
        "presence": "optional",
-       "witness": "rule E-1 (not shown on this type; shown on cluster, listen, first by shipped:IsovistDirection.ghz/IsovistDirection.ghz)"
+       "witness": "shipped:Emap.ghz"
       },
       {
        "name": "ModifiedBy",
@@ -5993,7 +5916,7 @@
         "String"
        ],
        "presence": "optional",
-       "witness": "rule E-1 (not shown on this type; shown on cluster, listen, first by shipped:IsovistDirection.ghz/IsovistDirection.ghz)"
+       "witness": "shipped:Emap.ghz"
       }
      ]
     },
@@ -6154,27 +6077,7 @@
        "witness": "shipped:Emap.ghz"
       },
       {
-       "name": "Activity",
-       "indexed": false,
-       "channel": "store",
-       "value_types": [
-        "Integer32"
-       ],
-       "presence": "optional",
-       "witness": "shipped:Emap.ghz"
-      },
-      {
        "name": "Display",
-       "indexed": false,
-       "channel": "store",
-       "value_types": [
-        "Integer32"
-       ],
-       "presence": "optional",
-       "witness": "shipped:Emap.ghz"
-      },
-      {
-       "name": "DisplayStyle",
        "indexed": false,
        "channel": "store",
        "value_types": [
@@ -6191,26 +6094,6 @@
         "Boolean"
        ],
        "presence": "always",
-       "witness": "shipped:Emap.ghz"
-      },
-      {
-       "name": "ExpressionText",
-       "indexed": false,
-       "channel": "store",
-       "value_types": [
-        "String"
-       ],
-       "presence": "optional",
-       "witness": "shipped:Emap.ghz"
-      },
-      {
-       "name": "FallbackName",
-       "indexed": false,
-       "channel": "store",
-       "value_types": [
-        "String"
-       ],
-       "presence": "optional",
        "witness": "shipped:Emap.ghz"
       },
       {
@@ -6234,16 +6117,6 @@
        "witness": "shipped:Emap.ghz"
       },
       {
-       "name": "Relevance",
-       "indexed": false,
-       "channel": "store",
-       "value_types": [
-        "Integer32"
-       ],
-       "presence": "optional",
-       "witness": "shipped:Emap.ghz"
-      },
-      {
        "name": "Requirement",
        "indexed": false,
        "channel": "store",
@@ -6254,23 +6127,13 @@
        "witness": "shipped:Emap.ghz"
       },
       {
-       "name": "Selection",
-       "indexed": false,
-       "channel": "store",
-       "value_types": [
-        "Integer32"
-       ],
-       "presence": "optional",
-       "witness": "shipped:Emap.ghz"
-      },
-      {
        "name": "UserName",
        "indexed": false,
        "channel": "store",
        "value_types": [
         "String"
        ],
-       "presence": "optional",
+       "presence": "always",
        "witness": "shipped:Emap.ghz"
       },
       {
@@ -6296,53 +6159,6 @@
      ]
     },
     {
-     "path": "obj/Parameters/in/i[*]/ColourOverride",
-     "multiplicity": "optional",
-     "witness": "shipped:Emap.ghz",
-     "fields": [
-      {
-       "name": "Alpha",
-       "indexed": false,
-       "channel": "store",
-       "value_types": [
-        "Float32"
-       ],
-       "presence": "always",
-       "witness": "shipped:Emap.ghz"
-      },
-      {
-       "name": "Channel",
-       "indexed": true,
-       "channel": "store",
-       "value_types": [
-        "Float64"
-       ],
-       "presence": "always",
-       "witness": "shipped:Emap.ghz"
-      },
-      {
-       "name": "Space",
-       "indexed": false,
-       "channel": "store",
-       "value_types": [
-        "Integer32"
-       ],
-       "presence": "always",
-       "witness": "shipped:Emap.ghz"
-      },
-      {
-       "name": "__ioid",
-       "indexed": false,
-       "channel": "store",
-       "value_types": [
-        "Guid128"
-       ],
-       "presence": "always",
-       "witness": "shipped:Emap.ghz"
-      }
-     ]
-    },
-    {
      "path": "obj/Parameters/in/i[*]/CustomValues",
      "multiplicity": "one",
      "witness": "shipped:Emap.ghz",
@@ -6357,20 +6173,7 @@
        "value_types": [
         "Float32[]"
        ],
-       "presence": "optional",
-       "witness": "shipped:Emap.ghz"
-      },
-      {
-       "name": "Attr.Pivot",
-       "indexed": false,
-       "channel": "keyed-bag",
-       "typ": [
-        102
-       ],
-       "value_types": [
-        "Float32[]"
-       ],
-       "presence": "optional",
+       "presence": "always",
        "witness": "shipped:Emap.ghz"
       },
       {
@@ -6384,7 +6187,7 @@
         "DateTime64"
        ],
        "presence": "optional",
-       "witness": "shipped:Emap.ghz"
+       "witness": "shipped:MeshTorus.ghz"
       },
       {
        "name": "ModifiedBy",
@@ -6397,7 +6200,7 @@
         "String"
        ],
        "presence": "optional",
-       "witness": "shipped:Emap.ghz"
+       "witness": "shipped:MeshTorus.ghz"
       }
      ]
     },
@@ -6433,136 +6236,6 @@
      "multiplicity": "one",
      "witness": "shipped:Emap.ghz",
      "fields": [
-      {
-       "name": "Flatten",
-       "indexed": false,
-       "channel": "store",
-       "value_types": [
-        "Boolean"
-       ],
-       "presence": "optional",
-       "witness": "shipped:Emap.ghz"
-      },
-      {
-       "name": "Graft",
-       "indexed": false,
-       "channel": "store",
-       "value_types": [
-        "Boolean"
-       ],
-       "presence": "optional",
-       "witness": "shipped:Emap.ghz"
-      },
-      {
-       "name": "Increment",
-       "indexed": false,
-       "channel": "store",
-       "value_types": [
-        "Boolean"
-       ],
-       "presence": "optional",
-       "witness": "shipped:Emap.ghz"
-      },
-      {
-       "name": "Randomise",
-       "indexed": false,
-       "channel": "store",
-       "value_types": [
-        "Boolean"
-       ],
-       "presence": "optional",
-       "witness": "shipped:Emap.ghz"
-      },
-      {
-       "name": "RemoveEmptyTwigs",
-       "indexed": false,
-       "channel": "store",
-       "value_types": [
-        "Boolean"
-       ],
-       "presence": "optional",
-       "witness": "shipped:Emap.ghz"
-      },
-      {
-       "name": "RemoveInvalidItems",
-       "indexed": false,
-       "channel": "store",
-       "value_types": [
-        "Boolean"
-       ],
-       "presence": "optional",
-       "witness": "shipped:Emap.ghz"
-      },
-      {
-       "name": "RemoveMetaData",
-       "indexed": false,
-       "channel": "store",
-       "value_types": [
-        "Boolean"
-       ],
-       "presence": "optional",
-       "witness": "shipped:Emap.ghz"
-      },
-      {
-       "name": "RemoveNullItems",
-       "indexed": false,
-       "channel": "store",
-       "value_types": [
-        "Boolean"
-       ],
-       "presence": "optional",
-       "witness": "shipped:Emap.ghz"
-      },
-      {
-       "name": "Renumber",
-       "indexed": false,
-       "channel": "store",
-       "value_types": [
-        "Boolean"
-       ],
-       "presence": "optional",
-       "witness": "shipped:Emap.ghz"
-      },
-      {
-       "name": "Reverse",
-       "indexed": false,
-       "channel": "store",
-       "value_types": [
-        "Boolean"
-       ],
-       "presence": "optional",
-       "witness": "shipped:Emap.ghz"
-      },
-      {
-       "name": "Simplify",
-       "indexed": false,
-       "channel": "store",
-       "value_types": [
-        "Boolean"
-       ],
-       "presence": "optional",
-       "witness": "shipped:Emap.ghz"
-      },
-      {
-       "name": "Sort",
-       "indexed": false,
-       "channel": "store",
-       "value_types": [
-        "Boolean"
-       ],
-       "presence": "optional",
-       "witness": "shipped:Emap.ghz"
-      },
-      {
-       "name": "Trim",
-       "indexed": false,
-       "channel": "store",
-       "value_types": [
-        "Integer32"
-       ],
-       "presence": "optional",
-       "witness": "shipped:Emap.ghz"
-      },
       {
        "name": "__ioid",
        "indexed": false,
@@ -6701,12 +6374,9 @@
     "obj/Parameters/in/i[*]/PersistentData"
    ],
    "variation": {
-    "pairs": 69,
-    "settings_varied_alone": 45,
-    "took_but_nothing_stored": [
-     "attributes|ComponentAttributes.ShowTentativeInputs",
-     "attributes|ComponentAttributes.ShowTentativeOutputs"
-    ],
+    "pairs": 0,
+    "settings_varied_alone": 0,
+    "took_but_nothing_stored": [],
     "did_not_take": []
    },
    "locations": [

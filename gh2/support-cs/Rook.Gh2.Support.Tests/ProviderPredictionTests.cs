@@ -137,6 +137,14 @@ namespace Rook.Gh2.Support.Tests
             var driveGot = ProviderPrediction.Materialize(driveSlot, PredictionContext.File(@"C:\proj"));
             Assert.Equal(@"C:\lib\r.ghz", driveGot.Relative);
             Assert.Equal(@"C:\b\s.ghz", driveGot.Absolute);
+
+            var embedded = ProviderPrediction.Materialize(
+                new ListenSlot(
+                    new StoredPath(new[] { @"C:\", "..", "a" }, "s", ".ghz"),
+                    new StoredPath(new[] { @"sub\leaf", ".." }, "r", ".ghz")),
+                PredictionContext.File(@"C:\proj"));
+            Assert.Equal(@"C:\proj\sub\r.ghz", embedded.Relative);
+            Assert.Equal(@"C:\a\s.ghz", embedded.Absolute);
         }
     }
 }

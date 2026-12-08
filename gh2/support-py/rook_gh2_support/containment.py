@@ -151,16 +151,29 @@ def is_contained(path: str, root: str) -> dict:
     return _result(False, "outside", resolved, resolved_root, ancestor)
 
 
-def _check_against_roots(path: str, roots) -> dict:
-    last_failure = None
+_FAILURE_PRIORITY = {
+    "drive-relative": 0,
+    "not-absolute": 0,
+    "unresolvable-link": 1,
+    "ancestor-not-openable": 2,
+    "outside": 3,
+    "root-unresolved": 4,
+}
+
+
+def _check_against_roots(path: str, roots: tuple[str, ...]) -> dict:
+    best_failure = None
+    best_rank = 99
     for root in roots:
         res = is_contained(path, root)
         if res["contained"]:
             return res
-        if last_failure is None or last_failure["reason"] in ("outside", "root-unresolved"):
-            last_failure = res
-    assert last_failure is not None
-    return last_failure
+        rank = _FAILURE_PRIORITY.get(res["reason"], 5)
+        if best_failure is None or rank < best_rank:
+            best_failure = res
+            best_rank = rank
+    assert best_failure is not None
+    return best_failure
 
 
 def check_slot_containment(slot: dict, context: dict, roots) -> dict:
@@ -170,12 +183,13 @@ def check_slot_containment(slot: dict, context: dict, roots) -> dict:
     relative form and the consumer context has no directory (`inner-document` or `no-path`), fails closed with
     `relative-unmaterializable`. Every non-null materialized form must be contained in at least one trusted root.
     """
+    roots_tuple = tuple(roots)
     materialized = materialize_slot(slot, context)
     has_rel = slot.get("relative") is not None
     forms = {"relative": None, "absolute": None}
     if has_rel and materialized["context"] in ("inner-document", "no-path"):
-        if materialized["absolute"] is not None and roots:
-            forms["absolute"] = _check_against_roots(materialized["absolute"], roots)
+        if materialized["absolute"] is not None and roots_tuple:
+            forms["absolute"] = _check_against_roots(materialized["absolute"], roots_tuple)
         return {
             "contained": False,
             "reason": "relative-unmaterializable",
@@ -189,7 +203,7 @@ def check_slot_containment(slot: dict, context: dict, roots) -> dict:
             "forms": forms,
             "materialized": materialized,
         }
-    if not roots:
+    if not roots_tuple:
         return {
             "contained": False,
             "reason": "no-trusted-roots",
@@ -199,7 +213,7 @@ def check_slot_containment(slot: dict, context: dict, roots) -> dict:
     for key in ("relative", "absolute"):
         p = materialized[key]
         if p is not None:
-            forms[key] = _check_against_roots(p, roots)
+            forms[key] = _check_against_roots(p, roots_tuple)
     for key in ("relative", "absolute"):
         res = forms[key]
         if res is not None and not res["contained"]:

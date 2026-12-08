@@ -1,14 +1,13 @@
 """Strict zero-skip Step 3.5 parity acceptance runner for R1 (C#) and R2 (Python).
 
 Verifies:
-1. Contract revisions & schema/table/limits invariants (never skips on missing files).
-2. Exact byte-for-byte parity on `inspect` and `tree` across all 231 shipped Rhino 9.1 examples,
+1. Contract revisions & schema/table/limits invariants (never skips; never uses `assert` so `python -O` enforces everything).
+2. Exact byte-for-byte parity on `inspect` and `tree` across all 231 shipped Rhino 9.1 examples, empty `stderr` on exits 0/3,
    schema validation against `rook.gh2.inspection/2`, and non-vacuous coverage assertions.
-3. Exact byte-for-byte parity on synthetic Step 3.5 cases (Listen/Shout/EmapShader/PersistentData
-   with UTF-16 sorting and mixed twigs, V5-11 zero shared_references, V5-10 refusal wording,
-   V5-9 long unlisted child name UTF-8 truncation).
-4. Job-bounded execution via `gh2/acceptance/bounded_run.ps1` in batch mode across synthetic cases
-   and shipped Emap examples.
+3. Exact byte-for-byte parity on synthetic Step 3.5 cases (Listen/Shout/EmapShader/PersistentData including UTF-16 sorting,
+   sibling PersistentData, nested PersistentData suppression, InnerDocument ownership & exclusion, duplicate/non-string/array tau;
+   V5-11 zero shared_references; V5-10 refusal wording; V5-9 multi-byte UTF-8 boundary truncation).
+4. Job-bounded execution via `gh2/acceptance/bounded_run.ps1` in batch mode across synthetic cases and shipped Emap examples.
 """
 from __future__ import annotations
 
@@ -19,7 +18,6 @@ import struct
 import subprocess
 import sys
 import tempfile
-import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -50,6 +48,11 @@ LISTEN_ID = "00000000-0400-48a6-95da-69f309009e06"
 SHOUT_ID = "00000000-0f71-4e41-9379-bbc5c94e3bfb"
 EMAP_ID = "00000000-4297-45b6-a1b8-e52854f8797c"
 PLAIN_ID = "00000000-7c09-46f9-aa88-8c49817f7173"
+
+
+def _require(condition: bool, message: str) -> None:
+    if not condition:
+        raise RuntimeError(message)
 
 
 def _varint(n: int) -> bytes:
@@ -94,7 +97,7 @@ def _default_item_for_type(name: str, vtype: str, index: int = -1):
         return h.item(name, -h.GUID, I32(0), index=index)
     if vtype == "String":
         return h.string(name, "", index=index)
-    raise AssertionError(f"Unsupported required default value_type: {vtype} for {name}")
+    raise RuntimeError(f"Unsupported required default value_type: {vtype} for {name}")
 
 
 def _build_examined_blob(
@@ -111,14 +114,12 @@ def _build_examined_blob(
     """Build a valid GH2 blob satisfying every `presence == 'always'` requirement in `table`."""
     row = next(r for r in table["types"] if r["type_id"] == type_id)
 
-    # Collect required store fields grouped by path -> dict[name, item_bytes]
     node_items: dict[str, dict[str, bytes]] = {"blob": {}, "obj": {}}
     child_multiplicity: dict[str, str] = {"blob": "one", "obj": "one"}
     for f in row["fields"]:
         if f["presence"] == "always":
             node_items.setdefault(f["path"], {})[f["name"]] = _default_item_for_type(f["name"], f["value_types"][0])
 
-    # Keyed-bag defaults for CustomValues paths (non-indexed ancestor paths only when n=0)
     bag_entries_by_path: dict[str, dict[str, tuple[int, int, bytes]]] = {}
     for c in row["children"]:
         p = c["path"]
@@ -142,12 +143,11 @@ def _build_examined_blob(
                 elif vtype == "Guid128":
                     code, raw = h.GUID, bytes(16)
                 else:
-                    raise AssertionError(f"Unsupported required bag type {vtype} on {p}.{f['name']}")
+                    raise RuntimeError(f"Unsupported required bag type {vtype} on {p}.{f['name']}")
                 bag_entries_by_path.setdefault(p, {})[f["name"]] = (f["typ"][0], code, raw)
             else:
                 node_items[p][f["name"]] = _default_item_for_type(f["name"], f["value_types"][0])
 
-    # Standard object identity overrides
     node_items["obj"]["__ioid"] = h.guid_item("__ioid", type_id)
     node_items["obj"]["id"] = h.guid_item("id", h.instance(instance_n))
     if obj_overrides:
@@ -203,27 +203,27 @@ def _run_reader(reader: str, args: list[str]) -> tuple[int, bytes, bytes]:
 
 
 def _check_prereqs() -> tuple[dict, dict, dict, dict, list[Path], str]:
-    assert R1_EXE.is_file(), f"Missing Release R1 CLI binary: {R1_EXE}"
-    assert BOUNDED_PS1.is_file(), f"Missing bounded_run.ps1: {BOUNDED_PS1}"
+    _require(R1_EXE.is_file(), f"Missing Release R1 CLI binary: {R1_EXE}")
+    _require(BOUNDED_PS1.is_file(), f"Missing bounded_run.ps1: {BOUNDED_PS1}")
     for p in (TABLE_PATH, LIMITS_PATH, REFUSALS_PATH, SCHEMA_PATH):
-        assert p.is_file(), f"Missing contract file: {p}"
+        _require(p.is_file(), f"Missing contract file: {p}")
 
     table = json.loads(TABLE_PATH.read_text(encoding="utf-8"))
     limits = json.loads(LIMITS_PATH.read_text(encoding="utf-8"))
     refusals = json.loads(REFUSALS_PATH.read_text(encoding="utf-8"))
     schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
 
-    assert table.get("revision") == "4", f"Expected table revision '4', got {table.get('revision')!r}"
-    assert refusals.get("revision") == "4", f"Expected refusal-codes revision '4', got {refusals.get('revision')!r}"
-    assert schema.get("$id") == "rook.gh2.inspection/2", f"Unexpected schema $id: {schema.get('$id')!r}"
-    assert schema["$defs"]["result"]["properties"]["schema"]["const"] == "rook.gh2.inspection/2"
+    _require(table.get("revision") == "4", f"Expected table revision '4', got {table.get('revision')!r}")
+    _require(refusals.get("revision") == "4", f"Expected refusal-codes revision '4', got {refusals.get('revision')!r}")
+    _require(schema.get("$id") == "rook.gh2.inspection/2", f"Unexpected schema $id: {schema.get('$id')!r}")
+    _require(schema["$defs"]["result"]["properties"]["schema"]["const"] == "rook.gh2.inspection/2", "Schema result const mismatch")
 
-    assert EXAMPLES_DIR.is_dir(), f"Missing Rhino 9.1 example directory: {EXAMPLES_DIR}"
+    _require(EXAMPLES_DIR.is_dir(), f"Missing Rhino 9.1 example directory: {EXAMPLES_DIR}")
     ghz_files = sorted(EXAMPLES_DIR.glob("*.ghz"), key=lambda p: p.name.lower())
-    assert len(ghz_files) == 231, f"Expected 231 shipped .ghz files, found {len(ghz_files)}"
+    _require(len(ghz_files) == 231, f"Expected 231 shipped .ghz files, found {len(ghz_files)}")
 
     shell = shutil.which("pwsh") or shutil.which("powershell")
-    assert shell, "Neither pwsh nor powershell found on PATH for bounded_run.ps1"
+    _require(bool(shell), "Neither pwsh nor powershell found on PATH for bounded_run.ps1")
     return table, limits, refusals, schema, ghz_files, shell
 
 
@@ -259,6 +259,11 @@ def _verify_shipped_examples(ghz_files: list[Path], validator) -> list[str]:
         if o1 != o2:
             diffs.append(f"{name}: inspect stdout bytes differ (len R1={len(o1)}, R2={len(o2)})")
             continue
+        if e1 or e2:
+            diffs.append(f"{name}: inspect stderr non-empty on exit {c1}: R1={e1!r} R2={e2!r}")
+        if te1 or te2:
+            diffs.append(f"{name}: tree stderr non-empty: R1={te1!r} R2={te2!r}")
+
         if c1 == 0:
             read_count += 1
             if tc1 != 0 or tc2 != 0:
@@ -281,19 +286,27 @@ def _verify_shipped_examples(ghz_files: list[Path], validator) -> list[str]:
             pd_count += len(doc["persistent_data"])
         elif c1 == 3:
             doc = json.loads(o1.decode("utf-8"))
+            validator.validate(doc)
             refused_files.append((name, doc.get("refused", {}).get("code")))
-            if tc1 != tc2 or to1 != to2:
-                diffs.append(f"{name}: refused tree mismatch R1=({tc1}, {len(to1)}) R2=({tc2}, {len(to2)})")
+            if tc1 != 3 or tc2 != 3:
+                diffs.append(f"{name}: refused tree expected exit 3, got R1={tc1} R2={tc2}")
+            elif not to1 or to1 != to2:
+                diffs.append(f"{name}: refused tree mismatch R1={len(to1)} R2={len(to2)}")
+            else:
+                tdoc = json.loads(to1.decode("utf-8"))
+                validator.validate(tdoc)
+                if tdoc.get("refused", {}).get("code") != "format_version_unsupported":
+                    diffs.append(f"{name}: refused tree code mismatch {tdoc!r}")
         else:
             diffs.append(f"{name}: unexpected exit {c1} stderr={e1!r} / {e2!r}")
 
-    assert not diffs, f"{len(diffs)} shipped parity failures; first 5: {diffs[:5]}"
-    assert read_count == 230, f"Expected 230 read shipped files, got {read_count}"
-    assert refused_files == [("Group.ghz", "format_version_unsupported")], f"Unexpected refusals: {refused_files}"
-    assert listen_count == 22, f"Expected 22 shipped listen declarations, got {listen_count}"
-    assert shout_count == 16, f"Expected 16 shipped shout declarations, got {shout_count}"
-    assert emap_count >= 2 and emap_with_map >= 2, f"Expected >=2 emap_shader with environment_map, got {emap_count}/{emap_with_map}"
-    assert pd_count == 1415, f"Expected 1415 persistent_data entries across shipped files, got {pd_count}"
+    _require(not diffs, f"{len(diffs)} shipped parity failures; first 5: {diffs[:5]}")
+    _require(read_count == 230, f"Expected 230 read shipped files, got {read_count}")
+    _require(refused_files == [("Group.ghz", "format_version_unsupported")], f"Unexpected refusals: {refused_files}")
+    _require(listen_count == 22, f"Expected 22 shipped listen declarations, got {listen_count}")
+    _require(shout_count == 16, f"Expected 16 shipped shout declarations, got {shout_count}")
+    _require(emap_count >= 2 and emap_with_map >= 2, f"Expected >=2 emap_shader with environment_map, got {emap_count}/{emap_with_map}")
+    _require(pd_count == 1415, f"Expected 1415 persistent_data entries across shipped files, got {pd_count}")
 
     return [
         f"shipped=231 (read={read_count}, refused={len(refused_files)} Group.ghz format_version_unsupported)",
@@ -302,6 +315,7 @@ def _verify_shipped_examples(ghz_files: list[Path], validator) -> list[str]:
 
 
 def _verify_synthetic_and_bounded(table: dict, limits: dict, validator, shell: str) -> list[str]:
+    cluster_id = next(r["type_id"] for r in table["types"] if r["kind"] == "cluster")
     with tempfile.TemporaryDirectory(prefix="rook-step35-") as tmp:
         td = Path(tmp)
         table_arg = str(TABLE_PATH)
@@ -339,19 +353,50 @@ def _verify_synthetic_and_bounded(table: dict, limits: dict, validator, shell: s
             table, EMAP_ID, 2, 12,
             obj_overrides={"EnvironmentMap": h.string("EnvironmentMap", r"C:\maps\studio.exr")},
         )
-        unexamined_pd = h.node(
+        # Sibling A PersistentData: duplicate tau, non-string Integer32 tau, String[] array tau,
+        # nested PersistentData (must NOT emit separate entry; tau becomes twig), and InnerDocument (must skip).
+        pd_sibling_a = h.node(
             "PersistentData",
-            [h.string("τ", "Z.Last"), h.string("τ", "\uE000.Tree", index=0), h.string("τ", "\U00010000.Tree", index=1)],
+            sorted([
+                h.string("τ", "Z.Last", index=0),
+                h.string("τ", "Z.Last", index=1),
+                h.string("τ", "\uE000.Tree", index=2),
+                h.string("τ", "\U00010000.Tree", index=3),
+                h.int32("τ", 42, index=4),
+                h.item("τ", -h.STRING, I32(1) + _utf8_text("Ignored.Array"), index=5),
+            ], key=h._item_key),
+            sorted([
+                h.node("InnerDocument", [h.string("τ", "Leak.From.Inner")], []),
+                h.node("Nested", [], [
+                    h.node("PersistentData", [h.string("τ", "Nested.Twig")], []),
+                ]),
+            ], key=h._node_key),
+        )
+        pd_sibling_b = h.node(
+            "PersistentData",
+            [h.string("τ", "B.Tree")],
             [
                 h.node("b", [h.string("τ", "\uE000.Twig")], [], index=0),
                 h.node("b", [h.string("τ", "\U00010000.Twig")], [], index=1),
             ],
         )
-        unexamined_blob = h.blob(3, h.obj(PLAIN_ID, h.instance(13), [], [
-            h.node("Parameters", [], [h.node("in", [], [h.node("i", [], [unexamined_pd], index=1)])]),
+        unexamined_blob = h.blob(3, h.obj(PLAIN_ID, h.instance(13), [], sorted([
+            h.node("CustomA", [], [pd_sibling_a]),
+            h.node("Parameters", [], [h.node("in", [], [h.node("i", [], [pd_sibling_b], index=1)])]),
+        ], key=h._node_key)))
+
+        inner_obj = h.blob(0, h.obj(PLAIN_ID, h.instance(14), [], [
+            h.node("PersistentData", [h.string("τ", "Inner.Tree")], [
+                h.node("Branch", [h.string("τ", "Inner.Twig")], [], index=0),
+            ]),
         ]))
+        cluster_blob = _build_examined_blob(
+            table, cluster_id, 4, 15,
+            obj_overrides={"InnerDocumentHash": h.guid_item("InnerDocumentHash", "0f0f0f0f-0b0b-0c0c-0d0d-0e0e0e0e0e0e")},
+            extra_obj_children=[h.document([inner_obj], name="InnerDocument")],
+        )
         synth_good = td / "listen_shout_emap_persistent.ghz"
-        synth_good.write_bytes(h.ghz(h.document([listen_blob, shout_blob, emap_blob, unexamined_blob])))
+        synth_good.write_bytes(h.ghz(h.document([listen_blob, shout_blob, emap_blob, unexamined_blob, cluster_blob])))
 
         # 2. V5-11 zero shared_references carrier archive
         zero_limits_path = td / "limits_zero_refs.json"
@@ -359,7 +404,6 @@ def _verify_synthetic_and_bounded(table: dict, limits: dict, validator, shell: s
         zero_limits["limits"]["shared_references"]["value"] = 0
         zero_limits_path.write_text(json.dumps(zero_limits), encoding="utf-8")
 
-        cluster_id = next(r["type_id"] for r in table["types"] if r["kind"] == "cluster")
         carrier_blob = _build_examined_blob(
             table, cluster_id, 0, 20,
             obj_overrides={"InnerDocumentHash": h.guid_item("InnerDocumentHash", "0a0a0a0a-0b0b-0c0c-0d0d-0e0e0e0e0e0e")},
@@ -376,8 +420,8 @@ def _verify_synthetic_and_bounded(table: dict, limits: dict, validator, shell: s
         synth_v5_10 = td / "v5_10_unresolved_ref.ghz"
         synth_v5_10.write_bytes(h.ghz(h.document([unresolved_blob])))
 
-        # 4. V5-9 long unlisted child name UTF-8 truncation
-        long_child = h.node(("a" * 505) + ("€" * 35), [], [])
+        # 4. V5-9 long unlisted child name crossing UTF-8 byte 512 ("obj/" + 506 ASCII + 3-byte €)
+        long_child = h.node(("a" * 506) + ("€" * 35), [], [])
         long_shout_blob = _build_examined_blob(
             table, SHOUT_ID, 0, 40,
             extra_obj_children=[long_child],
@@ -392,46 +436,78 @@ def _verify_synthetic_and_bounded(table: dict, limits: dict, validator, shell: s
             ("synthetic_v5_9", synth_v5_9, limits_arg, 3, "examined_field_unexpected"),
         ]
 
-        # Run direct inspect & tree parity + validate synthetic outputs
         for label, ghz_path, lim_path, want_exit, want_code in cases:
             c1, o1, e1 = _run_reader("r1", ["inspect", str(ghz_path), "--table", table_arg, "--limits", lim_path])
             c2, o2, e2 = _run_reader("r2", ["inspect", str(ghz_path), "--table", table_arg, "--limits", lim_path])
-            assert c1 == want_exit and c2 == want_exit, f"{label}: exits R1={c1} R2={c2} err={e1!r}/{e2!r}"
-            assert o1 == o2, f"{label}: R1 vs R2 inspect byte mismatch"
+            _require(c1 == want_exit and c2 == want_exit, f"{label}: exits R1={c1} R2={c2} err={e1!r}/{e2!r}")
+            _require(e1 == b"" and e2 == b"", f"{label}: inspect non-empty stderr R1={e1!r} R2={e2!r}")
+            _require(o1 == o2, f"{label}: R1 vs R2 inspect byte mismatch")
 
-            tc1, to1, _ = _run_reader("r1", ["tree", str(ghz_path), "--limits", lim_path])
-            tc2, to2, _ = _run_reader("r2", ["tree", str(ghz_path), "--limits", lim_path])
-            assert tc1 == tc2 and to1 == to2, f"{label}: R1 vs R2 tree parity mismatch"
+            tc1, to1, te1 = _run_reader("r1", ["tree", str(ghz_path), "--limits", lim_path])
+            tc2, to2, te2 = _run_reader("r2", ["tree", str(ghz_path), "--limits", lim_path])
+            _require(tc1 == 0 and tc2 == 0, f"{label}: expected tree exit 0, got R1={tc1} R2={tc2}")
+            _require(te1 == b"" and te2 == b"", f"{label}: tree non-empty stderr R1={te1!r} R2={te2!r}")
+            _require(bool(to1) and to1 == to2, f"{label}: R1 vs R2 tree empty or byte mismatch")
 
             parsed = json.loads(o1.decode("utf-8"))
+            validator.validate(parsed)
             if want_exit == 0:
-                validator.validate(parsed)
-                assert parsed["schema"] == "rook.gh2.inspection/2"
+                _require(parsed["schema"] == "rook.gh2.inspection/2", f"Unexpected schema {parsed['schema']!r}")
                 dec = parsed["declared"]
-                assert [d["kind"] for d in dec] == ["listen", "shout", "emap_shader"]
-                assert dec[0]["cluster_boundary"] == 1
-                assert dec[0]["fallback_name"] == "fb-alpha"
-                assert dec[0]["user_name"] == "  00000000-1111-2222-3333-444444444444 *αβγ*  "
-                assert len(dec[0]["slots"]) == 1
-                assert dec[1]["cluster_boundary"] == 2
-                assert dec[1]["fallback_name"] == "fb-shout"
-                assert dec[1]["user_name"] == "GridSpacing"
-                assert dec[1]["stream_path"] == r"C:\out\data.csv"
-                assert dec[2]["environment_map"] == r"C:\maps\studio.exr"
-                pd = parsed["persistent_data"]
-                assert len(pd) == 2
-                assert pd[1]["tree_types"] == ["Z.Last", "\U00010000.Tree", "\uE000.Tree"]
-                assert pd[1]["twig_types"] == ["\U00010000.Twig", "\uE000.Twig"]
+                _require([d["kind"] for d in dec] == ["listen", "shout", "emap_shader", "cluster"], f"Unexpected kinds: {dec}")
+                _require(dec[0]["cluster_boundary"] == 1, "listen cluster_boundary mismatch")
+                _require(dec[0]["fallback_name"] == "fb-alpha", "listen fallback_name mismatch")
+                _require(dec[0]["user_name"] == "  00000000-1111-2222-3333-444444444444 *αβγ*  ", "listen user_name mismatch")
+                _require(len(dec[0]["slots"]) == 1, "listen slots mismatch")
+                _require(dec[1]["cluster_boundary"] == 2, "shout cluster_boundary mismatch")
+                _require(dec[1]["fallback_name"] == "fb-shout", "shout fallback_name mismatch")
+                _require(dec[1]["user_name"] == "GridSpacing", "shout user_name mismatch")
+                _require(dec[1]["stream_path"] == r"C:\out\data.csv", "shout stream_path mismatch")
+                _require(dec[2]["environment_map"] == r"C:\maps\studio.exr", "emap_shader environment_map mismatch")
+                expected_pd = [
+                    {
+                        "doc": "",
+                        "index": 0,
+                        "path": "obj/PersistentData",
+                        "tree_types": ["System.Double"],
+                        "twig_types": ["System.Int32"],
+                    },
+                    {
+                        "doc": "",
+                        "index": 3,
+                        "path": "obj/CustomA/PersistentData",
+                        "tree_types": ["Z.Last", "\U00010000.Tree", "\uE000.Tree"],
+                        "twig_types": ["Nested.Twig"],
+                    },
+                    {
+                        "doc": "",
+                        "index": 3,
+                        "path": "obj/Parameters/in/i[1]/PersistentData",
+                        "tree_types": ["B.Tree"],
+                        "twig_types": ["\U00010000.Twig", "\uE000.Twig"],
+                    },
+                    {
+                        "doc": "/4",
+                        "index": 0,
+                        "path": "obj/PersistentData",
+                        "tree_types": ["Inner.Tree"],
+                        "twig_types": ["Inner.Twig"],
+                    },
+                ]
+                _require(parsed["persistent_data"] == expected_pd, f"persistent_data mismatch: {parsed['persistent_data']}")
             else:
                 ref = parsed["refused"]
-                assert ref["code"] == want_code, f"{label}: got code {ref['code']!r}"
+                _require(ref["code"] == want_code, f"{label}: got code {ref['code']!r}")
                 if want_code == "shared_reference_unresolved":
-                    assert "no carrier in scope stores" in ref["cause"]
+                    _require("no carrier in scope stores" in ref["cause"], f"Unexpected V5-10 cause: {ref['cause']!r}")
                 elif want_code == "examined_field_unexpected":
-                    total_bytes = len(("obj/" + ("a" * 505) + ("€" * 35) + " (child)").encode("utf-8"))
-                    assert ref["cause"].endswith(f"…({total_bytes} bytes)")
+                    want_cause = (
+                        "object 0 of document  stores a field its type is not known to store: obj/"
+                        + ("a" * 506)
+                        + "…(623 bytes)"
+                    )
+                    _require(ref["cause"] == want_cause, f"Unexpected V5-9 cause: {ref['cause']!r}")
 
-        # 5. Run bounded_run.ps1 in batch mode across synthetic cases + shipped Emap.ghz and MeshTorus.ghz
         bounded_targets = list(cases) + [
             ("shipped_Emap", EXAMPLES_DIR / "Emap.ghz", limits_arg, 0, None),
             ("shipped_MeshTorus", EXAMPLES_DIR / "MeshTorus.ghz", limits_arg, 0, None),
@@ -466,22 +542,25 @@ def _verify_synthetic_and_bounded(table: dict, limits: dict, validator, shell: s
             "-ResultFile", str(result_file),
         ]
         ps_res = subprocess.run(ps_cmd, cwd=str(R2_CWD), capture_output=True, text=True, timeout=180)
-        assert ps_res.returncode == 0, f"bounded_run.ps1 failed ({ps_res.returncode}): {ps_res.stdout}\n{ps_res.stderr}"
+        _require(ps_res.returncode == 0, f"bounded_run.ps1 failed ({ps_res.returncode}): {ps_res.stdout}\n{ps_res.stderr}")
 
         lines = [json.loads(line) for line in result_file.read_text(encoding="utf-8-sig").splitlines() if line.strip()]
         by_id = {row["id"]: row for row in lines}
-        assert len(by_id) == len(bounded_targets) * 2
+        _require(len(by_id) == len(bounded_targets) * 2, f"Expected {len(bounded_targets) * 2} batch rows, got {len(by_id)}")
         for label, _, _, want_exit, _ in bounded_targets:
             row1 = by_id[f"{label}__r1"]
             row2 = by_id[f"{label}__r2"]
-            assert row1["ended_by"] == "exit" and row1["exit_code"] == want_exit, f"bounded r1 {label}: {row1}"
-            assert row2["ended_by"] == "exit" and row2["exit_code"] == want_exit, f"bounded r2 {label}: {row2}"
+            _require(row1["ended_by"] == "exit" and row1["exit_code"] == want_exit, f"bounded r1 {label}: {row1}")
+            _require(row2["ended_by"] == "exit" and row2["exit_code"] == want_exit, f"bounded r2 {label}: {row2}")
+            e1_b = (out_dir / f"{label}__r1.err").read_bytes()
+            e2_b = (out_dir / f"{label}__r2.err").read_bytes()
+            _require(e1_b == b"" and e2_b == b"", f"bounded non-empty stderr on {label}: R1={e1_b!r} R2={e2_b!r}")
             b1 = (out_dir / f"{label}__r1.out").read_bytes()
             b2 = (out_dir / f"{label}__r2.out").read_bytes()
-            assert b1 == b2 and len(b1) > 0, f"bounded parity mismatch on {label}"
+            _require(b1 == b2 and len(b1) > 0, f"bounded parity mismatch on {label}")
 
     return [
-        f"synthetic=4 parity cases OK",
+        "synthetic=4 parity cases OK",
         f"bounded_run.ps1 batch={len(bounded_targets) * 2} runs OK (256 MiB / 20s / 32 MiB ceiling)",
     ]
 

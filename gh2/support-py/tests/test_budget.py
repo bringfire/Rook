@@ -44,13 +44,19 @@ def test_admits_until_file_byte_or_work_limit_without_mutating_on_refusal():
 
 
 def test_cycle_stopping_treats_already_visited_as_zero_cost():
-    budget = AdmissionBudget(max_files=1, max_bytes=10, max_work=10)
+    budget = AdmissionBudget(max_files=10, max_bytes=100, max_work=100)
     assert budget.admit(r"C:\Trusted\Sub\File.ghz", 10, 10)["reason"] == "admitted"
-    # Even at full capacity, revisiting same path via mixed case/slashes returns admitted + already_visited.
-    again = budget.admit("c:/trusted/sub/file.ghz", 999, 999)
+    # Same path differing only in drive/UNC volume case and slash style counts as visited.
+    again = budget.admit("c:/Trusted/Sub/File.ghz", 999, 999)
     assert again == {
         "admitted": True, "already_visited": True, "reason": "already-visited",
         "files": 1, "bytes": 10, "work": 10,
+    }
+    # Distinct case in a non-volume segment stays distinct (case-sensitive NTFS directory safe).
+    distinct = budget.admit(r"C:\Trusted\Sub\file.ghz", 5, 5)
+    assert distinct == {
+        "admitted": True, "already_visited": False, "reason": "admitted",
+        "files": 2, "bytes": 15, "work": 15,
     }
 
 

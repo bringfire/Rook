@@ -33,11 +33,14 @@ namespace Rook.Gh2.Support.Tests
         [Fact]
         public void Cycle_stopping_treats_already_visited_as_zero_cost()
         {
-            var budget = new AdmissionBudget(maxFiles: 1, maxBytes: 10, maxWork: 10);
+            var budget = new AdmissionBudget(maxFiles: 10, maxBytes: 100, maxWork: 100);
             Assert.Equal("admitted", budget.TryAdmit(@"C:\Trusted\Sub\File.ghz", 10, 10).Reason);
 
-            var again = budget.TryAdmit("c:/trusted/sub/file.ghz", 999, 999);
+            var again = budget.TryAdmit("c:/Trusted/Sub/File.ghz", 999, 999);
             Assert.Equal(new AdmissionDecision(true, true, "already-visited", 1, 10, 10), again);
+
+            var distinct = budget.TryAdmit(@"C:\Trusted\Sub\file.ghz", 5, 5);
+            Assert.Equal(new AdmissionDecision(true, false, "admitted", 2, 15, 15), distinct);
         }
 
         [Fact]

@@ -19,7 +19,16 @@ _NO_FORM = "a slot that stores neither form names no file"
 
 
 def _is_root(part: str) -> bool:
-    return (len(part) == 2 and part[1] == ":" and part[0].isalpha()) or part.startswith("\\\\")
+    return (len(part) == 2 and part[1] == ":" and part[0].isascii() and part[0].isalpha()) or part.startswith("\\\\")
+
+
+def _split_segments(items) -> list[str]:
+    out = []
+    for item in items:
+        for seg in item.replace("/", "\\").split("\\"):
+            if seg:
+                out.append(seg)
+    return out
 
 
 def _join(parts):
@@ -42,20 +51,15 @@ def _normalize_abs_folders(folders):
     raw = [p.replace("/", "\\") for p in folders]
     if not raw:
         return raw
-    if (raw[0] == "" and len(raw) >= 4 and raw[1] == "") or raw[0] in ("\\", "\\\\"):
-        rest = [p for p in raw[1:] if p not in ("", "\\")]
-        if len(rest) >= 2:
-            return ["\\\\" + rest[0] + "\\" + rest[1]] + rest[2:]
-        return rest
-    if raw[0].startswith("\\\\"):
-        head = [s for s in raw[0][2:].split("\\") if s]
-        if len(head) >= 2:
-            return ["\\\\" + head[0] + "\\" + head[1]] + head[2:] + raw[1:]
-        if len(head) == 1 and len(raw) >= 2 and raw[1]:
-            share_parts = [s for s in raw[1].split("\\") if s]
-            if share_parts:
-                return ["\\\\" + head[0] + "\\" + share_parts[0]] + share_parts[1:] + raw[2:]
-    return raw
+    is_unc = (
+        (len(raw) >= 2 and raw[0] == "" and raw[1] == "")
+        or raw[0] in ("\\", "\\\\")
+        or raw[0].startswith("\\\\")
+    )
+    segs = _split_segments(raw)
+    if is_unc and len(segs) >= 2:
+        return ["\\\\" + segs[0] + "\\" + segs[1]] + segs[2:]
+    return segs
 
 
 def _absolute(form) -> str:
@@ -64,12 +68,12 @@ def _absolute(form) -> str:
 
 def _relative(form, directory: str) -> str:
     norm = directory.replace("/", "\\")
-    if norm.startswith("\\\\"):
-        parts = [s for s in norm[2:].split("\\") if s]
-        base = (["\\\\" + parts[0] + "\\" + parts[1]] + parts[2:]) if len(parts) >= 2 else parts
+    segs = _split_segments([norm])
+    if norm.startswith("\\\\") and len(segs) >= 2:
+        base = ["\\\\" + segs[0] + "\\" + segs[1]] + segs[2:]
     else:
-        base = [s for s in norm.split("\\") if s]
-    return _join(base + [p.replace("/", "\\") for p in form["folders"]] + [form["file"] + form["extension"]])
+        base = segs
+    return _join(base + _split_segments(form["folders"]) + [form["file"] + form["extension"]])
 
 
 def materialize_slot(slot: dict, context: dict) -> dict:

@@ -94,7 +94,18 @@ namespace Rook.Gh2.Support
         }
 
         static bool IsRoot(string part) =>
-            (part.Length == 2 && part[1] == ':' && char.IsLetter(part[0])) || part.StartsWith(@"\\", StringComparison.Ordinal);
+            (part.Length == 2 && part[1] == ':' && char.IsAsciiLetter(part[0])) || part.StartsWith(@"\\", StringComparison.Ordinal);
+
+        static List<string> SplitSegments(IEnumerable<string> items)
+        {
+            var segs = new List<string>();
+            foreach (string item in items)
+            {
+                foreach (string seg in item.Replace('/', '\\').Split('\\', StringSplitOptions.RemoveEmptyEntries))
+                    segs.Add(seg);
+            }
+            return segs;
+        }
 
         // Windows path text from parts, resolving "." and ".." lexically and preserving drive/UNC roots.
         static string Join(IEnumerable<string> parts)
@@ -117,76 +128,47 @@ namespace Rook.Gh2.Support
             return string.Join("\\", kept);
         }
 
-        static IEnumerable<string> NormalizeAbsoluteFolders(IEnumerable<string> folders)
+        static List<string> NormalizeAbsoluteFolders(string[] folders)
         {
-            var raw = new List<string>();
-            foreach (string f in folders) raw.Add(f.Replace('/', '\\'));
-            if (raw.Count == 0) return raw;
-            if ((raw[0].Length == 0 && raw.Count >= 4 && raw[1].Length == 0) || raw[0] == @"\" || raw[0] == @"\\")
+            if (folders.Length == 0) return new List<string>();
+            string first = folders[0].Replace('/', '\\');
+            bool isUnc =
+                (folders.Length >= 2 && folders[0].Length == 0 && folders[1].Length == 0)
+                || first == @"\"
+                || first == @"\\"
+                || first.StartsWith(@"\\", StringComparison.Ordinal);
+            List<string> segs = SplitSegments(folders);
+            if (isUnc && segs.Count >= 2)
             {
-                var rest = new List<string>();
-                for (int i = 1; i < raw.Count; i++)
-                {
-                    if (raw[i].Length > 0 && raw[i] != @"\") rest.Add(raw[i]);
-                }
-                if (rest.Count >= 2)
-                {
-                    var normalized = new List<string>(rest.Count - 1) { @"\\" + rest[0] + @"\" + rest[1] };
-                    for (int i = 2; i < rest.Count; i++) normalized.Add(rest[i]);
-                    return normalized;
-                }
-                return rest;
+                var normalized = new List<string>(segs.Count - 1) { @"\\" + segs[0] + @"\" + segs[1] };
+                for (int i = 2; i < segs.Count; i++) normalized.Add(segs[i]);
+                return normalized;
             }
-            if (raw[0].StartsWith(@"\\", StringComparison.Ordinal))
-            {
-                string[] head = raw[0].Substring(2).Split('\\', StringSplitOptions.RemoveEmptyEntries);
-                if (head.Length >= 2)
-                {
-                    var normalized = new List<string> { @"\\" + head[0] + @"\" + head[1] };
-                    for (int i = 2; i < head.Length; i++) normalized.Add(head[i]);
-                    for (int i = 1; i < raw.Count; i++) normalized.Add(raw[i]);
-                    return normalized;
-                }
-                if (head.Length == 1 && raw.Count >= 2 && raw[1].Length > 0)
-                {
-                    string[] shareParts = raw[1].Split('\\', StringSplitOptions.RemoveEmptyEntries);
-                    if (shareParts.Length >= 1)
-                    {
-                        var normalized = new List<string> { @"\\" + head[0] + @"\" + shareParts[0] };
-                        for (int i = 1; i < shareParts.Length; i++) normalized.Add(shareParts[i]);
-                        for (int i = 2; i < raw.Count; i++) normalized.Add(raw[i]);
-                        return normalized;
-                    }
-                }
-            }
-            return raw;
+            return segs;
         }
 
         static string Absolute(StoredPath form)
         {
-            var parts = new List<string>(NormalizeAbsoluteFolders(form.Folders)) { form.File + form.Extension };
+            var parts = NormalizeAbsoluteFolders(form.Folders);
+            parts.Add(form.File + form.Extension);
             return Join(parts);
         }
 
         static string Relative(StoredPath form, string directory)
         {
             string norm = directory.Replace('/', '\\');
+            List<string> segs = SplitSegments(new[] { norm });
             var parts = new List<string>();
-            if (norm.StartsWith(@"\\", StringComparison.Ordinal))
+            if (norm.StartsWith(@"\\", StringComparison.Ordinal) && segs.Count >= 2)
             {
-                string[] unc = norm.Substring(2).Split('\\', StringSplitOptions.RemoveEmptyEntries);
-                if (unc.Length >= 2)
-                {
-                    parts.Add(@"\\" + unc[0] + @"\" + unc[1]);
-                    for (int i = 2; i < unc.Length; i++) parts.Add(unc[i]);
-                }
-                else parts.AddRange(unc);
+                parts.Add(@"\\" + segs[0] + @"\" + segs[1]);
+                for (int i = 2; i < segs.Count; i++) parts.Add(segs[i]);
             }
             else
             {
-                parts.AddRange(norm.Split('\\', StringSplitOptions.RemoveEmptyEntries));
+                parts.AddRange(segs);
             }
-            foreach (string f in form.Folders) parts.Add(f.Replace('/', '\\'));
+            parts.AddRange(SplitSegments(form.Folders));
             parts.Add(form.File + form.Extension);
             return Join(parts);
         }

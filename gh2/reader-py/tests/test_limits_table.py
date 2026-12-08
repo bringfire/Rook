@@ -208,6 +208,8 @@ def _broken_tables():
         change(lambda t: t["types"][0]["children"][0]["fields"][0].update(value_types=[])),
         change(lambda t: t["types"][0]["children"][0]["fields"][0].update(typ=[])),
         change(lambda t: t["types"][0]["fields"][0].update(path="obj/Label[*]suffix")),
+        change(lambda t: t["types"][0]["children"][0].update(path="obj/Label[*]suffix")),
+        change(lambda t: t["types"][0].update(traversed_children=["obj/Label[*]suffix"])),
         change(lambda t: t["types"][0]["children"][1]["fields"].append(
             {"name": "x", "indexed": False, "channel": "store", "value_types": [], "presence": "optional"})),
         change(lambda t: t["types"][0]["fields"].append(

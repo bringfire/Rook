@@ -122,3 +122,16 @@ def test_drive_root_clamped_on_parent_traversal():
         "absolute": "C:\\b\\s.ghz",
         "context": "file",
     }
+
+    embedded = materialize_slot(
+        {
+            "relative": {"folders": ["sub\\leaf", ".."], "file": "r", "extension": ".ghz"},
+            "absolute": {"folders": ["C:\\", "..", "a"], "file": "s", "extension": ".ghz"},
+        },
+        {"kind": "file", "directory": "C:\\proj"},
+    )
+    assert embedded == {
+        "relative": "C:\\proj\\sub\\r.ghz",
+        "absolute": "C:\\a\\s.ghz",
+        "context": "file",
+    }

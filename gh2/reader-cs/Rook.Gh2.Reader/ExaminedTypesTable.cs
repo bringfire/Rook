@@ -156,10 +156,12 @@ namespace Rook.Gh2.Reader
             if (bag)
             {
                 if (!node.BagFields.TryAdd(name.Value, spec)) throw Invalid("a key is listed twice: " + cause);
+                node.RecordBagMax(spec.NameUtf8.Length);
             }
             else
             {
                 if (!node.StoreFields.TryAdd((name.Value, indexed.Value), spec)) throw Invalid("a field is listed twice: " + cause);
+                node.RecordStoreMax(spec.NameUtf8.Length);
             }
             return spec;
         }
@@ -241,6 +243,14 @@ namespace Rook.Gh2.Reader
         public byte[] SegmentUtf8 { get; set; } = Array.Empty<byte>();
         public bool SegmentIndexed { get; set; }
 
+        public int MaxChildNameUtf8Bytes { get; private set; }
+        public int MaxStoreNameUtf8Bytes { get; private set; }
+        public int MaxBagKeyUtf8Bytes { get; private set; }
+
+        public void RecordChildMax(int bytes) { if (bytes > MaxChildNameUtf8Bytes) MaxChildNameUtf8Bytes = bytes; }
+        public void RecordStoreMax(int bytes) { if (bytes > MaxStoreNameUtf8Bytes) MaxStoreNameUtf8Bytes = bytes; }
+        public void RecordBagMax(int bytes) { if (bytes > MaxBagKeyUtf8Bytes) MaxBagKeyUtf8Bytes = bytes; }
+
         public Dictionary<(string Name, bool Indexed), PathNode> Children { get; } = new Dictionary<(string, bool), PathNode>();
         public Dictionary<(string Name, bool Indexed), FieldSpec> StoreFields { get; } = new Dictionary<(string, bool), FieldSpec>();
         public Dictionary<string, FieldSpec> BagFields { get; } = new Dictionary<string, FieldSpec>(StringComparer.Ordinal);
@@ -271,8 +281,9 @@ namespace Rook.Gh2.Reader
             IdText = idText;
             Kind = kind;
             Blob = new PathNode("blob", _nextId++, null) { Listed = true };
-            Obj = new PathNode("obj", _nextId++, Blob) { Listed = true };
+            Obj = new PathNode("obj", _nextId++, Blob) { Listed = true, SegmentUtf8 = "obj"u8.ToArray() };
             Blob.Children.Add(("obj", false), Obj);
+            Blob.RecordChildMax(Obj.SegmentUtf8.Length);
         }
 
         public Guid Id { get; }
@@ -306,6 +317,7 @@ namespace Rook.Gh2.Reader
                         SegmentIndexed = indexed,
                     };
                     node.Children.Add((name, indexed), child);
+                    node.RecordChildMax(child.SegmentUtf8.Length);
                 }
                 node = child;
             }

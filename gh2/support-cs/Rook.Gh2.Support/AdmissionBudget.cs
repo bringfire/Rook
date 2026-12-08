@@ -12,7 +12,7 @@ namespace Rook.Gh2.Support
     /// <summary>Pure-data tracker enforcing max files, max cumulative bytes, max cumulative work, and cycle stopping by canonical real path.</summary>
     public sealed class AdmissionBudget
     {
-        readonly HashSet<string> _visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        readonly HashSet<string> _visited = new HashSet<string>(StringComparer.Ordinal);
 
         public int MaxFiles { get; }
         public long MaxBytes { get; }
@@ -40,7 +40,7 @@ namespace Rook.Gh2.Support
             string key = NormalizeKey(realPath);
             if (_visited.Contains(key))
                 return new AdmissionDecision(true, true, "already-visited", Files, Bytes, Work);
-            if (Files + 1 > MaxFiles)
+            if (Files >= MaxFiles)
                 return new AdmissionDecision(false, false, "file-limit-exceeded", Files, Bytes, Work);
             if (fileBytes > MaxBytes - Bytes)
                 return new AdmissionDecision(false, false, "byte-limit-exceeded", Files, Bytes, Work);
@@ -76,18 +76,24 @@ namespace Rook.Gh2.Support
             if (p.StartsWith(@"\\", StringComparison.Ordinal))
             {
                 string[] parts = p.Substring(2).Split('\\', StringSplitOptions.RemoveEmptyEntries);
-                p = parts.Length >= 2 ? @"\\" + string.Join(@"\", parts) : p.TrimEnd('\\');
-                if (p.Length == 0) p = @"\\";
-            }
-            else if (p.Length >= 3 && p[1] == ':' && char.IsLetter(p[0]) && IsOnlyBackslashes(p, 2))
-            {
-                p = p.Substring(0, 2) + @"\";
-            }
-            else
-            {
+                if (parts.Length >= 2)
+                {
+                    string root = (@"\\" + parts[0] + @"\" + parts[1]).ToLowerInvariant();
+                    return parts.Length == 2 ? root : root + @"\" + string.Join(@"\", parts, 2, parts.Length - 2);
+                }
                 p = p.TrimEnd('\\');
+                return p.Length == 0 ? @"\\" : p;
             }
-            return p;
+            if (p.Length >= 2 && p[1] == ':' && char.IsAsciiLetter(p[0]))
+            {
+                string drive = p.Substring(0, 2).ToLowerInvariant();
+                string rest = p.Substring(2);
+                if (rest.Length == 0 || IsOnlyBackslashes(rest, 0))
+                    return drive + @"\";
+                string[] segs = rest.Split('\\', StringSplitOptions.RemoveEmptyEntries);
+                return drive + @"\" + string.Join(@"\", segs);
+            }
+            return p.TrimEnd('\\');
         }
 
         static bool IsOnlyBackslashes(string s, int start)

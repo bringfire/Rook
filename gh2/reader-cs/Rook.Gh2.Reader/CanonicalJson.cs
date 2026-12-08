@@ -135,6 +135,13 @@ namespace Rook.Gh2.Reader
         public void StringUtf8(ReadOnlySpan<byte> utf8)
         {
             Raw((byte)'"');
+            StringUtf8Content(utf8);
+            Raw((byte)'"');
+        }
+
+        /// <summary>Escaped UTF-8 content of a JSON string, without surrounding quotes.</summary>
+        public void StringUtf8Content(ReadOnlySpan<byte> utf8)
+        {
             int start = 0;
             for (int i = 0; i < utf8.Length; i++)
             {
@@ -145,7 +152,6 @@ namespace Rook.Gh2.Reader
                 start = i + 1;
             }
             if (utf8.Length > start) Raw(utf8.Slice(start));
-            Raw((byte)'"');
         }
 
         /// <summary>A string held as UTF-16. A surrogate without its pair cannot be written and is an error of the caller.</summary>

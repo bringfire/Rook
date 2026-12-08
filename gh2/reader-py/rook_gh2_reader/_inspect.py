@@ -447,39 +447,79 @@ def _collect_tau_strings(tree, node, target):
             target.add(read_string(data, pos).decode("utf-8"))
 
 
-def _walk_persistent_data(tree, doc_path, obj_index, node, path, jstr):
+def _short_escaped(text):
+    if len(text) <= _SHORT:
+        yield _canon.escaped(text)
+        return
+    for start in range(0, len(text), _SHORT):
+        yield _canon.escaped(text[start:start + _SHORT])
+
+
+def _yield_path_segment(tree, node):
+    yield "/"
+    yield from _short_escaped(node_name(tree, node).decode("utf-8"))
+    cidx = tree.index[node]
+    if cidx >= 0:
+        yield "[%d]" % cidx
+
+
+def _persistent_data_pieces(tree, docs, walk, jstr):
     nxt = tree.next
-    idx_of = tree.index
-    for child in iter_children(tree, node):
-        cname = node_name(tree, child)
-        if cname == b"InnerDocument":
-            continue
-        cidx = idx_of[child]
-        seg = cname.decode("utf-8") + ("[%d]" % cidx if cidx >= 0 else "")
-        child_path = "%s/%s" % (path, seg)
-        if cname == b"PersistentData":
-            tree_set = set()
-            _collect_tau_strings(tree, child, tree_set)
-            twig_set = set()
-            pd_end = nxt[child]
-            desc = child + 1
-            while desc < pd_end:
-                if node_name(tree, desc) == b"InnerDocument":
-                    desc = nxt[desc]
+    obj_node = walk.obj_node
+    first_pd = True
+    for doc in docs:
+        doc_text = jstr(doc.path)
+        base = doc.base
+        for index in range(doc.no):
+            obj = obj_node[base + index]
+            obj_end = nxt[obj]
+            stack = []
+            node = obj + 1
+            while node < obj_end:
+                while stack and node >= nxt[stack[-1]]:
+                    stack.pop()
+                cname = node_name(tree, node)
+                if cname == b"InnerDocument":
+                    node = nxt[node]
                     continue
-                _collect_tau_strings(tree, desc, twig_set)
-                desc += 1
-            tree_list = sorted(tree_set, key=lambda s: s.encode("utf-16-be"))
-            twig_list = sorted(twig_set, key=lambda s: s.encode("utf-16-be"))
-            yield '{"doc":%s,"index":%d,"path":%s,"tree_types":[%s],"twig_types":[%s]}' % (
-                jstr(doc_path),
-                obj_index,
-                jstr(child_path),
-                ",".join(jstr(s) for s in tree_list),
-                ",".join(jstr(s) for s in twig_list),
-            )
-        else:
-            yield from _walk_persistent_data(tree, doc_path, obj_index, child, child_path, jstr)
+                if cname == b"PersistentData":
+                    tree_set = set()
+                    _collect_tau_strings(tree, node, tree_set)
+                    twig_set = set()
+                    pd_end = nxt[node]
+                    desc = node + 1
+                    while desc < pd_end:
+                        if node_name(tree, desc) == b"InnerDocument":
+                            desc = nxt[desc]
+                            continue
+                        _collect_tau_strings(tree, desc, twig_set)
+                        desc += 1
+                    tree_list = sorted(tree_set, key=lambda s: s.encode("utf-16-be"))
+                    twig_list = sorted(twig_set, key=lambda s: s.encode("utf-16-be"))
+                    yield '%s{"doc":%s,"index":%d,"path":"obj' % ("" if first_pd else ",", doc_text, index)
+                    first_pd = False
+                    for anc in stack:
+                        yield from _yield_path_segment(tree, anc)
+                    yield from _yield_path_segment(tree, node)
+                    yield '","tree_types":['
+                    for i, s in enumerate(tree_list):
+                        if i:
+                            yield ","
+                        yield '"'
+                        yield from _short_escaped(s)
+                        yield '"'
+                    yield '],"twig_types":['
+                    for i, s in enumerate(twig_list):
+                        if i:
+                            yield ","
+                        yield '"'
+                        yield from _short_escaped(s)
+                        yield '"'
+                    yield "]}"
+                    node = pd_end
+                    continue
+                stack.append(node)
+                node += 1
 
 
 # --- one object (D-4, D-5, then section 5's steps, then the cluster rules) ----------------
@@ -1024,20 +1064,7 @@ def result_pieces(result, archive, file_sha256, table, limits):
         yield "".join(batch).encode("utf-8")
 
     yield b'],"persistent_data":['
-
-    def persistent_data():
-        obj_node = walk.obj_node
-        first_pd = True
-        for doc in docs:
-            base = doc.base
-            for index in range(doc.no):
-                for entry in _walk_persistent_data(tree, doc.path, index, obj_node[base + index], "obj", jstr):
-                    if not first_pd:
-                        yield ","
-                    first_pd = False
-                    yield entry
-
-    yield from _batched(persistent_data())
+    yield from _batched(_persistent_data_pieces(tree, docs, walk, jstr))
 
     yield ('],"schema":%s,"table_revision":%s,"unexamined":[' % (
         jstr(SCHEMA), jstr(table.revision))).encode("utf-8")

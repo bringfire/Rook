@@ -243,3 +243,20 @@ def test_check_slot_containment_n1_and_fail_closed_rules(base):
     assert (empty["contained"], empty["reason"]) == (True, "no-paths")
     no_roots = check_slot_containment({"relative": rel_inside, "absolute": None}, {"kind": "file", "directory": doc_dir}, [])
     assert (no_roots["contained"], no_roots["reason"]) == (False, "no-trusted-roots")
+
+    # Generator `roots` is not consumed on the first form; two distinct roots admit two forms; failure order is deterministic.
+    trusted_other = os.path.join(base, "trusted2")
+    os.makedirs(trusted_other)
+    abs_other = {"folders": trusted_other.split("\\"), "file": "good2", "extension": ".ghz"}
+    gen_res = check_slot_containment(
+        {"relative": rel_inside, "absolute": abs_other},
+        {"kind": "file", "directory": doc_dir},
+        (r for r in (trusted, trusted_other)),
+    )
+    assert gen_res["contained"] is True
+    assert gen_res["reason"] == "contained"
+
+    missing_root = os.path.join(base, "no_such_root")
+    r_a = check_slot_containment({"relative": rel_escape, "absolute": None}, {"kind": "file", "directory": doc_dir}, [missing_root, trusted])
+    r_b = check_slot_containment({"relative": rel_escape, "absolute": None}, {"kind": "file", "directory": doc_dir}, [trusted, missing_root])
+    assert r_a["reason"] == "outside" and r_b["reason"] == "outside"

@@ -165,17 +165,33 @@ namespace Rook.Gh2.Support
             return new ContainmentResult(false, "outside", resolved, resolvedRoot, ancestor);
         }
 
+        static int FailureRank(string reason) => reason switch
+        {
+            "drive-relative" => 0,
+            "not-absolute" => 0,
+            "unresolvable-link" => 1,
+            "ancestor-not-openable" => 2,
+            "outside" => 3,
+            "root-unresolved" => 4,
+            _ => 5,
+        };
+
         static ContainmentResult CheckAgainstRoots(string path, IReadOnlyList<string> roots)
         {
-            ContainmentResult? lastFailure = null;
+            ContainmentResult? bestFailure = null;
+            int bestRank = 99;
             foreach (string root in roots)
             {
                 ContainmentResult res = IsContained(path, root);
                 if (res.Contained) return res;
-                if (lastFailure == null || lastFailure.Reason == "outside" || lastFailure.Reason == "root-unresolved")
-                    lastFailure = res;
+                int rank = FailureRank(res.Reason);
+                if (bestFailure == null || rank < bestRank)
+                {
+                    bestFailure = res;
+                    bestRank = rank;
+                }
             }
-            return lastFailure!;
+            return bestFailure!;
         }
 
         /// <summary>Evaluate containment for every materialized candidate form of a Listen slot against trusted roots.

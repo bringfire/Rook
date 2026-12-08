@@ -13,12 +13,17 @@ def _normalize_key(path: str) -> str:
     p = path.replace("/", "\\")
     if p.startswith("\\\\"):
         parts = [s for s in p[2:].split("\\") if s]
-        p = "\\\\" + "\\".join(parts) if len(parts) >= 2 else (p.rstrip("\\") or "\\\\")
-    elif len(p) >= 3 and p[1] == ":" and p[0].isalpha() and p[2:] == "\\" * len(p[2:]):
-        p = p[:2] + "\\"
-    else:
-        p = p.rstrip("\\")
-    return p.lower()
+        if len(parts) >= 2:
+            return ("\\\\" + parts[0] + "\\" + parts[1]).lower() + "".join("\\" + s for s in parts[2:])
+        return p.rstrip("\\") or "\\\\"
+    if len(p) >= 2 and p[1] == ":" and p[0].isascii() and p[0].isalpha():
+        drive = p[:2].lower()
+        rest = p[2:]
+        if not rest or rest == "\\" * len(rest):
+            return drive + "\\"
+        segs = [s for s in rest.split("\\") if s]
+        return drive + "\\" + "\\".join(segs)
+    return p.rstrip("\\")
 
 
 class AdmissionBudget:
@@ -51,7 +56,7 @@ class AdmissionBudget:
                 "bytes": self.bytes,
                 "work": self.work,
             }
-        if self.files + 1 > self.max_files:
+        if self.files >= self.max_files:
             return {
                 "admitted": False,
                 "already_visited": False,

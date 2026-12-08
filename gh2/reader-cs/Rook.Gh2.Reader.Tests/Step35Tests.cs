@@ -113,7 +113,7 @@ namespace Rook.Gh2.Reader.Tests
         [Fact]
         public void V5_9_long_unlisted_child_name_is_truncated_to_512_utf8_bytes()
         {
-            string longName = new string('a', 600);
+            string longName = new string('a', 506) + new string('\u20AC', 35);
             N shout = new N("obj")
                 .Item("Access", 4, W.Int(0))
                 .Item("__ioid", 128, W.Guid(Ghz.ExaminedType))
@@ -123,8 +123,45 @@ namespace Rook.Gh2.Reader.Tests
             N doc = Sort(new N("Document").Child(new N("Objects").Item("No", 4, W.Int(1)).Child(new N("blob", 0).Item("kind", 16384, W.Str("shout")).Child(shout))));
             InspectionOutcome outcome = GhzReader.Inspect(new MemoryStream(Ghz.File(doc), false), Ghz.Table, TestLimits.Default);
             Ghz.AssertRefused(outcome, "examined_field_unexpected");
-            Assert.EndsWith("…(612 bytes)", outcome.Refusal!.Cause);
-            Assert.True(Encoding.UTF8.GetByteCount(outcome.Refusal.Cause) < 700);
+            Assert.Equal(
+                "object 0 of document  stores a field its type is not known to store: obj/" + new string('a', 506) + "…(623 bytes)",
+                outcome.Refusal!.Cause);
+        }
+
+        [Fact]
+        public void Valid_listed_store_field_and_bag_key_longer_than_512_bytes_are_accepted()
+        {
+            string longStore = new string('s', 600);
+            string longBagKey = new string('k', 600);
+            string tableJson = @"{
+ ""revision"": ""4"",
+ ""types"": [{
+  ""type_id"": ""11111111-2222-3333-4444-555555555555"",
+  ""kind"": ""shout"",
+  ""fields"": [
+    {""path"": ""blob"", ""name"": ""kind"", ""indexed"": false, ""channel"": ""store"", ""value_types"": [""String""], ""presence"": ""always""},
+    {""path"": ""obj"", ""name"": """ + longStore + @""", ""indexed"": false, ""channel"": ""store"", ""value_types"": [""String""], ""presence"": ""always""},
+    {""path"": ""obj"", ""name"": ""__ioid"", ""indexed"": false, ""channel"": ""store"", ""value_types"": [""Guid128""], ""presence"": ""always""},
+    {""path"": ""obj"", ""name"": ""id"", ""indexed"": false, ""channel"": ""store"", ""value_types"": [""Guid128""], ""presence"": ""always""}
+  ],
+  ""children"": [{
+    ""path"": ""obj/CustomValues"", ""multiplicity"": ""one"",
+    ""fields"": [
+      {""name"": """ + longBagKey + @""", ""indexed"": false, ""channel"": ""keyed-bag"", ""typ"": [10], ""value_types"": [""String""], ""presence"": ""always""}
+    ]
+  }],
+  ""traversed_children"": []
+ }]
+}";
+            ExaminedTypesTable tbl = ExaminedTypesTable.Parse(Encoding.UTF8.GetBytes(tableJson));
+            N shout = new N("obj")
+                .Item(longStore, 16384, W.Str("ok"))
+                .Item("__ioid", 128, W.Guid(Ghz.ExaminedType))
+                .Item("id", 128, W.Guid("00000001-0000-0000-0000-000000000000"))
+                .Child(Bag((longBagKey, 10, 16384, W.Str("ok"))));
+            N doc = Sort(new N("Document").Child(new N("Objects").Item("No", 4, W.Int(1)).Child(new N("blob", 0).Item("kind", 16384, W.Str("shout")).Child(shout))));
+            string json = Ghz.AssertRead(GhzReader.Inspect(new MemoryStream(Ghz.File(doc), false), tbl, TestLimits.Default));
+            Assert.Contains("\"schema\":\"rook.gh2.inspection/2\"", json);
         }
 
         [Fact]

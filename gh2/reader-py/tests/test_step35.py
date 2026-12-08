@@ -144,10 +144,11 @@ def test_v5_11_zero_shared_references_refuses_carrier():
 
 
 def test_v5_9_long_unlisted_child_name_is_truncated_to_512_utf8_bytes():
-    # Prefix of 505 ASCII bytes + 3-byte UTF-8 chars ("€" = 3 bytes each) places a codepoint across byte 512.
-    # Plus "obj/" (4) + " (child)" (8) in child_label -> total label > 512 bytes, truncating cleanly at a codepoint boundary.
-    long_name = ("a" * 505) + ("€" * 35)
+    # "obj/" (4 bytes) + 506 ASCII bytes = 510 bytes before "€" (3 bytes, spanning bytes 510..512),
+    # forcing backup cleanly to 510 bytes without splitting a UTF-8 codepoint.
+    long_name = ("a" * 506) + ("€" * 35)
     total_label_bytes = len(("obj/" + long_name + " (child)").encode("utf-8"))
+    assert total_label_bytes == 623
     shout_obj = h.obj(
         SHOUT_TYPE, h.instance(1),
         [h.int32("Access", 0)],
@@ -157,11 +158,55 @@ def test_v5_9_long_unlisted_child_name_is_truncated_to_512_utf8_bytes():
     with pytest.raises(Refusal) as exc:
         reader.inspect(data, EXTENDED_TABLE, h.limits())
     assert exc.value.code == "examined_field_unexpected"
-    assert exc.value.cause.endswith("…(%d bytes)" % total_label_bytes)
-    field_part = exc.value.cause.split(": ", 1)[1].split("…", 1)[0]
-    assert len(field_part.encode("utf-8")) <= 512
-    assert len(field_part.encode("utf-8")) > 500
-    assert len(exc.value.cause.encode("utf-8")) < 700
+    assert exc.value.cause == (
+        "object 0 of document  stores a field its type is not known to store: obj/"
+        + ("a" * 506)
+        + "…(623 bytes)"
+    )
+
+
+def test_valid_listed_store_field_and_bag_key_longer_than_512_bytes_are_accepted():
+    long_store = "s" * 600
+    long_bag_key = "k" * 600
+    tbl = {
+        "revision": "4",
+        "types": [{
+            "type_id": SHOUT_TYPE,
+            "kind": "shout",
+            "fields": [
+                _f("blob", "kind", ["String"], "always"),
+                _f("obj", long_store, ["String"], "always"),
+                _f("obj", "__ioid", ["Guid128"], "always"),
+                _f("obj", "id", ["Guid128"], "always"),
+            ],
+            "children": [{
+                "path": "obj/CustomValues",
+                "multiplicity": "one",
+                "fields": [_k(long_bag_key, ["String"], [10], "always")],
+            }],
+            "traversed_children": [],
+        }],
+    }
+    shout_obj = h.obj(
+        SHOUT_TYPE, h.instance(1),
+        [h.string(long_store, "ok")],
+        [_bag((long_bag_key, 10, h.STRING, h.text("ok")))],
+    )
+    data = h.ghz(h.document([h.blob(0, shout_obj, [h.string("kind", "shout")])]))
+    parsed = json.loads(reader.inspect(data, tbl, h.limits()))
+    assert parsed["schema"] == "rook.gh2.inspection/2"
+
+
+def test_persistent_data_exceeding_result_bytes_refuses_piecewise():
+    big_tau = "T" * 40000
+    unexamined_obj = h.obj(
+        PLAIN_TYPE, h.instance(5), [],
+        [h.node("PersistentData", [h.string("τ", big_tau)], [])],
+    )
+    data = h.ghz(h.document([h.blob(0, unexamined_obj)]))
+    with pytest.raises(Refusal) as exc:
+        reader.inspect(data, EXTENDED_TABLE, h.limits(result_bytes=20000))
+    assert exc.value.code == "work_limit_exceeded"
 
 
 def test_listen_shout_and_emap_shader_declared_fields_and_persistent_data_schema_v2():

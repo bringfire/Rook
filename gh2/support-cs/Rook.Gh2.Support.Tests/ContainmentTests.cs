@@ -274,6 +274,19 @@ namespace Rook.Gh2.Support.Tests
                 var noRoots = Containment.CheckSlot(new ListenSlot(null, relInside), PredictionContext.File(docDir), Array.Empty<string>());
                 Assert.False(noRoots.Contained);
                 Assert.Equal("no-trusted-roots", noRoots.Reason);
+
+                string trusted2 = Path.Combine(b, "trusted2");
+                Directory.CreateDirectory(trusted2);
+                var absOther = new StoredPath(trusted2.Split('\\'), "good2", ".ghz");
+                var twoRoots = Containment.CheckSlot(new ListenSlot(absOther, relInside), PredictionContext.File(docDir), new[] { trusted, trusted2 });
+                Assert.True(twoRoots.Contained);
+                Assert.Equal("contained", twoRoots.Reason);
+
+                string missingRoot = Path.Combine(b, "no_such_root");
+                var rA = Containment.CheckSlot(new ListenSlot(null, relEscape), PredictionContext.File(docDir), new[] { missingRoot, trusted });
+                var rB = Containment.CheckSlot(new ListenSlot(null, relEscape), PredictionContext.File(docDir), new[] { trusted, missingRoot });
+                Assert.Equal("outside", rA.Reason);
+                Assert.Equal("outside", rB.Reason);
             }
             finally { Cleanup(b); }
         }
