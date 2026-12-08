@@ -2667,6 +2667,45 @@
        ],
        "presence": "optional",
        "witness": "gen:dff-slot-c-active-a/dff-slot-c-active-a.ghz"
+      },
+      {
+       "name": "SourceA",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        10
+       ],
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "sdk:DataFromFile..ctor legacy SourceA/B/C fallback"
+      },
+      {
+       "name": "SourceB",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        10
+       ],
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "sdk:DataFromFile..ctor legacy SourceA/B/C fallback"
+      },
+      {
+       "name": "SourceC",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        10
+       ],
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "sdk:DataFromFile..ctor legacy SourceA/B/C fallback"
       }
      ]
     },

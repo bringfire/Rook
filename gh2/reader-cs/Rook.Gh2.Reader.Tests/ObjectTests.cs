@@ -583,44 +583,70 @@ namespace Rook.Gh2.Reader.Tests
         [Fact]
         public void Data_from_file_falls_back_to_legacy_source_keys_when_slot_keys_absent()
         {
-            const string dffType = "22222222-2222-3333-4444-555555555555";
-            const string dffTableJson = @"{
- ""revision"": ""t1"",
- ""types"": [
-  {""type_id"": ""22222222-2222-3333-4444-555555555555"", ""kind"": ""data_from_file"",
-   ""fields"": [
-     {""path"": ""blob"", ""name"": ""kind"", ""indexed"": false, ""channel"": ""store"", ""value_types"": [""String""], ""presence"": ""always""},
-     {""path"": ""obj"", ""name"": ""__ioid"", ""indexed"": false, ""channel"": ""store"", ""value_types"": [""Guid128""], ""presence"": ""always""},
-     {""path"": ""obj"", ""name"": ""id"", ""indexed"": false, ""channel"": ""store"", ""value_types"": [""Guid128""], ""presence"": ""always""}],
-   ""children"": [
-     {""path"": ""obj/CustomValues"", ""multiplicity"": ""one"", ""fields"": [
-        {""name"": ""ActiveSlot"", ""indexed"": false, ""channel"": ""keyed-bag"", ""typ"": [4], ""value_types"": [""Integer32""], ""presence"": ""optional""},
-        {""name"": ""SourceA"", ""indexed"": false, ""channel"": ""keyed-bag"", ""typ"": [10], ""value_types"": [""String""], ""presence"": ""optional""},
-        {""name"": ""SourceB"", ""indexed"": false, ""channel"": ""keyed-bag"", ""typ"": [10], ""value_types"": [""String""], ""presence"": ""optional""},
-        {""name"": ""SlotA"", ""indexed"": false, ""channel"": ""keyed-bag"", ""typ"": [10], ""value_types"": [""String""], ""presence"": ""optional""}]}],
-   ""traversed_children"": []}
- ]
-}";
-            var table = ExaminedTypesTable.Parse(Encoding.UTF8.GetBytes(dffTableJson));
+            const string dffType = "00000000-304f-4153-94ac-221a9195c40e";
+            var curDir = new System.IO.DirectoryInfo(AppContext.BaseDirectory);
+            string? shippedTablePath = null;
+            while (curDir != null)
+            {
+                var cand = System.IO.Path.Combine(curDir.FullName, "gh2", "contracts", "examined-types-table.json");
+                if (System.IO.File.Exists(cand))
+                {
+                    shippedTablePath = cand;
+                    break;
+                }
+                curDir = curDir.Parent;
+            }
+            Assert.NotNull(shippedTablePath);
+            var table = ExaminedTypesTable.Parse(System.IO.File.ReadAllBytes(shippedTablePath!));
+
             N customValues = new N("CustomValues")
-                .Item("Count", 4, W.Int(3))
+                .Item("Count", 4, W.Int(5))
                 .Item("Key", 16384, W.Str("ActiveSlot"), 0)
-                .Item("Key", 16384, W.Str("SourceA"), 1)
-                .Item("Key", 16384, W.Str("SourceB"), 2)
-                .Item("Typ", 4, W.Int(4), 0)
-                .Item("Typ", 4, W.Int(10), 1)
-                .Item("Typ", 4, W.Int(10), 2)
+                .Item("Key", 16384, W.Str("Attr.Bounds"), 1)
+                .Item("Key", 16384, W.Str("Attr.Pivot"), 2)
+                .Item("Key", 16384, W.Str("SourceA"), 3)
+                .Item("Key", 16384, W.Str("SourceB"), 4)
+                .Item("Typ", 4, W.Int(2), 0)
+                .Item("Typ", 4, W.Int(106), 1)
+                .Item("Typ", 4, W.Int(102), 2)
+                .Item("Typ", 4, W.Int(10), 3)
+                .Item("Typ", 4, W.Int(10), 4)
                 .Item("Val", 4, W.Int(1), 0)
-                .Item("Val", 16384, W.Str(@"C:\legacy\a.ghdata"), 1)
-                .Item("Val", 16384, W.Str("relative_b.ghdata"), 2);
+                .Item("Val", -512, W.Array(4, new byte[4], new byte[4], new byte[4], new byte[4]), 1)
+                .Item("Val", -512, W.Array(2, new byte[4], new byte[4]), 2)
+                .Item("Val", 16384, W.Str(@"C:\legacy\a.ghdata"), 3)
+                .Item("Val", 16384, W.Str("relative_b.ghdata"), 4);
+
+            N nomen = Sort(new N("Nomen")
+                .Item("Chapter", 16384, W.Str("Params"))
+                .Item("Info", 16384, W.Str("Load the contents of a Grasshopper data file."))
+                .Item("Name", 16384, W.Str("Data From File"))
+                .Item("Rank", 4, W.Int(0))
+                .Item("Section", 16384, W.Str("Util"))
+                .Item("Slot", 4, W.Int(0))
+                .Item("__ioid", 128, W.Guid(Guid.Empty)));
+
+            N parameters = Sort(new N("Parameters")
+                .Item("MetaMixingBehaviour", 4, W.Int(0))
+                .Item("__ioid", 128, W.Guid(Guid.Empty))
+                .Child(new N("in").Item("n", 4, W.Int(0)))
+                .Child(new N("out").Item("n", 4, W.Int(0))));
 
             N dffObj = Sort(new N("obj")
+                .Item("Threading", 4, W.Int(0))
                 .Item("__ioid", 128, W.Guid(dffType))
                 .Item("id", 128, W.Guid(new Guid(7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)))
-                .Child(customValues));
+                .Child(customValues)
+                .Child(nomen)
+                .Child(parameters));
             N doc = new N("Document").Child(
                 new N("Objects").Item("No", 4, W.Int(1)).Child(
-                    new N("blob", 0).Item("kind", 16384, W.Str("DataFromFile")).Child(dffObj)));
+                    new N("blob", 0)
+                        .Item("kind", 16384, W.Str("Grasshopper2.Components.Standard.DataFromFile"))
+                        .Item("name", 16384, W.Str("Data From File"))
+                        .Item("pId", 128, W.Guid("00000000-390c-4df5-8778-eca7227dc7cb"))
+                        .Item("pName", 16384, W.Str("Grasshopper"))
+                        .Child(dffObj)));
             byte[] file = Ghz.File(doc);
             string json = Ghz.AssertRead(Ghz.Inspect(file, table: table));
             Assert.Contains("\"kind\":\"data_from_file\"", json);

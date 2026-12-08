@@ -2180,11 +2180,12 @@ namespace Rook.Gh2
                     }
 
                     // Post-commit bookkeeping runs outside the rollback catch so committed edits can never trigger graph rollbacks.
-                    var lastRecord = doc.Undo.FirstUndo?.Record;
-                    if (opElements.Count > 0 && lastRecord != null)
+                    var lastNode = doc.Undo.FirstUndo;
+                    var lastRecord = lastNode?.Record;
+                    if (opElements.Count > 0 && lastNode != null && lastRecord != null)
                     {
                         var postBatchOrder = doc.Objects.Forwards.Select(o => o.InstanceId).ToList();
-                        _runtime.RecordBatchCanvasOrders(doc, lastRecord, preBatchOrder, postBatchOrder);
+                        _runtime.RecordBatchCanvasOrders(doc, lastNode, preBatchOrder, postBatchOrder);
                     }
                     var undoMerged = opElements.Count > 0 && _runtime.WasRecordMerged(doc, lastRecord);
                     scopeExited = true;
@@ -2396,7 +2397,7 @@ namespace Rook.Gh2
                     }
 
                     var fallbackPreOrder = doc.Objects.Forwards.Select(o => o.InstanceId).ToList();
-                    var hasStoredOrder = _runtime.TryGetRecordCanvasOrders(doc, targetNode.Record, out var storedOrders);
+                    var hasStoredOrder = _runtime.TryGetRecordCanvasOrders(doc, targetNode, out var storedOrders);
 
                     var scopeExited = false;
                     var applied = false;
@@ -2415,22 +2416,44 @@ namespace Rook.Gh2
                         Interlocked.Exchange(ref undoCommittedFlag, 1);
 
                         var orderVerified = true;
+                        var unknownMixedOrder = false;
                         if (replacedIds.Count > 0)
                         {
                             var currentOrder = doc.Objects.Forwards.Select(o => o.InstanceId).ToList();
-                            var refOrder = hasStoredOrder
-                                ? (direction == "undo" ? storedOrders.PreOrder : storedOrders.PostOrder)
-                                : fallbackPreOrder;
-                            var targetIndices = Gh2CanvasOrderPlanner.ComputeTargetsFromReferenceOrder(
-                                currentOrder,
-                                refOrder,
-                                replacedIds,
-                                fullOrderWhenReferencePresent: hasStoredOrder);
-                            orderVerified = RepairReplacedObjectsCanvasOrder(doc, targetIndices);
+                            if (!hasStoredOrder)
+                            {
+                                var fallbackSet = new HashSet<Guid>(fallbackPreOrder);
+                                if (currentOrder.Any(id => !fallbackSet.Contains(id)))
+                                {
+                                    unknownMixedOrder = true;
+                                }
+                            }
+
+                            if (!unknownMixedOrder)
+                            {
+                                var refOrder = hasStoredOrder
+                                    ? (direction == "undo" ? storedOrders.PreOrder : storedOrders.PostOrder)
+                                    : fallbackPreOrder;
+                                var targetIndices = Gh2CanvasOrderPlanner.ComputeTargetsFromReferenceOrder(
+                                    currentOrder,
+                                    refOrder,
+                                    replacedIds,
+                                    fullOrderWhenReferencePresent: hasStoredOrder);
+                                orderVerified = RepairReplacedObjectsCanvasOrder(doc, targetIndices);
+                            }
                         }
                         var postDepth = doc.Undo.CentralUndoSequence.Count();
                         scopeExited = true;
                         var newEpoch = _runtime.ExitRookMutationScope(doc, undoLease, mutated: true);
+                        if (unknownMixedOrder)
+                        {
+                            return new UndoUiResult(
+                                500,
+                                "undo_canvas_order_unknown",
+                                "Mixed-batch undo restored objects alongside ReplaceObjectAction without a recorded pre-batch canvas order.",
+                                "Inspect gh2_snapshot to verify canvas order.",
+                                recName, assocIds, preDepth, postDepth, newEpoch, mergedDetected);
+                        }
                         if (!orderVerified)
                         {
                             return new UndoUiResult(

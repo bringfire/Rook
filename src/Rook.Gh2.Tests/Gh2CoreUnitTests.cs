@@ -700,7 +700,9 @@ namespace Rook.Gh2.Tests
         {
             var coord = new PendingUnsubscribeCoordinator();
             var unsubscribedCount = 0;
-            coord.EnqueueRange(new Action?[] { () => unsubscribedCount++, () => unsubscribedCount++ });
+            Func<bool> cb1 = () => { unsubscribedCount++; return true; };
+            Func<bool> cb2 = () => { unsubscribedCount++; return true; };
+            coord.EnqueueRange(new Func<bool>?[] { cb1, cb2 });
             Assert.Equal(2, coord.PendingCount);
 
             var uiBalance = 0;
@@ -727,6 +729,53 @@ namespace Rook.Gh2.Tests
             Assert.Equal(0, uiBalance);
             Assert.Equal(0, coord.PendingCount);
             Assert.Equal(2, unsubscribedCount);
+
+            // H7 Partial-failure case: item 1 succeeds, item 2 throws partway through -> ONLY item 2 stays pending!
+            var cb2Attempts = 0;
+            var cb1Count = 0;
+            Func<bool> partialOk = () => { cb1Count++; return true; };
+            Func<bool> partialFailThenOk = () =>
+            {
+                cb2Attempts++;
+                if (cb2Attempts == 1) throw new InvalidOperationException("detachment fault");
+                return true;
+            };
+            coord.EnqueueRange(new[] { partialOk, partialFailThenOk });
+            Assert.Equal(2, coord.PendingCount);
+
+            var okPartial = coord.TryDrain(
+                runTracked: (fn, _) => fn(),
+                postToUiThread: cb => cb(),
+                enterUiWork: () => { },
+                exitUiWork: () => { },
+                timeoutMs: 200);
+            Assert.False(okPartial);
+            Assert.Equal(1, coord.PendingCount);
+            Assert.Equal(1, cb1Count);
+
+            var okFinal = coord.TryDrain(
+                runTracked: (fn, _) => fn(),
+                postToUiThread: cb => cb(),
+                enterUiWork: () => { },
+                exitUiWork: () => { },
+                timeoutMs: 200);
+            Assert.True(okFinal);
+            Assert.Equal(0, coord.PendingCount);
+            Assert.Equal(1, cb1Count);
+            Assert.Equal(2, cb2Attempts);
+        }
+
+        [Fact]
+        public void RuntimeService_NormalizeCreatedUtcTicks_PreservesUtcAcrossUnspecifiedAndLocalKinds()
+        {
+            const long expectedTicks = 639323336820195020L;
+            var utc = new DateTime(expectedTicks, DateTimeKind.Utc);
+            var unspecified = new DateTime(expectedTicks, DateTimeKind.Unspecified);
+            var local = utc.ToLocalTime();
+
+            Assert.Equal(expectedTicks, Gh2RuntimeService.NormalizeCreatedUtcTicks(utc));
+            Assert.Equal(expectedTicks, Gh2RuntimeService.NormalizeCreatedUtcTicks(unspecified));
+            Assert.Equal(expectedTicks, Gh2RuntimeService.NormalizeCreatedUtcTicks(local));
         }
     }
 }
