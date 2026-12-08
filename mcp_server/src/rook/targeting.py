@@ -616,6 +616,8 @@ _RHINO_INDEPENDENT_READ_TOOLS = {
     "gh_pattern_stats",
     "gh_query_observations",
     "gh_query_patterns",
+    "gh2_project_scan",
+    "gh2_project_query",
     "knowledge_query",
     "metrics_dashboard",
     "metrics_summary",

@@ -1,0 +1,170 @@
+"""SQLite schema and connection helpers for the offline GH2 project index."""
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS inspection_cache (
+    content_sha256 TEXT NOT NULL,
+    contract_revision TEXT NOT NULL,
+    status TEXT NOT NULL,
+    inspection_json TEXT,
+    refusal_code TEXT,
+    refusal_cause TEXT,
+    cached_at TEXT NOT NULL,
+    PRIMARY KEY (content_sha256, contract_revision)
+);
+
+CREATE TABLE IF NOT EXISTS scans (
+    scan_id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    project_root TEXT NOT NULL,
+    scanned_at TEXT NOT NULL,
+    machine TEXT NOT NULL,
+    contract_revision TEXT NOT NULL,
+    version_namespace TEXT NOT NULL,
+    version_namespace_source TEXT NOT NULL,
+    total_files_found INTEGER NOT NULL,
+    total_files_indexed INTEGER NOT NULL,
+    unlisted_count INTEGER NOT NULL,
+    unlisted_by_reason_json TEXT NOT NULL,
+    trusted_roots_status TEXT NOT NULL,
+    trusted_roots_json TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS scan_files (
+    scan_id TEXT NOT NULL REFERENCES scans(scan_id) ON DELETE CASCADE,
+    rel_path TEXT NOT NULL,
+    real_path TEXT NOT NULL,
+    canonical_key TEXT NOT NULL,
+    status TEXT NOT NULL,
+    file_size INTEGER,
+    mtime_ns INTEGER,
+    content_sha256 TEXT,
+    version_id TEXT,
+    schema_version TEXT,
+    refusal_code TEXT,
+    refusal_cause TEXT,
+    error_kind TEXT,
+    error_message TEXT,
+    cache_hit INTEGER NOT NULL,
+    inspection_json TEXT,
+    PRIMARY KEY (scan_id, rel_path)
+);
+
+CREATE TABLE IF NOT EXISTS scan_documents (
+    scan_id TEXT NOT NULL REFERENCES scans(scan_id) ON DELETE CASCADE,
+    rel_path TEXT NOT NULL,
+    doc_path TEXT NOT NULL,
+    objects_count INTEGER NOT NULL,
+    reference_count INTEGER NOT NULL,
+    shared_inner INTEGER NOT NULL,
+    PRIMARY KEY (scan_id, rel_path, doc_path)
+);
+
+CREATE TABLE IF NOT EXISTS declared_shouts (
+    scan_id TEXT NOT NULL REFERENCES scans(scan_id) ON DELETE CASCADE,
+    rel_path TEXT NOT NULL,
+    doc_path TEXT NOT NULL,
+    obj_index INTEGER NOT NULL,
+    type_id TEXT NOT NULL,
+    instance_id TEXT NOT NULL,
+    user_name TEXT,
+    fallback_name TEXT,
+    cluster_boundary INTEGER,
+    stream_backup INTEGER,
+    stream_data INTEGER,
+    stream_path TEXT,
+    PRIMARY KEY (scan_id, rel_path, doc_path, obj_index)
+);
+
+CREATE TABLE IF NOT EXISTS declared_listens (
+    scan_id TEXT NOT NULL REFERENCES scans(scan_id) ON DELETE CASCADE,
+    rel_path TEXT NOT NULL,
+    doc_path TEXT NOT NULL,
+    obj_index INTEGER NOT NULL,
+    type_id TEXT NOT NULL,
+    instance_id TEXT NOT NULL,
+    active_slot INTEGER NOT NULL,
+    user_name TEXT,
+    fallback_name TEXT,
+    cluster_boundary INTEGER,
+    PRIMARY KEY (scan_id, rel_path, doc_path, obj_index)
+);
+
+CREATE TABLE IF NOT EXISTS declared_listen_slots (
+    scan_id TEXT NOT NULL REFERENCES scans(scan_id) ON DELETE CASCADE,
+    rel_path TEXT NOT NULL,
+    doc_path TEXT NOT NULL,
+    obj_index INTEGER NOT NULL,
+    slot_index INTEGER NOT NULL,
+    is_active INTEGER NOT NULL,
+    relative_form_json TEXT,
+    absolute_form_json TEXT,
+    materialized_relative TEXT,
+    materialized_absolute TEXT,
+    project_contained INTEGER,
+    project_reason TEXT,
+    trusted_contained INTEGER,
+    trusted_reason TEXT,
+    PRIMARY KEY (scan_id, rel_path, doc_path, obj_index, slot_index)
+);
+
+CREATE TABLE IF NOT EXISTS declared_other_io (
+    scan_id TEXT NOT NULL REFERENCES scans(scan_id) ON DELETE CASCADE,
+    rel_path TEXT NOT NULL,
+    doc_path TEXT NOT NULL,
+    obj_index INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    type_id TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    PRIMARY KEY (scan_id, rel_path, doc_path, obj_index)
+);
+
+CREATE TABLE IF NOT EXISTS predicted_links (
+    scan_id TEXT NOT NULL REFERENCES scans(scan_id) ON DELETE CASCADE,
+    source_rel_path TEXT NOT NULL,
+    source_doc TEXT NOT NULL,
+    source_index INTEGER NOT NULL,
+    listener_name TEXT,
+    active_slot INTEGER NOT NULL,
+    basis TEXT NOT NULL,
+    target_raw_path TEXT,
+    target_rel_path TEXT,
+    target_canonical_key TEXT,
+    target_in_project INTEGER NOT NULL,
+    target_exists INTEGER NOT NULL,
+    target_trusted_contained INTEGER,
+    target_trusted_reason TEXT,
+    match_status TEXT NOT NULL,
+    match_count INTEGER NOT NULL,
+    matched_shouts_json TEXT NOT NULL,
+    witness TEXT NOT NULL,
+    PRIMARY KEY (scan_id, source_rel_path, source_doc, source_index)
+);
+
+CREATE TABLE IF NOT EXISTS observed_links (
+    scan_id TEXT NOT NULL REFERENCES scans(scan_id) ON DELETE CASCADE,
+    source_rel_path TEXT NOT NULL,
+    source_doc TEXT NOT NULL,
+    source_index INTEGER NOT NULL,
+    observed_path TEXT,
+    note TEXT,
+    PRIMARY KEY (scan_id, source_rel_path, source_doc, source_index)
+);
+
+CREATE INDEX IF NOT EXISTS idx_predicted_target_key ON predicted_links(scan_id, target_canonical_key);
+CREATE INDEX IF NOT EXISTS idx_scan_files_sha ON scan_files(scan_id, content_sha256);
+CREATE INDEX IF NOT EXISTS idx_shouts_rel ON declared_shouts(scan_id, rel_path);
+"""
+
+
+def open_db(db_path: Path) -> sqlite3.Connection:
+    """Open per-project SQLite database and ensure schema tables exist."""
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path))
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.executescript(_SCHEMA_SQL)
+    return conn
