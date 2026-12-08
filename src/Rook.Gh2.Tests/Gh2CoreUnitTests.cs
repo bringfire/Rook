@@ -924,11 +924,44 @@ namespace Rook.Gh2.Tests
             Assert.Equal(
                 new[] { idX, idListen, idA },
                 Gh2CanvasOrderPlanner.SimulateAscendingReplaceRepair(new[] { idX, idListen, idA }, t4c));
+
+            // Case 5 (Astra v9 multi-replace counterexample): two replaced [L1, L2], ref [L1, L2], dest [L1, X, L2].
+            // L1 must not become an anchor that pulls L2 across untracked X.
+            var multiReplaced = new HashSet<Guid> { idA, idListen };
+            var multiRef = new List<Guid> { idA, idListen };
+            var t5a = Gh2CanvasOrderPlanner.ComputeAnchorRelativeTargets(new[] { idA, idX, idListen }, multiRef, multiReplaced);
+            Assert.Equal(
+                new[] { idA, idX, idListen },
+                Gh2CanvasOrderPlanner.SimulateAscendingReplaceRepair(new[] { idA, idX, idListen }, t5a));
+
+            // Multi-replace with outer anchors + intermediate X preserves [A, L1, X, L2, T]
+            var outerMultiRef = new List<Guid> { idT, idA, idListen, idX };
+            var idY = Guid.Parse("10000000-0000-0000-0000-000000000005");
+            var t5b = Gh2CanvasOrderPlanner.ComputeAnchorRelativeTargets(new[] { idT, idA, idY, idListen, idX }, outerMultiRef, multiReplaced);
+            Assert.Equal(
+                new[] { idT, idA, idY, idListen, idX },
+                Gh2CanvasOrderPlanner.SimulateAscendingReplaceRepair(new[] { idT, idA, idY, idListen, idX }, t5b));
+
+            // Multi-replace where GH2 moved both replaced to end still restores before outer T -> [A, L1, L2, T]
+            var outerEndRef = new List<Guid> { idX, idA, idListen, idT };
+            var t5c = Gh2CanvasOrderPlanner.ComputeAnchorRelativeTargets(new[] { idX, idT, idA, idListen }, outerEndRef, multiReplaced);
+            Assert.Equal(
+                new[] { idX, idA, idListen, idT },
+                Gh2CanvasOrderPlanner.SimulateAscendingReplaceRepair(new[] { idX, idT, idA, idListen }, t5c));
+
+            // Multi-replace inverted relative to ref restores [L1, L2] order -> [X, L1, L2]
+            var t5d = Gh2CanvasOrderPlanner.ComputeAnchorRelativeTargets(new[] { idListen, idX, idA }, multiRef, multiReplaced);
+            Assert.Equal(
+                new[] { idX, idA, idListen },
+                Gh2CanvasOrderPlanner.SimulateAscendingReplaceRepair(new[] { idListen, idX, idA }, t5d));
         }
 
         [Fact]
         public void RuntimeService_BuildStartExceptionSettlement_CarriesBothFailuresWhenDetachFails()
         {
+            Assert.False(Gh2RuntimeService.ShouldUpdateSolveStateOnStartException(0));
+            Assert.True(Gh2RuntimeService.ShouldUpdateSolveStateOnStartException(1));
+
             var startEx = new InvalidOperationException("Solution.Start failed");
 
             var clean = Gh2RuntimeService.BuildStartExceptionSettlement(startEx, handlersDetached: true, matchedSolutionId: "sol-1");
@@ -986,6 +1019,12 @@ namespace Rook.Gh2.Tests
                 var savedContended = storeB.SaveEntry("k_contended", new List<Guid> { g0 }, new List<Guid> { g1, g0 });
                 Assert.False(savedContended);
                 Assert.Equal(1, storeB.PendingDirtyCount);
+                Assert.Equal(PersistFlushOutcome.MutexTimedOut, storeB.LastFlushOutcome);
+                Assert.True(storeB.ShouldBlockQuiescenceOnPendingFlush());
+
+                Assert.False(storeB.TryFlushPending(50));
+                Assert.False(storeB.TryFlushPending(50));
+                Assert.False(storeB.ShouldBlockQuiescenceOnPendingFlush());
 
                 releaseHolder.Set();
                 holderThread.Join(2000);
@@ -993,6 +1032,7 @@ namespace Rook.Gh2.Tests
                 Assert.True(storeA.SaveEntry("k_other", new List<Guid> { g1 }, new List<Guid> { g0, g1 }));
                 Assert.True(storeB.TryFlushPending(1000));
                 Assert.Equal(0, storeB.PendingDirtyCount);
+                Assert.Equal(PersistFlushOutcome.Flushed, storeB.LastFlushOutcome);
 
                 var fresh = new PersistedUndoOrderStore(storePath);
                 Assert.True(fresh.TryGet("k_other", out _));
@@ -1005,6 +1045,37 @@ namespace Rook.Gh2.Tests
                 if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
                 {
                     Directory.Delete(dir, recursive: true);
+                }
+            }
+        }
+
+        [Fact]
+        public void PersistedUndoOrderStore_PersistentWriteFailure_SurfacesWriteFailedAndDoesNotBlockQuiescence()
+        {
+            var tempRoot = Path.Combine(Path.GetTempPath(), $"rook-undo-readonly-{Guid.NewGuid():N}");
+            var unwritableTarget = Path.Combine(tempRoot, "undo-canvas-orders.json");
+            Directory.CreateDirectory(unwritableTarget);
+            try
+            {
+                var g0 = Guid.Parse("30000000-0000-0000-0000-000000000001");
+                var g1 = Guid.Parse("30000000-0000-0000-0000-000000000002");
+
+                var store = new PersistedUndoOrderStore(unwritableTarget, maxEntries: 2048, mutexTimeoutMs: 500);
+                var ok = store.SaveEntry("k_fail", new List<Guid> { g0 }, new List<Guid> { g1, g0 });
+
+                Assert.False(ok);
+                Assert.Equal(1, store.PendingDirtyCount);
+                Assert.Equal(PersistFlushOutcome.WriteFailed, store.LastFlushOutcome);
+                Assert.False(string.IsNullOrWhiteSpace(store.LastPersistError));
+                Assert.False(store.ShouldBlockQuiescenceOnPendingFlush());
+                Assert.True(store.TryGet("k_fail", out var cached));
+                Assert.Equal(new[] { g1, g0 }, cached.PostOrder);
+            }
+            finally
+            {
+                if (Directory.Exists(tempRoot))
+                {
+                    Directory.Delete(tempRoot, recursive: true);
                 }
             }
         }

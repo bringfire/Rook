@@ -239,6 +239,7 @@ namespace Rook.InternalBridge
                                 var drainedAfterShutdown = waitQuiescent == null || waitQuiescent(2000);
                                 if (!drainedAfterShutdown)
                                 {
+                                    Thread.Sleep(250);
                                     continue;
                                 }
                             }
@@ -251,6 +252,7 @@ namespace Rook.InternalBridge
                                 return;
                             }
                         }
+                        Thread.Sleep(250);
                     }
 
                     lock (LifecycleSync)

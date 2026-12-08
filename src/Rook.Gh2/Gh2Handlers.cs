@@ -3992,6 +3992,7 @@ namespace Rook.Gh2
 
             var survivingSet = new HashSet<Guid>(currentCanvasOrder);
             var baseOrder = currentCanvasOrder.Where(id => !replacedIds.Contains(id)).ToList();
+            var nonReplacedSet = new HashSet<Guid>(baseOrder);
 
             var replacedInRefOrder = new List<Guid>();
             var seenReplaced = new HashSet<Guid>();
@@ -4022,8 +4023,20 @@ namespace Rook.Gh2
 
             foreach (var rid in replacedInRefOrder)
             {
-                var insertIdx = baseOrder.Count;
-                var anchored = false;
+                var preferredDestIdx = baseOrder.Count;
+                if (currentIndexById.TryGetValue(rid, out var curRidIdx))
+                {
+                    for (var k = 0; k < baseOrder.Count; k++)
+                    {
+                        if (currentIndexById.TryGetValue(baseOrder[k], out var baseCurIdx) && baseCurIdx > curRidIdx)
+                        {
+                            preferredDestIdx = k;
+                            break;
+                        }
+                    }
+                }
+
+                var insertIdx = preferredDestIdx;
                 if (refIndexById.TryGetValue(rid, out var rIdx))
                 {
                     var basePosById = new Dictionary<Guid, int>(baseOrder.Count);
@@ -4032,40 +4045,47 @@ namespace Rook.Gh2
                         basePosById[baseOrder[i]] = i;
                     }
 
+                    var prevNonReplacedBound = 0;
                     for (var j = rIdx - 1; j >= 0; j--)
                     {
-                        if (basePosById.TryGetValue(referenceOrder[j], out var prevPos))
+                        var cand = referenceOrder[j];
+                        if (nonReplacedSet.Contains(cand) && basePosById.TryGetValue(cand, out var pos))
                         {
-                            insertIdx = prevPos + 1;
-                            anchored = true;
+                            prevNonReplacedBound = pos + 1;
                             break;
                         }
                     }
 
-                    if (!anchored)
+                    var prevReplacedBound = 0;
+                    for (var j = rIdx - 1; j >= 0; j--)
                     {
-                        for (var j = rIdx + 1; j < referenceOrder.Count; j++)
+                        var cand = referenceOrder[j];
+                        if (replacedIds.Contains(cand) && basePosById.TryGetValue(cand, out var pos))
                         {
-                            if (basePosById.TryGetValue(referenceOrder[j], out var nextPos))
-                            {
-                                insertIdx = nextPos;
-                                anchored = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-
-                if (!anchored && currentIndexById.TryGetValue(rid, out var curRidIdx))
-                {
-                    insertIdx = baseOrder.Count;
-                    for (var k = 0; k < baseOrder.Count; k++)
-                    {
-                        if (currentIndexById.TryGetValue(baseOrder[k], out var baseCurIdx) && baseCurIdx > curRidIdx)
-                        {
-                            insertIdx = k;
+                            prevReplacedBound = pos + 1;
                             break;
                         }
+                    }
+
+                    var prevBound = Math.Max(prevNonReplacedBound, prevReplacedBound);
+                    var nextNonReplacedBound = baseOrder.Count;
+                    for (var j = rIdx + 1; j < referenceOrder.Count; j++)
+                    {
+                        var cand = referenceOrder[j];
+                        if (nonReplacedSet.Contains(cand) && basePosById.TryGetValue(cand, out var pos))
+                        {
+                            nextNonReplacedBound = pos;
+                            break;
+                        }
+                    }
+
+                    if (prevBound <= nextNonReplacedBound)
+                    {
+                        insertIdx = Math.Clamp(preferredDestIdx, prevBound, nextNonReplacedBound);
+                    }
+                    else
+                    {
+                        insertIdx = Math.Clamp(preferredDestIdx, Math.Min(prevReplacedBound, baseOrder.Count), baseOrder.Count);
                     }
                 }
 

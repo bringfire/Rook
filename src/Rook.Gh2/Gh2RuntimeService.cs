@@ -316,6 +316,13 @@ namespace Rook.Gh2
         }
     }
 
+    public enum PersistFlushOutcome
+    {
+        Flushed,
+        MutexTimedOut,
+        WriteFailed,
+    }
+
     public sealed class PersistedUndoOrderStore
     {
         private readonly string _filePath;
@@ -329,6 +336,9 @@ namespace Rook.Gh2
         private long _lastWriteUtcTicks;
         private long _lastLength = -1;
         private bool _loadedOnce;
+        private PersistFlushOutcome _lastFlushOutcome = PersistFlushOutcome.Flushed;
+        private string? _lastPersistError;
+        private int _consecutiveMutexTimeouts;
 
         public string MutexName => _mutexName;
 
@@ -343,6 +353,49 @@ namespace Rook.Gh2
             }
         }
 
+        public PersistFlushOutcome LastFlushOutcome
+        {
+            get
+            {
+                lock (_lock)
+                {
+                    return _lastFlushOutcome;
+                }
+            }
+        }
+
+        public string? LastPersistError
+        {
+            get
+            {
+                lock (_lock)
+                {
+                    return _lastPersistError;
+                }
+            }
+        }
+
+        public int ConsecutiveMutexTimeouts
+        {
+            get
+            {
+                lock (_lock)
+                {
+                    return _consecutiveMutexTimeouts;
+                }
+            }
+        }
+
+        public bool ShouldBlockQuiescenceOnPendingFlush()
+        {
+            lock (_lock)
+            {
+                return _dirtyEntries.Count > 0 &&
+                       _lastFlushOutcome == PersistFlushOutcome.MutexTimedOut &&
+                       _consecutiveMutexTimeouts < 3;
+            }
+        }
+
         public PersistedUndoOrderStore(string filePath, int maxEntries = 2048, int mutexTimeoutMs = 5000)
         {
             _filePath = filePath ?? throw new ArgumentNullException(nameof(filePath));
@@ -353,10 +406,10 @@ namespace Rook.Gh2
             _mutexName = @"Local\RookGh2UndoOrders_" + hashHex[..16];
         }
 
-        private bool WithCrossProcessMutex(int timeoutMs, Func<bool> action)
+        private bool WithCrossProcessMutex(int timeoutMs, Func<bool> action, out bool acquired)
         {
             using var mutex = new Mutex(initiallyOwned: false, _mutexName);
-            var acquired = false;
+            acquired = false;
             try
             {
                 try
@@ -481,10 +534,14 @@ namespace Rook.Gh2
         {
             if (_dirtyEntries.Count == 0)
             {
+                _lastFlushOutcome = PersistFlushOutcome.Flushed;
+                _lastPersistError = null;
+                _consecutiveMutexTimeouts = 0;
                 return true;
             }
 
-            return WithCrossProcessMutex(timeoutMs, () =>
+            string? writeError = null;
+            var ok = WithCrossProcessMutex(timeoutMs, () =>
             {
                 var (orderedKeys, map) = ReadDiskEntriesNoThrow();
                 foreach (var dirtyKey in _dirtyKeys)
@@ -549,8 +606,9 @@ namespace Rook.Gh2
                         }
                     }
                 }
-                catch
+                catch (Exception ex)
                 {
+                    writeError = ex.Message;
                     writeOk = false;
                 }
 
@@ -571,7 +629,31 @@ namespace Rook.Gh2
                 _lastLength = ln;
                 _loadedOnce = true;
                 return true;
-            });
+            }, out var acquired);
+
+            if (ok)
+            {
+                _lastFlushOutcome = PersistFlushOutcome.Flushed;
+                _lastPersistError = null;
+                _consecutiveMutexTimeouts = 0;
+                return true;
+            }
+
+            if (!acquired)
+            {
+                _lastFlushOutcome = PersistFlushOutcome.MutexTimedOut;
+                _consecutiveMutexTimeouts++;
+                _lastPersistError = $"Timed out waiting for undo-order store mutex '{_mutexName}'.";
+            }
+            else
+            {
+                _lastFlushOutcome = PersistFlushOutcome.WriteFailed;
+                _consecutiveMutexTimeouts = 0;
+                _lastPersistError = string.IsNullOrWhiteSpace(writeError)
+                    ? $"Failed persisting undo canvas order store at '{_filePath}'."
+                    : writeError;
+            }
+            return false;
         }
 
         public bool TryGet(string key, out (List<Guid> PreOrder, List<Guid> PostOrder) orders)
@@ -591,7 +673,7 @@ namespace Rook.Gh2
                 var (exists, writeTicks, len) = ProbeFileMetadataNoThrow();
                 if (exists && (!_loadedOnce || writeTicks != _lastWriteUtcTicks || len != _lastLength))
                 {
-                    WithCrossProcessMutex(_mutexTimeoutMs, ReloadFromDiskLocked);
+                    WithCrossProcessMutex(_mutexTimeoutMs, ReloadFromDiskLocked, out _);
                     if (_cache.TryGetValue(key, out orders))
                     {
                         return true;
@@ -653,6 +735,7 @@ namespace Rook.Gh2
         private readonly Dictionary<Guid, TrackedDocRecord> _docs = new();
         private readonly Gh2PolicyGuard _policyGuard;
         private PersistedUndoOrderStore? _persistedOrderStore;
+        private string? _lastLoggedPersistError;
 
         private bool _initialized;
         private string _k1State = "uninitialized";
@@ -743,13 +826,40 @@ namespace Rook.Gh2
                 var flushBudget = Math.Clamp(clamped, 50, 1500);
                 if (!orderStore.TryFlushPending(flushBudget))
                 {
-                    return false;
+                    LogPersistFailureOnce(orderStore.LastPersistError);
+                    if (orderStore.ShouldBlockQuiescenceOnPendingFlush())
+                    {
+                        return false;
+                    }
                 }
             }
 
             return _quiescentEvent.Wait(0) &&
                    _pendingUnsub.PendingCount == 0 &&
-                   (_persistedOrderStore == null || _persistedOrderStore.PendingDirtyCount == 0);
+                   (_persistedOrderStore == null || !_persistedOrderStore.ShouldBlockQuiescenceOnPendingFlush());
+        }
+
+        private void LogPersistFailureOnce(string? error)
+        {
+            if (string.IsNullOrWhiteSpace(error))
+            {
+                return;
+            }
+            lock (_sync)
+            {
+                if (string.Equals(_lastLoggedPersistError, error, StringComparison.Ordinal))
+                {
+                    return;
+                }
+                _lastLoggedPersistError = error;
+            }
+            try
+            {
+                RhinoApp.WriteLine($"Rook.Gh2 undo-order cache persistence warning: {error}");
+            }
+            catch
+            {
+            }
         }
 
         private void EnterQuiescenceWork(bool isUi)
@@ -1671,7 +1781,12 @@ namespace Rook.Gh2
                 }
                 rec.RecordCanvasOrders[record] = (preOrder, postOrder);
 
-                GetPersistedOrderStoreLocked().SaveEntry(ComputeNodeOrderKey(node), preOrder, postOrder);
+                var store = GetPersistedOrderStoreLocked();
+                if (!store.SaveEntry(ComputeNodeOrderKey(node), preOrder, postOrder) &&
+                    store.LastFlushOutcome == PersistFlushOutcome.WriteFailed)
+                {
+                    LogPersistFailureOnce(store.LastPersistError);
+                }
             }
         }
 
@@ -1847,6 +1962,8 @@ namespace Rook.Gh2
             }
         }
 
+        public static bool ShouldUpdateSolveStateOnStartException(long enteredSolveSeq) => enteredSolveSeq > 0;
+
         public static SolveSettlementResult BuildStartExceptionSettlement(
             Exception startException,
             bool handlersDetached,
@@ -1897,7 +2014,10 @@ namespace Rook.Gh2
                     timeoutMs: 3000);
             }
 
-            _persistedOrderStore?.TryFlushPending(1500);
+            if (_persistedOrderStore is { PendingDirtyCount: > 0 } store && !store.TryFlushPending(1500))
+            {
+                LogPersistFailureOnce(store.LastPersistError);
+            }
         }
 
         public IReadOnlyList<TrackedDocumentSnapshot> SnapshotOpenDocumentsOnUiThread()
@@ -2227,7 +2347,7 @@ namespace Rook.Gh2
                     }
 
                     solutionsEnabled = SolutionServer.EnableSolutions;
-                    solveSeq = EnterRookSolveScope(doc);
+                    Volatile.Write(ref solveSeq, EnterRookSolveScope(doc));
                     doc.Solution.SolutionAboutToStart += onAboutToStart;
                     doc.Solution.SolutionStarted += onStarted;
                     doc.Solution.SolutionCompleted += onCompleted;
@@ -2270,7 +2390,11 @@ namespace Rook.Gh2
                             ? lateStartEx.InnerException
                             : lateStartEx;
                         var settlement = BuildStartExceptionSettlement(baseEx, detached, matchedId?.ToString());
-                        UpdateLastSolveState(doc.Identity, settlement.SolveState, solveSeq);
+                        var enteredSeq = Volatile.Read(ref solveSeq);
+                        if (ShouldUpdateSolveStateOnStartException(enteredSeq))
+                        {
+                            UpdateLastSolveState(doc.Identity, settlement.SolveState, enteredSeq);
+                        }
                         onLateCompletion?.Invoke(settlement);
                         return;
                     }
