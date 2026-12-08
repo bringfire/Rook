@@ -38,6 +38,14 @@ namespace Rook.Gh2
         string? OperationId = null,
         object? Details = null);
 
+    public sealed record Gh2IndeterminateErrorPayload(
+        string Error,
+        string Message,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] bool? Changed,
+        string NextAction,
+        string? OperationId = null,
+        object? Details = null);
+
     public static class Gh2Responses
     {
         public const int DefaultMaxBytes = 262_144;
@@ -80,6 +88,19 @@ namespace Rook.Gh2
             object? details = null)
         {
             var payload = new Gh2ErrorPayload(errorCode, message, changed, nextAction, operationId, details);
+            var envelope = new { success = false, data = payload };
+            return new Gh2Result(statusCode, Gh2Json.Serialize(envelope));
+        }
+
+        public static Gh2Result ErrorIndeterminateChange(
+            int statusCode,
+            string errorCode,
+            string message,
+            string nextAction,
+            string? operationId = null,
+            object? details = null)
+        {
+            var payload = new Gh2IndeterminateErrorPayload(errorCode, message, null, nextAction, operationId, details);
             var envelope = new { success = false, data = payload };
             return new Gh2Result(statusCode, Gh2Json.Serialize(envelope));
         }

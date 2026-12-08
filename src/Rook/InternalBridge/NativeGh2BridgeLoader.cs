@@ -8,6 +8,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
+using System.Threading.Tasks;
 using Rhino;
 
 namespace Rook.InternalBridge
@@ -28,6 +29,7 @@ namespace Rook.InternalBridge
         private const string ShutdownMethodName = "Shutdown";
 
         private static readonly object LifecycleSync = new();
+        private static readonly object DispatchCountSync = new();
         private static readonly ManualResetEventSlim InFlightZeroEvent = new(true);
         private static readonly JsonSerializerOptions JsonOptions = new()
         {
@@ -39,6 +41,7 @@ namespace Rook.InternalBridge
         private static bool _isRegistered;
         private static bool _loadErrorLogged;
         private static volatile bool _retiring;
+        private static long _retireEpoch;
         private static int _inFlightDispatches;
         private static RegisterGh2BridgeDelegate? _registerBridge;
         private static ClearGh2BridgeDelegate? _clearBridge;
@@ -152,46 +155,106 @@ namespace Rook.InternalBridge
 
         public static void ClearRegistration()
         {
+            long myEpoch;
+            ClearGh2BridgeDelegate? clearBridge;
+            Action? beginShutdown;
+            Func<int, bool>? waitQuiescent;
+            Action? shutdown;
+
             lock (LifecycleSync)
             {
-                var clearBridge = _clearBridge;
-                var beginShutdown = _managedBeginShutdown;
-                var waitQuiescent = _managedWaitQuiescent;
-                var shutdown = _managedShutdown;
+                clearBridge = _clearBridge;
+                beginShutdown = _managedBeginShutdown;
+                waitQuiescent = _managedWaitQuiescent;
+                shutdown = _managedShutdown;
 
                 _retiring = true;
+                myEpoch = ++_retireEpoch;
                 _isRegistered = false;
                 _registerBridge = null;
                 _clearBridge = null;
+            }
 
-                try
+            try
+            {
+                beginShutdown?.Invoke();
+            }
+            catch
+            {
+            }
+
+            clearBridge?.Invoke();
+            InFlightZeroEvent.Wait(TimeSpan.FromSeconds(10));
+            var quiescent = waitQuiescent == null || waitQuiescent(10_000);
+
+            int currentInFlight;
+            lock (DispatchCountSync)
+            {
+                currentInFlight = _inFlightDispatches;
+            }
+
+            if (quiescent && currentInFlight == 0)
+            {
+                lock (LifecycleSync)
                 {
-                    try
-                    {
-                        beginShutdown?.Invoke();
-                    }
-                    catch
-                    {
-                    }
-
-                    clearBridge?.Invoke();
-                    InFlightZeroEvent.Wait(TimeSpan.FromSeconds(10));
-                    var quiescent = waitQuiescent == null || waitQuiescent(10_000);
-
-                    if (quiescent && Volatile.Read(ref _inFlightDispatches) == 0)
+                    if (_retireEpoch == myEpoch)
                     {
                         _managedDispatch = null;
                         _managedBeginShutdown = null;
                         _managedWaitQuiescent = null;
                         _managedShutdown = null;
-                        shutdown?.Invoke();
+                        try { shutdown?.Invoke(); } catch { }
+                        _retiring = false;
                     }
                 }
-                finally
-                {
-                    _retiring = false;
-                }
+                return;
             }
+
+            // Defer final delegate clearing, shutdown, and clearing _retiring until all work drains.
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    while (true)
+                    {
+                        var drainedNative = InFlightZeroEvent.Wait(500);
+                        var drainedManaged = waitQuiescent == null || waitQuiescent(500);
+                        int rem;
+                        lock (DispatchCountSync)
+                        {
+                            rem = _inFlightDispatches;
+                        }
+                        if (drainedNative && drainedManaged && rem == 0)
+                        {
+                            break;
+                        }
+                        lock (LifecycleSync)
+                        {
+                            if (_retireEpoch != myEpoch)
+                            {
+                                return;
+                            }
+                        }
+                    }
+
+                    lock (LifecycleSync)
+                    {
+                        if (_retireEpoch != myEpoch)
+                        {
+                            return;
+                        }
+                        _managedDispatch = null;
+                        _managedBeginShutdown = null;
+                        _managedWaitQuiescent = null;
+                        _managedShutdown = null;
+                        try { shutdown?.Invoke(); } catch { }
+                        _retiring = false;
+                    }
+                }
+                catch
+                {
+                }
+            });
         }
 
         private static bool TryLoadManagedEntry(
@@ -357,8 +420,11 @@ namespace Rook.InternalBridge
                     503);
             }
 
-            InFlightZeroEvent.Reset();
-            Interlocked.Increment(ref _inFlightDispatches);
+            lock (DispatchCountSync)
+            {
+                _inFlightDispatches++;
+                InFlightZeroEvent.Reset();
+            }
             try
             {
                 var dispatch = _managedDispatch;
@@ -399,9 +465,14 @@ namespace Rook.InternalBridge
             }
             finally
             {
-                if (Interlocked.Decrement(ref _inFlightDispatches) == 0)
+                lock (DispatchCountSync)
                 {
-                    InFlightZeroEvent.Set();
+                    _inFlightDispatches--;
+                    if (_inFlightDispatches <= 0)
+                    {
+                        _inFlightDispatches = 0;
+                        InFlightZeroEvent.Set();
+                    }
                 }
             }
         }
@@ -431,12 +502,41 @@ namespace Rook.InternalBridge
 
             if (responseJsonUtf8 != IntPtr.Zero && responseJsonCapacity < bytes.Length)
             {
-                var wasChanged = json.IndexOf("\"changed\":true", StringComparison.Ordinal) >= 0;
+                var wasChanged = false;
+                string? docIdentity = null;
+                string? operationId = null;
+                try
+                {
+                    using var parsed = JsonDocument.Parse(json);
+                    if (parsed.RootElement.ValueKind == JsonValueKind.Object &&
+                        parsed.RootElement.TryGetProperty("data", out var dataEl) &&
+                        dataEl.ValueKind == JsonValueKind.Object)
+                    {
+                        if (dataEl.TryGetProperty("changed", out var chEl) && chEl.ValueKind == JsonValueKind.True)
+                        {
+                            wasChanged = true;
+                        }
+                        if (dataEl.TryGetProperty("docIdentity", out var idEl) && idEl.ValueKind == JsonValueKind.String)
+                        {
+                            docIdentity = idEl.GetString();
+                        }
+                        if (dataEl.TryGetProperty("operationId", out var opEl) && opEl.ValueKind == JsonValueKind.String)
+                        {
+                            operationId = opEl.GetString();
+                        }
+                    }
+                }
+                catch
+                {
+                }
+
                 var fallback = SerializeError(
                     "response_item_exceeds_byte_budget",
                     $"Response payload of {bytes.Length - 1} bytes exceeds native GH2 buffer capacity of {Math.Max(0, responseJsonCapacity - 1)} bytes.",
                     "Reduce 'max_bytes' up to 900000, lower 'max_items_per_twig', or narrow selectors/filters.",
-                    changed: wasChanged);
+                    changed: wasChanged,
+                    docIdentity: docIdentity,
+                    operationId: operationId);
                 bytes = Encoding.UTF8.GetBytes(fallback + "\0");
                 finalStatusCode = 413;
             }
@@ -464,18 +564,29 @@ namespace Rook.InternalBridge
             string errorCode,
             string message,
             string nextAction = "Call gh2_status to inspect GH2 bridge and document state.",
-            bool changed = false)
+            bool changed = false,
+            string? docIdentity = null,
+            string? operationId = null)
         {
+            var data = new Dictionary<string, object?>
+            {
+                ["error"] = errorCode,
+                ["message"] = message,
+                ["changed"] = changed,
+                ["nextAction"] = nextAction,
+            };
+            if (!string.IsNullOrWhiteSpace(docIdentity))
+            {
+                data["docIdentity"] = docIdentity;
+            }
+            if (!string.IsNullOrWhiteSpace(operationId))
+            {
+                data["operationId"] = operationId;
+            }
             return JsonSerializer.Serialize(new
             {
                 success = false,
-                data = new
-                {
-                    error = errorCode,
-                    message,
-                    changed,
-                    nextAction,
-                },
+                data,
             }, JsonOptions);
         }
     }

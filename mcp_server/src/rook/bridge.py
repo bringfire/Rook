@@ -1323,9 +1323,8 @@ def check_gh2_host_preflight(
 ) -> tuple[dict[str, Any] | None, str | None, int | None]:
     """Validate that a discovered target instance supports Rhino 9+ GH2 before dispatching.
 
-    Returns ``(error_result, host_generation_id, resolved_port)``. When no discovered instance
-    matches (e.g., hermetic unit tests mocking ``call_rhino``), returns
-    ``(None, None, port)`` so the HTTP transport/mock test can run unimpeded.
+    Returns ``(error_result, host_generation_id, resolved_port)``. Fails closed when no
+    discovered instance matches or when the selected host does not advertise Rhino 9+ GH2.
     """
     resolved_port = port if port is not None else _RHINO_CONTEXT_PORT.get()
     resolved_process_id = (
@@ -1333,7 +1332,18 @@ def check_gh2_host_preflight(
     )
     instances = discover_instances()
     if not instances:
-        return None, None, resolved_port
+        return (
+            {
+                "success": False,
+                "data": {
+                    "error": "rhino_not_connected",
+                    "message": "No running Rhino 9+ instance discovered for GH2 bridge dispatch.",
+                    "changed": False,
+                },
+            },
+            None,
+            resolved_port,
+        )
 
     selected = select_rhino_instance(
         endpoint=endpoint,
@@ -1342,9 +1352,33 @@ def check_gh2_host_preflight(
         instances=instances,
     )
     if selected is None:
-        return None, None, resolved_port
+        return (
+            {
+                "success": False,
+                "data": {
+                    "error": "gh2_host_not_found",
+                    "message": "No matching discovered Rhino instance found for the requested port or process_id.",
+                    "changed": False,
+                },
+            },
+            None,
+            resolved_port,
+        )
 
     selected_port = selected.get("port") if isinstance(selected.get("port"), int) else resolved_port
+    if selected_port is None:
+        return (
+            {
+                "success": False,
+                "data": {
+                    "error": "gh2_host_not_found",
+                    "message": "Discovered Rhino instance has no valid HTTP port for GH2 bridge dispatch.",
+                    "changed": False,
+                },
+            },
+            None,
+            None,
+        )
     major, version = _normalize_rhino_version_fields(selected)
     caps = selected.get("capabilities")
     domains = caps.get("domains") if isinstance(caps, dict) and isinstance(caps.get("domains"), list) else (

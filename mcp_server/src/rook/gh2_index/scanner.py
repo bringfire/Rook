@@ -59,8 +59,30 @@ def predict_listen_link(
 
     doc_path = listen["doc_path"]
     obj_index = int(listen["obj_index"])
-    active_slot = int(listen["active_slot"])
+    raw_active = listen.get("active_slot")
+    active_slot = None if raw_active is None else int(raw_active)
     listener_name = listen.get("user_name")
+
+    if active_slot is None:
+        return {
+            "source_rel_path": consumer_rel_path,
+            "source_doc": doc_path,
+            "source_index": obj_index,
+            "listener_name": listener_name,
+            "active_slot": None,
+            "basis": "none",
+            "target_raw_path": None,
+            "target_rel_path": None,
+            "target_canonical_key": None,
+            "target_in_project": False,
+            "target_exists": False,
+            "target_trusted_contained": None,
+            "target_trusted_reason": None,
+            "match_status": "no_provider",
+            "match_count": 0,
+            "matched_shouts": [],
+            "witness": "active_slot not declared in archive",
+        }
 
     if active_slot == -1:
         consumer_key = canonical_path_key(consumer_real_path)
@@ -324,8 +346,11 @@ def scan_project(
             real_file = resolve_real_path(full_path)
             canon_key = canonical_path_key(real_file)
             try:
-                st = os.stat(full_path)
-                if int(st.st_size) > max_archive_bytes:
+                with open(full_path, "rb") as fh:
+                    st = os.fstat(fh.fileno())
+                    raw = fh.read(max_archive_bytes + 1)
+                if len(raw) > max_archive_bytes:
+                    reported_size = max(int(st.st_size), len(raw))
                     status_counts["refused"] += 1
                     row_dict = {
                         "rel_path": rel_path,
@@ -338,7 +363,7 @@ def scan_project(
                         "version_id": None,
                         "schema_version": None,
                         "refusal_code": "archive_too_large",
-                        "refusal_cause": f"Archive size {int(st.st_size)} exceeds archive_bytes limit ({max_archive_bytes}).",
+                        "refusal_cause": f"Archive size >= {reported_size} exceeds archive_bytes limit ({max_archive_bytes}).",
                         "error_kind": None,
                         "error_message": None,
                         "cache_hit": 0,
@@ -347,8 +372,6 @@ def scan_project(
                     scanned_file_rows.append(row_dict)
                     files_by_key[canon_key] = row_dict
                     continue
-                with open(full_path, "rb") as fh:
-                    raw = fh.read()
             except OSError as exc:
                 status_counts["error"] += 1
                 row_dict = {
@@ -485,7 +508,8 @@ def scan_project(
                         s_rec["stream_path"],
                     ))
                 elif kind == "listen":
-                    active_slot = int(decl["active_slot"])
+                    raw_active = decl.get("active_slot")
+                    active_slot = None if raw_active is None else int(raw_active)
                     l_rec = {
                         "doc_path": doc_p,
                         "obj_index": idx,
@@ -504,7 +528,7 @@ def scan_project(
                     slot_entries: list[dict[str, Any]] = []
                     for sl in decl.get("slots", []):
                         sl_idx = int(sl["slot"])
-                        is_act = 1 if sl_idx == active_slot else 0
+                        is_act = 1 if (active_slot is not None and sl_idx == active_slot) else 0
                         slot_dict = {"relative": sl.get("relative"), "absolute": sl.get("absolute")}
                         mat = resolve.materialize_slot(slot_dict, ctx)
                         proj_check = containment.check_slot_containment(slot_dict, ctx, [real_root])
@@ -582,14 +606,16 @@ def scan_project(
                     scan_id, project_id, project_root, scanned_at, machine,
                     contract_revision, version_namespace, version_namespace_source,
                     total_files_found, total_files_indexed, unlisted_count, unlisted_by_reason_json,
-                    trusted_roots_status, trusted_roots_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    trusted_roots_status, trusted_roots_json,
+                    walk_errors_count, walk_errors_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     scan_id, pid, real_root, scanned_at, machine,
                     contract_revision, str(ns), ns_source,
                     total_found, len(scanned_file_rows), unlisted_count, json.dumps(unlisted_by_reason, sort_keys=True),
                     trusted_info["status"], json.dumps(trusted_roots),
+                    len(walk_errors), json.dumps(walk_errors),
                 ),
             )
             conn.executemany(

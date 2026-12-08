@@ -30,7 +30,9 @@ CREATE TABLE IF NOT EXISTS scans (
     unlisted_count INTEGER NOT NULL,
     unlisted_by_reason_json TEXT NOT NULL,
     trusted_roots_status TEXT NOT NULL,
-    trusted_roots_json TEXT NOT NULL
+    trusted_roots_json TEXT NOT NULL,
+    walk_errors_count INTEGER NOT NULL DEFAULT 0,
+    walk_errors_json TEXT NOT NULL DEFAULT '[]'
 );
 
 CREATE TABLE IF NOT EXISTS scan_files (
@@ -86,7 +88,7 @@ CREATE TABLE IF NOT EXISTS declared_listens (
     obj_index INTEGER NOT NULL,
     type_id TEXT NOT NULL,
     instance_id TEXT NOT NULL,
-    active_slot INTEGER NOT NULL,
+    active_slot INTEGER,
     user_name TEXT,
     fallback_name TEXT,
     cluster_boundary INTEGER,
@@ -128,7 +130,7 @@ CREATE TABLE IF NOT EXISTS predicted_links (
     source_doc TEXT NOT NULL,
     source_index INTEGER NOT NULL,
     listener_name TEXT,
-    active_slot INTEGER NOT NULL,
+    active_slot INTEGER,
     basis TEXT NOT NULL,
     target_raw_path TEXT,
     target_rel_path TEXT,
@@ -167,4 +169,76 @@ def open_db(db_path: Path) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(_SCHEMA_SQL)
+    _migrate_schema(conn)
     return conn
+
+
+def _migrate_schema(conn: sqlite3.Connection) -> None:
+    """Apply backwards-compatible migrations for existing per-project index DBs."""
+    scan_cols = {row["name"] for row in conn.execute("PRAGMA table_info(scans)").fetchall()}
+    if "walk_errors_count" not in scan_cols:
+        conn.execute("ALTER TABLE scans ADD COLUMN walk_errors_count INTEGER NOT NULL DEFAULT 0")
+    if "walk_errors_json" not in scan_cols:
+        conn.execute("ALTER TABLE scans ADD COLUMN walk_errors_json TEXT NOT NULL DEFAULT '[]'")
+
+    listen_cols = {row["name"]: int(row["notnull"]) for row in conn.execute("PRAGMA table_info(declared_listens)").fetchall()}
+    pred_cols = {row["name"]: int(row["notnull"]) for row in conn.execute("PRAGMA table_info(predicted_links)").fetchall()}
+    needs_listen_migration = listen_cols.get("active_slot", 0) == 1
+    needs_pred_migration = pred_cols.get("active_slot", 0) == 1
+    if needs_listen_migration or needs_pred_migration:
+        conn.execute("PRAGMA foreign_keys = OFF")
+        try:
+            with conn:
+                if needs_listen_migration:
+                    conn.executescript(
+                        """
+                        CREATE TABLE declared_listens__migr (
+                            scan_id TEXT NOT NULL REFERENCES scans(scan_id) ON DELETE CASCADE,
+                            rel_path TEXT NOT NULL,
+                            doc_path TEXT NOT NULL,
+                            obj_index INTEGER NOT NULL,
+                            type_id TEXT NOT NULL,
+                            instance_id TEXT NOT NULL,
+                            active_slot INTEGER,
+                            user_name TEXT,
+                            fallback_name TEXT,
+                            cluster_boundary INTEGER,
+                            PRIMARY KEY (scan_id, rel_path, doc_path, obj_index)
+                        );
+                        INSERT INTO declared_listens__migr SELECT * FROM declared_listens;
+                        DROP TABLE declared_listens;
+                        ALTER TABLE declared_listens__migr RENAME TO declared_listens;
+                        """
+                    )
+                if needs_pred_migration:
+                    conn.executescript(
+                        """
+                        CREATE TABLE predicted_links__migr (
+                            scan_id TEXT NOT NULL REFERENCES scans(scan_id) ON DELETE CASCADE,
+                            source_rel_path TEXT NOT NULL,
+                            source_doc TEXT NOT NULL,
+                            source_index INTEGER NOT NULL,
+                            listener_name TEXT,
+                            active_slot INTEGER,
+                            basis TEXT NOT NULL,
+                            target_raw_path TEXT,
+                            target_rel_path TEXT,
+                            target_canonical_key TEXT,
+                            target_in_project INTEGER NOT NULL,
+                            target_exists INTEGER NOT NULL,
+                            target_trusted_contained INTEGER,
+                            target_trusted_reason TEXT,
+                            match_status TEXT NOT NULL,
+                            match_count INTEGER NOT NULL,
+                            matched_shouts_json TEXT NOT NULL,
+                            witness TEXT NOT NULL,
+                            PRIMARY KEY (scan_id, source_rel_path, source_doc, source_index)
+                        );
+                        INSERT INTO predicted_links__migr SELECT * FROM predicted_links;
+                        DROP TABLE predicted_links;
+                        ALTER TABLE predicted_links__migr RENAME TO predicted_links;
+                        CREATE INDEX IF NOT EXISTS idx_predicted_target_key ON predicted_links(scan_id, target_canonical_key);
+                        """
+                    )
+        finally:
+            conn.execute("PRAGMA foreign_keys = ON")

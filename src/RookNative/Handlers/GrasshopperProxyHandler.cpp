@@ -226,6 +226,7 @@ std::mutex g_gh2BridgeMutex;
 std::condition_variable g_gh2BridgeDrainCv;
 Gh2BridgeRegistration g_gh2BridgeRegistration;
 int g_gh2InFlight = 0;
+bool g_gh2BridgeRetiring = false;
 
 class Gh2InFlightScope
 {
@@ -233,7 +234,8 @@ public:
     Gh2InFlightScope()
     {
         std::lock_guard<std::mutex> lock(g_gh2BridgeMutex);
-        if (g_gh2BridgeRegistration.version == kGh2BridgeAbiVersion
+        if (!g_gh2BridgeRetiring
+            && g_gh2BridgeRegistration.version == kGh2BridgeAbiVersion
             && g_gh2BridgeRegistration.gh2_dispatch != nullptr)
         {
             m_callback = g_gh2BridgeRegistration.gh2_dispatch;
@@ -250,6 +252,7 @@ public:
             if (g_gh2InFlight <= 0)
             {
                 g_gh2InFlight = 0;
+                g_gh2BridgeRetiring = false;
                 g_gh2BridgeDrainCv.notify_all();
             }
         }
@@ -998,6 +1001,8 @@ extern "C" __declspec(dllexport) int __stdcall RookRegisterGh2Bridge(const Gh2Br
 
     {
         std::lock_guard<std::mutex> lock(g_gh2BridgeMutex);
+        if (g_gh2BridgeRetiring || g_gh2InFlight > 0)
+            return 5;
         g_gh2BridgeRegistration = *registration;
     }
     CRookServer::Instance().RefreshDiscoveryFile();
@@ -1008,11 +1013,14 @@ extern "C" __declspec(dllexport) void __stdcall RookClearGh2Bridge()
 {
     {
         std::unique_lock<std::mutex> lock(g_gh2BridgeMutex);
+        g_gh2BridgeRetiring = true;
         g_gh2BridgeRegistration = Gh2BridgeRegistration{};
         g_gh2BridgeDrainCv.wait_for(
             lock,
             std::chrono::seconds(15),
             []() { return g_gh2InFlight == 0; });
+        if (g_gh2InFlight == 0)
+            g_gh2BridgeRetiring = false;
     }
     CRookServer::Instance().RefreshDiscoveryFile();
 }

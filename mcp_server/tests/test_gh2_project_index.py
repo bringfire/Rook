@@ -492,3 +492,63 @@ def test_offline_index_project_id_confinement_size_refusal_and_walk_errors(tmp_p
     files_q = query_project(query="files", project_id="safe-proj-1", status="refused", storage_root=data)
     assert files_q["files"][0]["rel_path"] == "oversized.ghz"
     assert files_q["files"][0]["refusal"]["code"] == "archive_too_large"
+    assert files_q["scope"]["walk_complete"] is False
+    assert files_q["scope"]["walk_errors_count"] == 1
+
+    # Case-insensitive project_id lookup finds safe-proj-1 and blocks collision on another root
+    files_ci = query_project(query="files", project_id="SAFE-PROJ-1", storage_root=data)
+    assert files_ci["scope"]["project_id"] == "safe-proj-1"
+    other_proj = tmp_path / "proj_other"
+    other_proj.mkdir()
+    with pytest.raises(ValueError, match="already bound"):
+        scan_project(str(other_proj), project_id="SAFE-PROJ-1", storage_root=data)
+
+
+def test_offline_index_nullable_active_slot_in_listen(tmp_path, monkeypatch):
+    from rook.gh2_index import scanner
+
+    proj = tmp_path / "null_slot_proj"
+    data = tmp_path / "data_null"
+    _write_ghz(proj / "c.ghz", [_build_blob(SHOUT_TYPE, 0, 1, obj_overrides={"UserName": h.string("UserName", "S1")})])
+
+    orig_inspect = scanner.inspect_ghz_bytes if hasattr(scanner, "inspect_ghz_bytes") else None
+    del orig_inspect
+
+    # Call reader through a thin wrapper that strips active_slot on one listen declaration
+    real_ensure = scanner.ensure_gh2_imports
+
+    class NullSlotReader:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def inspect(self, raw, table, limits):
+            raw_bytes = self._inner.inspect(raw, table, limits)
+            parsed = json.loads(raw_bytes.decode("utf-8"))
+            parsed.setdefault("declared", []).append({
+                "kind": "listen",
+                "doc": "",
+                "index": 99,
+                "type_id": "2c8d3072-7956-48e0-a502-6c75cb25f92f",
+                "user_name": "NullSlotListener",
+                "active_slot": None,
+                "slots": [],
+            })
+            return json.dumps(parsed).encode("utf-8")
+
+        def __getattr__(self, item):
+            return getattr(self._inner, item)
+
+    def wrapped_ensure():
+        r, s = real_ensure()
+        return NullSlotReader(r), s
+
+    monkeypatch.setattr(scanner, "ensure_gh2_imports", wrapped_ensure)
+    res = scan_project(str(proj), project_id="null-slot", storage_root=data)
+    assert res["counts"]["listens"] == 1
+    assert res["counts"]["predicted_links"] == 1
+
+    reads = query_project(query="declared_reads", project_id="null-slot", storage_root=data)
+    assert reads["declared_reads"][0]["active_slot"] is None
+    links = query_project(query="dependencies", project_id="null-slot", storage_root=data)
+    assert links["dependencies"][0]["active_slot"] is None
+    assert links["dependencies"][0]["match_status"] == "no_provider"

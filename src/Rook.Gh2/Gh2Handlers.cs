@@ -55,7 +55,12 @@ namespace Rook.Gh2
 
             if (op == "status")
             {
-                return HandleStatus(req, hostGen);
+                return HandleStatus(req, hostGen, expectedRhinoSerial: null);
+            }
+
+            if (!TryParseExpectedRhinoDocSerial(req, out var expectedRhinoSerial, out var serialParseErr))
+            {
+                return serialParseErr!;
             }
 
             var (ok, initErr) = _runtime.EnsureInitialized();
@@ -68,30 +73,16 @@ namespace Rook.Gh2
                     "Check Rhino 9 Grasshopper 2 installation and call gh2_status.");
             }
 
-            long? expectedRhinoSerial = GetInt64(req, "rhino_doc_serial");
-            if (expectedRhinoSerial.HasValue)
-            {
-                var actualSerial = _runtime.RunOnUiThread(() => _runtime.GetActiveRhinoDocSerialOnUiThread());
-                if (actualSerial != (uint)expectedRhinoSerial.Value)
-                {
-                    return Gh2Responses.Error(
-                        409,
-                        "rhino_doc_serial_mismatch",
-                        $"Request rhino_doc_serial {expectedRhinoSerial.Value} does not match active RhinoDoc serial {actualSerial}.",
-                        "Refresh rhino_sessions / gh2_status and rebind before retrying.");
-                }
-            }
-
             return op switch
             {
-                "document" => HandleDocument(req, hostGen),
-                "library" => HandleLibrary(req, hostGen, maxCapacityBytes),
-                "snapshot" => HandleSnapshot(req, hostGen, maxCapacityBytes),
-                "inspect_output" => HandleInspectOutput(req, hostGen, maxCapacityBytes),
-                "errors" => HandleErrors(req, hostGen, maxCapacityBytes),
-                "edit" => HandleEdit(req),
-                "undo" => HandleUndo(req),
-                "create_script" => HandleCreateScript(req),
+                "document" => HandleDocument(req, hostGen, maxCapacityBytes, expectedRhinoSerial),
+                "library" => HandleLibrary(req, hostGen, maxCapacityBytes, expectedRhinoSerial),
+                "snapshot" => HandleSnapshot(req, hostGen, maxCapacityBytes, expectedRhinoSerial),
+                "inspect_output" => HandleInspectOutput(req, hostGen, maxCapacityBytes, expectedRhinoSerial),
+                "errors" => HandleErrors(req, hostGen, maxCapacityBytes, expectedRhinoSerial),
+                "edit" => HandleEdit(req, expectedRhinoSerial),
+                "undo" => HandleUndo(req, expectedRhinoSerial),
+                "create_script" => HandleCreateScript(req, maxCapacityBytes, expectedRhinoSerial),
                 _ => Gh2Responses.Error(
                     400,
                     "unknown_gh2_op",
@@ -101,7 +92,7 @@ namespace Rook.Gh2
         }
 
         private sealed record SnapshotUiResult(
-            bool Ok, string ErrCode, string ErrMsg, string DocId, long Epoch,
+            int Status, string ErrCode, string ErrMsg, string NextAction, string DocId, long Epoch,
             bool Mod, int Mods, string Hash, string? FilePath, string CustodyMode,
             int UndoDepth, string? FirstUndo, string? FirstRedo,
             List<object> Items, List<object> Wires);
@@ -157,8 +148,14 @@ namespace Rook.Gh2
             return source.Take(cap).ToList();
         }
 
-        private Gh2Result HandleStatus(JsonElement req, string hostGen)
+        private Gh2Result HandleStatus(JsonElement req, string hostGen, uint? expectedRhinoSerial)
         {
+            if (!TryParseExpectedRhinoDocSerial(req, out var statusSerial, out var serialErr))
+            {
+                return serialErr!;
+            }
+            expectedRhinoSerial ??= statusSerial;
+
             var operationId = GetString(req, "operation_id");
             var docFilterStr = GetString(req, "doc_identity");
             var hasDocFilter = !string.IsNullOrWhiteSpace(docFilterStr);
@@ -182,6 +179,14 @@ namespace Rook.Gh2
                 var uiSnap = _runtime.RunOnUiThread(() => (
                     Serial: _runtime.GetActiveRhinoDocSerialOnUiThread(),
                     Docs: _runtime.SnapshotOpenDocumentsOnUiThread()));
+                if (expectedRhinoSerial.HasValue && uiSnap.Serial != expectedRhinoSerial.Value)
+                {
+                    return Gh2Responses.Error(
+                        409,
+                        "rhino_doc_serial_mismatch",
+                        $"Request rhino_doc_serial {expectedRhinoSerial.Value} does not match active RhinoDoc serial {uiSnap.Serial}.",
+                        "Refresh rhino_sessions / gh2_status and rebind before retrying.");
+                }
                 rhinoSerial = uiSnap.Serial;
                 allOpenDocs = uiSnap.Docs;
             }
@@ -226,7 +231,7 @@ namespace Rook.Gh2
             });
         }
 
-        private Gh2Result HandleDocument(JsonElement req, string hostGen)
+        private Gh2Result HandleDocument(JsonElement req, string hostGen, int maxCapacityBytes, uint? expectedRhinoSerial)
         {
             var action = (GetString(req, "action") ?? "").Trim().ToLowerInvariant();
             var roots = _policy.LoadTrustedRoots();
@@ -237,6 +242,9 @@ namespace Rook.Gh2
                 {
                     return _runtime.RunOnUiThread(() =>
                     {
+                        var serErr = VerifyRhinoSerialOnUiThread(expectedRhinoSerial);
+                        if (serErr != null) return serErr;
+
                         var doc = Document.NewInertDocument();
                         var rec = _runtime.EnsureTrackedOnUiThread(doc, rookCreatedUnsaved: true);
                         var serial = _runtime.GetActiveRhinoDocSerialOnUiThread();
@@ -246,6 +254,7 @@ namespace Rook.Gh2
                             action = "new",
                             docIdentity = docIdStr,
                             epoch = rec.Epoch,
+                            changed = true,
                             custodyMode = rec.LastKnownCustodyMode,
                             filePath = (string?)null,
                             trustedRootsStatus = roots.Status,
@@ -277,6 +286,9 @@ namespace Rook.Gh2
 
                     return _runtime.RunOnUiThread(() =>
                     {
+                        var serErr = VerifyRhinoSerialOnUiThread(expectedRhinoSerial);
+                        if (serErr != null) return serErr;
+
                         var beforeDocs = new HashSet<Guid>(Document.AllDocuments.Select(d => d.Identity));
                         var io = new DocumentIO(null!, false, false, false, false);
                         var openedOk = io.Open(check.CanonicalPath!, Array.Empty<Document>(), _ => { });
@@ -288,32 +300,42 @@ namespace Rook.Gh2
 
                         if (!openedOk || openedDoc == null)
                         {
-                            CloseOpenedDocs(newlyAdded, _runtime);
+                            var (_, openFailCloseErrs) = CloseOpenedDocs(newlyAdded, _runtime);
                             return Gh2Responses.Error(
                                 422,
                                 "gh2_open_failed",
                                 $"Grasshopper 2 DocumentIO.Open failed for '{check.CanonicalPath}'.",
-                                "Inspect the file in Grasshopper 2 UI to see load errors.");
+                                "Inspect the file in Grasshopper 2 UI to see load errors.",
+                                details: openFailCloseErrs.Count > 0 ? new { closeErrors = openFailCloseErrs } : null);
                         }
 
-                        var placeholders = openedDoc.Objects.Forwards
-                            .Where(o => o.GetType().FullName?.Contains("Placeholder", StringComparison.OrdinalIgnoreCase) ?? false)
-                            .Select(o => $"{o.UserName} ({o.GetType().FullName})")
+                        var docsToInspect = new List<Document>(newlyAdded);
+                        if (!docsToInspect.Any(d => d.Identity == openedDoc.Identity))
+                        {
+                            docsToInspect.Add(openedDoc);
+                        }
+
+                        var placeholders = docsToInspect
+                            .SelectMany(d => d.Objects.Forwards
+                                .Where(o => o.GetType().FullName?.Contains("Placeholder", StringComparison.OrdinalIgnoreCase) ?? false)
+                                .Select(o => $"{d.Identity:D}:{o.UserName} ({o.GetType().FullName})"))
                             .ToList();
 
                         if (placeholders.Count > 0)
                         {
-                            if (!newlyAdded.Contains(openedDoc))
-                            {
-                                newlyAdded.Add(openedDoc);
-                            }
-                            CloseOpenedDocs(newlyAdded, _runtime);
+                            var (closedCnt, closeErrors) = CloseOpenedDocs(newlyAdded, _runtime);
                             return Gh2Responses.Error(
                                 422,
                                 "late_placeholder_detected",
-                                $"Opened archive produced {placeholders.Count} placeholder object(s) and was closed cleanly: {string.Join(", ", placeholders)}.",
+                                $"Opened archive produced {placeholders.Count} placeholder object(s): {string.Join(", ", placeholders)}.",
                                 "Replace missing/obsolete components before opening via Rook.",
-                                details: new { openedAndClosed = true, placeholders });
+                                details: new
+                                {
+                                    openedAndClosed = closeErrors.Count == 0 && closedCnt == newlyAdded.Count && newlyAdded.Count > 0,
+                                    closedCount = closedCnt,
+                                    closeErrors,
+                                    placeholders,
+                                });
                         }
 
                         var rec = _runtime.EnsureTrackedOnUiThread(openedDoc, rookCreatedUnsaved: false);
@@ -322,6 +344,7 @@ namespace Rook.Gh2
                         var docIdStr = openedDoc.Identity.ToString("D");
                         var livePath = openedDoc.File.HasPath ? openedDoc.File.Path : check.CanonicalPath;
 
+                        var effectiveMax = Math.Min(Gh2Responses.MaxAllowedBytes, maxCapacityBytes > 0 ? maxCapacityBytes : Gh2Responses.MaxAllowedBytes);
                         const int receiptItemCap = 64;
                         var visitedCapped = CapReceiptList(check.VisitedFiles, receiptItemCap, out var visitedOmitted);
                         var n1Capped = CapReceiptList(check.N1Slots, receiptItemCap, out var n1Omitted);
@@ -330,11 +353,12 @@ namespace Rook.Gh2
                         var thirdPartyCapped = CapReceiptList(check.ThirdPartyTypes, receiptItemCap, out var thirdPartyOmitted);
                         var aiCapped = CapReceiptList(check.AiComponents, receiptItemCap, out var aiOmitted);
 
-                        return Gh2Responses.Ok(new
+                        Gh2Result BuildOpenResult(bool includeDetailedLists, bool truncated) => Gh2Responses.Ok(new
                         {
                             action = "open",
                             docIdentity = docIdStr,
                             epoch = rec.Epoch,
+                            changed = true,
                             filePath = livePath,
                             contentSha256 = check.ContentSha256,
                             custodyMode = check.CustodyMode,
@@ -345,23 +369,47 @@ namespace Rook.Gh2
                             documentLocator = BuildDocumentLocator(livePath, check.ContentSha256, check.CustodyMode),
                             receipt = new
                             {
-                                visitedFiles = visitedCapped,
-                                visitedFilesOmitted = visitedOmitted,
-                                n1Slots = n1Capped,
-                                n1SlotsOmitted = n1Omitted,
-                                declaredDependencies = depsCapped,
-                                declaredDependenciesOmitted = depsOmitted,
-                                scripts = scriptsCapped,
-                                scriptsOmitted = scriptsOmitted,
-                                thirdPartyTypes = thirdPartyCapped,
-                                thirdPartyTypesOmitted = thirdPartyOmitted,
-                                aiComponents = aiCapped,
-                                aiComponentsOmitted = aiOmitted,
+                                receiptTruncated = truncated ? (bool?)true : null,
+                                visitedFiles = includeDetailedLists ? visitedCapped : Array.Empty<string>(),
+                                visitedFilesOmitted = includeDetailedLists ? visitedOmitted : check.VisitedFiles.Count,
+                                n1Slots = includeDetailedLists ? n1Capped : Array.Empty<N1SlotDiagnostic>(),
+                                n1SlotsOmitted = includeDetailedLists ? n1Omitted : check.N1Slots.Count,
+                                declaredDependencies = includeDetailedLists ? depsCapped : Array.Empty<string>(),
+                                declaredDependenciesOmitted = includeDetailedLists ? depsOmitted : check.DeclaredDependencies.Count,
+                                scripts = includeDetailedLists ? scriptsCapped : Array.Empty<string>(),
+                                scriptsOmitted = includeDetailedLists ? scriptsOmitted : check.Scripts.Count,
+                                thirdPartyTypes = includeDetailedLists ? thirdPartyCapped : Array.Empty<string>(),
+                                thirdPartyTypesOmitted = includeDetailedLists ? thirdPartyOmitted : check.ThirdPartyTypes.Count,
+                                aiComponents = includeDetailedLists ? aiCapped : Array.Empty<string>(),
+                                aiComponentsOmitted = includeDetailedLists ? aiOmitted : check.AiComponents.Count,
                                 trustedRootsStatus = roots.Status,
                                 pluginSetHash = _runtime.PluginSetHash,
                                 examinedTableRevision = _policy.ExaminedTableRevision,
                                 limitsRevision = _policy.LimitsRevision,
                             },
+                        });
+
+                        var fullRes = BuildOpenResult(includeDetailedLists: true, truncated: false);
+                        if (Gh2Json.Utf8ByteCount(fullRes.ResponseJson) <= effectiveMax)
+                        {
+                            return fullRes;
+                        }
+
+                        var compactRes = BuildOpenResult(includeDetailedLists: false, truncated: true);
+                        if (Gh2Json.Utf8ByteCount(compactRes.ResponseJson) <= effectiveMax)
+                        {
+                            return compactRes;
+                        }
+
+                        return Gh2Responses.Ok(new
+                        {
+                            action = "open",
+                            docIdentity = docIdStr,
+                            epoch = rec.Epoch,
+                            changed = true,
+                            filePath = livePath,
+                            custodyMode = check.CustodyMode,
+                            receiptTruncated = true,
                         });
                     });
                 }
@@ -384,6 +432,9 @@ namespace Rook.Gh2
 
                     return _runtime.RunOnUiThread(() =>
                     {
+                        var serErr = VerifyRhinoSerialOnUiThread(expectedRhinoSerial);
+                        if (serErr != null) return serErr;
+
                         var doc = _runtime.ResolveDocumentOnUiThread(docIdStr, out var errCode, out var errMsg);
                         if (doc == null)
                         {
@@ -478,20 +529,23 @@ namespace Rook.Gh2
                             _runtime.ExitRookMutationScope(doc, mutated: true);
                         }
                         var fullSaved = IoPath.GetFullPath(effectivePath);
+                        var liveDocFilePath = doc.File.HasPath ? doc.File.Path : null;
                         var serial = _runtime.GetActiveRhinoDocSerialOnUiThread();
                         var docGuidStr = doc.Identity.ToString("D");
+                        var locatorPath = action == "save" ? fullSaved : liveDocFilePath;
                         return Gh2Responses.Ok(new
                         {
                             action,
                             docIdentity = docGuidStr,
                             epoch = rec.Epoch,
+                            changed = action == "save",
                             savedPath = fullSaved,
-                            liveDocFilePath = doc.File.HasPath ? doc.File.Path : null,
+                            liveDocFilePath,
                             modified = doc.Modified,
                             custodyMode = rec.LastKnownCustodyMode,
                             k1SchemaVersion = 1,
                             liveKey = BuildLiveKey(hostGen, serial, docGuidStr, rec.Epoch),
-                            documentLocator = BuildDocumentLocator(fullSaved, null, rec.LastKnownCustodyMode),
+                            documentLocator = BuildDocumentLocator(locatorPath, null, rec.LastKnownCustodyMode),
                         });
                     });
                 }
@@ -510,11 +564,22 @@ namespace Rook.Gh2
 
                     var saveIfDirty = GetBool(req, "save_if_dirty") ?? false;
                     var discardUnsaved = GetBool(req, "discard_unsaved") ?? false;
+                    if (saveIfDirty && discardUnsaved)
+                    {
+                        return Gh2Responses.Error(
+                            400,
+                            "invalid_close_flags",
+                            "Cannot set both save_if_dirty=true and discard_unsaved=true.",
+                            "Pass either save_if_dirty=true or discard_unsaved=true.");
+                    }
                     var targetPath = GetString(req, "path");
                     var overwrite = GetBool(req, "overwrite") ?? false;
 
                     return _runtime.RunOnUiThread(() =>
                     {
+                        var serErr = VerifyRhinoSerialOnUiThread(expectedRhinoSerial);
+                        if (serErr != null) return serErr;
+
                         var doc = _runtime.ResolveDocumentOnUiThread(docIdStr, out var errCode, out var errMsg);
                         if (doc == null)
                         {
@@ -648,8 +713,17 @@ namespace Rook.Gh2
             }
         }
 
-        private Gh2Result HandleLibrary(JsonElement req, string hostGen, int maxCapacityBytes)
+        private Gh2Result HandleLibrary(JsonElement req, string hostGen, int maxCapacityBytes, uint? expectedRhinoSerial)
         {
+            if (expectedRhinoSerial.HasValue)
+            {
+                var serialErr = _runtime.RunOnUiThread(() => VerifyRhinoSerialOnUiThread(expectedRhinoSerial));
+                if (serialErr != null)
+                {
+                    return serialErr;
+                }
+            }
+
             var query = GetString(req, "query")?.Trim();
             var chapter = GetString(req, "chapter")?.Trim();
             var ioId = GetString(req, "io_id")?.Trim();
@@ -695,22 +769,35 @@ namespace Rook.Gh2
                 });
         }
 
-        private Gh2Result HandleSnapshot(JsonElement req, string hostGen, int maxCapacityBytes)
+        private Gh2Result HandleSnapshot(JsonElement req, string hostGen, int maxCapacityBytes, uint? expectedRhinoSerial)
         {
             var docIdStr = GetString(req, "doc_identity");
             var includeWires = GetBool(req, "include_wires") ?? true;
             var includeLayout = GetBool(req, "include_layout") ?? false;
             var wireOffset = Math.Max(0, GetInt(req, "wire_offset") ?? 0);
+            var wiresOnly = GetBool(req, "wires_only") ?? false;
             var cursorStr = GetString(req, "cursor");
             var maxBytes = Gh2Responses.NormalizeMaxBytes(GetInt(req, "max_bytes"), maxCapacityBytes);
 
             var snapData = _runtime.RunOnUiThread(() =>
             {
+                if (expectedRhinoSerial.HasValue)
+                {
+                    var actualSerial = _runtime.GetActiveRhinoDocSerialOnUiThread();
+                    if (actualSerial != expectedRhinoSerial.Value)
+                    {
+                        return new SnapshotUiResult(409, "rhino_doc_serial_mismatch",
+                            $"Request rhino_doc_serial {expectedRhinoSerial.Value} does not match active RhinoDoc serial {actualSerial}.",
+                            "Refresh rhino_sessions / gh2_status and rebind before retrying.",
+                            "", 0L, false, 0, "", null, "untrusted", 0, null, null, new List<object>(), new List<object>());
+                    }
+                }
+
                 var doc = _runtime.ResolveDocumentOnUiThread(docIdStr, out var errCode, out var errMsg);
                 if (doc == null)
                 {
-                    return new SnapshotUiResult(false, errCode!, errMsg!, "", 0L,
-                        false, 0, "", null, "untrusted", 0, null, null, new List<object>(), new List<object>());
+                    return new SnapshotUiResult(404, errCode!, errMsg!, "Open or create a GH2 document via gh2_document.",
+                        "", 0L, false, 0, "", null, "untrusted", 0, null, null, new List<object>(), new List<object>());
                 }
 
                 var rec = _runtime.EnsureTrackedOnUiThread(doc);
@@ -812,7 +899,7 @@ namespace Rook.Gh2
                     : new List<object>();
 
                 return new SnapshotUiResult(
-                    true, "", "",
+                    200, "", "", "",
                     doc.Identity.ToString("D"),
                     rec.Epoch,
                     doc.Modified,
@@ -827,13 +914,13 @@ namespace Rook.Gh2
                     wires);
             });
 
-            if (!snapData.Ok)
+            if (snapData.Status != 200)
             {
-                return Gh2Responses.Error(404, snapData.ErrCode, snapData.ErrMsg, "Open or create a GH2 document via gh2_document.");
+                return Gh2Responses.Error(snapData.Status, snapData.ErrCode, snapData.ErrMsg, snapData.NextAction);
             }
 
             var versionKey = $"{snapData.DocId}:{snapData.Epoch}";
-            var filterHash = Gh2Json.ComputeSha256Hex($"wires={includeWires}|layout={includeLayout}|woff={wireOffset}");
+            var filterHash = Gh2Json.ComputeSha256Hex($"wires={includeWires}|layout={includeLayout}|woff={wireOffset}|wo={wiresOnly}");
             if (!Gh2Cursor.TryDecodeAndValidate(cursorStr, hostGen, "snapshot", versionKey, filterHash, out var token, out var cursorErr))
             {
                 return Gh2Responses.Error(409, "stale_cursor", cursorErr!, "Retry gh2_snapshot without cursor.");
@@ -844,61 +931,75 @@ namespace Rook.Gh2
                 return Gh2Responses.Error(409, "stale_cursor", $"wire_offset {wireOffset} exceeds totalWires {snapData.Wires.Count}.", "Retry gh2_snapshot with wire_offset=0.");
             }
 
-            var sendWiresOnPage = includeWires && (token!.Offset == 0 || wireOffset > 0);
+            var skipObjects = wiresOnly || wireOffset > 0;
+            var sendWiresOnPage = includeWires && (skipObjects || token!.Offset == 0);
             var wireCandidates = sendWiresOnPage
                 ? snapData.Wires.Skip(wireOffset).ToList()
                 : new List<object>();
 
-            var objResult = Gh2Responses.BuildPagedEnvelope(
-                maxBytes,
-                snapData.Items,
-                token!.Offset,
-                hostGen,
-                "snapshot",
-                versionKey,
-                filterHash,
-                (page, remaining, count, nextCursor, utf8Bytes) => new Dictionary<string, object?>
-                {
-                    ["docIdentity"] = snapData.DocId,
-                    ["epoch"] = snapData.Epoch,
-                    ["modified"] = snapData.Mod,
-                    ["modifications"] = snapData.Mods,
-                    ["hash"] = snapData.Hash,
-                    ["filePath"] = snapData.FilePath,
-                    ["custodyMode"] = snapData.CustodyMode,
-                    ["undoDepth"] = snapData.UndoDepth,
-                    ["firstUndoName"] = snapData.FirstUndo,
-                    ["firstRedoName"] = snapData.FirstRedo,
-                    ["totalObjects"] = snapData.Items.Count,
-                    ["returnedCount"] = count,
-                    ["unlistedCount"] = remaining,
-                    ["unlistedByReason"] = remaining > 0 ? new { byte_budget = remaining } : null,
-                    ["nextCursor"] = nextCursor,
-                    ["totalWires"] = snapData.Wires.Count,
-                    ["returnedWiresCount"] = 0,
-                    ["wiresUnlistedCount"] = sendWiresOnPage ? wireCandidates.Count : 0,
-                    ["nextWireOffset"] = sendWiresOnPage && wireCandidates.Count > 0 ? wireOffset : (int?)null,
-                    ["serializedUtf8Bytes"] = utf8Bytes,
-                    ["objects"] = page,
-                    ["wires"] = sendWiresOnPage ? Array.Empty<object>() : null,
-                });
+            List<object> fittedObjects;
+            int remainingObjs;
+            string? nextCur;
 
-            if (objResult.StatusCode != 200 || !sendWiresOnPage || wireCandidates.Count == 0)
+            if (skipObjects)
             {
-                return objResult;
+                fittedObjects = new List<object>();
+                remainingObjs = 0;
+                nextCur = null;
             }
+            else
+            {
+                var objResult = Gh2Responses.BuildPagedEnvelope(
+                    maxBytes,
+                    snapData.Items,
+                    token!.Offset,
+                    hostGen,
+                    "snapshot",
+                    versionKey,
+                    filterHash,
+                    (page, remaining, count, nextCursor, utf8Bytes) => new Dictionary<string, object?>
+                    {
+                        ["docIdentity"] = snapData.DocId,
+                        ["epoch"] = snapData.Epoch,
+                        ["modified"] = snapData.Mod,
+                        ["modifications"] = snapData.Mods,
+                        ["hash"] = snapData.Hash,
+                        ["filePath"] = snapData.FilePath,
+                        ["custodyMode"] = snapData.CustodyMode,
+                        ["undoDepth"] = snapData.UndoDepth,
+                        ["firstUndoName"] = snapData.FirstUndo,
+                        ["firstRedoName"] = snapData.FirstRedo,
+                        ["totalObjects"] = snapData.Items.Count,
+                        ["returnedCount"] = count,
+                        ["unlistedCount"] = remaining,
+                        ["unlistedByReason"] = remaining > 0 ? new { byte_budget = remaining } : null,
+                        ["nextCursor"] = nextCursor,
+                        ["totalWires"] = snapData.Wires.Count,
+                        ["returnedWiresCount"] = 0,
+                        ["wiresUnlistedCount"] = sendWiresOnPage ? wireCandidates.Count : 0,
+                        ["nextWireOffset"] = (int?)null,
+                        ["wiresRequiresWiresOnly"] = sendWiresOnPage && wireCandidates.Count > 0 ? (bool?)true : null,
+                        ["serializedUtf8Bytes"] = utf8Bytes,
+                        ["objects"] = page,
+                        ["wires"] = sendWiresOnPage ? Array.Empty<object>() : null,
+                    });
 
-            // Pack as many wires starting at wireOffset as still fit within maxBytes alongside paged objects.
-            using var baseDoc = JsonDocument.Parse(objResult.ResponseJson);
-            var dataEl = baseDoc.RootElement.GetProperty("data");
-            var fittedObjects = JsonSerializer.Deserialize<List<object>>(dataEl.GetProperty("objects").GetRawText()) ?? new List<object>();
-            var remainingObjs = dataEl.GetProperty("unlistedCount").GetInt32();
-            var nextCur = dataEl.TryGetProperty("nextCursor", out var ncEl) && ncEl.ValueKind == JsonValueKind.String ? ncEl.GetString() : null;
+                if (objResult.StatusCode != 200 || !sendWiresOnPage || wireCandidates.Count == 0)
+                {
+                    return objResult;
+                }
+
+                using var baseDoc = JsonDocument.Parse(objResult.ResponseJson);
+                var dataEl = baseDoc.RootElement.GetProperty("data");
+                fittedObjects = JsonSerializer.Deserialize<List<object>>(dataEl.GetProperty("objects").GetRawText()) ?? new List<object>();
+                remainingObjs = dataEl.GetProperty("unlistedCount").GetInt32();
+                nextCur = dataEl.TryGetProperty("nextCursor", out var ncEl) && ncEl.ValueKind == JsonValueKind.String ? ncEl.GetString() : null;
+            }
 
             var fittedWires = new List<object>();
             string? bestJson = null;
 
-            string SerializeSnapWithWires(IReadOnlyList<object> wList, int? nextWOff, int wUnlisted)
+            string SerializeSnapWithWires(IReadOnlyList<object> wList, int? nextWOff, int wUnlisted, bool reqWiresOnly)
             {
                 Dictionary<string, object?> BuildDict(int byteCount) => new()
                 {
@@ -915,12 +1016,15 @@ namespace Rook.Gh2
                     ["totalObjects"] = snapData.Items.Count,
                     ["returnedCount"] = fittedObjects.Count,
                     ["unlistedCount"] = remainingObjs,
-                    ["unlistedByReason"] = remainingObjs > 0 ? new { byte_budget = remainingObjs } : null,
+                    ["unlistedByReason"] = remainingObjs > 0 || wUnlisted > 0
+                        ? new { byte_budget = remainingObjs, wires_byte_budget = wUnlisted }
+                        : null,
                     ["nextCursor"] = nextCur,
                     ["totalWires"] = snapData.Wires.Count,
                     ["returnedWiresCount"] = wList.Count,
                     ["wiresUnlistedCount"] = wUnlisted,
                     ["nextWireOffset"] = nextWOff,
+                    ["wiresRequiresWiresOnly"] = reqWiresOnly ? (bool?)true : null,
                     ["serializedUtf8Bytes"] = byteCount,
                     ["objects"] = fittedObjects,
                     ["wires"] = wList,
@@ -938,7 +1042,7 @@ namespace Rook.Gh2
                 fittedWires.Add(wireCandidates[wi]);
                 var nextOffCandidate = wi + 1 < wireCandidates.Count ? wireOffset + wi + 1 : (int?)null;
                 var unlistedCandidate = wireCandidates.Count - (wi + 1);
-                var candJson = SerializeSnapWithWires(fittedWires, nextOffCandidate, unlistedCandidate);
+                var candJson = SerializeSnapWithWires(fittedWires, nextOffCandidate, unlistedCandidate, reqWiresOnly: false);
                 if (Gh2Json.Utf8ByteCount(candJson) > maxBytes)
                 {
                     fittedWires.RemoveAt(fittedWires.Count - 1);
@@ -949,13 +1053,24 @@ namespace Rook.Gh2
 
             if (bestJson == null)
             {
-                bestJson = SerializeSnapWithWires(Array.Empty<object>(), wireOffset, wireCandidates.Count);
+                if (wireCandidates.Count > 0 && fittedObjects.Count == 0)
+                {
+                    return Gh2Responses.Error(
+                        413,
+                        "response_item_exceeds_byte_budget",
+                        $"Wire item at offset {wireOffset} exceeds response budget max_bytes={maxBytes}.",
+                        "Increase max_bytes up to 900000 and retry.");
+                }
+
+                // Never emit nextWireOffset == wireOffset (would cause an infinite paging loop).
+                var needWiresOnly = !skipObjects && wireCandidates.Count > 0;
+                bestJson = SerializeSnapWithWires(Array.Empty<object>(), null, wireCandidates.Count, reqWiresOnly: needWiresOnly);
             }
 
             return new Gh2Result(200, bestJson);
         }
 
-        private Gh2Result HandleInspectOutput(JsonElement req, string hostGen, int maxCapacityBytes)
+        private Gh2Result HandleInspectOutput(JsonElement req, string hostGen, int maxCapacityBytes, uint? expectedRhinoSerial)
         {
             var objectIdStr = GetString(req, "object_id");
             if (string.IsNullOrWhiteSpace(objectIdStr) || !Guid.TryParse(objectIdStr, out var objectGuid))
@@ -974,6 +1089,18 @@ namespace Rook.Gh2
 
             var inspectData = _runtime.RunOnUiThread(() =>
             {
+                if (expectedRhinoSerial.HasValue)
+                {
+                    var actualSerial = _runtime.GetActiveRhinoDocSerialOnUiThread();
+                    if (actualSerial != expectedRhinoSerial.Value)
+                    {
+                        return new InspectOutputUiResult(409, "rhino_doc_serial_mismatch",
+                            $"Request rhino_doc_serial {expectedRhinoSerial.Value} does not match active RhinoDoc serial {actualSerial}.",
+                            "Refresh rhino_sessions / gh2_status and rebind before retrying.",
+                            "", 0L, 0L, "", "", "", false, "", false, null, new List<object>(), new List<object>(), null);
+                    }
+                }
+
                 var doc = _runtime.ResolveDocumentOnUiThread(docIdStr, out var errCode, out var errMsg);
                 if (doc == null)
                 {
@@ -1147,7 +1274,7 @@ namespace Rook.Gh2
                 return Gh2Responses.Error(409, "stale_cursor", cursorErr!, "Retry gh2_inspect_output without cursor.");
             }
 
-            return Gh2Responses.BuildPagedEnvelope(
+            Gh2Result RunPagedInspect(IReadOnlyList<object> pageMsgs, int omittedMsgs) => Gh2Responses.BuildPagedEnvelope(
                 maxBytes,
                 inspectData.Twigs,
                 token!.Offset,
@@ -1168,7 +1295,8 @@ namespace Rook.Gh2
                     ["stateKind"] = inspectData.StateKind,
                     ["componentFaulted"] = inspectData.ComponentFaulted,
                     ["componentPhase"] = inspectData.ComponentPhase,
-                    ["messages"] = token.Offset == 0 ? inspectData.Messages : null,
+                    ["messages"] = token.Offset == 0 ? pageMsgs : null,
+                    ["messagesOmittedCount"] = token.Offset == 0 && omittedMsgs > 0 ? omittedMsgs : (int?)null,
                     ["totalTwigs"] = inspectData.Twigs.Count,
                     ["returnedCount"] = count,
                     ["unlistedCount"] = remaining,
@@ -1177,9 +1305,27 @@ namespace Rook.Gh2
                     ["serializedUtf8Bytes"] = utf8Bytes,
                     ["twigs"] = page,
                 });
+
+            var resInspect = RunPagedInspect(inspectData.Messages, 0);
+            if (resInspect.StatusCode == 413 && token!.Offset == 0 && inspectData.Messages.Count > 0)
+            {
+                var cap = Math.Max(1, inspectData.Messages.Count / 2);
+                while (cap >= 0)
+                {
+                    var subset = cap == 0 ? new List<object>() : inspectData.Messages.Take(cap).ToList();
+                    var omitted = inspectData.Messages.Count - subset.Count;
+                    var attempt = RunPagedInspect(subset, omitted);
+                    if (attempt.StatusCode == 200 || cap == 0)
+                    {
+                        return attempt;
+                    }
+                    cap = cap == 1 ? 0 : cap / 2;
+                }
+            }
+            return resInspect;
         }
 
-        private Gh2Result HandleErrors(JsonElement req, string hostGen, int maxCapacityBytes)
+        private Gh2Result HandleErrors(JsonElement req, string hostGen, int maxCapacityBytes, uint? expectedRhinoSerial)
         {
             var docIdStr = GetString(req, "doc_identity");
             var severity = (GetString(req, "severity") ?? "all").Trim().ToLowerInvariant();
@@ -1188,6 +1334,17 @@ namespace Rook.Gh2
 
             var errorsResult = _runtime.RunOnUiThread(() =>
             {
+                if (expectedRhinoSerial.HasValue)
+                {
+                    var actualSerial = _runtime.GetActiveRhinoDocSerialOnUiThread();
+                    if (actualSerial != expectedRhinoSerial.Value)
+                    {
+                        return new ErrorsUiResult(false, "rhino_doc_serial_mismatch",
+                            $"Request rhino_doc_serial {expectedRhinoSerial.Value} does not match active RhinoDoc serial {actualSerial}.",
+                            "", 0L, 0L, new List<object>());
+                    }
+                }
+
                 var doc = _runtime.ResolveDocumentOnUiThread(docIdStr, out var errCode, out var errMsg);
                 if (doc == null)
                 {
@@ -1256,7 +1413,11 @@ namespace Rook.Gh2
 
             if (!errorsResult.Ok)
             {
-                return Gh2Responses.Error(404, errorsResult.ErrCode, errorsResult.ErrMsg, "Open a GH2 document first.");
+                var status = errorsResult.ErrCode == "rhino_doc_serial_mismatch" ? 409 : 404;
+                var next = errorsResult.ErrCode == "rhino_doc_serial_mismatch"
+                    ? "Refresh rhino_sessions / gh2_status and rebind before retrying."
+                    : "Open a GH2 document first.";
+                return Gh2Responses.Error(status, errorsResult.ErrCode, errorsResult.ErrMsg, next);
             }
 
             var versionKey = $"{errorsResult.DocId}:{errorsResult.Epoch}:s{errorsResult.SolveGen}";
@@ -1289,7 +1450,22 @@ namespace Rook.Gh2
                 });
         }
 
-        private Gh2Result HandleEdit(JsonElement req)
+        private sealed record SimListenState(
+            Listen.Dependency Index,
+            AbsRelPaths? A,
+            AbsRelPaths? B,
+            AbsRelPaths? C,
+            AbsRelPaths? D);
+
+        private sealed record SimShoutState(
+            bool StreamData,
+            string StreamPath,
+            bool StreamBackup);
+
+        private static string NormSimTargetKey(string raw)
+            => Guid.TryParse(raw, out var g) ? g.ToString("D") : raw;
+
+        private Gh2Result HandleEdit(JsonElement req, uint? expectedRhinoSerial)
         {
             var docIdStr = GetString(req, "doc_identity");
             if (string.IsNullOrWhiteSpace(docIdStr))
@@ -1331,8 +1507,20 @@ namespace Rook.Gh2
 
             try
             {
-                var mutationOutcome = _runtime.RunOnUiThread(() =>
+                var mutationOutcome = _runtime.RunOnUiThreadTracked(() =>
                 {
+                    if (expectedRhinoSerial.HasValue)
+                    {
+                        var actualSerial = _runtime.GetActiveRhinoDocSerialOnUiThread();
+                        if (actualSerial != expectedRhinoSerial.Value)
+                        {
+                            return new EditMutationUiResult(409, "rhino_doc_serial_mismatch",
+                                $"Request rhino_doc_serial {expectedRhinoSerial.Value} does not match active RhinoDoc serial {actualSerial}.",
+                                "Refresh rhino_sessions / gh2_status and rebind before retrying.",
+                                false, false, 0L, new Dictionary<string, string>(), -1, true);
+                        }
+                    }
+
                     var doc = _runtime.ResolveDocumentOnUiThread(docIdStr, out var errCode, out var errMsg);
                     if (doc == null)
                     {
@@ -1348,8 +1536,10 @@ namespace Rook.Gh2
                             "Refresh gh2_snapshot to obtain the latest epoch.", false, false, curEpoch, new Dictionary<string, string>(), -1, true);
                     }
 
-                    // Phase 1: Zero-mutation pre-validation of all ops
+                    // Phase 1: Zero-mutation pre-validation of all ops with cumulative batch state tracking
                     var tempIds = new HashSet<string>(StringComparer.Ordinal);
+                    var simListens = new Dictionary<string, SimListenState>(StringComparer.Ordinal);
+                    var simShouts = new Dictionary<string, SimShoutState>(StringComparer.Ordinal);
                     for (var i = 0; i < opElements.Count; i++)
                     {
                         var opItem = opElements[i];
@@ -1374,10 +1564,17 @@ namespace Rook.Gh2
                             }
                             case "remove_object":
                             {
-                                if (ResolveObjRef(doc, GetString(opItem, "object_id"), tempIds) == null && !tempIds.Contains(GetString(opItem, "object_id") ?? ""))
+                                var target = GetString(opItem, "object_id");
+                                if (ResolveObjRef(doc, target, tempIds) == null && !tempIds.Contains(target ?? ""))
                                 {
-                                    return new EditMutationUiResult(404, "object_not_found", $"op[{i}] remove_object: object_id '{GetString(opItem, "object_id")}' not found.",
+                                    return new EditMutationUiResult(404, "object_not_found", $"op[{i}] remove_object: object_id '{target}' not found.",
                                         "Check object_id via gh2_snapshot.", false, false, curEpoch, new Dictionary<string, string>(), i, true);
+                                }
+                                if (!string.IsNullOrWhiteSpace(target))
+                                {
+                                    var norm = NormSimTargetKey(target);
+                                    simListens.Remove(norm);
+                                    simShouts.Remove(norm);
                                 }
                                 break;
                             }
@@ -1471,11 +1668,20 @@ namespace Rook.Gh2
                                         "Specify slot='A', 'B', 'C', or 'D' alongside path.", false, false, curEpoch, new Dictionary<string, string>(), i, true);
                                 }
 
-                                var listenPolicyErr = ValidateEffectiveListenPolicy(doc, existingListen, opItem, listenSlot, hasSlot, depPath, i, curEpoch);
+                                var normKey = NormSimTargetKey(target);
+                                if (!simListens.TryGetValue(normKey, out var baseListen))
+                                {
+                                    baseListen = existingListen != null
+                                        ? new SimListenState(existingListen.DependencyIndex, existingListen.DependencyA, existingListen.DependencyB, existingListen.DependencyC, existingListen.DependencyD)
+                                        : new SimListenState(Listen.Dependency.Local, null, null, null, null);
+                                }
+
+                                var listenPolicyErr = ValidateEffectiveListenPolicy(doc, baseListen, opItem, listenSlot, hasSlot, depPath, i, curEpoch, out var nextSimListen);
                                 if (listenPolicyErr != null)
                                 {
                                     return listenPolicyErr;
                                 }
+                                simListens[normKey] = nextSimListen;
                                 break;
                             }
                             case "configure_shout":
@@ -1502,9 +1708,17 @@ namespace Rook.Gh2
                                     }
                                     existingShout = sObj;
                                 }
+                                var normKey = NormSimTargetKey(target);
+                                if (!simShouts.TryGetValue(normKey, out var baseShout))
+                                {
+                                    baseShout = existingShout != null
+                                        ? new SimShoutState(existingShout.StreamData, existingShout.StreamPath ?? "", existingShout.StreamBackup)
+                                        : new SimShoutState(false, "", false);
+                                }
                                 var hasStreamPathProp = opItem.TryGetProperty("stream_path", out var spElProp) && spElProp.ValueKind == JsonValueKind.String;
-                                var effectiveStreamData = GetBool(opItem, "stream_data") ?? existingShout?.StreamData ?? false;
-                                var effectiveStreamPath = hasStreamPathProp ? (spElProp.GetString() ?? "") : (existingShout?.StreamPath ?? "");
+                                var effectiveStreamData = GetBool(opItem, "stream_data") ?? baseShout.StreamData;
+                                var effectiveStreamPath = hasStreamPathProp ? (spElProp.GetString() ?? "") : baseShout.StreamPath;
+                                var effectiveStreamBackup = GetBool(opItem, "stream_backup") ?? baseShout.StreamBackup;
                                 if (!string.IsNullOrWhiteSpace(effectiveStreamPath) && (hasStreamPathProp || effectiveStreamData))
                                 {
                                     if (_policy.IsProtectedInternalWritePath(effectiveStreamPath, out var reason))
@@ -1521,6 +1735,7 @@ namespace Rook.Gh2
                                             "Choose a stream_path within configured trusted roots.", false, false, curEpoch, new Dictionary<string, string>(), i, true);
                                     }
                                 }
+                                simShouts[normKey] = new SimShoutState(effectiveStreamData, effectiveStreamPath, effectiveStreamBackup);
                                 break;
                             }
                             default:
@@ -1536,9 +1751,10 @@ namespace Rook.Gh2
                     var createdByTemp = new Dictionary<string, IDocumentObject>(StringComparer.Ordinal);
                     var createdIds = new Dictionary<string, string>(StringComparer.Ordinal);
                     var rollbacks = new List<SysAction>();
-                    var listenDeltas = new List<ListenSlotDelta>();
                     var al = new ActionList();
 
+                    var scopeExited = false;
+                    var scopeMutated = false;
                     _runtime.EnterRookMutationScope(doc);
                     int failedIdx = -1;
                     string? failReason = null;
@@ -1590,8 +1806,19 @@ namespace Rook.Gh2
                                     var ownedParams = CollectParameterIds(obj);
                                     var incidentWires = doc.Objects.AllWires
                                         .Where(w => ownedParams.Contains(w.Source) || ownedParams.Contains(w.Target))
-                                        .Select(w => (Source: FindParameterById(doc, w.Source), Target: FindParameterById(doc, w.Target)))
+                                        .Select(w =>
+                                        {
+                                            var src = FindParameterById(doc, w.Source);
+                                            var dst = FindParameterById(doc, w.Target);
+                                            var srcIdx = src != null ? src.Outputs.IndexOf(w.Target) : -1;
+                                            var dstIdx = dst != null ? dst.Inputs.IndexOf(w.Source) : -1;
+                                            return (Source: src, Target: dst, SourceIdx: srcIdx, TargetIdx: dstIdx);
+                                        })
                                         .Where(w => w.Source != null && w.Target != null)
+                                        .OrderBy(w => w.Target!.InstanceId)
+                                        .ThenBy(w => w.TargetIdx)
+                                        .ThenBy(w => w.Source!.InstanceId)
+                                        .ThenBy(w => w.SourceIdx)
                                         .ToList();
 
                                     rollbacks.Add(() =>
@@ -1605,7 +1832,9 @@ namespace Rook.Gh2
                                         {
                                             if (w.Source!.Outputs.IndexOf(w.Target!.InstanceId) < 0)
                                             {
-                                                Connections.Connect(w.Source, w.Target, new ActionList());
+                                                var sIdx = w.SourceIdx >= 0 ? Math.Min(w.SourceIdx, w.Source.Outputs.Count) : w.Source.Outputs.Count;
+                                                var tIdx = w.TargetIdx >= 0 ? Math.Min(w.TargetIdx, w.Target.Inputs.Count) : w.Target.Inputs.Count;
+                                                Connections.Connect(w.Source, w.Target, sIdx, tIdx, new ActionList());
                                             }
                                         }
                                     });
@@ -1634,10 +1863,17 @@ namespace Rook.Gh2
                                 {
                                     var srcParam = ResolveParam(doc, createdByTemp, GetString(opItem, "source_object_id")!, opItem, "source_param", false);
                                     var dstParam = ResolveParam(doc, createdByTemp, GetString(opItem, "target_object_id")!, opItem, "target_param", true);
-                                    var wasConnected = srcParam.Outputs.IndexOf(dstParam.InstanceId) >= 0;
+                                    var priorSrcIdx = srcParam.Outputs.IndexOf(dstParam.InstanceId);
+                                    var priorDstIdx = dstParam.Inputs.IndexOf(srcParam.InstanceId);
+                                    var wasConnected = priorSrcIdx >= 0;
                                     if (wasConnected)
                                     {
-                                        rollbacks.Add(() => Connections.Connect(srcParam, dstParam, new ActionList()));
+                                        rollbacks.Add(() =>
+                                        {
+                                            var sIdx = priorSrcIdx >= 0 ? Math.Min(priorSrcIdx, srcParam.Outputs.Count) : srcParam.Outputs.Count;
+                                            var tIdx = priorDstIdx >= 0 ? Math.Min(priorDstIdx, dstParam.Inputs.Count) : dstParam.Inputs.Count;
+                                            Connections.Connect(srcParam, dstParam, sIdx, tIdx, new ActionList());
+                                        });
                                         var disconnected = Connections.Disconnect(srcParam, dstParam, al);
                                         if (!disconnected)
                                         {
@@ -1651,14 +1887,14 @@ namespace Rook.Gh2
                                 {
                                     var obj = ResolveObject(doc, GetString(opItem, "object_id")!, createdByTemp) as NumberSliderObject
                                         ?? throw new InvalidOperationException("Target is not a NumberSliderObject.");
-                                    var priorValue = obj.InternalSlider.Values.Average;
+                                    var priorValues = obj.InternalSlider.Values.Values.ToArray();
                                     var nextValue = Convert.ToDecimal(GetDouble(opItem, "value")!.Value);
                                     var lim = obj.InternalSlider.Limits;
                                     if ((lim.HasLowerLimit && nextValue < lim.Lower) || (lim.HasUpperLimit && nextValue > lim.Upper))
                                     {
                                         throw new ArgumentOutOfRangeException("value", $"Slider value {nextValue} is outside [{lim.Lower}, {lim.Upper}].");
                                     }
-                                    rollbacks.Add(() => obj.InternalSlider.Values.Assign(priorValue));
+                                    rollbacks.Add(() => obj.InternalSlider.Values.Assign(priorValues));
                                     al.Add(CreateSliderNumberUndoAction(obj));
                                     obj.InternalSlider.Values.Assign(nextValue);
                                     break;
@@ -1719,6 +1955,13 @@ namespace Rook.Gh2
                                     var priorB = obj.DependencyB;
                                     var priorC = obj.DependencyC;
                                     var priorD = obj.DependencyD;
+
+                                    var priorNode = GrasshopperIO.DataBase.Node.Create("obj", obj);
+                                    var priorBytes = GrasshopperIO.IO.WriteNodeToByteArray(priorNode, "ListenPrior");
+                                    var priorReader = GrasshopperIO.IO.ReadNodeFromByteArray(priorBytes, "ListenPrior");
+                                    var priorClone = priorReader.Storable<IDocumentObject>("obj")
+                                        ?? throw new InvalidOperationException("Failed to snapshot Listen object for persistent undo.");
+
                                     rollbacks.Add(() =>
                                     {
                                         obj.UserName = priorName;
@@ -1732,12 +1975,8 @@ namespace Rook.Gh2
 
                                     if (opItem.TryGetProperty("user_name", out _))
                                     {
-                                        var ra = new RenameAction(obj);
-                                        al.Add(ra);
                                         obj.UserName = GetString(opItem, "user_name") ?? "";
                                     }
-
-                                    al.Add(new PropertyAction(obj, nameof(Listen.DependencyIndex), Effects.ExpireSolution | Effects.InvalidateSolution, false));
 
                                     TryParseListenDependency(opItem, out var dep, out var hasSlot);
                                     var depPath = GetString(opItem, "path");
@@ -1760,10 +1999,6 @@ namespace Rook.Gh2
                                         {
                                             obj.DependencyIndex = dep;
                                         }
-                                        listenDeltas.Add(new ListenSlotDelta(
-                                            obj.InstanceId,
-                                            priorA, priorB, priorC, priorD,
-                                            obj.DependencyA, obj.DependencyB, obj.DependencyC, obj.DependencyD));
                                     }
                                     else if (hasSlot)
                                     {
@@ -1771,6 +2006,7 @@ namespace Rook.Gh2
                                     }
 
                                     obj.Expire();
+                                    al.Add(new ReplaceObjectAction(priorClone, obj));
                                     break;
                                 }
 
@@ -1827,12 +2063,14 @@ namespace Rook.Gh2
                         if (opElements.Count > 0)
                         {
                             doc.Undo.Do(new VerbNoun("Rook", "EditBatch"), al);
-                            if (listenDeltas.Count > 0)
-                            {
-                                _runtime.RegisterListenSlotDeltas(doc, doc.Undo.FirstUndo?.Record, listenDeltas);
-                            }
                         }
                         failedIdx = -1;
+                        scopeMutated = opElements.Count > 0;
+                        var lastRecord = doc.Undo.FirstUndo?.Record;
+                        var undoMerged = opElements.Count > 0 && _runtime.WasRecordMerged(doc, lastRecord);
+                        var newEpoch = _runtime.ExitRookMutationScope(doc, mutated: scopeMutated);
+                        scopeExited = true;
+                        return new EditMutationUiResult(200, "", "", "", scopeMutated, undoMerged, newEpoch, createdIds, -1, true);
                     }
                     catch (Exception ex)
                     {
@@ -1852,24 +2090,44 @@ namespace Rook.Gh2
 
                         var postFailFingerprint = CaptureGraphFingerprint(doc);
                         var rollbackVerified = rollbackOk && string.Equals(preFingerprint, postFailFingerprint, StringComparison.Ordinal);
-                        var epochAfterFail = _runtime.ExitRookMutationScope(doc, mutated: !rollbackVerified);
+                        scopeMutated = !rollbackVerified;
+                        var epochAfterFail = _runtime.ExitRookMutationScope(doc, mutated: scopeMutated);
+                        scopeExited = true;
                         return new EditMutationUiResult(
                             422,
                             rollbackVerified ? "edit_batch_aborted_rolled_back" : "edit_rollback_incomplete",
                             $"op[{failedIdx}] failed: {failReason}",
                             rollbackVerified ? "Fix the failing op parameters and retry." : "Inspect gh2_snapshot before continuing.",
-                            !rollbackVerified,
+                            scopeMutated,
                             false,
                             epochAfterFail,
                             createdIds,
                             failedIdx,
                             rollbackVerified);
                     }
-
-                    var lastRecord = doc.Undo.FirstUndo?.Record;
-                    var undoMerged = opElements.Count > 0 && _runtime.WasRecordMerged(doc, lastRecord);
-                    var newEpoch = _runtime.ExitRookMutationScope(doc, mutated: opElements.Count > 0);
-                    return new EditMutationUiResult(200, "", "", "", opElements.Count > 0, undoMerged, newEpoch, createdIds, -1, true);
+                    finally
+                    {
+                        if (!scopeExited)
+                        {
+                            _runtime.ExitRookMutationScope(doc, mutated: true);
+                        }
+                    }
+                },
+                onLateComplete: (lateOutcome, lateEx) =>
+                {
+                    if (lateEx != null || lateOutcome == null)
+                    {
+                        _ops.Complete(opRecord!.OperationId, "failed", false, message: lateEx?.Message ?? "Late UI edit dispatch failed.");
+                    }
+                    else if (lateOutcome.Status != 200)
+                    {
+                        _ops.Complete(opRecord!.OperationId, "failed", lateOutcome.Changed, message: lateOutcome.ErrMsg);
+                    }
+                    else
+                    {
+                        _ops.Complete(opRecord!.OperationId, "completed", lateOutcome.Changed, "late_ui_settled_unsolved",
+                            "Late UI edit finished after HTTP timeout; inspect gh2_snapshot before solving.");
+                    }
                 });
 
                 if (mutationOutcome.Status != 200)
@@ -1905,6 +2163,13 @@ namespace Rook.Gh2
                         undoMergedWithPrior = mutationOutcome.UndoMerged,
                         solveState = "not_requested",
                     });
+                }
+
+                var solvePolicyErr = ValidateDocumentTargetsBeforeSolve(targetDoc, mutationOutcome.Epoch, opRecord!.OperationId, changed: mutationOutcome.Changed);
+                if (solvePolicyErr != null)
+                {
+                    _ops.Complete(opRecord.OperationId, "failed", mutationOutcome.Changed, "policy_blocked", "Solve blocked by effective target policy.");
+                    return solvePolicyErr;
                 }
 
                 var settlement = _runtime.ExecuteSolveAndWait(
@@ -1943,6 +2208,17 @@ namespace Rook.Gh2
                     errorMessage = settlement.ErrorMessage,
                 });
             }
+            catch (UiDispatchInProgressException uiEx)
+            {
+                _ops.MarkTimedOutCancelling(opRecord!.OperationId, false, uiEx.Message, state: "timed_out_running");
+                return Gh2Responses.ErrorIndeterminateChange(
+                    504,
+                    "ui_dispatch_in_progress",
+                    uiEx.Message,
+                    "Poll gh2_status(operation_id=...) and gh2_snapshot before retrying.",
+                    operationId: opRecord.OperationId,
+                    details: new { uiDispatchInProgress = true, timedOut = true });
+            }
             catch (Exception ex)
             {
                 _ops.Complete(opRecord!.OperationId, "failed", editCommitted, message: ex.Message);
@@ -1950,7 +2226,7 @@ namespace Rook.Gh2
             }
         }
 
-        private Gh2Result HandleUndo(JsonElement req)
+        private Gh2Result HandleUndo(JsonElement req, uint? expectedRhinoSerial)
         {
             var docIdStr = GetString(req, "doc_identity");
             if (string.IsNullOrWhiteSpace(docIdStr) || !Guid.TryParse(docIdStr, out var parsedDocId))
@@ -1978,10 +2254,23 @@ namespace Rook.Gh2
             }
 
             Document? targetDoc = null;
+            bool undoCommitted = false;
             try
             {
-                var undoRes = _runtime.RunOnUiThread(() =>
+                var undoRes = _runtime.RunOnUiThreadTracked(() =>
                 {
+                    if (expectedRhinoSerial.HasValue)
+                    {
+                        var actualSerial = _runtime.GetActiveRhinoDocSerialOnUiThread();
+                        if (actualSerial != expectedRhinoSerial.Value)
+                        {
+                            return new UndoUiResult(409, "rhino_doc_serial_mismatch",
+                                $"Request rhino_doc_serial {expectedRhinoSerial.Value} does not match active RhinoDoc serial {actualSerial}.",
+                                "Refresh rhino_sessions / gh2_status and rebind before retrying.",
+                                null, new List<string>(), 0, 0, 0L, false);
+                        }
+                    }
+
                     var doc = _runtime.ResolveDocumentOnUiThread(docIdStr, out var errCode, out var errMsg);
                     if (doc == null)
                     {
@@ -2010,6 +2299,7 @@ namespace Rook.Gh2
                     var preDepth = doc.Undo.CentralUndoSequence.Count();
 
                     var scopeExited = false;
+                    var applied = false;
                     _runtime.EnterRookMutationScope(doc);
                     try
                     {
@@ -2021,24 +2311,35 @@ namespace Rook.Gh2
                         {
                             doc.Undo.Redo();
                         }
-                    }
-                    catch
-                    {
-                        _runtime.ExitRookMutationScope(doc, mutated: false);
+                        applied = true;
+                        var postDepth = doc.Undo.CentralUndoSequence.Count();
+                        var newEpoch = _runtime.ExitRookMutationScope(doc, mutated: true);
                         scopeExited = true;
-                        throw;
+                        return new UndoUiResult(200, "", "", "", recName, assocIds, preDepth, postDepth, newEpoch, mergedDetected);
                     }
                     finally
                     {
                         if (!scopeExited)
                         {
-                            // Exit cleanly below after reading postDepth
+                            _runtime.ExitRookMutationScope(doc, mutated: applied);
                         }
                     }
-
-                    var postDepth = doc.Undo.CentralUndoSequence.Count();
-                    var newEpoch = _runtime.ExitRookMutationScope(doc, mutated: true);
-                    return new UndoUiResult(200, "", "", "", recName, assocIds, preDepth, postDepth, newEpoch, mergedDetected);
+                },
+                onLateComplete: (lateRes, lateEx) =>
+                {
+                    if (lateEx != null || lateRes == null)
+                    {
+                        _ops.Complete(opRecord!.OperationId, "failed", false, message: lateEx?.Message ?? "Late UI undo dispatch failed.");
+                    }
+                    else if (lateRes.Status != 200)
+                    {
+                        _ops.Complete(opRecord!.OperationId, "completed", false, message: lateRes.ErrMsg);
+                    }
+                    else
+                    {
+                        _ops.Complete(opRecord!.OperationId, "completed", true, "late_ui_settled_unsolved",
+                            "Late UI undo/redo finished after HTTP timeout; inspect gh2_snapshot before solving.");
+                    }
                 });
 
                 if (undoRes.Status != 200)
@@ -2047,9 +2348,17 @@ namespace Rook.Gh2
                     return Gh2Responses.Error(undoRes.Status, undoRes.ErrCode, undoRes.ErrMsg, undoRes.Next, changed: false, operationId: opRecord.OperationId);
                 }
 
+                undoCommitted = true;
                 SolveSettlementResult? settlement = null;
                 if (solve && targetDoc != null)
                 {
+                    var solvePolicyErr = ValidateDocumentTargetsBeforeSolve(targetDoc, undoRes.Epoch, opRecord!.OperationId, changed: true);
+                    if (solvePolicyErr != null)
+                    {
+                        _ops.Complete(opRecord.OperationId, "failed", true, "policy_blocked", "Solve blocked by effective target policy.");
+                        return solvePolicyErr;
+                    }
+
                     settlement = _runtime.ExecuteSolveAndWait(
                         targetDoc,
                         opRecord!,
@@ -2087,14 +2396,26 @@ namespace Rook.Gh2
                     solutionId = settlement?.SolutionId,
                 });
             }
+            catch (UiDispatchInProgressException uiEx)
+            {
+                _ops.MarkTimedOutCancelling(opRecord!.OperationId, false, uiEx.Message, state: "timed_out_running");
+                return Gh2Responses.ErrorIndeterminateChange(
+                    504,
+                    "ui_dispatch_in_progress",
+                    uiEx.Message,
+                    "Poll gh2_status(operation_id=...) and gh2_snapshot before retrying.",
+                    operationId: opRecord.OperationId,
+                    details: new { uiDispatchInProgress = true, timedOut = true });
+            }
             catch (Exception ex)
             {
-                _ops.Complete(opRecord!.OperationId, "failed", false, message: ex.Message);
-                return Gh2Responses.Error(500, "undo_failed", ex.Message, "Inspect gh2_status and gh2_snapshot.", operationId: opRecord.OperationId);
+                _ops.Complete(opRecord!.OperationId, "failed", undoCommitted, message: ex.Message);
+                return Gh2Responses.Error(500, "undo_failed", ex.Message, "Inspect gh2_status and gh2_snapshot.",
+                    changed: undoCommitted, operationId: opRecord.OperationId);
             }
         }
 
-        private Gh2Result HandleCreateScript(JsonElement req)
+        private Gh2Result HandleCreateScript(JsonElement req, int maxCapacityBytes, uint? expectedRhinoSerial)
         {
             var docIdStr = GetString(req, "doc_identity");
             if (string.IsNullOrWhiteSpace(docIdStr) || !Guid.TryParse(docIdStr, out var parsedDocId))
@@ -2138,8 +2459,20 @@ namespace Rook.Gh2
             bool scriptCommitted = false;
             try
             {
-                var createRes = _runtime.RunOnUiThread(() =>
+                var createRes = _runtime.RunOnUiThreadTracked(() =>
                 {
+                    if (expectedRhinoSerial.HasValue)
+                    {
+                        var actualSerial = _runtime.GetActiveRhinoDocSerialOnUiThread();
+                        if (actualSerial != expectedRhinoSerial.Value)
+                        {
+                            return new CreateScriptUiResult(409, "rhino_doc_serial_mismatch",
+                                $"Request rhino_doc_serial {expectedRhinoSerial.Value} does not match active RhinoDoc serial {actualSerial}.",
+                                "Refresh rhino_sessions / gh2_status and rebind before retrying.",
+                                "", "", 0L, false, new List<object>(), new List<object>());
+                        }
+                    }
+
                     var doc = _runtime.ResolveDocumentOnUiThread(docIdStr, out var errCode, out var errMsg);
                     if (doc == null)
                     {
@@ -2163,6 +2496,7 @@ namespace Rook.Gh2
 
                     var dropped = false;
                     var undoCommitted = false;
+                    var scopeExited = false;
                     _runtime.EnterRookMutationScope(doc);
                     try
                     {
@@ -2215,13 +2549,22 @@ namespace Rook.Gh2
                             .ToList();
                         var consoleOutId = comp.Parameters.OutputCount > 0 ? comp.Parameters.Output(0).InstanceId.ToString("D") : "";
                         var nextEpoch = _runtime.ExitRookMutationScope(doc, mutated: true);
+                        scopeExited = true;
 
                         return new CreateScriptUiResult(200, "", "", "", comp.InstanceId.ToString("D"), consoleOutId, nextEpoch, true, inList, outList);
                     }
                     catch (Exception ex)
                     {
-                        var compensated = !dropped || undoCommitted;
-                        if (dropped && !undoCommitted)
+                        bool compensated;
+                        if (undoCommitted)
+                        {
+                            compensated = false;
+                        }
+                        else if (!dropped)
+                        {
+                            compensated = true;
+                        }
+                        else
                         {
                             try
                             {
@@ -2234,9 +2577,34 @@ namespace Rook.Gh2
                             }
                         }
 
-                        var failEpoch = _runtime.ExitRookMutationScope(doc, mutated: !compensated);
+                        var persisted = dropped && !compensated;
+                        var failEpoch = _runtime.ExitRookMutationScope(doc, mutated: persisted);
+                        scopeExited = true;
                         return new CreateScriptUiResult(500, "create_script_failed", ex.Message, "Check RunScript pins and retry.",
-                            dropped && !compensated ? comp.InstanceId.ToString("D") : "", "", failEpoch, !compensated, new List<object>(), new List<object>());
+                            persisted ? comp.InstanceId.ToString("D") : "", "", failEpoch, persisted, new List<object>(), new List<object>());
+                    }
+                    finally
+                    {
+                        if (!scopeExited)
+                        {
+                            _runtime.ExitRookMutationScope(doc, mutated: dropped || undoCommitted);
+                        }
+                    }
+                },
+                onLateComplete: (lateRes, lateEx) =>
+                {
+                    if (lateEx != null || lateRes == null)
+                    {
+                        _ops.Complete(opRecord!.OperationId, "failed", false, message: lateEx?.Message ?? "Late create_script UI dispatch failed.");
+                    }
+                    else if (lateRes.Status != 200)
+                    {
+                        _ops.Complete(opRecord!.OperationId, "failed", lateRes.Changed, message: lateRes.ErrMsg);
+                    }
+                    else
+                    {
+                        _ops.Complete(opRecord!.OperationId, "completed", true, "late_ui_settled_unsolved",
+                            $"Late create_script finished ({lateRes.ObjectId}); inspect gh2_snapshot.", extra: new { objectId = lateRes.ObjectId });
                     }
                 });
 
@@ -2244,13 +2612,23 @@ namespace Rook.Gh2
                 {
                     _ops.Complete(opRecord!.OperationId, "failed", createRes.Changed, message: createRes.ErrMsg);
                     return Gh2Responses.Error(createRes.Status, createRes.ErrCode, createRes.ErrMsg, createRes.Next,
-                        changed: createRes.Changed, operationId: opRecord.OperationId);
+                        changed: createRes.Changed, operationId: opRecord.OperationId,
+                        details: !string.IsNullOrWhiteSpace(createRes.ObjectId)
+                            ? new { objectId = createRes.ObjectId, epoch = createRes.Epoch }
+                            : null);
                 }
 
                 scriptCommitted = true;
                 SolveSettlementResult? settlement = null;
                 if (solve && targetDoc != null)
                 {
+                    var solvePolicyErr = ValidateDocumentTargetsBeforeSolve(targetDoc, createRes.Epoch, opRecord!.OperationId, changed: true);
+                    if (solvePolicyErr != null)
+                    {
+                        _ops.Complete(opRecord.OperationId, "failed", true, "policy_blocked", "Solve blocked by effective target policy.");
+                        return solvePolicyErr;
+                    }
+
                     settlement = _runtime.ExecuteSolveAndWait(
                         targetDoc,
                         opRecord!,
@@ -2272,7 +2650,8 @@ namespace Rook.Gh2
                 }
 
                 _ops.Complete(opRecord!.OperationId, "completed", true, settlement?.SolveState ?? "not_requested");
-                return Gh2Responses.Ok(new
+                var effectiveMax = Math.Min(Gh2Responses.MaxAllowedBytes, maxCapacityBytes > 0 ? maxCapacityBytes : Gh2Responses.MaxAllowedBytes);
+                var fullCreateRes = Gh2Responses.Ok(new
                 {
                     docIdentity = parsedDocId.ToString("D"),
                     objectId = createRes.ObjectId,
@@ -2286,6 +2665,36 @@ namespace Rook.Gh2
                     solveState = settlement?.SolveState ?? "not_requested",
                     solutionId = settlement?.SolutionId,
                 });
+                if (Gh2Json.Utf8ByteCount(fullCreateRes.ResponseJson) <= effectiveMax)
+                {
+                    return fullCreateRes;
+                }
+
+                return Gh2Responses.Ok(new
+                {
+                    docIdentity = parsedDocId.ToString("D"),
+                    objectId = createRes.ObjectId,
+                    consoleOutputId = createRes.ConsoleOutId,
+                    epoch = settlement?.PostEpoch ?? createRes.Epoch,
+                    operationId = opRecord.OperationId,
+                    changed = true,
+                    pinsOmitted = true,
+                    inputCount = createRes.InPins.Count,
+                    outputCount = createRes.OutPins.Count,
+                    solveState = settlement?.SolveState ?? "not_requested",
+                    solutionId = settlement?.SolutionId,
+                });
+            }
+            catch (UiDispatchInProgressException uiEx)
+            {
+                _ops.MarkTimedOutCancelling(opRecord!.OperationId, false, uiEx.Message, state: "timed_out_running");
+                return Gh2Responses.ErrorIndeterminateChange(
+                    504,
+                    "ui_dispatch_in_progress",
+                    uiEx.Message,
+                    "Poll gh2_status(operation_id=...) and gh2_snapshot before retrying.",
+                    operationId: opRecord.OperationId,
+                    details: new { uiDispatchInProgress = true, timedOut = true });
             }
             catch (Exception ex)
             {
@@ -2295,14 +2704,25 @@ namespace Rook.Gh2
             }
         }
 
-        private static void CloseOpenedDocs(IEnumerable<Document> docs, Gh2RuntimeService runtime)
+        private static (int ClosedCount, List<string> Errors) CloseOpenedDocs(IEnumerable<Document> docs, Gh2RuntimeService runtime)
         {
+            var closedCount = 0;
+            var errors = new List<string>();
             foreach (var d in docs)
             {
                 try { runtime.UntrackDocument(d.Identity); } catch { }
-                try { d.Unmodify(); } catch { }
-                try { d.Close(); } catch { }
+                try
+                {
+                    d.Unmodify();
+                    d.Close();
+                    closedCount++;
+                }
+                catch (Exception ex)
+                {
+                    errors.Add($"{d.Identity:D}: {ex.Message}");
+                }
             }
+            return (closedCount, errors);
         }
 
         private static Gh2Result EpochMismatch(Guid docId, long expected, long current) =>
@@ -2561,7 +2981,14 @@ namespace Rook.Gh2
                   .Append(',').Append(obj.Attributes.Pivot.Y.ToString("R", CultureInfo.InvariantCulture));
                 if (obj is NumberSliderObject sl)
                 {
-                    sb.Append("|V=").Append(sl.InternalSlider.Values.Average.ToString(CultureInfo.InvariantCulture));
+                    var lim = sl.InternalSlider.Limits;
+                    sb.Append("|SL=[").Append(lim.HasLowerLimit ? lim.Lower.ToString(CultureInfo.InvariantCulture) : "")
+                      .Append(',').Append(lim.HasUpperLimit ? lim.Upper.ToString(CultureInfo.InvariantCulture) : "")
+                      .Append("]:");
+                    foreach (var v in sl.InternalSlider.Values.Values)
+                    {
+                        sb.Append(v.ToString(CultureInfo.InvariantCulture)).Append(';');
+                    }
                 }
                 else if (obj is Listen li)
                 {
@@ -2577,28 +3004,55 @@ namespace Rook.Gh2
                 }
                 sb.Append('\n');
             }
-            foreach (var w in doc.Objects.AllWires.OrderBy(w => w.Source).ThenBy(w => w.Target))
+
+            static IEnumerable<IParameter> EnumerateAllParams(Document d)
             {
-                sb.Append("W:").Append(w.Source.ToString("N")).Append("->").Append(w.Target.ToString("N")).Append('\n');
+                foreach (var obj in d.Objects.Forwards)
+                {
+                    if (obj is IParameter p) yield return p;
+                    else if (obj is Component c)
+                    {
+                        foreach (var inp in c.Parameters.Inputs) yield return inp;
+                        foreach (var outp in c.Parameters.Outputs) yield return outp;
+                    }
+                }
+            }
+
+            foreach (var prm in EnumerateAllParams(doc).OrderBy(p => p.InstanceId))
+            {
+                sb.Append("P:").Append(prm.InstanceId.ToString("N")).Append("|IN=");
+                for (var idx = 0; idx < prm.Inputs.Count; idx++)
+                {
+                    if (idx > 0) sb.Append(',');
+                    sb.Append(prm.Inputs[idx].ToString("N"));
+                }
+                sb.Append("|OUT=");
+                for (var idx = 0; idx < prm.Outputs.Count; idx++)
+                {
+                    if (idx > 0) sb.Append(',');
+                    sb.Append(prm.Outputs[idx].ToString("N"));
+                }
+                sb.Append('\n');
             }
             return Gh2Json.ComputeSha256Hex(sb.ToString());
         }
 
         private EditMutationUiResult? ValidateEffectiveListenPolicy(
             Document doc,
-            Listen? existingListen,
+            SimListenState currentState,
             JsonElement opItem,
             Listen.Dependency dep,
             bool hasSlot,
             string? depPath,
             int opIdx,
-            long curEpoch)
+            long curEpoch,
+            out SimListenState updatedState)
         {
-            var nextIdx = existingListen?.DependencyIndex ?? Listen.Dependency.Local;
-            var nextA = existingListen?.DependencyA;
-            var nextB = existingListen?.DependencyB;
-            var nextC = existingListen?.DependencyC;
-            var nextD = existingListen?.DependencyD;
+            var nextIdx = currentState.Index;
+            var nextA = currentState.A;
+            var nextB = currentState.B;
+            var nextC = currentState.C;
+            var nextD = currentState.D;
 
             if (!string.IsNullOrWhiteSpace(depPath))
             {
@@ -2625,12 +3079,33 @@ namespace Rook.Gh2
                 nextIdx = dep;
             }
 
-            AbsRelPaths? activePaths = nextIdx switch
+            updatedState = new SimListenState(nextIdx, nextA, nextB, nextC, nextD);
+            var err = ValidateListenStateAgainstPolicy(
+                doc,
+                updatedState,
+                explicitFallbackTarget: !string.IsNullOrWhiteSpace(depPath) ? IoPath.GetFullPath(depPath) : null,
+                opIdx);
+            if (err != null)
             {
-                Listen.Dependency.FileA => nextA,
-                Listen.Dependency.FileB => nextB,
-                Listen.Dependency.FileC => nextC,
-                Listen.Dependency.FileD => nextD,
+                return new EditMutationUiResult(err.Value.Status, err.Value.Code, err.Value.Message, err.Value.NextAction,
+                    false, false, curEpoch, new Dictionary<string, string>(), opIdx, true);
+            }
+
+            return null;
+        }
+
+        private (int Status, string Code, string Message, string NextAction)? ValidateListenStateAgainstPolicy(
+            Document doc,
+            SimListenState state,
+            string? explicitFallbackTarget,
+            int opIdx)
+        {
+            AbsRelPaths? activePaths = state.Index switch
+            {
+                Listen.Dependency.FileA => state.A,
+                Listen.Dependency.FileB => state.B,
+                Listen.Dependency.FileC => state.C,
+                Listen.Dependency.FileD => state.D,
                 _ => null,
             };
 
@@ -2648,9 +3123,9 @@ namespace Rook.Gh2
             var slot = new ListenSlot(ToStoredPath(activePaths.HasAbsolute ? activePaths.Absolute : null), ToStoredPath(activePaths.HasRelative ? activePaths.Relative : null));
             var pred = ProviderPrediction.Predict(slot, realCtx, IoFile.Exists);
             var effectiveTarget = pred.Candidate;
-            if (string.IsNullOrWhiteSpace(effectiveTarget) && !string.IsNullOrWhiteSpace(depPath))
+            if (string.IsNullOrWhiteSpace(effectiveTarget) && !string.IsNullOrWhiteSpace(explicitFallbackTarget))
             {
-                effectiveTarget = IoPath.GetFullPath(depPath);
+                effectiveTarget = explicitFallbackTarget;
             }
 
             if (string.IsNullOrWhiteSpace(effectiveTarget))
@@ -2658,16 +3133,16 @@ namespace Rook.Gh2
                 return null;
             }
 
+            var prefix = opIdx >= 0 ? $"op[{opIdx}] configure_listen" : "Solve Listen target";
             var pathCheck = _policy.CheckPathAgainstPolicy(effectiveTarget, forWrite: false);
             if (!pathCheck.Allowed)
             {
-                return new EditMutationUiResult(403, pathCheck.ErrorCode ?? "path_outside_trusted_roots",
-                    pathCheck.Message ?? $"op[{opIdx}] configure_listen effective provider '{effectiveTarget}' denied by policy.",
-                    "Choose a provider within configured trusted roots.", false, false, curEpoch, new Dictionary<string, string>(), opIdx, true);
+                return (403, pathCheck.ErrorCode ?? "path_outside_trusted_roots",
+                    pathCheck.Message ?? $"{prefix} effective provider '{effectiveTarget}' denied by policy.",
+                    "Choose a provider within configured trusted roots.");
             }
 
-            if (_policy.LoadTrustedRoots().Status == "configured" &&
-                IoFile.Exists(effectiveTarget) &&
+            if (IoFile.Exists(effectiveTarget) &&
                 string.Equals(IoPath.GetExtension(effectiveTarget), ".ghz", StringComparison.OrdinalIgnoreCase))
             {
                 var archiveCheck = _policy.InspectArchiveForOpen(
@@ -2677,13 +3152,142 @@ namespace Rook.Gh2
                     _runtime.IsKnownCatalogId);
                 if (!archiveCheck.Allowed)
                 {
-                    return new EditMutationUiResult(403, archiveCheck.ErrorCode ?? "path_outside_trusted_roots",
-                        archiveCheck.Message ?? $"op[{opIdx}] configure_listen provider failed archive policy check.",
-                        archiveCheck.NextAction ?? "Verify provider archive and trusted roots.", false, false, curEpoch, new Dictionary<string, string>(), opIdx, true);
+                    var isBoundaryErr = archiveCheck.ErrorCode is "path_outside_trusted_roots" or "trusted_roots_malformed" or "trusted_roots_empty";
+                    return (isBoundaryErr ? 403 : 400,
+                        archiveCheck.ErrorCode ?? "open_refused",
+                        archiveCheck.Message ?? $"{prefix} provider failed archive policy check.",
+                        archiveCheck.NextAction ?? "Verify provider archive and trusted roots.");
                 }
             }
 
             return null;
+        }
+
+        private Gh2Result? ValidateDocumentTargetsBeforeSolve(Document doc, long curEpoch, string operationId, bool changed)
+        {
+            var err = _runtime.RunOnUiThread<(int Status, string Code, string Message, string NextAction)?>(() =>
+            {
+                foreach (var obj in doc.Objects.Forwards)
+                {
+                    if (obj.Activity == ObjectActivity.Disabled)
+                    {
+                        continue;
+                    }
+
+                    if (obj is Listen li)
+                    {
+                        var st = new SimListenState(li.DependencyIndex, li.DependencyA, li.DependencyB, li.DependencyC, li.DependencyD);
+                        var lErr = ValidateListenStateAgainstPolicy(doc, st, explicitFallbackTarget: null, opIdx: -1);
+                        if (lErr != null)
+                        {
+                            return lErr;
+                        }
+                    }
+                    else if (obj is Shout sh && sh.StreamData && !string.IsNullOrWhiteSpace(sh.StreamPath))
+                    {
+                        if (_policy.IsProtectedInternalWritePath(sh.StreamPath, out var reason))
+                        {
+                            return (403, "protected_internal_path",
+                                reason ?? $"Shout '{sh.UserName}' stream_path targets a protected internal path.",
+                                "Disable streaming or choose a stream_path outside Rook's internal GH2 data store.");
+                        }
+
+                        var pathCheck = _policy.CheckPathAgainstPolicy(sh.StreamPath, forWrite: true);
+                        if (!pathCheck.Allowed)
+                        {
+                            return (403, pathCheck.ErrorCode ?? "path_outside_trusted_roots",
+                                pathCheck.Message ?? $"Shout '{sh.UserName}' stream_path denied by policy.",
+                                "Disable streaming or choose a stream_path within configured trusted roots.");
+                        }
+                    }
+                }
+                return null;
+            });
+
+            if (err != null)
+            {
+                return Gh2Responses.Error(
+                    err.Value.Status,
+                    err.Value.Code,
+                    err.Value.Message,
+                    err.Value.NextAction,
+                    changed: changed,
+                    operationId: operationId,
+                    details: new { editCommitted = changed, solveBlockedByPolicy = true, epoch = curEpoch });
+            }
+
+            return null;
+        }
+
+        private Gh2Result? VerifyRhinoSerialOnUiThread(uint? expectedRhinoSerial)
+        {
+            if (!expectedRhinoSerial.HasValue)
+            {
+                return null;
+            }
+
+            var actualSerial = _runtime.GetActiveRhinoDocSerialOnUiThread();
+            if (actualSerial != expectedRhinoSerial.Value)
+            {
+                return Gh2Responses.Error(
+                    409,
+                    "rhino_doc_serial_mismatch",
+                    $"Request rhino_doc_serial {expectedRhinoSerial.Value} does not match active RhinoDoc serial {actualSerial}.",
+                    "Refresh rhino_sessions / gh2_status and rebind before retrying.");
+            }
+
+            return null;
+        }
+
+        private static bool TryParseExpectedRhinoDocSerial(JsonElement req, out uint? serial, out Gh2Result? error)
+        {
+            serial = null;
+            error = null;
+
+            bool TryReadUintField(string name, out uint? val, out Gh2Result? fieldErr)
+            {
+                val = null;
+                fieldErr = null;
+                if (req.ValueKind != JsonValueKind.Object || !req.TryGetProperty(name, out var el) || el.ValueKind == JsonValueKind.Null)
+                {
+                    return true;
+                }
+
+                if (el.ValueKind != JsonValueKind.Number || !el.TryGetInt64(out var raw) || raw < 0 || raw > uint.MaxValue)
+                {
+                    fieldErr = Gh2Responses.Error(
+                        400,
+                        "invalid_rhino_doc_serial",
+                        $"Parameter '{name}' must be an integer in [0, {uint.MaxValue}].",
+                        "Pass the numeric RuntimeSerialNumber from rhino_sessions or gh2_status.");
+                    return false;
+                }
+
+                val = (uint)raw;
+                return true;
+            }
+
+            if (!TryReadUintField("rhino_doc_serial", out var s1, out error))
+            {
+                return false;
+            }
+            if (!TryReadUintField("documentSerialNumber", out var s2, out error))
+            {
+                return false;
+            }
+
+            if (s1.HasValue && s2.HasValue && s1.Value != s2.Value)
+            {
+                error = Gh2Responses.Error(
+                    400,
+                    "invalid_rhino_doc_serial",
+                    $"Conflicting rhino_doc_serial ({s1.Value}) and documentSerialNumber ({s2.Value}) values.",
+                    "Supply a single consistent Rhino document serial number.");
+                return false;
+            }
+
+            serial = s1 ?? s2;
+            return true;
         }
 
         private static StoredPath? ToStoredPath(FileSystemPath? fsp)

@@ -14023,6 +14023,10 @@ Exclusions: requires Rhino 9+; specify doc_identity if multiple GH2 documents ar
                         "type": "boolean",
                         "description": "Include wire endpoint pairs (default true on page 0).",
                     },
+                    "wires_only": {
+                        "type": "boolean",
+                        "description": "Omit objects and parameters to return only wire pages when paging large canvases (default false).",
+                    },
                     "include_layout": {
                         "type": "boolean",
                         "description": "Include canvas pivot (x, y) coordinates per object (default false).",
@@ -15398,7 +15402,7 @@ async def _dispatch_gh2_live(
         endpoint,
         method,
         payload,
-        port=selected_port if selected_port is not None else port,
+        port=selected_port,
         timeout=http_timeout,
     )
 

@@ -138,8 +138,10 @@ def get_or_register_project(
     with _registry_lock(data_dir):
         reg = _load_registry_data(reg_path)
 
+        pid_folded = project_id.casefold() if project_id is not None else None
         for entry in reg["projects"]:
-            if project_id is not None and entry.get("project_id") == project_id:
+            entry_pid = entry.get("project_id")
+            if pid_folded is not None and isinstance(entry_pid, str) and entry_pid.casefold() == pid_folded:
                 if entry.get("canonical_key") != root_key:
                     raise ValueError(
                         f"project_id {project_id!r} is already bound to {entry.get('project_root')!r}, not {real_root!r}."
@@ -182,8 +184,10 @@ def lookup_project(
         reg = _load_registry_data(reg_path)
 
     target_key = canonical_path_key(resolve_real_path(project_root)) if project_root is not None else None
+    pid_folded = project_id.casefold() if project_id is not None else None
     for entry in reg["projects"]:
-        if project_id is not None and entry.get("project_id") != project_id:
+        entry_pid = entry.get("project_id")
+        if pid_folded is not None and (not isinstance(entry_pid, str) or entry_pid.casefold() != pid_folded):
             continue
         if target_key is not None and entry.get("canonical_key") != target_key:
             continue

@@ -88,15 +88,15 @@ namespace Rook.Gh2
             }
         }
 
-        public void MarkTimedOutCancelling(string operationId, bool editCommitted, string message)
+        public void MarkTimedOutCancelling(string operationId, bool editCommitted, string message, string state = "timed_out_cancelling")
         {
             lock (_sync)
             {
                 if (_active.TryGetValue(operationId, out var rec))
                 {
-                    rec.State = "timed_out_cancelling";
+                    rec.State = state;
                     rec.EditCommitted = editCommitted;
-                    rec.SolveState = "timed_out_cancelling";
+                    rec.SolveState = state;
                     rec.Message = message;
                     try
                     {

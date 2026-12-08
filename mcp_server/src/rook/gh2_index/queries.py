@@ -101,7 +101,8 @@ def query_project(
     conn = open_db(Path(reg["db_path"]))
     try:
         scan = conn.execute(
-            "SELECT * FROM scans ORDER BY scanned_at DESC, rowid DESC LIMIT 1"
+            "SELECT * FROM scans WHERE project_id = ? ORDER BY scanned_at DESC, rowid DESC LIMIT 1",
+            (reg["project_id"],),
         ).fetchone()
         if scan is None:
             return _refusal(
@@ -113,6 +114,7 @@ def query_project(
         scan_id = scan["scan_id"]
         scan_unlisted = int(scan["unlisted_count"])
         scan_unlisted_reasons = json.loads(scan["unlisted_by_reason_json"])
+        walk_errors_count = int(scan["walk_errors_count"]) if "walk_errors_count" in scan.keys() else 0
         scope = {
             "project_id": scan["project_id"],
             "project_root": scan["project_root"],
@@ -123,13 +125,19 @@ def query_project(
             "version_namespace": scan["version_namespace"],
             "version_namespace_source": scan["version_namespace_source"],
             "known_scope": f"scanned project folder ({scan['total_files_indexed']} of {scan['total_files_found']} .ghz files)",
+            "walk_complete": walk_errors_count == 0,
+            "walk_errors_count": walk_errors_count,
             "outside_consumers_known": False,
             "observed_links_available": False,
         }
         freshness = {
             "scanned_at": scan["scanned_at"],
             "machine": scan["machine"],
-            "changes_since_scan": "unknown unless re-checked",
+            "changes_since_scan": (
+                "unknown unless re-checked"
+                if walk_errors_count == 0
+                else f"unknown unless re-checked (scan had {walk_errors_count} incomplete directory walk error(s))"
+            ),
         }
 
         def wrap(payload: dict[str, Any], page_dropped: int = 0, page_reasons: dict[str, int] | None = None) -> dict[str, Any]:
@@ -293,7 +301,7 @@ def query_project(
                     "user_name": lr["user_name"],
                     "fallback_name": lr["fallback_name"],
                     "cluster_boundary": lr["cluster_boundary"],
-                    "active_slot": int(lr["active_slot"]),
+                    "active_slot": None if lr["active_slot"] is None else int(lr["active_slot"]),
                     "declared_slots": slots_by_listen.get(key, []),
                     "predicted": pred_by_listen.get(key),
                 })
@@ -313,7 +321,7 @@ def query_project(
                     "source_doc": r["source_doc"],
                     "source_index": int(r["source_index"]),
                     "listener_name": r["listener_name"],
-                    "active_slot": int(r["active_slot"]),
+                    "active_slot": None if r["active_slot"] is None else int(r["active_slot"]),
                     "basis": r["basis"],
                     "target_raw_path": r["target_raw_path"],
                     "target_rel_path": r["target_rel_path"],
@@ -514,7 +522,7 @@ def query_project(
                 "source_doc": r["source_doc"],
                 "source_index": int(r["source_index"]),
                 "listener_name": r["listener_name"],
-                "active_slot": int(r["active_slot"]),
+                "active_slot": None if r["active_slot"] is None else int(r["active_slot"]),
                 "match_status": r["match_status"],
             }
             for r in conn.execute(

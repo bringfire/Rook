@@ -223,3 +223,40 @@ def test_rhino9_gh2_domain_not_ready_blocks_operations_but_allows_status(monkeyp
         res_status = asyncio.run(server.call_tool("gh2_status", {}))
         assert not res_status[0].text.startswith("Error: ")
         mock_call.assert_called_once()
+
+
+def test_gh2_preflight_fails_closed_without_discovered_instances(monkeypatch):
+    monkeypatch.setenv("ROOK_MCP_TOOL_PROFILE", "full")
+    monkeypatch.setattr(targeting, "discover_instances", lambda: [])
+    monkeypatch.setattr(bridge, "discover_instances", lambda: [])
+    mock_call = AsyncMock(return_value={"success": True, "data": {}})
+    monkeypatch.setattr(server, "call_rhino", mock_call)
+
+    res = asyncio.run(server.call_tool("gh2_status", {}))
+    assert res[0].text.startswith("Error: ")
+    payload = json.loads(res[0].text[len("Error: "):])
+    assert payload["error"] == "no_rhino_instance"
+
+    empty_err, _, _ = bridge.check_gh2_host_preflight(endpoint="/gh2/status")
+    assert empty_err is not None
+    assert empty_err["success"] is False
+    assert empty_err["data"]["error"] == "rhino_not_connected"
+    assert empty_err["data"]["changed"] is False
+
+    # Also fail closed when discovered instances do not match the requested port
+    inst9 = _rhino9_instance(port=19999)
+    monkeypatch.setattr(targeting, "discover_instances", lambda: [inst9])
+    monkeypatch.setattr(bridge, "discover_instances", lambda: [inst9])
+    err_res, _gen, _port = bridge.check_gh2_host_preflight(endpoint="/gh2/status", port=18888)
+    assert err_res is not None
+    assert err_res["success"] is False
+    assert err_res["data"]["error"] == "gh2_host_not_found"
+    assert err_res["data"]["changed"] is False
+    mock_call.assert_not_called()
+
+
+def test_gh2_snapshot_schema_includes_wires_only(monkeypatch):
+    monkeypatch.setenv("ROOK_MCP_TOOL_PROFILE", "full")
+    tools = {t.name: t for t in asyncio.run(server.list_tools())}
+    props = tools["gh2_snapshot"].inputSchema["properties"]
+    assert props["wires_only"]["type"] == "boolean"

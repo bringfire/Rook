@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -329,55 +330,138 @@ namespace Rook.Gh2.Tests
         }
 
         [Fact]
-        public void PolicyGuard_CheckManifests_ExemptsOnlyMcNeelDevSentinelSameMajor()
+        public void PolicyGuard_CheckManifests_MatchesGh2CoreAndNonCoreRules()
         {
             var mcNeelId = Guid.NewGuid();
             var thirdPartyId = Guid.NewGuid();
+            var missingObjId = Guid.NewGuid();
+            var knownObjId = Guid.NewGuid();
             var loaded = new Dictionary<Guid, LoadedPluginDescriptor>
             {
                 [mcNeelId] = new LoadedPluginDescriptor(mcNeelId, "Display", "9.1.26315.13001", true),
-                [thirdPartyId] = new LoadedPluginDescriptor(thirdPartyId, "ThirdParty", "9.1.26315.13001", false),
+                [thirdPartyId] = new LoadedPluginDescriptor(thirdPartyId, "ThirdParty", "1.9.0.0", false),
             };
+            bool IsKnownCatalogObj(Guid g) => g == knownObjId;
 
-            // McNeel 9.99.9999.9999 sentinel with same major (9) is admitted
-            using (var okDoc = JsonDocument.Parse(JsonSerializer.Serialize(new
+            // Core / McNeel loaded plugin always satisfies PluginRequirement.IsSatisfied
+            using (var coreDoc = JsonDocument.Parse(JsonSerializer.Serialize(new
             {
                 manifests = new
                 {
-                    requirements = new[] { new { id = mcNeelId.ToString("D"), name = "Display", version = "9.99.9999.9999" } },
+                    requirements = new[] { new { id = mcNeelId.ToString("D"), name = "Display", version = "9.99.9999.9999", core = true } },
                 },
             })))
             {
-                Assert.Null(Gh2PolicyGuard.CheckManifests(okDoc.RootElement, loaded));
+                Assert.Null(Gh2PolicyGuard.CheckManifests(coreDoc.RootElement, loaded, IsKnownCatalogObj));
             }
 
-            // Non-McNeel 9.99.9999.9999 is refused
+            // Non-core single-part version "2" parses cleanly and refuses older loaded 1.9.0.0
             using (var tpDoc = JsonDocument.Parse(JsonSerializer.Serialize(new
             {
                 manifests = new
                 {
-                    requirements = new[] { new { id = thirdPartyId.ToString("D"), name = "ThirdParty", version = "9.99.9999.9999" } },
+                    requirements = new[]
+                    {
+                        new
+                        {
+                            id = thirdPartyId.ToString("D"),
+                            name = "ThirdParty",
+                            version = "2",
+                            core = false,
+                            objects = new[] { knownObjId.ToString("D") },
+                        },
+                    },
                 },
             })))
             {
-                var err = Gh2PolicyGuard.CheckManifests(tpDoc.RootElement, loaded);
+                var err = Gh2PolicyGuard.CheckManifests(tpDoc.RootElement, loaded, IsKnownCatalogObj);
                 Assert.NotNull(err);
                 Assert.Equal("incompatible_plugin_version", err.Value.Code);
             }
 
-            // Real newer McNeel minor (9.2.0.0) is still refused
-            using (var newerDoc = JsonDocument.Parse(JsonSerializer.Serialize(new
+            // Non-core plugin with newer version satisfied still refuses unresolved object GUID
+            using (var badObjDoc = JsonDocument.Parse(JsonSerializer.Serialize(new
             {
                 manifests = new
                 {
-                    requirements = new[] { new { id = mcNeelId.ToString("D"), name = "Display", version = "9.2.0.0" } },
+                    requirements = new[]
+                    {
+                        new
+                        {
+                            id = thirdPartyId.ToString("D"),
+                            name = "ThirdParty",
+                            version = "1",
+                            core = false,
+                            objects = new[] { missingObjId.ToString("D") },
+                        },
+                    },
                 },
             })))
             {
-                var err2 = Gh2PolicyGuard.CheckManifests(newerDoc.RootElement, loaded);
-                Assert.NotNull(err2);
-                Assert.Equal("incompatible_plugin_version", err2.Value.Code);
+                var errObj = Gh2PolicyGuard.CheckManifests(badObjDoc.RootElement, loaded, IsKnownCatalogObj);
+                Assert.NotNull(errObj);
+                Assert.Equal("incompatible_plugin_version", errObj.Value.Code);
             }
+        }
+
+        [Fact]
+        public void PolicyGuard_BlocksJunctionIntoInternalDataDir_ForExistingAndMissingTargets()
+        {
+            var dataDir = Path.Combine(_tempRoot, "data_h5");
+            var nestedDir = Path.Combine(dataDir, "nested");
+            Directory.CreateDirectory(nestedDir);
+            File.WriteAllText(Path.Combine(nestedDir, "existing.txt"), "ok");
+
+            var junctionPath = Path.Combine(_tempRoot, "junc_to_data");
+            var psi = new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{junctionPath}\" \"{dataDir}\"")
+            {
+                CreateNoWindow = true,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            using var proc = Process.Start(psi);
+            Assert.NotNull(proc);
+            proc!.WaitForExit(10_000);
+            Assert.Equal(0, proc.ExitCode);
+
+            try
+            {
+                var guard = new Gh2PolicyGuard(dataDirOverride: dataDir);
+                Assert.True(guard.IsProtectedInternalWritePath(Path.Combine(junctionPath, "nested", "existing.txt"), out _));
+                Assert.True(guard.IsProtectedInternalWritePath(Path.Combine(junctionPath, "nested", "new_target.ghz"), out _));
+            }
+            finally
+            {
+                if (Directory.Exists(junctionPath))
+                {
+                    Directory.Delete(junctionPath, recursive: false);
+                }
+            }
+        }
+
+        [Fact]
+        public void IndeterminateChangeAndOperationRegistry_SerializesNullChangedAndCustomState()
+        {
+            var res = Gh2Responses.ErrorIndeterminateChange(
+                504,
+                "ui_dispatch_in_progress",
+                "Still running on UI thread.",
+                "Poll gh2_status.",
+                operationId: "op-h1");
+            Assert.Equal(504, res.StatusCode);
+            using var doc = JsonDocument.Parse(res.ResponseJson);
+            var data = doc.RootElement.GetProperty("data");
+            Assert.True(data.TryGetProperty("changed", out var changedEl));
+            Assert.Equal(JsonValueKind.Null, changedEl.ValueKind);
+
+            var reg = new Gh2OperationRegistry();
+            Assert.True(reg.TryReserve("edit", Guid.NewGuid(), out var op));
+            Assert.NotNull(op);
+            reg.MarkTimedOutCancelling(op!.OperationId, false, "running on UI thread", state: "timed_out_running");
+            var snap = reg.TryGet(op.OperationId);
+            Assert.NotNull(snap);
+            Assert.Equal("timed_out_running", snap!.State);
         }
     }
 }
