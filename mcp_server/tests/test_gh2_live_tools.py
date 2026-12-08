@@ -399,3 +399,34 @@ def test_slice2_phase25_groups_clusters_and_traversal_schemas(monkeypatch):
         assert props["cluster_id"]["type"] == "string"
         assert props["cluster_path"]["type"] == "array"
         assert props["cluster_path"]["maxItems"] == 8
+
+
+def test_gh2_live_http_timeout_keeps_15s_margin_over_managed_deadline(monkeypatch):
+    monkeypatch.setenv("ROOK_MCP_TOOL_PROFILE", "full")
+    inst9 = _rhino9_instance()
+    monkeypatch.setattr(targeting, "discover_instances", lambda: [inst9])
+    monkeypatch.setattr(bridge, "discover_instances", lambda: [inst9])
+
+    timeouts: list[float | None] = []
+
+    async def fake_call_rhino(endpoint, method="GET", data=None, port=None, timeout=None, **_kwargs):
+        timeouts.append(timeout)
+        return {"success": True, "data": {"ok": True}}
+
+    monkeypatch.setattr(server, "call_rhino", fake_call_rhino)
+
+    for timeout_ms, expected_http_s in (
+        (None, 45.0),
+        (500, 30.0),
+        (30_000, 45.0),
+        (45_000, 60.0),
+        (105_000, 120.0),
+        (200_000, 120.0),
+    ):
+        timeouts.clear()
+        args = {"doc_identity": "doc-1", "expected_epoch": 1, "ops": []}
+        if timeout_ms is not None:
+            args["timeout_ms"] = timeout_ms
+        asyncio.run(server.call_tool("gh2_edit", args))
+        assert len(timeouts) == 1
+        assert timeouts[0] == pytest.approx(expected_http_s)

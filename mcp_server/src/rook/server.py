@@ -15798,9 +15798,11 @@ async def _dispatch_gh2_live(
         payload["host_generation_id"] = host_gen
 
     timeout_ms = payload.get("timeout_ms")
-    http_timeout: float | None = None
     if isinstance(timeout_ms, (int, float)) and not isinstance(timeout_ms, bool):
-        http_timeout = min(120.0, max(30.0, float(timeout_ms) / 1000.0 + 15.0))
+        clamped_ms = min(105_000.0, max(100.0, float(timeout_ms)))
+        http_timeout: float = max(30.0, clamped_ms / 1000.0 + 15.0)
+    else:
+        http_timeout = 45.0
 
     return await call_rhino(
         endpoint,
@@ -18192,7 +18194,8 @@ async def _call_tool_dispatch(name: str, arguments: dict[str, Any]) -> dict[str,
                 }
             else:
                 try:
-                    scan_res = scan_project(
+                    scan_res = await asyncio.to_thread(
+                        scan_project,
                         project_root=arguments.get("project_root", ""),
                         project_id=arguments.get("project_id"),
                         storage_root=arguments.get("storage_root"),
@@ -18224,7 +18227,8 @@ async def _call_tool_dispatch(name: str, arguments: dict[str, Any]) -> dict[str,
                 }
             else:
                 try:
-                    q_res = query_project(
+                    q_res = await asyncio.to_thread(
+                        query_project,
                         query=arguments.get("query", ""),
                         project_root=arguments.get("project_root"),
                         project_id=arguments.get("project_id"),

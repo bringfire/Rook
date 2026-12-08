@@ -1458,10 +1458,15 @@ namespace Rook.Gh2
             {
                 try
                 {
-                    RhinoDoc.ReplaceRhinoObject += OnRhinoObjectReplaced;
+                    RhinoDoc.AddRhinoObject += OnRhinoObjectAdded;
+                    RhinoDoc.DeleteRhinoObject += OnRhinoObjectDeleted;
+                    RhinoDoc.UndeleteRhinoObject += OnRhinoObjectUndeleted;
                 }
                 catch
                 {
+                    try { RhinoDoc.AddRhinoObject -= OnRhinoObjectAdded; } catch { }
+                    try { RhinoDoc.DeleteRhinoObject -= OnRhinoObjectDeleted; } catch { }
+                    try { RhinoDoc.UndeleteRhinoObject -= OnRhinoObjectUndeleted; } catch { }
                     lock (_sync)
                     {
                         _rhinoReplaceSubscribed = false;
@@ -1470,16 +1475,41 @@ namespace Rook.Gh2
             }
         }
 
-        private void OnRhinoObjectReplaced(object? sender, Rhino.DocObjects.RhinoReplaceObjectEventArgs e)
+        private void OnRhinoObjectAdded(object? sender, Rhino.DocObjects.RhinoObjectEventArgs e)
+            => DispatchRhinoObjectRefresh(
+                e?.TheObject?.Document ?? RhinoDoc.ActiveDoc,
+                e?.ObjectId ?? Guid.Empty,
+                replacementObj: e?.TheObject,
+                forceDeleted: false,
+                allowUndeletingObj: false);
+
+        private void OnRhinoObjectDeleted(object? sender, Rhino.DocObjects.RhinoObjectEventArgs e)
+            => DispatchRhinoObjectRefresh(
+                e?.TheObject?.Document ?? RhinoDoc.ActiveDoc,
+                e?.ObjectId ?? Guid.Empty,
+                replacementObj: null,
+                forceDeleted: true,
+                allowUndeletingObj: false);
+
+        private void OnRhinoObjectUndeleted(object? sender, Rhino.DocObjects.RhinoObjectEventArgs e)
+            => DispatchRhinoObjectRefresh(
+                e?.TheObject?.Document ?? RhinoDoc.ActiveDoc,
+                e?.ObjectId ?? Guid.Empty,
+                replacementObj: e?.TheObject,
+                forceDeleted: false,
+                allowUndeletingObj: true);
+
+        private void DispatchRhinoObjectRefresh(
+            RhinoDoc? targetDoc,
+            Guid objId,
+            Rhino.DocObjects.RhinoObject? replacementObj,
+            bool forceDeleted,
+            bool allowUndeletingObj)
         {
-            if (e?.Document == null || e.ObjectId == Guid.Empty)
+            if (targetDoc == null || objId == Guid.Empty)
             {
                 return;
             }
-
-            var targetDoc = e.Document;
-            var objId = e.ObjectId;
-            var newObj = e.NewRhinoObject;
 
             void ApplyRefresh()
             {
@@ -1502,7 +1532,13 @@ namespace Rook.Gh2
                 {
                     try
                     {
-                        Gh2Handlers.RefreshReferencedParametersForRhinoObjectOnUiThread(ghDoc, targetDoc, objId, newObj);
+                        Gh2Handlers.RefreshReferencedParametersForRhinoObjectOnUiThread(
+                            ghDoc,
+                            targetDoc,
+                            objId,
+                            replacementObj,
+                            forceDeleted,
+                            allowUndeletingObj);
                     }
                     catch
                     {
@@ -1618,6 +1654,7 @@ namespace Rook.Gh2
                 }
                 PruneInnerDocsForRootLocked(docId);
             }
+            Gh2PreservedNullBindingStore.ClearDocument(docId);
         }
 
         public void Shutdown()
@@ -1638,17 +1675,14 @@ namespace Rook.Gh2
 
             if (detachRhinoReplace)
             {
-                try
-                {
-                    RhinoDoc.ReplaceRhinoObject -= OnRhinoObjectReplaced;
-                }
-                catch
-                {
-                }
+                try { RhinoDoc.AddRhinoObject -= OnRhinoObjectAdded; } catch { }
+                try { RhinoDoc.DeleteRhinoObject -= OnRhinoObjectDeleted; } catch { }
+                try { RhinoDoc.UndeleteRhinoObject -= OnRhinoObjectUndeleted; } catch { }
             }
 
             _pendingUnsub.EnqueueRange(toUnsubscribe.Select(r => r.UnsubscribeEvents));
             _pendingUnsub.EnqueueRange(innerToUnsubscribe.Select(r => r.UnsubscribeEvents));
+            Gh2PreservedNullBindingStore.ClearAll();
             if (_pendingUnsub.PendingCount > 0)
             {
                 _pendingUnsub.TryDrain(

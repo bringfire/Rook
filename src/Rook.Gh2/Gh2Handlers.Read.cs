@@ -156,7 +156,7 @@ namespace Rook.Gh2
                     var directPersistent = directAp != null && obj is not DataPanelObject and not ToggleObject and not ColourSwatchObject and not ValueListObject and not NumberSliderObject
                         ? SerializePersistentDataSummary(directAp.PersistentDataWeak)
                         : null;
-                    var directRefs = directAp != null ? ExtractRhinoReferencesSummary(directAp.PersistentDataWeak) : null;
+                    var directRefs = directAp != null ? ExtractRhinoReferencesSummary(directAp.PersistentDataWeak, directAp.InstanceId) : null;
 
                     object? listenInfo = null;
                     if (obj is Listen listenObj)
@@ -629,12 +629,32 @@ namespace Rook.Gh2
                         "Select a component or standalone parameter.", "", 0L, 0L, "", "", "", false, "", false, null, new List<object>(), new List<InspectTwigEntry>(), null, null);
                 }
 
+                var resolvedInspectClusterPath = resolvedClusterPath is { Length: > 0 } icpArr ? icpArr : null;
+                var versionKey = resolvedInspectClusterPath != null
+                    ? $"{doc.Identity:D}:{rec.Epoch}:s{rec.SolveGeneration}:{targetParam.InstanceId:D}|cp={clusterPathKey}|in={innerRevToken}"
+                    : $"{doc.Identity:D}:{rec.Epoch}:s{rec.SolveGeneration}:{targetParam.InstanceId:D}";
+                var filterHash = Gh2Json.ComputeSha256Hex($"obj={objectGuid:D}|p={targetParam.InstanceId:D}|cap={maxItemsPerTwig}|meta={includeMetadata}|cp={clusterPathKey}");
+                if (!Gh2Cursor.TryDecodeAndValidate(cursorStr, hostGen, "inspect_output", versionKey, filterHash, out var token, out var cursorErr))
+                {
+                    return new InspectOutputUiResult(409, "stale_cursor", cursorErr!, "Retry gh2_inspect_output without cursor.",
+                        "", 0L, 0L, "", "", "", false, "", false, null, new List<object>(), new List<InspectTwigEntry>(), null, null);
+                }
+
                 var st = targetParam.State;
                 var phaseStr = st?.Phase.ToString() ?? targetParam.Phase.ToString();
                 var data = st?.Data;
                 var msgs = ExtractMessages(data, targetParam, ownerComp, out var ownerFaulted, out var ownerPhase);
                 var stale = st == null || st.Phase != Phase.Completed || ownerFaulted;
                 var tree = data?.Tree();
+                var totalTwigs = tree?.PathCount ?? 0;
+                var startOffset = token!.Offset;
+                if (startOffset < 0 || startOffset > totalTwigs)
+                {
+                    return new InspectOutputUiResult(409, "stale_cursor",
+                        $"Cursor offset {startOffset} is out of range for {totalTwigs} item(s).",
+                        "Re-run the query without a cursor to start from offset 0.",
+                        "", 0L, 0L, "", "", "", false, "", false, null, new List<object>(), new List<InspectTwigEntry>(), null, null);
+                }
 
                 string stateKind;
                 var twigs = new List<InspectTwigEntry>();
@@ -673,13 +693,14 @@ namespace Rook.Gh2
 
                 if (tree != null)
                 {
-                    if (includeMetadata)
+                    if (includeMetadata && startOffset == 0)
                     {
                         commonMeta = SerializeMetaDataEntries(tree.CommonMetaData, 32, 512, out _);
                     }
 
                     var paths = tree.Paths;
-                    for (var ti = 0; ti < tree.PathCount; ti++)
+                    var accumulatedMinTwigBytes = 0;
+                    for (var ti = startOffset; ti < totalTwigs; ti++)
                     {
                         var pathLabel = paths[ti].ToString();
                         var twig = tree.Twigs[ti];
@@ -741,13 +762,24 @@ namespace Rook.Gh2
                             }
                             : fullTwig;
                         twigs.Add(new InspectTwigEntry(fullTwig, strippedTwig, hasMeta));
+
+                        // Track lower-bound serialized twig payload so subsequent pages stop collecting once maxBytes is exceeded.
+                        var minTwigObj = ti == startOffset && hasMeta ? strippedTwig : fullTwig;
+                        accumulatedMinTwigBytes += Gh2Json.Utf8ByteCount(Gh2Json.Serialize(minTwigObj)) + 1;
+                        if (accumulatedMinTwigBytes > maxBytes)
+                        {
+                            break;
+                        }
                     }
                 }
 
                 return new InspectOutputUiResult(200, "", "", "", doc.Identity.ToString("D"), rec.Epoch, rec.SolveGeneration,
                     targetParam.InstanceId.ToString("D"), targetParam.UserName ?? targetParam.Nomen.Name,
-                    phaseStr, stale, stateKind, ownerFaulted, ownerPhase, msgs, twigs, commonMeta, null,
-                    targetDoc.Identity.ToString("D"), resolvedClusterPath, innerRevToken);
+                    phaseStr, stale, stateKind, ownerFaulted, ownerPhase,
+                    startOffset == 0 ? msgs : new List<object>(),
+                    twigs, commonMeta, null,
+                    targetDoc.Identity.ToString("D"), resolvedClusterPath, innerRevToken,
+                    totalTwigs, startOffset, versionKey, filterHash);
             });
 
             if (inspectData.Status != 200)
@@ -762,14 +794,6 @@ namespace Rook.Gh2
 
             var resolvedInspectClusterPath = inspectData.ClusterPath is { Length: > 0 } icpArr ? icpArr : null;
             var inspectInnerDocId = resolvedInspectClusterPath != null ? inspectData.TargetDocId : null;
-            var versionKey = resolvedInspectClusterPath != null
-                ? $"{inspectData.DocId}:{inspectData.Epoch}:s{inspectData.SolveGen}:{inspectData.ParamId}|cp={clusterPathKey}|in={inspectData.InnerRevisionToken}"
-                : $"{inspectData.DocId}:{inspectData.Epoch}:s{inspectData.SolveGen}:{inspectData.ParamId}";
-            var filterHash = Gh2Json.ComputeSha256Hex($"obj={objectGuid:D}|p={inspectData.ParamId}|cap={maxItemsPerTwig}|meta={includeMetadata}|cp={clusterPathKey}");
-            if (!Gh2Cursor.TryDecodeAndValidate(cursorStr, hostGen, "inspect_output", versionKey, filterHash, out var token, out var cursorErr))
-            {
-                return Gh2Responses.Error(409, "stale_cursor", cursorErr!, "Retry gh2_inspect_output without cursor.");
-            }
 
             Gh2Result RunPagedInspect(
                 IReadOnlyList<object> pageMsgs,
@@ -778,10 +802,10 @@ namespace Rook.Gh2
                 int omittedCommonMeta) => Gh2EditValueParsers.BuildPagedInspectWithMetaFallback(
                 maxBytes,
                 inspectData.Twigs,
-                token!.Offset,
+                inspectData.StartOffset,
                 hostGen,
-                versionKey,
-                filterHash,
+                inspectData.VersionKey,
+                inspectData.FilterHash,
                 (page, remaining, count, nextCursor, utf8Bytes) => new Dictionary<string, object?>
                 {
                     ["docIdentity"] = inspectData.DocId,
@@ -797,23 +821,25 @@ namespace Rook.Gh2
                     ["stateKind"] = inspectData.StateKind,
                     ["componentFaulted"] = inspectData.ComponentFaulted,
                     ["componentPhase"] = inspectData.ComponentPhase,
-                    ["commonMeta"] = token.Offset == 0 && pageCommonMeta is { Count: > 0 } ? pageCommonMeta : null,
-                    ["commonMetaOmittedCount"] = token.Offset == 0 && omittedCommonMeta > 0 ? omittedCommonMeta : (int?)null,
-                    ["messages"] = token.Offset == 0 ? pageMsgs : null,
-                    ["messagesOmittedCount"] = token.Offset == 0 && omittedMsgs > 0 ? omittedMsgs : (int?)null,
-                    ["totalTwigs"] = inspectData.Twigs.Count,
+                    ["commonMeta"] = inspectData.StartOffset == 0 && pageCommonMeta is { Count: > 0 } ? pageCommonMeta : null,
+                    ["commonMetaOmittedCount"] = inspectData.StartOffset == 0 && omittedCommonMeta > 0 ? omittedCommonMeta : (int?)null,
+                    ["messages"] = inspectData.StartOffset == 0 ? pageMsgs : null,
+                    ["messagesOmittedCount"] = inspectData.StartOffset == 0 && omittedMsgs > 0 ? omittedMsgs : (int?)null,
+                    ["totalTwigs"] = inspectData.TotalTwigs,
                     ["returnedCount"] = count,
                     ["unlistedCount"] = remaining,
                     ["unlistedByReason"] = remaining > 0 ? new { byte_budget = remaining } : null,
                     ["nextCursor"] = nextCursor,
                     ["serializedUtf8Bytes"] = utf8Bytes,
                     ["twigs"] = page,
-                });
+                },
+                totalItemCount: inspectData.TotalTwigs,
+                sliceBaseOffset: inspectData.StartOffset);
 
             var fullCommonMeta = inspectData.CommonMeta;
             var totalCommonMeta = fullCommonMeta?.Count ?? 0;
             var resInspect = RunPagedInspect(inspectData.Messages, 0, fullCommonMeta, 0);
-            if (resInspect.StatusCode == 413 && token!.Offset == 0 && (inspectData.Messages.Count > 0 || totalCommonMeta > 0))
+            if (resInspect.StatusCode == 413 && inspectData.StartOffset == 0 && (inspectData.Messages.Count > 0 || totalCommonMeta > 0))
             {
                 if (inspectData.Messages.Count > 0)
                 {
@@ -1029,7 +1055,7 @@ namespace Rook.Gh2
                 phase = p.Phase.ToString(),
                 modifiers = ap != null ? SerializeParameterModifiers(ap) : null,
                 persistentDataSummary = ap != null ? SerializePersistentDataSummary(ap.PersistentDataWeak) : null,
-                rhinoReferences = includeRefs && ap != null ? ExtractRhinoReferencesSummary(ap.PersistentDataWeak) : null,
+                rhinoReferences = includeRefs && ap != null ? ExtractRhinoReferencesSummary(ap.PersistentDataWeak, ap.InstanceId) : null,
             };
         }
 
@@ -1087,7 +1113,7 @@ namespace Rook.Gh2
             };
         }
 
-        private static object? ExtractRhinoReferencesSummary(ITree? tree)
+        private static object? ExtractRhinoReferencesSummary(ITree? tree, Guid paramInstanceId = default)
         {
             if (tree == null || tree.LeafCount == 0)
             {
@@ -1101,10 +1127,16 @@ namespace Rook.Gh2
             for (var ti = 0; ti < tree.PathCount && scanned < 100; ti++)
             {
                 var twig = tree.Twigs[ti];
+                var path = tree.Paths[ti];
                 for (var ii = 0; ii < twig.LeafCount && scanned < 100; ii++)
                 {
                     scanned++;
                     var md = twig.MetaAt(ii);
+                    if (md == null && paramInstanceId != Guid.Empty && twig.ItemAt(ii) == null &&
+                        Gh2PreservedNullBindingStore.TryGet(paramInstanceId, path.ToString(), ii, out var cachedMeta))
+                    {
+                        md = cachedMeta as MetaData;
+                    }
                     if (md != null && md.Get(StandardNames.Rhino.Id, out Guid rId) && rId != Guid.Empty && seen.Add(rId))
                     {
                         var rObj = activeDoc?.Objects.FindId(rId);

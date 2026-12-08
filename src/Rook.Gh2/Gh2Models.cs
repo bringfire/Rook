@@ -120,27 +120,64 @@ namespace Rook.Gh2
             string versionKey,
             string filterHash,
             Func<IReadOnlyList<TItem>, int, int, string?, int, Dictionary<string, object?>> buildData)
+            => BuildPagedEnvelopeWindow(
+                maxBytes,
+                items,
+                sliceBaseOffset: 0,
+                totalItemCount: items.Count,
+                startOffset,
+                hostGenerationId,
+                cursorKind,
+                versionKey,
+                filterHash,
+                buildData);
+
+        /// <summary>
+        /// Builds a cursor-paged JSON response from a pre-sliced window [sliceBaseOffset .. sliceBaseOffset + windowItems.Count)
+        /// of a larger collection of size totalItemCount, keeping the serialized envelope strictly &lt;= maxBytes.
+        /// </summary>
+        public static Gh2Result BuildPagedEnvelopeWindow<TItem>(
+            int maxBytes,
+            IReadOnlyList<TItem> windowItems,
+            int sliceBaseOffset,
+            int totalItemCount,
+            int startOffset,
+            string hostGenerationId,
+            string cursorKind,
+            string versionKey,
+            string filterHash,
+            Func<IReadOnlyList<TItem>, int, int, string?, int, Dictionary<string, object?>> buildData)
         {
-            if (startOffset < 0 || startOffset > items.Count)
+            if (sliceBaseOffset < 0 || totalItemCount < 0 || startOffset < 0 || startOffset > totalItemCount)
             {
                 return Error(
                     409,
                     "stale_cursor",
-                    $"Cursor offset {startOffset} is out of range for {items.Count} item(s).",
+                    $"Cursor offset {startOffset} is out of range for {totalItemCount} item(s).",
+                    "Re-run the query without a cursor to start from offset 0.");
+            }
+
+            var windowEnd = Math.Min(totalItemCount, sliceBaseOffset + windowItems.Count);
+            if (startOffset < totalItemCount && (startOffset < sliceBaseOffset || startOffset >= windowEnd))
+            {
+                return Error(
+                    409,
+                    "stale_cursor",
+                    $"Cursor offset {startOffset} is outside window [{sliceBaseOffset}..{windowEnd}).",
                     "Re-run the query without a cursor to start from offset 0.");
             }
 
             var included = new List<TItem>();
-            for (var i = startOffset; i < items.Count; i++)
+            for (var i = startOffset; i < windowEnd; i++)
             {
-                var candidate = items[i];
+                var candidate = windowItems[i - sliceBaseOffset];
                 included.Add(candidate);
 
                 var nextOffset = i + 1;
-                var nextCursor = nextOffset < items.Count
+                var nextCursor = nextOffset < totalItemCount
                     ? Gh2Cursor.Encode(new Gh2CursorToken(hostGenerationId, cursorKind, versionKey, filterHash, nextOffset))
                     : null;
-                var remaining = items.Count - nextOffset;
+                var remaining = totalItemCount - nextOffset;
 
                 var candidateJson = MeasureEnvelope(buildData(included, remaining, included.Count, nextCursor, 0), buildData, included, remaining, nextCursor);
                 if (Gh2Json.Utf8ByteCount(candidateJson) > maxBytes)
@@ -156,16 +193,21 @@ namespace Rook.Gh2
                     }
 
                     var finalNextOffset = startOffset + included.Count;
-                    var finalCursor = finalNextOffset < items.Count
+                    var finalCursor = finalNextOffset < totalItemCount
                         ? Gh2Cursor.Encode(new Gh2CursorToken(hostGenerationId, cursorKind, versionKey, filterHash, finalNextOffset))
                         : null;
-                    var finalRemaining = items.Count - finalNextOffset;
+                    var finalRemaining = totalItemCount - finalNextOffset;
                     var finalJson = MeasureEnvelope(buildData(included, finalRemaining, included.Count, finalCursor, 0), buildData, included, finalRemaining, finalCursor);
                     return new Gh2Result(200, finalJson);
                 }
             }
 
-            var completeJson = MeasureEnvelope(buildData(included, 0, included.Count, null, 0), buildData, included, 0, null);
+            var endNextOffset = startOffset + included.Count;
+            var endRemaining = Math.Max(0, totalItemCount - endNextOffset);
+            var endCursor = endNextOffset < totalItemCount
+                ? Gh2Cursor.Encode(new Gh2CursorToken(hostGenerationId, cursorKind, versionKey, filterHash, endNextOffset))
+                : null;
+            var completeJson = MeasureEnvelope(buildData(included, endRemaining, included.Count, endCursor, 0), buildData, included, endRemaining, endCursor);
             if (Gh2Json.Utf8ByteCount(completeJson) > maxBytes)
             {
                 return Error(
@@ -323,5 +365,91 @@ namespace Rook.Gh2
 
         public static Gh2Deadline Start(int totalTimeoutMs)
             => new(totalTimeoutMs, Stopwatch.StartNew());
+    }
+
+    /// <summary>
+    /// Thread-safe shadow cache preserving per-leaf MetaData bindings for twigs collapsed to TwigAllNulls.
+    /// </summary>
+    public static class Gh2PreservedNullBindingStore
+    {
+        private static readonly object Sync = new();
+        private static readonly Dictionary<Guid, (Guid RootDocId, Dictionary<(string PathStr, int LeafIndex), object> Entries)> ByParam = new();
+
+        public static bool TryGet(Guid paramId, string pathStr, int leafIndex, out object? meta)
+        {
+            meta = null;
+            if (paramId == Guid.Empty)
+            {
+                return false;
+            }
+            lock (Sync)
+            {
+                if (ByParam.TryGetValue(paramId, out var slot) &&
+                    slot.Entries.TryGetValue((pathStr, leafIndex), out var found))
+                {
+                    meta = found;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public static void Set(Guid rootDocId, Guid paramId, Dictionary<(string PathStr, int LeafIndex), object> entries)
+        {
+            if (paramId == Guid.Empty)
+            {
+                return;
+            }
+            lock (Sync)
+            {
+                if (entries.Count == 0)
+                {
+                    ByParam.Remove(paramId);
+                }
+                else
+                {
+                    ByParam[paramId] = (rootDocId, new Dictionary<(string PathStr, int LeafIndex), object>(entries));
+                }
+            }
+        }
+
+        public static void ClearParam(Guid paramId)
+        {
+            if (paramId == Guid.Empty)
+            {
+                return;
+            }
+            lock (Sync)
+            {
+                ByParam.Remove(paramId);
+            }
+        }
+
+        public static void ClearDocument(Guid rootDocId)
+        {
+            if (rootDocId == Guid.Empty)
+            {
+                return;
+            }
+            lock (Sync)
+            {
+                var toRemove = ByParam
+                    .Where(kv => kv.Value.RootDocId == rootDocId)
+                    .Select(kv => kv.Key)
+                    .ToList();
+                foreach (var k in toRemove)
+                {
+                    ByParam.Remove(k);
+                }
+            }
+        }
+
+        public static void ClearAll()
+        {
+            lock (Sync)
+            {
+                ByParam.Clear();
+            }
+        }
     }
 }

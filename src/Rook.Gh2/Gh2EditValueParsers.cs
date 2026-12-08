@@ -744,12 +744,17 @@ namespace Rook.Gh2
             string hostGenerationId,
             string versionKey,
             string filterHash,
-            Func<IReadOnlyList<object>, int, int, string?, int, Dictionary<string, object?>> buildData)
+            Func<IReadOnlyList<object>, int, int, string?, int, Dictionary<string, object?>> buildData,
+            int? totalItemCount = null,
+            int sliceBaseOffset = 0)
         {
+            var resolvedTotalCount = totalItemCount ?? twigEntries.Count;
             var fullList = twigEntries.Select(t => t.FullTwig).ToList();
-            var firstAttempt = Gh2Responses.BuildPagedEnvelope(
+            var firstAttempt = Gh2Responses.BuildPagedEnvelopeWindow(
                 maxBytes,
                 fullList,
+                sliceBaseOffset,
+                resolvedTotalCount,
                 startOffset,
                 hostGenerationId,
                 "inspect_output",
@@ -757,20 +762,23 @@ namespace Rook.Gh2
                 filterHash,
                 buildData);
 
+            var localStart = startOffset - sliceBaseOffset;
             if (firstAttempt.StatusCode == 413 &&
-                startOffset >= 0 &&
-                startOffset < twigEntries.Count &&
-                twigEntries[startOffset].HasMeta)
+                localStart >= 0 &&
+                localStart < twigEntries.Count &&
+                twigEntries[localStart].HasMeta)
             {
                 var fallbackList = new List<object>(twigEntries.Count);
                 for (var i = 0; i < twigEntries.Count; i++)
                 {
-                    fallbackList.Add(i == startOffset ? twigEntries[i].StrippedTwig : twigEntries[i].FullTwig);
+                    fallbackList.Add(i == localStart ? twigEntries[i].StrippedTwig : twigEntries[i].FullTwig);
                 }
 
-                return Gh2Responses.BuildPagedEnvelope(
+                return Gh2Responses.BuildPagedEnvelopeWindow(
                     maxBytes,
                     fallbackList,
+                    sliceBaseOffset,
+                    resolvedTotalCount,
                     startOffset,
                     hostGenerationId,
                     "inspect_output",

@@ -1617,5 +1617,125 @@ namespace Rook.Gh2.Tests
             Assert.Equal("completed", done!.State);
             Assert.Equal("settled", done.SolveState);
         }
+
+        [Fact]
+        public void BuildPagedInspectWithMetaFallback_WindowedSlicePreservesGlobalOffsetsAndCursor()
+        {
+            var bigMetaValue = new string('M', 5000);
+            var entry50 = new InspectTwigEntry(
+                FullTwig: new
+                {
+                    path = "{50}",
+                    totalItems = 1,
+                    nullCount = 0,
+                    omittedItems = 0,
+                    items = new object[] { 50.0 },
+                    twigMeta = new[] { new { key = "Huge", type = "Text", value = bigMetaValue } },
+                },
+                StrippedTwig: new
+                {
+                    path = "{50}",
+                    totalItems = 1,
+                    nullCount = 0,
+                    omittedItems = 0,
+                    items = new object[] { 50.0 },
+                    metaTruncated = true,
+                    metaOmittedCount = 1,
+                },
+                HasMeta: true);
+            var entry51 = new InspectTwigEntry(
+                FullTwig: new
+                {
+                    path = "{51}",
+                    totalItems = 1,
+                    nullCount = 0,
+                    omittedItems = 0,
+                    items = new object[] { 51.0 },
+                },
+                StrippedTwig: new
+                {
+                    path = "{51}",
+                    totalItems = 1,
+                    nullCount = 0,
+                    omittedItems = 0,
+                    items = new object[] { 51.0 },
+                },
+                HasMeta: false);
+
+            var res = Gh2EditValueParsers.BuildPagedInspectWithMetaFallback(
+                maxBytes: 4096,
+                twigEntries: new[] { entry50, entry51 },
+                startOffset: 50,
+                hostGenerationId: "host-1",
+                versionKey: "doc:1:s1:p1",
+                filterHash: "fh",
+                buildData: (page, remaining, count, nextCursor, utf8Bytes) => new Dictionary<string, object?>
+                {
+                    ["totalTwigs"] = 200,
+                    ["returnedCount"] = count,
+                    ["unlistedCount"] = remaining,
+                    ["nextCursor"] = nextCursor,
+                    ["serializedUtf8Bytes"] = utf8Bytes,
+                    ["twigs"] = page,
+                },
+                totalItemCount: 200,
+                sliceBaseOffset: 50);
+
+            Assert.Equal(200, res.StatusCode);
+            using var parsed = JsonDocument.Parse(res.ResponseJson);
+            var data = parsed.RootElement.GetProperty("data");
+            Assert.Equal(200, data.GetProperty("totalTwigs").GetInt32());
+            Assert.Equal(2, data.GetProperty("returnedCount").GetInt32());
+            Assert.Equal(148, data.GetProperty("unlistedCount").GetInt32());
+            Assert.True(data.GetProperty("twigs")[0].GetProperty("metaTruncated").GetBoolean());
+
+            var nextCursor = data.GetProperty("nextCursor").GetString();
+            Assert.True(Gh2Cursor.TryDecodeAndValidate(nextCursor, "host-1", "inspect_output", "doc:1:s1:p1", "fh", out var tok, out var err), err);
+            Assert.Equal(52, tok!.Offset);
+        }
+
+        [Fact]
+        public void PreservedNullBindings_ShadowRoundTripsAndClearsCleanly()
+        {
+            var docId = Guid.NewGuid();
+            var otherDocId = Guid.NewGuid();
+            var paramId = Guid.NewGuid();
+            var otherParamId = Guid.NewGuid();
+            var md1 = new object();
+            var md2 = new object();
+
+            try
+            {
+                Gh2PreservedNullBindingStore.Set(
+                    docId,
+                    paramId,
+                    new Dictionary<(string PathStr, int LeafIndex), object>
+                    {
+                        [("{0}", 0)] = md1,
+                    });
+                Gh2PreservedNullBindingStore.Set(
+                    otherDocId,
+                    otherParamId,
+                    new Dictionary<(string PathStr, int LeafIndex), object>
+                    {
+                        [("{0}", 0)] = md2,
+                    });
+
+                Assert.True(Gh2PreservedNullBindingStore.TryGet(paramId, "{0}", 0, out var got));
+                Assert.Same(md1, got);
+
+                Gh2PreservedNullBindingStore.ClearDocument(docId);
+                Assert.False(Gh2PreservedNullBindingStore.TryGet(paramId, "{0}", 0, out _));
+                Assert.True(Gh2PreservedNullBindingStore.TryGet(otherParamId, "{0}", 0, out var got2));
+                Assert.Same(md2, got2);
+
+                Gh2PreservedNullBindingStore.ClearParam(otherParamId);
+                Assert.False(Gh2PreservedNullBindingStore.TryGet(otherParamId, "{0}", 0, out _));
+            }
+            finally
+            {
+                Gh2PreservedNullBindingStore.ClearAll();
+            }
+        }
     }
 }

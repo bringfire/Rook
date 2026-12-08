@@ -112,7 +112,8 @@ namespace Rook.Gh2
             string Phase, bool Stale, string StateKind,
             bool ComponentFaulted, string? ComponentPhase,
             List<object> Messages, List<InspectTwigEntry> Twigs, List<object>? CommonMeta, object? AmbiguousMatches,
-            string TargetDocId = "", string[]? ClusterPath = null, string InnerRevisionToken = "");
+            string TargetDocId = "", string[]? ClusterPath = null, string InnerRevisionToken = "",
+            int TotalTwigs = 0, int StartOffset = 0, string VersionKey = "", string FilterHash = "");
 
         private sealed record ErrorsUiResult(
             bool Ok, string ErrCode, string ErrMsg, string DocId, long Epoch, long SolveGen, List<object> Items,

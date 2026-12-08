@@ -583,6 +583,7 @@ namespace Rook.Gh2
                     if (mode == "clear")
                     {
                         targetParam.PersistentDataWeak = null;
+                        Gh2PreservedNullBindingStore.ClearParam(targetParam.InstanceId);
                         targetParam.Expire();
                     }
                     else
@@ -595,6 +596,7 @@ namespace Rook.Gh2
                         }
 
                         AssignPersistentTree(targetParam, branches!, metaData);
+                        Gh2PreservedNullBindingStore.ClearParam(targetParam.InstanceId);
                         targetParam.Expire();
                     }
                     break;

@@ -80,6 +80,7 @@ namespace Rook.Gh2
                 return Gh2Responses.Error(429, "too_many_active_operations", "Maximum concurrent GH2 operations reached.", "Poll gh2_status and retry shortly.");
             }
 
+            var deadline = Gh2Deadline.Start(timeoutMs);
             Document? targetDoc = null;
             bool editCommitted = false;
             int editCommittedFlag = 0;
@@ -759,7 +760,8 @@ namespace Rook.Gh2
                         _ops.Complete(opRecord!.OperationId, "completed", committed, "late_ui_settled_unsolved",
                             "Late UI edit finished after HTTP timeout; inspect gh2_snapshot before solving.");
                     }
-                });
+                },
+                timeoutMs: Math.Max(1, deadline.RemainingMs));
 
                 if (mutationOutcome.Status != 200)
                 {
@@ -817,7 +819,8 @@ namespace Rook.Gh2
                     late => _ops.Complete(opRecord!.OperationId, "completed", editCommitted, late.SolveState, late.ErrorMessage),
                     expectedPreSolveEpoch: mutationOutcome.Epoch,
                     expectedRhinoSerial: expectedRhinoSerial,
-                    validateTargetsOnUiThread: ValidateDocumentTargetsOnUiThread);
+                    validateTargetsOnUiThread: ValidateDocumentTargetsOnUiThread,
+                    deadline: deadline);
                 if (settlement.BlockedStatus != 0)
                 {
                     return BuildBlockedSolveResponse(settlement, opRecord!.OperationId, editCommitted);
@@ -825,7 +828,14 @@ namespace Rook.Gh2
 
                 if (settlement.TimedOut)
                 {
-                    _ops.MarkTimedOutCancelling(opRecord!.OperationId, editCommitted, settlement.ErrorMessage!);
+                    if (string.Equals(settlement.SolveState, "unsolved_deadline_exhausted", StringComparison.Ordinal))
+                    {
+                        _ops.Complete(opRecord!.OperationId, "completed", editCommitted, "unsolved_deadline_exhausted", settlement.ErrorMessage);
+                    }
+                    else
+                    {
+                        _ops.MarkTimedOutCancelling(opRecord!.OperationId, editCommitted, settlement.ErrorMessage!);
+                    }
                     return Gh2Responses.Error(
                         504,
                         "solve_timed_out",
@@ -833,7 +843,7 @@ namespace Rook.Gh2
                         "Poll gh2_status(operation_id=...) to observe terminal settlement.",
                         changed: editCommitted,
                         operationId: opRecord.OperationId,
-                        details: new { editCommitted, timedOut = true, epoch = settlement.PostEpoch });
+                        details: new { editCommitted, timedOut = true, solveState = settlement.SolveState, epoch = settlement.PostEpoch });
                 }
 
                 _ops.Complete(opRecord!.OperationId, "completed", editCommitted, settlement.SolveState, settlement.ErrorMessage);

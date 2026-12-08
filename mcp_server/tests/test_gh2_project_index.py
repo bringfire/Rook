@@ -897,3 +897,36 @@ def test_legacy_dff_parity_and_stale_refusal_cache_invalidation(tmp_path: Path):
         ]
     finally:
         c_verify.close()
+
+
+def test_mcp_gh2_project_scan_and_query_run_via_to_thread(monkeypatch):
+    import asyncio
+    import threading
+    from rook import server
+    import rook.gh2_index as gh2_index
+
+    monkeypatch.setenv("ROOK_MCP_TOOL_PROFILE", "full")
+    recorded_threads: list[tuple[str, bool]] = []
+
+    async def exercise():
+        loop_thread_id = threading.get_ident()
+
+        def fake_scan(**kwargs):
+            recorded_threads.append(("scan", threading.get_ident() != loop_thread_id))
+            return {"project_id": "p", "counts": {"read": 0}}
+
+        def fake_query(**kwargs):
+            recorded_threads.append(("query", threading.get_ident() != loop_thread_id))
+            return {"success": True, "matches": []}
+
+        monkeypatch.setattr(gh2_index, "scan_project", fake_scan)
+        monkeypatch.setattr(gh2_index, "query_project", fake_query)
+
+        scan_res = await server.call_tool("gh2_project_scan", {"project_root": "."})
+        query_res = await server.call_tool("gh2_project_query", {"query": "Shout", "project_root": "."})
+        return scan_res, query_res
+
+    scan_res, query_res = asyncio.run(exercise())
+    assert json.loads(scan_res[0].text)["project_id"] == "p"
+    assert json.loads(query_res[0].text)["matches"] == []
+    assert recorded_threads == [("scan", True), ("query", True)]

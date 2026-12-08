@@ -96,6 +96,7 @@ namespace Rook.Gh2
                     "Poll gh2_status and retry shortly.");
             }
 
+            var deadline = Gh2Deadline.Start(timeoutMs);
             Document? targetDoc = null;
             int refCommittedFlag = 0;
 
@@ -247,11 +248,13 @@ namespace Rook.Gh2
                             if (action == "clear")
                             {
                                 targetParam.PersistentDataWeak = null;
+                                Gh2PreservedNullBindingStore.ClearParam(targetParam.InstanceId);
                                 targetParam.Expire();
                             }
                             else
                             {
                                 AssignReferencedGeometryTree(targetParam, elemKind, extractedItems);
+                                Gh2PreservedNullBindingStore.ClearParam(targetParam.InstanceId);
                                 targetParam.Expire();
                             }
 
@@ -316,7 +319,8 @@ namespace Rook.Gh2
                         _ops.Complete(opRecord!.OperationId, "completed", committed, "late_ui_settled_unsolved",
                             "Late UI reference update finished after HTTP timeout; inspect gh2_snapshot before solving.");
                     }
-                });
+                },
+                timeoutMs: Math.Max(1, deadline.RemainingMs));
 
                 if (commitRes.Status != 200)
                 {
@@ -347,7 +351,8 @@ namespace Rook.Gh2
                         late => _ops.Complete(opRecord!.OperationId, "completed", true, late.SolveState, late.ErrorMessage),
                         expectedPreSolveEpoch: commitRes.Epoch,
                         expectedRhinoSerial: expectedRhinoSerial,
-                        validateTargetsOnUiThread: ValidateDocumentTargetsOnUiThread);
+                        validateTargetsOnUiThread: ValidateDocumentTargetsOnUiThread,
+                        deadline: deadline);
 
                     if (settlement.BlockedStatus != 0)
                     {
@@ -356,7 +361,14 @@ namespace Rook.Gh2
 
                     if (settlement.TimedOut)
                     {
-                        _ops.MarkTimedOutCancelling(opRecord!.OperationId, true, settlement.ErrorMessage!);
+                        if (string.Equals(settlement.SolveState, "unsolved_deadline_exhausted", StringComparison.Ordinal))
+                        {
+                            _ops.Complete(opRecord!.OperationId, "completed", true, "unsolved_deadline_exhausted", settlement.ErrorMessage);
+                        }
+                        else
+                        {
+                            _ops.MarkTimedOutCancelling(opRecord!.OperationId, true, settlement.ErrorMessage!);
+                        }
                         return Gh2Responses.Error(
                             504,
                             "solve_timed_out",
@@ -364,7 +376,7 @@ namespace Rook.Gh2
                             "Poll gh2_status(operation_id=...) to observe terminal settlement.",
                             changed: true,
                             operationId: opRecord.OperationId,
-                            details: new { editCommitted = true, timedOut = true, epoch = settlement.PostEpoch });
+                            details: new { editCommitted = true, timedOut = true, solveState = settlement.SolveState, epoch = settlement.PostEpoch });
                     }
                 }
 
@@ -648,29 +660,41 @@ namespace Rook.Gh2
             {
                 return 0;
             }
-            return RefreshReferencedParametersInternal(doc, rdoc, replacedRhinoGuid: null, replacementRhinoObj: null);
+            return RefreshReferencedParametersInternal(doc, doc.Identity, rdoc, replacedRhinoGuid: null, replacementRhinoObj: null);
         }
 
         internal static bool RefreshReferencedParametersForRhinoObjectOnUiThread(
             Document doc,
             RhinoDoc rdoc,
             Guid replacedRhinoGuid,
-            Rhino.DocObjects.RhinoObject? replacementRhinoObj = null)
+            Rhino.DocObjects.RhinoObject? replacementRhinoObj = null,
+            bool forceDeleted = false,
+            bool allowUndeletingObj = false)
         {
             if (replacedRhinoGuid == Guid.Empty)
             {
                 return false;
             }
-            return RefreshReferencedParametersInternal(doc, rdoc, replacedRhinoGuid, replacementRhinoObj) > 0;
+            return RefreshReferencedParametersInternal(
+                doc,
+                doc.Identity,
+                rdoc,
+                replacedRhinoGuid,
+                replacementRhinoObj,
+                forceDeleted: forceDeleted,
+                allowUndeletingObj: allowUndeletingObj) > 0;
         }
 
         private static int RefreshReferencedParametersInternal(
             Document doc,
+            Guid rootDocId,
             RhinoDoc rdoc,
             Guid? replacedRhinoGuid,
             Rhino.DocObjects.RhinoObject? replacementRhinoObj,
             int depth = 0,
-            HashSet<Guid>? visitedDocIds = null)
+            HashSet<Guid>? visitedDocIds = null,
+            bool forceDeleted = false,
+            bool allowUndeletingObj = false)
         {
             if (depth > Gh2EditValueParsers.MaxClusterTraversalDepth)
             {
@@ -687,7 +711,14 @@ namespace Rook.Gh2
             {
                 if (obj is AbstractParameter directAp)
                 {
-                    if (TryRefreshSingleReferencedParam(directAp, rdoc, replacedRhinoGuid, replacementRhinoObj))
+                    if (TryRefreshSingleReferencedParam(
+                        directAp,
+                        rootDocId,
+                        rdoc,
+                        replacedRhinoGuid,
+                        replacementRhinoObj,
+                        forceDeleted,
+                        allowUndeletingObj))
                     {
                         refreshedCount++;
                     }
@@ -697,7 +728,14 @@ namespace Rook.Gh2
                     foreach (var inp in comp.Parameters.Inputs)
                     {
                         if (inp is AbstractParameter inAp &&
-                            TryRefreshSingleReferencedParam(inAp, rdoc, replacedRhinoGuid, replacementRhinoObj))
+                            TryRefreshSingleReferencedParam(
+                                inAp,
+                                rootDocId,
+                                rdoc,
+                                replacedRhinoGuid,
+                                replacementRhinoObj,
+                                forceDeleted,
+                                allowUndeletingObj))
                         {
                             refreshedCount++;
                         }
@@ -707,11 +745,14 @@ namespace Rook.Gh2
                     {
                         var innerRefreshed = RefreshReferencedParametersInternal(
                             clusterObj.InnerDocument,
+                            rootDocId,
                             rdoc,
                             replacedRhinoGuid,
                             replacementRhinoObj,
                             depth + 1,
-                            visitedDocIds);
+                            visitedDocIds,
+                            forceDeleted,
+                            allowUndeletingObj);
                         if (innerRefreshed > 0)
                         {
                             clusterObj.Expire();
@@ -725,9 +766,12 @@ namespace Rook.Gh2
 
         private static bool TryRefreshSingleReferencedParam(
             AbstractParameter param,
+            Guid rootDocId,
             RhinoDoc rdoc,
             Guid? replacedRhinoGuid,
-            Rhino.DocObjects.RhinoObject? replacementRhinoObj)
+            Rhino.DocObjects.RhinoObject? replacementRhinoObj,
+            bool forceDeleted = false,
+            bool allowUndeletingObj = false)
         {
             var tree = param.PersistentDataWeak;
             if (tree == null || tree.LeafCount == 0)
@@ -759,6 +803,11 @@ namespace Rook.Gh2
                 {
                     var existingVal = twig.ItemAt(ii);
                     var md = twig.MetaAt(ii);
+                    if (md == null && existingVal == null &&
+                        Gh2PreservedNullBindingStore.TryGet(param.InstanceId, path.ToString(), ii, out var cachedMeta))
+                    {
+                        md = cachedMeta as MetaData;
+                    }
                     Guid rId = Guid.Empty;
                     var hasRhinoId = md != null && md.Get(StandardNames.Rhino.Id, out rId) && rId != Guid.Empty;
                     var isTarget = hasRhinoId && (!replacedRhinoGuid.HasValue || rId == replacedRhinoGuid.Value);
@@ -770,12 +819,25 @@ namespace Rook.Gh2
                     }
 
                     anyTargetSeen = true;
-                    var ro = replacedRhinoGuid.HasValue && replacementRhinoObj != null && !replacementRhinoObj.IsDeleted
-                        ? replacementRhinoObj
-                        : rdoc.Objects.FindId(rId);
+                    Rhino.DocObjects.RhinoObject? ro;
+                    if (replacedRhinoGuid.HasValue && forceDeleted)
+                    {
+                        ro = null;
+                    }
+                    else if (replacedRhinoGuid.HasValue && replacementRhinoObj != null &&
+                             (allowUndeletingObj || !replacementRhinoObj.IsDeleted))
+                    {
+                        ro = replacementRhinoObj;
+                    }
+                    else
+                    {
+                        ro = rdoc.Objects.FindId(rId);
+                    }
 
-                    if (ro != null && !ro.IsDeleted && ro.Geometry != null &&
-                        TryExtractGeometryForParam(ro.Geometry, elemKind, param, out var freshGeom, out _) &&
+                    var roUsable = ro != null && (allowUndeletingObj || !ro.IsDeleted);
+                    var roGeom = roUsable ? ro!.Geometry : null;
+                    if (roGeom != null &&
+                        TryExtractGeometryForParam(roGeom, elemKind, param, out var freshGeom, out _) &&
                         freshGeom != null)
                     {
                         leaves.Add((freshGeom, md));
@@ -800,7 +862,26 @@ namespace Rook.Gh2
                 return false;
             }
 
+            // Grasshopper2 optimizes all-null twigs into TwigAllNulls and discards per-leaf MetaData.
+            // Keep a lightweight per-param shadow for any all-null branch so Rhino Undo/Replace restores the binding.
+            var preservedForAllNullTwigs = new Dictionary<(string PathStr, int LeafIndex), object>();
+            foreach (var (path, leaves) in branches)
+            {
+                if (leaves.Count > 0 && leaves.All(l => l.Value == null))
+                {
+                    for (var li = 0; li < leaves.Count; li++)
+                    {
+                        var leafMeta = leaves[li].Meta;
+                        if (leafMeta != null && leafMeta.Get(StandardNames.Rhino.Id, out Guid rid) && rid != Guid.Empty)
+                        {
+                            preservedForAllNullTwigs[(path.ToString(), li)] = leafMeta;
+                        }
+                    }
+                }
+            }
+
             AssignRebuiltTreePreservingLeaves(param, branches);
+            Gh2PreservedNullBindingStore.Set(rootDocId, param.InstanceId, preservedForAllNullTwigs);
             param.Expire();
             return true;
         }
