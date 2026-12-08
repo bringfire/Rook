@@ -498,13 +498,13 @@ namespace Rook.Gh2.Tests
         }
 
         [Fact]
-        public void RuntimeService_GlobalMutationScopeGate_RestoresOnBookkeepingException_IncludingNested()
+        public void RuntimeService_GlobalMutationScopeGate_RestoresOnBookkeepingException_IncludingNested_AndIsIdempotentPerLease()
         {
             var gate = new GlobalMutationScopeGate();
             var enableSolutions = true;
 
             // Outermost scope suspends solutions (true -> false)
-            gate.Enter(
+            var outerLease = gate.Enter(
                 bookkeep: () => { },
                 readEnable: () => enableSolutions,
                 setEnable: v => enableSolutions = v);
@@ -512,7 +512,7 @@ namespace Rook.Gh2.Tests
             Assert.False(enableSolutions);
 
             // Inner nested scope enters -> depth 2
-            gate.Enter(
+            var innerLease = gate.Enter(
                 bookkeep: () => { },
                 readEnable: () => enableSolutions,
                 setEnable: v => enableSolutions = v);
@@ -521,28 +521,40 @@ namespace Rook.Gh2.Tests
             // Inner scope exit throws during EnsureTrackedOnUiThread-style bookkeeping -> depth MUST still decrement to 1!
             Assert.Throws<InvalidOperationException>(() =>
                 gate.Exit(
+                    innerLease,
                     bookkeep: () => throw new InvalidOperationException("inner bookkeeping failure"),
                     setEnable: v => enableSolutions = v));
+            Assert.Equal(1, gate.Depth);
+            Assert.False(enableSolutions);
+
+            // Production finally retry on the SAME innerLease must be an idempotent no-op (never double-decrement!)
+            gate.Exit(innerLease, bookkeep: () => { }, setEnable: v => enableSolutions = v);
             Assert.Equal(1, gate.Depth);
             Assert.False(enableSolutions);
 
             // Outermost scope exit throws during EnsureTrackedOnUiThread-style bookkeeping -> depth reaches 0 and EnableSolutions is restored!
             Assert.Throws<InvalidOperationException>(() =>
                 gate.Exit(
+                    outerLease,
                     bookkeep: () => throw new InvalidOperationException("outer bookkeeping failure"),
                     setEnable: v => enableSolutions = v));
             Assert.Equal(0, gate.Depth);
             Assert.False(gate.HasSavedState);
             Assert.True(enableSolutions);
 
+            // Outermost finally retry is also a safe no-op
+            gate.Exit(outerLease, bookkeep: () => { }, setEnable: v => enableSolutions = v);
+            Assert.Equal(0, gate.Depth);
+            Assert.True(enableSolutions);
+
             // Subsequent mutation re-enters cleanly as a fresh outermost scope
-            gate.Enter(
+            var nextLease = gate.Enter(
                 bookkeep: () => { },
                 readEnable: () => enableSolutions,
                 setEnable: v => enableSolutions = v);
             Assert.Equal(1, gate.Depth);
             Assert.False(enableSolutions);
-            gate.Exit(bookkeep: () => { }, setEnable: v => enableSolutions = v);
+            gate.Exit(nextLease, bookkeep: () => { }, setEnable: v => enableSolutions = v);
             Assert.Equal(0, gate.Depth);
             Assert.True(enableSolutions);
         }
@@ -577,6 +589,18 @@ namespace Rook.Gh2.Tests
             };
             var repaired3 = Gh2CanvasOrderPlanner.SimulateAscendingReplaceRepair(new[] { a, b, l2, l1 }, nonAdjTargets);
             Assert.Equal(new[] { l1, a, b, l2 }, repaired3);
+
+            // Mixed batch Release Blocker #3: pre-batch [A, Listen, T], batch removes A and configures Listen -> [Listen, T].
+            // After Undo restores A and appends Listen -> [T, A, Listen]; ComputeTargetsFromReferenceOrder(PreOrder) restores [A, Listen, T]!
+            var preBatchOrder = new[] { a, l1, t };
+            var postUndoSdkOrder = new[] { t, a, l1 };
+            var targets = Gh2CanvasOrderPlanner.ComputeTargetsFromReferenceOrder(
+                postUndoSdkOrder,
+                preBatchOrder,
+                new HashSet<Guid> { l1 },
+                fullOrderWhenReferencePresent: true);
+            var mixedRepaired = Gh2CanvasOrderPlanner.SimulateAscendingReplaceRepair(postUndoSdkOrder, targets);
+            Assert.Equal(preBatchOrder, mixedRepaired);
         }
 
         [Fact]
@@ -618,20 +642,38 @@ namespace Rook.Gh2.Tests
             var roots = guard.LoadTrustedRoots();
             var deps = new List<string>();
 
-            // Inactive outside slot is disclosed without blocking; active inside slot passes
+            // Inactive outside slot is disclosed without blocking; active rooted inside slot passes
+            var insideFile = Path.Combine(allowedDir, "inside.csv");
             using (var okDoc = JsonDocument.Parse(JsonSerializer.Serialize(new
             {
                 kind = "data_from_file",
                 active_slot = 0,
                 slots = new object[]
                 {
-                    new { slot = 0, path = "inside.csv" },
+                    new { slot = 0, path = insideFile },
                     new { slot = 1, path = outsideFile },
                 },
             })))
             {
                 Assert.Null(guard.ValidateDeclaredDataFromFileRow(okDoc.RootElement, allowedDir, roots, deps));
                 Assert.Equal(2, deps.Count);
+            }
+
+            // Relative path must ALSO be validated against Environment.CurrentDirectory (DataFromFile.Process behavior) and refused!
+            using (var relDoc = JsonDocument.Parse(JsonSerializer.Serialize(new
+            {
+                kind = "data_from_file",
+                active_slot = 0,
+                slots = new object[]
+                {
+                    new { slot = 0, path = "inside.csv" },
+                },
+            })))
+            {
+                var relOutcome = guard.ValidateDeclaredDataFromFileRow(relDoc.RootElement, allowedDir, roots, deps);
+                Assert.NotNull(relOutcome);
+                Assert.False(relOutcome!.Allowed);
+                Assert.Equal("path_outside_trusted_roots", relOutcome.ErrorCode);
             }
 
             // Active slot targeting outside trusted roots is refused
@@ -641,7 +683,7 @@ namespace Rook.Gh2.Tests
                 active_slot = 1,
                 slots = new object[]
                 {
-                    new { slot = 0, path = "inside.csv" },
+                    new { slot = 0, path = insideFile },
                     new { slot = 1, path = outsideFile },
                 },
             })))
@@ -651,6 +693,40 @@ namespace Rook.Gh2.Tests
                 Assert.False(outcome!.Allowed);
                 Assert.Equal("path_outside_trusted_roots", outcome.ErrorCode);
             }
+        }
+
+        [Fact]
+        public void RuntimeService_PendingUnsubscribeCoordinator_RetainsTrackersWhenFallbackFailsAndDrainsLater()
+        {
+            var coord = new PendingUnsubscribeCoordinator();
+            var unsubscribedCount = 0;
+            coord.EnqueueRange(new Action?[] { () => unsubscribedCount++, () => unsubscribedCount++ });
+            Assert.Equal(2, coord.PendingCount);
+
+            var uiBalance = 0;
+            // Pre-exec TimeoutException AND failing InvokeOnUiThread fallback must NOT lose pending unsubscribes!
+            var okFirst = coord.TryDrain(
+                runTracked: (_, _) => throw new TimeoutException("cancelled before execution"),
+                postToUiThread: _ => throw new InvalidOperationException("Rhino UI unavailable"),
+                enterUiWork: () => uiBalance++,
+                exitUiWork: () => uiBalance--,
+                timeoutMs: 200);
+            Assert.False(okFirst);
+            Assert.Equal(0, uiBalance);
+            Assert.Equal(2, coord.PendingCount);
+            Assert.Equal(0, unsubscribedCount);
+
+            // Later retry on UI thread drains all pending unsubscriptions cleanly
+            var okSecond = coord.TryDrain(
+                runTracked: (fn, _) => fn(),
+                postToUiThread: cb => cb(),
+                enterUiWork: () => uiBalance++,
+                exitUiWork: () => uiBalance--,
+                timeoutMs: 200);
+            Assert.True(okSecond);
+            Assert.Equal(0, uiBalance);
+            Assert.Equal(0, coord.PendingCount);
+            Assert.Equal(2, unsubscribedCount);
         }
     }
 }

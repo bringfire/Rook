@@ -579,6 +579,55 @@ namespace Rook.Gh2.Reader.Tests
             entries3.Add(new ZipEntrySpec("Requirements.root", new byte[] { 1 }, 8));
             Ghz.AssertRefused(Ghz.Inspect(ZipBuilder.Build(entries3)), "tree_malformed");
         }
+
+        [Fact]
+        public void Data_from_file_falls_back_to_legacy_source_keys_when_slot_keys_absent()
+        {
+            const string dffType = "22222222-2222-3333-4444-555555555555";
+            const string dffTableJson = @"{
+ ""revision"": ""t1"",
+ ""types"": [
+  {""type_id"": ""22222222-2222-3333-4444-555555555555"", ""kind"": ""data_from_file"",
+   ""fields"": [
+     {""path"": ""blob"", ""name"": ""kind"", ""indexed"": false, ""channel"": ""store"", ""value_types"": [""String""], ""presence"": ""always""},
+     {""path"": ""obj"", ""name"": ""__ioid"", ""indexed"": false, ""channel"": ""store"", ""value_types"": [""Guid128""], ""presence"": ""always""},
+     {""path"": ""obj"", ""name"": ""id"", ""indexed"": false, ""channel"": ""store"", ""value_types"": [""Guid128""], ""presence"": ""always""}],
+   ""children"": [
+     {""path"": ""obj/CustomValues"", ""multiplicity"": ""one"", ""fields"": [
+        {""name"": ""ActiveSlot"", ""indexed"": false, ""channel"": ""keyed-bag"", ""typ"": [4], ""value_types"": [""Integer32""], ""presence"": ""optional""},
+        {""name"": ""SourceA"", ""indexed"": false, ""channel"": ""keyed-bag"", ""typ"": [10], ""value_types"": [""String""], ""presence"": ""optional""},
+        {""name"": ""SourceB"", ""indexed"": false, ""channel"": ""keyed-bag"", ""typ"": [10], ""value_types"": [""String""], ""presence"": ""optional""},
+        {""name"": ""SlotA"", ""indexed"": false, ""channel"": ""keyed-bag"", ""typ"": [10], ""value_types"": [""String""], ""presence"": ""optional""}]}],
+   ""traversed_children"": []}
+ ]
+}";
+            var table = ExaminedTypesTable.Parse(Encoding.UTF8.GetBytes(dffTableJson));
+            N customValues = new N("CustomValues")
+                .Item("Count", 4, W.Int(3))
+                .Item("Key", 16384, W.Str("ActiveSlot"), 0)
+                .Item("Key", 16384, W.Str("SourceA"), 1)
+                .Item("Key", 16384, W.Str("SourceB"), 2)
+                .Item("Typ", 4, W.Int(4), 0)
+                .Item("Typ", 4, W.Int(10), 1)
+                .Item("Typ", 4, W.Int(10), 2)
+                .Item("Val", 4, W.Int(1), 0)
+                .Item("Val", 16384, W.Str(@"C:\legacy\a.ghdata"), 1)
+                .Item("Val", 16384, W.Str("relative_b.ghdata"), 2);
+
+            N dffObj = Sort(new N("obj")
+                .Item("__ioid", 128, W.Guid(dffType))
+                .Item("id", 128, W.Guid(new Guid(7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)))
+                .Child(customValues));
+            N doc = new N("Document").Child(
+                new N("Objects").Item("No", 4, W.Int(1)).Child(
+                    new N("blob", 0).Item("kind", 16384, W.Str("DataFromFile")).Child(dffObj)));
+            byte[] file = Ghz.File(doc);
+            string json = Ghz.AssertRead(Ghz.Inspect(file, table: table));
+            Assert.Contains("\"kind\":\"data_from_file\"", json);
+            Assert.Contains("\"active_slot\":1", json);
+            Assert.Contains("\"path\":\"C:\\\\legacy\\\\a.ghdata\",\"slot\":0", json);
+            Assert.Contains("\"path\":\"relative_b.ghdata\",\"slot\":1", json);
+        }
     }
 
     internal static class NExtensions

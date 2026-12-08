@@ -529,7 +529,7 @@ namespace Rook.Gh2
                             }
 
                             var scopeExited = false;
-                            _runtime.EnterRookMutationScope(doc);
+                            var scopeLease = _runtime.EnterRookMutationScope(doc);
                             bool savedOk;
                             try
                             {
@@ -542,8 +542,8 @@ namespace Rook.Gh2
                             {
                                 if (!scopeExited)
                                 {
-                                    _runtime.ExitRookMutationScope(doc, mutated: false);
                                     scopeExited = true;
+                                    _runtime.ExitRookMutationScope(doc, scopeLease, mutated: false);
                                 }
                             }
 
@@ -559,8 +559,8 @@ namespace Rook.Gh2
                             var rec = _runtime.EnsureTrackedOnUiThread(doc);
                             if (action == "save")
                             {
-                                _runtime.EnterRookMutationScope(doc);
-                                _runtime.ExitRookMutationScope(doc, mutated: true);
+                                var markLease = _runtime.EnterRookMutationScope(doc);
+                                _runtime.ExitRookMutationScope(doc, markLease, mutated: true);
                             }
                             var fullSaved = IoPath.GetFullPath(effectivePath);
                             var liveDocFilePath = doc.File.HasPath ? doc.File.Path : null;
@@ -708,7 +708,7 @@ namespace Rook.Gh2
                                         IoDirectory.CreateDirectory(dir);
                                     }
 
-                                    _runtime.EnterRookMutationScope(doc);
+                                    var closeSaveLease = _runtime.EnterRookMutationScope(doc);
                                     bool savedOk;
                                     try
                                     {
@@ -717,7 +717,7 @@ namespace Rook.Gh2
                                     }
                                     finally
                                     {
-                                        _runtime.ExitRookMutationScope(doc, mutated: false);
+                                        _runtime.ExitRookMutationScope(doc, closeSaveLease, mutated: false);
                                     }
 
                                     if (!savedOk)
@@ -1577,6 +1577,7 @@ namespace Rook.Gh2
 
             Document? targetDoc = null;
             bool editCommitted = false;
+            int editCommittedFlag = 0;
 
             try
             {
@@ -1821,6 +1822,7 @@ namespace Rook.Gh2
                     // Phase 2: Execute with per-op compensating inverse capture and graph-equality verification
                     var undoPreDepth = doc.Undo.CentralUndoSequence.Count();
                     var preFingerprint = CaptureGraphFingerprint(doc);
+                    var preBatchOrder = doc.Objects.Forwards.Select(o => o.InstanceId).ToList();
                     var createdByTemp = new Dictionary<string, IDocumentObject>(StringComparer.Ordinal);
                     var createdIds = new Dictionary<string, string>(StringComparer.Ordinal);
                     var rollbacks = new List<SysAction>();
@@ -1829,7 +1831,7 @@ namespace Rook.Gh2
                     var scopeExited = false;
                     var scopeMutated = false;
                     var undoRecordCommitted = false;
-                    _runtime.EnterRookMutationScope(doc);
+                    var scopeLease = _runtime.EnterRookMutationScope(doc);
                     int failedIdx = -1;
                     string? failReason = null;
 
@@ -2138,6 +2140,7 @@ namespace Rook.Gh2
                         {
                             doc.Undo.Do(new VerbNoun("Rook", "EditBatch"), al);
                             undoRecordCommitted = true;
+                            Interlocked.Exchange(ref editCommittedFlag, 1);
                         }
                         failedIdx = -1;
                         scopeMutated = opElements.Count > 0;
@@ -2161,8 +2164,8 @@ namespace Rook.Gh2
                         var postFailFingerprint = CaptureGraphFingerprint(doc);
                         var rollbackVerified = rollbackOk && string.Equals(preFingerprint, postFailFingerprint, StringComparison.Ordinal);
                         scopeMutated = !rollbackVerified;
-                        var epochAfterFail = _runtime.ExitRookMutationScope(doc, mutated: scopeMutated);
                         scopeExited = true;
+                        var epochAfterFail = _runtime.ExitRookMutationScope(doc, scopeLease, mutated: scopeMutated);
                         return new EditMutationUiResult(
                             422,
                             rollbackVerified ? "edit_batch_aborted_rolled_back" : "edit_rollback_incomplete",
@@ -2178,32 +2181,39 @@ namespace Rook.Gh2
 
                     // Post-commit bookkeeping runs outside the rollback catch so committed edits can never trigger graph rollbacks.
                     var lastRecord = doc.Undo.FirstUndo?.Record;
+                    if (opElements.Count > 0 && lastRecord != null)
+                    {
+                        var postBatchOrder = doc.Objects.Forwards.Select(o => o.InstanceId).ToList();
+                        _runtime.RecordBatchCanvasOrders(doc, lastRecord, preBatchOrder, postBatchOrder);
+                    }
                     var undoMerged = opElements.Count > 0 && _runtime.WasRecordMerged(doc, lastRecord);
-                    var newEpoch = _runtime.ExitRookMutationScope(doc, mutated: scopeMutated);
                     scopeExited = true;
+                    var newEpoch = _runtime.ExitRookMutationScope(doc, scopeLease, mutated: scopeMutated);
                     return new EditMutationUiResult(200, "", "", "", scopeMutated, undoMerged, newEpoch, createdIds, -1, true);
                     }
                     finally
                     {
                         if (!scopeExited)
                         {
-                            _runtime.ExitRookMutationScope(doc, mutated: true);
+                            scopeExited = true;
+                            _runtime.ExitRookMutationScope(doc, scopeLease, mutated: undoRecordCommitted);
                         }
                     }
                 },
                 onLateComplete: (lateOutcome, lateEx) =>
                 {
+                    var committed = Volatile.Read(ref editCommittedFlag) == 1 || (lateOutcome != null && lateOutcome.Changed);
                     if (lateEx != null || lateOutcome == null)
                     {
-                        _ops.Complete(opRecord!.OperationId, "failed", false, message: lateEx?.Message ?? "Late UI edit dispatch failed.");
+                        _ops.Complete(opRecord!.OperationId, "failed", committed, message: lateEx?.Message ?? "Late UI edit dispatch failed.");
                     }
                     else if (lateOutcome.Status != 200)
                     {
-                        _ops.Complete(opRecord!.OperationId, "failed", lateOutcome.Changed, message: lateOutcome.ErrMsg);
+                        _ops.Complete(opRecord!.OperationId, "failed", committed || lateOutcome.Changed, message: lateOutcome.ErrMsg);
                     }
                     else
                     {
-                        _ops.Complete(opRecord!.OperationId, "completed", lateOutcome.Changed, "late_ui_settled_unsolved",
+                        _ops.Complete(opRecord!.OperationId, "completed", committed, "late_ui_settled_unsolved",
                             "Late UI edit finished after HTTP timeout; inspect gh2_snapshot before solving.");
                     }
                 });
@@ -2226,7 +2236,7 @@ namespace Rook.Gh2
                         });
                 }
 
-                editCommitted = mutationOutcome.Changed;
+                editCommitted = Volatile.Read(ref editCommittedFlag) == 1 || mutationOutcome.Changed;
 
                 if (!solve || targetDoc == null)
                 {
@@ -2290,12 +2300,13 @@ namespace Rook.Gh2
             }
             catch (UiDispatchInProgressException uiEx)
             {
-                return HandleUiDispatchTimeout(opRecord!.OperationId, editCommitted, uiEx);
+                return HandleUiDispatchTimeout(opRecord!.OperationId, editCommitted || Volatile.Read(ref editCommittedFlag) == 1, uiEx);
             }
             catch (Exception ex)
             {
-                _ops.Complete(opRecord!.OperationId, "failed", editCommitted, message: ex.Message);
-                return Gh2Responses.Error(500, "edit_failed", ex.Message, "Call gh2_status and gh2_snapshot to inspect state.", changed: editCommitted, operationId: opRecord.OperationId);
+                var committed = editCommitted || Volatile.Read(ref editCommittedFlag) == 1;
+                _ops.Complete(opRecord!.OperationId, "failed", committed, message: ex.Message);
+                return Gh2Responses.Error(500, "edit_failed", ex.Message, "Call gh2_status and gh2_snapshot to inspect state.", changed: committed, operationId: opRecord.OperationId);
             }
         }
 
@@ -2371,7 +2382,7 @@ namespace Rook.Gh2
                     var mergedDetected = _runtime.WasRecordMerged(doc, targetNode.Record);
                     var preDepth = doc.Undo.CentralUndoSequence.Count();
 
-                    var replaceIndices = new Dictionary<Guid, int>();
+                    var replacedIds = new HashSet<Guid>();
                     if (targetNode.Record != null &&
                         RecordActionsField?.GetValue(targetNode.Record) is Grasshopper2.Undo.Action[] actions)
                     {
@@ -2379,22 +2390,17 @@ namespace Rook.Gh2
                         {
                             if (act is ReplaceObjectAction rAct)
                             {
-                                var curObj = doc.Objects.Find(rAct.InstanceId);
-                                if (curObj != null)
-                                {
-                                    var cIdx = GetCanvasObjectIndex(doc, curObj);
-                                    if (cIdx >= 0)
-                                    {
-                                        replaceIndices[rAct.InstanceId] = cIdx;
-                                    }
-                                }
+                                replacedIds.Add(rAct.InstanceId);
                             }
                         }
                     }
 
+                    var fallbackPreOrder = doc.Objects.Forwards.Select(o => o.InstanceId).ToList();
+                    var hasStoredOrder = _runtime.TryGetRecordCanvasOrders(doc, targetNode.Record, out var storedOrders);
+
                     var scopeExited = false;
                     var applied = false;
-                    _runtime.EnterRookMutationScope(doc);
+                    var undoLease = _runtime.EnterRookMutationScope(doc);
                     try
                     {
                         if (direction == "undo")
@@ -2408,10 +2414,23 @@ namespace Rook.Gh2
                         applied = true;
                         Interlocked.Exchange(ref undoCommittedFlag, 1);
 
-                        var orderVerified = RepairReplacedObjectsCanvasOrder(doc, replaceIndices);
+                        var orderVerified = true;
+                        if (replacedIds.Count > 0)
+                        {
+                            var currentOrder = doc.Objects.Forwards.Select(o => o.InstanceId).ToList();
+                            var refOrder = hasStoredOrder
+                                ? (direction == "undo" ? storedOrders.PreOrder : storedOrders.PostOrder)
+                                : fallbackPreOrder;
+                            var targetIndices = Gh2CanvasOrderPlanner.ComputeTargetsFromReferenceOrder(
+                                currentOrder,
+                                refOrder,
+                                replacedIds,
+                                fullOrderWhenReferencePresent: hasStoredOrder);
+                            orderVerified = RepairReplacedObjectsCanvasOrder(doc, targetIndices);
+                        }
                         var postDepth = doc.Undo.CentralUndoSequence.Count();
-                        var newEpoch = _runtime.ExitRookMutationScope(doc, mutated: true);
                         scopeExited = true;
+                        var newEpoch = _runtime.ExitRookMutationScope(doc, undoLease, mutated: true);
                         if (!orderVerified)
                         {
                             return new UndoUiResult(
@@ -2427,7 +2446,8 @@ namespace Rook.Gh2
                     {
                         if (!scopeExited)
                         {
-                            _runtime.ExitRookMutationScope(doc, mutated: applied);
+                            scopeExited = true;
+                            _runtime.ExitRookMutationScope(doc, undoLease, mutated: applied);
                         }
                     }
                 },
@@ -2601,7 +2621,7 @@ namespace Rook.Gh2
                     var dropped = false;
                     var undoCommitted = false;
                     var scopeExited = false;
-                    _runtime.EnterRookMutationScope(doc);
+                    var scriptLease = _runtime.EnterRookMutationScope(doc);
                     try
                     {
                         var al = new ActionList();
@@ -2652,8 +2672,8 @@ namespace Rook.Gh2
                             .Select((p, idx) => (object)new { index = 1 + idx, paramId = p.InstanceId.ToString("D"), name = p.UserName, variableName = GetVariableName(p) })
                             .ToList();
                         var consoleOutId = comp.Parameters.OutputCount > 0 ? comp.Parameters.Output(0).InstanceId.ToString("D") : "";
-                        var nextEpoch = _runtime.ExitRookMutationScope(doc, mutated: true);
                         scopeExited = true;
+                        var nextEpoch = _runtime.ExitRookMutationScope(doc, scriptLease, mutated: true);
 
                         return new CreateScriptUiResult(200, "", "", "", comp.InstanceId.ToString("D"), consoleOutId, nextEpoch, true, inList, outList);
                     }
@@ -2682,8 +2702,8 @@ namespace Rook.Gh2
                         }
 
                         var persisted = dropped && !compensated;
-                        var failEpoch = _runtime.ExitRookMutationScope(doc, mutated: persisted);
                         scopeExited = true;
+                        var failEpoch = _runtime.ExitRookMutationScope(doc, scriptLease, mutated: persisted);
                         return new CreateScriptUiResult(500, "create_script_failed", ex.Message, "Check RunScript pins and retry.",
                             persisted ? comp.InstanceId.ToString("D") : "", "", failEpoch, persisted, new List<object>(), new List<object>());
                     }
@@ -2691,7 +2711,8 @@ namespace Rook.Gh2
                     {
                         if (!scopeExited)
                         {
-                            _runtime.ExitRookMutationScope(doc, mutated: dropped || undoCommitted);
+                            scopeExited = true;
+                            _runtime.ExitRookMutationScope(doc, scriptLease, mutated: dropped || undoCommitted);
                         }
                     }
                 },
@@ -3197,26 +3218,63 @@ namespace Rook.Gh2
 
         private static void RepairExternalReplaceUndo(
             Document doc,
-            Grasshopper2.Undo.Record? record,
+            IReadOnlyList<Grasshopper2.Undo.Record> traversedRecords,
+            IReadOnlyList<Guid>? targetRefOrder,
             IReadOnlyDictionary<Guid, int> lastKnownIndices)
         {
-            if (record == null || RecordActionsField?.GetValue(record) is not Grasshopper2.Undo.Action[] actions)
+            if (traversedRecords.Count == 0)
             {
                 return;
             }
 
-            var replaceIndices = new Dictionary<Guid, int>();
-            foreach (var act in actions)
+            var replacedIds = new HashSet<Guid>();
+            foreach (var record in traversedRecords)
             {
-                if (act is ReplaceObjectAction rAct && lastKnownIndices.TryGetValue(rAct.InstanceId, out var targetIdx))
+                if (RecordActionsField?.GetValue(record) is not Grasshopper2.Undo.Action[] actions)
                 {
-                    replaceIndices[rAct.InstanceId] = targetIdx;
+                    continue;
+                }
+
+                foreach (var act in actions)
+                {
+                    if (act is ReplaceObjectAction rAct)
+                    {
+                        replacedIds.Add(rAct.InstanceId);
+                    }
                 }
             }
 
-            if (replaceIndices.Count > 0)
+            if (replacedIds.Count == 0)
             {
-                RepairReplacedObjectsCanvasOrder(doc, replaceIndices);
+                return;
+            }
+
+            var currentOrder = doc.Objects.Forwards.Select(o => o.InstanceId).ToList();
+            Dictionary<Guid, int> targetIndices;
+            if (targetRefOrder != null)
+            {
+                targetIndices = Gh2CanvasOrderPlanner.ComputeTargetsFromReferenceOrder(
+                    currentOrder,
+                    targetRefOrder,
+                    replacedIds,
+                    fullOrderWhenReferencePresent: true);
+            }
+            else
+            {
+                var fallbackOrder = lastKnownIndices
+                    .OrderBy(kv => kv.Value)
+                    .Select(kv => kv.Key)
+                    .ToList();
+                targetIndices = Gh2CanvasOrderPlanner.ComputeTargetsFromReferenceOrder(
+                    currentOrder,
+                    fallbackOrder,
+                    replacedIds,
+                    fullOrderWhenReferencePresent: false);
+            }
+
+            if (targetIndices.Count > 0)
+            {
+                RepairReplacedObjectsCanvasOrder(doc, targetIndices);
             }
         }
 
@@ -3838,6 +3896,33 @@ namespace Rook.Gh2
                 .ThenBy(kv => kv.Key)
                 .Select(kv => (kv.Key, kv.Value))
                 .ToList();
+
+        public static Dictionary<Guid, int> ComputeTargetsFromReferenceOrder(
+            IReadOnlyList<Guid> currentCanvasOrder,
+            IReadOnlyList<Guid> referenceOrder,
+            IReadOnlySet<Guid> replacedIds,
+            bool fullOrderWhenReferencePresent)
+        {
+            var currentIndexById = new Dictionary<Guid, int>();
+            for (var i = 0; i < currentCanvasOrder.Count; i++)
+            {
+                currentIndexById[currentCanvasOrder[i]] = i;
+            }
+
+            var survivingRef = referenceOrder.Where(id => currentIndexById.ContainsKey(id)).ToList();
+            var targets = new Dictionary<Guid, int>();
+            for (var desiredIdx = 0; desiredIdx < survivingRef.Count; desiredIdx++)
+            {
+                var id = survivingRef[desiredIdx];
+                var curIdx = currentIndexById[id];
+                if (replacedIds.Contains(id) || (fullOrderWhenReferencePresent && curIdx != desiredIdx))
+                {
+                    targets[id] = desiredIdx;
+                }
+            }
+
+            return targets;
+        }
 
         public static List<Guid> SimulateAscendingReplaceRepair(
             IReadOnlyList<Guid> postUndoOrder,

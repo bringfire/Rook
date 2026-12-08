@@ -663,6 +663,31 @@ namespace Rook.Gh2
                     continue;
                 }
 
+                if (Path.IsPathFullyQualified(slotPath))
+                {
+                    var readCheck = CheckPathAgainstPolicy(slotPath, forWrite: false, roots);
+                    if (!readCheck.Allowed)
+                    {
+                        return Fail(
+                            readCheck.ErrorCode!,
+                            readCheck.Message!,
+                            "Move the DataFromFile source inside configured trusted roots or update trusted-roots.json.");
+                    }
+                    continue;
+                }
+
+                // DataFromFile.Process passes relative paths straight to File.ReadAllBytes (Environment.CurrentDirectory);
+                // check both CWD resolution and consumerDir resolution so neither can escape trusted roots.
+                var cwdCandidate = Path.GetFullPath(slotPath);
+                var cwdCheck = CheckPathAgainstPolicy(cwdCandidate, forWrite: false, roots);
+                if (!cwdCheck.Allowed)
+                {
+                    return Fail(
+                        cwdCheck.ErrorCode!,
+                        cwdCheck.Message!,
+                        "Move the DataFromFile source inside configured trusted roots or use an approved rooted path.");
+                }
+
                 var resolvedSource = ResolveSimpleCandidate(consumerDir, slotPath);
                 if (!string.IsNullOrWhiteSpace(resolvedSource))
                 {

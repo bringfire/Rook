@@ -1029,12 +1029,12 @@ namespace Rook.Gh2.Reader
             }
             if (kind == "data_from_file")
             {
-                // The stored SlotA (0), SlotB (1), SlotC (2), in that order.
+                // The stored SlotA/SourceA (0), SlotB/SourceB (1), SlotC/SourceC (2), in that order.
                 w.Raw(",\"slots\":["u8);
                 bool first = true;
-                first = WriteSlot(w, obj, "SlotA"u8, 0, first);
-                first = WriteSlot(w, obj, "SlotB"u8, 1, first);
-                WriteSlot(w, obj, "SlotC"u8, 2, first);
+                if (!TryWriteSlot(w, obj, "SlotA"u8, 0, ref first)) TryWriteSlot(w, obj, "SourceA"u8, 0, ref first);
+                if (!TryWriteSlot(w, obj, "SlotB"u8, 1, ref first)) TryWriteSlot(w, obj, "SourceB"u8, 1, ref first);
+                if (!TryWriteSlot(w, obj, "SlotC"u8, 2, ref first)) TryWriteSlot(w, obj, "SourceC"u8, 2, ref first);
                 w.Raw((byte)']');
             }
             if (kind == "shout")
@@ -1202,11 +1202,11 @@ namespace Rook.Gh2.Reader
             w.Null();
         }
 
-        private bool WriteSlot(CanonWriter w, int obj, ReadOnlySpan<byte> key, int slot, bool first)
+        private bool TryWriteSlot(CanonWriter w, int obj, ReadOnlySpan<byte> key, int slot, ref bool first)
         {
-            if (!ReadObjectBag(obj)) return first;
+            if (!ReadObjectBag(obj)) return false;
             int i = _bag.FindItemKey(_t.Data, key);
-            if (i < 0 || _bag.Keys[i].ValueCode != Wire.String) return first;
+            if (i < 0 || _bag.Keys[i].ValueCode != Wire.String) return false;
             if (!first) w.Raw((byte)',');
             w.Raw("{\"path\":"u8);
             int pos = _bag.Keys[i].ValueOff;
@@ -1214,7 +1214,8 @@ namespace Rook.Gh2.Reader
             w.Raw(",\"slot\":"u8);
             w.Number(slot);
             w.Raw((byte)'}');
-            return false;
+            first = false;
+            return true;
         }
     }
 }
