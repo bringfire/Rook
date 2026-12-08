@@ -114,7 +114,9 @@ def query_project(
         scan_id = scan["scan_id"]
         scan_unlisted = int(scan["unlisted_count"])
         scan_unlisted_reasons = json.loads(scan["unlisted_by_reason_json"])
-        walk_errors_count = int(scan["walk_errors_count"]) if "walk_errors_count" in scan.keys() else 0
+        raw_walk_cnt = scan["walk_errors_count"] if "walk_errors_count" in scan.keys() else None
+        walk_errors_count = None if raw_walk_cnt is None else int(raw_walk_cnt)
+        walk_complete = None if walk_errors_count is None else (walk_errors_count == 0)
         scope = {
             "project_id": scan["project_id"],
             "project_root": scan["project_root"],
@@ -125,19 +127,21 @@ def query_project(
             "version_namespace": scan["version_namespace"],
             "version_namespace_source": scan["version_namespace_source"],
             "known_scope": f"scanned project folder ({scan['total_files_indexed']} of {scan['total_files_found']} .ghz files)",
-            "walk_complete": walk_errors_count == 0,
+            "walk_complete": walk_complete,
             "walk_errors_count": walk_errors_count,
             "outside_consumers_known": False,
             "observed_links_available": False,
         }
+        if walk_errors_count is None:
+            freshness_note = "unknown unless re-checked (historical scan did not record directory walk completeness)"
+        elif walk_errors_count > 0:
+            freshness_note = f"unknown unless re-checked (scan had {walk_errors_count} incomplete directory walk error(s))"
+        else:
+            freshness_note = "unknown unless re-checked"
         freshness = {
             "scanned_at": scan["scanned_at"],
             "machine": scan["machine"],
-            "changes_since_scan": (
-                "unknown unless re-checked"
-                if walk_errors_count == 0
-                else f"unknown unless re-checked (scan had {walk_errors_count} incomplete directory walk error(s))"
-            ),
+            "changes_since_scan": freshness_note,
         }
 
         def wrap(payload: dict[str, Any], page_dropped: int = 0, page_reasons: dict[str, int] | None = None) -> dict[str, Any]:

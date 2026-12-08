@@ -552,3 +552,67 @@ def test_offline_index_nullable_active_slot_in_listen(tmp_path, monkeypatch):
     links = query_project(query="dependencies", project_id="null-slot", storage_root=data)
     assert links["dependencies"][0]["active_slot"] is None
     assert links["dependencies"][0]["match_status"] == "no_provider"
+
+
+def test_offline_index_interrupted_migration_recovery_and_exact_case_precedence(tmp_path):
+    import sqlite3
+    from rook.gh2_index.db import open_db
+    from rook.gh2_index.storage import lookup_project, project_db_path, registry_file, resolve_data_dir
+
+    data = tmp_path / "data_migr"
+    proj_a = tmp_path / "proj_exact"
+    proj_b = tmp_path / "proj_folded"
+    proj_a.mkdir()
+    proj_b.mkdir()
+
+    # Legacy dual-case registry: case-only entry first, exact-case entry second
+    data_dir = resolve_data_dir(data)
+    data_dir.mkdir(parents=True, exist_ok=True)
+    reg_file = registry_file(data_dir)
+    reg_file.write_text(json.dumps({
+        "projects": [
+            {"project_id": "projone", "project_root": str(proj_b), "canonical_key": str(proj_b).lower()},
+            {"project_id": "ProjOne", "project_root": str(proj_a), "canonical_key": str(proj_a).lower()},
+        ]
+    }), encoding="utf-8")
+    hit_exact = lookup_project(project_id="ProjOne", storage_root=data)
+    assert hit_exact is not None and hit_exact["project_id"] == "ProjOne"
+
+    # Build a legacy DB simulating an interrupted v2->v3 rename where rows sit in declared_listens__migr
+    dbp = project_db_path(data_dir, "ProjOne")
+    dbp.parent.mkdir(parents=True, exist_ok=True)
+    raw = sqlite3.connect(str(dbp))
+    raw.execute(
+        """CREATE TABLE scans (
+            scan_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, project_root TEXT NOT NULL,
+            scanned_at TEXT NOT NULL, machine TEXT NOT NULL, contract_revision TEXT NOT NULL,
+            version_namespace TEXT NOT NULL, version_namespace_source TEXT NOT NULL,
+            total_files_found INTEGER NOT NULL, total_files_indexed INTEGER NOT NULL,
+            unlisted_count INTEGER NOT NULL, unlisted_by_reason_json TEXT NOT NULL,
+            trusted_roots_status TEXT NOT NULL, trusted_roots_json TEXT NOT NULL)"""
+    )
+    raw.execute(
+        """CREATE TABLE declared_listens__migr (
+            scan_id TEXT NOT NULL, rel_path TEXT NOT NULL, doc_path TEXT NOT NULL,
+            obj_index INTEGER NOT NULL, type_id TEXT NOT NULL, instance_id TEXT NOT NULL,
+            active_slot INTEGER, user_name TEXT, fallback_name TEXT, cluster_boundary INTEGER,
+            PRIMARY KEY (scan_id, rel_path, doc_path, obj_index))"""
+    )
+    raw.execute(
+        "INSERT INTO scans VALUES ('s1','ProjOne',?,'2026-12-08T00:00:00Z','m1','r1','ns','rook_default',1,1,0,'{}','unconfigured','[]')",
+        (str(proj_a),),
+    )
+    raw.execute(
+        "INSERT INTO declared_listens__migr VALUES ('s1','a.ghz','',0,'2c8d3072-7956-48e0-a502-6c75cb25f92f','inst-1',0,'HistListen',NULL,NULL)"
+    )
+    raw.commit()
+    raw.close()
+
+    conn = open_db(dbp)
+    conn.close()
+
+    reads_hist = query_project(query="declared_reads", project_id="ProjOne", storage_root=data)
+    assert len(reads_hist["declared_reads"]) == 1
+    assert reads_hist["declared_reads"][0]["user_name"] == "HistListen"
+    assert reads_hist["scope"]["walk_complete"] is None
+    assert reads_hist["scope"]["walk_errors_count"] is None

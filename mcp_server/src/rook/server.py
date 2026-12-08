@@ -163,6 +163,7 @@ async def call_rhino(
     port: int | None = None,
     process_id: int | None = None,
     timeout: httpx.Timeout | float | None = None,
+    verified_instance: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Project service-owned GH custody into bridge requests."""
     context = current_gh_dispatch_context()
@@ -177,6 +178,7 @@ async def call_rhino(
         port=port,
         process_id=process_id,
         timeout=timeout,
+        verified_instance=verified_instance,
     )
     if context is not None and endpoint.startswith("/gh/"):
         result = observe_gh_document_id(result)
@@ -15383,9 +15385,9 @@ async def _dispatch_gh2_live(
     port: int | None = None,
 ) -> dict[str, Any]:
     """Host-gate and forward live Grasshopper 2 requests to Rhino 9+ /gh2/* endpoints."""
-    from .bridge import check_gh2_host_preflight
+    from .bridge import preflight_gh2_target
 
-    err_result, host_gen, selected_port = check_gh2_host_preflight(endpoint=endpoint, port=port)
+    err_result, host_gen, selected_port, selected_instance = preflight_gh2_target(endpoint=endpoint, port=port)
     if err_result is not None:
         return err_result
 
@@ -15404,6 +15406,7 @@ async def _dispatch_gh2_live(
         payload,
         port=selected_port,
         timeout=http_timeout,
+        verified_instance=selected_instance,
     )
 
 

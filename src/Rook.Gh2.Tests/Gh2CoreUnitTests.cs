@@ -6,6 +6,7 @@ using System.Linq;
 using System.Text;
 using System.Text.Json;
 using Rook.Gh2;
+using Rook.Gh2.Support;
 using Xunit;
 
 namespace Rook.Gh2.Tests
@@ -355,8 +356,8 @@ namespace Rook.Gh2.Tests
                 Assert.Null(Gh2PolicyGuard.CheckManifests(coreDoc.RootElement, loaded, IsKnownCatalogObj));
             }
 
-            // Non-core single-part version "2" parses cleanly and refuses older loaded 1.9.0.0
-            using (var tpDoc = JsonDocument.Parse(JsonSerializer.Serialize(new
+            // Loaded non-core plugin that supplies ALL required object types is ADMITTED even if saved version is higher
+            using (var tpOkDoc = JsonDocument.Parse(JsonSerializer.Serialize(new
             {
                 manifests = new
                 {
@@ -374,12 +375,10 @@ namespace Rook.Gh2.Tests
                 },
             })))
             {
-                var err = Gh2PolicyGuard.CheckManifests(tpDoc.RootElement, loaded, IsKnownCatalogObj);
-                Assert.NotNull(err);
-                Assert.Equal("incompatible_plugin_version", err.Value.Code);
+                Assert.Null(Gh2PolicyGuard.CheckManifests(tpOkDoc.RootElement, loaded, IsKnownCatalogObj));
             }
 
-            // Non-core plugin with newer version satisfied still refuses unresolved object GUID
+            // Non-core plugin with older version satisfied still refuses unresolved object GUID
             using (var badObjDoc = JsonDocument.Parse(JsonSerializer.Serialize(new
             {
                 manifests = new
@@ -402,10 +401,24 @@ namespace Rook.Gh2.Tests
                 Assert.NotNull(errObj);
                 Assert.Equal("incompatible_plugin_version", errObj.Value.Code);
             }
+
+            // Legacy entry without objects[] falls back to flexible version comparison (single-part "2" vs "1.9.0.0")
+            using (var legacyVerDoc = JsonDocument.Parse(JsonSerializer.Serialize(new
+            {
+                manifests = new
+                {
+                    plugins_txt = new[] { new { id = thirdPartyId.ToString("D"), name = "ThirdParty", version = "2", core = false } },
+                },
+            })))
+            {
+                var errVer = Gh2PolicyGuard.CheckManifests(legacyVerDoc.RootElement, loaded, IsKnownCatalogObj);
+                Assert.NotNull(errVer);
+                Assert.Equal("incompatible_plugin_version", errVer.Value.Code);
+            }
         }
 
         [Fact]
-        public void PolicyGuard_BlocksJunctionIntoInternalDataDir_ForExistingAndMissingTargets()
+        public void PolicyGuard_BlocksJunctionAndNonAbsolutePaths_AndBuildsBuildKeyedAndRemainingLimits()
         {
             var dataDir = Path.Combine(_tempRoot, "data_h5");
             var nestedDir = Path.Combine(dataDir, "nested");
@@ -430,6 +443,24 @@ namespace Rook.Gh2.Tests
                 var guard = new Gh2PolicyGuard(dataDirOverride: dataDir);
                 Assert.True(guard.IsProtectedInternalWritePath(Path.Combine(junctionPath, "nested", "existing.txt"), out _));
                 Assert.True(guard.IsProtectedInternalWritePath(Path.Combine(junctionPath, "nested", "new_target.ghz"), out _));
+
+                // Unresolvable drive / non-canonical relative path also fails closed
+                Assert.True(guard.IsProtectedInternalWritePath("C:relative_target.ghz", out _));
+
+                // M1: BuildRemainingLimits caps archive, entry/total uncompressed, expanded bytes, expanded objects, and total work
+                var budget = new AdmissionBudget(maxFiles: 64, maxBytes: 1000, maxWork: 500);
+                Assert.True(budget.TryAdmit("a.ghz", 600, 350).Admitted);
+                var rem = guard.BuildRemainingLimits(budget);
+                Assert.Equal(400, rem.ArchiveBytes);
+                Assert.Equal(400, rem.EntryUncompressedBytes);
+                Assert.Equal(400, rem.TotalUncompressedBytes);
+                Assert.Equal(400, rem.ExpandedBytes);
+                Assert.Equal(150, rem.TotalWork);
+                Assert.Equal(150, rem.ExpandedObjects);
+
+                // H8: Placeholder set is keyed by GH2 major.minor build
+                Assert.True(Gh2PolicyGuard.GetKnownPlaceholderIds("9.1.26315.13001").ContainsKey(new Guid("00000000-3e24-44e9-82de-919a63af803b")));
+                Assert.Empty(Gh2PolicyGuard.GetKnownPlaceholderIds("10.0.0.0"));
             }
             finally
             {
@@ -438,6 +469,29 @@ namespace Rook.Gh2.Tests
                     Directory.Delete(junctionPath, recursive: false);
                 }
             }
+        }
+
+        [Fact]
+        public void RuntimeService_ExecuteWithGuaranteedRestore_RestoresGlobalEnableOnException()
+        {
+            bool? saved = true;
+            bool restoredTo = false;
+            int restoreCount = 0;
+
+            Assert.Throws<InvalidOperationException>(() =>
+                Gh2RuntimeService.ExecuteWithGuaranteedRestore(
+                    updateState: () => throw new InvalidOperationException("simulated scope failure"),
+                    readSaved: () => saved,
+                    clearSaved: () => saved = null,
+                    applyRestore: v =>
+                    {
+                        restoreCount++;
+                        restoredTo = v;
+                    }));
+
+            Assert.Equal(1, restoreCount);
+            Assert.True(restoredTo);
+            Assert.Null(saved);
         }
 
         [Fact]

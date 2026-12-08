@@ -260,3 +260,34 @@ def test_gh2_snapshot_schema_includes_wires_only(monkeypatch):
     tools = {t.name: t for t in asyncio.run(server.list_tools())}
     props = tools["gh2_snapshot"].inputSchema["properties"]
     assert props["wires_only"]["type"] == "boolean"
+
+
+def test_gh2_live_dispatch_pins_verified_instance_and_requires_host_gen(monkeypatch):
+    monkeypatch.setenv("ROOK_MCP_TOOL_PROFILE", "full")
+    inst9 = _rhino9_instance()
+    seen_verified: list[dict | None] = []
+
+    monkeypatch.setattr(targeting, "discover_instances", lambda: [inst9])
+    monkeypatch.setattr(bridge, "discover_instances", lambda: [inst9])
+
+    async def fake_bridge_call_rhino(endpoint, method="GET", data=None, port=None, process_id=None, timeout=None, verified_instance=None):
+        seen_verified.append(verified_instance)
+        return {"success": True, "data": {"ok": True}}
+
+    monkeypatch.setattr(server, "_bridge_call_rhino", fake_bridge_call_rhino)
+    res = asyncio.run(server.call_tool("gh2_edit", dict(SAMPLE_ARGS["gh2_edit"])))
+    assert not res[0].text.startswith("Error: ")
+    assert len(seen_verified) == 1 and seen_verified[0] == inst9
+
+    # Missing hostGenerationId on non-status /gh2/* route must fail closed before HTTP dispatch
+    inst_no_gen = _rhino9_instance()
+    inst_no_gen["capabilities"].pop("hostGenerationId")
+    monkeypatch.setattr(targeting, "discover_instances", lambda: [inst_no_gen])
+    monkeypatch.setattr(bridge, "discover_instances", lambda: [inst_no_gen])
+    seen_verified.clear()
+    res_no_gen = asyncio.run(server.call_tool("gh2_edit", dict(SAMPLE_ARGS["gh2_edit"])))
+    assert res_no_gen[0].text.startswith("Error: ")
+    err_payload = json.loads(res_no_gen[0].text[len("Error: "):])
+    assert err_payload["error"] == "gh2_host_generation_missing"
+    assert err_payload["changed"] is False
+    assert seen_verified == []

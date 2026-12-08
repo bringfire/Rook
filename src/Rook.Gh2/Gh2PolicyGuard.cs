@@ -71,10 +71,33 @@ namespace Rook.Gh2
         public static readonly IReadOnlyDictionary<Guid, string> KnownPlaceholderIds =
             new Dictionary<Guid, string>
             {
-                // Historical obsolete Loft / placeholder GUIDs (ThicknessDisplay.ghz measured 9.1 + historical alias)
+                // Rhino 9.1 GH2 build baseline obsolete/placeholder GUIDs (ThicknessDisplay.ghz + legacy Loft alias)
                 [new Guid("00000000-3e24-44e9-82de-919a63af803b")] = "ThicknessDisplay/Obsolete placeholder component",
                 [new Guid("d8b2f818-5036-4f5f-9464-4821f6e3aa71")] = "ThicknessDisplay/Legacy Loft placeholder",
             };
+
+        private static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<Guid, string>> BuildKeyedPlaceholderIds =
+            new Dictionary<string, IReadOnlyDictionary<Guid, string>>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["9.1"] = KnownPlaceholderIds,
+            };
+
+        public static IReadOnlyDictionary<Guid, string> GetKnownPlaceholderIds(string? gh2BuildVersion)
+        {
+            if (!string.IsNullOrWhiteSpace(gh2BuildVersion) &&
+                TryParseFlexibleVersion(gh2BuildVersion, out var parsed))
+            {
+                var majorMinor = $"{parsed.Major}.{parsed.Minor}";
+                if (BuildKeyedPlaceholderIds.TryGetValue(majorMinor, out var keyed))
+                {
+                    return keyed;
+                }
+            }
+
+            return gh2BuildVersion == null
+                ? KnownPlaceholderIds
+                : new Dictionary<Guid, string>();
+        }
 
         private readonly string _contractsDir;
         private readonly string? _dataDirOverride;
@@ -233,6 +256,22 @@ namespace Rook.Gh2
                 return true;
             }
 
+            if (Directory.Exists(dataDir))
+            {
+                var cRes = Containment.IsContained(candidatePath, dataDir);
+                if (cRes.Contained)
+                {
+                    reason = $"Write destination '{candidatePath}' targets Rook internal GH2 store '{cRes.ResolvedRoot ?? fullDataDir}'.";
+                    return true;
+                }
+
+                if (!string.Equals(cRes.Reason, "outside", StringComparison.Ordinal))
+                {
+                    reason = $"Could not safely verify write path '{candidatePath}' against internal store ({cRes.Reason}).";
+                    return true;
+                }
+            }
+
             var trimmedDataDir = fullDataDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             var fileName = Path.GetFileName(fullCandidate);
             var origName = Path.GetFileName(NormalizePathSafe(candidatePath));
@@ -295,7 +334,8 @@ namespace Rook.Gh2
             string path,
             IReadOnlyDictionary<Guid, LoadedPluginDescriptor> loadedPlugins,
             Func<Guid, CatalogueTypeMetadata?>? resolveTypeMetadata = null,
-            Func<Guid, bool>? isKnownCatalogId = null)
+            Func<Guid, bool>? isKnownCatalogId = null,
+            string? gh2BuildVersion = null)
         {
             if (string.IsNullOrWhiteSpace(path))
             {
@@ -432,6 +472,8 @@ namespace Rook.Gh2
                     return Fail(manifestErr.Value.Code, manifestErr.Value.Message, manifestErr.Value.NextAction);
                 }
 
+                var placeholderSet = GetKnownPlaceholderIds(gh2BuildVersion);
+
                 // Scan objects[] ({ doc, examined, index, inner, instance_id, type_id })
                 if (rootEl.TryGetProperty("objects", out var objectsEl) && objectsEl.ValueKind == JsonValueKind.Array)
                 {
@@ -443,7 +485,7 @@ namespace Rook.Gh2
                             continue;
                         }
 
-                        if (KnownPlaceholderIds.TryGetValue(typeGuid, out var phLabel))
+                        if (placeholderSet.TryGetValue(typeGuid, out var phLabel))
                         {
                             return Fail(
                                 "obsolete_placeholder_component",
@@ -743,7 +785,7 @@ namespace Rook.Gh2
             return fallbackFileLength;
         }
 
-        private Limits BuildRemainingLimits(AdmissionBudget budget)
+        public Limits BuildRemainingLimits(AdmissionBudget budget)
         {
             var remainingBytes = Math.Max(0L, budget.MaxBytes - budget.Bytes);
             var remainingWork = Math.Max(0L, budget.MaxWork - budget.Work);
@@ -754,8 +796,11 @@ namespace Rook.Gh2
             }
 
             dict["archive_bytes"] = Math.Min(_limits.ArchiveBytes, remainingBytes);
+            dict["entry_uncompressed_bytes"] = Math.Min(_limits.EntryUncompressedBytes, remainingBytes);
+            dict["total_uncompressed_bytes"] = Math.Min(_limits.TotalUncompressedBytes, remainingBytes);
             dict["expanded_bytes"] = Math.Min(_limits.ExpandedBytes, remainingBytes);
             dict["total_work"] = Math.Min(_limits.TotalWork, remainingWork);
+            dict["expanded_objects"] = Math.Min(_limits.ExpandedObjects, remainingWork);
             return new Limits(_limits.Revision, dict);
         }
 
@@ -813,14 +858,14 @@ namespace Rook.Gh2
                     var isCore = (entry.TryGetProperty("core", out var cEl) && cEl.ValueKind == JsonValueKind.True) || loaded.IsMcNeel;
                     if (isCore)
                     {
-                        // Per GH2 PluginRequirement.IsSatisfied, a loaded McNeel core plugin always satisfies requirement metadata;
-                        // object-level catalogue resolution below still verifies all object GUIDs.
+                        // Per GH2 PluginRequirement.IsSatisfied, a loaded core plugin always satisfies requirement metadata.
                         continue;
                     }
 
                     if (isKnownCatalogId != null &&
                         entry.TryGetProperty("objects", out var objsEl) &&
-                        objsEl.ValueKind == JsonValueKind.Array)
+                        objsEl.ValueKind == JsonValueKind.Array &&
+                        objsEl.GetArrayLength() > 0)
                     {
                         foreach (var objItem in objsEl.EnumerateArray())
                         {
@@ -833,6 +878,10 @@ namespace Rook.Gh2
                                     "Update the Grasshopper 2 plugin version in Rhino 9.");
                             }
                         }
+
+                        // Per GH2 PluginRequirement.IsSatisfied / IsOutdated, when all required object types resolve,
+                        // version differences alone do not make the document incompatible.
+                        continue;
                     }
 
                     if (TryParseFlexibleVersion(reqVer, out var minVer) &&
@@ -910,8 +959,9 @@ namespace Rook.Gh2
             uint cchFilePath,
             uint dwFlags);
 
-        private static string? TryResolveFinalWindowsPath(string existingPath, out bool failed)
+        private static string? TryResolveFinalWindowsPath(string existingPath, out bool notFound, out bool failed)
         {
+            notFound = false;
             failed = false;
             if (!OperatingSystem.IsWindows())
             {
@@ -921,6 +971,10 @@ namespace Rook.Gh2
             const uint fileShareAll = 0x00000001 | 0x00000002 | 0x00000004;
             const uint openExisting = 3;
             const uint fileFlagBackupSemantics = 0x02000000;
+            const uint fileFlagOpenReparsePoint = 0x00200000;
+            const int errorFileNotFound = 2;
+            const int errorPathNotFound = 3;
+
             using var handle = CreateFileW(
                 existingPath,
                 0,
@@ -931,7 +985,30 @@ namespace Rook.Gh2
                 IntPtr.Zero);
             if (handle.IsInvalid)
             {
-                failed = true;
+                var winErr = Marshal.GetLastWin32Error();
+                using var reparseHandle = CreateFileW(
+                    existingPath,
+                    0,
+                    fileShareAll,
+                    IntPtr.Zero,
+                    openExisting,
+                    fileFlagBackupSemantics | fileFlagOpenReparsePoint,
+                    IntPtr.Zero);
+                if (!reparseHandle.IsInvalid)
+                {
+                    // Reparse point itself exists, but its target could not be opened (unresolvable link).
+                    failed = true;
+                    return null;
+                }
+
+                if (winErr == errorFileNotFound || winErr == errorPathNotFound)
+                {
+                    notFound = true;
+                }
+                else
+                {
+                    failed = true;
+                }
                 return null;
             }
 
@@ -977,46 +1054,65 @@ namespace Rook.Gh2
             var normalized = NormalizePathSafe(path);
             try
             {
-                var remaining = new Stack<string>();
-                var cursor = normalized;
-                while (!string.IsNullOrEmpty(cursor) && !File.Exists(cursor) && !Directory.Exists(cursor))
+                if (!OperatingSystem.IsWindows())
                 {
+                    var remainingUnix = new Stack<string>();
+                    var cursorUnix = normalized;
+                    while (!string.IsNullOrEmpty(cursorUnix) && !File.Exists(cursorUnix) && !Directory.Exists(cursorUnix))
+                    {
+                        var parentUnix = Path.GetDirectoryName(cursorUnix);
+                        if (string.IsNullOrEmpty(parentUnix) || string.Equals(parentUnix, cursorUnix, StringComparison.Ordinal))
+                        {
+                            resolutionFailed = true;
+                            return normalized;
+                        }
+                        remainingUnix.Push(Path.GetFileName(cursorUnix));
+                        cursorUnix = parentUnix;
+                    }
+                    var baseUnix = File.Exists(cursorUnix)
+                        ? new FileInfo(cursorUnix).ResolveLinkTarget(true)?.FullName ?? cursorUnix
+                        : new DirectoryInfo(cursorUnix).ResolveLinkTarget(true)?.FullName ?? cursorUnix;
+                    while (remainingUnix.Count > 0) baseUnix = Path.Combine(baseUnix, remainingUnix.Pop());
+                    return Path.GetFullPath(baseUnix);
+                }
+
+                var remaining = new Stack<string>();
+                var cursor = normalized.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                if (cursor.Length == 2 && cursor[1] == ':')
+                {
+                    cursor += Path.DirectorySeparatorChar;
+                }
+
+                string? resolvedBase = null;
+                while (!string.IsNullOrEmpty(cursor))
+                {
+                    var winFinal = TryResolveFinalWindowsPath(cursor, out var notFound, out var winFailed);
+                    if (winFinal != null)
+                    {
+                        resolvedBase = winFinal;
+                        break;
+                    }
+
+                    if (winFailed || !notFound)
+                    {
+                        resolutionFailed = true;
+                        return normalized;
+                    }
+
                     var parent = Path.GetDirectoryName(cursor);
                     if (string.IsNullOrEmpty(parent) || string.Equals(parent, cursor, StringComparison.OrdinalIgnoreCase))
                     {
-                        break;
+                        resolutionFailed = true;
+                        return normalized;
                     }
                     remaining.Push(Path.GetFileName(cursor));
                     cursor = parent;
                 }
 
-                string resolvedBase;
-                if (File.Exists(cursor) || Directory.Exists(cursor))
+                if (resolvedBase == null)
                 {
-                    var winFinal = TryResolveFinalWindowsPath(cursor, out var winFailed);
-                    if (winFinal != null)
-                    {
-                        resolvedBase = winFinal;
-                    }
-                    else if (winFailed)
-                    {
-                        resolutionFailed = true;
-                        resolvedBase = cursor;
-                    }
-                    else if (File.Exists(cursor))
-                    {
-                        var fi = new FileInfo(cursor);
-                        resolvedBase = fi.ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? fi.FullName;
-                    }
-                    else
-                    {
-                        var di = new DirectoryInfo(cursor);
-                        resolvedBase = di.ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? di.FullName;
-                    }
-                }
-                else
-                {
-                    resolvedBase = cursor;
+                    resolutionFailed = true;
+                    return normalized;
                 }
 
                 var result = resolvedBase;

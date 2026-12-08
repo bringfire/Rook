@@ -104,6 +104,7 @@ namespace Rook.Gh2
             }
 
             ops?.Shutdown();
+            runtime?.Shutdown();
             runtime?.WaitForActiveContinuations(5000);
         }
     }

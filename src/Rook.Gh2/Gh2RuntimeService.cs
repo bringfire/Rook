@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Security.Cryptography;
@@ -49,7 +50,10 @@ namespace Rook.Gh2
         bool ConcurrentEditDuringSolve,
         long PostEpoch,
         bool TimedOut,
-        string? ErrorMessage);
+        string? ErrorMessage,
+        int BlockedStatus = 0,
+        string? BlockedCode = null,
+        string? BlockedNextAction = null);
 
     public sealed class UiDispatchInProgressException : TimeoutException
     {
@@ -363,15 +367,20 @@ namespace Rook.Gh2
 
                         var pluginsDict = new Dictionary<Guid, LoadedPluginDescriptor>();
                         var hashBuilder = new StringBuilder();
+                        var gh2Dir = Path.GetDirectoryName(typeof(Document).Assembly.Location);
                         foreach (var plugin in PluginServer.State.LoadedPlugins.OrderBy(p => p.Id))
                         {
                             var name = plugin.Name ?? plugin.Id.ToString("D");
                             var ver = plugin.Version?.ToString() ?? "0.0.0.0";
-                            var isMcNeel =
-                                plugin.Id.ToString("D").StartsWith("00000000-", StringComparison.OrdinalIgnoreCase) ||
-                                (plugin.Copyright?.IndexOf("McNeel", StringComparison.OrdinalIgnoreCase) ?? -1) >= 0;
+                            var pDir = !string.IsNullOrWhiteSpace(plugin.Location) ? Path.GetDirectoryName(plugin.Location) : null;
+                            var isCore = (!string.IsNullOrWhiteSpace(gh2Dir) && !string.IsNullOrWhiteSpace(pDir))
+                                ? string.Equals(
+                                    Path.GetFullPath(pDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                                    Path.GetFullPath(gh2Dir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                                    StringComparison.OrdinalIgnoreCase)
+                                : plugin.Id.ToString("D").StartsWith("00000000-", StringComparison.OrdinalIgnoreCase);
 
-                            pluginsDict[plugin.Id] = new LoadedPluginDescriptor(plugin.Id, name, ver, isMcNeel);
+                            pluginsDict[plugin.Id] = new LoadedPluginDescriptor(plugin.Id, name, ver, isCore);
                             hashBuilder.Append(plugin.Id.ToString("D")).Append(':').Append(ver).Append('|');
                         }
 
@@ -744,6 +753,34 @@ namespace Rook.Gh2
             }
         }
 
+        public static void ExecuteWithGuaranteedRestore(
+            Action updateState,
+            Func<bool?> readSaved,
+            Action clearSaved,
+            Action<bool> applyRestore)
+        {
+            bool? restoreEnable = null;
+            try
+            {
+                updateState();
+            }
+            finally
+            {
+                try
+                {
+                    restoreEnable = readSaved();
+                    if (restoreEnable.HasValue)
+                    {
+                        applyRestore(restoreEnable.Value);
+                        clearSaved();
+                    }
+                }
+                catch
+                {
+                }
+            }
+        }
+
         public long ExitRookMutationScope(Document doc, bool mutated)
         {
             try
@@ -754,48 +791,52 @@ namespace Rook.Gh2
             {
             }
 
-            bool? restoreEnable = null;
-            long epoch;
-            lock (_sync)
-            {
-                var rec = EnsureTrackedOnUiThread(doc);
-                if (rec.RookMutationDepth > 0)
+            long epoch = 0;
+            ExecuteWithGuaranteedRestore(
+                updateState: () =>
                 {
-                    rec.RookMutationDepth--;
-                }
+                    lock (_sync)
+                    {
+                        var rec = EnsureTrackedOnUiThread(doc);
+                        if (rec.RookMutationDepth > 0)
+                        {
+                            rec.RookMutationDepth--;
+                        }
 
-                if (_globalMutationScopeDepth > 0)
-                {
-                    _globalMutationScopeDepth--;
-                }
+                        if (_globalMutationScopeDepth > 0)
+                        {
+                            _globalMutationScopeDepth--;
+                        }
 
-                if (_globalMutationScopeDepth == 0)
-                {
-                    restoreEnable = _savedGlobalEnableSolutions;
-                    _savedGlobalEnableSolutions = null;
-                }
+                        if (mutated)
+                        {
+                            rec.Epoch++;
+                        }
 
-                if (mutated)
+                        epoch = rec.Epoch;
+                        rec.LastModifications = doc.Modifications;
+                        rec.LastHash = doc.Hash;
+                        rec.LastKnownCustodyMode = ComputeCustodyMode(doc, rec.RookCreatedUnsaved);
+                    }
+                },
+                readSaved: () =>
                 {
-                    rec.Epoch++;
-                }
-
-                rec.LastModifications = doc.Modifications;
-                rec.LastHash = doc.Hash;
-                rec.LastKnownCustodyMode = ComputeCustodyMode(doc, rec.RookCreatedUnsaved);
-                epoch = rec.Epoch;
-            }
-
-            if (restoreEnable.HasValue)
-            {
-                try
+                    lock (_sync)
+                    {
+                        return _globalMutationScopeDepth == 0 ? _savedGlobalEnableSolutions : null;
+                    }
+                },
+                clearSaved: () =>
                 {
-                    SolutionServer.EnableSolutions = restoreEnable.Value;
-                }
-                catch
-                {
-                }
-            }
+                    lock (_sync)
+                    {
+                        if (_globalMutationScopeDepth == 0)
+                        {
+                            _savedGlobalEnableSolutions = null;
+                        }
+                    }
+                },
+                applyRestore: prevEnable => SolutionServer.EnableSolutions = prevEnable);
 
             return epoch;
         }
@@ -880,6 +921,43 @@ namespace Rook.Gh2
             }
         }
 
+        public void Shutdown()
+        {
+            List<TrackedDocRecord> toUnsubscribe;
+            lock (_sync)
+            {
+                toUnsubscribe = _docs.Values.ToList();
+                _docs.Clear();
+                _initialized = false;
+            }
+
+            if (toUnsubscribe.Count == 0)
+            {
+                return;
+            }
+
+            try
+            {
+                RunOnUiThreadTracked(() =>
+                {
+                    foreach (var rec in toUnsubscribe)
+                    {
+                        try
+                        {
+                            rec.UnsubscribeEvents?.Invoke();
+                        }
+                        catch
+                        {
+                        }
+                    }
+                    return true;
+                }, onLateComplete: null, timeoutMs: 3000);
+            }
+            catch
+            {
+            }
+        }
+
         public IReadOnlyList<TrackedDocumentSnapshot> SnapshotOpenDocumentsOnUiThread()
         {
             var result = new List<TrackedDocumentSnapshot>();
@@ -911,9 +989,12 @@ namespace Rook.Gh2
             Gh2OperationRecord opRecord,
             bool editCommitted,
             int timeoutMs,
-            Action<SolveSettlementResult>? onLateCompletion = null)
+            Action<SolveSettlementResult>? onLateCompletion = null,
+            long? expectedPreSolveEpoch = null,
+            uint? expectedRhinoSerial = null,
+            Func<Document, (int Status, string Code, string Message, string NextAction)?>? validateTargetsOnUiThread = null)
         {
-            long preEpoch = 0;
+            long preEpoch = expectedPreSolveEpoch ?? 0;
             long solveSeq = 0;
             bool callingStart = false;
             bool aboutToStartFired = false;
@@ -926,6 +1007,7 @@ namespace Rook.Gh2
             SolutionId? laterStartedId = null;
             string? faultMsg = null;
             int solveScopeReleased = 0;
+            bool solutionsEnabled = false;
 
             EventHandler<SolutionIdEventArgs> onAboutToStart = (_, args) =>
             {
@@ -981,9 +1063,6 @@ namespace Rook.Gh2
                 }
             };
 
-            Task<Solution> solveTask = null!;
-            bool solutionsEnabled = false;
-
             void DetachHandlersDirect()
             {
                 try
@@ -1008,42 +1087,39 @@ namespace Rook.Gh2
             {
                 try
                 {
-                    RunOnUiThread(() => DetachHandlersDirect());
+                    RunOnUiThreadTracked(() =>
+                    {
+                        DetachHandlersDirect();
+                        return true;
+                    }, onLateComplete: null, timeoutMs: 5000);
+                }
+                catch (UiDispatchInProgressException)
+                {
+                    // RunOnUiThreadTracked already keeps ExitQuiescenceWork balanced while running on UI thread.
                 }
                 catch
                 {
-                    // Queue detachment back onto UI thread so solve scope is released only after handlers are detached.
-                    RhinoApp.InvokeOnUiThread(new Action(() => DetachHandlersDirect()));
+                    EnterQuiescenceWork(isUi: true);
+                    try
+                    {
+                        RhinoApp.InvokeOnUiThread(new Action(() =>
+                        {
+                            try
+                            {
+                                DetachHandlersDirect();
+                            }
+                            finally
+                            {
+                                ExitQuiescenceWork(isUi: true);
+                            }
+                        }));
+                    }
+                    catch
+                    {
+                        ExitQuiescenceWork(isUi: true);
+                    }
                 }
             }
-
-            RunOnUiThread(() =>
-            {
-                preEpoch = GetCurrentEpoch(doc);
-                solutionsEnabled = SolutionServer.EnableSolutions;
-                solveSeq = EnterRookSolveScope(doc);
-                doc.Solution.SolutionAboutToStart += onAboutToStart;
-                doc.Solution.SolutionStarted += onStarted;
-                doc.Solution.SolutionCompleted += onCompleted;
-                doc.Solution.SolutionCancelled += onCancelled;
-                doc.Solution.SolutionStopped += onStopped;
-                doc.Solution.SolutionFaulted += onFaulted;
-
-                callingStart = true;
-                try
-                {
-                    solveTask = doc.Solution.Start(opRecord.Cts, SolutionMode.Headless);
-                }
-                catch
-                {
-                    DetachHandlersDirect();
-                    throw;
-                }
-                finally
-                {
-                    callingStart = false;
-                }
-            });
 
             (string SolveState, string? SolId, string? Phase, string? ErrMsg) ClassifyOutcome(Task<Solution> task)
             {
@@ -1098,15 +1174,148 @@ namespace Rook.Gh2
                 return ("indeterminate", solIdStr, phaseStr, faultMsg);
             }
 
+            void AttachLateSolveContinuation(Task<Solution> lateTask, long startEpoch, long seq)
+            {
+                EnterQuiescenceWork(isUi: false);
+                _ = lateTask.ContinueWith(completedTask =>
+                {
+                    try
+                    {
+                        DetachHandlersOnUiThread();
+                        var (lateState, lateSolId, latePhase, lateErr) = ClassifyOutcome(completedTask);
+
+                        long latePostEpoch = startEpoch;
+                        try
+                        {
+                            latePostEpoch = RunOnUiThreadTracked(() => GetCurrentEpoch(doc), onLateComplete: null, timeoutMs: 5000);
+                        }
+                        catch
+                        {
+                        }
+                        UpdateLastSolveState(doc.Identity, lateState, seq);
+                        onLateCompletion?.Invoke(new SolveSettlementResult(
+                            lateState, lateSolId, latePhase, laterStartedId?.ToString(),
+                            latePostEpoch != startEpoch, latePostEpoch, TimedOut: false, lateErr));
+                    }
+                    finally
+                    {
+                        ExitQuiescenceWork(isUi: false);
+                    }
+                }, TaskScheduler.Default);
+            }
+
+            var uiStartTimeout = Math.Clamp(timeoutMs, 1000, 30_000);
+            var startOutcome = RunOnUiThreadTracked<(bool Started, SolveSettlementResult? Blocked, Task<Solution>? Task, long Epoch, long Seq)>(
+                () =>
+                {
+                    var curEpoch = GetCurrentEpoch(doc);
+                    preEpoch = curEpoch;
+                    if (expectedRhinoSerial.HasValue)
+                    {
+                        var actualSerial = GetActiveRhinoDocSerialOnUiThread();
+                        if (actualSerial != expectedRhinoSerial.Value)
+                        {
+                            return (false, new SolveSettlementResult(
+                                "blocked", null, null, null, false, curEpoch, false,
+                                $"Request rhino_doc_serial {expectedRhinoSerial.Value} does not match active RhinoDoc serial {actualSerial}.",
+                                BlockedStatus: 409,
+                                BlockedCode: "rhino_doc_serial_mismatch",
+                                BlockedNextAction: "Refresh rhino_sessions / gh2_status and rebind before retrying."),
+                                null, curEpoch, 0L);
+                        }
+                    }
+
+                    if (expectedPreSolveEpoch.HasValue && curEpoch != expectedPreSolveEpoch.Value)
+                    {
+                        return (false, new SolveSettlementResult(
+                            "blocked", null, null, null, false, curEpoch, false,
+                            $"Document modified before solve started (expected epoch {expectedPreSolveEpoch.Value}, current epoch is {curEpoch}).",
+                            BlockedStatus: 409,
+                            BlockedCode: "epoch_mismatch",
+                            BlockedNextAction: "Refresh gh2_snapshot and retry."),
+                            null, curEpoch, 0L);
+                    }
+
+                    if (validateTargetsOnUiThread != null)
+                    {
+                        var polErr = validateTargetsOnUiThread(doc);
+                        if (polErr != null)
+                        {
+                            return (false, new SolveSettlementResult(
+                                "policy_blocked", null, null, null, false, curEpoch, false,
+                                polErr.Value.Message,
+                                BlockedStatus: polErr.Value.Status,
+                                BlockedCode: polErr.Value.Code,
+                                BlockedNextAction: polErr.Value.NextAction),
+                                null, curEpoch, 0L);
+                        }
+                    }
+
+                    solutionsEnabled = SolutionServer.EnableSolutions;
+                    solveSeq = EnterRookSolveScope(doc);
+                    doc.Solution.SolutionAboutToStart += onAboutToStart;
+                    doc.Solution.SolutionStarted += onStarted;
+                    doc.Solution.SolutionCompleted += onCompleted;
+                    doc.Solution.SolutionCancelled += onCancelled;
+                    doc.Solution.SolutionStopped += onStopped;
+                    doc.Solution.SolutionFaulted += onFaulted;
+
+                    callingStart = true;
+                    Task<Solution> startedTask;
+                    try
+                    {
+                        startedTask = doc.Solution.Start(opRecord.Cts, SolutionMode.Headless);
+                    }
+                    catch
+                    {
+                        DetachHandlersDirect();
+                        throw;
+                    }
+                    finally
+                    {
+                        callingStart = false;
+                    }
+
+                    return (true, null, startedTask, curEpoch, solveSeq);
+                },
+                onLateComplete: (lateStart, lateStartEx) =>
+                {
+                    if (lateStartEx != null)
+                    {
+                        onLateCompletion?.Invoke(new SolveSettlementResult(
+                            "task_faulted", matchedId?.ToString(), null, null, false, preEpoch, TimedOut: false, lateStartEx.Message));
+                        return;
+                    }
+
+                    if (!lateStart.Started)
+                    {
+                        onLateCompletion?.Invoke(lateStart.Blocked ?? new SolveSettlementResult(
+                            "failed", null, null, null, false, preEpoch, TimedOut: false, "Solve blocked on late UI dispatch."));
+                        return;
+                    }
+
+                    AttachLateSolveContinuation(lateStart.Task!, lateStart.Epoch, lateStart.Seq);
+                },
+                timeoutMs: uiStartTimeout);
+
+            if (!startOutcome.Started)
+            {
+                return startOutcome.Blocked!;
+            }
+
+            var solveTask = startOutcome.Task!;
+            preEpoch = startOutcome.Epoch;
+            solveSeq = startOutcome.Seq;
+
             bool timedOut;
             try
             {
                 var timeoutTask = Task.Delay(Math.Max(1, timeoutMs));
-                var winner = Task.WhenAny(solveTask!, timeoutTask).GetAwaiter().GetResult();
+                var winner = Task.WhenAny(solveTask, timeoutTask).GetAwaiter().GetResult();
                 timedOut = winner != solveTask;
                 if (!timedOut)
                 {
-                    solveTask!.GetAwaiter().GetResult();
+                    solveTask.GetAwaiter().GetResult();
                 }
             }
             catch (TaskCanceledException)
@@ -1115,7 +1324,14 @@ namespace Rook.Gh2
                 var canceledState = !solutionsEnabled
                     ? "disabled"
                     : (laterStartedId.HasValue ? "superseded" : "cancelled");
-                var postEpochDisabled = RunOnUiThread(() => GetCurrentEpoch(doc));
+                long postEpochDisabled = preEpoch;
+                try
+                {
+                    postEpochDisabled = RunOnUiThreadTracked(() => GetCurrentEpoch(doc), onLateComplete: null, timeoutMs: 5000);
+                }
+                catch
+                {
+                }
                 UpdateLastSolveState(doc.Identity, canceledState, solveSeq);
                 return new SolveSettlementResult(
                     SolveState: canceledState,
@@ -1130,7 +1346,14 @@ namespace Rook.Gh2
             catch (Exception ex)
             {
                 DetachHandlersOnUiThread();
-                var postEpochFault = RunOnUiThread(() => GetCurrentEpoch(doc));
+                long postEpochFault = preEpoch;
+                try
+                {
+                    postEpochFault = RunOnUiThreadTracked(() => GetCurrentEpoch(doc), onLateComplete: null, timeoutMs: 5000);
+                }
+                catch
+                {
+                }
                 UpdateLastSolveState(doc.Identity, "task_faulted", solveSeq);
                 return new SolveSettlementResult(
                     SolveState: "task_faulted",
@@ -1145,32 +1368,7 @@ namespace Rook.Gh2
 
             if (timedOut)
             {
-                EnterQuiescenceWork(isUi: false);
-                _ = solveTask!.ContinueWith(completedTask =>
-                {
-                    try
-                    {
-                        DetachHandlersOnUiThread();
-                        var (lateState, lateSolId, latePhase, lateErr) = ClassifyOutcome(completedTask);
-
-                        long latePostEpoch = preEpoch;
-                        try
-                        {
-                            latePostEpoch = RunOnUiThread(() => GetCurrentEpoch(doc));
-                        }
-                        catch
-                        {
-                        }
-                        UpdateLastSolveState(doc.Identity, lateState, solveSeq);
-                        onLateCompletion?.Invoke(new SolveSettlementResult(
-                            lateState, lateSolId, latePhase, laterStartedId?.ToString(),
-                            latePostEpoch != preEpoch, latePostEpoch, TimedOut: false, lateErr));
-                    }
-                    finally
-                    {
-                        ExitQuiescenceWork(isUi: false);
-                    }
-                }, TaskScheduler.Default);
+                AttachLateSolveContinuation(solveTask, preEpoch, solveSeq);
 
                 return new SolveSettlementResult(
                     SolveState: "timed_out_cancelling",
@@ -1183,9 +1381,16 @@ namespace Rook.Gh2
                     ErrorMessage: $"Solve timed out after {timeoutMs} ms.");
             }
 
-            var (solveState, resultSolId, resultPhase, classifiedErr) = ClassifyOutcome(solveTask!);
+            var (solveState, resultSolId, resultPhase, classifiedErr) = ClassifyOutcome(solveTask);
             DetachHandlersOnUiThread();
-            var postEpoch = RunOnUiThread(() => GetCurrentEpoch(doc));
+            long postEpoch = preEpoch;
+            try
+            {
+                postEpoch = RunOnUiThreadTracked(() => GetCurrentEpoch(doc), onLateComplete: null, timeoutMs: 5000);
+            }
+            catch
+            {
+            }
             UpdateLastSolveState(doc.Identity, solveState, solveSeq);
 
             return new SolveSettlementResult(
