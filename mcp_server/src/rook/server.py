@@ -13946,7 +13946,19 @@ Exclusions: requires Rhino 9+; strictly refuses legacy Grasshopper 1 (.gh/.ghx) 
                     },
                     "save_if_dirty": {
                         "type": "boolean",
-                        "description": "Set true to allow closing a modified document without losing work unexpectedly (default false).",
+                        "description": "Set true on action='close' to automatically save dirty changes before closing (refuses if dirty unsaved doc has no path).",
+                    },
+                    "discard_unsaved": {
+                        "type": "boolean",
+                        "description": "Set true on action='close' to explicitly discard unsaved modifications and close cleanly (default false).",
+                    },
+                    "host_generation_id": {
+                        "type": "string",
+                        "description": "Optional host generation binding verified against live Rhino 9 host.",
+                    },
+                    "rhino_doc_serial": {
+                        "type": "integer",
+                        "description": "Optional active Rhino document serial binding verified before mutation.",
                     },
                 },
                 "required": ["action"],
@@ -14014,6 +14026,11 @@ Exclusions: requires Rhino 9+; specify doc_identity if multiple GH2 documents ar
                     "include_layout": {
                         "type": "boolean",
                         "description": "Include canvas pivot (x, y) coordinates per object (default false).",
+                    },
+                    "wire_offset": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Zero-based starting index for paging wire pairs within max_bytes (default 0).",
                     },
                     "cursor": {
                         "type": "string",
@@ -14139,6 +14156,14 @@ Exclusions: requires Rhino 9+, explicit doc_identity, and matching expected_epoc
                         "maximum": 105000,
                         "description": "Solve timeout in milliseconds (default 30000, range 100..105000).",
                     },
+                    "host_generation_id": {
+                        "type": "string",
+                        "description": "Optional host generation binding verified against live Rhino 9 host.",
+                    },
+                    "rhino_doc_serial": {
+                        "type": "integer",
+                        "description": "Optional active Rhino document serial binding verified before mutation.",
+                    },
                 },
                 "required": ["doc_identity", "expected_epoch", "ops"],
             },
@@ -14177,6 +14202,14 @@ Exclusions: requires Rhino 9+, explicit doc_identity, and matching expected_epoc
                         "minimum": 100,
                         "maximum": 105000,
                         "description": "Optional solve timeout in ms (default 30000).",
+                    },
+                    "host_generation_id": {
+                        "type": "string",
+                        "description": "Optional host generation binding verified against live Rhino 9 host.",
+                    },
+                    "rhino_doc_serial": {
+                        "type": "integer",
+                        "description": "Optional active Rhino document serial binding verified before mutation.",
                     },
                 },
                 "required": ["doc_identity", "expected_epoch", "direction"],
@@ -14251,6 +14284,14 @@ Exclusions: requires Rhino 9+, explicit doc_identity, and matching expected_epoc
                         "minimum": 100,
                         "maximum": 105000,
                         "description": "Solve timeout in milliseconds (default 30000).",
+                    },
+                    "host_generation_id": {
+                        "type": "string",
+                        "description": "Optional host generation binding verified against live Rhino 9 host.",
+                    },
+                    "rhino_doc_serial": {
+                        "type": "integer",
+                        "description": "Optional active Rhino document serial binding verified before mutation.",
                     },
                 },
                 "required": ["doc_identity", "expected_epoch", "title", "body"],
@@ -15340,7 +15381,7 @@ async def _dispatch_gh2_live(
     """Host-gate and forward live Grasshopper 2 requests to Rhino 9+ /gh2/* endpoints."""
     from .bridge import check_gh2_host_preflight
 
-    err_result, host_gen = check_gh2_host_preflight(port=port)
+    err_result, host_gen, selected_port = check_gh2_host_preflight(endpoint=endpoint, port=port)
     if err_result is not None:
         return err_result
 
@@ -15357,7 +15398,7 @@ async def _dispatch_gh2_live(
         endpoint,
         method,
         payload,
-        port=port,
+        port=selected_port if selected_port is not None else port,
         timeout=http_timeout,
     )
 

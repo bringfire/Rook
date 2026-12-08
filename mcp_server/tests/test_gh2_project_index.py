@@ -446,3 +446,49 @@ def test_shipped_231_rhino9_examples_scan_cleanly(tmp_path):
         "code": "format_version_unsupported",
         "cause": "format version 1 is not supported",
     }]
+
+
+def test_offline_index_project_id_confinement_size_refusal_and_walk_errors(tmp_path, monkeypatch):
+    from rook.gh2_index import scanner
+
+    proj = tmp_path / "proj"
+    data = tmp_path / "data"
+    _write_ghz(proj / "small.ghz", [_build_blob(SHOUT_TYPE, 0, 1, obj_overrides={"UserName": h.string("UserName", "S1")})])
+    (proj / "oversized.ghz").write_bytes(b"X" * 2048)
+
+    # Path traversal in project_id must fail cleanly
+    for bad_id in ("../escape", "sub/proj", "a\\b", ".."):
+        with pytest.raises(ValueError, match="Invalid project_id"):
+            scan_project(str(proj), project_id=bad_id, storage_root=data)
+
+    # Lower archive_bytes limit in contracts to verify pre-read archive_too_large refusal
+    orig_load = scanner.load_contracts
+
+    def small_limit_contracts():
+        table, limits, rev = orig_load()
+        patched = json.loads(json.dumps(limits))
+        patched["limits"]["archive_bytes"]["value"] = 1024
+        return table, patched, rev
+
+    monkeypatch.setattr(scanner, "load_contracts", small_limit_contracts)
+
+    # Inject a simulated walk OSError via os.walk onerror callback
+    real_walk = os.walk
+
+    def fake_walk(top, *, onerror=None, **_kw):
+        if onerror is not None:
+            onerror(PermissionError(13, "Access is denied", os.path.join(str(top), "restricted")))
+        yield from real_walk(top)
+
+    monkeypatch.setattr(scanner.os, "walk", fake_walk)
+
+    res = scan_project(str(proj), project_id="safe-proj-1", storage_root=data)
+    assert res["counts"]["files_found"] == 2
+    assert res["counts"]["read"] == 1
+    assert res["counts"]["refused"] == 1
+    assert res["counts"]["walk_errors"] == 1
+    assert res["scope"]["walk_complete"] is False
+
+    files_q = query_project(query="files", project_id="safe-proj-1", status="refused", storage_root=data)
+    assert files_q["files"][0]["rel_path"] == "oversized.ghz"
+    assert files_q["files"][0]["refusal"]["code"] == "archive_too_large"

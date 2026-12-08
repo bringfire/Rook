@@ -66,7 +66,19 @@ SAMPLE_ARGS = {
 }
 
 
-def _rhino9_instance(port: int = 64216, pid: int = 26740) -> dict:
+def _rhino9_instance(port: int = 64216, pid: int = 26740, *, gh2_ready: bool = True, include_domain: bool = True) -> dict:
+    domain_summary = (
+        [{"domainId": "gh2.bridge", "ready": gh2_ready, "state": "ready" if gh2_ready else "not_loaded", "reasonCode": "gh2_bridge_registered" if gh2_ready else "gh2_bridge_not_registered"}]
+        if include_domain
+        else []
+    )
+    caps: dict = {
+        "hostGenerationId": "gen-r9-test",
+        "rhinoMajorVersion": 9,
+        "rhinoVersion": "9.1",
+    }
+    if include_domain:
+        caps["domainSummary"] = domain_summary
     return {
         "host": "127.0.0.1",
         "port": port,
@@ -74,11 +86,7 @@ def _rhino9_instance(port: int = 64216, pid: int = 26740) -> dict:
         "pluginType": "native",
         "rhinoMajorVersion": 9,
         "rhinoVersion": "9.1",
-        "capabilities": {
-            "hostGenerationId": "gen-r9-test",
-            "rhinoMajorVersion": 9,
-            "rhinoVersion": "9.1",
-        },
+        "capabilities": caps,
     }
 
 
@@ -193,3 +201,25 @@ def test_all_9_tools_dispatch_to_rhino9_and_lean_gateway(monkeypatch):
     gw_data = json.loads(gw_res[0].text)
     assert gw_data["endpoint"] == "/gh2/library"
     assert calls[0][2]["query"] == "line"
+
+
+def test_rhino9_gh2_domain_not_ready_blocks_operations_but_allows_status(monkeypatch):
+    monkeypatch.setenv("ROOK_MCP_TOOL_PROFILE", "full")
+    for inst in (
+        _rhino9_instance(gh2_ready=False, include_domain=True),
+        _rhino9_instance(include_domain=False),
+    ):
+        monkeypatch.setattr(targeting, "discover_instances", lambda inst=inst: [inst])
+        monkeypatch.setattr(bridge, "discover_instances", lambda inst=inst: [inst])
+        mock_call = AsyncMock(return_value={"success": True, "data": {"ok": True}})
+        monkeypatch.setattr(server, "call_rhino", mock_call)
+
+        res_edit = asyncio.run(server.call_tool("gh2_edit", dict(SAMPLE_ARGS["gh2_edit"])))
+        assert res_edit[0].text.startswith("Error: ")
+        payload = json.loads(res_edit[0].text[len("Error: "):])
+        assert payload["error"] == "gh2_bridge_not_ready"
+        mock_call.assert_not_called()
+
+        res_status = asyncio.run(server.call_tool("gh2_status", {}))
+        assert not res_status[0].text.startswith("Error: ")
+        mock_call.assert_called_once()

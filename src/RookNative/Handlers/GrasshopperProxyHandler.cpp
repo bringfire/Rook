@@ -1011,7 +1011,7 @@ extern "C" __declspec(dllexport) void __stdcall RookClearGh2Bridge()
         g_gh2BridgeRegistration = Gh2BridgeRegistration{};
         g_gh2BridgeDrainCv.wait_for(
             lock,
-            std::chrono::seconds(5),
+            std::chrono::seconds(15),
             []() { return g_gh2InFlight == 0; });
     }
     CRookServer::Instance().RefreshDiscoveryFile();
@@ -2518,6 +2518,49 @@ bool ParseGh2PostBody(
         return false;
     }
 
+    constexpr int kGh2MaxJsonDepth = 32;
+    bool depthExceeded = false;
+    std::vector<std::pair<const nlohmann::json*, int>> stack;
+    stack.emplace_back(&body, 1);
+    while (!stack.empty())
+    {
+        const auto [node, depth] = stack.back();
+        stack.pop_back();
+        if (depth > kGh2MaxJsonDepth)
+        {
+            depthExceeded = true;
+            break;
+        }
+        if (node->is_object())
+        {
+            for (auto it = node->begin(); it != node->end(); ++it)
+            {
+                if (it->is_structured())
+                    stack.emplace_back(&(*it), depth + 1);
+            }
+        }
+        else if (node->is_array())
+        {
+            for (const auto& elem : *node)
+            {
+                if (elem.is_structured())
+                    stack.emplace_back(&elem, depth + 1);
+            }
+        }
+    }
+
+    if (depthExceeded)
+    {
+        SendGh2DispatchError(
+            res,
+            op,
+            400,
+            "json_depth_exceeded",
+            "GH2 request JSON exceeds maximum nesting depth of 32.",
+            "Flatten nested request structures and retry.");
+        return false;
+    }
+
     res.set_header("X-Rook-Gh2-Op", op);
     return true;
 }
@@ -2541,6 +2584,7 @@ void ForwardGh2Dispatch(
     }
 
     body["op"] = op;
+    body["_native_host_generation_id"] = CRookServer::Instance().HostGenerationId();
     const std::string requestPayload = body.dump();
     if (requestPayload.size() > kGh2MaxRequestBytes)
     {

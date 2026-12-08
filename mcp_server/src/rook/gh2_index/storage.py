@@ -3,13 +3,66 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
+import time
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from .identity import canonical_path_key, resolve_real_path
+
+_PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+def validate_project_id(project_id: str) -> str:
+    """Validate that `project_id` is a single safe directory component (no separators or '..')."""
+    if not isinstance(project_id, str) or not _PROJECT_ID_RE.match(project_id) or ".." in project_id:
+        raise ValueError(
+            f"Invalid project_id {project_id!r}: must match ^[A-Za-z0-9][A-Za-z0-9._-]{{0,127}}$ without '..'."
+        )
+    return project_id
+
+
+@contextmanager
+def _registry_lock(data_dir: Path, timeout_seconds: float = 10.0) -> Iterator[None]:
+    """Serialize registry read-modify-write transactions across threads and processes."""
+    data_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = data_dir / ".projects-registry.lock"
+    with open(lock_path, "a+b") as lock_fh:
+        locked = False
+        deadline = time.monotonic() + timeout_seconds
+        while True:
+            try:
+                lock_fh.seek(0)
+                if os.name == "nt":
+                    import msvcrt  # noqa: PLC0415
+                    msvcrt.locking(lock_fh.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl  # noqa: PLC0415
+                    fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = True
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"Timed out waiting for GH2 registry lock at {lock_path}")
+                time.sleep(0.02)
+        try:
+            yield
+        finally:
+            if locked:
+                try:
+                    lock_fh.seek(0)
+                    if os.name == "nt":
+                        import msvcrt  # noqa: PLC0415
+                        msvcrt.locking(lock_fh.fileno(), msvcrt.LK_UNLCK, 1)
+                    else:
+                        import fcntl  # noqa: PLC0415
+                        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
 
 
 def utc_now_iso() -> str:
@@ -33,7 +86,12 @@ def registry_file(data_dir: Path) -> Path:
 
 
 def project_db_path(data_dir: Path, project_id: str) -> Path:
-    return data_dir / "projects" / project_id / "index.sqlite3"
+    validate_project_id(project_id)
+    projects_root = (data_dir / "projects").resolve()
+    candidate = (projects_root / project_id / "index.sqlite3").resolve()
+    if not candidate.is_relative_to(projects_root):
+        raise ValueError(f"Resolved DB path {candidate} escaped projects directory {projects_root}.")
+    return candidate
 
 
 def _load_registry_data(reg_path: Path) -> dict[str, Any]:
@@ -70,33 +128,39 @@ def get_or_register_project(
     storage_root: str | os.PathLike[str] | None = None,
 ) -> dict[str, Any]:
     """Return registry record for `project_root`, creating a persistent `project_id` if new."""
+    if project_id is not None:
+        validate_project_id(project_id)
     data_dir = resolve_data_dir(storage_root)
     real_root = resolve_real_path(project_root)
     root_key = canonical_path_key(real_root)
     reg_path = registry_file(data_dir)
-    reg = _load_registry_data(reg_path)
 
-    for entry in reg["projects"]:
-        if project_id is not None and entry.get("project_id") == project_id:
-            if entry.get("canonical_key") != root_key:
-                raise ValueError(
-                    f"project_id {project_id!r} is already bound to {entry.get('project_root')!r}, not {real_root!r}."
-                )
-            return {**entry, "db_path": str(project_db_path(data_dir, entry["project_id"])), "data_dir": str(data_dir)}
-        if entry.get("canonical_key") == root_key:
-            return {**entry, "db_path": str(project_db_path(data_dir, entry["project_id"])), "data_dir": str(data_dir)}
+    with _registry_lock(data_dir):
+        reg = _load_registry_data(reg_path)
 
-    assigned_id = project_id or str(uuid.uuid4())
-    now = utc_now_iso()
-    record = {
-        "project_id": assigned_id,
-        "project_root": real_root,
-        "canonical_key": root_key,
-        "created_at": now,
-    }
-    reg["projects"].append(record)
-    _save_registry_data(reg_path, reg)
-    return {**record, "db_path": str(project_db_path(data_dir, assigned_id)), "data_dir": str(data_dir)}
+        for entry in reg["projects"]:
+            if project_id is not None and entry.get("project_id") == project_id:
+                if entry.get("canonical_key") != root_key:
+                    raise ValueError(
+                        f"project_id {project_id!r} is already bound to {entry.get('project_root')!r}, not {real_root!r}."
+                    )
+                return {**entry, "db_path": str(project_db_path(data_dir, entry["project_id"])), "data_dir": str(data_dir)}
+            if entry.get("canonical_key") == root_key:
+                return {**entry, "db_path": str(project_db_path(data_dir, entry["project_id"])), "data_dir": str(data_dir)}
+
+        assigned_id = project_id or str(uuid.uuid4())
+        validate_project_id(assigned_id)
+        db_target = str(project_db_path(data_dir, assigned_id))
+        now = utc_now_iso()
+        record = {
+            "project_id": assigned_id,
+            "project_root": real_root,
+            "canonical_key": root_key,
+            "created_at": now,
+        }
+        reg["projects"].append(record)
+        _save_registry_data(reg_path, reg)
+        return {**record, "db_path": db_target, "data_dir": str(data_dir)}
 
 
 def lookup_project(
@@ -108,11 +172,14 @@ def lookup_project(
     """Look up a registered project without mutating the registry."""
     if project_root is None and project_id is None:
         raise ValueError("Provide either project_root or project_id.")
+    if project_id is not None:
+        validate_project_id(project_id)
     data_dir = resolve_data_dir(storage_root)
     reg_path = registry_file(data_dir)
     if not reg_path.is_file():
         return None
-    reg = _load_registry_data(reg_path)
+    with _registry_lock(data_dir):
+        reg = _load_registry_data(reg_path)
 
     target_key = canonical_path_key(resolve_real_path(project_root)) if project_root is not None else None
     for entry in reg["projects"]:

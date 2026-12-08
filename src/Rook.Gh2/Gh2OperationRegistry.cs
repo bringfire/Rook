@@ -172,7 +172,7 @@ namespace Rook.Gh2
             }
         }
 
-        public void Shutdown()
+        public void CancelAllActive()
         {
             List<Gh2OperationRecord> activeSnapshot;
             lock (_sync)
@@ -186,10 +186,15 @@ namespace Rook.Gh2
                 {
                     rec.Cts.Cancel();
                 }
-                catch
+                catch (ObjectDisposedException)
                 {
                 }
             }
+        }
+
+        public void Shutdown()
+        {
+            CancelAllActive();
         }
     }
 }

@@ -237,5 +237,147 @@ namespace Rook.Gh2.Tests
             Assert.True(Gh2PolicyGuard.IsInnerDocumentPath("0"));
             Assert.True(Gh2PolicyGuard.IsInnerDocumentPath("cluster/0"));
         }
+
+        [Fact]
+        public void PolicyGuard_FailsClosedOnDirectoryAtTrustedRootsAndCanonicalTraversal()
+        {
+            var dataDir = Path.Combine(_tempRoot, "data4");
+            Directory.CreateDirectory(dataDir);
+            var rootsDirAsFile = Path.Combine(dataDir, "trusted-roots.json");
+            Directory.CreateDirectory(rootsDirAsFile);
+
+            var guard = new Gh2PolicyGuard(dataDirOverride: dataDir);
+            var snap = guard.LoadTrustedRoots();
+            Assert.Equal("malformed", snap.Status);
+
+            var traversed = Path.Combine(dataDir, "sub", "..", "user_out.ghz");
+            Assert.True(guard.IsProtectedInternalWritePath(traversed, out _));
+            Assert.True(Gh2PolicyGuard.KnownPlaceholderIds.ContainsKey(new Guid("00000000-3e24-44e9-82de-919a63af803b")));
+        }
+
+        [Fact]
+        public void PolicyGuard_CheckManifests_ChecksDualManifestsAndFullSemver()
+        {
+            var p1 = Guid.NewGuid();
+            var p2 = Guid.NewGuid();
+            var loaded = new Dictionary<Guid, LoadedPluginDescriptor>
+            {
+                [p1] = new LoadedPluginDescriptor(p1, "PlugOne", "1.4.9.0", false),
+                [p2] = new LoadedPluginDescriptor(p2, "PlugTwo", "2.0.0.0", false),
+            };
+
+            // Same-major older minor/patch version refused in requirements
+            using (var doc = JsonDocument.Parse(JsonSerializer.Serialize(new
+            {
+                manifests = new
+                {
+                    requirements = new[] { new { id = p1.ToString("D"), name = "PlugOne", version = "1.5.0" } },
+                    plugins_txt = new[] { new { id = p2.ToString("D"), name = "PlugTwo", version = "2.0.0" } },
+                },
+            })))
+            {
+                var err = Gh2PolicyGuard.CheckManifests(doc.RootElement, loaded);
+                Assert.NotNull(err);
+                Assert.Equal("incompatible_plugin_version", err.Value.Code);
+            }
+
+            // Requirements passes, plugins_txt missing plugin STILL caught
+            var p3 = Guid.NewGuid();
+            using (var doc2 = JsonDocument.Parse(JsonSerializer.Serialize(new
+            {
+                manifests = new
+                {
+                    requirements = new[] { new { id = p1.ToString("D"), name = "PlugOne", version = "1.4.0" } },
+                    plugins_txt = new[] { new { id = p3.ToString("D"), name = "MissingLegacy", version = "1.0.0" } },
+                },
+            })))
+            {
+                var err2 = Gh2PolicyGuard.CheckManifests(doc2.RootElement, loaded);
+                Assert.NotNull(err2);
+                Assert.Equal("missing_required_plugin", err2.Value.Code);
+            }
+        }
+
+        [Fact]
+        public void ResponseWriter_EmptyItemsChecksBudgetAndBridgeRejectsDeepJson()
+        {
+            var hugeMeta = new string('x', 5000);
+            var envErr = Gh2Responses.BuildPagedEnvelope(
+                maxBytes: 4096,
+                items: Array.Empty<object>(),
+                startOffset: 0,
+                hostGenerationId: "gen-1",
+                cursorKind: "snapshot",
+                versionKey: "v1",
+                filterHash: "f1",
+                (page, remaining, count, cur, utf8Bytes) => new Dictionary<string, object?>
+                {
+                    ["huge"] = hugeMeta,
+                    ["items"] = page,
+                });
+            Assert.Equal(413, envErr.StatusCode);
+            Assert.Contains("response_item_exceeds_byte_budget", envErr.ResponseJson);
+
+            var sb = new StringBuilder();
+            for (var i = 0; i < 36; i++) sb.Append("{\"n\":");
+            sb.Append("1");
+            for (var i = 0; i < 36; i++) sb.Append('}');
+
+            var resp = Gh2BridgeEntry.Dispatch(sb.ToString(), 65536, out var statusCode);
+            Assert.Equal(400, statusCode);
+            Assert.Contains("json_depth_exceeded", resp);
+        }
+
+        [Fact]
+        public void PolicyGuard_CheckManifests_ExemptsOnlyMcNeelDevSentinelSameMajor()
+        {
+            var mcNeelId = Guid.NewGuid();
+            var thirdPartyId = Guid.NewGuid();
+            var loaded = new Dictionary<Guid, LoadedPluginDescriptor>
+            {
+                [mcNeelId] = new LoadedPluginDescriptor(mcNeelId, "Display", "9.1.26315.13001", true),
+                [thirdPartyId] = new LoadedPluginDescriptor(thirdPartyId, "ThirdParty", "9.1.26315.13001", false),
+            };
+
+            // McNeel 9.99.9999.9999 sentinel with same major (9) is admitted
+            using (var okDoc = JsonDocument.Parse(JsonSerializer.Serialize(new
+            {
+                manifests = new
+                {
+                    requirements = new[] { new { id = mcNeelId.ToString("D"), name = "Display", version = "9.99.9999.9999" } },
+                },
+            })))
+            {
+                Assert.Null(Gh2PolicyGuard.CheckManifests(okDoc.RootElement, loaded));
+            }
+
+            // Non-McNeel 9.99.9999.9999 is refused
+            using (var tpDoc = JsonDocument.Parse(JsonSerializer.Serialize(new
+            {
+                manifests = new
+                {
+                    requirements = new[] { new { id = thirdPartyId.ToString("D"), name = "ThirdParty", version = "9.99.9999.9999" } },
+                },
+            })))
+            {
+                var err = Gh2PolicyGuard.CheckManifests(tpDoc.RootElement, loaded);
+                Assert.NotNull(err);
+                Assert.Equal("incompatible_plugin_version", err.Value.Code);
+            }
+
+            // Real newer McNeel minor (9.2.0.0) is still refused
+            using (var newerDoc = JsonDocument.Parse(JsonSerializer.Serialize(new
+            {
+                manifests = new
+                {
+                    requirements = new[] { new { id = mcNeelId.ToString("D"), name = "Display", version = "9.2.0.0" } },
+                },
+            })))
+            {
+                var err2 = Gh2PolicyGuard.CheckManifests(newerDoc.RootElement, loaded);
+                Assert.NotNull(err2);
+                Assert.Equal("incompatible_plugin_version", err2.Value.Code);
+            }
+        }
     }
 }

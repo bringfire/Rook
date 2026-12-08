@@ -7,6 +7,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
 using Rhino;
 
 namespace Rook.InternalBridge
@@ -22,9 +23,12 @@ namespace Rook.InternalBridge
         private const string ModuleFileName = "Rook.Gh2.dll";
         private const string EntryTypeName = "Rook.Gh2.Gh2BridgeEntry";
         private const string DispatchMethodName = "Dispatch";
+        private const string BeginShutdownMethodName = "BeginShutdown";
+        private const string WaitQuiescentMethodName = "WaitQuiescent";
         private const string ShutdownMethodName = "Shutdown";
 
-        private static readonly object Sync = new();
+        private static readonly object LifecycleSync = new();
+        private static readonly ManualResetEventSlim InFlightZeroEvent = new(true);
         private static readonly JsonSerializerOptions JsonOptions = new()
         {
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -34,9 +38,13 @@ namespace Rook.InternalBridge
 
         private static bool _isRegistered;
         private static bool _loadErrorLogged;
+        private static volatile bool _retiring;
+        private static int _inFlightDispatches;
         private static RegisterGh2BridgeDelegate? _registerBridge;
         private static ClearGh2BridgeDelegate? _clearBridge;
         private static Gh2DispatchEntryDelegate? _managedDispatch;
+        private static Action? _managedBeginShutdown;
+        private static Func<int, bool>? _managedWaitQuiescent;
         private static Action? _managedShutdown;
 
         [UnmanagedFunctionPointer(CallingConvention.StdCall)]
@@ -86,14 +94,19 @@ namespace Rook.InternalBridge
                 return false;
             }
 
-            lock (Sync)
+            lock (LifecycleSync)
             {
                 if (_isRegistered)
                 {
                     return true;
                 }
 
-                if (!TryLoadManagedEntry(out var dispatch, out var shutdown))
+                if (_retiring)
+                {
+                    return false;
+                }
+
+                if (!TryLoadManagedEntry(out var dispatch, out var beginShutdown, out var waitQuiescent, out var shutdown))
                 {
                     return false;
                 }
@@ -104,6 +117,8 @@ namespace Rook.InternalBridge
                 }
 
                 _managedDispatch = dispatch;
+                _managedBeginShutdown = beginShutdown;
+                _managedWaitQuiescent = waitQuiescent;
                 _managedShutdown = shutdown;
 
                 var registration = new NativeGh2BridgeRegistration
@@ -117,6 +132,8 @@ namespace Rook.InternalBridge
                 if (rc != 0)
                 {
                     _managedDispatch = null;
+                    _managedBeginShutdown = null;
+                    _managedWaitQuiescent = null;
                     _managedShutdown = null;
                     if (!_loadErrorLogged)
                     {
@@ -135,38 +152,57 @@ namespace Rook.InternalBridge
 
         public static void ClearRegistration()
         {
-            Action? shutdown;
-            ClearGh2BridgeDelegate? clearBridge;
-
-            lock (Sync)
+            lock (LifecycleSync)
             {
-                clearBridge = _clearBridge;
-                shutdown = _managedShutdown;
+                var clearBridge = _clearBridge;
+                var beginShutdown = _managedBeginShutdown;
+                var waitQuiescent = _managedWaitQuiescent;
+                var shutdown = _managedShutdown;
+
+                _retiring = true;
                 _isRegistered = false;
                 _registerBridge = null;
                 _clearBridge = null;
-            }
 
-            try
-            {
-                clearBridge?.Invoke();
-            }
-            finally
-            {
-                lock (Sync)
+                try
                 {
-                    _managedDispatch = null;
-                    _managedShutdown = null;
+                    try
+                    {
+                        beginShutdown?.Invoke();
+                    }
+                    catch
+                    {
+                    }
+
+                    clearBridge?.Invoke();
+                    InFlightZeroEvent.Wait(TimeSpan.FromSeconds(10));
+                    var quiescent = waitQuiescent == null || waitQuiescent(10_000);
+
+                    if (quiescent && Volatile.Read(ref _inFlightDispatches) == 0)
+                    {
+                        _managedDispatch = null;
+                        _managedBeginShutdown = null;
+                        _managedWaitQuiescent = null;
+                        _managedShutdown = null;
+                        shutdown?.Invoke();
+                    }
                 }
-                shutdown?.Invoke();
+                finally
+                {
+                    _retiring = false;
+                }
             }
         }
 
         private static bool TryLoadManagedEntry(
             out Gh2DispatchEntryDelegate dispatch,
+            out Action? beginShutdown,
+            out Func<int, bool>? waitQuiescent,
             out Action? shutdown)
         {
             dispatch = null!;
+            beginShutdown = null;
+            waitQuiescent = null;
             shutdown = null;
 
             foreach (var candidatePath in ResolveCandidatePaths())
@@ -199,6 +235,28 @@ namespace Rook.InternalBridge
                     dispatch = (Gh2DispatchEntryDelegate)Delegate.CreateDelegate(
                         typeof(Gh2DispatchEntryDelegate),
                         dispatchMethod);
+
+                    var beginMethod = entryType.GetMethod(
+                        BeginShutdownMethodName,
+                        BindingFlags.Public | BindingFlags.Static,
+                        binder: null,
+                        types: Type.EmptyTypes,
+                        modifiers: null);
+                    if (beginMethod != null)
+                    {
+                        beginShutdown = (Action)Delegate.CreateDelegate(typeof(Action), beginMethod);
+                    }
+
+                    var waitMethod = entryType.GetMethod(
+                        WaitQuiescentMethodName,
+                        BindingFlags.Public | BindingFlags.Static,
+                        binder: null,
+                        types: new[] { typeof(int) },
+                        modifiers: null);
+                    if (waitMethod != null)
+                    {
+                        waitQuiescent = (Func<int, bool>)Delegate.CreateDelegate(typeof(Func<int, bool>), waitMethod);
+                    }
 
                     var shutdownMethod = entryType.GetMethod(
                         ShutdownMethodName,
@@ -288,40 +346,63 @@ namespace Rook.InternalBridge
             IntPtr responseJsonLength,
             IntPtr httpStatusCode)
         {
-            var dispatch = _managedDispatch;
-            if (dispatch == null)
+            if (_retiring)
             {
                 return WriteUtf8Response(
                     responseJsonUtf8,
                     responseJsonCapacity,
                     responseJsonLength,
                     httpStatusCode,
-                    SerializeError("gh2_bridge_not_registered", "GH2 managed bridge is not loaded."),
+                    SerializeError("gh2_bridge_shutting_down", "GH2 managed bridge is shutting down."),
                     503);
             }
 
+            InFlightZeroEvent.Reset();
+            Interlocked.Increment(ref _inFlightDispatches);
             try
             {
-                var requestJson = ReadUtf8(requestJsonUtf8, requestJsonLength);
-                var usableCapacity = responseJsonCapacity > 1 ? responseJsonCapacity - 1 : 0;
-                var responseJson = dispatch(requestJson, usableCapacity, out var statusCode);
-                return WriteUtf8Response(
-                    responseJsonUtf8,
-                    responseJsonCapacity,
-                    responseJsonLength,
-                    httpStatusCode,
-                    responseJson,
-                    statusCode == 0 ? 200 : statusCode);
+                var dispatch = _managedDispatch;
+                if (_retiring || dispatch == null)
+                {
+                    return WriteUtf8Response(
+                        responseJsonUtf8,
+                        responseJsonCapacity,
+                        responseJsonLength,
+                        httpStatusCode,
+                        SerializeError("gh2_bridge_not_registered", "GH2 managed bridge is not loaded."),
+                        503);
+                }
+
+                try
+                {
+                    var requestJson = ReadUtf8(requestJsonUtf8, requestJsonLength);
+                    var usableCapacity = responseJsonCapacity > 1 ? responseJsonCapacity - 1 : 0;
+                    var responseJson = dispatch(requestJson, usableCapacity, out var statusCode);
+                    return WriteUtf8Response(
+                        responseJsonUtf8,
+                        responseJsonCapacity,
+                        responseJsonLength,
+                        httpStatusCode,
+                        responseJson,
+                        statusCode == 0 ? 200 : statusCode);
+                }
+                catch (Exception ex)
+                {
+                    return WriteUtf8Response(
+                        responseJsonUtf8,
+                        responseJsonCapacity,
+                        responseJsonLength,
+                        httpStatusCode,
+                        SerializeError("internal_error", $"GH2 dispatch failed: {ex.Message}"),
+                        500);
+                }
             }
-            catch (Exception ex)
+            finally
             {
-                return WriteUtf8Response(
-                    responseJsonUtf8,
-                    responseJsonCapacity,
-                    responseJsonLength,
-                    httpStatusCode,
-                    SerializeError("internal_error", $"GH2 dispatch failed: {ex.Message}"),
-                    500);
+                if (Interlocked.Decrement(ref _inFlightDispatches) == 0)
+                {
+                    InFlightZeroEvent.Set();
+                }
             }
         }
 
@@ -350,10 +431,12 @@ namespace Rook.InternalBridge
 
             if (responseJsonUtf8 != IntPtr.Zero && responseJsonCapacity < bytes.Length)
             {
+                var wasChanged = json.IndexOf("\"changed\":true", StringComparison.Ordinal) >= 0;
                 var fallback = SerializeError(
                     "response_item_exceeds_byte_budget",
                     $"Response payload of {bytes.Length - 1} bytes exceeds native GH2 buffer capacity of {Math.Max(0, responseJsonCapacity - 1)} bytes.",
-                    "Reduce 'max_bytes' up to 900000, lower 'max_items_per_twig', or narrow selectors/filters.");
+                    "Reduce 'max_bytes' up to 900000, lower 'max_items_per_twig', or narrow selectors/filters.",
+                    changed: wasChanged);
                 bytes = Encoding.UTF8.GetBytes(fallback + "\0");
                 finalStatusCode = 413;
             }
@@ -380,7 +463,8 @@ namespace Rook.InternalBridge
         private static string SerializeError(
             string errorCode,
             string message,
-            string nextAction = "Call gh2_status to inspect GH2 bridge and document state.")
+            string nextAction = "Call gh2_status to inspect GH2 bridge and document state.",
+            bool changed = false)
         {
             return JsonSerializer.Serialize(new
             {
@@ -389,7 +473,7 @@ namespace Rook.InternalBridge
                 {
                     error = errorCode,
                     message,
-                    changed = false,
+                    changed,
                     nextAction,
                 },
             }, JsonOptions);

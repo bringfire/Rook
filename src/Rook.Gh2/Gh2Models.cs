@@ -144,6 +144,14 @@ namespace Rook.Gh2
             }
 
             var completeJson = MeasureEnvelope(buildData(included, 0, included.Count, null, 0), buildData, included, 0, null);
+            if (Gh2Json.Utf8ByteCount(completeJson) > maxBytes)
+            {
+                return Error(
+                    413,
+                    "response_item_exceeds_byte_budget",
+                    $"Response envelope ({Gh2Json.Utf8ByteCount(completeJson)} bytes) exceeds max_bytes={maxBytes}.",
+                    $"Raise max_bytes up to {MaxAllowedBytes} or omit heavy optional sections.");
+            }
             return new Gh2Result(200, completeJson);
         }
 

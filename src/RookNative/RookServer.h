@@ -25,6 +25,7 @@ public:
 
     bool IsRunning() const { return m_running.load(); }
     int Port() const { return m_port; }
+    const std::string& HostGenerationId() const { return m_host_generation_id; }
     void RefreshDiscoveryFile();
 
     static CRookServer& Instance();

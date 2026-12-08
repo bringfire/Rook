@@ -1317,14 +1317,15 @@ async def call_rhino(
 
 
 def check_gh2_host_preflight(
+    endpoint: str = "/gh2/status",
     port: int | None = None,
     process_id: int | None = None,
-) -> tuple[dict[str, Any] | None, str | None]:
+) -> tuple[dict[str, Any] | None, str | None, int | None]:
     """Validate that a discovered target instance supports Rhino 9+ GH2 before dispatching.
 
-    Returns ``(error_result, host_generation_id)``. When no discovered instance
+    Returns ``(error_result, host_generation_id, resolved_port)``. When no discovered instance
     matches (e.g., hermetic unit tests mocking ``call_rhino``), returns
-    ``(None, None)`` so the HTTP transport/mock test can run unimpeded.
+    ``(None, None, port)`` so the HTTP transport/mock test can run unimpeded.
     """
     resolved_port = port if port is not None else _RHINO_CONTEXT_PORT.get()
     resolved_process_id = (
@@ -1332,24 +1333,29 @@ def check_gh2_host_preflight(
     )
     instances = discover_instances()
     if not instances:
-        return None, None
+        return None, None, resolved_port
 
     selected = select_rhino_instance(
-        endpoint="/gh2/status",
+        endpoint=endpoint,
         port=resolved_port,
         process_id=resolved_process_id,
         instances=instances,
     )
     if selected is None:
-        return None, None
+        return None, None, resolved_port
 
+    selected_port = selected.get("port") if isinstance(selected.get("port"), int) else resolved_port
     major, version = _normalize_rhino_version_fields(selected)
     caps = selected.get("capabilities")
-    domains = caps.get("domains") if isinstance(caps, dict) else None
-    has_gh2_domain = isinstance(domains, list) and any(
-        isinstance(d, dict) and d.get("domainId") == "gh2.bridge" for d in domains
+    domains = caps.get("domains") if isinstance(caps, dict) and isinstance(caps.get("domains"), list) else (
+        caps.get("domainSummary") if isinstance(caps, dict) and isinstance(caps.get("domainSummary"), list) else None
     )
-    if (major is not None and major < 9) or (major is None and not has_gh2_domain):
+    gh2_domain = next(
+        (d for d in domains if isinstance(d, dict) and d.get("domainId") == "gh2.bridge"),
+        None,
+    ) if isinstance(domains, list) else None
+
+    if (major is not None and major < 9) or (major is None and gh2_domain is None):
         return (
             {
                 "success": False,
@@ -1366,12 +1372,33 @@ def check_gh2_host_preflight(
                 },
             },
             None,
+            selected_port,
         )
+
+    if endpoint != "/gh2/status":
+        if gh2_domain is None or not bool(gh2_domain.get("ready")):
+            state = gh2_domain.get("state") if gh2_domain else "missing"
+            reason = gh2_domain.get("reasonCode") if gh2_domain else "gh2_bridge_domain_missing"
+            return (
+                {
+                    "success": False,
+                    "data": {
+                        "error": "gh2_bridge_not_ready",
+                        "message": f"Grasshopper 2 bridge is not ready on Rhino 9 (state={state}, reason={reason}).",
+                        "changed": False,
+                        "gh2BridgeState": state,
+                        "gh2ReasonCode": reason,
+                        "nextAction": "Call gh2_status or start Grasshopper 2 in Rhino 9 before running GH2 tools.",
+                    },
+                },
+                None,
+                selected_port,
+            )
 
     host_gen = None
     if isinstance(caps, dict):
         host_gen = caps.get("hostGenerationId")
     if not host_gen:
         host_gen = selected.get("hostGenerationId")
-    return None, (str(host_gen) if host_gen else None)
+    return None, (str(host_gen) if host_gen else None), selected_port
 

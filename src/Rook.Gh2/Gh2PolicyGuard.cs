@@ -69,8 +69,9 @@ namespace Rook.Gh2
         public static readonly IReadOnlyDictionary<Guid, string> KnownPlaceholderIds =
             new Dictionary<Guid, string>
             {
-                // Historical obsolete Loft GUID documented in ThicknessDisplay.ghz (Step 1a/Step 3)
-                [new Guid("d8b2f818-5036-4f5f-9464-4821f6e3aa71")] = "ThicknessDisplay/Obsolete Loft placeholder",
+                // Historical obsolete Loft / placeholder GUIDs (ThicknessDisplay.ghz measured 9.1 + historical alias)
+                [new Guid("00000000-3e24-44e9-82de-919a63af803b")] = "ThicknessDisplay/Obsolete placeholder component",
+                [new Guid("d8b2f818-5036-4f5f-9464-4821f6e3aa71")] = "ThicknessDisplay/Legacy Loft placeholder",
             };
 
         private readonly string _contractsDir;
@@ -132,14 +133,20 @@ namespace Rook.Gh2
         {
             var dataDir = ResolveDataDirectory();
             var rootsFile = Path.Combine(dataDir, "trusted-roots.json");
-            if (!File.Exists(rootsFile))
+            if (Directory.Exists(rootsFile))
             {
-                return new TrustedRootsSnapshot("unconfigured", rootsFile, Array.Empty<string>(), Array.Empty<string>(), null);
+                return new TrustedRootsSnapshot(
+                    "malformed",
+                    rootsFile,
+                    Array.Empty<string>(),
+                    Array.Empty<string>(),
+                    "trusted-roots.json path points to a directory rather than a file.");
             }
 
             try
             {
-                using var doc = JsonDocument.Parse(File.ReadAllText(rootsFile));
+                using var fs = new FileStream(rootsFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                using var doc = JsonDocument.Parse(fs);
                 JsonElement arrayEl;
                 if (doc.RootElement.ValueKind == JsonValueKind.Array)
                 {
@@ -193,6 +200,14 @@ namespace Rook.Gh2
 
                 return new TrustedRootsSnapshot("configured", rootsFile, validRoots, unresolvable, null);
             }
+            catch (FileNotFoundException)
+            {
+                return new TrustedRootsSnapshot("unconfigured", rootsFile, Array.Empty<string>(), Array.Empty<string>(), null);
+            }
+            catch (DirectoryNotFoundException)
+            {
+                return new TrustedRootsSnapshot("unconfigured", rootsFile, Array.Empty<string>(), Array.Empty<string>(), null);
+            }
             catch (Exception ex)
             {
                 return new TrustedRootsSnapshot("malformed", rootsFile, Array.Empty<string>(), Array.Empty<string>(), ex.Message);
@@ -208,13 +223,18 @@ namespace Rook.Gh2
             }
 
             var dataDir = ResolveDataDirectory();
-            var fullDataDir = NormalizeDir(Path.GetFullPath(dataDir));
-            var fullCandidate = NormalizePathSafe(candidatePath);
+            var fullDataDir = NormalizeDir(ResolveRealPathWithExistingAncestor(dataDir));
+            var fullCandidate = ResolveRealPathWithExistingAncestor(candidatePath);
+            var trimmedDataDir = fullDataDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             var fileName = Path.GetFileName(fullCandidate);
+            var origName = Path.GetFileName(NormalizePathSafe(candidatePath));
 
             if (fullCandidate.StartsWith(fullDataDir, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(fullCandidate, trimmedDataDir, StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(fileName, "trusted-roots.json", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(fileName, "projects-registry.json", StringComparison.OrdinalIgnoreCase))
+                string.Equals(origName, "trusted-roots.json", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(fileName, "projects-registry.json", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(origName, "projects-registry.json", StringComparison.OrdinalIgnoreCase))
             {
                 reason = $"Write destination '{candidatePath}' targets Rook internal GH2 store '{fullDataDir}'.";
                 return true;
@@ -335,8 +355,24 @@ namespace Rook.Gh2
                 long fileLength;
                 try
                 {
+                    if (budget.Files >= budget.MaxFiles)
+                    {
+                        return Fail(
+                            "file-limit-exceeded",
+                            $"Admission budget exceeded before inspecting '{currentPath}': file-limit-exceeded (files={budget.Files}, bytes={budget.Bytes}, work={budget.Work}).",
+                            "Split or simplify deeply nested Listen provider chains.");
+                    }
+
                     using var stream = new FileStream(currentPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
                     fileLength = stream.Length;
+                    if (fileLength > _limits.ArchiveBytes)
+                    {
+                        return Fail(
+                            "archive_too_large",
+                            $"Archive '{currentPath}' ({fileLength} bytes) exceeds archive_bytes={_limits.ArchiveBytes}.",
+                            "Split the GH2 definition into smaller modular files.");
+                    }
+
                     var outcome = GhzReader.Inspect(stream, _table, _limits);
                     if (outcome.Refusal != null)
                     {
@@ -360,8 +396,9 @@ namespace Rook.Gh2
                 var rootEl = json.RootElement;
                 var sha = rootEl.GetProperty("archive").GetProperty("sha256").GetString() ?? "";
                 var totalWork = ComputeExpandedWork(rootEl);
+                var expandedBytes = ComputeExpandedBytes(rootEl, fileLength);
 
-                var decision = budget.TryAdmit(canonicalPath, fileLength, totalWork);
+                var decision = budget.TryAdmit(canonicalPath, expandedBytes, totalWork);
                 if (!decision.Admitted)
                 {
                     return Fail(
@@ -543,13 +580,20 @@ namespace Rook.Gh2
                 return;
             }
 
-            var activeSlot = row.TryGetProperty("active_slot", out var actEl) && actEl.TryGetInt32(out var aIdx)
+            var activeSlot = row.TryGetProperty("active_slot", out var actEl) &&
+                             actEl.ValueKind == JsonValueKind.Number &&
+                             actEl.TryGetInt32(out var aIdx)
                 ? aIdx
                 : -1;
 
             foreach (var slotEl in slotsEl.EnumerateArray())
             {
-                var slotIdx = slotEl.TryGetProperty("slot", out var idxEl) && idxEl.TryGetInt32(out var si) ? si : -1;
+                var slotIdx = slotEl.TryGetProperty("slot", out var idxEl) &&
+                              idxEl.ValueKind == JsonValueKind.Number &&
+                              idxEl.TryGetInt32(out var si)
+                    ? si
+                    : -1;
+                var isActive = slotIdx >= 0 && slotIdx == activeSlot;
                 var relStored = ParseStoredPath(slotEl, "relative");
                 var absStored = ParseStoredPath(slotEl, "absolute");
                 if (relStored == null && absStored == null)
@@ -562,7 +606,13 @@ namespace Rook.Gh2
                 var relPath = materialized.Relative;
                 var absPath = materialized.Absolute;
 
-                declaredDeps.Add($"listen[{slotIdx}]: rel='{relPath ?? ""}' abs='{absPath ?? ""}' active={slotIdx == activeSlot}");
+                declaredDeps.Add($"listen[{slotIdx}]: rel='{relPath ?? ""}' abs='{absPath ?? ""}' active={isActive}");
+
+                if (!isActive)
+                {
+                    // Disclose inactive slots in declaredDeps without enforcing or traversing them.
+                    continue;
+                }
 
                 var relExists = !string.IsNullOrWhiteSpace(relPath) && File.Exists(relPath);
                 var absExists = !string.IsNullOrWhiteSpace(absPath) && File.Exists(absPath);
@@ -667,7 +717,26 @@ namespace Rook.Gh2
             return work;
         }
 
-        private static (string Code, string Message, string NextAction)? CheckManifests(
+        private static long ComputeExpandedBytes(JsonElement rootEl, long fallbackFileLength)
+        {
+            if (rootEl.TryGetProperty("work", out var workEl) &&
+                workEl.ValueKind == JsonValueKind.Object &&
+                workEl.TryGetProperty("expanded", out var expEl) &&
+                expEl.ValueKind == JsonValueKind.Object &&
+                expEl.TryGetProperty("bytes", out var bEl) &&
+                bEl.TryGetInt64(out var expBytes) &&
+                expBytes >= 0)
+            {
+                return expBytes;
+            }
+
+            return fallbackFileLength;
+        }
+
+        private static Version NormalizeVersion(Version v) =>
+            new(v.Major, Math.Max(0, v.Minor), Math.Max(0, v.Build), Math.Max(0, v.Revision));
+
+        public static (string Code, string Message, string NextAction)? CheckManifests(
             JsonElement rootEl,
             IReadOnlyDictionary<Guid, LoadedPluginDescriptor> loadedPlugins)
         {
@@ -676,9 +745,9 @@ namespace Rook.Gh2
                 return null;
             }
 
-            if (mEl.TryGetProperty("requirements", out var reqEl) && reqEl.ValueKind == JsonValueKind.Array)
+            (string Code, string Message, string NextAction)? ValidateEntries(JsonElement entriesEl, string label)
             {
-                foreach (var entry in reqEl.EnumerateArray())
+                foreach (var entry in entriesEl.EnumerateArray())
                 {
                     var idStr = entry.TryGetProperty("id", out var idProp) ? idProp.GetString() : null;
                     var name = entry.TryGetProperty("name", out var nmProp) ? nmProp.GetString() : idStr;
@@ -692,40 +761,41 @@ namespace Rook.Gh2
                     {
                         return (
                             "missing_required_plugin",
-                            $"Required GH2 plugin '{name}' ({pid}) is not loaded in Rhino 9.",
+                            $"Required {label} '{name}' ({pid}) is not loaded in Rhino 9.",
                             "Install/load the required Grasshopper 2 plugin or check gh2_status.");
                     }
 
                     if (Version.TryParse(reqVer, out var minVer) &&
-                        Version.TryParse(loaded.Version, out var actualVer) &&
-                        actualVer.Major < minVer.Major)
+                        Version.TryParse(loaded.Version, out var actualVer))
                     {
-                        return (
-                            "incompatible_plugin_version",
-                            $"Plugin '{name}' requires version >= {reqVer}, but loaded version is {loaded.Version}.",
-                            "Update the Grasshopper 2 plugin version in Rhino 9.");
+                        var isMcNeelDevSentinel =
+                            loaded.IsMcNeel &&
+                            minVer.Major == actualVer.Major &&
+                            minVer.Minor == 99 &&
+                            minVer.Build == 9999 &&
+                            minVer.Revision == 9999;
+                        if (!isMcNeelDevSentinel && NormalizeVersion(actualVer) < NormalizeVersion(minVer))
+                        {
+                            return (
+                                "incompatible_plugin_version",
+                                $"Plugin '{name}' requires version >= {reqVer}, but loaded version is {loaded.Version}.",
+                                "Update the Grasshopper 2 plugin version in Rhino 9.");
+                        }
                     }
                 }
+                return null;
             }
-            else if (mEl.TryGetProperty("plugins_txt", out var pEl) && pEl.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var entry in pEl.EnumerateArray())
-                {
-                    var idStr = entry.TryGetProperty("id", out var idProp) ? idProp.GetString() : null;
-                    var name = entry.TryGetProperty("name", out var nmProp) ? nmProp.GetString() : idStr;
-                    if (!Guid.TryParse(idStr, out var pid))
-                    {
-                        continue;
-                    }
 
-                    if (!loadedPlugins.TryGetValue(pid, out _))
-                    {
-                        return (
-                            "missing_required_plugin",
-                            $"Required legacy Plugins.txt entry '{name}' ({pid}) is not loaded in Rhino 9.",
-                            "Install/load the required Grasshopper 2 plugin or check gh2_status.");
-                    }
-                }
+            if (mEl.TryGetProperty("requirements", out var reqEl) && reqEl.ValueKind == JsonValueKind.Array)
+            {
+                var err = ValidateEntries(reqEl, "GH2 plugin");
+                if (err != null) return err;
+            }
+
+            if (mEl.TryGetProperty("plugins_txt", out var pEl) && pEl.ValueKind == JsonValueKind.Array)
+            {
+                var err = ValidateEntries(pEl, "legacy Plugins.txt entry");
+                if (err != null) return err;
             }
 
             return null;
@@ -762,17 +832,53 @@ namespace Rook.Gh2
         }
 
         private static string ResolveRealPath(string path)
+            => ResolveRealPathWithExistingAncestor(path);
+
+        public static string ResolveRealPathWithExistingAncestor(string path)
         {
+            var normalized = NormalizePathSafe(path);
             try
             {
-                var info = new FileInfo(path);
-                return info.LinkTarget != null
-                    ? Path.GetFullPath(info.ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? path)
-                    : info.FullName;
+                var remaining = new Stack<string>();
+                var cursor = normalized;
+                while (!string.IsNullOrEmpty(cursor) && !File.Exists(cursor) && !Directory.Exists(cursor))
+                {
+                    var parent = Path.GetDirectoryName(cursor);
+                    if (string.IsNullOrEmpty(parent) || string.Equals(parent, cursor, StringComparison.OrdinalIgnoreCase))
+                    {
+                        break;
+                    }
+                    remaining.Push(Path.GetFileName(cursor));
+                    cursor = parent;
+                }
+
+                string resolvedBase;
+                if (File.Exists(cursor))
+                {
+                    var fi = new FileInfo(cursor);
+                    resolvedBase = fi.ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? fi.FullName;
+                }
+                else if (Directory.Exists(cursor))
+                {
+                    var di = new DirectoryInfo(cursor);
+                    resolvedBase = di.ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? di.FullName;
+                }
+                else
+                {
+                    resolvedBase = cursor;
+                }
+
+                var result = resolvedBase;
+                while (remaining.Count > 0)
+                {
+                    result = Path.Combine(result, remaining.Pop());
+                }
+
+                return Path.GetFullPath(result);
             }
             catch
             {
-                return Path.GetFullPath(path);
+                return normalized;
             }
         }
 

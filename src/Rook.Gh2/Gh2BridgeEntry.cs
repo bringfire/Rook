@@ -36,7 +36,8 @@ namespace Rook.Gh2
         {
             try
             {
-                using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(requestJson) ? "{}" : requestJson);
+                var docOpts = new JsonDocumentOptions { MaxDepth = 32 };
+                using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(requestJson) ? "{}" : requestJson, docOpts);
                 if (doc.RootElement.ValueKind != JsonValueKind.Object)
                 {
                     var bad = Gh2Responses.Error(400, "invalid_request_json", "Request body must be a JSON object.", "Pass a JSON object.");
@@ -51,7 +52,10 @@ namespace Rook.Gh2
             }
             catch (JsonException jex)
             {
-                var err = Gh2Responses.Error(400, "invalid_request_json", $"Malformed request JSON: {jex.Message}", "Pass valid JSON.");
+                var errCode = jex.Message.Contains("depth", StringComparison.OrdinalIgnoreCase)
+                    ? "json_depth_exceeded"
+                    : "invalid_request_json";
+                var err = Gh2Responses.Error(400, errCode, $"Malformed request JSON: {jex.Message}", "Pass valid JSON within nesting depth <= 32.");
                 statusCode = err.StatusCode;
                 return err.ResponseJson;
             }
@@ -63,12 +67,36 @@ namespace Rook.Gh2
             }
         }
 
-        public static void Shutdown()
+        public static void BeginShutdown()
         {
             Gh2OperationRegistry? ops;
             lock (InitSync)
             {
                 ops = _ops;
+            }
+
+            ops?.CancelAllActive();
+        }
+
+        public static bool WaitQuiescent(int timeoutMs)
+        {
+            Gh2RuntimeService? runtime;
+            lock (InitSync)
+            {
+                runtime = _runtime;
+            }
+
+            return runtime == null || runtime.WaitForActiveContinuations(timeoutMs);
+        }
+
+        public static void Shutdown()
+        {
+            Gh2OperationRegistry? ops;
+            Gh2RuntimeService? runtime;
+            lock (InitSync)
+            {
+                ops = _ops;
+                runtime = _runtime;
                 _handlers = null;
                 _runtime = null;
                 _ops = null;
@@ -76,6 +104,7 @@ namespace Rook.Gh2
             }
 
             ops?.Shutdown();
+            runtime?.WaitForActiveContinuations(5000);
         }
     }
 }

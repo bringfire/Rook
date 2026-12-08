@@ -28,6 +28,7 @@ namespace Rook
         private bool _isRhinoInside = false;
         private int _startupRunInProgress = 0;
         private int _bridgeRetryCount = 0;
+        private int _gh2RetryCount = 0;
         private DateTime _nextBridgeRetryUtc = DateTime.MinValue;
         private bool _documentOpening = false;
         private bool _documentOpenInitialViewReady = false;
@@ -36,6 +37,7 @@ namespace Rook
         private bool _deferredLocalStartupComplete = false;
         private bool _startupComplete = false;
         private bool _bridgeRegistered = false;
+        private bool _gh2BridgeRegistered = false;
         private bool _panelsRegistered = false;
         private DateTimeOffset _onLoadUtc = DateTimeOffset.MinValue;
         private DateTimeOffset? _startupCompleteUtc;
@@ -451,16 +453,27 @@ namespace Rook
                 return false;
             }
 
-            var nativeBridgeRegistered = NativeGhBridgeRegistrar.TryRegister();
+            var nativeBridgeRegistered = _bridgeRegistered || NativeGhBridgeRegistrar.TryRegister();
             _bridgeRegistered = nativeBridgeRegistered;
-            if (nativeBridgeRegistered)
+            if (nativeBridgeRegistered && NativeGh2BridgeLoader.IsHostSupported() && !_gh2BridgeRegistered)
             {
-                NativeGh2BridgeLoader.TryRegister();
+                _gh2BridgeRegistered = NativeGh2BridgeLoader.TryRegister();
+                if (!_gh2BridgeRegistered)
+                {
+                    _gh2RetryCount++;
+                }
             }
-            TraceStartup($"Deferred startup bridgeRegistered={nativeBridgeRegistered} bridgeRetryCount={_bridgeRetryCount}");
-            if (!nativeBridgeRegistered)
+            var gh2Pending = nativeBridgeRegistered &&
+                NativeGh2BridgeLoader.IsHostSupported() &&
+                !_gh2BridgeRegistered &&
+                _gh2RetryCount < BridgeRetryLimit;
+            TraceStartup($"Deferred startup bridgeRegistered={nativeBridgeRegistered} gh2Registered={_gh2BridgeRegistered} bridgeRetryCount={_bridgeRetryCount} gh2RetryCount={_gh2RetryCount}");
+            if (!nativeBridgeRegistered || gh2Pending)
             {
-                _bridgeRetryCount++;
+                if (!nativeBridgeRegistered)
+                {
+                    _bridgeRetryCount++;
+                }
                 _nextBridgeRetryUtc = nowUtc + BridgeRetryInterval;
                 if (_bridgeRetryCount >= BridgeRetryLimit)
                 {

@@ -9,7 +9,9 @@ using System.Threading;
 using System.Threading.Tasks;
 using Grasshopper2.Doc;
 using Grasshopper2.Framework;
+using Grasshopper2.Parameters.Special;
 using Grasshopper2.UI;
+using GrasshopperIO;
 using Rhino;
 using Rhino.PlugIns;
 
@@ -51,20 +53,35 @@ namespace Rook.Gh2
         bool TimedOut,
         string? ErrorMessage);
 
+    public sealed record ListenSlotDelta(
+        Guid ObjectId,
+        AbsRelPaths? PriorA,
+        AbsRelPaths? PriorB,
+        AbsRelPaths? PriorC,
+        AbsRelPaths? PriorD,
+        AbsRelPaths? NextA,
+        AbsRelPaths? NextB,
+        AbsRelPaths? NextC,
+        AbsRelPaths? NextD);
+
     public sealed class TrackedDocRecord
     {
         public Guid Identity { get; }
         public long Epoch { get; set; } = 1;
+        public long SolveGeneration { get; set; } = 1;
         public int LastModifications { get; set; }
         public Guid LastHash { get; set; }
         public bool RookCreatedUnsaved { get; set; }
         public string LastKnownCustodyMode { get; set; } = "trusted_file";
         public string LastSolveState { get; set; } = "unsolved";
         public bool Subscribed { get; set; }
+        public Action? UnsubscribeEvents { get; set; }
         public int RookMutationDepth { get; set; }
         public int RookSolveDepth { get; set; }
         public DateTimeOffset? LastExternalMutationUtc { get; set; }
         public Document? DocumentRef { get; set; }
+        public Queue<Grasshopper2.Undo.Record> MergedUndoRecords { get; } = new();
+        public List<KeyValuePair<Grasshopper2.Undo.Record, List<ListenSlotDelta>>> ListenSlotDeltas { get; } = new();
 
         public TrackedDocRecord(Guid identity, Document doc)
         {
@@ -82,6 +99,8 @@ namespace Rook.Gh2
     public sealed class Gh2RuntimeService
     {
         private static readonly Guid Gh2PluginGuid = new("8307876d-a461-4daa-bb77-eb3715925513");
+        private static readonly MethodInfo? ExpireDelayedObjectsMethod =
+            typeof(SolutionServer).GetMethod("ExpireDelayedObjects", BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null);
 
         private readonly object _sync = new();
         private readonly Dictionary<Guid, TrackedDocRecord> _docs = new();
@@ -98,6 +117,10 @@ namespace Rook.Gh2
         private IReadOnlyList<CatalogueEntryDto> _catalogue = Array.Empty<CatalogueEntryDto>();
         private Type? _csharpComponentType;
         private string? _hostGenerationId;
+        private int _activeContinuations;
+        private readonly ManualResetEventSlim _continuationsDrained = new(true);
+        private int _globalMutationScopeDepth;
+        private bool? _savedGlobalEnableSolutions;
 
         public Gh2RuntimeService(Gh2PolicyGuard policyGuard)
         {
@@ -119,11 +142,15 @@ namespace Rook.Gh2
             get { lock (_sync) return _pluginSetHash; }
         }
 
-        public string GetHostGenerationId(string? suppliedFromNative = null)
+        public string GetHostGenerationId(string? authoritativeFromNative = null)
         {
-            if (!string.IsNullOrWhiteSpace(suppliedFromNative))
+            if (!string.IsNullOrWhiteSpace(authoritativeFromNative))
             {
-                return suppliedFromNative;
+                lock (_sync)
+                {
+                    _hostGenerationId = authoritativeFromNative;
+                }
+                return authoritativeFromNative;
             }
 
             lock (_sync)
@@ -133,40 +160,93 @@ namespace Rook.Gh2
             }
         }
 
+        public uint GetActiveRhinoDocSerialOnUiThread()
+            => RhinoDoc.ActiveDoc?.RuntimeSerialNumber ?? 0;
+
+        public bool WaitForActiveContinuations(int timeoutMs)
+        {
+            var clamped = Math.Max(0, timeoutMs);
+            return _continuationsDrained.Wait(clamped);
+        }
+
+        private sealed class UiDispatchState<T>
+        {
+            public const int Pending = 0;
+            public const int Running = 1;
+            public const int Completed = 2;
+            public const int Cancelled = 3;
+
+            public readonly ManualResetEventSlim Done = new(false);
+            public int State = Pending;
+            public int Refs = 2;
+            public T? Result;
+            public Exception? Error;
+
+            public void ReleaseRef()
+            {
+                if (Interlocked.Decrement(ref Refs) == 0)
+                {
+                    Done.Dispose();
+                }
+            }
+        }
+
         public T RunOnUiThread<T>(Func<T> action)
         {
             if (RhinoApp.InvokeRequired)
             {
-                T? result = default;
-                Exception? captured = null;
-                using var done = new ManualResetEventSlim(false);
+                var st = new UiDispatchState<T>();
                 RhinoApp.InvokeOnUiThread(new Action(() =>
                 {
                     try
                     {
-                        result = action();
-                    }
-                    catch (Exception ex)
-                    {
-                        captured = ex;
+                        if (Interlocked.CompareExchange(ref st.State, UiDispatchState<T>.Running, UiDispatchState<T>.Pending) != UiDispatchState<T>.Pending)
+                        {
+                            return;
+                        }
+
+                        try
+                        {
+                            st.Result = action();
+                        }
+                        catch (Exception ex)
+                        {
+                            st.Error = ex;
+                        }
+                        finally
+                        {
+                            Volatile.Write(ref st.State, UiDispatchState<T>.Completed);
+                            st.Done.Set();
+                        }
                     }
                     finally
                     {
-                        done.Set();
+                        st.ReleaseRef();
                     }
                 }));
 
-                if (!done.Wait(TimeSpan.FromSeconds(30)))
+                if (!st.Done.Wait(TimeSpan.FromSeconds(30)))
                 {
-                    throw new TimeoutException("Timed out waiting for Rhino UI thread.");
+                    var prev = Interlocked.CompareExchange(ref st.State, UiDispatchState<T>.Cancelled, UiDispatchState<T>.Pending);
+                    st.ReleaseRef();
+                    if (prev == UiDispatchState<T>.Pending)
+                    {
+                        throw new TimeoutException("Timed out waiting for Rhino UI thread (cancelled before execution).");
+                    }
+
+                    throw new TimeoutException("Timed out waiting for Rhino UI thread while delegate was already executing.");
                 }
 
-                if (captured != null)
+                var err = st.Error;
+                var val = st.Result;
+                st.ReleaseRef();
+
+                if (err != null)
                 {
-                    throw new AggregateException(captured.Message, captured);
+                    throw new AggregateException(err.Message, err);
                 }
 
-                return result!;
+                return val!;
             }
 
             return action();
@@ -408,11 +488,14 @@ namespace Rook.Gh2
                     SyncDeltaOnUiThreadLocked(doc, rec);
                 }
 
-                // Prune closed docs from tracker
+                // Prune closed docs from tracker and detach event listeners
                 var openIds = new HashSet<Guid>(Document.AllDocuments.Select(d => d.Identity));
                 foreach (var staleId in _docs.Keys.Where(id => !openIds.Contains(id)).ToList())
                 {
-                    _docs.Remove(staleId);
+                    if (_docs.Remove(staleId, out var staleRec))
+                    {
+                        staleRec.UnsubscribeEvents?.Invoke();
+                    }
                 }
 
                 return rec;
@@ -470,43 +553,227 @@ namespace Rook.Gh2
                 }
             }
 
-            doc.ModifiedChanged += (_, _) => MarkEvent("ModifiedChanged");
-            doc.StateChanged += (_, _) => MarkEvent("StateChanged");
-            doc.ParentChanged += (_, _) => MarkEvent("ParentChanged");
-            doc.Objects.ObjectAdded += (_, _) => MarkEvent("ObjectAdded");
-            doc.Objects.ObjectRemoved += (_, _) => MarkEvent("ObjectRemoved");
-            doc.Objects.ObjectNameChanged += (_, _) => MarkEvent("ObjectNameChanged");
-            doc.Objects.ObjectExpired += (_, _) => MarkEvent("ObjectExpired");
-            doc.Objects.ObjectEnabledChanged += (_, _) => MarkEvent("ObjectEnabledChanged");
-            doc.Objects.ObjectLayoutChanged += (_, _) => MarkEvent("ObjectLayoutChanged");
-            doc.Objects.ObjectInstanceIdChanged += (_, _) => MarkEvent("ObjectInstanceIdChanged");
-            doc.Undo.NodeAdded += (_, _) => MarkEvent("NodeAdded");
-            doc.Undo.NodeMerged += (_, _) => MarkEvent("NodeMerged");
-            doc.Undo.NodeRemoved += (_, _) => MarkEvent("NodeRemoved");
-            doc.Undo.Undone += (_, _) => MarkEvent("Undone");
-            doc.Undo.Redone += (_, _) => MarkEvent("Redone");
-            doc.Solution.SolutionStarted += (_, _) => MarkEvent("SolutionStarted");
+            EventHandler<DocumentModifiedEventArgs> onModChanged = (_, _) => MarkEvent("ModifiedChanged");
+            EventHandler<DocumentStateEventArgs> onStateChanged = (_, _) => MarkEvent("StateChanged");
+            EventHandler<Grasshopper2.BeforeAfterEventArgs<Document, IDocumentParent>> onParentChanged = (_, _) => MarkEvent("ParentChanged");
+            EventHandler<AfterAddObjectEventArgs> onObjAdded = (_, _) => MarkEvent("ObjectAdded");
+            EventHandler<AfterRemoveObjectEventArgs> onObjRemoved = (_, _) => MarkEvent("ObjectRemoved");
+            EventHandler<ObjectNameEventArgs> onObjNameChanged = (_, _) => MarkEvent("ObjectNameChanged");
+            EventHandler<ObjectEventArgs> onObjExpired = (_, _) => MarkEvent("ObjectExpired");
+            EventHandler<ObjectEventArgs> onObjEnabled = (_, _) => MarkEvent("ObjectEnabledChanged");
+            EventHandler<ObjectEventArgs> onObjLayout = (_, _) => MarkEvent("ObjectLayoutChanged");
+            EventHandler<ObjectGuidEventArgs> onObjId = (_, _) => MarkEvent("ObjectInstanceIdChanged");
+            EventHandler<Grasshopper2.Undo.UndoNodeEventArgs> onNodeAdded = (_, _) => MarkEvent("NodeAdded");
+            EventHandler<Grasshopper2.Undo.UndoNodeEventArgs> onNodeMerged = (_, args) =>
+            {
+                lock (_sync)
+                {
+                    var mergedRec = args?.Node?.Record;
+                    if (mergedRec != null && !rec.MergedUndoRecords.Any(r => ReferenceEquals(r, mergedRec)))
+                    {
+                        rec.MergedUndoRecords.Enqueue(mergedRec);
+                        while (rec.MergedUndoRecords.Count > 256)
+                        {
+                            rec.MergedUndoRecords.Dequeue();
+                        }
+                    }
+                }
+                MarkEvent("NodeMerged");
+            };
+            EventHandler<Grasshopper2.Undo.UndoNodeEventArgs> onNodeRemoved = (_, _) => MarkEvent("NodeRemoved");
+            EventHandler<Grasshopper2.Undo.UndoEventArgs> onUndone = (_, _) =>
+            {
+                ApplyListenSlotDeltas(doc, rec, doc.Undo.FirstRedo?.Record, undo: true);
+                MarkEvent("Undone");
+            };
+            EventHandler<Grasshopper2.Undo.UndoEventArgs> onRedone = (_, _) =>
+            {
+                ApplyListenSlotDeltas(doc, rec, doc.Undo.FirstUndo?.Record, undo: false);
+                MarkEvent("Redone");
+            };
+            EventHandler<SolutionEventArgs> onSolStarted = (_, _) => MarkEvent("SolutionStarted");
+
+            doc.ModifiedChanged += onModChanged;
+            doc.StateChanged += onStateChanged;
+            doc.ParentChanged += onParentChanged;
+            doc.Objects.ObjectAdded += onObjAdded;
+            doc.Objects.ObjectRemoved += onObjRemoved;
+            doc.Objects.ObjectNameChanged += onObjNameChanged;
+            doc.Objects.ObjectExpired += onObjExpired;
+            doc.Objects.ObjectEnabledChanged += onObjEnabled;
+            doc.Objects.ObjectLayoutChanged += onObjLayout;
+            doc.Objects.ObjectInstanceIdChanged += onObjId;
+            doc.Undo.NodeAdded += onNodeAdded;
+            doc.Undo.NodeMerged += onNodeMerged;
+            doc.Undo.NodeRemoved += onNodeRemoved;
+            doc.Undo.Undone += onUndone;
+            doc.Undo.Redone += onRedone;
+            doc.Solution.SolutionStarted += onSolStarted;
+
+            rec.UnsubscribeEvents = () =>
+            {
+                try
+                {
+                    doc.ModifiedChanged -= onModChanged;
+                    doc.StateChanged -= onStateChanged;
+                    doc.ParentChanged -= onParentChanged;
+                    doc.Objects.ObjectAdded -= onObjAdded;
+                    doc.Objects.ObjectRemoved -= onObjRemoved;
+                    doc.Objects.ObjectNameChanged -= onObjNameChanged;
+                    doc.Objects.ObjectExpired -= onObjExpired;
+                    doc.Objects.ObjectEnabledChanged -= onObjEnabled;
+                    doc.Objects.ObjectLayoutChanged -= onObjLayout;
+                    doc.Objects.ObjectInstanceIdChanged -= onObjId;
+                    doc.Undo.NodeAdded -= onNodeAdded;
+                    doc.Undo.NodeMerged -= onNodeMerged;
+                    doc.Undo.NodeRemoved -= onNodeRemoved;
+                    doc.Undo.Undone -= onUndone;
+                    doc.Undo.Redone -= onRedone;
+                    doc.Solution.SolutionStarted -= onSolStarted;
+                }
+                catch
+                {
+                }
+            };
 
             rec.Subscribed = true;
         }
 
+        public bool WasRecordMerged(Document doc, Grasshopper2.Undo.Record? record)
+        {
+            if (record == null) return false;
+            lock (_sync)
+            {
+                var rec = EnsureTrackedOnUiThread(doc);
+                return rec.MergedUndoRecords.Any(r => ReferenceEquals(r, record));
+            }
+        }
+
+        public void RegisterListenSlotDeltas(Document doc, Grasshopper2.Undo.Record? record, List<ListenSlotDelta> deltas)
+        {
+            if (record == null || deltas.Count == 0) return;
+            lock (_sync)
+            {
+                var rec = EnsureTrackedOnUiThread(doc);
+                rec.ListenSlotDeltas.RemoveAll(kv => ReferenceEquals(kv.Key, record));
+                rec.ListenSlotDeltas.Add(new KeyValuePair<Grasshopper2.Undo.Record, List<ListenSlotDelta>>(record, deltas));
+                while (rec.ListenSlotDeltas.Count > 256)
+                {
+                    rec.ListenSlotDeltas.RemoveAt(0);
+                }
+            }
+        }
+
+        private void ApplyListenSlotDeltas(Document doc, TrackedDocRecord rec, Grasshopper2.Undo.Record? record, bool undo)
+        {
+            if (record == null) return;
+            List<ListenSlotDelta>? matched = null;
+            lock (_sync)
+            {
+                for (var i = rec.ListenSlotDeltas.Count - 1; i >= 0; i--)
+                {
+                    if (ReferenceEquals(rec.ListenSlotDeltas[i].Key, record))
+                    {
+                        matched = rec.ListenSlotDeltas[i].Value;
+                        break;
+                    }
+                }
+            }
+
+            if (matched == null || matched.Count == 0) return;
+
+            if (undo)
+            {
+                for (var i = matched.Count - 1; i >= 0; i--)
+                {
+                    var d = matched[i];
+                    if (doc.Objects.Find(d.ObjectId) is Listen l)
+                    {
+                        l.DependencyA = d.PriorA;
+                        l.DependencyB = d.PriorB;
+                        l.DependencyC = d.PriorC;
+                        l.DependencyD = d.PriorD;
+                        l.Expire();
+                    }
+                }
+            }
+            else
+            {
+                for (var i = 0; i < matched.Count; i++)
+                {
+                    var d = matched[i];
+                    if (doc.Objects.Find(d.ObjectId) is Listen l)
+                    {
+                        l.DependencyA = d.NextA;
+                        l.DependencyB = d.NextB;
+                        l.DependencyC = d.NextC;
+                        l.DependencyD = d.NextD;
+                        l.Expire();
+                    }
+                }
+            }
+        }
+
         public void EnterRookMutationScope(Document doc)
         {
+            bool outermostGlobal;
             lock (_sync)
             {
                 var rec = EnsureTrackedOnUiThread(doc);
                 rec.RookMutationDepth++;
+                _globalMutationScopeDepth++;
+                outermostGlobal = _globalMutationScopeDepth == 1;
+            }
+
+            if (outermostGlobal)
+            {
+                try
+                {
+                    var prevEnable = SolutionServer.EnableSolutions;
+                    lock (_sync)
+                    {
+                        _savedGlobalEnableSolutions = prevEnable;
+                    }
+                    if (prevEnable)
+                    {
+                        SolutionServer.EnableSolutions = false;
+                    }
+                }
+                catch
+                {
+                }
             }
         }
 
         public long ExitRookMutationScope(Document doc, bool mutated)
         {
+            try
+            {
+                ExpireDelayedObjectsMethod?.Invoke(doc.Solution, null);
+            }
+            catch
+            {
+            }
+
+            bool? restoreEnable = null;
+            long epoch;
             lock (_sync)
             {
                 var rec = EnsureTrackedOnUiThread(doc);
                 if (rec.RookMutationDepth > 0)
                 {
                     rec.RookMutationDepth--;
+                }
+
+                if (_globalMutationScopeDepth > 0)
+                {
+                    _globalMutationScopeDepth--;
+                }
+
+                if (_globalMutationScopeDepth == 0)
+                {
+                    restoreEnable = _savedGlobalEnableSolutions;
+                    _savedGlobalEnableSolutions = null;
                 }
 
                 if (mutated)
@@ -517,8 +784,21 @@ namespace Rook.Gh2
                 rec.LastModifications = doc.Modifications;
                 rec.LastHash = doc.Hash;
                 rec.LastKnownCustodyMode = ComputeCustodyMode(doc, rec.RookCreatedUnsaved);
-                return rec.Epoch;
+                epoch = rec.Epoch;
             }
+
+            if (restoreEnable.HasValue)
+            {
+                try
+                {
+                    SolutionServer.EnableSolutions = restoreEnable.Value;
+                }
+                catch
+                {
+                }
+            }
+
+            return epoch;
         }
 
         public void EnterRookSolveScope(Document doc)
@@ -574,6 +854,7 @@ namespace Rook.Gh2
                 if (_docs.TryGetValue(docId, out var rec))
                 {
                     rec.LastSolveState = solveState;
+                    rec.SolveGeneration++;
                 }
             }
         }
@@ -582,7 +863,10 @@ namespace Rook.Gh2
         {
             lock (_sync)
             {
-                _docs.Remove(docId);
+                if (_docs.Remove(docId, out var rec))
+                {
+                    rec.UnsubscribeEvents?.Invoke();
+                }
             }
         }
 
@@ -689,6 +973,41 @@ namespace Rook.Gh2
             Task<Solution> solveTask = null!;
             bool solutionsEnabled = false;
 
+            void DetachHandlersDirect()
+            {
+                try
+                {
+                    doc.Solution.SolutionAboutToStart -= onAboutToStart;
+                    doc.Solution.SolutionStarted -= onStarted;
+                    doc.Solution.SolutionCompleted -= onCompleted;
+                    doc.Solution.SolutionCancelled -= onCancelled;
+                    doc.Solution.SolutionStopped -= onStopped;
+                    doc.Solution.SolutionFaulted -= onFaulted;
+                }
+                catch
+                {
+                }
+                if (Interlocked.Exchange(ref solveScopeReleased, 1) == 0)
+                {
+                    ExitRookSolveScope(doc);
+                }
+            }
+
+            void DetachHandlersOnUiThread()
+            {
+                try
+                {
+                    RunOnUiThread(() => DetachHandlersDirect());
+                }
+                catch
+                {
+                    if (Interlocked.Exchange(ref solveScopeReleased, 1) == 0)
+                    {
+                        ExitRookSolveScope(doc);
+                    }
+                }
+            }
+
             RunOnUiThread(() =>
             {
                 preEpoch = GetCurrentEpoch(doc);
@@ -706,37 +1025,68 @@ namespace Rook.Gh2
                 {
                     solveTask = doc.Solution.Start(opRecord.Cts, SolutionMode.Headless);
                 }
+                catch
+                {
+                    DetachHandlersDirect();
+                    throw;
+                }
                 finally
                 {
                     callingStart = false;
                 }
             });
 
-            void DetachHandlersOnUiThread()
+            (string SolveState, string? SolId, string? Phase, string? ErrMsg) ClassifyOutcome(Task<Solution> task)
             {
-                try
+                if (task.IsCanceled)
                 {
-                    RunOnUiThread(() =>
-                    {
-                        doc.Solution.SolutionAboutToStart -= onAboutToStart;
-                        doc.Solution.SolutionStarted -= onStarted;
-                        doc.Solution.SolutionCompleted -= onCompleted;
-                        doc.Solution.SolutionCancelled -= onCancelled;
-                        doc.Solution.SolutionStopped -= onStopped;
-                        doc.Solution.SolutionFaulted -= onFaulted;
-                        if (Interlocked.Exchange(ref solveScopeReleased, 1) == 0)
-                        {
-                            ExitRookSolveScope(doc);
-                        }
-                    });
+                    if (!solutionsEnabled) return ("disabled", matchedId?.ToString(), null, null);
+                    if (laterStartedId.HasValue) return ("superseded", matchedId?.ToString(), null, null);
+                    return ("cancelled", matchedId?.ToString(), null, null);
                 }
-                catch
+
+                if (task.IsFaulted)
                 {
-                    if (Interlocked.Exchange(ref solveScopeReleased, 1) == 0)
+                    return ("task_faulted", matchedId?.ToString(), null, faultMsg ?? task.Exception?.GetBaseException().Message);
+                }
+
+                if (!task.IsCompletedSuccessfully)
+                {
+                    return ("indeterminate", matchedId?.ToString(), null, faultMsg);
+                }
+
+                var sol = task.Result;
+                var solIdStr = sol.Id.ToString();
+                var phaseStr = sol.Phase.ToString();
+                if (matchedId.HasValue && sol.Id != matchedId.Value)
+                {
+                    return ("indeterminate", solIdStr, phaseStr, $"Solution ID mismatch ({sol.Id} != {matchedId.Value}).");
+                }
+
+                if (sol.Phase == SolutionPhase.Completed)
+                {
+                    if (startedFired && completedFired)
                     {
-                        ExitRookSolveScope(doc);
+                        return ("settled", solIdStr, phaseStr, faultMsg);
                     }
+                    if (aboutToStartFired && !startedFired)
+                    {
+                        return ("no_op", solIdStr, phaseStr, faultMsg);
+                    }
+                    return ("indeterminate", solIdStr, phaseStr, faultMsg);
                 }
+
+                if (sol.Phase == SolutionPhase.Cancelled || cancelledFired || stoppedFired)
+                {
+                    return (laterStartedId.HasValue ? "superseded" : "cancelled", solIdStr, phaseStr, faultMsg);
+                }
+
+                if (sol.Phase == SolutionPhase.Faulted || faultedFired)
+                {
+                    return ("faulted", solIdStr, phaseStr, faultMsg);
+                }
+
+                return ("indeterminate", solIdStr, phaseStr, faultMsg);
             }
 
             try
@@ -745,52 +1095,35 @@ namespace Rook.Gh2
             }
             catch (TimeoutException)
             {
+                _continuationsDrained.Reset();
+                Interlocked.Increment(ref _activeContinuations);
                 _ = solveTask!.ContinueWith(completedTask =>
                 {
-                    DetachHandlersOnUiThread();
-                    string lateState = "cancelled";
-                    string? lateSolId = matchedId?.ToString();
-                    string? latePhase = null;
-                    string? lateErr = null;
                     try
                     {
-                        if (completedTask.IsFaulted)
-                        {
-                            lateState = "task_faulted";
-                            lateErr = completedTask.Exception?.GetBaseException().Message;
-                        }
-                        else if (completedTask.IsCompletedSuccessfully)
-                        {
-                            var sol = completedTask.Result;
-                            lateSolId = sol.Id.ToString();
-                            latePhase = sol.Phase.ToString();
-                            lateState = sol.Phase switch
-                            {
-                                SolutionPhase.Completed => "settled",
-                                SolutionPhase.Cancelled => "cancelled",
-                                SolutionPhase.Faulted => "faulted",
-                                _ => "indeterminate",
-                            };
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        lateState = "task_faulted";
-                        lateErr = ex.Message;
-                    }
+                        DetachHandlersOnUiThread();
+                        var (lateState, lateSolId, latePhase, lateErr) = ClassifyOutcome(completedTask);
 
-                    long latePostEpoch = preEpoch;
-                    try
-                    {
-                        latePostEpoch = RunOnUiThread(() => GetCurrentEpoch(doc));
+                        long latePostEpoch = preEpoch;
+                        try
+                        {
+                            latePostEpoch = RunOnUiThread(() => GetCurrentEpoch(doc));
+                        }
+                        catch
+                        {
+                        }
+                        UpdateLastSolveState(doc.Identity, lateState);
+                        onLateCompletion?.Invoke(new SolveSettlementResult(
+                            lateState, lateSolId, latePhase, laterStartedId?.ToString(),
+                            latePostEpoch != preEpoch, latePostEpoch, TimedOut: false, lateErr));
                     }
-                    catch
+                    finally
                     {
+                        if (Interlocked.Decrement(ref _activeContinuations) == 0)
+                        {
+                            _continuationsDrained.Set();
+                        }
                     }
-                    UpdateLastSolveState(doc.Identity, lateState);
-                    onLateCompletion?.Invoke(new SolveSettlementResult(
-                        lateState, lateSolId, latePhase, laterStartedId?.ToString(),
-                        latePostEpoch != preEpoch, latePostEpoch, TimedOut: false, lateErr));
                 }, TaskScheduler.Default);
 
                 return new SolveSettlementResult(
@@ -805,14 +1138,17 @@ namespace Rook.Gh2
             }
             catch (TaskCanceledException)
             {
-                var postEpochDisabled = RunOnUiThread(() => GetCurrentEpoch(doc));
                 DetachHandlersOnUiThread();
-                UpdateLastSolveState(doc.Identity, "disabled");
+                var canceledState = !solutionsEnabled
+                    ? "disabled"
+                    : (laterStartedId.HasValue ? "superseded" : "cancelled");
+                var postEpochDisabled = RunOnUiThread(() => GetCurrentEpoch(doc));
+                UpdateLastSolveState(doc.Identity, canceledState);
                 return new SolveSettlementResult(
-                    SolveState: "disabled",
+                    SolveState: canceledState,
                     SolutionId: matchedId?.ToString(),
                     Phase: null,
-                    SupersededBySolutionId: null,
+                    SupersededBySolutionId: laterStartedId?.ToString(),
                     ConcurrentEditDuringSolve: postEpochDisabled != preEpoch,
                     PostEpoch: postEpochDisabled,
                     TimedOut: false,
@@ -834,58 +1170,7 @@ namespace Rook.Gh2
                     ErrorMessage: ex.Message);
             }
 
-            string solveState;
-            string? resultSolId = null;
-            string? resultPhase = null;
-
-            if (solveTask.IsCanceled)
-            {
-                solveState = "disabled";
-            }
-            else if (solveTask.IsFaulted)
-            {
-                solveState = "task_faulted";
-                faultMsg ??= solveTask.Exception?.GetBaseException().Message;
-            }
-            else if (solveTask.IsCompletedSuccessfully)
-            {
-                var sol = solveTask.Result;
-                resultSolId = sol.Id.ToString();
-                resultPhase = sol.Phase.ToString();
-
-                if (sol.Phase == SolutionPhase.Completed)
-                {
-                    if (startedFired && completedFired)
-                    {
-                        solveState = "settled";
-                    }
-                    else if (aboutToStartFired && !startedFired)
-                    {
-                        solveState = "no_op";
-                    }
-                    else
-                    {
-                        solveState = "settled";
-                    }
-                }
-                else if (sol.Phase == SolutionPhase.Cancelled || cancelledFired || stoppedFired)
-                {
-                    solveState = laterStartedId.HasValue ? "superseded" : "cancelled";
-                }
-                else if (sol.Phase == SolutionPhase.Faulted || faultedFired)
-                {
-                    solveState = "faulted";
-                }
-                else
-                {
-                    solveState = "indeterminate";
-                }
-            }
-            else
-            {
-                solveState = "indeterminate";
-            }
-
+            var (solveState, resultSolId, resultPhase, classifiedErr) = ClassifyOutcome(solveTask!);
             DetachHandlersOnUiThread();
             var postEpoch = RunOnUiThread(() => GetCurrentEpoch(doc));
             UpdateLastSolveState(doc.Identity, solveState);
@@ -898,7 +1183,7 @@ namespace Rook.Gh2
                 ConcurrentEditDuringSolve: postEpoch != preEpoch,
                 PostEpoch: postEpoch,
                 TimedOut: false,
-                ErrorMessage: faultMsg);
+                ErrorMessage: classifiedErr);
         }
     }
 }
