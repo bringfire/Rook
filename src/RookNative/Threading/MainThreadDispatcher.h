@@ -32,6 +32,19 @@ enum class DispatchPolicy
     CommandControl
 };
 
+struct DispatcherBusySnapshot
+{
+    bool running = false;
+    bool commandActive = false;
+    int commandDepth = 0;
+    int saveDepth = 0;
+    int suspendDepth = 0;
+    bool subclassedHwndValid = false;
+    bool subclassInstalled = false;
+    bool rhinoInside = false;
+    std::vector<std::string> activeCommandNames;
+};
+
 class CMainThreadDispatcher
 {
 public:
@@ -79,8 +92,12 @@ public:
     bool IsDispatchSuspended() const { return m_suspendDepth.load(std::memory_order_acquire) > 0; }
 
     void BeginCommandGuard();
+    void BeginCommandGuardWithName(std::string commandName);
     void EndCommandGuard();
+    void EndCommandGuardWithName();
     bool IsCommandActive() const;
+    DispatcherBusySnapshot GetBusySnapshot() const;
+    std::string FormatDispatcherBusyMessage() const;
 
 private:
     // CRhinoIsIdle subclass — must be heap-allocated because the plugin GUID
@@ -141,8 +158,12 @@ private:
     std::atomic<bool> m_running{false};
     std::atomic<int>  m_saveDepth{0};
     std::atomic<int>  m_suspendDepth{0};
+    std::atomic<bool> m_subclassInstalled{false};
+    std::atomic<bool> m_subclassedHwndValid{false};
+    std::atomic<bool> m_rhinoInside{false};
     mutable std::mutex m_commandMutex;
     int m_commandDepth = 0;
+    std::vector<std::string> m_activeCommandNames;
 };
 
 inline bool CMainThreadDispatcher::IsAllDispatchBlocked() const
@@ -216,10 +237,10 @@ auto CMainThreadDispatcher::Dispatch(
                     promise->set_exception(std::current_exception());
                 }
             },
-            [promise]()
+            [this, promise]()
             {
                 promise->set_exception(std::make_exception_ptr(
-                    std::runtime_error("RookNative dispatcher is busy: Rhino command is active")));
+                    std::runtime_error(FormatDispatcherBusyMessage())));
             }
         });
     }

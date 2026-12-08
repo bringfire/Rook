@@ -84,7 +84,7 @@ from rook.agent.tool_groups import TOOL_GROUPS
 _DOMAIN_PREFIXES = (  # longest-prefix wins
     ("rhino_director_", "director"), ("rhino_vision_", "vision"),
     ("rhino_video_", "video"), ("rhino_2d_to_3d_", "vision"),
-    ("rookbim_", "bim"), ("scene_", "scene"), ("rc_", "rc"), ("road_", "rc"),
+    ("rookbim_", "bim"), ("rookcad_", "cad"), ("scene_", "scene"), ("rc_", "rc"), ("road_", "rc"),
     ("gh_", "gh"), ("rhino_", "rhino"), ("knowledge_", "knowledge"),
     ("session_", "session"), ("rook_tools_", "meta"),
 )

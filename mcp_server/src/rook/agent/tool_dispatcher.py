@@ -464,6 +464,17 @@ BRIDGE_ROUTES: Dict[str, Tuple[str, str]] = {
     "rookbim_run_transaction":    ("/bim/run-transaction", "POST"),
     "rookbim_transaction_receipt": ("/bim/transaction-receipt", "POST"),
 
+    # --- RookCAD (AutoCAD / Rhino.Inside.AutoCAD bridge, Slice 1 + 2) ---
+    "rookcad_status":             ("/cad/status", "GET"),
+    "rookcad_active_document":    ("/cad/active-document", "GET"),
+    "rookcad_xrefs":              ("/cad/xrefs", "POST"),
+    "rookcad_query_entities":     ("/cad/query-entities", "POST"),
+    "rookcad_entity_info":        ("/cad/entity-info", "POST"),
+    "rookcad_capture":            ("/cad/capture", "POST"),
+    "rookcad_select_entities":    ("/cad/select-entities", "POST"),
+    "rookcad_clear_selection":    ("/cad/clear-selection", "POST"),
+    "rookcad_zoom":               ("/cad/zoom", "POST"),
+
     # --- Vision Video (PR-V4) ---
     # Body-only / no-param tools live here. Path-param tools
     # (status / cancel / result) and the limit-folding list tool

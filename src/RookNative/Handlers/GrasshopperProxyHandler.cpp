@@ -80,7 +80,7 @@ int EnsureMake2dHiddenLayer(CRhinoDoc* pDoc, int parentLayerIdx)
 }
 
 constexpr auto kDiscoveryFolderName = "rook";
-constexpr uint32_t kGhBridgeAbiVersion = 18;
+constexpr uint32_t kGhBridgeAbiVersion = 19;
 
 using GhBridgeCallbackFn = int(__stdcall*)(
     const char* request_json_utf8,
@@ -190,7 +190,14 @@ struct GhBridgeRegistration
     // ABI v18: solve-readiness status and bounded off-UI wait.
     GhBridgeCallbackFn gh_solve_readiness = nullptr;
     GhBridgeCallbackFn gh_wait_for_solve_readiness = nullptr;
+    // ABI v19: CAD domain (single generic dispatch; op carried in
+    // request JSON). Native /cad/* remains the only public HTTP surface.
+    GhBridgeCallbackFn cad_dispatch = nullptr;
 };
+
+#ifdef _WIN64
+static_assert(sizeof(GhBridgeRegistration) == 648, "Expected ABI v19 x64 GhBridgeRegistration layout");
+#endif
 
 enum class BridgeInvokeResult
 {
@@ -925,6 +932,9 @@ extern "C" __declspec(dllexport) void __stdcall RookClearGhBridge()
     CRookServer::Instance().RefreshDiscoveryFile();
 }
 
+static_assert(kGhBridgeAbiVersion == 19, "Keep kRookGhBridgeAbiMarker synchronized with kGhBridgeAbiVersion");
+extern "C" __declspec(dllexport) const char kRookGhBridgeAbiMarker[] = "ROOK_GH_BRIDGE_ABI=19;";
+
 void ClearGrasshopperBridgeRegistration()
 {
     RookClearGhBridge();
@@ -960,6 +970,13 @@ bool HasBimDispatchRegistration()
     std::lock_guard<std::mutex> lock(g_ghBridgeMutex);
     return g_ghBridgeRegistration.version == kGhBridgeAbiVersion
         && g_ghBridgeRegistration.bim_dispatch != nullptr;
+}
+
+bool HasCadDispatchRegistration()
+{
+    std::lock_guard<std::mutex> lock(g_ghBridgeMutex);
+    return g_ghBridgeRegistration.version == kGhBridgeAbiVersion
+        && g_ghBridgeRegistration.cad_dispatch != nullptr;
 }
 
 bool HasReconstructionDispatchRegistration()
@@ -1186,6 +1203,38 @@ ManagedCreateInvokeResult InvokeBimDispatchWithBody(
 
     const auto result = TryInvokeRegisteredCallbackWithBody(
         registration.bim_dispatch,
+        requestJson,
+        responseJson,
+        statusCode,
+        error);
+
+    switch (result)
+    {
+    case BridgeInvokeResult::Completed:
+        return ManagedCreateInvokeResult::Ok;
+    case BridgeInvokeResult::Unavailable:
+        return ManagedCreateInvokeResult::Unavailable;
+    case BridgeInvokeResult::Failed:
+    default:
+        return ManagedCreateInvokeResult::Failed;
+    }
+}
+
+ManagedCreateInvokeResult InvokeCadDispatchWithBody(
+    const std::string& requestJson,
+    std::string& responseJson,
+    int& statusCode,
+    std::string& error)
+{
+    const auto registration = GetGhBridgeRegistrationSnapshot();
+    if (registration.cad_dispatch == nullptr)
+    {
+        error = "CAD dispatch callback is not registered.";
+        return ManagedCreateInvokeResult::Unavailable;
+    }
+
+    const auto result = TryInvokeRegisteredCallbackWithBody(
+        registration.cad_dispatch,
         requestJson,
         responseJson,
         statusCode,
@@ -1655,6 +1704,193 @@ void HandleBimTransactionReceipt(const httplib::Request& req, httplib::Response&
     nlohmann::json body;
     if (ParseBimPostBody(req, res, "transaction_receipt", body, "invalid_request"))
         ForwardBimDispatch(req, res, "POST /bim/transaction-receipt", "transaction_receipt", body);
+}
+
+void SendCadDispatchError(
+    httplib::Response& res,
+    const std::string& op,
+    int status,
+    const std::string& errorCode,
+    const std::string& message,
+    const nlohmann::json* diagnostic = nullptr)
+{
+    nlohmann::json envelope;
+    nlohmann::json data;
+    data["errorCode"] = errorCode;
+    data["message"] = message;
+    envelope["success"] = false;
+    envelope["data"] = data;
+    if (diagnostic != nullptr)
+        envelope["diagnostic"] = *diagnostic;
+
+    res.status = status;
+    res.set_content(envelope.dump(), "application/json");
+    res.set_header("X-Rook-Cad-Op", op);
+}
+
+nlohmann::json BuildDispatcherBusySnapshotJson()
+{
+    const auto s = CMainThreadDispatcher::Instance().GetBusySnapshot();
+    nlohmann::json obj;
+    obj["running"] = s.running;
+    obj["commandActive"] = s.commandActive;
+    obj["commandDepth"] = s.commandDepth;
+    obj["saveDepth"] = s.saveDepth;
+    obj["suspendDepth"] = s.suspendDepth;
+    obj["subclassedHwndValid"] = s.subclassedHwndValid;
+    obj["subclassInstalled"] = s.subclassInstalled;
+    obj["rhinoInside"] = s.rhinoInside;
+    obj["activeCommandNames"] = s.activeCommandNames;
+    return obj;
+}
+
+void ForwardCadDispatch(
+    const httplib::Request& /*req*/,
+    httplib::Response& res,
+    const std::string& route,
+    const std::string& op,
+    nlohmann::json body)
+{
+    body["op"] = op;
+
+    std::string responseJson;
+    int statusCode = 0;
+    std::string error;
+    const auto result = InvokeCadDispatchWithBody(body.dump(), responseJson, statusCode, error);
+
+    switch (result)
+    {
+    case ManagedCreateInvokeResult::Ok:
+        res.status = statusCode;
+        res.set_content(responseJson, "application/json");
+        res.set_header("X-Rook-Cad-Op", op);
+        return;
+    case ManagedCreateInvokeResult::Unavailable:
+    {
+        auto diagnostic =
+            Rook::Diagnostics::BuildCadDispatchCallbackUnavailable(route, op);
+        diagnostic["dispatcherSnapshot"] = BuildDispatcherBusySnapshotJson();
+        SendCadDispatchError(
+            res,
+            op,
+            503,
+            "rookcad_unavailable",
+            error.empty() ? "CAD dispatch callback is not registered." : error,
+            &diagnostic);
+        return;
+    }
+    case ManagedCreateInvokeResult::Failed:
+    default:
+        SendCadDispatchError(
+            res,
+            op,
+            500,
+            "internal_error",
+            error.empty() ? "CAD dispatch failed." : error);
+        return;
+    }
+}
+
+bool ParseCadPostBody(
+    const httplib::Request& req,
+    httplib::Response& res,
+    const std::string& op,
+    nlohmann::json& body)
+{
+    if (req.body.empty())
+    {
+        body = nlohmann::json::object();
+        res.set_header("X-Rook-Cad-Op", op);
+        return true;
+    }
+
+    try
+    {
+        body = nlohmann::json::parse(req.body);
+    }
+    catch (const std::exception& ex)
+    {
+        SendCadDispatchError(
+            res,
+            op,
+            400,
+            "invalid_request",
+            std::string("Invalid JSON body for /cad/") + op + ": " + ex.what());
+        return false;
+    }
+
+    if (!body.is_object())
+    {
+        SendCadDispatchError(
+            res,
+            op,
+            400,
+            "invalid_request",
+            std::string("Invalid JSON body for /cad/") + op + ": expected an object.");
+        return false;
+    }
+
+    res.set_header("X-Rook-Cad-Op", op);
+    return true;
+}
+
+void HandleCadStatus(const httplib::Request& req, httplib::Response& res)
+{
+    ForwardCadDispatch(req, res, "GET /cad/status", "status", nlohmann::json::object());
+}
+
+void HandleCadActiveDocument(const httplib::Request& req, httplib::Response& res)
+{
+    ForwardCadDispatch(req, res, "GET /cad/active-document", "active_document", nlohmann::json::object());
+}
+
+void HandleCadXrefs(const httplib::Request& req, httplib::Response& res)
+{
+    nlohmann::json body;
+    if (ParseCadPostBody(req, res, "xrefs", body))
+        ForwardCadDispatch(req, res, "POST /cad/xrefs", "xrefs", body);
+}
+
+void HandleCadQueryEntities(const httplib::Request& req, httplib::Response& res)
+{
+    nlohmann::json body;
+    if (ParseCadPostBody(req, res, "query_entities", body))
+        ForwardCadDispatch(req, res, "POST /cad/query-entities", "query_entities", body);
+}
+
+void HandleCadEntityInfo(const httplib::Request& req, httplib::Response& res)
+{
+    nlohmann::json body;
+    if (ParseCadPostBody(req, res, "entity_info", body))
+        ForwardCadDispatch(req, res, "POST /cad/entity-info", "entity_info", body);
+}
+
+void HandleCadCapture(const httplib::Request& req, httplib::Response& res)
+{
+    nlohmann::json body;
+    if (ParseCadPostBody(req, res, "capture", body))
+        ForwardCadDispatch(req, res, "POST /cad/capture", "capture", body);
+}
+
+void HandleCadSelectEntities(const httplib::Request& req, httplib::Response& res)
+{
+    nlohmann::json body;
+    if (ParseCadPostBody(req, res, "select_entities", body))
+        ForwardCadDispatch(req, res, "POST /cad/select-entities", "select_entities", body);
+}
+
+void HandleCadClearSelection(const httplib::Request& req, httplib::Response& res)
+{
+    nlohmann::json body;
+    if (ParseCadPostBody(req, res, "clear_selection", body))
+        ForwardCadDispatch(req, res, "POST /cad/clear-selection", "clear_selection", body);
+}
+
+void HandleCadZoom(const httplib::Request& req, httplib::Response& res)
+{
+    nlohmann::json body;
+    if (ParseCadPostBody(req, res, "zoom", body))
+        ForwardCadDispatch(req, res, "POST /cad/zoom", "zoom", body);
 }
 
 void HandleManagedUvPlanar(const httplib::Request& req, httplib::Response& res)

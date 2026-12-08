@@ -23,6 +23,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Rook.Tests" />
+    <InternalsVisibleTo Include="RookCad.Tests" />
     <InternalsVisibleTo Include="Rook.Framing.Qualification" />
     <InternalsVisibleTo Include="Rook.Vision.Qualification" />
   </ItemGroup>
@@ -43,6 +44,16 @@
     <None Include="../RookBim/bin/$(Configuration)/$(TargetFramework)/RookBim.pdb"
           Condition="Exists('../RookBim/bin/$(Configuration)/$(TargetFramework)/RookBim.pdb')">
       <Link>RookBim.pdb</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="../RookCad/bin/$(Configuration)/net8.0-windows/RookCad.dll"
+          Condition="'$(TargetFramework)' == 'net8.0' And Exists('../RookCad/bin/$(Configuration)/net8.0-windows/RookCad.dll')">
+      <Link>RookCad.dll</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="../RookCad/bin/$(Configuration)/net8.0-windows/RookCad.pdb"
+          Condition="'$(TargetFramework)' == 'net8.0' And Exists('../RookCad/bin/$(Configuration)/net8.0-windows/RookCad.pdb')">
+      <Link>RookCad.pdb</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
   </ItemGroup>

@@ -13602,6 +13602,171 @@ Returns the full profile JSON including features, surfaces, and elements.""",
             inputSchema=_rookbim_transaction_receipt_schema(),
         ),
 
+        # --- RookCAD (AutoCAD / Rhino.Inside.AutoCAD bridge, Slice 1 + 2) ---
+        Tool(
+            name="rookcad_status",
+            description=(
+                "Return health, host runtime matrix, open DWG summary, active command, "
+                "and modal-dialog watchdog state for the RookCAD Rhino.Inside.AutoCAD bridge. "
+                "Read-only on the host."
+            ),
+            inputSchema=_rookbim_empty_input_schema(),
+        ),
+        Tool(
+            name="rookcad_active_document",
+            description=(
+                "Return active AutoCAD drawing identity and summary metadata from the "
+                "RookCAD bridge. Read-only on the host."
+            ),
+            inputSchema=_rookbim_empty_input_schema(),
+        ),
+        Tool(
+            name="rookcad_xrefs",
+            description=(
+                "Inspect the AutoCAD external-reference (Xref) graph for the active or specified "
+                "drawing (path, pathType, attach/overlay, status, nesting parents/children, and "
+                "host-space insertion transforms). Read-only on the host."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "documentKey": {"type": "string", "description": "Optional open drawing documentKey from rookcad_status."},
+                    "includeGhosts": {"type": "boolean", "description": "Include ghost/unresolved xref nodes when traversing the graph."},
+                    "includeInsertions": {"type": "boolean", "description": "Include per-xref host-space BlockReference insertion transforms (default true)."},
+                    "limit": {"type": "integer", "description": "Maximum xref nodes to return per page (1..2000, default 200)."},
+                    "offset": {"type": "integer", "description": "Zero-based pagination offset (default 0)."},
+                    "maxInsertionsPerXref": {"type": "integer", "description": "Maximum insertion records returned per xref node (1..2000, default 200)."},
+                    "port": {"type": "integer", "description": "Specific Rhino port to target."},
+                },
+                "required": [],
+                "additionalProperties": False,
+            },
+        ),
+        Tool(
+            name="rookcad_query_entities",
+            description=(
+                "Query AutoCAD entities by type, layer glob, space (model_space, paper_space, block), "
+                "and XData app/key, recursively traversing resolved xrefs with combined host-space "
+                "bounds and stable identity envelopes (sourceDwgPath, handle, hostXrefName, hostXrefHandle). "
+                "Read-only on the host."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "documentKey": {"type": "string", "description": "Optional open drawing documentKey from rookcad_status."},
+                    "types": {"type": "array", "items": {"type": "string"}, "description": "Entity type names or aliases (e.g. text, dbtext, mtext, polyline, lwpolyline, block, insert, hatch, line)."},
+                    "layers": {"type": "array", "items": {"type": "string"}, "description": "Layer name patterns supporting * and ? globs (matched against both raw xref|layer and leaf layer)."},
+                    "spaces": {"type": "array", "items": {"type": "string"}, "description": "Spaces to search: model_space, paper_space, paper_space:<layout>, block, block:<name>, or all. Defaults to ['model_space']."},
+                    "includeXrefs": {"type": "boolean", "description": "Recursively traverse resolved xref insertions (default true)."},
+                    "xrefNames": {"type": "array", "items": {"type": "string"}, "description": "Optional xref name/chain glob filters when includeXrefs is true."},
+                    "xdataApp": {"type": "string", "description": "Optional RegApp name filter for XData."},
+                    "xdataKey": {"type": "string", "description": "Optional substring filter across XData values."},
+                    "includeXdata": {"type": "boolean", "description": "Include decoded XData records on returned entities (default false unless xdata filters are set)."},
+                    "includeGeometrySummary": {"type": "boolean", "description": "Include bounds, text, length, area, patternName, blockName, and attributes (default true)."},
+                    "limit": {"type": "integer", "description": "Maximum entities to return per page (1..2000, default 200)."},
+                    "offset": {"type": "integer", "description": "Zero-based pagination offset (default 0)."},
+                    "port": {"type": "integer", "description": "Specific Rhino port to target."},
+                },
+                "required": [],
+                "additionalProperties": False,
+            },
+        ),
+        Tool(
+            name="rookcad_entity_info",
+            description=(
+                "Fetch full metadata, geometry summary, bounds, attributes, and XData for one AutoCAD "
+                "entity by hexadecimal handle (and optional hostXrefName / hostXrefHandle when nested inside an xref). "
+                "Read-only on the host."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "handle": {"type": "string", "description": "Hexadecimal AutoCAD entity handle (e.g. '1A4F')."},
+                    "documentKey": {"type": "string", "description": "Optional open drawing documentKey from rookcad_status."},
+                    "hostXrefName": {"type": "string", "description": "Optional host xref block name or '>' chain when querying an entity inside an xref."},
+                    "hostXrefHandle": {"type": "string", "description": "Optional hexadecimal handle (or '>' handle chain such as '10>20' for nested xrefs) of the host BlockReference xref insertion."},
+                    "space": {"type": "string", "description": "Optional space selector (e.g. 'model_space', 'paper_space:<layout>', or 'block:<name>') to disambiguate lookups."},
+                    "port": {"type": "integer", "description": "Specific Rhino port to target."},
+                },
+                "required": ["handle"],
+                "additionalProperties": False,
+            },
+        ),
+        Tool(
+            name="rookcad_capture",
+            description=(
+                "Capture the active AutoCAD document view to a PNG file via DocumentExtension.CapturePreviewImage. "
+                "Does not switch layouts or modify the drawing. Read-only on the host."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "documentKey": {"type": "string", "description": "Optional open drawing documentKey from rookcad_status."},
+                    "width": {"type": "integer", "description": "Image width in pixels (64..3840, default 1280)."},
+                    "height": {"type": "integer", "description": "Image height in pixels (64..2160, default 720)."},
+                    "layout": {"type": "string", "description": "Optional expected active layout name; fails with 409 layout_not_active if another tab is active."},
+                    "port": {"type": "integer", "description": "Specific Rhino port to target."},
+                },
+                "required": [],
+                "additionalProperties": False,
+            },
+        ),
+        Tool(
+            name="rookcad_select_entities",
+            description=(
+                "Sync the AutoCAD interactive selection set to specific host entity handles (and optionally zoom). "
+                "Requires AutoCAD to be idle and updates UI selection state only (no database geometry/layer writes)."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "handles": {"type": "array", "items": {"type": "string"}, "description": "Non-empty list of hexadecimal host entity handles to select."},
+                    "documentKey": {"type": "string", "description": "Optional open drawing documentKey from rookcad_status."},
+                    "zoom": {"type": "boolean", "description": "Zoom the active viewport to the selected entities' combined extents (default false)."},
+                    "paddingFactor": {"type": "number", "description": "Viewport zoom padding multiplier (1.0..3.0, default 1.15)."},
+                    "port": {"type": "integer", "description": "Specific Rhino port to target."},
+                },
+                "required": ["handles"],
+                "additionalProperties": False,
+            },
+        ),
+        Tool(
+            name="rookcad_clear_selection",
+            description=(
+                "Clear AutoCAD's active implied UI selection without modifying database geometry."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "documentKey": {"type": "string", "description": "Optional open drawing documentKey from rookcad_status."},
+                    "port": {"type": "integer", "description": "Specific Rhino port to target."},
+                },
+                "required": [],
+                "additionalProperties": False,
+            },
+        ),
+        Tool(
+            name="rookcad_zoom",
+            description=(
+                "Zoom AutoCAD's active viewport to extents, specific entity handles, or an explicit 3D bounding box. "
+                "Updates UI view state only without modifying database entities."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "documentKey": {"type": "string", "description": "Optional open drawing documentKey from rookcad_status."},
+                    "mode": {"type": "string", "enum": ["extents", "entities", "bounds"], "description": "Zoom target mode (default 'extents')."},
+                    "handles": {"type": "array", "items": {"type": "string"}, "description": "Hexadecimal host handles (required when mode='entities')."},
+                    "min": {"type": "array", "items": {"type": "number"}, "description": "3-element [x, y, z] minimum corner (required when mode='bounds')."},
+                    "max": {"type": "array", "items": {"type": "number"}, "description": "3-element [x, y, z] maximum corner (required when mode='bounds')."},
+                    "paddingFactor": {"type": "number", "description": "Viewport zoom padding multiplier (1.0..3.0, default 1.15)."},
+                    "port": {"type": "integer", "description": "Specific Rhino port to target."},
+                },
+                "required": [],
+                "additionalProperties": False,
+            },
+        ),
+
         # ─── Vision Video (PR-V4) ───────────────────────────────────────
         # Seven MCP tools wrapping the V2/V3 video routes plus the two
         # V4-new list routes (jobs, models). All seven are also wired
@@ -21573,6 +21738,34 @@ async def _call_tool_dispatch(name: str, arguments: dict[str, Any]) -> dict[str,
             result = await call_rhino(
                 "/bim/transaction-receipt", "POST", arguments, port=port
             )
+
+        # --- RookCAD (AutoCAD / Rhino.Inside.AutoCAD bridge, Slice 1 + 2) ---
+        case "rookcad_status":
+            result = await call_rhino("/cad/status", "GET", None, port=port)
+
+        case "rookcad_active_document":
+            result = await call_rhino("/cad/active-document", "GET", None, port=port)
+
+        case "rookcad_xrefs":
+            result = await call_rhino("/cad/xrefs", "POST", arguments, port=port)
+
+        case "rookcad_query_entities":
+            result = await call_rhino("/cad/query-entities", "POST", arguments, port=port)
+
+        case "rookcad_entity_info":
+            result = await call_rhino("/cad/entity-info", "POST", arguments, port=port)
+
+        case "rookcad_capture":
+            result = await call_rhino("/cad/capture", "POST", arguments, port=port)
+
+        case "rookcad_select_entities":
+            result = await call_rhino("/cad/select-entities", "POST", arguments, port=port)
+
+        case "rookcad_clear_selection":
+            result = await call_rhino("/cad/clear-selection", "POST", arguments, port=port)
+
+        case "rookcad_zoom":
+            result = await call_rhino("/cad/zoom", "POST", arguments, port=port)
 
         case "rookbim_export_preset_to_rhino":
             from . import rookbim_export_to_rhino

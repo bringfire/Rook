@@ -21,17 +21,40 @@
 // acceptable fallback (the process is exiting), but join is preferred so an
 // in-flight OCCT job is allowed to finish.
 
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
 #include "SceneGraph/OcctExecutor.h"
 #include "SceneGraph/OcctProbe.h"   // OcctProbeInit() — the OSD::SetSignal wrapper
 
+#include <atomic>
 #include <condition_variable>
 #include <deque>
 #include <mutex>
-#include <thread>
+#include <stdexcept>
 
 namespace Rook {
 
 namespace {
+
+static std::atomic<bool> s_started{ false };
+
+bool IsOsProcessTerminating()
+{
+    HMODULE ntdll = ::GetModuleHandleW(L"ntdll.dll");
+    if (!ntdll)
+        return false;
+
+    using RtlDllShutdownInProgressFn = BOOLEAN(WINAPI*)();
+    const auto fn = reinterpret_cast<RtlDllShutdownInProgressFn>(
+        ::GetProcAddress(ntdll, "RtlDllShutdownInProgress"));
+    return fn != nullptr && fn() != FALSE;
+}
 
 // Internal state for the singleton. Held in a file-scope struct so the header
 // can stay OCCT/threading-header-free (only <functional>/<future>).
@@ -39,8 +62,8 @@ struct OcctExecutorState {
     std::mutex                        mutex;
     std::condition_variable           cv;
     std::deque<std::function<void()>> queue;
-    bool                              stop = false;
-    std::thread                       worker;
+    std::atomic<bool>                 stop{ false };
+    HANDLE                            worker = nullptr;
 };
 
 OcctExecutorState& State()
@@ -64,8 +87,8 @@ void WorkerLoop()
         std::function<void()> task;
         {
             std::unique_lock<std::mutex> lk(st.mutex);
-            st.cv.wait(lk, [&st] { return st.stop || !st.queue.empty(); });
-            if (st.stop && st.queue.empty())
+            st.cv.wait(lk, [&st] { return st.stop.load(std::memory_order_acquire) || !st.queue.empty(); });
+            if (st.stop.load(std::memory_order_acquire) && st.queue.empty())
                 return;
             task = std::move(st.queue.front());
             st.queue.pop_front();
@@ -87,6 +110,19 @@ void WorkerLoop()
     }
 }
 
+DWORD WINAPI WorkerThreadProc(LPVOID param)
+{
+    HMODULE hPinnedModule = static_cast<HMODULE>(param);
+    {
+        WorkerLoop();
+    }
+#ifdef ROOKNATIVE_EXPORTS
+    if (hPinnedModule != nullptr)
+        ::FreeLibraryAndExitThread(hPinnedModule, 0);
+#endif
+    return 0;
+}
+
 } // namespace
 
 OcctExecutor& OcctExecutor::Instance()
@@ -98,29 +134,91 @@ OcctExecutor& OcctExecutor::Instance()
 OcctExecutor::OcctExecutor()
 {
     OcctExecutorState& st = State();
-    st.worker = std::thread(&WorkerLoop);
+    st.stop.store(false, std::memory_order_release);
+
+    HMODULE hSelf = nullptr;
+#ifdef ROOKNATIVE_EXPORTS
+    if (!::GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+            reinterpret_cast<LPCWSTR>(&WorkerThreadProc),
+            &hSelf))
+    {
+        throw std::runtime_error("Failed to pin RookNative module for OCCT worker thread");
+    }
+#endif
+
+    HANDLE hThread = ::CreateThread(nullptr, 0, &WorkerThreadProc, hSelf, 0, nullptr);
+    if (hThread == nullptr) {
+#ifdef ROOKNATIVE_EXPORTS
+        if (hSelf != nullptr)
+            ::FreeLibrary(hSelf);
+#endif
+        throw std::runtime_error("Failed to start OCCT worker thread");
+    }
+
+    st.worker = hThread;
+    s_started.store(true, std::memory_order_release);
+}
+
+void OcctExecutor::ShutdownIfStarted()
+{
+    if (!s_started.exchange(false, std::memory_order_acq_rel))
+        return;
+
+    OcctExecutorState& st = State();
+    HANDLE hWorker = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(st.mutex);
+        st.stop.store(true, std::memory_order_release);
+        hWorker = st.worker;
+        st.worker = nullptr;
+    }
+    st.cv.notify_all();
+    if (hWorker != nullptr) {
+        ::WaitForSingleObject(hWorker, INFINITE);
+        ::CloseHandle(hWorker);
+    }
 }
 
 OcctExecutor::~OcctExecutor()
 {
+    if (!s_started.exchange(false, std::memory_order_acq_rel))
+        return;
+
     OcctExecutorState& st = State();
+#ifdef ROOKNATIVE_EXPORTS
+    // In the DLL build, ~OcctExecutor runs during DLL_PROCESS_DETACH under the
+    // Windows Loader Lock where WaitForSingleObject and waiting on st.mutex can deadlock.
+    // The worker uses FreeLibraryAndExitThread to release its own module pin on exit.
+    st.stop.store(true, std::memory_order_release);
+    st.cv.notify_all();
+    if (st.worker != nullptr) {
+        ::CloseHandle(st.worker);
+        st.worker = nullptr;
+    }
+#else
+    if (IsOsProcessTerminating()) {
+        st.stop.store(true, std::memory_order_release);
+        if (st.worker != nullptr) {
+            ::CloseHandle(st.worker);
+            st.worker = nullptr;
+        }
+        return;
+    }
+
+    HANDLE hWorker = nullptr;
     {
         std::lock_guard<std::mutex> lk(st.mutex);
-        st.stop = true;
+        st.stop.store(true, std::memory_order_release);
+        hWorker = st.worker;
+        st.worker = nullptr;
     }
     st.cv.notify_all();
-    // Join so an in-flight OCCT job finishes cleanly. See the teardown contract
-    // in this file's header comment for the detach fallback rationale.
-    if (st.worker.joinable()) {
-        try {
-            st.worker.join();
-        } catch (...) {
-            // If join is not possible during static destruction, detach: the
-            // process is exiting anyway and the worker touches only this
-            // object's own queue/mutex/cv.
-            try { st.worker.detach(); } catch (...) {}
-        }
+    if (hWorker != nullptr) {
+        ::WaitForSingleObject(hWorker, INFINITE);
+        ::CloseHandle(hWorker);
     }
+#endif
 }
 
 void OcctExecutor::enqueue(std::function<void()> task)

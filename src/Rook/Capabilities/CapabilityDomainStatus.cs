@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Rook.Bim;
+using Rook.Cad;
 
 namespace Rook.Capabilities
 {
@@ -29,6 +30,7 @@ namespace Rook.Capabilities
     {
         private const string ManagedCompanionRuntime = "managed_companion_runtime";
         private const string ManagedRookBimStatusProvider = "managed_rookbim_status_provider";
+        private const string ManagedRookCadStatusProvider = "managed_rookcad_status_provider";
 
         public static IReadOnlyList<CapabilityDomainStatus> BuildCompanionDomains(
             bool rhinoInside,
@@ -59,6 +61,7 @@ namespace Rook.Capabilities
                     "block_definition_mutation_evidence_unavailable_phase1",
                     "blockDefinitionMutation"),
                 BuildBimDomain(rhinoInside, startupComplete, bridgeRegistered),
+                BuildCadDomain(rhinoInside, startupComplete, bridgeRegistered),
             };
         }
 
@@ -248,6 +251,156 @@ namespace Rook.Capabilities
                 stateSource: ManagedRookBimStatusProvider);
         }
 
+        private static CapabilityDomainStatus BuildCadDomain(
+            bool rhinoInside,
+            bool startupComplete,
+            bool bridgeRegistered)
+        {
+            if (!bridgeRegistered)
+            {
+                return CadDomain(
+                    "cad.rhino_inside_autocad",
+                    loaded: false,
+                    "not_loaded",
+                    ready: false,
+                    "cad_dispatch_callback_not_registered",
+                    evidence: CadEvidence(rhinoInside, startupComplete, bridgeRegistered));
+            }
+
+            if (!rhinoInside)
+            {
+                return CadDomain(
+                    "cad.rhino_inside_autocad",
+                    loaded: false,
+                    "blocked_by_host",
+                    ready: false,
+                    "not_rhino_inside",
+                    evidence: CadEvidence(rhinoInside, startupComplete, bridgeRegistered));
+            }
+
+            if (!startupComplete)
+            {
+                return CadDomain(
+                    "cad.rhino_inside_autocad",
+                    loaded: false,
+                    "not_loaded",
+                    ready: false,
+                    "startup_not_complete",
+                    evidence: CadEvidence(rhinoInside, startupComplete, bridgeRegistered));
+            }
+
+            var source = RookCadRuntimeRegistry.Source;
+            if (string.Equals(source, "core-fallback", StringComparison.Ordinal))
+            {
+                return CadDomain(
+                    "cad.rhino_inside_autocad",
+                    loaded: false,
+                    "not_loaded",
+                    ready: false,
+                    "rookcad_runtime_not_activated",
+                    evidence: CadEvidence(rhinoInside, startupComplete, bridgeRegistered));
+            }
+
+            if (string.Equals(source, "unsupported-runtime", StringComparison.Ordinal))
+            {
+                return CadDomain(
+                    "cad.rhino_inside_autocad",
+                    loaded: false,
+                    "unsupported_runtime",
+                    ready: false,
+                    "rookcad_unsupported_runtime",
+                    evidence: CadEvidence(rhinoInside, startupComplete, bridgeRegistered));
+            }
+
+            if (string.Equals(source, "module-not-found", StringComparison.Ordinal))
+            {
+                return CadDomain(
+                    "cad.rhino_inside_autocad",
+                    loaded: false,
+                    "missing_dependency",
+                    ready: false,
+                    "rookcad_module_not_found",
+                    evidence: CadEvidence(rhinoInside, startupComplete, bridgeRegistered));
+            }
+
+            if (string.Equals(source, "module-load-failed", StringComparison.Ordinal))
+            {
+                return CadDomain(
+                    "cad.rhino_inside_autocad",
+                    loaded: false,
+                    "failed",
+                    ready: false,
+                    "rookcad_module_load_failed",
+                    evidence: CadEvidence(rhinoInside, startupComplete, bridgeRegistered));
+            }
+
+            if (string.Equals(RookCadRuntimeRegistry.ModuleState, "wrong_host", StringComparison.Ordinal))
+            {
+                return CadDomain(
+                    "cad.rhino_inside_autocad",
+                    loaded: false,
+                    "blocked_by_host",
+                    ready: false,
+                    "not_rhino_inside_autocad",
+                    "RookCAD requires an AutoCAD 2025+ host process.",
+                    CadEvidence(rhinoInside, startupComplete, bridgeRegistered));
+            }
+
+            return CadDomain(
+                "cad.rhino_inside_autocad",
+                loaded: true,
+                "unknown",
+                ready: false,
+                "cad_status_not_probed_phase1",
+                "Use /cad/status to check active document and AutoCAD API readiness.",
+                CadEvidence(rhinoInside, startupComplete, bridgeRegistered));
+        }
+
+        private static CapabilityDomainStatus CadDomain(
+            string domainId,
+            bool loaded,
+            string state,
+            bool ready,
+            string? reasonCode,
+            string? message = null,
+            IReadOnlyList<CapabilityEvidence>? evidence = null)
+        {
+            return Domain(
+                domainId,
+                loaded,
+                state,
+                ready,
+                reasonCode,
+                message,
+                routes: new[]
+                {
+                    "GET /cad/status",
+                    "GET /cad/active-document",
+                    "POST /cad/xrefs",
+                    "POST /cad/query-entities",
+                    "POST /cad/entity-info",
+                    "POST /cad/capture",
+                    "POST /cad/select-entities",
+                    "POST /cad/clear-selection",
+                    "POST /cad/zoom",
+                },
+                operations: new[]
+                {
+                    "status",
+                    "active_document",
+                    "xrefs",
+                    "query_entities",
+                    "entity_info",
+                    "capture",
+                    "select_entities",
+                    "clear_selection",
+                    "zoom",
+                },
+                diagnostics: new[] { "GET /cad/status" },
+                evidence: evidence,
+                stateSource: ManagedRookCadStatusProvider);
+        }
+
         private static CapabilityDomainStatus Domain(
             string domainId,
             bool loaded,
@@ -290,6 +443,19 @@ namespace Rook.Capabilities
             {
                 Evidence(ManagedCompanionRuntime, "startupComplete", startupComplete),
                 Evidence("callback", "bimDispatch", bridgeRegistered),
+                Evidence("host", "rhinoInside", rhinoInside),
+            };
+        }
+
+        private static IReadOnlyList<CapabilityEvidence> CadEvidence(
+            bool rhinoInside,
+            bool startupComplete,
+            bool bridgeRegistered)
+        {
+            return new[]
+            {
+                Evidence(ManagedCompanionRuntime, "startupComplete", startupComplete),
+                Evidence("callback", "cadDispatch", bridgeRegistered),
                 Evidence("host", "rhinoInside", rhinoInside),
             };
         }

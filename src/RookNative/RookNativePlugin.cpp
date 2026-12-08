@@ -8,6 +8,7 @@
 #include "RookNativePlugin.h"
 #include "Threading/MainThreadDispatcher.h"
 #include "SceneGraph/SceneGraph.h"
+#include "SceneGraph/OcctExecutor.h"
 #include "Interactive/SessionRecorder.h"
 #include "Interactive/GumballManager.h"
 #include "RookServer.h"
@@ -73,7 +74,23 @@ static const GUID g_RookManagedPlugInId =
 { 0xb7e4a8c9, 0x1f62, 0x4c7e, { 0x9a, 0x2b, 0x5d, 0x4e, 0x8f, 0x1c, 0x3a, 0x7b } };
 
 static std::atomic<bool> g_stopCompanionLoad{ false };
-static std::thread g_companionLoadThread;
+
+struct CompanionLoadThreadOwner
+{
+    HANDLE thread = nullptr;
+
+    ~CompanionLoadThreadOwner()
+    {
+        g_stopCompanionLoad.store(true, std::memory_order_release);
+        if (thread != nullptr)
+        {
+            ::CloseHandle(thread);
+            thread = nullptr;
+        }
+    }
+};
+
+static CompanionLoadThreadOwner g_companionLoadThread;
 
 // ---------------------------------------------------------------------------
 // Companion activation — pre-registration model
@@ -170,44 +187,98 @@ static CompanionLoadAttempt ClassifyCompanionLoadException(const std::exception&
     };
 }
 
-static std::filesystem::path ResolveCompanionLoadDiagnosticPath()
+static std::filesystem::path ResolveDiscoveryLogPath(const wchar_t* prefix)
 {
     wchar_t localAppData[MAX_PATH] = {};
     const DWORD length = ::GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH);
 
-    std::filesystem::path root = (length > 0 && length < MAX_PATH)
-        ? std::filesystem::path(localAppData)
-        : std::filesystem::temp_directory_path();
+    std::filesystem::path root;
+    if (length > 0 && length < MAX_PATH)
+    {
+        root = std::filesystem::path(localAppData);
+    }
+    else
+    {
+        std::error_code tempError;
+        root = std::filesystem::temp_directory_path(tempError);
+        if (tempError || root.empty())
+            return {};
+    }
 
     root /= L"Rook";
     root /= L"discovery";
 
     std::error_code error;
     std::filesystem::create_directories(root, error);
-    return root / (L"companion-load-" + std::to_wstring(::GetCurrentProcessId()) + L".log");
+    return root / (std::wstring(prefix) + std::to_wstring(::GetCurrentProcessId()) + L".log");
 }
 
-static void WriteCompanionLoadDiagnostic(const std::wstring& message)
+static std::filesystem::path ResolveCompanionLoadDiagnosticPath()
 {
-    SYSTEMTIME now{};
-    ::GetSystemTime(&now);
+    return ResolveDiscoveryLogPath(L"companion-load-");
+}
 
-    std::wstringstream line;
-    line
-        << std::setfill(L'0')
-        << now.wYear << L"-" << std::setw(2) << now.wMonth << L"-" << std::setw(2) << now.wDay
-        << L"T" << std::setw(2) << now.wHour << L":" << std::setw(2) << now.wMinute
-        << L":" << std::setw(2) << now.wSecond << L"." << std::setw(3) << now.wMilliseconds
-        << L"Z pid=" << ::GetCurrentProcessId();
-
-    const std::wstring debugLine = L"RookNative: " + message + L"\n";
-    ::OutputDebugStringW(debugLine.c_str());
-
+static void WriteDiagnosticLogLine(const std::filesystem::path& logPath, const std::wstring& message)
+{
     try
     {
-        std::wofstream log(ResolveCompanionLoadDiagnosticPath(), std::ios::app);
+        SYSTEMTIME now{};
+        ::GetSystemTime(&now);
+
+        const std::wstring debugLine = L"RookNative: " + message + L"\n";
+        ::OutputDebugStringW(debugLine.c_str());
+
+        if (logPath.empty())
+            return;
+
+        std::wstringstream line;
+        line
+            << std::setfill(L'0')
+            << now.wYear << L"-" << std::setw(2) << now.wMonth << L"-" << std::setw(2) << now.wDay
+            << L"T" << std::setw(2) << now.wHour << L":" << std::setw(2) << now.wMinute
+            << L":" << std::setw(2) << now.wSecond << L"." << std::setw(3) << now.wMilliseconds
+            << L"Z pid=" << ::GetCurrentProcessId();
+
+        std::wofstream log(logPath, std::ios::app);
         if (log)
             log << line.str() << L" RookNative: " << message << std::endl;
+    }
+    catch (...)
+    {
+    }
+}
+
+static void WriteCompanionLoadDiagnostic(const wchar_t* message) noexcept
+{
+    if (message == nullptr)
+        return;
+    try
+    {
+        WriteDiagnosticLogLine(ResolveCompanionLoadDiagnosticPath(), std::wstring(message));
+    }
+    catch (...)
+    {
+    }
+}
+
+static void WriteCompanionLoadDiagnostic(const std::wstring& message) noexcept
+{
+    try
+    {
+        WriteDiagnosticLogLine(ResolveCompanionLoadDiagnosticPath(), message);
+    }
+    catch (...)
+    {
+    }
+}
+
+static void WritePluginLifecycleDiagnostic(const wchar_t* message) noexcept
+{
+    if (message == nullptr)
+        return;
+    try
+    {
+        WriteDiagnosticLogLine(ResolveDiscoveryLogPath(L"native-lifecycle-"), std::wstring(message));
     }
     catch (...)
     {
@@ -256,156 +327,202 @@ static CompanionLoadAttempt AttemptCompanionLoadOnMainThread()
     }
 }
 
-static void StartCompanionLoadDeferred()
+static void RunCompanionLoadWorker()
 {
-    g_stopCompanionLoad.store(false);
-
-    if (g_companionLoadThread.joinable())
-        g_companionLoadThread.join();
-
-    // Two-phase companion activation:
-    //   Phase 1: Call LoadPlugIn until the managed DLL is loaded.
-    //   Phase 2: Poll HasGrasshopperBridgeRegistration until the managed
-    //            side's idle/startup hooks have registered the GH bridge.
-    // Both phases are bounded — we never spin indefinitely.
-    g_companionLoadThread = std::thread([]()
+    // Wait for Rhino to finish startup and enter idle, polling for shutdown.
+    const auto initialDeadline = std::chrono::steady_clock::now()
+        + std::chrono::milliseconds(kInitialDelayMs);
+    while (!g_stopCompanionLoad.load() && std::chrono::steady_clock::now() < initialDeadline)
     {
-        // Wait for Rhino to finish startup and enter idle.
-        std::this_thread::sleep_for(std::chrono::milliseconds(kInitialDelayMs));
+        std::this_thread::sleep_for(std::chrono::milliseconds(kDispatchPollMs));
+    }
 
-        // ── Phase 1: Load the managed plugin ──────────────────────────
-        bool pluginLoaded = false;
-        int loadFailures = 0;
-        const auto startupDeadline = std::chrono::steady_clock::now()
-            + std::chrono::milliseconds(kCompanionLoadStartupWindowMs);
+    if (g_stopCompanionLoad.load())
+        return;
 
-        while (!g_stopCompanionLoad.load()
-            && std::chrono::steady_clock::now() < startupDeadline
-            && loadFailures < kLoadRetries)
+    // ── Phase 1: Load the managed plugin ──────────────────────────
+    bool pluginLoaded = false;
+    int loadFailures = 0;
+    const auto startupDeadline = std::chrono::steady_clock::now()
+        + std::chrono::milliseconds(kCompanionLoadStartupWindowMs);
+
+    while (!g_stopCompanionLoad.load()
+        && std::chrono::steady_clock::now() < startupDeadline
+        && loadFailures < kLoadRetries)
+    {
+        const auto attempt = AttemptCompanionLoadOnMainThread();
+
+        switch (attempt.result)
         {
-            const auto attempt = AttemptCompanionLoadOnMainThread();
-
-            switch (attempt.result)
+        case CompanionLoadAttemptResult::Loaded:
+            pluginLoaded = true;
+            WriteCompanionLoadDiagnostic(L"managed companion LoadPlugIn succeeded");
+            try
             {
-            case CompanionLoadAttemptResult::Loaded:
-                pluginLoaded = true;
-                WriteCompanionLoadDiagnostic(L"managed companion LoadPlugIn succeeded");
-                try
+                CMainThreadDispatcher::Instance().Dispatch([]()
                 {
-                    CMainThreadDispatcher::Instance().Dispatch([]()
-                    {
-                        RhinoApp().Print(L"RookNative: managed companion LoadPlugIn succeeded.\n");
-                    });
-                }
-                catch (...) {}
-                break;
-
-            case CompanionLoadAttemptResult::AlreadyReady:
-                pluginLoaded = true;
-                WriteCompanionLoadDiagnostic(L"managed companion already ready");
-                break;
-
-            case CompanionLoadAttemptResult::NotSafeYet:
-                WriteCompanionLoadDiagnostic(attempt.diagnostic.empty()
-                    ? L"managed companion load deferred; reason unavailable"
-                    : attempt.diagnostic);
-                std::this_thread::sleep_for(std::chrono::milliseconds(kNotSafeRetryMs));
-                continue;
-
-            case CompanionLoadAttemptResult::LoadFailed:
-                ++loadFailures;
-                WriteCompanionLoadDiagnostic(
-                    L"managed companion LoadPlugIn attempt " + std::to_wstring(loadFailures) + L" failed");
-                try
-                {
-                    CMainThreadDispatcher::Instance().Dispatch([loadFailures]()
-                    {
-                        RhinoApp().Print(
-                            L"RookNative: managed companion LoadPlugIn attempt %d failed.\n",
-                            loadFailures);
-                    });
-                }
-                catch (...) {}
-                if (loadFailures < kLoadRetries)
-                    std::this_thread::sleep_for(std::chrono::milliseconds(kLoadRetryMs));
-                continue;
-
-            case CompanionLoadAttemptResult::DispatcherStopping:
-                return;
+                    RhinoApp().Print(L"RookNative: managed companion LoadPlugIn succeeded.\n");
+                });
             }
+            catch (...) {}
+            break;
 
-            if (pluginLoaded)
-                break;
-        }
+        case CompanionLoadAttemptResult::AlreadyReady:
+            pluginLoaded = true;
+            WriteCompanionLoadDiagnostic(L"managed companion already ready");
+            break;
 
-        if (!pluginLoaded)
-        {
+        case CompanionLoadAttemptResult::NotSafeYet:
+            WriteCompanionLoadDiagnostic(attempt.diagnostic.empty()
+                ? L"managed companion load deferred; reason unavailable"
+                : attempt.diagnostic);
+            std::this_thread::sleep_for(std::chrono::milliseconds(kNotSafeRetryMs));
+            continue;
+
+        case CompanionLoadAttemptResult::LoadFailed:
+            ++loadFailures;
             WriteCompanionLoadDiagnostic(
-                L"managed companion startup window expired or LoadPlugIn failed; actual failures "
-                + std::to_wstring(loadFailures) + L" of " + std::to_wstring(kLoadRetries));
+                L"managed companion LoadPlugIn attempt " + std::to_wstring(loadFailures) + L" failed");
             try
             {
                 CMainThreadDispatcher::Instance().Dispatch([loadFailures]()
                 {
                     RhinoApp().Print(
-                        L"RookNative: managed companion startup window expired or LoadPlugIn failed.\n"
-                        L"  Actual LoadPlugIn failures: %d of %d.\n"
-                        L"  GH execution is unavailable until the companion loads.\n",
-                        loadFailures,
-                        kLoadRetries);
+                        L"RookNative: managed companion LoadPlugIn attempt %d failed.\n",
+                        loadFailures);
+                });
+            }
+            catch (...) {}
+            if (loadFailures < kLoadRetries)
+                std::this_thread::sleep_for(std::chrono::milliseconds(kLoadRetryMs));
+            continue;
+
+        case CompanionLoadAttemptResult::DispatcherStopping:
+            return;
+        }
+
+        if (pluginLoaded)
+            break;
+    }
+
+    if (!pluginLoaded)
+    {
+        WriteCompanionLoadDiagnostic(
+            L"managed companion startup window expired or LoadPlugIn failed; actual failures "
+            + std::to_wstring(loadFailures) + L" of " + std::to_wstring(kLoadRetries));
+        try
+        {
+            CMainThreadDispatcher::Instance().Dispatch([loadFailures]()
+            {
+                RhinoApp().Print(
+                    L"RookNative: managed companion startup window expired or LoadPlugIn failed.\n"
+                    L"  Actual LoadPlugIn failures: %d of %d.\n"
+                    L"  GH execution is unavailable until the companion loads.\n",
+                    loadFailures,
+                    kLoadRetries);
+            });
+        }
+        catch (...) {}
+        return;
+    }
+
+    // ── Phase 2: Wait for GH bridge registration ──────────────────
+    // LoadPlugIn succeeded, but the managed plugin initializes
+    // asynchronously (idle hooks, startup retries). Poll until the
+    // bridge callbacks are registered.
+
+    for (int poll = 0; poll < kBridgeRetries; ++poll)
+    {
+        if (g_stopCompanionLoad.load())
+            return;
+
+        if (Rook::Handlers::HasGrasshopperBridgeRegistration())
+        {
+            try
+            {
+                CMainThreadDispatcher::Instance().Dispatch([]()
+                {
+                    RhinoApp().Print(L"RookNative: managed companion loaded and GH bridge ready.\n");
                 });
             }
             catch (...) {}
             return;
         }
 
-        // ── Phase 2: Wait for GH bridge registration ──────────────────
-        // LoadPlugIn succeeded, but the managed plugin initializes
-        // asynchronously (idle hooks, startup retries). Poll until the
-        // bridge callbacks are registered.
+        std::this_thread::sleep_for(std::chrono::milliseconds(kBridgePollMs));
+    }
 
-        for (int poll = 0; poll < kBridgeRetries; ++poll)
+    // The managed companion now defers substantial startup until Rhino is
+    // quiescent. During slow document opens the bridge may register after
+    // this bounded native poll window, so this is informational.
+    try
+    {
+        CMainThreadDispatcher::Instance().Dispatch([]()
         {
-            if (g_stopCompanionLoad.load())
-                return;
+            RhinoApp().Print(
+                L"RookNative: managed companion loaded; GH bridge registration is deferred until Rhino is idle.\n"
+                L"  GH execution will be unavailable until the bridge registers.\n");
+        });
+    }
+    catch (...) {}
+}
 
-            if (Rook::Handlers::HasGrasshopperBridgeRegistration())
-            {
-                try
-                {
-                    CMainThreadDispatcher::Instance().Dispatch([]()
-                    {
-                        RhinoApp().Print(L"RookNative: managed companion loaded and GH bridge ready.\n");
-                    });
-                }
-                catch (...) {}
-                return;
-            }
+static DWORD WINAPI CompanionLoadThreadProc(LPVOID param)
+{
+    HMODULE hPinnedModule = static_cast<HMODULE>(param);
+    RunCompanionLoadWorker();
+    if (hPinnedModule != nullptr)
+        ::FreeLibraryAndExitThread(hPinnedModule, 0);
+    return 0;
+}
 
-            std::this_thread::sleep_for(std::chrono::milliseconds(kBridgePollMs));
-        }
+static void StartCompanionLoadDeferred()
+{
+    g_stopCompanionLoad.store(false);
 
-        // The managed companion now defers substantial startup until Rhino is
-        // quiescent. During slow document opens the bridge may register after
-        // this bounded native poll window, so this is informational.
-        try
-        {
-            CMainThreadDispatcher::Instance().Dispatch([]()
-            {
-                RhinoApp().Print(
-                    L"RookNative: managed companion loaded; GH bridge registration is deferred until Rhino is idle.\n"
-                    L"  GH execution will be unavailable until the bridge registers.\n");
-            });
-        }
-        catch (...) {}
-    });
+    if (g_companionLoadThread.thread != nullptr)
+    {
+        ::WaitForSingleObject(g_companionLoadThread.thread, INFINITE);
+        ::CloseHandle(g_companionLoadThread.thread);
+        g_companionLoadThread.thread = nullptr;
+    }
+
+    HMODULE hSelf = nullptr;
+    if (!::GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+            reinterpret_cast<LPCWSTR>(&CompanionLoadThreadProc),
+            &hSelf))
+    {
+        WriteCompanionLoadDiagnostic(L"failed to pin RookNative module for companion load thread");
+        return;
+    }
+
+    // Two-phase companion activation:
+    //   Phase 1: Call LoadPlugIn until the managed DLL is loaded.
+    //   Phase 2: Poll HasGrasshopperBridgeRegistration until the managed
+    //            side's idle/startup hooks have registered the GH bridge.
+    // Both phases are bounded — we never spin indefinitely.
+    HANDLE hThread = ::CreateThread(nullptr, 0, &CompanionLoadThreadProc, hSelf, 0, nullptr);
+    if (hThread == nullptr)
+    {
+        if (hSelf != nullptr)
+            ::FreeLibrary(hSelf);
+        WriteCompanionLoadDiagnostic(L"failed to create companion load thread");
+        return;
+    }
+
+    g_companionLoadThread.thread = hThread;
 }
 
 static void StopCompanionLoad()
 {
     g_stopCompanionLoad.store(true);
-    if (g_companionLoadThread.joinable())
-        g_companionLoadThread.join();
+    if (g_companionLoadThread.thread != nullptr)
+    {
+        ::WaitForSingleObject(g_companionLoadThread.thread, INFINITE);
+        ::CloseHandle(g_companionLoadThread.thread);
+        g_companionLoadThread.thread = nullptr;
+    }
 }
 
 // --- Required Rhino SDK Declarations ---
@@ -521,6 +638,8 @@ BOOL CRookNativePlugin::OnLoadPlugIn()
 
 void CRookNativePlugin::OnUnloadPlugIn()
 {
+    WritePluginLifecycleDiagnostic(L"OnUnloadPlugIn start");
+
     // Shutdown order is load-bearing.
     //
     // Stop the dispatcher FIRST. Once its m_running is false:
@@ -548,6 +667,7 @@ void CRookNativePlugin::OnUnloadPlugIn()
     //   - CSessionRecorder::Stop     (unregisters command event watcher)
     //   - CSceneGraph::Stop          (preempted by m_running gating from
     //                                 commits 1f30238c + f2767190)
+    //   - OcctExecutor::ShutdownIfStarted (joins OCCT worker before DLL unload)
     CMainThreadDispatcher::Instance().Stop();
     CRookServer::Instance().Stop();
     StopCompanionLoad();
@@ -555,8 +675,10 @@ void CRookNativePlugin::OnUnloadPlugIn()
     Rook::CGumballManager::Instance().Deactivate();
     Rook::CSessionRecorder::Instance().Stop();
     Rook::CSceneGraph::Instance().Stop();
+    Rook::OcctExecutor::ShutdownIfStarted();
 
     RhinoApp().Print(L"RookNative: unloaded.\n");
+    WritePluginLifecycleDiagnostic(L"OnUnloadPlugIn complete");
 }
 
 // --- MFC / DLL Support ---
@@ -577,6 +699,8 @@ public:
 
     int ExitInstance() override
     {
+        // MFC runs ExitInstance() under DLL_PROCESS_DETACH; avoid C++ stream/locale logging here
+        // because constructing std::wstringstream acquires _LOCK_LOCALE under the Windows loader lock.
         return CWinApp::ExitInstance();
     }
 };

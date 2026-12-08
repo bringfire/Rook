@@ -339,27 +339,42 @@ namespace Rook.Tests.InternalBridge
             var registrar = ReadRegistrarSource();
             var nativeProxy = ReadNativeProxySource();
 
-            Assert.Contains("private const uint BridgeAbiVersion = 18", registrar);
-            Assert.Contains("constexpr uint32_t kGhBridgeAbiVersion = 18", nativeProxy);
+            Assert.Equal(19u, NativeGhBridgeRegistrar.BridgeAbiVersion);
+            Assert.Equal($"ROOK_GH_BRIDGE_ABI={NativeGhBridgeRegistrar.BridgeAbiVersion};", NativeGhBridgeRegistrar.BridgeAbiMarker);
+            Assert.Contains("const uint BridgeAbiVersion = 19;", registrar);
+            var abiMetadata = typeof(NativeGhBridgeRegistrar).Assembly
+                .GetCustomAttributes(typeof(AssemblyMetadataAttribute), inherit: false)
+                .Cast<AssemblyMetadataAttribute>()
+                .Single(a => a.Key == "RookGhBridgeAbi");
+            Assert.Equal(NativeGhBridgeRegistrar.BridgeAbiMarker, abiMetadata.Value);
+            Assert.Contains("constexpr uint32_t kGhBridgeAbiVersion = 19", nativeProxy);
             AssertStructTail(
                 ExtractTypeBody(registrar, "private struct NativeGhBridgeRegistration"),
-                "public IntPtr GhSolveReadiness;",
-                "public IntPtr GhWaitForSolveReadiness;");
+                "public IntPtr GhWaitForSolveReadiness;",
+                "public IntPtr CadDispatch;");
             AssertStructTail(
                 ExtractTypeBody(nativeProxy, "struct GhBridgeRegistration"),
-                "GhBridgeCallbackFn gh_solve_readiness = nullptr;",
-                "GhBridgeCallbackFn gh_wait_for_solve_readiness = nullptr;");
+                "GhBridgeCallbackFn gh_wait_for_solve_readiness = nullptr;",
+                "GhBridgeCallbackFn cad_dispatch = nullptr;");
 
             Assert.Contains("SolveReadinessCallback = HandleSolveReadiness", registrar);
             Assert.Contains("WaitForSolveReadinessCallback = HandleWaitForSolveReadiness", registrar);
             Assert.Contains("GhSolveReadiness = Marshal.GetFunctionPointerForDelegate(SolveReadinessCallback)", registrar);
             Assert.Contains("GhWaitForSolveReadiness = Marshal.GetFunctionPointerForDelegate(WaitForSolveReadinessCallback)", registrar);
+            Assert.Contains("CadDispatchCallback = HandleCadDispatch", registrar);
+            Assert.Contains("CadDispatch = Marshal.GetFunctionPointerForDelegate(CadDispatchCallback)", registrar);
 
             var registrationCheck = ExtractMethod(
                 nativeProxy,
                 "bool HasGrasshopperCoreRegistrationLocked");
             Assert.Contains("registration.gh_solve_readiness != nullptr", registrationCheck);
             Assert.Contains("registration.gh_wait_for_solve_readiness != nullptr", registrationCheck);
+
+            var cadCheck = ExtractMethod(
+                nativeProxy,
+                "bool HasCadDispatchRegistration");
+            Assert.Contains("g_ghBridgeRegistration.version == kGhBridgeAbiVersion", cadCheck);
+            Assert.Contains("g_ghBridgeRegistration.cad_dispatch != nullptr", cadCheck);
 
             var registerExport = ExtractMethod(
                 nativeProxy,

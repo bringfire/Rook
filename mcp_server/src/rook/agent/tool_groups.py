@@ -95,6 +95,7 @@ READONLY_ALLOWED_GROUPS: Set[str] = {
     "sessions",
     "scene_graph",
     "rookbim_readonly",
+    "rookcad_readonly",
     "reconstruction_readonly",
 }
 
@@ -300,6 +301,27 @@ TOOL_GROUPS: Dict[str, List[str]] = {
         "rookbim_element_parameters",
         # Reads how a write ended; it cannot write.
         "rookbim_transaction_receipt",
+    ],
+
+    # --- RookCAD (AutoCAD / Rhino.Inside.AutoCAD bridge, Slice 1 + 2) ---
+    "rookcad": [
+        "rookcad_status",
+        "rookcad_active_document",
+        "rookcad_xrefs",
+        "rookcad_query_entities",
+        "rookcad_entity_info",
+        "rookcad_capture",
+        "rookcad_select_entities",
+        "rookcad_clear_selection",
+        "rookcad_zoom",
+    ],
+    "rookcad_readonly": [
+        "rookcad_status",
+        "rookcad_active_document",
+        "rookcad_xrefs",
+        "rookcad_query_entities",
+        "rookcad_entity_info",
+        "rookcad_capture",
     ],
 
     # --- Rhino Commands (direct) ---

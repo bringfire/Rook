@@ -30,12 +30,15 @@ namespace Rook.Tests.Threading
         [Fact]
         public void Dispatch_CancelsNormalTasksWithDeterministicBusyException()
         {
-            var source = ReadSourceFile("src", "RookNative", "Threading", "MainThreadDispatcher.h");
-            var dispatch = ExtractFunction(source, "CMainThreadDispatcher::Dispatch");
+            var header = ReadSourceFile("src", "RookNative", "Threading", "MainThreadDispatcher.h");
+            var cpp = ReadSourceFile("src", "RookNative", "Threading", "MainThreadDispatcher.cpp");
+            var dispatch = ExtractFunction(header, "CMainThreadDispatcher::Dispatch");
+            var formatter = ExtractFunction(cpp, "CMainThreadDispatcher::FormatDispatcherBusyMessage");
 
             Assert.Contains("std::make_shared<std::promise<ReturnType>>", dispatch);
             Assert.Contains("promise->set_exception(std::make_exception_ptr(", dispatch);
-            Assert.Contains("std::runtime_error(\"RookNative dispatcher is busy: Rhino command is active\")", dispatch);
+            Assert.Contains("std::runtime_error(FormatDispatcherBusyMessage())", dispatch);
+            Assert.Contains("RookNative dispatcher is busy: Rhino command is active", formatter);
         }
 
         [Fact]
@@ -121,7 +124,7 @@ namespace Rook.Tests.Threading
         public void CompanionLoad_UsesNormalDispatchAndNeverCommandControl()
         {
             var source = ReadSourceFile("src", "RookNative", "RookNativePlugin.cpp");
-            var companionLoad = ExtractFunction(source, "StartCompanionLoadDeferred");
+            var companionLoad = ExtractFunction(source, "RunCompanionLoadWorker");
             var attemptLoad = ExtractFunction(source, "AttemptCompanionLoadOnMainThread");
 
             Assert.Contains("CMainThreadDispatcher::Instance().Dispatch([", attemptLoad);
@@ -135,7 +138,7 @@ namespace Rook.Tests.Threading
         public void CompanionLoad_ClassifiesCommandActiveBusyAsDeferral()
         {
             var source = ReadSourceFile("src", "RookNative", "RookNativePlugin.cpp");
-            var companionLoad = ExtractFunction(source, "StartCompanionLoadDeferred");
+            var companionLoad = ExtractFunction(source, "RunCompanionLoadWorker");
 
             Assert.Contains("enum class CompanionLoadAttemptResult", source);
             Assert.Contains("NotSafeYet", source);
@@ -162,7 +165,7 @@ namespace Rook.Tests.Threading
         public void CompanionLoad_UnexpectedExceptionsKeepDistinctDiagnostic()
         {
             var source = ReadSourceFile("src", "RookNative", "RookNativePlugin.cpp");
-            var companionLoad = ExtractFunction(source, "StartCompanionLoadDeferred");
+            var companionLoad = ExtractFunction(source, "RunCompanionLoadWorker");
             var notSafeBranch = ExtractSwitchCase(
                 companionLoad,
                 "case CompanionLoadAttemptResult::NotSafeYet:",
@@ -180,7 +183,7 @@ namespace Rook.Tests.Threading
         public void CompanionLoad_LoadFailureBudgetCountsOnlyActualLoadPlugInAttempts()
         {
             var source = ReadSourceFile("src", "RookNative", "RookNativePlugin.cpp");
-            var companionLoad = ExtractFunction(source, "StartCompanionLoadDeferred");
+            var companionLoad = ExtractFunction(source, "RunCompanionLoadWorker");
 
             Assert.Contains("int loadFailures = 0;", companionLoad);
             Assert.Contains("++loadFailures;", companionLoad);
@@ -195,13 +198,16 @@ namespace Rook.Tests.Threading
         public void CompanionLoad_HasStartupDeadlineAfterInitialDelay()
         {
             var source = ReadSourceFile("src", "RookNative", "RookNativePlugin.cpp");
-            var companionLoad = ExtractFunction(source, "StartCompanionLoadDeferred");
+            var companionLoad = ExtractFunction(source, "RunCompanionLoadWorker");
 
             Assert.Contains("kCompanionLoadStartupWindowMs", source);
+            Assert.Contains("initialDeadline", companionLoad);
             Assert.Contains("startupDeadline", companionLoad);
+            var initialDelayIdx = companionLoad.IndexOf("kInitialDelayMs", StringComparison.Ordinal);
+            var startupDeadlineIdx = companionLoad.IndexOf("startupDeadline", StringComparison.Ordinal);
+            Assert.True(initialDelayIdx >= 0 && startupDeadlineIdx >= 0, "Expected both initial delay and startup deadline.");
             Assert.True(
-                companionLoad.IndexOf("std::this_thread::sleep_for(std::chrono::milliseconds(kInitialDelayMs));", StringComparison.Ordinal)
-                < companionLoad.IndexOf("startupDeadline", StringComparison.Ordinal),
+                initialDelayIdx < startupDeadlineIdx,
                 "The startup deadline must begin after the initial delay.");
         }
 
@@ -227,7 +233,7 @@ namespace Rook.Tests.Threading
         public void CompanionLoad_WritesNonDispatchDiagnosticsForCommandActiveDeferrals()
         {
             var source = ReadSourceFile("src", "RookNative", "RookNativePlugin.cpp");
-            var companionLoad = ExtractFunction(source, "StartCompanionLoadDeferred");
+            var companionLoad = ExtractFunction(source, "RunCompanionLoadWorker");
 
             Assert.Contains("ResolveCompanionLoadDiagnosticPath", source);
             Assert.Contains("companion-load-", source);

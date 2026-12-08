@@ -548,6 +548,15 @@ _ALL_KNOWN_TOOLS = {
     "rookbim_select_elements",
     "rookbim_status",
     "rookbim_transaction_receipt",
+    "rookcad_active_document",
+    "rookcad_capture",
+    "rookcad_clear_selection",
+    "rookcad_entity_info",
+    "rookcad_query_entities",
+    "rookcad_select_entities",
+    "rookcad_status",
+    "rookcad_xrefs",
+    "rookcad_zoom",
     "road_intersection_candidates",
     "road_intersection_resolve",
     "scene_bim_facts",
@@ -729,6 +738,12 @@ _RHINO_READ_TOOLS = {
     "rookbim_query_elements",
     "rookbim_status",
     "rookbim_transaction_receipt",
+    "rookcad_active_document",
+    "rookcad_capture",
+    "rookcad_entity_info",
+    "rookcad_query_entities",
+    "rookcad_status",
+    "rookcad_xrefs",
     "run_library_script",
     "scene_bim_facts",
     "scene_context",
@@ -750,8 +765,15 @@ _ROOKBIM_SELECTION_MUTATE_TOOLS = {
     "rookbim_select_elements",
 }
 
+_ROOKCAD_UI_SYNC_MUTATE_TOOLS = {
+    "rookcad_clear_selection",
+    "rookcad_select_entities",
+    "rookcad_zoom",
+}
+
 _RHINO_MUTATE_TOOLS = (
     _ROOKBIM_SELECTION_MUTATE_TOOLS
+    | _ROOKCAD_UI_SYNC_MUTATE_TOOLS
     | (
         _ALL_KNOWN_TOOLS
         - _META_TOOLS
