@@ -320,23 +320,40 @@ namespace Rook.Gh2
     {
         private readonly string _filePath;
         private readonly int _maxEntries;
+        private readonly int _mutexTimeoutMs;
         private readonly string _mutexName;
         private readonly object _lock = new();
         private readonly Dictionary<string, (List<Guid> PreOrder, List<Guid> PostOrder)> _cache = new(StringComparer.Ordinal);
+        private readonly List<string> _dirtyKeys = new();
+        private readonly Dictionary<string, (List<Guid> PreOrder, List<Guid> PostOrder)> _dirtyEntries = new(StringComparer.Ordinal);
         private long _lastWriteUtcTicks;
         private long _lastLength = -1;
         private bool _loadedOnce;
 
-        public PersistedUndoOrderStore(string filePath, int maxEntries = 2048)
+        public string MutexName => _mutexName;
+
+        public int PendingDirtyCount
+        {
+            get
+            {
+                lock (_lock)
+                {
+                    return _dirtyEntries.Count;
+                }
+            }
+        }
+
+        public PersistedUndoOrderStore(string filePath, int maxEntries = 2048, int mutexTimeoutMs = 5000)
         {
             _filePath = filePath ?? throw new ArgumentNullException(nameof(filePath));
             _maxEntries = Math.Max(1, maxEntries);
+            _mutexTimeoutMs = Math.Max(1, mutexTimeoutMs);
             var norm = Path.GetFullPath(filePath).ToUpperInvariant();
             var hashHex = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(norm)));
             _mutexName = @"Local\RookGh2UndoOrders_" + hashHex[..16];
         }
 
-        private void WithCrossProcessMutex(Action action)
+        private bool WithCrossProcessMutex(int timeoutMs, Func<bool> action)
         {
             using var mutex = new Mutex(initiallyOwned: false, _mutexName);
             var acquired = false;
@@ -344,17 +361,14 @@ namespace Rook.Gh2
             {
                 try
                 {
-                    acquired = mutex.WaitOne(5000);
+                    acquired = mutex.WaitOne(Math.Max(0, timeoutMs));
                 }
                 catch (AbandonedMutexException)
                 {
                     acquired = true;
                 }
 
-                if (acquired)
-                {
-                    action();
-                }
+                return acquired && action();
             }
             finally
             {
@@ -441,7 +455,7 @@ namespace Rook.Gh2
             return (orderedKeys, map);
         }
 
-        private void ReloadFromDiskLocked()
+        private bool ReloadFromDiskLocked()
         {
             var (_, map) = ReadDiskEntriesNoThrow();
             _cache.Clear();
@@ -449,16 +463,126 @@ namespace Rook.Gh2
             {
                 _cache[kv.Key] = kv.Value;
             }
+            foreach (var dirtyKey in _dirtyKeys)
+            {
+                if (_dirtyEntries.TryGetValue(dirtyKey, out var dirtyOrd))
+                {
+                    _cache[dirtyKey] = dirtyOrd;
+                }
+            }
             var (_, wt, ln) = ProbeFileMetadataNoThrow();
             _lastWriteUtcTicks = wt;
             _lastLength = ln;
             _loadedOnce = true;
+            return true;
+        }
+
+        private bool TryFlushDirtyLocked(int timeoutMs)
+        {
+            if (_dirtyEntries.Count == 0)
+            {
+                return true;
+            }
+
+            return WithCrossProcessMutex(timeoutMs, () =>
+            {
+                var (orderedKeys, map) = ReadDiskEntriesNoThrow();
+                foreach (var dirtyKey in _dirtyKeys)
+                {
+                    if (!_dirtyEntries.TryGetValue(dirtyKey, out var dirtyOrd))
+                    {
+                        continue;
+                    }
+                    orderedKeys.Remove(dirtyKey);
+                    orderedKeys.Add(dirtyKey);
+                    map[dirtyKey] = dirtyOrd;
+                }
+
+                while (orderedKeys.Count > _maxEntries)
+                {
+                    var oldest = orderedKeys[0];
+                    orderedKeys.RemoveAt(0);
+                    map.Remove(oldest);
+                }
+
+                var writeOk = false;
+                try
+                {
+                    var dir = Path.GetDirectoryName(_filePath);
+                    if (!string.IsNullOrWhiteSpace(dir))
+                    {
+                        Directory.CreateDirectory(dir);
+                    }
+
+                    var rows = new List<object>(orderedKeys.Count);
+                    foreach (var k in orderedKeys)
+                    {
+                        if (map.TryGetValue(k, out var ord))
+                        {
+                            rows.Add(new
+                            {
+                                key = k,
+                                pre = ord.PreOrder.Select(g => g.ToString("D")).ToArray(),
+                                post = ord.PostOrder.Select(g => g.ToString("D")).ToArray(),
+                            });
+                        }
+                    }
+
+                    var tmp = _filePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                    try
+                    {
+                        File.WriteAllBytes(tmp, JsonSerializer.SerializeToUtf8Bytes(rows));
+                        File.Move(tmp, _filePath, overwrite: true);
+                        writeOk = true;
+                    }
+                    finally
+                    {
+                        try
+                        {
+                            if (File.Exists(tmp))
+                            {
+                                File.Delete(tmp);
+                            }
+                        }
+                        catch
+                        {
+                        }
+                    }
+                }
+                catch
+                {
+                    writeOk = false;
+                }
+
+                if (!writeOk)
+                {
+                    return false;
+                }
+
+                _dirtyKeys.Clear();
+                _dirtyEntries.Clear();
+                _cache.Clear();
+                foreach (var kv in map)
+                {
+                    _cache[kv.Key] = kv.Value;
+                }
+                var (_, wt, ln) = ProbeFileMetadataNoThrow();
+                _lastWriteUtcTicks = wt;
+                _lastLength = ln;
+                _loadedOnce = true;
+                return true;
+            });
         }
 
         public bool TryGet(string key, out (List<Guid> PreOrder, List<Guid> PostOrder) orders)
         {
             lock (_lock)
             {
+                if (_dirtyEntries.Count > 0)
+                {
+                    TryFlushDirtyLocked(Math.Min(_mutexTimeoutMs, 250));
+                }
+
                 if (_cache.TryGetValue(key, out orders))
                 {
                     return true;
@@ -467,7 +591,7 @@ namespace Rook.Gh2
                 var (exists, writeTicks, len) = ProbeFileMetadataNoThrow();
                 if (exists && (!_loadedOnce || writeTicks != _lastWriteUtcTicks || len != _lastLength))
                 {
-                    WithCrossProcessMutex(ReloadFromDiskLocked);
+                    WithCrossProcessMutex(_mutexTimeoutMs, ReloadFromDiskLocked);
                     if (_cache.TryGetValue(key, out orders))
                     {
                         return true;
@@ -479,7 +603,7 @@ namespace Rook.Gh2
             }
         }
 
-        public void SaveEntry(string key, List<Guid> preOrder, List<Guid> postOrder)
+        public bool SaveEntry(string key, List<Guid> preOrder, List<Guid> postOrder)
         {
             var preCopy = new List<Guid>(preOrder);
             var postCopy = new List<Guid>(postOrder);
@@ -487,77 +611,25 @@ namespace Rook.Gh2
             lock (_lock)
             {
                 _cache[key] = (preCopy, postCopy);
-                WithCrossProcessMutex(() =>
+                _dirtyKeys.Remove(key);
+                _dirtyKeys.Add(key);
+                _dirtyEntries[key] = (preCopy, postCopy);
+                while (_dirtyKeys.Count > _maxEntries)
                 {
-                    var (orderedKeys, map) = ReadDiskEntriesNoThrow();
-                    orderedKeys.Remove(key);
-                    orderedKeys.Add(key);
-                    map[key] = (preCopy, postCopy);
+                    var oldest = _dirtyKeys[0];
+                    _dirtyKeys.RemoveAt(0);
+                    _dirtyEntries.Remove(oldest);
+                }
 
-                    while (orderedKeys.Count > _maxEntries)
-                    {
-                        var oldest = orderedKeys[0];
-                        orderedKeys.RemoveAt(0);
-                        map.Remove(oldest);
-                    }
+                return TryFlushDirtyLocked(_mutexTimeoutMs);
+            }
+        }
 
-                    try
-                    {
-                        var dir = Path.GetDirectoryName(_filePath);
-                        if (!string.IsNullOrWhiteSpace(dir))
-                        {
-                            Directory.CreateDirectory(dir);
-                        }
-
-                        var rows = new List<object>(orderedKeys.Count);
-                        foreach (var k in orderedKeys)
-                        {
-                            if (map.TryGetValue(k, out var ord))
-                            {
-                                rows.Add(new
-                                {
-                                    key = k,
-                                    pre = ord.PreOrder.Select(g => g.ToString("D")).ToArray(),
-                                    post = ord.PostOrder.Select(g => g.ToString("D")).ToArray(),
-                                });
-                            }
-                        }
-
-                        var tmp = _filePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-                        try
-                        {
-                            File.WriteAllBytes(tmp, JsonSerializer.SerializeToUtf8Bytes(rows));
-                            File.Move(tmp, _filePath, overwrite: true);
-                        }
-                        finally
-                        {
-                            try
-                            {
-                                if (File.Exists(tmp))
-                                {
-                                    File.Delete(tmp);
-                                }
-                            }
-                            catch
-                            {
-                            }
-                        }
-                    }
-                    catch
-                    {
-                    }
-
-                    _cache.Clear();
-                    foreach (var kv in map)
-                    {
-                        _cache[kv.Key] = kv.Value;
-                    }
-                    _cache[key] = (preCopy, postCopy);
-                    var (_, wt, ln) = ProbeFileMetadataNoThrow();
-                    _lastWriteUtcTicks = wt;
-                    _lastLength = ln;
-                    _loadedOnce = true;
-                });
+        public bool TryFlushPending(int? timeoutMs = null)
+        {
+            lock (_lock)
+            {
+                return TryFlushDirtyLocked(timeoutMs ?? _mutexTimeoutMs);
             }
         }
     }
@@ -666,7 +738,18 @@ namespace Rook.Gh2
                 }
             }
 
-            return _quiescentEvent.Wait(0) && _pendingUnsub.PendingCount == 0;
+            if (_persistedOrderStore is { PendingDirtyCount: > 0 } orderStore)
+            {
+                var flushBudget = Math.Clamp(clamped, 50, 1500);
+                if (!orderStore.TryFlushPending(flushBudget))
+                {
+                    return false;
+                }
+            }
+
+            return _quiescentEvent.Wait(0) &&
+                   _pendingUnsub.PendingCount == 0 &&
+                   (_persistedOrderStore == null || _persistedOrderStore.PendingDirtyCount == 0);
         }
 
         private void EnterQuiescenceWork(bool isUi)
@@ -1764,6 +1847,35 @@ namespace Rook.Gh2
             }
         }
 
+        public static SolveSettlementResult BuildStartExceptionSettlement(
+            Exception startException,
+            bool handlersDetached,
+            string? matchedSolutionId)
+        {
+            if (handlersDetached)
+            {
+                return new SolveSettlementResult(
+                    SolveState: "task_faulted",
+                    SolutionId: matchedSolutionId,
+                    Phase: null,
+                    SupersededBySolutionId: null,
+                    ConcurrentEditDuringSolve: null,
+                    PostEpoch: null,
+                    TimedOut: false,
+                    ErrorMessage: startException.Message);
+            }
+
+            return new SolveSettlementResult(
+                SolveState: "indeterminate",
+                SolutionId: matchedSolutionId,
+                Phase: null,
+                SupersededBySolutionId: null,
+                ConcurrentEditDuringSolve: null,
+                PostEpoch: null,
+                TimedOut: false,
+                ErrorMessage: $"{startException.Message} (UI solve-handler detachment failed; retry queued.)");
+        }
+
         public void Shutdown()
         {
             List<TrackedDocRecord> toUnsubscribe;
@@ -1775,17 +1887,17 @@ namespace Rook.Gh2
             }
 
             _pendingUnsub.EnqueueRange(toUnsubscribe.Select(r => r.UnsubscribeEvents));
-            if (_pendingUnsub.PendingCount == 0)
+            if (_pendingUnsub.PendingCount > 0)
             {
-                return;
+                _pendingUnsub.TryDrain(
+                    (fn, ms) => RunOnUiThreadTracked(fn, onLateComplete: null, timeoutMs: ms),
+                    cb => RhinoApp.InvokeOnUiThread(cb),
+                    () => EnterQuiescenceWork(isUi: true),
+                    () => ExitQuiescenceWork(isUi: true),
+                    timeoutMs: 3000);
             }
 
-            _pendingUnsub.TryDrain(
-                (fn, ms) => RunOnUiThreadTracked(fn, onLateComplete: null, timeoutMs: ms),
-                cb => RhinoApp.InvokeOnUiThread(cb),
-                () => EnterQuiescenceWork(isUi: true),
-                () => ExitQuiescenceWork(isUi: true),
-                timeoutMs: 3000);
+            _persistedOrderStore?.TryFlushPending(1500);
         }
 
         public IReadOnlyList<TrackedDocumentSnapshot> SnapshotOpenDocumentsOnUiThread()
@@ -1895,6 +2007,7 @@ namespace Rook.Gh2
 
             var detachTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             var solveDetachQueued = 0;
+            var startCatchDetached = 1;
             Action?[] solveDetachSteps =
             {
                 () => doc.Solution.SolutionAboutToStart -= onAboutToStart,
@@ -2128,9 +2241,16 @@ namespace Rook.Gh2
                     {
                         startedTask = doc.Solution.Start(opRecord.Cts, SolutionMode.Headless);
                     }
-                    catch
+                    catch (Exception startEx)
                     {
-                        DetachHandlersDirect();
+                        var detached = DetachHandlersDirect();
+                        Volatile.Write(ref startCatchDetached, detached ? 1 : 0);
+                        if (!detached)
+                        {
+                            throw new InvalidOperationException(
+                                $"{startEx.Message} (UI solve-handler detachment failed; retry queued.)",
+                                startEx);
+                        }
                         throw;
                     }
                     finally
@@ -2144,8 +2264,14 @@ namespace Rook.Gh2
                 {
                     if (lateStartEx != null)
                     {
-                        onLateCompletion?.Invoke(new SolveSettlementResult(
-                            "task_faulted", matchedId?.ToString(), null, null, null, null, TimedOut: false, lateStartEx.Message));
+                        var detached = Volatile.Read(ref startCatchDetached) == 1 &&
+                                       (!detachTcs.Task.IsCompleted || detachTcs.Task.Result);
+                        var baseEx = (!detached && lateStartEx is InvalidOperationException && lateStartEx.InnerException != null)
+                            ? lateStartEx.InnerException
+                            : lateStartEx;
+                        var settlement = BuildStartExceptionSettlement(baseEx, detached, matchedId?.ToString());
+                        UpdateLastSolveState(doc.Identity, settlement.SolveState, solveSeq);
+                        onLateCompletion?.Invoke(settlement);
                         return;
                     }
 

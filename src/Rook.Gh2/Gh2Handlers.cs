@@ -3981,6 +3981,15 @@ namespace Rook.Gh2
             IReadOnlyList<Guid> referenceOrder,
             IReadOnlySet<Guid> replacedIds)
         {
+            var currentIndexById = new Dictionary<Guid, int>(currentCanvasOrder.Count);
+            for (var i = 0; i < currentCanvasOrder.Count; i++)
+            {
+                if (!currentIndexById.ContainsKey(currentCanvasOrder[i]))
+                {
+                    currentIndexById[currentCanvasOrder[i]] = i;
+                }
+            }
+
             var survivingSet = new HashSet<Guid>(currentCanvasOrder);
             var baseOrder = currentCanvasOrder.Where(id => !replacedIds.Contains(id)).ToList();
 
@@ -4014,6 +4023,7 @@ namespace Rook.Gh2
             foreach (var rid in replacedInRefOrder)
             {
                 var insertIdx = baseOrder.Count;
+                var anchored = false;
                 if (refIndexById.TryGetValue(rid, out var rIdx))
                 {
                     var basePosById = new Dictionary<Guid, int>(baseOrder.Count);
@@ -4022,26 +4032,39 @@ namespace Rook.Gh2
                         basePosById[baseOrder[i]] = i;
                     }
 
-                    var placedAfter = false;
                     for (var j = rIdx - 1; j >= 0; j--)
                     {
                         if (basePosById.TryGetValue(referenceOrder[j], out var prevPos))
                         {
                             insertIdx = prevPos + 1;
-                            placedAfter = true;
+                            anchored = true;
                             break;
                         }
                     }
 
-                    if (!placedAfter)
+                    if (!anchored)
                     {
                         for (var j = rIdx + 1; j < referenceOrder.Count; j++)
                         {
                             if (basePosById.TryGetValue(referenceOrder[j], out var nextPos))
                             {
                                 insertIdx = nextPos;
+                                anchored = true;
                                 break;
                             }
+                        }
+                    }
+                }
+
+                if (!anchored && currentIndexById.TryGetValue(rid, out var curRidIdx))
+                {
+                    insertIdx = baseOrder.Count;
+                    for (var k = 0; k < baseOrder.Count; k++)
+                    {
+                        if (currentIndexById.TryGetValue(baseOrder[k], out var baseCurIdx) && baseCurIdx > curRidIdx)
+                        {
+                            insertIdx = k;
+                            break;
                         }
                     }
                 }

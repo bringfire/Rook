@@ -906,6 +906,107 @@ namespace Rook.Gh2.Tests
             Assert.True(Gh2CanvasOrderPlanner.ShouldSkipUntrackedDepartureFallback(
                 new[] { idA, idT, idListen },
                 new Dictionary<Guid, int> { [idListen] = 0, [idT] = 1 }));
+
+            // Case 4 (Astra v8 no-anchor counterexample): ref is [Listen], sibling branch appended X.
+            // Preserve Listen's destination index instead of forcing it to the end.
+            var singleRef = new List<Guid> { idListen };
+            var t4a = Gh2CanvasOrderPlanner.ComputeAnchorRelativeTargets(new[] { idListen, idX }, singleRef, replacedSet);
+            Assert.Equal(
+                new[] { idListen, idX },
+                Gh2CanvasOrderPlanner.SimulateAscendingReplaceRepair(new[] { idListen, idX }, t4a));
+
+            var t4b = Gh2CanvasOrderPlanner.ComputeAnchorRelativeTargets(new[] { idX, idListen }, singleRef, replacedSet);
+            Assert.Equal(
+                new[] { idX, idListen },
+                Gh2CanvasOrderPlanner.SimulateAscendingReplaceRepair(new[] { idX, idListen }, t4b));
+
+            var t4c = Gh2CanvasOrderPlanner.ComputeAnchorRelativeTargets(new[] { idX, idListen, idA }, singleRef, replacedSet);
+            Assert.Equal(
+                new[] { idX, idListen, idA },
+                Gh2CanvasOrderPlanner.SimulateAscendingReplaceRepair(new[] { idX, idListen, idA }, t4c));
+        }
+
+        [Fact]
+        public void RuntimeService_BuildStartExceptionSettlement_CarriesBothFailuresWhenDetachFails()
+        {
+            var startEx = new InvalidOperationException("Solution.Start failed");
+
+            var clean = Gh2RuntimeService.BuildStartExceptionSettlement(startEx, handlersDetached: true, matchedSolutionId: "sol-1");
+            Assert.Equal("task_faulted", clean.SolveState);
+            Assert.Equal("sol-1", clean.SolutionId);
+            Assert.Equal("Solution.Start failed", clean.ErrorMessage);
+            Assert.Null(clean.ConcurrentEditDuringSolve);
+            Assert.Null(clean.PostEpoch);
+
+            var dirtyDetach = Gh2RuntimeService.BuildStartExceptionSettlement(startEx, handlersDetached: false, matchedSolutionId: "sol-2");
+            Assert.Equal("indeterminate", dirtyDetach.SolveState);
+            Assert.Equal("sol-2", dirtyDetach.SolutionId);
+            Assert.Contains("Solution.Start failed", dirtyDetach.ErrorMessage);
+            Assert.Contains("detachment failed", dirtyDetach.ErrorMessage);
+            Assert.Null(dirtyDetach.ConcurrentEditDuringSolve);
+            Assert.Null(dirtyDetach.PostEpoch);
+        }
+
+        [Fact]
+        public void PersistedUndoOrderStore_MutexTimeout_RetainsDirtyEntryAndFlushesOnRetry()
+        {
+            var storePath = Path.Combine(Path.GetTempPath(), $"rook-undo-contend-{Guid.NewGuid():N}", "undo-canvas-orders.json");
+            try
+            {
+                var g0 = Guid.Parse("20000000-0000-0000-0000-000000000001");
+                var g1 = Guid.Parse("20000000-0000-0000-0000-000000000002");
+
+                var storeA = new PersistedUndoOrderStore(storePath, maxEntries: 2048, mutexTimeoutMs: 1000);
+                var storeB = new PersistedUndoOrderStore(storePath, maxEntries: 2048, mutexTimeoutMs: 80);
+
+                using var holderReady = new ManualResetEventSlim(false);
+                using var releaseHolder = new ManualResetEventSlim(false);
+                Exception? holderError = null;
+                var holderThread = new Thread(() =>
+                {
+                    try
+                    {
+                        using var m = new Mutex(initiallyOwned: false, storeB.MutexName);
+                        var owned = m.WaitOne(2000);
+                        holderReady.Set();
+                        releaseHolder.Wait(5000);
+                        if (owned) m.ReleaseMutex();
+                    }
+                    catch (Exception ex)
+                    {
+                        holderError = ex;
+                        holderReady.Set();
+                    }
+                });
+                holderThread.Start();
+
+                Assert.True(holderReady.Wait(2000));
+                Assert.Null(holderError);
+
+                var savedContended = storeB.SaveEntry("k_contended", new List<Guid> { g0 }, new List<Guid> { g1, g0 });
+                Assert.False(savedContended);
+                Assert.Equal(1, storeB.PendingDirtyCount);
+
+                releaseHolder.Set();
+                holderThread.Join(2000);
+
+                Assert.True(storeA.SaveEntry("k_other", new List<Guid> { g1 }, new List<Guid> { g0, g1 }));
+                Assert.True(storeB.TryFlushPending(1000));
+                Assert.Equal(0, storeB.PendingDirtyCount);
+
+                var fresh = new PersistedUndoOrderStore(storePath);
+                Assert.True(fresh.TryGet("k_other", out _));
+                Assert.True(fresh.TryGet("k_contended", out var recovered));
+                Assert.Equal(new[] { g1, g0 }, recovered.PostOrder);
+            }
+            finally
+            {
+                var dir = Path.GetDirectoryName(storePath);
+                if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+                {
+                    Directory.Delete(dir, recursive: true);
+                }
+            }
         }
     }
 }
