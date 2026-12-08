@@ -12,6 +12,7 @@ using Grasshopper2.Parameters.Special;
 using Grasshopper2.UI;
 using Grasshopper2.Undo;
 using Grasshopper2.Undo.Actions;
+using GrasshopperIO;
 using Rhino;
 using EtoPointF = Eto.Drawing.PointF;
 using IoDirectory = System.IO.Directory;
@@ -534,6 +535,38 @@ namespace Rook.Gh2
                             .ToList();
                     }
 
+                    object? listenInfo = null;
+                    if (obj is Listen listenObj)
+                    {
+                        listenInfo = new
+                        {
+                            userName = listenObj.UserName,
+                            shoutId = listenObj.ShoutId == Guid.Empty ? null : listenObj.ShoutId.ToString("D"),
+                            dependencyIndex = listenObj.DependencyIndex.ToString(),
+                            currentDependency = SerializeAbsRelPaths(listenObj.CurrentDependency),
+                            slots = new
+                            {
+                                A = SerializeAbsRelPaths(listenObj.DependencyA),
+                                B = SerializeAbsRelPaths(listenObj.DependencyB),
+                                C = SerializeAbsRelPaths(listenObj.DependencyC),
+                                D = SerializeAbsRelPaths(listenObj.DependencyD),
+                            },
+                        };
+                    }
+
+                    object? shoutInfo = null;
+                    if (obj is Shout shoutObj)
+                    {
+                        shoutInfo = new
+                        {
+                            userName = shoutObj.UserName,
+                            streamData = shoutObj.StreamData,
+                            streamPath = shoutObj.StreamPath,
+                            streamBackup = shoutObj.StreamBackup,
+                            clusterOutput = shoutObj.ClusterOutput,
+                        };
+                    }
+
                     var proxy = ObjectProxies.FindByType(obj.GetType());
                     items.Add(new
                     {
@@ -547,6 +580,8 @@ namespace Rook.Gh2
                         enabled = obj.Activity == ObjectActivity.Enabled,
                         pivot = includeLayout ? new { x = obj.Attributes.Pivot.X, y = obj.Attributes.Pivot.Y } : null,
                         slider = sliderVal.HasValue ? new { value = sliderVal, min = sliderMin, max = sliderMax } : null,
+                        listen = listenInfo,
+                        shout = shoutInfo,
                         inputs = inParams,
                         outputs = outParams,
                     });
@@ -1043,17 +1078,23 @@ namespace Rook.Gh2
                             }
                             case "set_slider":
                             {
-                                var obj = doc.Objects.Find(ParseGuidOrEmpty(GetString(opItem, "object_id")));
-                                if (obj is not NumberSliderObject slider)
-                                {
-                                    return new EditMutationUiResult(400, "invalid_slider_target", $"op[{i}] set_slider target is not a NumberSliderObject.",
-                                        "Verify object_id points to a NumberSliderObject in gh2_snapshot.", false, false, curEpoch, new Dictionary<string, string>(), i, true);
-                                }
                                 var val = GetDouble(opItem, "value");
                                 if (!val.HasValue)
                                 {
                                     return new EditMutationUiResult(400, "missing_slider_value", $"op[{i}] set_slider requires numeric 'value'.",
                                         "Pass numeric value within slider limits.", false, false, curEpoch, new Dictionary<string, string>(), i, true);
+                                }
+                                var target = GetString(opItem, "object_id");
+                                if (!string.IsNullOrWhiteSpace(target) && tempIds.Contains(target))
+                                {
+                                    // Deferred to Phase 2 after temp_id creation; type and range errors roll back cleanly.
+                                    break;
+                                }
+                                var obj = doc.Objects.Find(ParseGuidOrEmpty(target));
+                                if (obj is not NumberSliderObject slider)
+                                {
+                                    return new EditMutationUiResult(400, "invalid_slider_target", $"op[{i}] set_slider target is not a NumberSliderObject.",
+                                        "Verify object_id points to a NumberSliderObject in gh2_snapshot.", false, false, curEpoch, new Dictionary<string, string>(), i, true);
                                 }
                                 var lim = slider.InternalSlider.Limits;
                                 var dec = Convert.ToDecimal(val.Value);
@@ -1077,9 +1118,96 @@ namespace Rook.Gh2
                                 }
                                 break;
                             }
+                            case "configure_listen":
+                            {
+                                var target = GetString(opItem, "object_id");
+                                if (string.IsNullOrWhiteSpace(target))
+                                {
+                                    return new EditMutationUiResult(404, "object_not_found", $"op[{i}] configure_listen requires object_id.",
+                                        "Verify object_id via gh2_snapshot.", false, false, curEpoch, new Dictionary<string, string>(), i, true);
+                                }
+                                if (!tempIds.Contains(target))
+                                {
+                                    var existingObj = doc.Objects.Find(ParseGuidOrEmpty(target));
+                                    if (existingObj == null)
+                                    {
+                                        return new EditMutationUiResult(404, "object_not_found", $"op[{i}] configure_listen: object_id '{target}' not found.",
+                                            "Verify object_id via gh2_snapshot.", false, false, curEpoch, new Dictionary<string, string>(), i, true);
+                                    }
+                                    if (existingObj is not Listen)
+                                    {
+                                        return new EditMutationUiResult(400, "invalid_listen_target", $"op[{i}] configure_listen target '{target}' is not a Listen parameter.",
+                                            "Target a Grasshopper2.Parameters.Special.Listen object.", false, false, curEpoch, new Dictionary<string, string>(), i, true);
+                                    }
+                                }
+                                if (!TryParseListenDependency(opItem, out var listenSlot, out var hasSlot))
+                                {
+                                    return new EditMutationUiResult(400, "invalid_listen_slot", $"op[{i}] configure_listen has unrecognized slot value.",
+                                        "Pass slot as 'A', 'B', 'C', 'D', 'local' (or 0, 1, 2, 3, -1).", false, false, curEpoch, new Dictionary<string, string>(), i, true);
+                                }
+                                var depPath = GetString(opItem, "path");
+                                if (!string.IsNullOrWhiteSpace(depPath))
+                                {
+                                    if (!hasSlot || listenSlot == Listen.Dependency.Local)
+                                    {
+                                        return new EditMutationUiResult(400, "invalid_listen_slot",
+                                            $"op[{i}] configure_listen requires a file slot ('A'..'D' or 0..3) when 'path' is provided.",
+                                            "Specify slot='A', 'B', 'C', or 'D' alongside path.", false, false, curEpoch, new Dictionary<string, string>(), i, true);
+                                    }
+                                    var pathCheck = _policy.CheckPathAgainstPolicy(depPath, forWrite: false);
+                                    if (!pathCheck.Allowed)
+                                    {
+                                        return new EditMutationUiResult(403, pathCheck.ErrorCode ?? "path_outside_trusted_roots",
+                                            pathCheck.Message ?? $"op[{i}] configure_listen path denied by policy.",
+                                            "Choose a path within configured trusted roots.", false, false, curEpoch, new Dictionary<string, string>(), i, true);
+                                    }
+                                }
+                                break;
+                            }
+                            case "configure_shout":
+                            {
+                                var target = GetString(opItem, "object_id");
+                                if (string.IsNullOrWhiteSpace(target))
+                                {
+                                    return new EditMutationUiResult(404, "object_not_found", $"op[{i}] configure_shout requires object_id.",
+                                        "Verify object_id via gh2_snapshot.", false, false, curEpoch, new Dictionary<string, string>(), i, true);
+                                }
+                                if (!tempIds.Contains(target))
+                                {
+                                    var existingObj = doc.Objects.Find(ParseGuidOrEmpty(target));
+                                    if (existingObj == null)
+                                    {
+                                        return new EditMutationUiResult(404, "object_not_found", $"op[{i}] configure_shout: object_id '{target}' not found.",
+                                            "Verify object_id via gh2_snapshot.", false, false, curEpoch, new Dictionary<string, string>(), i, true);
+                                    }
+                                    if (existingObj is not Shout)
+                                    {
+                                        return new EditMutationUiResult(400, "invalid_shout_target", $"op[{i}] configure_shout target '{target}' is not a Shout parameter.",
+                                            "Target a Grasshopper2.Parameters.Special.Shout object.", false, false, curEpoch, new Dictionary<string, string>(), i, true);
+                                    }
+                                }
+                                var streamPath = GetString(opItem, "stream_path");
+                                if (!string.IsNullOrWhiteSpace(streamPath))
+                                {
+                                    if (_policy.IsProtectedInternalWritePath(streamPath, out var reason))
+                                    {
+                                        return new EditMutationUiResult(403, "protected_internal_path",
+                                            reason ?? $"op[{i}] configure_shout stream_path targets a protected internal path.",
+                                            "Choose a stream_path outside Rook's internal GH2 data store.", false, false, curEpoch, new Dictionary<string, string>(), i, true);
+                                    }
+                                    var pathCheck = _policy.CheckPathAgainstPolicy(streamPath, forWrite: true);
+                                    if (!pathCheck.Allowed)
+                                    {
+                                        return new EditMutationUiResult(403, pathCheck.ErrorCode ?? "path_outside_trusted_roots",
+                                            pathCheck.Message ?? $"op[{i}] configure_shout stream_path denied by policy.",
+                                            "Choose a stream_path within configured trusted roots.", false, false, curEpoch, new Dictionary<string, string>(), i, true);
+                                    }
+                                }
+                                break;
+                            }
                             default:
                                 return new EditMutationUiResult(400, "unknown_edit_op", $"op[{i}] unsupported edit op '{kind}'.",
-                                    "Supported ops: add_object, remove_object, connect, disconnect, set_slider, rename, move, set_enabled.",
+                                    "Supported ops: add_object, remove_object, connect, disconnect, set_slider, rename, move, set_enabled, configure_listen, configure_shout.",
                                     false, false, curEpoch, new Dictionary<string, string>(), i, true);
                         }
                     }
@@ -1169,6 +1297,11 @@ namespace Rook.Gh2
                                         ?? throw new InvalidOperationException("Target is not a NumberSliderObject.");
                                     var priorValue = obj.InternalSlider.Values.Average;
                                     var nextValue = Convert.ToDecimal(GetDouble(opItem, "value")!.Value);
+                                    var lim = obj.InternalSlider.Limits;
+                                    if ((lim.HasLowerLimit && nextValue < lim.Lower) || (lim.HasUpperLimit && nextValue > lim.Upper))
+                                    {
+                                        throw new ArgumentOutOfRangeException("value", $"Slider value {nextValue} is outside [{lim.Lower}, {lim.Upper}].");
+                                    }
                                     rollbacks.Add(() => obj.InternalSlider.Values.Assign(priorValue));
                                     obj.InternalSlider.Values.Assign(nextValue);
                                     break;
@@ -1216,6 +1349,110 @@ namespace Rook.Gh2
                                         doc.Methods.DisableObjects(new[] { obj }, al);
                                     }
                                     rollbacks.Add(() => obj.Activity = priorActivity);
+                                    break;
+                                }
+
+                                case "configure_listen":
+                                {
+                                    var obj = ResolveObject(doc, GetString(opItem, "object_id")!, createdByTemp) as Listen
+                                        ?? throw new InvalidOperationException("Target is not a Listen parameter.");
+                                    var priorName = obj.UserName;
+                                    var priorIdx = obj.DependencyIndex;
+                                    var priorA = obj.DependencyA;
+                                    var priorB = obj.DependencyB;
+                                    var priorC = obj.DependencyC;
+                                    var priorD = obj.DependencyD;
+                                    rollbacks.Add(() =>
+                                    {
+                                        obj.UserName = priorName;
+                                        obj.DependencyIndex = priorIdx;
+                                        obj.DependencyA = priorA;
+                                        obj.DependencyB = priorB;
+                                        obj.DependencyC = priorC;
+                                        obj.DependencyD = priorD;
+                                        obj.Expire();
+                                    });
+
+                                    if (opItem.TryGetProperty("user_name", out _))
+                                    {
+                                        var ra = new RenameAction(obj);
+                                        al.Add(ra);
+                                        obj.UserName = GetString(opItem, "user_name") ?? "";
+                                    }
+
+                                    TryParseListenDependency(opItem, out var dep, out var hasSlot);
+                                    var depPath = GetString(opItem, "path");
+                                    if (!string.IsNullOrWhiteSpace(depPath))
+                                    {
+                                        var fullTarget = IoPath.GetFullPath(depPath);
+                                        var omitRel = GetBool(opItem, "omit_relative") ?? false;
+                                        var origin = omitRel
+                                            ? ""
+                                            : (GetString(opItem, "origin_path") ?? (doc.File.HasPath ? doc.File.Path : ""));
+                                        var paths = AbsRelPaths.FromAbsolute(fullTarget, origin);
+                                        switch (dep)
+                                        {
+                                            case Listen.Dependency.FileA: obj.DependencyA = paths; break;
+                                            case Listen.Dependency.FileB: obj.DependencyB = paths; break;
+                                            case Listen.Dependency.FileC: obj.DependencyC = paths; break;
+                                            case Listen.Dependency.FileD: obj.DependencyD = paths; break;
+                                        }
+                                        if (GetBool(opItem, "activate") ?? true)
+                                        {
+                                            obj.DependencyIndex = dep;
+                                        }
+                                    }
+                                    else if (hasSlot)
+                                    {
+                                        obj.DependencyIndex = dep;
+                                    }
+
+                                    obj.Expire();
+                                    break;
+                                }
+
+                                case "configure_shout":
+                                {
+                                    var obj = ResolveObject(doc, GetString(opItem, "object_id")!, createdByTemp) as Shout
+                                        ?? throw new InvalidOperationException("Target is not a Shout parameter.");
+                                    var priorName = obj.UserName;
+                                    var priorStreamData = obj.StreamData;
+                                    var priorStreamPath = obj.StreamPath;
+                                    var priorStreamBackup = obj.StreamBackup;
+                                    rollbacks.Add(() =>
+                                    {
+                                        obj.UserName = priorName;
+                                        obj.StreamData = priorStreamData;
+                                        obj.StreamPath = priorStreamPath;
+                                        obj.StreamBackup = priorStreamBackup;
+                                        obj.Expire();
+                                    });
+
+                                    if (opItem.TryGetProperty("user_name", out _))
+                                    {
+                                        var ra = new RenameAction(obj);
+                                        al.Add(ra);
+                                        obj.UserName = GetString(opItem, "user_name") ?? "";
+                                    }
+
+                                    var streamData = GetBool(opItem, "stream_data");
+                                    if (streamData.HasValue)
+                                    {
+                                        obj.StreamData = streamData.Value;
+                                    }
+
+                                    if (opItem.TryGetProperty("stream_path", out var spEl) && spEl.ValueKind == JsonValueKind.String)
+                                    {
+                                        obj.StreamPath = spEl.GetString() ?? "";
+                                    }
+
+                                    var streamBackup = GetBool(opItem, "stream_backup");
+                                    if (streamBackup.HasValue)
+                                    {
+                                        obj.StreamBackup = streamBackup.Value;
+                                    }
+
+                                    obj.Expire();
                                     break;
                                 }
                             }
@@ -1841,6 +2078,74 @@ namespace Rook.Gh2
                 return item;
             }
             return new { type = item.GetType().FullName, text = item.ToString() };
+        }
+
+        private static object? SerializeAbsRelPaths(AbsRelPaths? paths)
+        {
+            if (paths == null)
+            {
+                return null;
+            }
+            return new
+            {
+                absolute = paths.HasAbsolute ? paths.Absolute?.ToString() : null,
+                relative = paths.HasRelative ? paths.Relative?.ToString() : null,
+            };
+        }
+
+        private static bool TryParseListenDependency(JsonElement opItem, out Listen.Dependency dep, out bool hasSlot)
+        {
+            dep = Listen.Dependency.Local;
+            hasSlot = false;
+            if (!opItem.TryGetProperty("slot", out var slotEl) || slotEl.ValueKind == JsonValueKind.Null)
+            {
+                return true;
+            }
+
+            hasSlot = true;
+            if (slotEl.ValueKind == JsonValueKind.Number && slotEl.TryGetInt32(out var slotInt))
+            {
+                switch (slotInt)
+                {
+                    case 0: dep = Listen.Dependency.FileA; return true;
+                    case 1: dep = Listen.Dependency.FileB; return true;
+                    case 2: dep = Listen.Dependency.FileC; return true;
+                    case 3: dep = Listen.Dependency.FileD; return true;
+                    case -1: dep = Listen.Dependency.Local; return true;
+                    default: return false;
+                }
+            }
+
+            if (slotEl.ValueKind == JsonValueKind.String)
+            {
+                var raw = (slotEl.GetString() ?? "").Trim().ToLowerInvariant();
+                switch (raw)
+                {
+                    case "a":
+                    case "filea":
+                    case "0":
+                        dep = Listen.Dependency.FileA; return true;
+                    case "b":
+                    case "fileb":
+                    case "1":
+                        dep = Listen.Dependency.FileB; return true;
+                    case "c":
+                    case "filec":
+                    case "2":
+                        dep = Listen.Dependency.FileC; return true;
+                    case "d":
+                    case "filed":
+                    case "3":
+                        dep = Listen.Dependency.FileD; return true;
+                    case "local":
+                    case "-1":
+                        dep = Listen.Dependency.Local; return true;
+                    default:
+                        return false;
+                }
+            }
+
+            return false;
         }
 
         private static Guid ParseGuidOrEmpty(string? raw) => Guid.TryParse(raw, out var g) ? g : Guid.Empty;

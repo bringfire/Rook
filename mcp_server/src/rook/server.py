@@ -14108,7 +14108,7 @@ Exclusions: requires Rhino 9+; reflects the latest completed or faulted solve st
             name="gh2_edit",
             description="""Apply an atomic batch of edits to an open Grasshopper 2 document with explicit doc_identity + expected_epoch binding, compensating rollback on failure, Undo ActionList commit, and correlated async solve settlement.
 
-Supported ops: add_object (io_id, temp_id?, x?, y?, user_name?), remove_object (object_id), connect (source_object_id, source_param?, target_object_id, target_param?), disconnect, set_slider (object_id, value checked against [min, max]), rename (object_id, user_name), move (object_id, x, y), set_enabled (object_id, enabled).
+Supported ops: add_object (io_id, temp_id?, x?, y?, user_name?), remove_object (object_id), connect (source_object_id, source_param?, target_object_id, target_param?), disconnect, set_slider (object_id, value checked against [min, max]), rename (object_id, user_name), move (object_id, x, y), set_enabled (object_id, enabled), configure_listen (object_id, user_name?, slot?, path?, origin_path?, omit_relative?, activate?), configure_shout (object_id, user_name?, stream_data?, stream_path?, stream_backup?).
 
 Exclusions: requires Rhino 9+, explicit doc_identity, and matching expected_epoch; returns HTTP 504 with pollable operationId if solve exceeds timeout_ms.""",
             inputSchema={

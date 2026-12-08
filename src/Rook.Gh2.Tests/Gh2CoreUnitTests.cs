@@ -227,5 +227,15 @@ namespace Rook.Gh2.Tests
             Assert.Equal("unsupported_pin_access",
                 Gh2ScriptValidator.ValidatePinsAndBody("T", "a=1;", new[] { new ScriptPinSpec("x", "list") }, Array.Empty<ScriptPinSpec>()).ErrorCode);
         }
+
+        [Fact]
+        public void PolicyGuard_IsInnerDocumentPath_TreatsReaderEmptyRootDocAsOuter()
+        {
+            Assert.False(Gh2PolicyGuard.IsInnerDocumentPath(""));
+            Assert.False(Gh2PolicyGuard.IsInnerDocumentPath("/"));
+            Assert.False(Gh2PolicyGuard.IsInnerDocumentPath(null));
+            Assert.True(Gh2PolicyGuard.IsInnerDocumentPath("0"));
+            Assert.True(Gh2PolicyGuard.IsInnerDocumentPath("cluster/0"));
+        }
     }
 }

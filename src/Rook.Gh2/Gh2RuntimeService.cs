@@ -253,7 +253,9 @@ namespace Rook.Gh2
                             var isScript = typeFull.Contains("ScriptComponents.", StringComparison.OrdinalIgnoreCase);
                             var isAi = typeFull.Contains("AiComponent", StringComparison.OrdinalIgnoreCase) ||
                                        name.Equals("AI", StringComparison.OrdinalIgnoreCase);
-                            metaDict[proxy.Id] = new CatalogueTypeMetadata(name, pluginName, isAi, isScript);
+                            var isMcNeelType = proxy.Plugin == null ||
+                                (pluginsDict.TryGetValue(proxy.Plugin.Id, out var pDesc) && pDesc.IsMcNeel);
+                            metaDict[proxy.Id] = new CatalogueTypeMetadata(name, pluginName, isAi, isScript, isMcNeelType);
                         }
 
                         _csharpComponentType = ResolveCSharpComponentType();

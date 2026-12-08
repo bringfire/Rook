@@ -35,7 +35,8 @@ namespace Rook.Gh2
         string DisplayName,
         string? PluginName,
         bool IsAiComponent,
-        bool IsScript);
+        bool IsScript,
+        bool IsMcNeel = true);
 
     public sealed record PreOpenCheckOutcome(
         bool Allowed,
@@ -90,6 +91,13 @@ namespace Rook.Gh2
 
         public string ExaminedTableRevision => _table.Revision;
         public string LimitsRevision => _limits.Revision;
+
+        /// <summary>
+        /// Rook.Gh2.Reader emits "" for the top-level document and cluster paths for nested documents.
+        /// Treat "" and "/" (as well as null) as the outer top-level document, never an inner cluster document.
+        /// </summary>
+        public static bool IsInnerDocumentPath(string? docPath)
+            => !string.IsNullOrEmpty(docPath) && docPath != "/";
 
         public static string ResolveDefaultContractsDir()
         {
@@ -418,9 +426,7 @@ namespace Rook.Gh2
                                 aiComponents.Add($"{meta.DisplayName} ({typeGuid})");
                             }
 
-                            if (!string.IsNullOrWhiteSpace(meta.PluginName) &&
-                                !meta.PluginName.StartsWith("Grasshopper", StringComparison.OrdinalIgnoreCase) &&
-                                !meta.PluginName.StartsWith("G2", StringComparison.OrdinalIgnoreCase))
+                            if (!meta.IsMcNeel && !string.IsNullOrWhiteSpace(meta.PluginName))
                             {
                                 thirdParty.Add($"{meta.DisplayName} [{meta.PluginName}] ({typeGuid})");
                             }
@@ -438,8 +444,8 @@ namespace Rook.Gh2
 
                     foreach (var row in declaredEl.EnumerateArray())
                     {
-                        var docPath = row.TryGetProperty("doc", out var dpEl) ? dpEl.GetString() ?? "/" : "/";
-                        var isInnerDoc = docPath != "/";
+                        var docPath = row.TryGetProperty("doc", out var dpEl) ? dpEl.GetString() ?? "" : "";
+                        var isInnerDoc = IsInnerDocumentPath(docPath);
                         var rowCtx = isInnerDoc ? PredictionContext.InnerDocument : predictionCtx;
                         var kind = row.TryGetProperty("kind", out var kEl) ? kEl.GetString() ?? "" : "";
                         var typeIdStr = row.TryGetProperty("type_id", out var tidEl) ? tidEl.GetString() : null;
