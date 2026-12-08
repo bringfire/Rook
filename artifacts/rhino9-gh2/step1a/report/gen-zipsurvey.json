@@ -1,0 +1,3269 @@
+[
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\cluster-boundary\\cluster-boundary.ghz",
+  "size": 3636,
+  "sha256": "c2157487c02544cd70b10c9b860f1230c16e16dadac2ab2285275821ecec5760",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3544262496,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3101,
+    "uncompressed": 10281,
+    "crc32": 2926189338,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 186,
+    "uncompressed": 232,
+    "crc32": 3297595641,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08e9bc49aa0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\cluster-listen-file\\cluster-listen-file.ghz",
+  "size": 3157,
+  "sha256": "2493c3aa7892576940c380d6dad225ee1f13d54410812c496936cb34af043736",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2947526244,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 2636,
+    "uncompressed": 7868,
+    "crc32": 3621360424,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 172,
+    "uncompressed": 216,
+    "crc32": 4158042281,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08171183aa0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\cluster-listen-file\\p1.ghz",
+  "size": 3632,
+  "sha256": "69f81c84a15b681fbd2f2d40ef1f3a60c1477cfe7fa0979b87bc69306f8b706a",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3012174812,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3046,
+    "uncompressed": 7698,
+    "crc32": 1518746815,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb080eff6daa0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\cluster-nested\\cluster-nested.ghz",
+  "size": 4029,
+  "sha256": "eac29ad91c7841879e717fec04d7a1e47132ea1ffbaa04c727db6a991199edb3",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 649968510,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3494,
+    "uncompressed": 15180,
+    "crc32": 1160767341,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 186,
+    "uncompressed": 232,
+    "crc32": 3297595641,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08fc6fabaa0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\cluster-shared\\cluster-shared.ghz",
+  "size": 4060,
+  "sha256": "c133cc92d4f25210a182263b2a32ae4de297406b7d0b467794f029d8a40f2f87",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1992060800,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3525,
+    "uncompressed": 15518,
+    "crc32": 2983987174,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 186,
+    "uncompressed": 232,
+    "crc32": 3297595641,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08d0dfcdaa0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\cluster\\cluster.ghz",
+  "size": 3635,
+  "sha256": "8b16165f383c3f3f6868de748a35edd428aecb23c7d8e361b25bd3494cb5fffc",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 4131973829,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3100,
+    "uncompressed": 10281,
+    "crc32": 1064332644,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 186,
+    "uncompressed": 232,
+    "crc32": 3297595641,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08fc6b25aa0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\contents-all\\contents-all.ghz",
+  "size": 13831,
+  "sha256": "0d723c1c31231314ad390c59b91cbe11999565879e86c90a234030962940f42e",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3960917053,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3405,
+    "uncompressed": 11417,
+    "crc32": 1561986295,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 201,
+    "uncompressed": 248,
+    "crc32": 2630049880,
+    "method": 8
+   },
+   {
+    "name": "canvas.png",
+    "compressed": 9780,
+    "uncompressed": 10478,
+    "crc32": 1819506150,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08e94c12ab0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\contents-all\\p1.ghz",
+  "size": 3625,
+  "sha256": "45091299f67afb780619886190b71c792463c42e3a519aba53afe2655f27e0fd",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1656926289,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3039,
+    "uncompressed": 7690,
+    "crc32": 1495469601,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb088c75f2aa0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\contents-animations\\contents-animations.ghz",
+  "size": 420,
+  "sha256": "5cf90db336cfc23fa6fb7ee70bf7233908f546e70d95afb3c752185e531b4883",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2813945645,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 181,
+    "uncompressed": 261,
+    "crc32": 2732188901,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08af854dab0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\contents-animations\\p1.ghz",
+  "size": 3634,
+  "sha256": "8eacad26b8a13d5e8526db0c9fff62ee21d4c5b6c268fd8cf460749b2fc3aa6b",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 647145381,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3048,
+    "uncompressed": 7698,
+    "crc32": 3301733346,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08d0c43aab0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\contents-canvas\\contents-canvas.ghz",
+  "size": 10296,
+  "sha256": "af56f0adb42b06ca7b7c1d1ad7f8f1d330dc6f06d2d0f2a871b402f31fe12b91",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2043457022,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 181,
+    "uncompressed": 261,
+    "crc32": 2732188901,
+    "method": 8
+   },
+   {
+    "name": "canvas.png",
+    "compressed": 9780,
+    "uncompressed": 10478,
+    "crc32": 1819506150,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0811b188ab0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\contents-canvas\\p1.ghz",
+  "size": 3629,
+  "sha256": "0507eb8c6e5660bcdc71256cd87247e31fe440e12413909ed4bdbf08f33e1b83",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2677258884,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3043,
+    "uncompressed": 7694,
+    "crc32": 1036536585,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08bdf070ab0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\contents-customvalues\\contents-customvalues.ghz",
+  "size": 452,
+  "sha256": "eea705bfb97f29d280693fa4f08241a424f854d877a109fb5fdbadfb429dc4b3",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2018533159,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 213,
+    "uncompressed": 301,
+    "crc32": 3914777004,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb081f5bc5ab0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\contents-customvalues\\p1.ghz",
+  "size": 3635,
+  "sha256": "186974f974c432b79a5256ba42dd6c4891df73b452cc77d7826d9452011585e9",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 831491192,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3049,
+    "uncompressed": 7702,
+    "crc32": 4021655189,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb080fbab1ab0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\contents-minimal\\contents-minimal.ghz",
+  "size": 3941,
+  "sha256": "fb7cfe1ea17e2f49cb862c8fa184d61c29362eb9647c7f067e6852629706e64e",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3903152378,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3391,
+    "uncompressed": 11206,
+    "crc32": 2799362950,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 201,
+    "uncompressed": 248,
+    "crc32": 2630049880,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0895bfffab0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\contents-minimal\\p1.ghz",
+  "size": 3632,
+  "sha256": "11045115444948756f9e0c1b5e1c108b85fd88bc2e1f4aebd51fba01f879ab08",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 231894374,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3046,
+    "uncompressed": 7694,
+    "crc32": 3002944235,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08d062edab0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\contents-namedviews\\contents-namedviews.ghz",
+  "size": 420,
+  "sha256": "8c6fc944fc10ebe64739bd86020e635b823efd217a6de617543add0f222acae4",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2773509680,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 181,
+    "uncompressed": 261,
+    "crc32": 2732188901,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08b2363fac0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\contents-namedviews\\p1.ghz",
+  "size": 3635,
+  "sha256": "140553120aa08b392194c3e402dfb2080207ef47b5fb89d1f2a23291477e729c",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3526664988,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3049,
+    "uncompressed": 7698,
+    "crc32": 440442415,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb089f7d2aac0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\contents-objects\\contents-objects.ghz",
+  "size": 3636,
+  "sha256": "3c2110194147e516404115e8de63cbec42d216e684f4c31df9a3e12bbf66531f",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3196718112,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3397,
+    "uncompressed": 11381,
+    "crc32": 4095309352,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08a55278ac0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\contents-objects\\p1.ghz",
+  "size": 3631,
+  "sha256": "1a4d07ae8db1531f99392e9a386425647b7a1cbae778180a89b31218408a17f0",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2533486480,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3045,
+    "uncompressed": 7694,
+    "crc32": 3015001409,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08bb9a65ac0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\contents-plugins\\contents-plugins.ghz",
+  "size": 731,
+  "sha256": "0e69661e0de405a75cc2bef0f74a721e990964e363ae64069ca415c46a8f35c2",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3438483724,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 181,
+    "uncompressed": 261,
+    "crc32": 2732188901,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 201,
+    "uncompressed": 248,
+    "crc32": 2630049880,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08b763adac0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\contents-plugins\\p1.ghz",
+  "size": 3630,
+  "sha256": "05d1ebecc8427dc4b4250e7bfe7eaf9d3481e4c92f050ad09cf8a6ed3870fe18",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1910057529,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3044,
+    "uncompressed": 7694,
+    "crc32": 1117317522,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08110a9cac0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\contents-projection\\contents-projection.ghz",
+  "size": 420,
+  "sha256": "394b8886f5a0133f1fbc97ddb18b245104366b0849446c8201d9f3b7aa20679a",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 904400547,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 181,
+    "uncompressed": 261,
+    "crc32": 2732188901,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb088782ebac0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\contents-projection\\p1.ghz",
+  "size": 3634,
+  "sha256": "f5931c3286719a3ad9ae144f42fa8c2bd4809765710bc3a7eb7e1c1cae07f44b",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 451692150,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3048,
+    "uncompressed": 7698,
+    "crc32": 2084433148,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08d421d8ac0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\contents-selectedobjects\\contents-selectedobjects.ghz",
+  "size": 420,
+  "sha256": "cc90ce5cb020b5fc586dfc890567416481ff30f4b866e898c68ad7f49f12bf7f",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1753468381,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 181,
+    "uncompressed": 261,
+    "crc32": 2732188901,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08dc3425ad0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\contents-selectedobjects\\p1.ghz",
+  "size": 3638,
+  "sha256": "14c967130ba243abe00e8995575c1a4d0931f35da3d265781ca3547e0cda1552",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 420292041,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3052,
+    "uncompressed": 7706,
+    "crc32": 2461915705,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0853c411ad0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\contents-small\\contents-small.ghz",
+  "size": 3959,
+  "sha256": "764df8a02b3bcc31e1859829de48b21cf8dd7aa541e768793da41723da139042",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 4000878610,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3409,
+    "uncompressed": 11419,
+    "crc32": 2544952693,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 201,
+    "uncompressed": 248,
+    "crc32": 2630049880,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb080bb25ead0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\contents-small\\p1.ghz",
+  "size": 3621,
+  "sha256": "83cc2b951082e1f70f930eb1310b4f8819f88f8695dbfe3d7eb8e342f30a8658",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2702851493,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3035,
+    "uncompressed": 7690,
+    "crc32": 1115930197,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08ab6c49ad0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\contents-undo\\contents-undo.ghz",
+  "size": 420,
+  "sha256": "2dfde57aecbfa8a0c31542e61f393e05975ee1679a444148719b70889ad2262a",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1480505751,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 181,
+    "uncompressed": 261,
+    "crc32": 2732188901,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08799c98ad0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\contents-undo\\p1.ghz",
+  "size": 3629,
+  "sha256": "2be15771bc86115bd26a1c87ff53639aac1686d9f525415fbbbfe7a466f283c2",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 322472452,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3043,
+    "uncompressed": 7690,
+    "crc32": 2043787001,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb084c0286ad0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\contents-viewport\\contents-viewport.ghz",
+  "size": 420,
+  "sha256": "78ae6066895e515e65a456d5621a64ff34831ae9bfbf6e23702c7791350e2ff6",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3038195197,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 181,
+    "uncompressed": 261,
+    "crc32": 2732188901,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08b39ad3ad0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\contents-viewport\\p1.ghz",
+  "size": 3635,
+  "sha256": "43ca010dc34ada52a1183f3b6506522ef42492fa82623fbba31fe3a65006d84c",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1084173983,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3049,
+    "uncompressed": 7694,
+    "crc32": 2755506565,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb082accc0ad0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\dff-source-a\\dff-source-a.ghz",
+  "size": 1399,
+  "sha256": "2f11f69ba86aa4c866d0206c8ba44072ba77f3e16ec36ce0b6fd6a4f94857d52",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1761320342,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 891,
+    "uncompressed": 1284,
+    "crc32": 699824326,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 159,
+    "uncompressed": 200,
+    "crc32": 1062721564,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0828d4fead0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\dff-source-b\\dff-source-b.ghz",
+  "size": 1425,
+  "sha256": "0a1d754abc07dd1c022d883f01763978d9402d29d4508ee8b4715e088fbb7cc8",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1991424651,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 917,
+    "uncompressed": 1339,
+    "crc32": 2720083858,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 159,
+    "uncompressed": 200,
+    "crc32": 1062721564,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08d6152fae0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\dff-source-c\\dff-source-c.ghz",
+  "size": 1424,
+  "sha256": "3730bc28b48ebb5bb4d1afe7b9dd763374ffdd5b71675407d70fefd23e6f2c91",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1786380262,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 916,
+    "uncompressed": 1339,
+    "crc32": 1134083389,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 159,
+    "uncompressed": 200,
+    "crc32": 1062721564,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08610d6bae0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\dtf-target\\dtf-target.ghz",
+  "size": 2429,
+  "sha256": "7e028df7524c763366b164ef17305fd7499dbc83dd5b798fd655cba73b2d4d49",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 15978952,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 1908,
+    "uncompressed": 3806,
+    "crc32": 1772208767,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 172,
+    "uncompressed": 216,
+    "crc32": 527154906,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08d7c691ae0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\empty\\empty.ghz",
+  "size": 452,
+  "sha256": "80fc2ec7dca3de5f6cfe472e13f24469bd4f47fdec4ff41d85bf2b2861cdcd39",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3008400966,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 213,
+    "uncompressed": 301,
+    "crc32": 3914777004,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb084972b65cff48df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\image-file\\image-file.ghz",
+  "size": 1466,
+  "sha256": "6711581457ada022a3e098c9e20eecfcb11099bbb356a028a9aa4d2472e17c62",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3139175186,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 958,
+    "uncompressed": 1479,
+    "crc32": 4056292939,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 159,
+    "uncompressed": 200,
+    "crc32": 2507452887,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0824d5b5ae0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\listen-abs\\listen-abs.ghz",
+  "size": 1870,
+  "sha256": "3f0d9b20c740e1ce2ac1ba6495b65fbabc893a617d0aa7c9d0f7c9da47c5856a",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2174422030,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 1349,
+    "uncompressed": 2690,
+    "crc32": 1251666766,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 172,
+    "uncompressed": 216,
+    "crc32": 2547030553,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb083dfef1ae0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\listen-abs\\p1.ghz",
+  "size": 3621,
+  "sha256": "e7a45bb2e2363fa3da25144638754b941271146ac05f910a792f74f9ada8b35b",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 147856103,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3035,
+    "uncompressed": 7686,
+    "crc32": 1204054536,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb082ce6daae0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\listen-active-filea\\listen-active-filea.ghz",
+  "size": 1881,
+  "sha256": "6ea98fa11170f663d4eccfa765c082c1c36fe7b74c2720523e1d2f71073d9950",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1232266196,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 1360,
+    "uncompressed": 3030,
+    "crc32": 1766186524,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 172,
+    "uncompressed": 216,
+    "crc32": 2547030553,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb089df358af0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\listen-active-filea\\p1.ghz",
+  "size": 3631,
+  "sha256": "771dbb20c1e1168f1263a8460ea11621a3aebc403d5361da2b2842ce1671e913",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3346919346,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3045,
+    "uncompressed": 7698,
+    "crc32": 394991296,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08596012af0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\listen-active-filea\\p2.ghz",
+  "size": 3630,
+  "sha256": "116645a03d2b65daf50565c9d257be15addd028beb99cf2e68ffb28a691da66f",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2996079760,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3044,
+    "uncompressed": 7698,
+    "crc32": 2355148640,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb084c7424af0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\listen-active-filea\\p3.ghz",
+  "size": 3642,
+  "sha256": "ec44232d482018322603791c3f152ff8874e016c01cbb402e518147b11e1880f",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2081395056,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3056,
+    "uncompressed": 7698,
+    "crc32": 885784225,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08b95c37af0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\listen-active-filea\\p4.ghz",
+  "size": 3630,
+  "sha256": "1a26b983c82a0b2db0f919e82bc92dfc2331d969685549db8fe34a71c7e16abb",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3577450383,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3044,
+    "uncompressed": 7698,
+    "crc32": 2015140826,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08891a47af0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\listen-active-fileb\\listen-active-fileb.ghz",
+  "size": 1885,
+  "sha256": "0b7768063648e23a5dd45db69a703fee0592b35a177f707b08ace16e40059bef",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3798051774,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 1364,
+    "uncompressed": 3030,
+    "crc32": 1828677406,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 172,
+    "uncompressed": 216,
+    "crc32": 2547030553,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb083bf1caaf0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\listen-active-fileb\\p1.ghz",
+  "size": 3630,
+  "sha256": "f5e60f8b3e376fff765aa949832580c6af188b71f0a23cfe66dea0ba3817e5bb",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 837407087,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3044,
+    "uncompressed": 7698,
+    "crc32": 2194273703,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08355f7baf0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\listen-active-fileb\\p2.ghz",
+  "size": 3629,
+  "sha256": "c0f35202b9482f30f08b25d9e1123aaeef60a6bbdd1b66e3d94d949812dfdef9",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3757918197,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3043,
+    "uncompressed": 7698,
+    "crc32": 3710868689,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08633392af0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\listen-active-fileb\\p3.ghz",
+  "size": 3629,
+  "sha256": "70e324112db370246b5fd8b43387b81ede554ffab18148cea0499e753855ea71",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2046534405,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3043,
+    "uncompressed": 7698,
+    "crc32": 4060663548,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb085823a5af0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\listen-active-fileb\\p4.ghz",
+  "size": 3629,
+  "sha256": "fd93269f5dd06b0444d08be6043ed40502183f88081f7ec700e050d8baa9468c",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 557793059,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3043,
+    "uncompressed": 7698,
+    "crc32": 2734429859,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb085b7cb5af0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\listen-active-filec\\listen-active-filec.ghz",
+  "size": 1882,
+  "sha256": "300fa7f52799630684da71dd062e6837fde02c5e1300642f357423a3fb413493",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 291391482,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 1361,
+    "uncompressed": 3030,
+    "crc32": 1321429129,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 172,
+    "uncompressed": 216,
+    "crc32": 2547030553,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08fe3c3eb00249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\listen-active-filec\\p1.ghz",
+  "size": 3629,
+  "sha256": "ceb737a802c239267210b4ff917e280e402f37cd7842dbdb8ec8bfc5690d0ed0",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3065932557,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3043,
+    "uncompressed": 7698,
+    "crc32": 834861145,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08a316f1af0249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\listen-active-filec\\p2.ghz",
+  "size": 3630,
+  "sha256": "dccf07eefc5aa2aa811581ccf9d5a09116d014caef42362d7bbd9f971f010128",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 855556450,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3044,
+    "uncompressed": 7698,
+    "crc32": 1198968688,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0855e003b00249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\listen-active-filec\\p3.ghz",
+  "size": 3630,
+  "sha256": "0970658e4618cfb7da2185ec2576e216dca0f8f421c5956378ad5ad653b48ff1",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 456230914,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3044,
+    "uncompressed": 7698,
+    "crc32": 1148931157,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08b17619b00249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\listen-active-filec\\p4.ghz",
+  "size": 3630,
+  "sha256": "710b38b6aa379d693c697f200a213363684e9b983532f0bb38571c5e06cb23ed",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 4221559401,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3044,
+    "uncompressed": 7698,
+    "crc32": 3698094973,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0829b32ab00249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\listen-active-filed\\listen-active-filed.ghz",
+  "size": 1884,
+  "sha256": "721688e109fd78877fdf4902c7091f6d0e94d76a40a0e552f6037d4b1bdae3c9",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 33355015,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 1363,
+    "uncompressed": 3030,
+    "crc32": 1362452181,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 172,
+    "uncompressed": 216,
+    "crc32": 2547030553,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08105bb8b00249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\listen-active-filed\\p1.ghz",
+  "size": 3631,
+  "sha256": "df20e418c62dfb7e09aa22e0aa1bd1995a6513f5631e01d086233cebfdbcf85a",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1654486034,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3045,
+    "uncompressed": 7698,
+    "crc32": 2705978693,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb083e3664b00249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\listen-active-filed\\p2.ghz",
+  "size": 3631,
+  "sha256": "c213114565e41c276b1fe0e065c7d1a9f028532586741bcdcc670ea3926c5634",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1249472059,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3045,
+    "uncompressed": 7698,
+    "crc32": 548121677,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08bc7e76b00249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\listen-active-filed\\p3.ghz",
+  "size": 3630,
+  "sha256": "715a84e8ba5ff34c9864f316c0fd77a524788a666d0558f770406d79961fdaac",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3014746727,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3044,
+    "uncompressed": 7698,
+    "crc32": 831616677,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08c5d48bb00249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\listen-active-filed\\p4.ghz",
+  "size": 3631,
+  "sha256": "2f6addc23aa27c49fc189bb2664211c08cd7c8412fed2a8b80ed602a1b57e454",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3863220748,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3045,
+    "uncompressed": 7698,
+    "crc32": 3385324140,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb086069a4b00249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\listen-active-local\\listen-active-local.ghz",
+  "size": 1853,
+  "sha256": "7f747478adbb29addd92d00e469fabc3ef4fd3dd731ef128bdbfbbd4343d4b0c",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1972339382,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 1332,
+    "uncompressed": 2995,
+    "crc32": 3047117042,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 172,
+    "uncompressed": 216,
+    "crc32": 2547030553,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08576d25b10249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\listen-active-local\\p1.ghz",
+  "size": 3631,
+  "sha256": "f2282677522a4d309bdb3778179e1911ab03b4775a1f6a4bf8adcd6cba1d6526",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1959541142,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3045,
+    "uncompressed": 7698,
+    "crc32": 2173097967,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08dc5bddb00249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\listen-active-local\\p2.ghz",
+  "size": 3631,
+  "sha256": "b7b72a87563e54efb6a53a95517a86e899a2ea2ef69c709d721fc68625b52dca",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3582329641,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3045,
+    "uncompressed": 7698,
+    "crc32": 4216155055,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb081a43efb00249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\listen-active-local\\p3.ghz",
+  "size": 3632,
+  "sha256": "028db004a9d8f07ef80cd453ef272e8082725eebf82139e5ffafb938f0bfb2b8",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1501018468,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3046,
+    "uncompressed": 7698,
+    "crc32": 520049881,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb089cde02b10249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\listen-active-local\\p4.ghz",
+  "size": 3631,
+  "sha256": "384e40e8d5d5fd22ba40e6721071f7c76667177c3a713a8f2af26aa132aa543e",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3322355146,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3045,
+    "uncompressed": 7698,
+    "crc32": 922652361,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08819a13b10249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\listen-both-differ\\abs\\p1.ghz",
+  "size": 3635,
+  "sha256": "1586ae1b3d961a625dd983676866f0d1e695539c63aceef5b8990550c0887ab5",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 4078949320,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3049,
+    "uncompressed": 7702,
+    "crc32": 2989318838,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08b1d081b10249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\listen-both-differ\\listen-both-differ.ghz",
+  "size": 1849,
+  "sha256": "75d2ba6117bb32411e649b028abd71f2bf47b725456d3933b2563d8167b77f04",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 622608182,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 1328,
+    "uncompressed": 2622,
+    "crc32": 4030089953,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 172,
+    "uncompressed": 216,
+    "crc32": 2547030553,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb087edaa7b10249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\listen-both-differ\\p1.ghz",
+  "size": 3629,
+  "sha256": "57f78ab765fcb718bbebb6d4c9251b92db8009b2af79177cc88a656a12d77a6e",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1208255510,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3043,
+    "uncompressed": 7698,
+    "crc32": 704342045,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08bcb895b10249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\listen-both\\listen-both.ghz",
+  "size": 1836,
+  "sha256": "9fb4959c2829a0dd2193ba61bb8254558a0d02d62e5b8b108bab5f25de2b8f52",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 470913397,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 1315,
+    "uncompressed": 2611,
+    "crc32": 1678185442,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 172,
+    "uncompressed": 216,
+    "crc32": 2547030553,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb085a4f5fb10249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\listen-both\\p1.ghz",
+  "size": 3616,
+  "sha256": "b9132b59935b05633a153e7de9cd38e429762b56dd7634d4b0038c94bfc8eabd",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3948928915,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3030,
+    "uncompressed": 7686,
+    "crc32": 1866774620,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08322c4db10249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\listen-none\\listen-none.ghz",
+  "size": 1717,
+  "sha256": "dedf61039baa02671ba0eddd7ca323e7a27403249c65ad65761a02b989215fbc",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 788887579,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 1196,
+    "uncompressed": 2447,
+    "crc32": 3710844598,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 172,
+    "uncompressed": 216,
+    "crc32": 2547030553,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0815eaceb10249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\listen-rel\\listen-rel.ghz",
+  "size": 1751,
+  "sha256": "2a86105c83283be652e56472cbba717a7b7965c36e8aef66aee8727513b3fad5",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3009579000,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 1230,
+    "uncompressed": 2517,
+    "crc32": 1321344555,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 172,
+    "uncompressed": 216,
+    "crc32": 2547030553,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08ecc208b20249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\listen-rel\\p1.ghz",
+  "size": 3620,
+  "sha256": "aa6df34f3e64f037cd753268907da1f653e9efece059581a6588f454d6249020",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1924807244,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3034,
+    "uncompressed": 7686,
+    "crc32": 3790432339,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08d66ff2b10249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\listen-slot-a\\listen-slot-a.ghz",
+  "size": 1838,
+  "sha256": "fc0a5e9157023f8f2759610515f4101e67bbc668fb3a54d7fa71260262bdb123",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2966199673,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 1317,
+    "uncompressed": 2613,
+    "crc32": 40277904,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 172,
+    "uncompressed": 216,
+    "crc32": 2547030553,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08d4983eb20249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\listen-slot-a\\p1.ghz",
+  "size": 3624,
+  "sha256": "dd7814f28633b2411027e6b81e9ff1b30e841f6d6133dad7da7f92ac35503b1f",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3716079800,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3038,
+    "uncompressed": 7690,
+    "crc32": 3767587597,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb085eb02bb20249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\listen-slot-b\\listen-slot-b.ghz",
+  "size": 1857,
+  "sha256": "bb062ed0883df14963ce94dbec8415724e0af7a481af55428cc4d0e483e0c044",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3111438528,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 1336,
+    "uncompressed": 2613,
+    "crc32": 1964907107,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 172,
+    "uncompressed": 216,
+    "crc32": 2547030553,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08499f72b20249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\listen-slot-b\\p1.ghz",
+  "size": 3623,
+  "sha256": "1e978d3b87a681b9e557d3544d310e59b0cf20ebd273b49960088cc9ea468446",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 773199220,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3037,
+    "uncompressed": 7690,
+    "crc32": 901256106,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb086a8461b20249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\listen-slot-c\\listen-slot-c.ghz",
+  "size": 1856,
+  "sha256": "efac76870da507edbdc3e9b8ca2220ed71455385669b57f836a04d944d5f35bc",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2861310004,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 1335,
+    "uncompressed": 2613,
+    "crc32": 405693675,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 172,
+    "uncompressed": 216,
+    "crc32": 2547030553,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb083639a7b20249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\listen-slot-c\\p1.ghz",
+  "size": 3624,
+  "sha256": "58f238154c6af054a8023e540f651ae7f2d59c9cbdc43970e8ea0470f7c83122",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 4050848920,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3038,
+    "uncompressed": 7690,
+    "crc32": 2126852650,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb080bb296b20249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\listen-slot-d\\listen-slot-d.ghz",
+  "size": 1858,
+  "sha256": "0f63b5fd1aed699fe9a55abba1392af64bb8f06ac583d4c5ae5e7a05fdb11562",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 43424134,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 1337,
+    "uncompressed": 2613,
+    "crc32": 293168456,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 172,
+    "uncompressed": 216,
+    "crc32": 2547030553,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08f229d9b20249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\listen-slot-d\\p1.ghz",
+  "size": 3624,
+  "sha256": "c9d07903d3b597a67a949ddf306ba85a9e3e5b4eefe8988197e754e8693612c9",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1415318627,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3038,
+    "uncompressed": 7690,
+    "crc32": 4104034573,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb082ab3c8b20249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\manifest-current\\manifest-current.ghz",
+  "size": 2617,
+  "sha256": "92a81ddafd9317b33b135a605b30d764a0eb0073a2e6b464521262a8a3ecc905",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2994707316,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 2031,
+    "uncompressed": 5195,
+    "crc32": 3190060202,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 371,
+    "crc32": 813125365,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08251effb20249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\manifest-none\\manifest-none.ghz",
+  "size": 2363,
+  "sha256": "1c2465ad4853d5af50b0020f65a2f55766e20d5aeb7973d30b21aa84795f7ae6",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 585748320,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 2124,
+    "uncompressed": 5370,
+    "crc32": 2076063508,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb086b441fb30249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\nonascii\\ordner äö\\lieferant ü.ghz",
+  "size": 3664,
+  "sha256": "a4dcfd79db4d4f4f096cf748c3dc762c0db9d956dbc3ebe3d754b42e546686af",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3186286743,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3078,
+    "uncompressed": 7736,
+    "crc32": 2215056299,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08e38242b30249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\nonascii\\ordner äö\\ünïcödé 名前.ghz",
+  "size": 2398,
+  "sha256": "9ec404c189f8038366dd1508a1647449b6d854280a7a5127e18ceab82c3c1a03",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2310360431,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 1813,
+    "uncompressed": 4482,
+    "crc32": 2327123185,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 236,
+    "uncompressed": 371,
+    "crc32": 3499172427,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb082b7153b30249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\pair-named\\cons.ghz",
+  "size": 1845,
+  "sha256": "bb2cd7b48a43d5ef3186a8e54d2d0946ba08cae971ad41c2cc6d55a4baedbeba",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2404501667,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 1324,
+    "uncompressed": 2630,
+    "crc32": 937404473,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 172,
+    "uncompressed": 216,
+    "crc32": 2547030553,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08e0aeb272ff48df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\pair-named\\prov-v1.ghz",
+  "size": 3618,
+  "sha256": "baf63f1f3a6a3617628778529b716c09280c78c8e2ef557849d47d872868660a",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 427683429,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3032,
+    "uncompressed": 7694,
+    "crc32": 3595910967,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08a7c1a372ff48df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\pair\\cons.ghz",
+  "size": 1840,
+  "sha256": "f93713f60bfb5fa502ea9bdfc2a2adeb74567b4c3756a6a7b205ed6f8aede0a5",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 908536858,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 1319,
+    "uncompressed": 2624,
+    "crc32": 3093961384,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 172,
+    "uncompressed": 216,
+    "crc32": 2547030553,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb087a8a495dff48df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\pair\\prov-v1.ghz",
+  "size": 3614,
+  "sha256": "ad8f590dbd9f007524b6cb4d78db09d2d42f6f044bcc57047c325ad0a377047d",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3122000437,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3028,
+    "uncompressed": 7662,
+    "crc32": 1600795402,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 369,
+    "crc32": 724996944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0832543a5dff48df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\plain-variants\\plain-7a.ghz",
+  "size": 2744,
+  "sha256": "97439c51c0163b3c22f4ad5709a641654b4548c894a0a32f5b677b26e2418d70",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3869683442,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 2158,
+    "uncompressed": 5410,
+    "crc32": 441198787,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 371,
+    "crc32": 813125365,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08a8707c5dff48df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\plain-variants\\plain-7b.ghz",
+  "size": 2744,
+  "sha256": "80c24cc6e2958a50bc7341e5866b68012754fc4b25a44130d4ebef36c37a8b82",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1059627335,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 2158,
+    "uncompressed": 5410,
+    "crc32": 441198787,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 371,
+    "crc32": 813125365,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08cf907c5dff48df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\plain-variants\\plain-7c.ghz",
+  "size": 2744,
+  "sha256": "e654441ac4adea6c2483a3690d32c175853dd70fccafaa80b5a8364b1b0ef51f",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 4211460944,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 2158,
+    "uncompressed": 5410,
+    "crc32": 441198787,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 371,
+    "crc32": 813125365,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0842aa7c5dff48df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\plain-variants\\plain-8.ghz",
+  "size": 2746,
+  "sha256": "3c729c03ddf15924959996331bb90bf23866ba269a0516e0fe47ba1c1df8e4ee",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 4248766651,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 2160,
+    "uncompressed": 5410,
+    "crc32": 4151852480,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 371,
+    "crc32": 813125365,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb083d8f165eff48df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\plain\\plain.ghz",
+  "size": 2745,
+  "sha256": "3d9fee099ed6a71b09793187f2528b4a32a324369c536ad423114562eaec311a",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3437257465,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 2159,
+    "uncompressed": 5410,
+    "crc32": 2879915135,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 237,
+    "uncompressed": 371,
+    "crc32": 813125365,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb085949dc5cff48df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\shout-plain\\shout-plain.ghz",
+  "size": 2036,
+  "sha256": "15d10e1a3a41ccddebbc8f019a41ed2e91c14d4b487f066431eee20f1ecc05b9",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2207468974,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 1515,
+    "uncompressed": 3049,
+    "crc32": 3823304478,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 172,
+    "uncompressed": 216,
+    "crc32": 2949663306,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0840dd73b30249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\shout-stream-backup\\shout-stream-backup.ghz",
+  "size": 2217,
+  "sha256": "159e855157d4bd9abf6a4a2f7cd40bfe1c10a1e4bb48f7bd41c46b90b278ac95",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3465364643,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 1696,
+    "uncompressed": 3311,
+    "crc32": 2936369064,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 172,
+    "uncompressed": 216,
+    "crc32": 2949663306,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08b2c3b5b30249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\shout-stream\\shout-stream.ghz",
+  "size": 2214,
+  "sha256": "fd0ec07db9b88887aefb5c979bde2239594713b31c87bd92591e3b7968035590",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2179115333,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 1693,
+    "uncompressed": 3304,
+    "crc32": 557414127,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 172,
+    "uncompressed": 216,
+    "crc32": 2949663306,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08567994b30249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\vt-boolean\\vt-boolean.ghz",
+  "size": 1735,
+  "sha256": "ccbb7fc36e60893c38742b1d482a29514f824b2a5bf5a0d55d7cb86acafc6f8e",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2285985052,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 1227,
+    "uncompressed": 2085,
+    "crc32": 3067818909,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 159,
+    "uncompressed": 200,
+    "crc32": 852740240,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb082510dab30249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\vt-color\\vt-color.ghz",
+  "size": 1756,
+  "sha256": "3f0832857bf30c97473639b34181013116e3eadc9a5c00d0cae7fd652aa7760e",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1763813704,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 1248,
+    "uncompressed": 2104,
+    "crc32": 2865735823,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 159,
+    "uncompressed": 200,
+    "crc32": 852740240,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08b057fab30249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\vt-datetime\\vt-datetime.ghz",
+  "size": 1750,
+  "sha256": "1ca1094ce22dba3634191066d9a4d098d20cc9b2ef27a49e7ed060e6caee8590",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2743405441,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 1242,
+    "uncompressed": 2092,
+    "crc32": 1029909513,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 159,
+    "uncompressed": 200,
+    "crc32": 852740240,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08306e1ab40249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\vt-double\\vt-double.ghz",
+  "size": 1739,
+  "sha256": "8a8e80aa56480b84c14c820e223dfa78d8e6defee349bb0d1de2668affc2afc9",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 4060620511,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 1231,
+    "uncompressed": 2092,
+    "crc32": 1328785560,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 159,
+    "uncompressed": 200,
+    "crc32": 852740240,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0852b43bb40249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\vt-guid\\vt-guid.ghz",
+  "size": 1754,
+  "sha256": "9899643116fe5b56d33cbf593bb34950fcd5838cbabd47f22a526e7bb348ff76",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2355023133,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 1246,
+    "uncompressed": 2100,
+    "crc32": 2862608811,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 159,
+    "uncompressed": 200,
+    "crc32": 852740240,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08d3375eb40249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\vt-int32\\vt-int32.ghz",
+  "size": 1742,
+  "sha256": "7a8b2fe1fb2823e7b149a2f5ab0005a571bebda7f9a9016fef2c6df2c7b77094",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1532654495,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 1234,
+    "uncompressed": 2088,
+    "crc32": 691148722,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 159,
+    "uncompressed": 200,
+    "crc32": 852740240,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb087d6f85b40249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\vt-point\\vt-point.ghz",
+  "size": 1750,
+  "sha256": "ff034bc127b97588e72c14035a49a9027e51965bb0311889db335f0e9c17f9dc",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 956425262,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 1242,
+    "uncompressed": 2096,
+    "crc32": 2959792182,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 159,
+    "uncompressed": 200,
+    "crc32": 852740240,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb088c7ca5b40249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\vt-pointf\\vt-pointf.ghz",
+  "size": 1746,
+  "sha256": "e75d02b7ba6e795b11c3476f48647eea9632fc2f14d95a88495984d9378cc864",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2639054434,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 1238,
+    "uncompressed": 2096,
+    "crc32": 268638137,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 159,
+    "uncompressed": 200,
+    "crc32": 852740240,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08316cc6b40249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\vt-rectangle\\vt-rectangle.ghz",
+  "size": 1753,
+  "sha256": "02c23d01d816a6d71528fb2043c07f6cc850b70b2d5550740534c13e26c084e0",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 4226502744,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 1245,
+    "uncompressed": 2104,
+    "crc32": 4121354303,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 159,
+    "uncompressed": 200,
+    "crc32": 852740240,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb084a98e6b40249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\vt-rectanglef\\vt-rectanglef.ghz",
+  "size": 1757,
+  "sha256": "c12b2f3f9c87a41fed7b6852ff180a9145be33bf87fac1cfcdef9e0cb92fb665",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3673494524,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 1249,
+    "uncompressed": 2104,
+    "crc32": 212154122,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 159,
+    "uncompressed": 200,
+    "crc32": 852740240,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08b05e07b50249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\vt-size\\vt-size.ghz",
+  "size": 1751,
+  "sha256": "93a0f7bdc352cf16b5564b6db1beaf3617c4877e00f067ebeb3455345b0e39e0",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1482631547,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 1243,
+    "uncompressed": 2096,
+    "crc32": 2013759518,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 159,
+    "uncompressed": 200,
+    "crc32": 852740240,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08241e2cb50249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\vt-sizef\\vt-sizef.ghz",
+  "size": 1746,
+  "sha256": "8054100aa9ce767380234f48da1e36799859c6d2cb2ce1ed3bd23939e7c4a94f",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 236438501,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 1238,
+    "uncompressed": 2096,
+    "crc32": 2630153668,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 159,
+    "uncompressed": 200,
+    "crc32": 852740240,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08110a4cb50249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\vt-string\\vt-string.ghz",
+  "size": 1748,
+  "sha256": "e92fd8a4d8540be4a462c0db3fda17139c6dca7a63870c81aa15317ef2a9324e",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1624621212,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 1240,
+    "uncompressed": 2094,
+    "crc32": 1101066831,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 159,
+    "uncompressed": 200,
+    "crc32": 852740240,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08f6406cb50249df08"
+ },
+ {
+  "path": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\gen\\9.1.26315.13001\\vt-timespan\\vt-timespan.ghz",
+  "size": 1750,
+  "sha256": "3108a78dd5024b9efae85fe807400ccec009042a4e5fe2987888d7b018e0efb6",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1569016419,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 1242,
+    "uncompressed": 2092,
+    "crc32": 426659976,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 159,
+    "uncompressed": 200,
+    "crc32": 852740240,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0843cf8db50249df08"
+ }
+]

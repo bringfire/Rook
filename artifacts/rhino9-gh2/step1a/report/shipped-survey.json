@@ -1,0 +1,6953 @@
+[
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\AdjustSpace.ghz",
+  "size": 4301,
+  "sha256": "56dc847d7561413285bb5627fde259091013253074f3a778db81177203fb6ba6",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 626175440,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3688,
+    "uncompressed": 12314,
+    "crc32": 3822899288,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 264,
+    "uncompressed": 415,
+    "crc32": 2470499532,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb084e9c2426ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\AngleInDegrees.ghz",
+  "size": 3080,
+  "sha256": "93320bb5761670111c8c966825d6d00dee05b76a1f8ebb79a720ed73bd8cd1ec",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 4139760887,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 2473,
+    "uncompressed": 9408,
+    "crc32": 1734274488,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 258,
+    "uncompressed": 403,
+    "crc32": 1728625182,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb084e592626ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\AngularCoordinates.ghz",
+  "size": 4274,
+  "sha256": "20a8d84d8cd60ae34dd81dbc61a1759f424dc65584554215210e0c8e7dd1104b",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1261095029,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3639,
+    "uncompressed": 23549,
+    "crc32": 3476910316,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 286,
+    "uncompressed": 436,
+    "crc32": 4215789275,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0858992726ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\ArcFromTangents.ghz",
+  "size": 4135,
+  "sha256": "a7da01ff80e03a855d549fb1ebf41d9bd0ba2dbb0f6738f9576dc4f1ecd3978a",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3428752131,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3492,
+    "uncompressed": 17496,
+    "crc32": 3501335195,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 294,
+    "uncompressed": 546,
+    "crc32": 786939077,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08ca0d2826ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\ArchInRectangle.ghz",
+  "size": 5851,
+  "sha256": "cf316d58ce77593b9a585b6eb41654553111e88e663a174c92f755386d26f676",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 211980037,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 5211,
+    "uncompressed": 31796,
+    "crc32": 3406569973,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 291,
+    "uncompressed": 438,
+    "crc32": 261784282,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb088e0c2926ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\AssignDisplayDashes.ghz",
+  "size": 10845,
+  "sha256": "e803841ccb75edbcac35e82887f380b771c208070a92190504d5deeb1fdb6586",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3541075693,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 9942,
+    "uncompressed": 63991,
+    "crc32": 1367414941,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 554,
+    "uncompressed": 1246,
+    "crc32": 3124459419,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08f6972b26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\AssignDisplayStroke.ghz",
+  "size": 6906,
+  "sha256": "07bc556e88ebdf2cc9a9a05588b8571d0acdfdf055e39af609f1328027366972",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 204557755,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 6197,
+    "uncompressed": 34211,
+    "crc32": 409803913,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 360,
+    "uncompressed": 717,
+    "crc32": 2139497648,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb081c352c26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\AssignDisplaySymbol.ghz",
+  "size": 7311,
+  "sha256": "5de56de96de8331da283d6c0b71d6c874844db4a13f9ba5de6b29ba209b9127b",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 184800319,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 6508,
+    "uncompressed": 36543,
+    "crc32": 1244388707,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 454,
+    "uncompressed": 1026,
+    "crc32": 3192948473,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb089a623026ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\BarycentricCoordinates.ghz",
+  "size": 6624,
+  "sha256": "c6c33de1de4a83f8ae2655b6ca2d7b205629bb050b995af586601138fcbbbc67",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3315518877,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 6017,
+    "uncompressed": 75780,
+    "crc32": 44237701,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 258,
+    "uncompressed": 404,
+    "crc32": 279257199,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb089c783126ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\Bend.ghz",
+  "size": 8066,
+  "sha256": "4fd9e5ece4d7f58c5be86a5767eb7341d85e8959c3b0138f003b9616d353813e",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2443880865,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 7357,
+    "uncompressed": 47994,
+    "crc32": 823817272,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 360,
+    "uncompressed": 613,
+    "crc32": 2335895275,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0884173226ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\BendingPoints.ghz",
+  "size": 5845,
+  "sha256": "78544c438823318cc4cf76f32bf8781289ecfcdb61982cf55fd0ea952ddac143",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3736482167,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 5252,
+    "uncompressed": 31362,
+    "crc32": 2593758974,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 244,
+    "uncompressed": 390,
+    "crc32": 1806365144,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0868193326ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\BlendCurve.ghz",
+  "size": 8570,
+  "sha256": "3ebcc27f4327d0327d63776c28483766124b9fa8dd125ea12bee3ba32fadf830",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3671739412,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 7633,
+    "uncompressed": 48709,
+    "crc32": 1245449485,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 588,
+    "uncompressed": 1386,
+    "crc32": 565582155,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0886e63326ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\BlendCurveCustom.ghz",
+  "size": 6001,
+  "sha256": "06439500dee0355ddac4282a8bfd8124f7fd5f5694c0b870f1ca2adb529baea2",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2949219845,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 5239,
+    "uncompressed": 33880,
+    "crc32": 1247688842,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 413,
+    "uncompressed": 888,
+    "crc32": 1079862277,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0866603426ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\BlendThroughPoint.ghz",
+  "size": 5303,
+  "sha256": "f00d3d33c699aee29e9db696d5100028c6cb0976751f4d3f4f95cb8167e2f61d",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3872083430,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4652,
+    "uncompressed": 27353,
+    "crc32": 3486373620,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 302,
+    "uncompressed": 557,
+    "crc32": 2943542128,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08e8ba3426ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\BlurMesh.ghz",
+  "size": 6678,
+  "sha256": "9fbd9bcea1c39ea9295dab840274dde523791d8772fa3c506fdaa41d240263f8",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3646189847,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 5884,
+    "uncompressed": 38709,
+    "crc32": 2877936118,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 445,
+    "uncompressed": 924,
+    "crc32": 752708739,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08345caa52ab2fdf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\BlurNumbers.ghz",
+  "size": 10122,
+  "sha256": "9f55463ecce9d4559b6ff9e63a9467c9c5b3f229b189609870e9c376ba339302",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3109866320,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 9319,
+    "uncompressed": 71461,
+    "crc32": 1924838039,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 454,
+    "uncompressed": 829,
+    "crc32": 1912106025,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0806003626ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\BlurNumbersGraph.ghz",
+  "size": 4773,
+  "sha256": "848bd7b2042ae0c4d766a8c6550302b2e15b5989e664910a375decdb3bdbaf0e",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1814277572,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4155,
+    "uncompressed": 23917,
+    "crc32": 2564041069,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 269,
+    "uncompressed": 419,
+    "crc32": 2594146082,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0816db3626ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\BracketList.ghz",
+  "size": 3645,
+  "sha256": "cfb18c0e4d1e41397099a8e37004a6c2662a23aac51ee9d32b073b8b72e20646",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2857065933,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3023,
+    "uncompressed": 12232,
+    "crc32": 2105634568,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 273,
+    "uncompressed": 420,
+    "crc32": 3894247437,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08e8673726ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\CMYCube.ghz",
+  "size": 8079,
+  "sha256": "4db76b03a3426ebc3e1f8d8ae9bf2054349ffb827c1ecf964731e58e9d2c4a92",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3531700433,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 7216,
+    "uncompressed": 46762,
+    "crc32": 3235012199,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 514,
+    "uncompressed": 1095,
+    "crc32": 2776731794,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08c20ba891ae2fdf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\CartesianDistribution.ghz",
+  "size": 7027,
+  "sha256": "ba3fce5cb301c7543baad51f2158989b70c3c4dbb436bbaac577816260a4ed4a",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3056922291,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 6313,
+    "uncompressed": 42024,
+    "crc32": 3180503540,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 365,
+    "uncompressed": 729,
+    "crc32": 722151058,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08b2103826ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\ChainClusters.ghz",
+  "size": 5938,
+  "sha256": "29f961b0a55189087ee2edc363e8d8b4a1382d87fcebdc702565741b42695de0",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1298919003,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 5260,
+    "uncompressed": 31744,
+    "crc32": 2575091941,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 329,
+    "uncompressed": 579,
+    "crc32": 1635071619,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0804963826ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\Circle2Points.ghz",
+  "size": 3691,
+  "sha256": "3fb64dcf8252050ab4d3cbb4073d0a40bd09237764a9e2ef9c4c034b5c30951a",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1994347662,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3049,
+    "uncompressed": 14893,
+    "crc32": 3149905772,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 293,
+    "uncompressed": 546,
+    "crc32": 3685050656,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0894d83826ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\Circle2PointsInCircle.ghz",
+  "size": 4186,
+  "sha256": "7827529821d536a14388dde44113db5b47ad83449cdde77697bbb4989580bd55",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2301040901,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3564,
+    "uncompressed": 18684,
+    "crc32": 812081931,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 273,
+    "uncompressed": 422,
+    "crc32": 3135903354,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08b2143926ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\Circle3Points.ghz",
+  "size": 3647,
+  "sha256": "5de1607f0c6903f99a3075b953cd0e880bd558f6f3bda12609d0706ca2d73513",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 728234708,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3005,
+    "uncompressed": 16552,
+    "crc32": 2949535184,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 293,
+    "uncompressed": 546,
+    "crc32": 2921132889,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08884d3926ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\CircleExTangents.ghz",
+  "size": 3240,
+  "sha256": "9f80e46c6b47c860b5f61fb24ff412c33eec4f1e572f9dd9a4412fd2f4d79667",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2987698413,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 2646,
+    "uncompressed": 11564,
+    "crc32": 590116995,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 245,
+    "uncompressed": 390,
+    "crc32": 3205257620,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08ea813926ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\CircleExTangentsHull.ghz",
+  "size": 4248,
+  "sha256": "7d304a8446933caf5728f681ea1462db635c60b09ee4997e7c0ef5e0c8789a3d",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3436162878,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3588,
+    "uncompressed": 18046,
+    "crc32": 1111584735,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 311,
+    "uncompressed": 562,
+    "crc32": 2960183227,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb080c143a26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\CircleFromValue.ghz",
+  "size": 5946,
+  "sha256": "dc5f8256ee9d8583a58c67cc2d78f2c18ef240d762da491a82676965d7b0b72c",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3303783751,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 5195,
+    "uncompressed": 26290,
+    "crc32": 3960909736,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 402,
+    "uncompressed": 763,
+    "crc32": 4207240969,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0836763a26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\CircleInTangents.ghz",
+  "size": 3302,
+  "sha256": "addddd8d1c75f35ca3bbbce90302a847b5b867f641bc37bb6f382daf1b537c1e",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3167215678,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 2708,
+    "uncompressed": 11684,
+    "crc32": 2022220353,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 245,
+    "uncompressed": 390,
+    "crc32": 560091375,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08d6a83a26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\CircleNPoints.ghz",
+  "size": 4280,
+  "sha256": "9b00054b74eaca3d41c9829abcd564d1e50c4261e7e051d3711554fa08aeb0b0",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1047294055,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3640,
+    "uncompressed": 18470,
+    "crc32": 3380080767,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 291,
+    "uncompressed": 545,
+    "crc32": 1445621789,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08e4353b26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\CircleNormal.ghz",
+  "size": 3763,
+  "sha256": "b3c4e822c556bf121da4360285fb7d9e475ab7e1e5fbba1043a87fed6b5d695a",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1029828160,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3121,
+    "uncompressed": 15728,
+    "crc32": 2112080689,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 293,
+    "uncompressed": 546,
+    "crc32": 2020543535,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb083ee13a26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\CircleRadius.ghz",
+  "size": 3572,
+  "sha256": "4fb7c1410a4317e82ea6670b38c55555735b041af93260afc647469ce886c030",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 970690943,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 2943,
+    "uncompressed": 12199,
+    "crc32": 2166278878,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 280,
+    "uncompressed": 530,
+    "crc32": 322742631,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08ea663b26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\CircleRadius2.ghz",
+  "size": 4087,
+  "sha256": "4903ff2d926025e7686c283e36e17c2672175371f1bb75e8809b692a781f4504",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1331300396,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3444,
+    "uncompressed": 17626,
+    "crc32": 1171692445,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 294,
+    "uncompressed": 546,
+    "crc32": 4106058144,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08ceaa3b26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\CirclesOnDisc.ghz",
+  "size": 4632,
+  "sha256": "7729d7afbbcb6846ef32b258c56167566bdb90ea725769b2a383b7389250298a",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 769375011,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3980,
+    "uncompressed": 16400,
+    "crc32": 462118393,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 303,
+    "uncompressed": 558,
+    "crc32": 1680700637,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb080ede3b26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\CirclesOnSphere.ghz",
+  "size": 5393,
+  "sha256": "d8daa2a5b1bbf629343fc0d8653d588139d6cc086eee2ee95b0b18fd5704c6ab",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 4168406824,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4704,
+    "uncompressed": 23520,
+    "crc32": 845757748,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 340,
+    "uncompressed": 699,
+    "crc32": 1776044917,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08ca2b3c26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\CollideList.ghz",
+  "size": 7285,
+  "sha256": "7ef770fced673a9b9716930a898ea9ca532a7cc49b1cd570079cac79e144b101",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1804149324,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 6487,
+    "uncompressed": 40404,
+    "crc32": 1695926026,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 449,
+    "uncompressed": 1030,
+    "crc32": 525222336,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0886b03c26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\ColourDistance.ghz",
+  "size": 6424,
+  "sha256": "798392e840469112b5dd95b66fdecf86f7984df618a7f4d50265ab989fea5e04",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 87717865,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 5697,
+    "uncompressed": 33011,
+    "crc32": 7562241,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 378,
+    "uncompressed": 633,
+    "crc32": 2054868349,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08ee003e26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\ColourFromField.ghz",
+  "size": 9156,
+  "sha256": "9e22fa7ba10de167bb2c7f4e3f64a17f4e60b890c1a399785e19ec728b235625",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3515511438,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 8424,
+    "uncompressed": 46466,
+    "crc32": 4012371614,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 383,
+    "uncompressed": 744,
+    "crc32": 2666437319,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08f8d73e26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\ColourFromHsp.ghz",
+  "size": 12542,
+  "sha256": "aeeee85974e37058fbd749174cc03bae485bf854452dcda652930a4952df119a",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2965924170,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 11719,
+    "uncompressed": 81788,
+    "crc32": 3398795896,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 474,
+    "uncompressed": 1059,
+    "crc32": 1942970021,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb088e184026ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\ColourFromHsv.ghz",
+  "size": 12622,
+  "sha256": "c8fb822882361229d8e7bb161b1a7cf8482cbd499b7133b9ae026e45581b365c",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 347324497,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 11799,
+    "uncompressed": 81643,
+    "crc32": 1960021007,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 474,
+    "uncompressed": 1059,
+    "crc32": 799359304,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08fa094226ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\ColourFromLab.ghz",
+  "size": 13078,
+  "sha256": "7c721a8dc1b6d6f7176461d7229cc9a196275163ba32a4df3b2aeffa06b7ccc3",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1487195747,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 12256,
+    "uncompressed": 87270,
+    "crc32": 30128283,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 473,
+    "uncompressed": 1059,
+    "crc32": 2526304478,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0822854426ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\ColourFromRgb.ghz",
+  "size": 12226,
+  "sha256": "563b4e7fe9734ddbf96bfba86370081858af593918c4c76a0e02ead334670c6e",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 4265471016,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 11451,
+    "uncompressed": 79241,
+    "crc32": 3470753888,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 426,
+    "uncompressed": 904,
+    "crc32": 186519641,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0870ad4626ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\ColourFromXyz.ghz",
+  "size": 13133,
+  "sha256": "f4cb538d564f9374948fec3e0ddac95dfa0eab5c71b03e3f9e07490ebf381565",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3846345794,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 12310,
+    "uncompressed": 87282,
+    "crc32": 4121299889,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 474,
+    "uncompressed": 1059,
+    "crc32": 1194152797,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb088cc64826ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\ColourFromYxy.ghz",
+  "size": 8427,
+  "sha256": "068657a4927bfb05c6c81296be2ae9519f6d841f20f9695d52a5025ce73172d1",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2352697537,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 7554,
+    "uncompressed": 47499,
+    "crc32": 756903855,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 524,
+    "uncompressed": 1218,
+    "crc32": 4234432930,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb086ec04926ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\ColourToHsp.ghz",
+  "size": 3618,
+  "sha256": "4c34310fb3b72779c8d3418da74b17f0bb91bf67c8be7b08792563ec69c6f784",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 637186539,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 2987,
+    "uncompressed": 16093,
+    "crc32": 3823041553,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 282,
+    "uncompressed": 538,
+    "crc32": 838443688,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08766c4a26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\ColourToHsv.ghz",
+  "size": 3600,
+  "sha256": "4a986f43b31f9d5f1c19c45e0956335c9fe7f3df18cd061e58c3bb4f7dcf0cac",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2640010911,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 2969,
+    "uncompressed": 16080,
+    "crc32": 3918000350,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 282,
+    "uncompressed": 538,
+    "crc32": 3439623552,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0814fb4a26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\ColourToLab.ghz",
+  "size": 3692,
+  "sha256": "40cc873469ceee35856ad1a5fd54dba8ea23eecb58c5b8cec65fc1fa3a73ddcc",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2519195369,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3061,
+    "uncompressed": 16221,
+    "crc32": 381793723,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 282,
+    "uncompressed": 538,
+    "crc32": 700216245,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08828c4b26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\CompleteGraph.ghz",
+  "size": 5245,
+  "sha256": "2cfdfb01cc8f6fb982cbb2fac4a733dbff1b1d19f060fbb7185bc230c59d2427",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3962906731,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4575,
+    "uncompressed": 25235,
+    "crc32": 761618597,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 321,
+    "uncompressed": 686,
+    "crc32": 3385562836,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0846af3778272ddf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\ConnectCurves.ghz",
+  "size": 6469,
+  "sha256": "e0fe95f860c919b92ae876a2adaf2bd79d956e6ca8bf184e606ea967878cba4d",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2944767550,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 5702,
+    "uncompressed": 35388,
+    "crc32": 4213408741,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 418,
+    "uncompressed": 887,
+    "crc32": 2150154346,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb089e564c26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\ConstructCommonAngles.ghz",
+  "size": 3856,
+  "sha256": "55668a5ba6b8ca9e09dce2425180a23b672000c98ef2bebfe92d893800fdcbfc",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1005375983,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3212,
+    "uncompressed": 20164,
+    "crc32": 3995491147,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 295,
+    "uncompressed": 451,
+    "crc32": 2420039074,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0894ab4c26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\Cooling.ghz",
+  "size": 7421,
+  "sha256": "3ba2d61396c1c268b47fd7b79341e02ad7455a8509a72c23462586a964f44e33",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3893320166,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 6653,
+    "uncompressed": 42344,
+    "crc32": 3026924307,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 419,
+    "uncompressed": 1000,
+    "crc32": 1301314198,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0836084e26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\CreateMetaDatum.ghz",
+  "size": 4351,
+  "sha256": "29a5b51ffe1f29fd2032c6369e09793f26449a3ef45567fb229adc4a68c9e4fe",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 739608505,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3678,
+    "uncompressed": 19937,
+    "crc32": 131459514,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 324,
+    "uncompressed": 576,
+    "crc32": 1389512623,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08449f4e26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\CreateMetaFromInputs.ghz",
+  "size": 5223,
+  "sha256": "a201bf910ec57b34f04f54ecddf34b09a7033c7fa986625a9a82a8d00a283ca6",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2320862556,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4497,
+    "uncompressed": 27064,
+    "crc32": 3358476145,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 377,
+    "uncompressed": 732,
+    "crc32": 2325131930,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0812bc4f26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\CreateSet.ghz",
+  "size": 8774,
+  "sha256": "7dd455f73347b0c72309f76a081e6358517925e678e64fd43eb365e4828efff8",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3114102923,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 8017,
+    "uncompressed": 54177,
+    "crc32": 37699325,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 408,
+    "uncompressed": 881,
+    "crc32": 3634956044,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08b0fd5126ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\CurvatureGraph.ghz",
+  "size": 7587,
+  "sha256": "9f6b10f75e2e4a0ce5dfaf92845d37d9b21650b68705400356609944e199e032",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1058213913,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 6836,
+    "uncompressed": 45679,
+    "crc32": 2043704328,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 402,
+    "uncompressed": 871,
+    "crc32": 819349919,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08c2865226ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\CurvatureGraph1.ghz",
+  "size": 4250,
+  "sha256": "90a4cea435da17ef0d4a04c00486192995111d8f3af055237b3f73acb55dba90",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3871909533,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3614,
+    "uncompressed": 20926,
+    "crc32": 2744871989,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 287,
+    "uncompressed": 541,
+    "crc32": 2104011852,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb087a285326ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\CurveClosestPoints.ghz",
+  "size": 5687,
+  "sha256": "c9eebf0ff1b1a68f4b9869392b4794a75e2678363f33f34b3eb84daba4a6820f",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1174253748,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 5013,
+    "uncompressed": 28258,
+    "crc32": 1040836574,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 325,
+    "uncompressed": 578,
+    "crc32": 3671049501,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08fe805326ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\CurveCurvature.ghz",
+  "size": 8003,
+  "sha256": "049aef9415b7083308f1f9c03573639fe6710b677948c3b9040fcb071b2f5f0f",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 703817073,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 7174,
+    "uncompressed": 42599,
+    "crc32": 2372249541,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 480,
+    "uncompressed": 1058,
+    "crc32": 4099946126,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08a4395426ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\CurveEndPoints_large.ghz",
+  "size": 22495,
+  "sha256": "067b7b2fa2c8664ef7e8b79042824fca2ac222289aee0b864124ec244a7a7a89",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2101191584,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 21775,
+    "uncompressed": 52945,
+    "crc32": 429429521,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 371,
+    "uncompressed": 731,
+    "crc32": 43325857,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb083e625526ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\CurveEndTangents.ghz",
+  "size": 12229,
+  "sha256": "fe64d06c76772d0acaa1b45a17766c32ebfbb77a443caaff55211de885ab7ca7",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2029847445,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 11483,
+    "uncompressed": 46908,
+    "crc32": 2772484218,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 397,
+    "uncompressed": 873,
+    "crc32": 4252463063,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb086a675626ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\CurveFromAngle.ghz",
+  "size": 6297,
+  "sha256": "53097ed426ecfa88d3bf8a766976248b5fadc84c42f598845d57528e5f074d40",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1562933132,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 5704,
+    "uncompressed": 42414,
+    "crc32": 754853375,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 244,
+    "uncompressed": 390,
+    "crc32": 697698403,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0830f05726ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\CurveFromCurvature.ghz",
+  "size": 5798,
+  "sha256": "f6af4a52927fbb94f7c45a762b298b2dae54fd2e183b0bb93c78a401c9f0280b",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2001001892,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 5205,
+    "uncompressed": 39600,
+    "crc32": 3972914773,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 244,
+    "uncompressed": 390,
+    "crc32": 3083990998,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb081cb35826ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\CurveFromCurvature2.ghz",
+  "size": 6648,
+  "sha256": "315aefcbbd584cbca06ab007c8513b1a60a50c177ebcf08b6075cdff107e6ae8",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3478250523,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 5907,
+    "uncompressed": 38607,
+    "crc32": 2889302450,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 392,
+    "uncompressed": 868,
+    "crc32": 2469548012,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08aab55926ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\CurveOsculatingGraph.ghz",
+  "size": 6701,
+  "sha256": "171892a4e9b196c92fd5675a477c0e27b8af69e942f469832f97a54596e38b36",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2532703003,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 5914,
+    "uncompressed": 37154,
+    "crc32": 1098418466,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 438,
+    "uncompressed": 904,
+    "crc32": 3320882476,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08cc885a26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\CurveShapeDomains.ghz",
+  "size": 4992,
+  "sha256": "50a8f7e674f6024da20f703d2445bcdf7e1878012f113b8e4a4b0b4cbf649bf3",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1770602858,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4359,
+    "uncompressed": 23635,
+    "crc32": 355405952,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 284,
+    "uncompressed": 438,
+    "crc32": 3260815094,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb085e415b26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\CustomRectangleGrid.ghz",
+  "size": 5035,
+  "sha256": "7f198f795d348c54068ed6ae87662f27234baf0d2afbfe5453761ad8ff44bccb",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1518269114,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4377,
+    "uncompressed": 23822,
+    "crc32": 1996907026,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 309,
+    "uncompressed": 559,
+    "crc32": 3693291417,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08f244777c7c2fdf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\CyclePoints.ghz",
+  "size": 4736,
+  "sha256": "626acafcddcba93145dfb88c1859f4d3b7f204661473012d3fe4609e21e624af",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3599771493,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4088,
+    "uncompressed": 16499,
+    "crc32": 1750010781,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 299,
+    "uncompressed": 555,
+    "crc32": 2480366219,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0886095c26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\DensityClusters.ghz",
+  "size": 6690,
+  "sha256": "5e9fce07f0c96efc6c2bf2e82e684ae950cc5e9cf0aef0159c292f58f93582d1",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2453605004,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 5968,
+    "uncompressed": 39846,
+    "crc32": 890939663,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 373,
+    "uncompressed": 733,
+    "crc32": 3028323723,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0806a75c26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\DirichletTriangle.ghz",
+  "size": 6273,
+  "sha256": "d60049211b354393563eb5ff1a8f78cb743dd73385091375347035c8daf3c50d",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 4040282387,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 5590,
+    "uncompressed": 34853,
+    "crc32": 2375102901,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 334,
+    "uncompressed": 697,
+    "crc32": 1716510442,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0838885d26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\DisplayProperties.ghz",
+  "size": 4197,
+  "sha256": "769d197da76692ee005a37225722d31f74e1e8ae768e2a1435663b8d54c39393",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2911703871,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3554,
+    "uncompressed": 18158,
+    "crc32": 266237325,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 294,
+    "uncompressed": 543,
+    "crc32": 3233300463,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb089e3a5e26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\DisplayRuleDashes.ghz",
+  "size": 4688,
+  "sha256": "098e141a8cbaecb9a6da48aa3d6d44f6b0d28f1b470a832e1436e18952fb9af0",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1883109560,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3977,
+    "uncompressed": 21329,
+    "crc32": 2165316388,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 362,
+    "uncompressed": 718,
+    "crc32": 373476779,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08fedd5f26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\DisplayRuleStroke.ghz",
+  "size": 5760,
+  "sha256": "2d82768eb487a7f4d71ba5638b705633e88b0f6bd6504ef310128148fa150e27",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 781823697,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 5052,
+    "uncompressed": 31495,
+    "crc32": 3660508805,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 359,
+    "uncompressed": 717,
+    "crc32": 3694511838,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0840c17126ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\DisplayRuleTintGradient.ghz",
+  "size": 4176,
+  "sha256": "d8c024344f6964cae5ce4a46a74105ac84731917485e02879a18cc0e898cd3f9",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1077848456,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3524,
+    "uncompressed": 18268,
+    "crc32": 364785669,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 303,
+    "uncompressed": 559,
+    "crc32": 3062544064,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0836667226ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\DissectGradient.ghz",
+  "size": 5553,
+  "sha256": "5d6ad1e4b2ddd27c01144bea4ce28ed41e68d8e463f2b2fea2aecb8716006baa",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2885039744,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4922,
+    "uncompressed": 29074,
+    "crc32": 1546752529,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 282,
+    "uncompressed": 431,
+    "crc32": 1724741861,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb085a8c7326ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\DistanceMetric.ghz",
+  "size": 5314,
+  "sha256": "18f5a5b0e2912dfa140f587767de618e46a420d960b33e5bb2f6b3939c8bb0d8",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2726827528,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4608,
+    "uncompressed": 20576,
+    "crc32": 1273306863,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 357,
+    "uncompressed": 726,
+    "crc32": 2909887128,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb085e787426ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\ElevationDisplay.ghz",
+  "size": 6407,
+  "sha256": "790abda2257835ab3bfd32a4277db5e9f99c20d69ee8af2aeecda01c70703d66",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1379715614,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 5663,
+    "uncompressed": 39951,
+    "crc32": 4117440355,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 395,
+    "uncompressed": 867,
+    "crc32": 3341286981,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb082c277526ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\Emap.ghz",
+  "size": 3648,
+  "sha256": "307d9050fb579890ea02733b75e050be6696489d6c4fc90ffdf09d071fc554ed",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 457623382,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3024,
+    "uncompressed": 13589,
+    "crc32": 31181585,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 275,
+    "uncompressed": 527,
+    "crc32": 811922414,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb083e6f7526ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\EvaluateAtLength.ghz",
+  "size": 5962,
+  "sha256": "9917819e022c7d5d819c3cb5a0b3869fe59b63c27753f17b64dbf95e93719aae",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3604535805,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 5323,
+    "uncompressed": 27787,
+    "crc32": 535927844,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 290,
+    "uncompressed": 545,
+    "crc32": 3342894689,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0840c77526ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\EvaluateGradient.ghz",
+  "size": 3577,
+  "sha256": "eedbe358c5823cb7a89c60fc4ce291aa6a2a2a0f69847dc2a16133105effe5d6",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3528384413,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 2977,
+    "uncompressed": 12979,
+    "crc32": 626996033,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 251,
+    "uncompressed": 399,
+    "crc32": 1029456282,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08e2067626ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\EvaluateGradient2.ghz",
+  "size": 5753,
+  "sha256": "0046dfe9c7260aee18862c5662178c5ed2c6e316807bc779debae05478f55320",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 512124771,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4977,
+    "uncompressed": 27904,
+    "crc32": 3504629580,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 427,
+    "uncompressed": 900,
+    "crc32": 2156520125,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb086a6a7626ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\ExpandList.ghz",
+  "size": 3715,
+  "sha256": "efefed505c7e2de1157f1cf4577e52d407e090768b90cc3034029ece4a55d526",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1465708060,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3108,
+    "uncompressed": 11232,
+    "crc32": 3567020497,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 258,
+    "uncompressed": 404,
+    "crc32": 2369016244,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08b2a47626ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\ExplicitLine.ghz",
+  "size": 4699,
+  "sha256": "61a791c0caa75a377b102bce8d512b8e890f04b3bfb8fd30d6fb2e6ebe5e38e6",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1487858883,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4029,
+    "uncompressed": 20439,
+    "crc32": 4057782508,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 321,
+    "uncompressed": 573,
+    "crc32": 184383112,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08daa87726ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\FigurineMultiple.ghz",
+  "size": 4096,
+  "sha256": "ae1ab72fe6eb37585479591a797cec69002291432a3c218c99fac203d459fccb",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3936069771,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3495,
+    "uncompressed": 13120,
+    "crc32": 819145992,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 252,
+    "uncompressed": 399,
+    "crc32": 1072564745,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08b4197826ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\FigurineSingle.ghz",
+  "size": 3082,
+  "sha256": "ed8ba4c668ef9edb91eddaaf4a5d7a71e7151e1dbcbf280d4fd6c52b5697592a",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 499106657,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 2510,
+    "uncompressed": 8142,
+    "crc32": 1537553450,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 223,
+    "uncompressed": 367,
+    "crc32": 1843314925,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0804427826ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\FigurineStyling.ghz",
+  "size": 4519,
+  "sha256": "9ed501dafa613a8db887dac7ba04d230e10814384795b5cd5928ee1542eaf1da",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3143707714,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3886,
+    "uncompressed": 17520,
+    "crc32": 2262131298,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 284,
+    "uncompressed": 431,
+    "crc32": 2697643212,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08941f7926ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\FilletAll.ghz",
+  "size": 4298,
+  "sha256": "71f2e7502d264858327a4969e3fe42577e2c26d59e407f461f572bfd282c4b64",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3032603451,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3706,
+    "uncompressed": 20634,
+    "crc32": 3657401472,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 243,
+    "uncompressed": 390,
+    "crc32": 220070562,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08726e7926ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\FilletAlternate.ghz",
+  "size": 5761,
+  "sha256": "27c65386cc882107e2b854cfd8e488c984e782656d36290d972b3b221b4b30a3",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2468674185,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 5093,
+    "uncompressed": 36485,
+    "crc32": 101535448,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 319,
+    "uncompressed": 565,
+    "crc32": 2237518982,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb087ed07926ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\FilletCurve.ghz",
+  "size": 4853,
+  "sha256": "32d8b560ab1bcc91512279be4fe77551e479452177821640ca0657ef97911c8d",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3803078299,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4230,
+    "uncompressed": 26208,
+    "crc32": 2019408568,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 274,
+    "uncompressed": 422,
+    "crc32": 2926764721,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08881b7a26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\FindRoute.ghz",
+  "size": 8483,
+  "sha256": "9c79e2768bebede2f9d323be1978582a6ea0d8e596207987945b8963a0b16ad7",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 4076434542,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 7765,
+    "uncompressed": 57556,
+    "crc32": 1037629507,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 369,
+    "uncompressed": 733,
+    "crc32": 1695909661,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08d0271930972bdf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\FindRouteAnnulus.ghz",
+  "size": 8426,
+  "sha256": "29547ef28cdd01d1355dfcca4feedca72e2eab1df3cac67a9d3d0f24fb8f0012",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2351855023,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 7666,
+    "uncompressed": 53004,
+    "crc32": 3823542999,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 411,
+    "uncompressed": 886,
+    "crc32": 2078855180,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0852874cfbbb2bdf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\FindRouteNijmegen.ghz",
+  "size": 8455,
+  "sha256": "21fbacb22cb4ed7cfb112716d2db5a338eea5993a84b2aca5a0759b6f2305bfe",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2637413548,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 7740,
+    "uncompressed": 45199,
+    "crc32": 712784087,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 366,
+    "uncompressed": 734,
+    "crc32": 3078696921,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb086842fa4ab22fdf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\FlattenUnflatten.ghz",
+  "size": 4688,
+  "sha256": "b81e7d5e9a3d439d59646e8a044a935a2d3fc6d31491bf3102f90f9547d9b321",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 203004118,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4038,
+    "uncompressed": 20526,
+    "crc32": 2400674862,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 301,
+    "uncompressed": 452,
+    "crc32": 3628567508,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08de747a26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\FragmentList.ghz",
+  "size": 3994,
+  "sha256": "80ce46529680abb8db1cb95c4fc121c80c7c99dd186dcdde0044d8d39c6d678f",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 625027835,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3371,
+    "uncompressed": 15624,
+    "crc32": 897932300,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 274,
+    "uncompressed": 420,
+    "crc32": 126402258,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb088cad7a26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\FunctionFitGeneric.ghz",
+  "size": 11036,
+  "sha256": "1a057fb83644b7fbb75232ddbda17cb893f68d8369824fa29ecd000e691c1937",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2627432631,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 10346,
+    "uncompressed": 43941,
+    "crc32": 721839579,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 341,
+    "uncompressed": 602,
+    "crc32": 133368052,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb083ca77b26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\FunctionFitLogarithm.ghz",
+  "size": 7346,
+  "sha256": "8f050d9da4a9e49f1b6a0cd901fb58a6cdc0b2a2c2dd6b67a1a78d77c86e3810",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3543889577,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 6651,
+    "uncompressed": 29321,
+    "crc32": 1334691034,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 346,
+    "uncompressed": 710,
+    "crc32": 3414683345,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0886027c26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\GradientFromFunctions.ghz",
+  "size": 7217,
+  "sha256": "44eb10e739de493a65f0327ba6b2155f0232f37dce1c2ea9f670a94e0ddaafa3",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 4070336678,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 6557,
+    "uncompressed": 42835,
+    "crc32": 1967975040,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 311,
+    "uncompressed": 571,
+    "crc32": 1771151330,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08c4737c26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\GradientFromFunctions2.ghz",
+  "size": 5282,
+  "sha256": "4075429f130b0dd52c1fe990a46ae633d49ccb29c3e542cc4e02dc639bf21535",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3274779046,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4651,
+    "uncompressed": 24017,
+    "crc32": 387925568,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 282,
+    "uncompressed": 431,
+    "crc32": 1903222064,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0828c47c26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\GradientFromInterval.ghz",
+  "size": 3842,
+  "sha256": "b254b94c45d9c570e78e3cf0945c4d15846626bf3a28daef1221ec4b5e788281",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 10647312,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3242,
+    "uncompressed": 11607,
+    "crc32": 3477999842,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 251,
+    "uncompressed": 399,
+    "crc32": 764177193,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0858f87c26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\GradientFunctions.ghz",
+  "size": 5935,
+  "sha256": "f30e033329c09699416472b992c52a0d53b317368d777ef87f35d0ce05b57d4e",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 429638375,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 5307,
+    "uncompressed": 33877,
+    "crc32": 2247287036,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 279,
+    "uncompressed": 431,
+    "crc32": 977357816,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08524e7d26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\GradientSpace.ghz",
+  "size": 5332,
+  "sha256": "d29da283275001a2637361488beea2e56ae1e54194f236340c57129bd7ce5991",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3913517734,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4714,
+    "uncompressed": 23142,
+    "crc32": 3488182569,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 269,
+    "uncompressed": 415,
+    "crc32": 1080116329,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08a2947d26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\GraphColourEdges.ghz",
+  "size": 6704,
+  "sha256": "ecdbc988c4ab85f1649764cdf5574237fa126738f96626f2aafcf29ffe8dbe58",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1232434744,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 6032,
+    "uncompressed": 32806,
+    "crc32": 760026437,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 323,
+    "uncompressed": 575,
+    "crc32": 2424688599,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0802ea100a012edf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\GraphColourNodes.ghz",
+  "size": 9407,
+  "sha256": "fb8d0f2a5e6a0a87b6c9a9e5250500ad3dffbab893277f44f26e9e2d730e1b91",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1169555612,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 8687,
+    "uncompressed": 52917,
+    "crc32": 2594079246,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 371,
+    "uncompressed": 626,
+    "crc32": 3511330199,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb087ec71f1f012edf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\GraphFromAnnulus.ghz",
+  "size": 8079,
+  "sha256": "d762bbe580ad011715ac18c1ccdf948fca02c6fc03bcdbad91c3a175119266df",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1180820023,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 7321,
+    "uncompressed": 49058,
+    "crc32": 3264965795,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 409,
+    "uncompressed": 886,
+    "crc32": 2348713438,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08b2d87cc5312ddf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\GraphFromCurves.ghz",
+  "size": 8076,
+  "sha256": "7de5f6decd484006ba50713ed1783104c2cecbcf784fd8767c48a14207c648cc",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1758446947,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 7310,
+    "uncompressed": 53509,
+    "crc32": 4168268215,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 417,
+    "uncompressed": 769,
+    "crc32": 3865939904,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb080ad0ef3c952bdf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\GraphFromLines.ghz",
+  "size": 9345,
+  "sha256": "c1168d0d85cb3bb1dcc63e5eafb46ced40cfd5a1a5d8016518409bf44e114811",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1481930470,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 8550,
+    "uncompressed": 65074,
+    "crc32": 529896827,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 446,
+    "uncompressed": 921,
+    "crc32": 700759288,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08ac917d822a2ddf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\GraphHillHike.ghz",
+  "size": 10158,
+  "sha256": "14d4849f63a3f6947d6a707cb8e95637ed6bed5fa4da79e7c70edcf583c2ebd9",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2121617480,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 9371,
+    "uncompressed": 62592,
+    "crc32": 3045975556,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 438,
+    "uncompressed": 800,
+    "crc32": 2495908438,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08c457a1099f2fdf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\GridClusters.ghz",
+  "size": 5609,
+  "sha256": "e73fcf19734a15b77e5e5438f05b063614f809e3fbc8bc808e22bdad5a5a2dba",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 19118379,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4904,
+    "uncompressed": 32034,
+    "crc32": 3897229328,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 356,
+    "uncompressed": 717,
+    "crc32": 106473467,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08c65b7e26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\Group.ghz",
+  "size": 3293,
+  "sha256": "2290f1cc5e584e872688da20d6f4326f39080ace7e77f4ecbc97ca8aec477997",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1288069073,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 2813,
+    "uncompressed": 11650,
+    "crc32": 2039937678,
+    "method": 8
+   },
+   {
+    "name": "Plugins.txt",
+    "compressed": 143,
+    "uncompressed": 234,
+    "crc32": 3945619482,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "01000000006b7aa403000076178adcd508ed97b42213a2da08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\GroupsAndPins.ghz",
+  "size": 4193,
+  "sha256": "be9c5759d23ebd3521c20caa931ddad952f237e18787e943ee1fdcdefcb1879d",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 4220538995,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3322,
+    "uncompressed": 21135,
+    "crc32": 2110595924,
+    "method": 8
+   },
+   {
+    "name": "Notes.txt",
+    "compressed": 174,
+    "uncompressed": 299,
+    "crc32": 3769195713,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 254,
+    "uncompressed": 401,
+    "crc32": 2433284549,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08f0ee7f26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\InsertIntoListMultiple.ghz",
+  "size": 3920,
+  "sha256": "1f7854f876da3da448c34d85792bb1398020c634ee44b09d793f14bcd03aa312",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1342404660,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3297,
+    "uncompressed": 18525,
+    "crc32": 3517890310,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 274,
+    "uncompressed": 420,
+    "crc32": 3185767947,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb089c388026ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\InsertIntoListSimple.ghz",
+  "size": 3571,
+  "sha256": "bd0be56bce45715962db08650246daa8cb7ffe05b39842a828acdcd043f11ab4",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3394136540,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 2948,
+    "uncompressed": 11699,
+    "crc32": 4065778410,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 274,
+    "uncompressed": 420,
+    "crc32": 761633162,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08386a8026ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\Integer.ghz",
+  "size": 2146,
+  "sha256": "205009252c130e1932e8979fe4dad74c0b24823a49ac45a67f2a3025be00d869",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1663557565,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 1440,
+    "uncompressed": 4913,
+    "crc32": 215781926,
+    "method": 8
+   },
+   {
+    "name": "Notes.txt",
+    "compressed": 93,
+    "uncompressed": 111,
+    "crc32": 785351498,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 170,
+    "uncompressed": 216,
+    "crc32": 44990529,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb082c8f8026ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\Isovist3DField.ghz",
+  "size": 7331,
+  "sha256": "2a7896cd22a1de749c77af8641b6cce33a5140ef709f229e8780d8cd5a7e4c4c",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2402912765,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 6627,
+    "uncompressed": 35152,
+    "crc32": 2185652581,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 355,
+    "uncompressed": 716,
+    "crc32": 3909962815,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08dc018126ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\IsovistDirection.ghz",
+  "size": 7718,
+  "sha256": "3e70f00efefb079720fe48d07def0480a5400ca7f94ef932094857817b4e4341",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 965046561,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 6892,
+    "uncompressed": 41375,
+    "crc32": 527919752,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 477,
+    "uncompressed": 1058,
+    "crc32": 1835140823,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb082a778126ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\IsovistRay.ghz",
+  "size": 7077,
+  "sha256": "14f5ec9474b720d5c967bb46773a85a5b430e0def0db113720253c0b4af60dcb",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2967116079,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 6324,
+    "uncompressed": 36046,
+    "crc32": 2021876657,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 404,
+    "uncompressed": 763,
+    "crc32": 3569999137,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08b63f8226ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\KMeansClusters.ghz",
+  "size": 5957,
+  "sha256": "862e830c408d0655913fb8d2e46796b6af21d052e04ae90450f214b282601614",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1208324282,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 5252,
+    "uncompressed": 33872,
+    "crc32": 4225555089,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 356,
+    "uncompressed": 717,
+    "crc32": 3368384214,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0834b28226ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\Line2Planes.ghz",
+  "size": 4600,
+  "sha256": "a9913272675cbfae8421a76ee324c8f89153b98af4d8f852199f7cf524b7f6c6",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 91224733,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3921,
+    "uncompressed": 20871,
+    "crc32": 2152567138,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 330,
+    "uncompressed": 578,
+    "crc32": 2354016563,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb081eff8226ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\Line2Points.ghz",
+  "size": 3516,
+  "sha256": "977479664a4887319cab41a36092bb186534628d95b94de0525858a08c582d3c",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3570541981,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 2874,
+    "uncompressed": 14425,
+    "crc32": 77252266,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 293,
+    "uncompressed": 546,
+    "crc32": 4279916835,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0846318326ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\LineBetweenSpheres.ghz",
+  "size": 5761,
+  "sha256": "01abeb214d337fa408078feb7d584cfb927ee51ad6b8a0bccfb58e92f7db9cb2",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3295853356,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 5044,
+    "uncompressed": 27111,
+    "crc32": 2951727198,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 368,
+    "uncompressed": 738,
+    "crc32": 3057024502,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08ca7f8326ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\LineCuePlanes.ghz",
+  "size": 3771,
+  "sha256": "8eaae44690caffcd5670b7aabae15dd9e61f3148e3ec8fcc8c1fdf541adb6a1a",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 204963260,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3126,
+    "uncompressed": 15302,
+    "crc32": 454523061,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 296,
+    "uncompressed": 549,
+    "crc32": 995210110,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08c0b68326ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\LineCuePoints.ghz",
+  "size": 5007,
+  "sha256": "0489595845dbf260d99c547867253fa71d143464d573d7179bd6822c487bc331",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1999640907,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4311,
+    "uncompressed": 24041,
+    "crc32": 3939828853,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 347,
+    "uncompressed": 597,
+    "crc32": 118851102,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0820018426ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\LineImplicit.ghz",
+  "size": 4780,
+  "sha256": "5fd90cfcb75726602488ab020d865f5abe2d5aafc8bf59e8cbda7f03f1923703",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2254435410,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4109,
+    "uncompressed": 23078,
+    "crc32": 3131847350,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 322,
+    "uncompressed": 573,
+    "crc32": 1889661060,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb084a458426ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\LineIntoCloud.ghz",
+  "size": 5225,
+  "sha256": "35a6cd63106c6ef05fb95cc8db6d218de3b8f6fe56026d725aa41a51444d9cf2",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2594410219,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4550,
+    "uncompressed": 25186,
+    "crc32": 3806915185,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 326,
+    "uncompressed": 578,
+    "crc32": 1510987013,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08c28b8426ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\LineNPoints.ghz",
+  "size": 3869,
+  "sha256": "663dd74650182de489b2460a97f6c4c13e69a21f048aa882f4291e87beee6450",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 4054930219,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3230,
+    "uncompressed": 12937,
+    "crc32": 2109776729,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 290,
+    "uncompressed": 545,
+    "crc32": 2232488219,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb086c098526ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\LineNPointsField.ghz",
+  "size": 4844,
+  "sha256": "8333c801dfbcf806d3718a7f667c80a2fd2aed90aafa5fe8f583fefb90121991",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1955170377,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4149,
+    "uncompressed": 24063,
+    "crc32": 2853724525,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 346,
+    "uncompressed": 705,
+    "crc32": 2251431032,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08e04e8526ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\LineSpan.ghz",
+  "size": 3819,
+  "sha256": "308d247b4a3e6bcbefb59bd244375cbf15561269f8962c1c57279715a94ca9f8",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2983615281,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3209,
+    "uncompressed": 13250,
+    "crc32": 1223696350,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 261,
+    "uncompressed": 406,
+    "crc32": 3894336692,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0882b68526ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\LineThroughSphere.ghz",
+  "size": 3224,
+  "sha256": "ca943647fc0da76664615033295f7c7ef5de85768f654516ae89370045856401",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3411924613,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 2602,
+    "uncompressed": 10679,
+    "crc32": 1347350845,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 273,
+    "uncompressed": 534,
+    "crc32": 154721407,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08a8e58526ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\LinesFromFibonacci.ghz",
+  "size": 3843,
+  "sha256": "0cb2bed96e7ab863575a9e30678178874663ceb28213fb8988169b9c87275cf1",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1220612407,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3201,
+    "uncompressed": 17066,
+    "crc32": 3622885572,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 293,
+    "uncompressed": 546,
+    "crc32": 3453030496,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0830818526ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\LocusFromUV.ghz",
+  "size": 4668,
+  "sha256": "1e07e23755ca961172adefaf88c1efaa255cd47f9017e25e74a2892fd32b2b31",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2371314874,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4013,
+    "uncompressed": 19004,
+    "crc32": 915354417,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 306,
+    "uncompressed": 456,
+    "crc32": 4067846613,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08020d8726ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\LongestList.ghz",
+  "size": 4122,
+  "sha256": "967d1760b80baf9d64491b63143defa33293b47f975aece54cdab1fb4c8dafcf",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3862118161,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3486,
+    "uncompressed": 17229,
+    "crc32": 2707663475,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 287,
+    "uncompressed": 436,
+    "crc32": 2333195296,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb085c718726ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\LoopRepeatPin.ghz",
+  "size": 7688,
+  "sha256": "0431b652b177169d1d963b247e9629406a00e5eeefffdaf119cc9f5538d8062d",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1380148356,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 7052,
+    "uncompressed": 44396,
+    "crc32": 2578682428,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 287,
+    "uncompressed": 438,
+    "crc32": 1508152099,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb084ab98826ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\MeshColoursFromField.ghz",
+  "size": 5898,
+  "sha256": "6ea62b8662527fc8d970980c3cf5391cfcbf3085a16795871e970c1f8f89a8fa",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2995476347,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 5224,
+    "uncompressed": 30821,
+    "crc32": 4289675220,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 325,
+    "uncompressed": 577,
+    "crc32": 858853889,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb087ccd7818b32fdf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\MeshColoursFromNumbers.ghz",
+  "size": 7210,
+  "sha256": "5962449bcd4b5eee985d4a2d73a8a8c7e90930e4ced6b9514cd1416656050ac8",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3133607341,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 6443,
+    "uncompressed": 38173,
+    "crc32": 4019147186,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 418,
+    "uncompressed": 892,
+    "crc32": 2829419894,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb089a4b5056b12fdf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\MeshFromBox.ghz",
+  "size": 5112,
+  "sha256": "4f6e6bedc4279d5dfae94ec86ec5800cc70ba587a02b18ff480d65f0bf5e2358",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2027259358,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4422,
+    "uncompressed": 31857,
+    "crc32": 399745880,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 341,
+    "uncompressed": 704,
+    "crc32": 2855325650,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08cc13e2868b2fdf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\MeshFromFacetCount.ghz",
+  "size": 6647,
+  "sha256": "97b0da208a8aa3ef436dc05ad1c2d77c09a2fbe541ba3b438844e890ae51babf",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 4018146195,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 5904,
+    "uncompressed": 35632,
+    "crc32": 2550667079,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 394,
+    "uncompressed": 765,
+    "crc32": 3515036703,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08a4e85c978f2fdf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\MeshFromRectangle.ghz",
+  "size": 4387,
+  "sha256": "a402976847193123062617d69c12569cadadac8352fb5df58ee3574abe618fa2",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2192368879,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3705,
+    "uncompressed": 20541,
+    "crc32": 2820376391,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 333,
+    "uncompressed": 688,
+    "crc32": 818892605,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0894aec30d8e2fdf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\MeshFromSphere.ghz",
+  "size": 6308,
+  "sha256": "8788544da30b0b6509c22f8ff83f4023014c158071dda248f010adb5e9d9fd0a",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1019803535,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 5582,
+    "uncompressed": 36266,
+    "crc32": 3332173890,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 377,
+    "uncompressed": 732,
+    "crc32": 2193053751,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08de8ce1899e2fdf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\MeshFromSphereQuad.ghz",
+  "size": 5094,
+  "sha256": "65bff718765f067978e5ee175acf5005ddd92afd9f900359aa95ea1559cf0034",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3169325907,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4452,
+    "uncompressed": 23190,
+    "crc32": 701205931,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 293,
+    "uncompressed": 549,
+    "crc32": 990475208,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb088cac590c952fdf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\MeshFromSphereTriangle.ghz",
+  "size": 5113,
+  "sha256": "e87d4669e4e196c839fa81756f10a0f792e3d4d18861b5b150c5c1e25a7c17d9",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3508248680,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4471,
+    "uncompressed": 23199,
+    "crc32": 4148527058,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 293,
+    "uncompressed": 549,
+    "crc32": 3968168678,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb082679348c972fdf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\MeshFromTriangle.ghz",
+  "size": 6148,
+  "sha256": "849156993448056d058c9408d0235cae043759d7b02295ac992cda9a8e2451bb",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1564579345,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 5392,
+    "uncompressed": 31046,
+    "crc32": 2761434761,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 407,
+    "uncompressed": 875,
+    "crc32": 2042987709,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0830804dfa902fdf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\MeshNormalImmutabilityViolation.ghz",
+  "size": 2919,
+  "sha256": "f7a1116e025a25cdc331a1fa5a4820035c753326f915489a52f2fe077c841e66",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2323105655,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 2387,
+    "uncompressed": 8408,
+    "crc32": 2433492207,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 183,
+    "uncompressed": 248,
+    "crc32": 302214985,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb080efa8826ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\MeshStackImmutabilityViolation.ghz",
+  "size": 3020,
+  "sha256": "f29118d155dd08a41af669788e11036023e3bb58cb0efd5591c6b8f85924e1cb",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2835510041,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 2443,
+    "uncompressed": 10856,
+    "crc32": 236328463,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 228,
+    "uncompressed": 373,
+    "crc32": 1506394260,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb080a268926ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\MeshTorus.ghz",
+  "size": 4382,
+  "sha256": "80544228dba3f135ecb3e7aecb758f739e002815e73853396b0c4dc45f3902e9",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1494513947,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3745,
+    "uncompressed": 21027,
+    "crc32": 2918042251,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 288,
+    "uncompressed": 540,
+    "crc32": 2013506480,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0814443aec912fdf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\MeshTorusTwist.ghz",
+  "size": 8966,
+  "sha256": "f53f07b7f954adaa0ab6e40b45236729314e95fa316ff0f5f7e8793e8451dc43",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3698698009,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 8315,
+    "uncompressed": 60766,
+    "crc32": 135818009,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 302,
+    "uncompressed": 565,
+    "crc32": 583582306,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08980686f8932fdf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\MetaDataBulkAssign.ghz",
+  "size": 9595,
+  "sha256": "15c789b5693e576050dba183dc25b4ffbc7f2af28bbe26a1eb119125c2fd9a0e",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1401980663,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 8779,
+    "uncompressed": 70926,
+    "crc32": 3668811907,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 467,
+    "uncompressed": 1044,
+    "crc32": 1315497116,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08946d8a26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\MetaDataCreateDisplayColour.ghz",
+  "size": 6408,
+  "sha256": "0804a811f9edc5586d33b67f8a816a70ee1a7e17b3bb723afe179dea124187d0",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2500085679,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 5619,
+    "uncompressed": 32318,
+    "crc32": 1933357483,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 440,
+    "uncompressed": 914,
+    "crc32": 1864806461,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0842468b26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\MetaDataDashesFromLength.ghz",
+  "size": 5712,
+  "sha256": "014f5fb2ba488764bebb2dbccd64a75d81ac4ed3ac3de4046fe678405bdb022a",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 841646637,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4916,
+    "uncompressed": 30893,
+    "crc32": 3071998477,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 447,
+    "uncompressed": 1027,
+    "crc32": 3364665169,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08000f8c26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\MetaDataDots.ghz",
+  "size": 4334,
+  "sha256": "cc5cda48527a0c6a19f251f34e36e1da6ed2bb1e6dea2bba3ad4bddbe3670963",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3345346692,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3699,
+    "uncompressed": 19505,
+    "crc32": 697177101,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 286,
+    "uncompressed": 539,
+    "crc32": 3940445342,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08fcd08c26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\MetaDataFiltering.ghz",
+  "size": 6259,
+  "sha256": "258d12f7f4fef7275090a7ffba638c66a6719d2676a4dd36f81a95491a319fe5",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 37572350,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 5529,
+    "uncompressed": 31910,
+    "crc32": 2335797833,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 381,
+    "uncompressed": 742,
+    "crc32": 1770938297,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0812310f1d002bdf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\MetaDataPanel.ghz",
+  "size": 2122,
+  "sha256": "a10787d8bae9331932f30b7e83da9e43e10388fe41967f9b51bfdc4ba51b73de",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2688110018,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 1603,
+    "uncompressed": 4416,
+    "crc32": 83255645,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 170,
+    "uncompressed": 216,
+    "crc32": 3800419656,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08025bac26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\MetaDisplayColour.ghz",
+  "size": 3278,
+  "sha256": "a56f470e213ac7ade0dcc2cedd883b9fe092c88a3cece680619f0f4a06f1999c",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 859171870,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 2684,
+    "uncompressed": 13669,
+    "crc32": 3396927596,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 245,
+    "uncompressed": 387,
+    "crc32": 3477186918,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08b8efac26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\MetaDisplayColour2.ghz",
+  "size": 5294,
+  "sha256": "ca1739b887facfe7965359f9893ca767361aa61fe521ab3e583f97d529e0250b",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3384684261,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4565,
+    "uncompressed": 23577,
+    "crc32": 3042970192,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 380,
+    "uncompressed": 852,
+    "crc32": 77623275,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08e60bae26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\ModifyHSL.ghz",
+  "size": 4055,
+  "sha256": "dac4eb610d36d05346aaf41842701288238f5980b15b5ed89efbb9f0ac048f96",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1169151149,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3427,
+    "uncompressed": 17282,
+    "crc32": 714810228,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 279,
+    "uncompressed": 431,
+    "crc32": 422611432,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08724dae26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\ModifyTransparency.ghz",
+  "size": 9983,
+  "sha256": "d94992c1b38fd7e2057a82be8c496382f4ce41ed5cab1cdce7b69671e4fe9eb5",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1693721117,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 9153,
+    "uncompressed": 63192,
+    "crc32": 3039936027,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 481,
+    "uncompressed": 951,
+    "crc32": 2117189559,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08d6a1af26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\ModifyTransparencySimple.ghz",
+  "size": 3751,
+  "sha256": "2649ffa4004fcb3009dbf7a001056138d4bc454e4ba63ba25aa4e02bf2b755a3",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3802001028,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3151,
+    "uncompressed": 17510,
+    "crc32": 235253097,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 251,
+    "uncompressed": 399,
+    "crc32": 1178841563,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08c237b026ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\Multiplication.ghz",
+  "size": 3212,
+  "sha256": "559ec0cd86828fffabfc087f4a4d49abade06a65960cb6eaee4a508411ea2ebb",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 4121574983,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 2607,
+    "uncompressed": 11750,
+    "crc32": 620198826,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 256,
+    "uncompressed": 403,
+    "crc32": 1147764200,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0874c1b026ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\NonCrossingLines.ghz",
+  "size": 5579,
+  "sha256": "ec05373dc0a441f6a1a10768240940d250c3e1241e6806d923c9193ede99e18a",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3832924521,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4824,
+    "uncompressed": 29544,
+    "crc32": 968710249,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 406,
+    "uncompressed": 876,
+    "crc32": 2958395232,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08607ab126ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\Number.ghz",
+  "size": 2255,
+  "sha256": "48550064787e4ff0f231e63da1daecac3c8531f176872c4bbae3be1ebbca22be",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2924523424,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 1537,
+    "uncompressed": 5248,
+    "crc32": 3507583500,
+    "method": 8
+   },
+   {
+    "name": "Notes.txt",
+    "compressed": 105,
+    "uncompressed": 129,
+    "crc32": 4156558574,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 170,
+    "uncompressed": 216,
+    "crc32": 2484642158,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08269bb126ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\NumberLine.ghz",
+  "size": 2638,
+  "sha256": "2b2c12e9c7594d090b4461921b4c8451306285951d014b6fe47a74692a055b1f",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1450168074,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 2105,
+    "uncompressed": 10315,
+    "crc32": 320399426,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 184,
+    "uncompressed": 232,
+    "crc32": 734014878,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb089a53b226ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\OEIS.ghz",
+  "size": 3880,
+  "sha256": "2b8627cd644e7ccf8c3b0b96186953b238a612da397bb2d5464df582e50c93f6",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2814273727,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3275,
+    "uncompressed": 11959,
+    "crc32": 2289172840,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 256,
+    "uncompressed": 403,
+    "crc32": 2971219169,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb080282b226ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\OsculatingCircle.ghz",
+  "size": 6117,
+  "sha256": "14c20bf7d90bc297276eac77f0edc148ba2bcc41fc939050112e3a3d97a8773c",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1006994139,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 5509,
+    "uncompressed": 32868,
+    "crc32": 2591658422,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 259,
+    "uncompressed": 406,
+    "crc32": 1469773974,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb085498b326ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\PanelColumns.ghz",
+  "size": 2544,
+  "sha256": "ac4c8b7c82b037e52f33f1c76c74acbd1ff36415da1742b108cb44ac86a2aa4b",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3410357387,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 1949,
+    "uncompressed": 8045,
+    "crc32": 3022332277,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 246,
+    "uncompressed": 388,
+    "crc32": 3538945595,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb082a76b426ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\PanelTypes.ghz",
+  "size": 2847,
+  "sha256": "e464b482dee8f7a88fa048c6357135220ecb852c437be78cd972c1c9d09d6977",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 4042211627,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 2302,
+    "uncompressed": 10323,
+    "crc32": 98841527,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 196,
+    "uncompressed": 248,
+    "crc32": 580560805,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb084c21b526ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\PanelValues.ghz",
+  "size": 2347,
+  "sha256": "08325e84263ebc6a2a6a819a5d5726f8dd321effe4f160a714cef1ff6ec3b942",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 522505168,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 1814,
+    "uncompressed": 11285,
+    "crc32": 1127692739,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 184,
+    "uncompressed": 232,
+    "crc32": 1815806255,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08306fb526ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\ParameterColourOverride.ghz",
+  "size": 5808,
+  "sha256": "a391dbd4969d54270e6b76f7f314f38dbd472b3768456440f540708da23b0be8",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3488436980,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 5131,
+    "uncompressed": 33634,
+    "crc32": 2352614664,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 328,
+    "uncompressed": 581,
+    "crc32": 4160589791,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb084a45b626ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\ParameterExpressionWithShout.ghz",
+  "size": 3074,
+  "sha256": "7fa11e7f90842deb4fa667c4ad256761147ffacfe721b4f77314974f7f8fef01",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3035569129,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 2498,
+    "uncompressed": 8872,
+    "crc32": 1216775108,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 227,
+    "uncompressed": 280,
+    "crc32": 194538332,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08f670b626ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\Permutations.ghz",
+  "size": 3799,
+  "sha256": "0721782bd1cf11367cb96cf535f0ff41813ec2b5c079c707e578094762b48c3f",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2094187068,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3157,
+    "uncompressed": 14318,
+    "crc32": 972062694,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 293,
+    "uncompressed": 542,
+    "crc32": 3972987479,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08ae21b726ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\PickCurve.ghz",
+  "size": 8104,
+  "sha256": "de7d17fb516892e9b7bf1931f50773ebbdc2d0afdd3ddda66802d399caf38e0c",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3936322234,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 7482,
+    "uncompressed": 25919,
+    "crc32": 3318007209,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 273,
+    "uncompressed": 422,
+    "crc32": 3733244559,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08ece2b726ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\PipeContainment.ghz",
+  "size": 5303,
+  "sha256": "fddf2f44c5de6a7639833e384f1f057f6aecc828a797d34a39668ba62255ed5f",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1788093949,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4629,
+    "uncompressed": 22355,
+    "crc32": 3089827232,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 325,
+    "uncompressed": 681,
+    "crc32": 3853664802,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08bc44b826ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\Point2Angles.ghz",
+  "size": 5555,
+  "sha256": "8432078db2a471af141e6c8584510037780fa26844cab1bd44e0c141e1ca689e",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3395159436,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4833,
+    "uncompressed": 35235,
+    "crc32": 3013236232,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 373,
+    "uncompressed": 737,
+    "crc32": 485025193,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0868c9b926ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\PointCartesian.ghz",
+  "size": 4204,
+  "sha256": "5d5ab0d423bb0efc308cb93fe89a63ede5532e4f5c37a9f70be4d534d17b79ce",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2890344909,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3557,
+    "uncompressed": 20078,
+    "crc32": 1549186419,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 298,
+    "uncompressed": 547,
+    "crc32": 1834094098,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08a81aba26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\PointCylindrical.ghz",
+  "size": 3387,
+  "sha256": "017cfce94e44bb7214d4b5616317ed23dca0b789f0dea8edadb17da53a72ed0c",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 196745751,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 2791,
+    "uncompressed": 12650,
+    "crc32": 2640913010,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 247,
+    "uncompressed": 388,
+    "crc32": 891305334,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0842a3ba26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\PointDensityHistogram.ghz",
+  "size": 4771,
+  "sha256": "74a1a46b6a666fb4a96c9c3eeebda1b4cf0f1d2d3ed2d641db0eaaf047f5bc42",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3241449501,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4186,
+    "uncompressed": 29955,
+    "crc32": 844075345,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 236,
+    "uncompressed": 383,
+    "crc32": 996690156,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb080062bb26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\PointDistance.ghz",
+  "size": 6715,
+  "sha256": "50c239a40bf37c2c0008cc066022f66ace03d73824c82012ed7bac794a47d919",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3342578750,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 5938,
+    "uncompressed": 36594,
+    "crc32": 3947510488,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 428,
+    "uncompressed": 1012,
+    "crc32": 4038681340,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb082023bc26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\PointSpherical.ghz",
+  "size": 3360,
+  "sha256": "3db760338c1ea295d884fd47d81b56b0a717816c4ececcef421d94526c6efbc4",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2662043462,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 2765,
+    "uncompressed": 12439,
+    "crc32": 1541378447,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 246,
+    "uncompressed": 388,
+    "crc32": 1313784944,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08a2e8bf26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\PointXYZ.ghz",
+  "size": 4652,
+  "sha256": "0097b4f2525f90237b1b421da85a956d2fcad5de4defc67f7aa54c83285f471d",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2818523553,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4031,
+    "uncompressed": 24850,
+    "crc32": 3034471470,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 272,
+    "uncompressed": 420,
+    "crc32": 3538725416,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08fef9c026ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\PointsBetweenPlanes.ghz",
+  "size": 6303,
+  "sha256": "fe6ba365f37ca157e118d42dfd40e6cbb55405a755d154d2225d355ffb9f9f57",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1077668235,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 5546,
+    "uncompressed": 35123,
+    "crc32": 3773787555,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 408,
+    "uncompressed": 777,
+    "crc32": 2355918764,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb083c82be26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\PointsCylindrical.ghz",
+  "size": 6988,
+  "sha256": "3a94f812ee56a38ea3e168e442a545dadd750c09bae1bc3c0ab5e7ad823ba27f",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1192032800,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 6289,
+    "uncompressed": 40240,
+    "crc32": 3077964204,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 350,
+    "uncompressed": 607,
+    "crc32": 1534071484,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0802b6bf26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\PointsToNumbers.ghz",
+  "size": 6960,
+  "sha256": "65902529bc2fce2083f74fbb7c731efe7cdf618a9407db044fe3a6a4656d4dc3",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1697190448,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 6260,
+    "uncompressed": 51907,
+    "crc32": 3732348182,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 351,
+    "uncompressed": 607,
+    "crc32": 994109534,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb089eaac026ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\PoissonField.ghz",
+  "size": 6551,
+  "sha256": "ff0ae482d4a45c48421f7be95308782bea7396f8d14f408ef1abd3f5c7543413",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2831592080,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 5877,
+    "uncompressed": 33194,
+    "crc32": 1291762549,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 325,
+    "uncompressed": 576,
+    "crc32": 1896883670,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08264ac126ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\PolarDistribution.ghz",
+  "size": 6648,
+  "sha256": "39255f2475cc96425675c8bbb45c9793b07a1fd76eaac46a3dd067cd1b95aaba",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3542048214,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 5944,
+    "uncompressed": 37048,
+    "crc32": 3958376807,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 355,
+    "uncompressed": 713,
+    "crc32": 3793876078,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08b0b5c126ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\PopulateDisc.ghz",
+  "size": 5217,
+  "sha256": "f76b05a4124a8d39546453d25aba54b56496f52e77c656ca785391b23f094cec",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3527754476,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4597,
+    "uncompressed": 21067,
+    "crc32": 3648178186,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 271,
+    "uncompressed": 420,
+    "crc32": 2427454271,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08404b1b227f2fdf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\PopulateOnSphere.ghz",
+  "size": 5431,
+  "sha256": "fd307d4edf4199d1714420758c96b459c767d39d522d78dae11f07399f3abf7a",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2222391818,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4688,
+    "uncompressed": 24167,
+    "crc32": 3393462317,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 394,
+    "uncompressed": 860,
+    "crc32": 110217750,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0842e1d531862fdf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\PopulateRectangle.ghz",
+  "size": 5131,
+  "sha256": "d62c364007549e249cccce3e05cd11cf083b93d5aebc40f7cf7ded5036f00207",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3777614522,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4511,
+    "uncompressed": 20806,
+    "crc32": 1115936485,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 271,
+    "uncompressed": 420,
+    "crc32": 1835533117,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08207599b1802fdf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\PrincipalCurvatures.ghz",
+  "size": 5632,
+  "sha256": "8b31e4606e5bad25b6d979386f1530c5614e0323da10fedccc91da2955a1127b",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 268761921,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4920,
+    "uncompressed": 31516,
+    "crc32": 1760558840,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 363,
+    "uncompressed": 719,
+    "crc32": 316511136,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08f82bc226ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\RadialGrid.ghz",
+  "size": 4771,
+  "sha256": "75fcc531d64197e97a5dc9d8faec9f155973c8f37d8a9e7608c5d661dd6ea69f",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1772618289,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4148,
+    "uncompressed": 21917,
+    "crc32": 266816641,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 274,
+    "uncompressed": 420,
+    "crc32": 1082081221,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08d449c326ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\RadialGridBoolean.ghz",
+  "size": 8063,
+  "sha256": "c6afeffa830262eea11828c0024e2e2529ccd9063cffd96d7878a65ce9e5fd58",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1142670914,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 7250,
+    "uncompressed": 45859,
+    "crc32": 2530138491,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 464,
+    "uncompressed": 1042,
+    "crc32": 3489785461,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08a0b4c326ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\RandomAvoidance.ghz",
+  "size": 3642,
+  "sha256": "c1cde535c45d7ba005288820294b862fc8833e926d738b65dcd7404fec2ae623",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 4272556569,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3049,
+    "uncompressed": 13998,
+    "crc32": 1271011550,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 244,
+    "uncompressed": 387,
+    "crc32": 1387649089,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb086eebc326ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\RandomChordsCircle.ghz",
+  "size": 4588,
+  "sha256": "4336b6c5cb18e39bf0ee6f65d3b6a9271d7d2cb3dcbd62f962f0ccece87ae8ee",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 4063671099,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3930,
+    "uncompressed": 19853,
+    "crc32": 537532832,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 309,
+    "uncompressed": 556,
+    "crc32": 3044508830,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb082430c426ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\RandomEngine.ghz",
+  "size": 4720,
+  "sha256": "b8fa8ba1ea3491fc92166b45822501dfbeee3c2cceef75b0155a69221017a681",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3130480274,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4029,
+    "uncompressed": 21256,
+    "crc32": 2468165193,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 342,
+    "uncompressed": 699,
+    "crc32": 1000530826,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08e069c426ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\RandomIntegerCoordinates.ghz",
+  "size": 4038,
+  "sha256": "a4dddc90f885d7c312c173af7b99deb8de50cad43541098758d51984cb0fdcfc",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2827184754,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3412,
+    "uncompressed": 23124,
+    "crc32": 2868446071,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 277,
+    "uncompressed": 527,
+    "crc32": 1101463901,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb088e0bc526ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\RandomIntegers.ghz",
+  "size": 4771,
+  "sha256": "3a9b8657c0308e0d76db0b6c979a7db27150aa2a9562cc1b4a8ce32b4cf6632a",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 6349949,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4153,
+    "uncompressed": 25689,
+    "crc32": 2735997324,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 269,
+    "uncompressed": 419,
+    "crc32": 3455849448,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb087056c526ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\RandomIntegersBinomial.ghz",
+  "size": 4156,
+  "sha256": "0f60920d39dfecd1840b7d0ac3c562924d70b18299c2a1857a02e57e5bd5cae8",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 4241797355,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3522,
+    "uncompressed": 16849,
+    "crc32": 1629195975,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 285,
+    "uncompressed": 435,
+    "crc32": 2400838417,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb082a92c526ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\RandomNumberTree.ghz",
+  "size": 8707,
+  "sha256": "ad88a96b389e5123fbbd5e2d93343f57a2e512dba8ae4940143d01b2015bbfa4",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2151883121,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 7903,
+    "uncompressed": 53320,
+    "crc32": 1508715790,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 455,
+    "uncompressed": 1039,
+    "crc32": 1891108383,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0882dec626ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\RandomNumbers.ghz",
+  "size": 3941,
+  "sha256": "2a42d468f82de6079d437e6104f2458068725ea555db43557a47399be4a1a864",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 111459023,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3319,
+    "uncompressed": 12532,
+    "crc32": 932468369,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 273,
+    "uncompressed": 419,
+    "crc32": 2116562346,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08a45dc626ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\RectangleBoundingLines.ghz",
+  "size": 4423,
+  "sha256": "57ba283d7beedf933e99aaea3be7a2ea43e0a6452fc7d42ecb11f58a2b12ef73",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3484226008,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3757,
+    "uncompressed": 21197,
+    "crc32": 2479275848,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 317,
+    "uncompressed": 562,
+    "crc32": 51943021,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08e421c726ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\RectangleGrid.ghz",
+  "size": 3907,
+  "sha256": "8c462cb5ec06190fcd0941f8edbd857179e6dd982bd5ddbc3cb26155db136a65",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 848902313,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3325,
+    "uncompressed": 17668,
+    "crc32": 2535916723,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 233,
+    "uncompressed": 372,
+    "crc32": 2591129802,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08bc53c726ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\RectangleGridCustom.ghz",
+  "size": 5471,
+  "sha256": "d4ce459213a56423e681f0656e2dbe46ed44afda7536964329bf9579dbaefb1e",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3889121305,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4813,
+    "uncompressed": 31301,
+    "crc32": 3766473002,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 309,
+    "uncompressed": 559,
+    "crc32": 3568847309,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb080cb3c726ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\RectanglePattern.ghz",
+  "size": 3978,
+  "sha256": "b5e7e5813c57257c6ff92897dda6957032924dda7ddd4fb73e03f254d8080f99",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3942657086,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3350,
+    "uncompressed": 20260,
+    "crc32": 1335754405,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 279,
+    "uncompressed": 530,
+    "crc32": 2003214158,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0810f5c726ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\Relay.ghz",
+  "size": 3501,
+  "sha256": "78a23010a49088eb738538caa8e7d4459cef943f0d874f6574fd5a739d5501a4",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3310916276,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 2925,
+    "uncompressed": 14823,
+    "crc32": 2701400216,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 227,
+    "uncompressed": 280,
+    "crc32": 3248321612,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb087a30c826ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\RelayNames.ghz",
+  "size": 5173,
+  "sha256": "f523d60b51cd9a72f4ea42004d4c4efe6db106c7de3604598e03e56982fbad44",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3081052465,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4582,
+    "uncompressed": 27858,
+    "crc32": 162457466,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 242,
+    "uncompressed": 296,
+    "crc32": 1693547005,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb082a76c826ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\RepeatItems.ghz",
+  "size": 3591,
+  "sha256": "bcc3fadd7c62deb8d7b1b26b4bddac9d50b4539373fcf1960905372e47c48a19",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1791215850,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 2968,
+    "uncompressed": 11555,
+    "crc32": 1323862311,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 274,
+    "uncompressed": 420,
+    "crc32": 1447445811,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0870e9c826ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\RepeatList.ghz",
+  "size": 3662,
+  "sha256": "3755bec3e24573bf547fdb7ae9a77a0538890d1ed425b3e512edadd06641fe44",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2323224404,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3039,
+    "uncompressed": 12178,
+    "crc32": 1347554026,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 274,
+    "uncompressed": 420,
+    "crc32": 3834542072,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08e618c926ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\RoadGraph.ghz",
+  "size": 8290,
+  "sha256": "9c8a32d979ef6c767043bc303ddeaaf15f0dc1e9885d862193ff557c8e081680",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3129452088,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 7570,
+    "uncompressed": 43666,
+    "crc32": 4031620138,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 371,
+    "uncompressed": 731,
+    "crc32": 600514179,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08082653b2732fdf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\RollingDisc.ghz",
+  "size": 8541,
+  "sha256": "c2f16043dcfd2b4895f08bcd8c289978cb91bb8fd92a5cd9a6f20555b84026cb",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2213651021,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 7682,
+    "uncompressed": 55604,
+    "crc32": 3917394843,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 510,
+    "uncompressed": 1093,
+    "crc32": 3126174812,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb082e051a63b02fdf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\ScribblePoem.ghz",
+  "size": 2444,
+  "sha256": "02a6162cbba8dc7d84dd071a30b7f956729186ce86f07e3298edd23e26bdea85",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 775605250,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 1925,
+    "uncompressed": 12080,
+    "crc32": 2150553528,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 170,
+    "uncompressed": 216,
+    "crc32": 802171441,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb083452c926ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\SetExclusion.ghz",
+  "size": 5436,
+  "sha256": "f864d9cc307d955717cc38edd72d8769f5d3b7e44b120faf292cb6180e44c791",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 99964477,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4702,
+    "uncompressed": 26959,
+    "crc32": 162904193,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 385,
+    "uncompressed": 858,
+    "crc32": 947958467,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb080298c926ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\SetGraphAttributes.ghz",
+  "size": 7931,
+  "sha256": "60dbce08b82d7ddfa1969a55d016f1f8c5288e8ad4bba0569a8f43aab6a7b97c",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1077912579,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 7184,
+    "uncompressed": 40964,
+    "crc32": 4102723042,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 398,
+    "uncompressed": 871,
+    "crc32": 1638944783,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0898fea65d852edf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\SetIntersection.ghz",
+  "size": 6021,
+  "sha256": "9a013f544d139e1c1178c43da908e14dd4d8db1f1da6b6f4f1af7b8f3cd8654b",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 116749341,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 5306,
+    "uncompressed": 39988,
+    "crc32": 3848234376,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 366,
+    "uncompressed": 719,
+    "crc32": 347716197,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08c8fec926ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\SetSubtraction.ghz",
+  "size": 5834,
+  "sha256": "a225fbe1a7a2650f7475230d0ada91508a47b4bac793d120531f0cb9b9fe4552",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1517820761,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 5099,
+    "uncompressed": 36418,
+    "crc32": 3049609402,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 386,
+    "uncompressed": 858,
+    "crc32": 812214711,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb085053ca26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\Shapes.ghz",
+  "size": 2232,
+  "sha256": "0aa74ee3cb8f141e5eddbc15b164892c4c2a0d0e2606013937b83099938164e6",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3818020900,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 1713,
+    "uncompressed": 7757,
+    "crc32": 3738533027,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 170,
+    "uncompressed": 216,
+    "crc32": 802171441,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0880cdca26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\SineAndCosineFunctions.ghz",
+  "size": 5171,
+  "sha256": "21c5ca7e558ea75a28b08d33027020ddefe6acca51d1786d091bf32f6b38a25c",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1859205488,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4510,
+    "uncompressed": 35972,
+    "crc32": 354968057,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 312,
+    "uncompressed": 570,
+    "crc32": 2835186495,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08662dcb26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\Sliders.ghz",
+  "size": 2570,
+  "sha256": "b91eb6035115046c1f4c03e2ccf7683d52501511f87d9a486525ed49142aaa0a",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2507592814,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 2037,
+    "uncompressed": 9786,
+    "crc32": 2206547853,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 184,
+    "uncompressed": 232,
+    "crc32": 749083013,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08b254cb26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\SortFuzzyPoints.ghz",
+  "size": 5754,
+  "sha256": "18464a2a723f4537aa566f658d0a86fdd1cb8260c82fad8e89ddc7c1ab47e7a1",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 975543065,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 5032,
+    "uncompressed": 24449,
+    "crc32": 3675904948,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 373,
+    "uncompressed": 628,
+    "crc32": 1138770247,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0874eccb26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\SplitList.ghz",
+  "size": 5108,
+  "sha256": "0f0a313b4d96f6868f0c36896af2b86cf876aae5dde4064a6b08af211df7a520",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3385996913,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4439,
+    "uncompressed": 24920,
+    "crc32": 885280148,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 320,
+    "uncompressed": 578,
+    "crc32": 2685614166,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08ce37cc26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\SplitList2.ghz",
+  "size": 3637,
+  "sha256": "cde03c1cb1ed38c9d279fabafa34d54be387ad05865f5bdecb891c2a5aae7bb4",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1210239200,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3014,
+    "uncompressed": 11739,
+    "crc32": 2871460698,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 274,
+    "uncompressed": 420,
+    "crc32": 4042295385,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb082c61cc26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\SquareGrid.ghz",
+  "size": 5222,
+  "sha256": "e601dbf3fea9c1b58005e153253f44f44ad744011a1e7710aae546fd95e612eb",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2978304356,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4560,
+    "uncompressed": 22890,
+    "crc32": 164997703,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 313,
+    "uncompressed": 571,
+    "crc32": 3688332567,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08cea5cc26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\StackItems.ghz",
+  "size": 3824,
+  "sha256": "a7bb2b0fc8b1b2ca4d8d0bc2f0b5c9f68d518f4d86d9bad73a3cca48da4db1a6",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1974822360,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3172,
+    "uncompressed": 13961,
+    "crc32": 1910709303,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 303,
+    "uncompressed": 558,
+    "crc32": 3538667471,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0860d7cc26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\StrongMetaDataModifier.ghz",
+  "size": 5549,
+  "sha256": "778706dde6402103e5c8145f1eab4fae0584c5b79ef3135987a05c495226b187",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2139443655,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4859,
+    "uncompressed": 28206,
+    "crc32": 2736066081,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 341,
+    "uncompressed": 699,
+    "crc32": 174507919,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08721fcd26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\SurfaceCurvature.ghz",
+  "size": 8187,
+  "sha256": "2c8cd6a04392f38c1ddefade3b5e69f67f0893bc2483f94702d2d7a973282a76",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 329293740,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 7365,
+    "uncompressed": 50771,
+    "crc32": 502529439,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 473,
+    "uncompressed": 1057,
+    "crc32": 1339918432,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08e2a9cd26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\ThicknessDisplay.ghz",
+  "size": 7465,
+  "sha256": "7dce4c28c2b0ffb864322fe5785a5889f559647cffef3eacfb7c3b2e99498445",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3812983100,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 6852,
+    "uncompressed": 34139,
+    "crc32": 2133675875,
+    "method": 8
+   },
+   {
+    "name": "Plugins.txt",
+    "compressed": 276,
+    "uncompressed": 464,
+    "crc32": 3685772685,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb0874a2e641be2ade08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\ToNumberPattern.ghz",
+  "size": 3280,
+  "sha256": "a2daf0f9a3b8e5beb681527b8438b776b2df1f02c735b8d4597089c73c40f4bd",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2426678884,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 2673,
+    "uncompressed": 10352,
+    "crc32": 3080856696,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 258,
+    "uncompressed": 404,
+    "crc32": 2263750899,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb081610cf26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\TransformMetaData.ghz",
+  "size": 7136,
+  "sha256": "8dbeb960be7bd80c6c786236a6391f27c23ed274ed355ca0fd556826c3704856",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1259945380,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 6314,
+    "uncompressed": 40910,
+    "crc32": 1920852557,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 473,
+    "uncompressed": 953,
+    "crc32": 3420133877,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08f288cf26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\TransitionFunctionGlobal.ghz",
+  "size": 4927,
+  "sha256": "1eda0bc96da0aff772126a3db94d683c83199931360915a19a6b7b32d6ce2fcd",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1411221707,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4277,
+    "uncompressed": 29850,
+    "crc32": 1902218304,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 301,
+    "uncompressed": 554,
+    "crc32": 2261216932,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08d2dfcf26ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\TransitionFunctionLocal.ghz",
+  "size": 5754,
+  "sha256": "6a8c06fff25c3265b79bf5d4ad1fdf6598e8214f50ba43c1f2f6c8bd0ba636eb",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3078920770,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 5121,
+    "uncompressed": 34035,
+    "crc32": 784464052,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 284,
+    "uncompressed": 538,
+    "crc32": 3456294463,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb086669d026ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\TravelCosts.ghz",
+  "size": 7332,
+  "sha256": "671cd58be09fc2562bf3c67ba3dffbc454051e6558e7aedd4a635334ff642c32",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 436692920,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 6649,
+    "uncompressed": 38581,
+    "crc32": 3950136179,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 334,
+    "uncompressed": 591,
+    "crc32": 413927988,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08d6b05153ca2bdf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\TreeAnalysisComponents.ghz",
+  "size": 4572,
+  "sha256": "f1b2780d178e85e89b28378fb59a25e3b8438665411cd376e32f7ab8961fbf65",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3730873902,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3889,
+    "uncompressed": 23996,
+    "crc32": 1451936029,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 334,
+    "uncompressed": 594,
+    "crc32": 2226205444,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08f0c5d026ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\TreeTopologyMismatch.ghz",
+  "size": 4375,
+  "sha256": "9dd9c017eb775fbb10e2d4455a9c68ddd5a4cba8759d4c38e18819bea29ce714",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 612457278,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3740,
+    "uncompressed": 22967,
+    "crc32": 3272660087,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 286,
+    "uncompressed": 438,
+    "crc32": 2538714313,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb088607d126ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\TrianglePattern.ghz",
+  "size": 3897,
+  "sha256": "86633597a72436e358e447df70e1a5de1c3d44147fd7c90b6be0cb9c709d9899",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 2726032092,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 3269,
+    "uncompressed": 19843,
+    "crc32": 3357986064,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 279,
+    "uncompressed": 530,
+    "crc32": 3337186287,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08e449d126ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\VectorSampleField.ghz",
+  "size": 5458,
+  "sha256": "573f148c90e67971796399af93b5d6575df823c237b68b10672d21eb4572210e",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 3771312425,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 4770,
+    "uncompressed": 23550,
+    "crc32": 2697075502,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 339,
+    "uncompressed": 701,
+    "crc32": 2992218970,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08b4e7d126ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\VisibilityDisplay.ghz",
+  "size": 7419,
+  "sha256": "cb97223f6532219016b8312565ffdf400ce8cbbc65dbbcde2b06152ed3f5850e",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1467885812,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 6644,
+    "uncompressed": 46862,
+    "crc32": 2382042929,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 426,
+    "uncompressed": 899,
+    "crc32": 1674883130,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb08045bd226ea2adf08"
+ },
+ {
+  "path": "C:\\Program Files\\Rhino 9\\Plug-ins\\Grasshopper2\\Documentation\\English\\Example Files\\VisibilityGradient.ghz",
+  "size": 6341,
+  "sha256": "c9bb02237361d7347d7c1f523427d483d3be72ede93e3980dde895dce75309d8",
+  "entries": [
+   {
+    "name": "version",
+    "compressed": 25,
+    "uncompressed": 25,
+    "crc32": 1223888776,
+    "method": 0
+   },
+   {
+    "name": "Document.root",
+    "compressed": 5683,
+    "uncompressed": 32672,
+    "crc32": 1259566774,
+    "method": 8
+   },
+   {
+    "name": "Requirements.root",
+    "compressed": 309,
+    "uncompressed": 556,
+    "crc32": 3040561788,
+    "method": 8
+   }
+  ],
+  "duplicate_names": false,
+  "version_entry_hex": "02000000006b7aa403004038475cffdb084eb1d226ea2adf08"
+ }
+]

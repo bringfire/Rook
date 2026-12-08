@@ -1,0 +1,34 @@
+{
+ "files": 3208,
+ "flags": {
+  "0x0000": 3671,
+  "0x0006": 5947
+ },
+ "methods": {
+  "0": 3208,
+  "8": 6410
+ },
+ "version_needed": {
+  "20": 9618
+ },
+ "extra_ids_central": {},
+ "extra_ids_local": {},
+ "comments": 0,
+ "zip64_locator": 0,
+ "entry_counts": {
+  "3": 3190,
+  "4": 6,
+  "2": 12
+ },
+ "max_directory_bytes": 231,
+ "data_descriptor": 0,
+ "disk_numbers_nonzero": 0,
+ "names": {
+  "version": 3208,
+  "Document.root": 3208,
+  "Requirements.root": 3193,
+  "canvas.png": 4,
+  "Plugins.txt": 2,
+  "Notes.txt": 3
+ }
+}

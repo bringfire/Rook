@@ -1,0 +1,972 @@
+{
+ "files": {
+  "census": 1561,
+  "generated": 139,
+  "pair": 1990,
+  "shipped": 231,
+  "hand": 7
+ },
+ "examined": {
+  "listen": {
+   "obj/CustomValues": [
+    {
+     "origin": "census",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot"
+     ],
+     "count": 1
+    },
+    {
+     "origin": "generated",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot"
+     ],
+     "count": 39
+    },
+    {
+     "origin": "pair",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot"
+     ],
+     "count": 638
+    },
+    {
+     "origin": "shipped",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot",
+      "CreatedAt",
+      "CreatedBy"
+     ],
+     "count": 6
+    },
+    {
+     "origin": "shipped",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot"
+     ],
+     "count": 15
+    },
+    {
+     "origin": "shipped",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot",
+      "CreatedAt",
+      "CreatedBy",
+      "ModifiedAt",
+      "ModifiedBy"
+     ],
+     "count": 1
+    },
+    {
+     "origin": "hand",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot",
+      "CreatedAt",
+      "CreatedBy",
+      "ModifiedAt",
+      "ModifiedBy"
+     ],
+     "count": 3
+    }
+   ]
+  },
+  "shout": {
+   "obj/CustomValues": [
+    {
+     "origin": "census",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot"
+     ],
+     "count": 1
+    },
+    {
+     "origin": "generated",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot"
+     ],
+     "count": 70
+    },
+    {
+     "origin": "generated",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot",
+      "StreamBackup",
+      "StreamData",
+      "StreamPath"
+     ],
+     "count": 2
+    },
+    {
+     "origin": "pair",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot"
+     ],
+     "count": 648
+    },
+    {
+     "origin": "pair",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot",
+      "StreamBackup"
+     ],
+     "count": 2
+    },
+    {
+     "origin": "pair",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot",
+      "StreamData"
+     ],
+     "count": 2
+    },
+    {
+     "origin": "pair",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot",
+      "StreamPath"
+     ],
+     "count": 4
+    },
+    {
+     "origin": "pair",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot",
+      "StreamData",
+      "StreamPath"
+     ],
+     "count": 122
+    },
+    {
+     "origin": "pair",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot",
+      "StreamBackup",
+      "StreamData",
+      "StreamPath"
+     ],
+     "count": 2
+    },
+    {
+     "origin": "shipped",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot",
+      "CreatedAt",
+      "CreatedBy"
+     ],
+     "count": 6
+    },
+    {
+     "origin": "shipped",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot"
+     ],
+     "count": 10
+    },
+    {
+     "origin": "hand",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot",
+      "CreatedAt",
+      "CreatedBy"
+     ],
+     "count": 1
+    },
+    {
+     "origin": "hand",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot",
+      "CreatedAt",
+      "CreatedBy",
+      "ModifiedAt",
+      "ModifiedBy",
+      "StreamPath"
+     ],
+     "count": 1
+    }
+   ]
+  },
+  "data_from_file": {
+   "obj/CustomValues": [
+    {
+     "origin": "census",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot"
+     ],
+     "count": 1
+    },
+    {
+     "origin": "generated",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot",
+      "SlotA"
+     ],
+     "count": 4
+    },
+    {
+     "origin": "generated",
+     "keys": [
+      "ActiveSlot",
+      "Attr.Bounds",
+      "Attr.Pivot",
+      "SlotA"
+     ],
+     "count": 2
+    },
+    {
+     "origin": "generated",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot",
+      "SlotB"
+     ],
+     "count": 1
+    },
+    {
+     "origin": "generated",
+     "keys": [
+      "ActiveSlot",
+      "Attr.Bounds",
+      "Attr.Pivot",
+      "SlotB"
+     ],
+     "count": 3
+    },
+    {
+     "origin": "generated",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot",
+      "SlotC"
+     ],
+     "count": 1
+    },
+    {
+     "origin": "generated",
+     "keys": [
+      "ActiveSlot",
+      "Attr.Bounds",
+      "Attr.Pivot",
+      "SlotC"
+     ],
+     "count": 3
+    },
+    {
+     "origin": "pair",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot",
+      "SlotA"
+     ],
+     "count": 332
+    },
+    {
+     "origin": "pair",
+     "keys": [
+      "ActiveSlot",
+      "Attr.Bounds",
+      "Attr.Pivot",
+      "SlotA"
+     ],
+     "count": 8
+    },
+    {
+     "origin": "pair",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot",
+      "AutoUpdate",
+      "SlotA"
+     ],
+     "count": 4
+    },
+    {
+     "origin": "hand",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot",
+      "CreatedAt",
+      "CreatedBy",
+      "ModifiedAt",
+      "ModifiedBy",
+      "SlotA"
+     ],
+     "count": 1
+    }
+   ],
+   "obj/Parameters/out/i[*]/CustomValues": [
+    {
+     "origin": "generated",
+     "keys": "(no bag)",
+     "count": 1
+    },
+    {
+     "origin": "pair",
+     "keys": "(no bag)",
+     "count": 252
+    },
+    {
+     "origin": "hand",
+     "keys": [
+      "Attr.Bounds"
+     ],
+     "count": 1
+    }
+   ]
+  },
+  "cluster": {
+   "obj/CustomValues": [
+    {
+     "origin": "census",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot"
+     ],
+     "count": 1
+    },
+    {
+     "origin": "generated",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot",
+      "CreatedAt",
+      "CreatedBy"
+     ],
+     "count": 16
+    },
+    {
+     "origin": "pair",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot",
+      "CreatedAt",
+      "CreatedBy"
+     ],
+     "count": 410
+    },
+    {
+     "origin": "pair",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot",
+      "CreatedAt",
+      "CreatedBy",
+      "LoopSolution"
+     ],
+     "count": 2
+    },
+    {
+     "origin": "pair",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot",
+      "CreatedAt",
+      "CreatedBy",
+      "RelayMessages"
+     ],
+     "count": 2
+    },
+    {
+     "origin": "shipped",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot",
+      "CreatedAt",
+      "CreatedBy",
+      "ModifiedAt",
+      "ModifiedBy"
+     ],
+     "count": 5
+    },
+    {
+     "origin": "shipped",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot",
+      "CreatedAt",
+      "CreatedBy",
+      "LoopSolution",
+      "ModifiedAt",
+      "ModifiedBy"
+     ],
+     "count": 1
+    },
+    {
+     "origin": "hand",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot",
+      "CreatedAt",
+      "CreatedBy"
+     ],
+     "count": 3
+    }
+   ],
+   "obj/Parameters/out/i[*]/CustomValues": [
+    {
+     "origin": "generated",
+     "keys": [
+      "Attr.Bounds",
+      "__cluster"
+     ],
+     "count": 14
+    },
+    {
+     "origin": "generated",
+     "keys": [
+      "__cluster"
+     ],
+     "count": 2
+    },
+    {
+     "origin": "pair",
+     "keys": [
+      "Attr.Bounds",
+      "__cluster"
+     ],
+     "count": 414
+    },
+    {
+     "origin": "shipped",
+     "keys": [
+      "Attr.Bounds",
+      "__cluster"
+     ],
+     "count": 5
+    },
+    {
+     "origin": "shipped",
+     "keys": [
+      "Attr.Bounds",
+      "LoopCycle",
+      "__cluster"
+     ],
+     "count": 1
+    }
+   ],
+   "obj/Parameters/in/i[*]/CustomValues": [
+    {
+     "origin": "generated",
+     "keys": [
+      "Attr.Bounds",
+      "__cluster"
+     ],
+     "count": 9
+    },
+    {
+     "origin": "generated",
+     "keys": [
+      "__cluster"
+     ],
+     "count": 1
+    },
+    {
+     "origin": "pair",
+     "keys": [
+      "Attr.Bounds",
+      "__cluster"
+     ],
+     "count": 414
+    },
+    {
+     "origin": "shipped",
+     "keys": [
+      "Attr.Bounds",
+      "__cluster"
+     ],
+     "count": 10
+    },
+    {
+     "origin": "shipped",
+     "keys": [
+      "Attr.Bounds",
+      "LoopAccess",
+      "__cluster"
+     ],
+     "count": 1
+    }
+   ]
+  },
+  "image": {
+   "obj/CustomValues": [
+    {
+     "origin": "census",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot",
+      "Attr.Size",
+      "ImageUri"
+     ],
+     "count": 1
+    },
+    {
+     "origin": "generated",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot",
+      "Attr.Size",
+      "ImageUri"
+     ],
+     "count": 1
+    },
+    {
+     "origin": "pair",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot",
+      "Attr.Size",
+      "ImageUri"
+     ],
+     "count": 218
+    },
+    {
+     "origin": "pair",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot",
+      "Attr.Size",
+      "BoundaryX",
+      "ImageUri"
+     ],
+     "count": 6
+    },
+    {
+     "origin": "pair",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot",
+      "Attr.Size",
+      "BoundaryY",
+      "ImageUri"
+     ],
+     "count": 6
+    },
+    {
+     "origin": "pair",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot",
+      "Attr.Size",
+      "DomainX0",
+      "DomainX1",
+      "ImageUri"
+     ],
+     "count": 2
+    },
+    {
+     "origin": "pair",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot",
+      "Attr.Size",
+      "DomainY0",
+      "DomainY1",
+      "ImageUri"
+     ],
+     "count": 2
+    },
+    {
+     "origin": "pair",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot",
+      "Attr.Size",
+      "FilterRadius",
+      "ImageUri"
+     ],
+     "count": 2
+    },
+    {
+     "origin": "pair",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot",
+      "Attr.Size",
+      "FilterType",
+      "ImageUri"
+     ],
+     "count": 8
+    },
+    {
+     "origin": "pair",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot",
+      "Attr.Size"
+     ],
+     "count": 2
+    },
+    {
+     "origin": "pair",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot",
+      "Attr.Size",
+      "ImageUri",
+      "Output"
+     ],
+     "count": 18
+    }
+   ]
+  },
+  "data_to_file": {
+   "obj/CustomValues": [
+    {
+     "origin": "census",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot",
+      "Overwrite"
+     ],
+     "count": 1
+    },
+    {
+     "origin": "generated",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot",
+      "FilePath",
+      "Overwrite"
+     ],
+     "count": 2
+    },
+    {
+     "origin": "pair",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot",
+      "FilePath",
+      "Overwrite"
+     ],
+     "count": 276
+    },
+    {
+     "origin": "hand",
+     "keys": [
+      "Attr.Bounds",
+      "Attr.Pivot",
+      "CreatedAt",
+      "CreatedBy",
+      "FilePath",
+      "Overwrite"
+     ],
+     "count": 1
+    }
+   ],
+   "obj/Parameters/in/i[*]/CustomValues": [
+    {
+     "origin": "census",
+     "keys": [
+      "Attr.Bounds"
+     ],
+     "count": 1
+    },
+    {
+     "origin": "generated",
+     "keys": [
+      "Attr.Bounds"
+     ],
+     "count": 2
+    },
+    {
+     "origin": "pair",
+     "keys": [
+      "Attr.Bounds"
+     ],
+     "count": 276
+    },
+    {
+     "origin": "hand",
+     "keys": [
+      "Attr.Bounds"
+     ],
+     "count": 1
+    }
+   ]
+  }
+ },
+ "attr_object": {
+  "census": {
+   "Attr.Bounds": 1561,
+   "Attr.Pivot": 1561,
+   "Attr.Size": 9
+  },
+  "generated": {
+   "Attr.Bounds": 358,
+   "Attr.Pivot": 358,
+   "Attr.Size": 45
+  },
+  "pair": {
+   "Attr.Bounds": 5318,
+   "Attr.Pivot": 5318,
+   "Attr.Size": 1118
+  },
+  "shipped": {
+   "Attr.Bounds": 1971,
+   "Attr.Pivot": 1971,
+   "Attr.Size": 100
+  },
+  "hand": {
+   "Attr.Bounds": 25,
+   "Attr.Pivot": 25,
+   "Attr.Size": 4
+  }
+ },
+ "attr_parameter": {
+  "census": {
+   "Attr.Bounds": 6280
+  },
+  "generated": {
+   "Attr.Bounds": 294
+  },
+  "pair": {
+   "Attr.Bounds": 2384
+  },
+  "shipped": {
+   "Attr.Bounds": 3891,
+   "Attr.Pivot": 196
+  },
+  "hand": {
+   "Attr.Bounds": 12
+  }
+ },
+ "parameters": {
+  "census": [
+   6280,
+   6280
+  ],
+  "generated": [
+   297,
+   298
+  ],
+  "pair": [
+   2384,
+   2636
+  ],
+  "shipped": [
+   3891,
+   3893
+  ],
+  "hand": [
+   12,
+   12
+  ]
+ },
+ "parameter_keys": {
+  "census": {
+   "Attr.Bounds": 6280,
+   "__category": 323,
+   "__colour": 323,
+   "__hideByDefault": 220,
+   "__icon": 221,
+   "__optional": 323,
+   "DefaultOutput": 1,
+   "__Icon": 4
+  },
+  "generated": {
+   "Attr.Bounds": 294,
+   "__cluster": 26
+  },
+  "pair": {
+   "Attr.Bounds": 2384,
+   "__cluster": 828
+  },
+  "shipped": {
+   "Attr.Bounds": 3891,
+   "ModifiedAt": 859,
+   "ModifiedBy": 859,
+   "__category": 262,
+   "__colour": 262,
+   "__hideByDefault": 187,
+   "__icon": 156,
+   "__optional": 262,
+   "DefaultOutput": 12,
+   "Attr.Pivot": 196,
+   "__hiddenWires": 31,
+   "__cluster": 17,
+   "__Icon": 10,
+   "LoopAccess": 1,
+   "LoopCycle": 1
+  },
+  "hand": {
+   "Attr.Bounds": 12
+  }
+ },
+ "parameter_key_sets": [
+  {
+   "origin": "census",
+   "side": "in",
+   "keys": "Attr.Bounds",
+   "count": 3849
+  },
+  {
+   "origin": "census",
+   "side": "out",
+   "keys": "Attr.Bounds",
+   "count": 2430
+  },
+  {
+   "origin": "census",
+   "side": "out",
+   "keys": "Attr.Bounds DefaultOutput",
+   "count": 1
+  },
+  {
+   "origin": "generated",
+   "side": "out",
+   "keys": "Attr.Bounds",
+   "count": 149
+  },
+  {
+   "origin": "generated",
+   "side": "in",
+   "keys": "Attr.Bounds",
+   "count": 145
+  },
+  {
+   "origin": "generated",
+   "side": "out",
+   "keys": "",
+   "count": 2
+  },
+  {
+   "origin": "generated",
+   "side": "in",
+   "keys": "",
+   "count": 1
+  },
+  {
+   "origin": "pair",
+   "side": "in",
+   "keys": "Attr.Bounds",
+   "count": 1330
+  },
+  {
+   "origin": "pair",
+   "side": "out",
+   "keys": "Attr.Bounds",
+   "count": 1054
+  },
+  {
+   "origin": "shipped",
+   "side": "in",
+   "keys": "Attr.Bounds",
+   "count": 1677
+  },
+  {
+   "origin": "shipped",
+   "side": "out",
+   "keys": "Attr.Bounds",
+   "count": 1198
+  },
+  {
+   "origin": "shipped",
+   "side": "in",
+   "keys": "Attr.Bounds ModifiedAt ModifiedBy",
+   "count": 589
+  },
+  {
+   "origin": "shipped",
+   "side": "out",
+   "keys": "Attr.Bounds ModifiedAt ModifiedBy",
+   "count": 219
+  },
+  {
+   "origin": "shipped",
+   "side": "out",
+   "keys": "Attr.Bounds DefaultOutput",
+   "count": 9
+  },
+  {
+   "origin": "shipped",
+   "side": "in",
+   "keys": "Attr.Bounds Attr.Pivot",
+   "count": 77
+  },
+  {
+   "origin": "shipped",
+   "side": "out",
+   "keys": "Attr.Bounds Attr.Pivot ModifiedAt ModifiedBy",
+   "count": 11
+  },
+  {
+   "origin": "shipped",
+   "side": "out",
+   "keys": "Attr.Bounds Attr.Pivot",
+   "count": 67
+  },
+  {
+   "origin": "shipped",
+   "side": "in",
+   "keys": "Attr.Bounds Attr.Pivot ModifiedAt ModifiedBy",
+   "count": 39
+  },
+  {
+   "origin": "shipped",
+   "side": "out",
+   "keys": "Attr.Bounds DefaultOutput ModifiedAt ModifiedBy",
+   "count": 1
+  },
+  {
+   "origin": "shipped",
+   "side": "in",
+   "keys": "Attr.Bounds LoopAccess",
+   "count": 1
+  },
+  {
+   "origin": "shipped",
+   "side": "out",
+   "keys": "Attr.Bounds LoopCycle",
+   "count": 1
+  },
+  {
+   "origin": "shipped",
+   "side": "out",
+   "keys": "Attr.Bounds Attr.Pivot DefaultOutput",
+   "count": 2
+  },
+  {
+   "origin": "hand",
+   "side": "in",
+   "keys": "Attr.Bounds",
+   "count": 7
+  },
+  {
+   "origin": "hand",
+   "side": "out",
+   "keys": "Attr.Bounds",
+   "count": 5
+  }
+ ],
+ "unlisted": [
+  {
+   "kind": "data_from_file",
+   "position": "obj/Parameters/out/i[*]/CustomValues",
+   "key": "Attr.Bounds",
+   "origin": "hand",
+   "count": 1,
+   "witness": "hand:h5-files.ghz"
+  }
+ ]
+}

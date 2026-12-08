@@ -1,0 +1,109 @@
+{
+ "dumps": 112,
+ "entry_sets": {
+  "Document.root:root,Requirements.root:root": 100,
+  "Document.root:root,Requirements.root:root,canvas.png:data": 1,
+  "Document.root:root": 10,
+  "Document.root:root,canvas.png:data": 1
+ },
+ "entry_set_examples": {
+  "Document.root:root,Requirements.root:root": [
+   "cluster\\cluster.ghz.json",
+   "cluster-boundary\\cluster-boundary.ghz.json",
+   "cluster-listen-file\\cluster-listen-file.ghz.json"
+  ],
+  "Document.root:root,Requirements.root:root,canvas.png:data": [
+   "contents-all\\contents-all.ghz.json"
+  ],
+  "Document.root:root": [
+   "contents-animations\\contents-animations.ghz.json",
+   "contents-customvalues\\contents-customvalues.ghz.json",
+   "contents-namedviews\\contents-namedviews.ghz.json"
+  ],
+  "Document.root:root,canvas.png:data": [
+   "contents-canvas\\contents-canvas.ghz.json"
+  ]
+ },
+ "format_version_heads": {
+  "02000000": 112
+ },
+ "format_version_head_examples": {
+  "02000000": [
+   "cluster\\cluster.ghz.json",
+   "cluster-boundary\\cluster-boundary.ghz.json",
+   "cluster-listen-file\\cluster-listen-file.ghz.json"
+  ]
+ },
+ "value_types": {
+  "Boolean": {
+   "count": 1785,
+   "witness": "cluster\\cluster.ghz.json",
+   "item": "Document.root | ViewportDragging"
+  },
+  "Integer32": {
+   "count": 5299,
+   "witness": "cluster\\cluster.ghz.json",
+   "item": "Document.root/Backup | Method"
+  },
+  "DateTime64": {
+   "count": 134,
+   "witness": "cluster\\cluster.ghz.json",
+   "item": "Document.root/Display | Throttling"
+  },
+  "String": {
+   "count": 5194,
+   "witness": "cluster\\cluster.ghz.json",
+   "item": "Document.root/Objects/blob[0] | kind"
+  },
+  "Guid128": {
+   "count": 3915,
+   "witness": "cluster\\cluster.ghz.json",
+   "item": "Document.root/Objects/blob[0] | pId"
+  },
+  "Float32[]": {
+   "count": 939,
+   "witness": "cluster\\cluster.ghz.json",
+   "item": "Document.root/Objects/blob[0]/obj | GripColour"
+  },
+  "Float64": {
+   "count": 83,
+   "witness": "cluster\\cluster.ghz.json",
+   "item": "Document.root/Objects/blob[0]/obj/CustomValues | Val"
+  },
+  "Guid128[]": {
+   "count": 1066,
+   "witness": "cluster\\cluster.ghz.json",
+   "item": "Document.root/Objects/blob[0]/obj/Inputs | Ids"
+  },
+  "Decimal96": {
+   "count": 246,
+   "witness": "cluster\\cluster.ghz.json",
+   "item": "Document.root/Objects/blob[0]/obj/InternalNumber | Lower"
+  },
+  "Float64[]": {
+   "count": 82,
+   "witness": "cluster\\cluster.ghz.json",
+   "item": "Document.root/Objects/blob[0]/obj/PersistentData/β[0] | ι"
+  },
+  "Integer32[]": {
+   "count": 86,
+   "witness": "cluster\\cluster.ghz.json",
+   "item": "Document.root/Objects/blob[0]/obj/PersistentData/π/Paths/i[0] | Path"
+  },
+  "Float32": {
+   "count": 34,
+   "witness": "cluster\\cluster.ghz.json",
+   "item": "Document.root/Objects/blob[1]/obj | VerticalOffset"
+  },
+  "Version": {
+   "count": 157,
+   "witness": "cluster\\cluster.ghz.json",
+   "item": "Requirements.root/plugin[0] | version"
+  },
+  "FilePath": {
+   "count": 36,
+   "witness": "cluster-listen-file\\cluster-listen-file.ghz.json",
+   "item": "Document.root/Objects/blob[1]/obj/InnerDocument/Objects/blob[0]/obj | Dependency"
+  }
+ }
+}

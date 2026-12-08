@@ -1,0 +1,294 @@
+{
+ "run": "C:/UDEV/Rook/artifacts/rhino9-gh2/step1a/out/run-20261124T172403Z-pid271388",
+ "cases": [
+  {
+   "case": "deep-gives",
+   "file": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step3\\out\\p15\\deep-gives-5562\\deep-gives.ghz",
+   "sha256": "535aedb40ee2d533298bf9aefcd7e13b3322394ece425c9c35a37f422cd1a024",
+   "stored": [
+    {
+     "doc": "",
+     "index": 2,
+     "name": "outer",
+     "hash": "1d8cac67-bbdc-7a4a-b41b-f44fac4ac5f1",
+     "stored": true,
+     "order": 0,
+     "carriers_of_hash_in_file": 1
+    },
+    {
+     "doc": "/2",
+     "index": 0,
+     "name": "deep",
+     "hash": "2bd337a7-cbcf-e8bc-6f57-2fb55f1d4246",
+     "stored": true,
+     "order": 1,
+     "carriers_of_hash_in_file": 2
+    },
+    {
+     "doc": "",
+     "index": 5,
+     "name": "top",
+     "hash": "2bd337a7-cbcf-e8bc-6f57-2fb55f1d4246",
+     "stored": true,
+     "order": 2,
+     "carriers_of_hash_in_file": 2
+    }
+   ],
+   "resaved_same_arrangement": true,
+   "gh2_all_sharing_equal": true,
+   "control": true
+  },
+  {
+   "case": "enclosing-carrier-first",
+   "file": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step3\\out\\p15\\enclosing-carrier-first-6a9c\\enclosing-carrier-first.ghz",
+   "sha256": "3b14d345c651a02e63b4e497c4df4915d036485eca36dd7580d43960506062db",
+   "stored": [
+    {
+     "doc": "",
+     "index": 2,
+     "name": "top",
+     "hash": "26e77ef4-46ac-6924-b0fc-53d0310d766f",
+     "stored": true,
+     "order": 0,
+     "carriers_of_hash_in_file": 1
+    },
+    {
+     "doc": "",
+     "index": 5,
+     "name": "outer",
+     "hash": "b2e0b83f-8376-d661-b1da-9cf78475e9a6",
+     "stored": true,
+     "order": 1,
+     "carriers_of_hash_in_file": 1
+    },
+    {
+     "doc": "/5",
+     "index": 0,
+     "name": "deep",
+     "hash": "26e77ef4-46ac-6924-b0fc-53d0310d766f",
+     "stored": false,
+     "order": 2,
+     "carriers_of_hash_in_file": 1,
+     "relations": [
+      "enclosing list (1 up), earlier in the file"
+     ]
+    }
+   ],
+   "resaved_same_arrangement": true,
+   "gh2_all_sharing_equal": true,
+   "control": true
+  },
+  {
+   "case": "enclosing-outer-first",
+   "file": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step3\\out\\p15\\enclosing-outer-first-1b65\\enclosing-outer-first.ghz",
+   "sha256": "27d705d7634f94402717811ca02d14a5ba11514bb18604ef22a1eaf0a6515d1d",
+   "stored": [
+    {
+     "doc": "",
+     "index": 2,
+     "name": "outer",
+     "hash": "833cd339-16e4-f4ce-b70a-51e595eba784",
+     "stored": true,
+     "order": 0,
+     "carriers_of_hash_in_file": 1
+    },
+    {
+     "doc": "/2",
+     "index": 0,
+     "name": "deep",
+     "hash": "b774c7c4-98b4-e9d7-8eda-3eb7fc4bd881",
+     "stored": true,
+     "order": 1,
+     "carriers_of_hash_in_file": 2
+    },
+    {
+     "doc": "",
+     "index": 5,
+     "name": "top",
+     "hash": "b774c7c4-98b4-e9d7-8eda-3eb7fc4bd881",
+     "stored": true,
+     "order": 2,
+     "carriers_of_hash_in_file": 2
+    }
+   ],
+   "resaved_same_arrangement": true,
+   "gh2_all_sharing_equal": true,
+   "control": true
+  },
+  {
+   "case": "independent",
+   "file": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step3\\out\\p15\\independent-1960\\independent.ghz",
+   "sha256": "61e86a0264eef6afb96e93c6461d2bc09a00e1e8086f47575640c83be03282ef",
+   "stored": [
+    {
+     "doc": "",
+     "index": 2,
+     "name": "same1",
+     "hash": "58d229e5-a16b-4de5-03e1-b285bf569a44",
+     "stored": true,
+     "order": 0,
+     "carriers_of_hash_in_file": 1
+    },
+    {
+     "doc": "",
+     "index": 5,
+     "name": "same2",
+     "hash": "b0f1cb8e-8487-8bd5-7938-8f0812af720c",
+     "stored": true,
+     "order": 1,
+     "carriers_of_hash_in_file": 1
+    }
+   ],
+   "resaved_same_arrangement": true,
+   "gh2_all_sharing_equal": false,
+   "control": true
+  },
+  {
+   "case": "sibling",
+   "file": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step3\\out\\p15\\sibling-c25e\\sibling.ghz",
+   "sha256": "df20a6e0f7403b9b21e15b0878b4bee17c34c803a49df5aa8d7fa8416cfe7899",
+   "stored": [
+    {
+     "doc": "",
+     "index": 2,
+     "name": "outerA",
+     "hash": "569cee77-b807-30aa-52d0-9c7fbf6b2fb7",
+     "stored": true,
+     "order": 0,
+     "carriers_of_hash_in_file": 1
+    },
+    {
+     "doc": "/2",
+     "index": 0,
+     "name": "deepA",
+     "hash": "2df9614e-3260-fb4a-37e8-ac7a3c10bb62",
+     "stored": true,
+     "order": 1,
+     "carriers_of_hash_in_file": 2
+    },
+    {
+     "doc": "",
+     "index": 5,
+     "name": "outerB",
+     "hash": "d987a903-f708-233a-bdf1-e585bb39c1ab",
+     "stored": true,
+     "order": 2,
+     "carriers_of_hash_in_file": 1
+    },
+    {
+     "doc": "/5",
+     "index": 0,
+     "name": "deepB",
+     "hash": "2df9614e-3260-fb4a-37e8-ac7a3c10bb62",
+     "stored": true,
+     "order": 3,
+     "carriers_of_hash_in_file": 2
+    }
+   ],
+   "resaved_same_arrangement": true,
+   "gh2_all_sharing_equal": true,
+   "control": true
+  },
+  {
+   "case": "three-places",
+   "file": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step3\\out\\p15\\three-places-9ad7\\three-places.ghz",
+   "sha256": "46f259912f99efef203f3ef8910afd1f6fb3573e07900d23ed83960a0b76be08",
+   "stored": [
+    {
+     "doc": "",
+     "index": 2,
+     "name": "top",
+     "hash": "be5cd14a-5bbe-c66f-48d8-0b3f9533723f",
+     "stored": true,
+     "order": 0,
+     "carriers_of_hash_in_file": 1
+    },
+    {
+     "doc": "",
+     "index": 5,
+     "name": "beside",
+     "hash": "be5cd14a-5bbe-c66f-48d8-0b3f9533723f",
+     "stored": false,
+     "order": 1,
+     "carriers_of_hash_in_file": 1,
+     "relations": [
+      "same list, earlier in the file"
+     ]
+    },
+    {
+     "doc": "",
+     "index": 8,
+     "name": "outer",
+     "hash": "844f4a44-8e39-2752-0496-d389a6ac044f",
+     "stored": true,
+     "order": 2,
+     "carriers_of_hash_in_file": 1
+    },
+    {
+     "doc": "/8",
+     "index": 0,
+     "name": "deep",
+     "hash": "be5cd14a-5bbe-c66f-48d8-0b3f9533723f",
+     "stored": false,
+     "order": 3,
+     "carriers_of_hash_in_file": 1,
+     "relations": [
+      "enclosing list (1 up), earlier in the file"
+     ]
+    }
+   ],
+   "resaved_same_arrangement": true,
+   "gh2_all_sharing_equal": true,
+   "control": true
+  },
+  {
+   "case": "two-levels",
+   "file": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step3\\out\\p15\\two-levels-794d\\two-levels.ghz",
+   "sha256": "fba01df815220380d9f62608bba6329c34490a47a8f5f3f0ad25e76d29f3e495",
+   "stored": [
+    {
+     "doc": "",
+     "index": 2,
+     "name": "top",
+     "hash": "1b045140-b5a7-cad2-9b6d-23d643c99842",
+     "stored": true,
+     "order": 0,
+     "carriers_of_hash_in_file": 1
+    },
+    {
+     "doc": "",
+     "index": 5,
+     "name": "outer",
+     "hash": "eb093f80-5d83-4eb3-069d-6534ec8a9d34",
+     "stored": true,
+     "order": 1,
+     "carriers_of_hash_in_file": 1
+    },
+    {
+     "doc": "/5",
+     "index": 0,
+     "name": "mid",
+     "hash": "6f88e129-1a2b-08ca-24cf-bb47110ecfbb",
+     "stored": true,
+     "order": 2,
+     "carriers_of_hash_in_file": 1
+    },
+    {
+     "doc": "/5/0",
+     "index": 0,
+     "name": "deep",
+     "hash": "1b045140-b5a7-cad2-9b6d-23d643c99842",
+     "stored": false,
+     "order": 3,
+     "carriers_of_hash_in_file": 1,
+     "relations": [
+      "enclosing list (2 up), earlier in the file"
+     ]
+    }
+   ],
+   "resaved_same_arrangement": true,
+   "gh2_all_sharing_equal": true,
+   "control": true
+  }
+ ]
+}

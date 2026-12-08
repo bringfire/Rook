@@ -1,0 +1,781 @@
+{
+ "positive": [
+  {
+   "fixture": "cluster",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\cluster\\cluster.ghz",
+     "sha256": "8b16165f383c3f3f6868de748a35edd428aecb23c7d8e361b25bd3494cb5fffc"
+    }
+   ]
+  },
+  {
+   "fixture": "cluster-boundary",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\cluster-boundary\\cluster-boundary.ghz",
+     "sha256": "c2157487c02544cd70b10c9b860f1230c16e16dadac2ab2285275821ecec5760"
+    }
+   ]
+  },
+  {
+   "fixture": "cluster-listen-file",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\cluster-listen-file\\cluster-listen-file.ghz",
+     "sha256": "2493c3aa7892576940c380d6dad225ee1f13d54410812c496936cb34af043736"
+    }
+   ]
+  },
+  {
+   "fixture": "cluster-nested",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\cluster-nested\\cluster-nested.ghz",
+     "sha256": "eac29ad91c7841879e717fec04d7a1e47132ea1ffbaa04c727db6a991199edb3"
+    }
+   ]
+  },
+  {
+   "fixture": "cluster-shared",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\cluster-shared\\cluster-shared.ghz",
+     "sha256": "c133cc92d4f25210a182263b2a32ae4de297406b7d0b467794f029d8a40f2f87"
+    }
+   ]
+  },
+  {
+   "fixture": "cons",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\pair\\cons.ghz",
+     "sha256": "f93713f60bfb5fa502ea9bdfc2a2adeb74567b4c3756a6a7b205ed6f8aede0a5"
+    }
+   ]
+  },
+  {
+   "fixture": "cons",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\pair-named\\cons.ghz",
+     "sha256": "bb2cd7b48a43d5ef3186a8e54d2d0946ba08cae971ad41c2cc6d55a4baedbeba"
+    }
+   ]
+  },
+  {
+   "fixture": "contents-all",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\contents-all\\contents-all.ghz",
+     "sha256": "0d723c1c31231314ad390c59b91cbe11999565879e86c90a234030962940f42e"
+    }
+   ]
+  },
+  {
+   "fixture": "contents-animations",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\contents-animations\\contents-animations.ghz",
+     "sha256": "5cf90db336cfc23fa6fb7ee70bf7233908f546e70d95afb3c752185e531b4883"
+    }
+   ]
+  },
+  {
+   "fixture": "contents-canvas",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\contents-canvas\\contents-canvas.ghz",
+     "sha256": "af56f0adb42b06ca7b7c1d1ad7f8f1d330dc6f06d2d0f2a871b402f31fe12b91"
+    }
+   ]
+  },
+  {
+   "fixture": "contents-customvalues",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\contents-customvalues\\contents-customvalues.ghz",
+     "sha256": "eea705bfb97f29d280693fa4f08241a424f854d877a109fb5fdbadfb429dc4b3"
+    }
+   ]
+  },
+  {
+   "fixture": "contents-minimal",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\contents-minimal\\contents-minimal.ghz",
+     "sha256": "fb7cfe1ea17e2f49cb862c8fa184d61c29362eb9647c7f067e6852629706e64e"
+    }
+   ]
+  },
+  {
+   "fixture": "contents-namedviews",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\contents-namedviews\\contents-namedviews.ghz",
+     "sha256": "8c6fc944fc10ebe64739bd86020e635b823efd217a6de617543add0f222acae4"
+    }
+   ]
+  },
+  {
+   "fixture": "contents-objects",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\contents-objects\\contents-objects.ghz",
+     "sha256": "3c2110194147e516404115e8de63cbec42d216e684f4c31df9a3e12bbf66531f"
+    }
+   ]
+  },
+  {
+   "fixture": "contents-plugins",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\contents-plugins\\contents-plugins.ghz",
+     "sha256": "0e69661e0de405a75cc2bef0f74a721e990964e363ae64069ca415c46a8f35c2"
+    }
+   ]
+  },
+  {
+   "fixture": "contents-projection",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\contents-projection\\contents-projection.ghz",
+     "sha256": "394b8886f5a0133f1fbc97ddb18b245104366b0849446c8201d9f3b7aa20679a"
+    }
+   ]
+  },
+  {
+   "fixture": "contents-selectedobjects",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\contents-selectedobjects\\contents-selectedobjects.ghz",
+     "sha256": "cc90ce5cb020b5fc586dfc890567416481ff30f4b866e898c68ad7f49f12bf7f"
+    }
+   ]
+  },
+  {
+   "fixture": "contents-small",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\contents-small\\contents-small.ghz",
+     "sha256": "764df8a02b3bcc31e1859829de48b21cf8dd7aa541e768793da41723da139042"
+    }
+   ]
+  },
+  {
+   "fixture": "contents-undo",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\contents-undo\\contents-undo.ghz",
+     "sha256": "2dfde57aecbfa8a0c31542e61f393e05975ee1679a444148719b70889ad2262a"
+    }
+   ]
+  },
+  {
+   "fixture": "contents-viewport",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\contents-viewport\\contents-viewport.ghz",
+     "sha256": "78ae6066895e515e65a456d5621a64ff34831ae9bfbf6e23702c7791350e2ff6"
+    }
+   ]
+  },
+  {
+   "fixture": "dff-source-a",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\dff-source-a\\dff-source-a.ghz",
+     "sha256": "2f11f69ba86aa4c866d0206c8ba44072ba77f3e16ec36ce0b6fd6a4f94857d52"
+    }
+   ]
+  },
+  {
+   "fixture": "dff-source-b",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\dff-source-b\\dff-source-b.ghz",
+     "sha256": "0a1d754abc07dd1c022d883f01763978d9402d29d4508ee8b4715e088fbb7cc8"
+    }
+   ]
+  },
+  {
+   "fixture": "dff-source-c",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\dff-source-c\\dff-source-c.ghz",
+     "sha256": "3730bc28b48ebb5bb4d1afe7b9dd763374ffdd5b71675407d70fefd23e6f2c91"
+    }
+   ]
+  },
+  {
+   "fixture": "dtf-target",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\dtf-target\\dtf-target.ghz",
+     "sha256": "7e028df7524c763366b164ef17305fd7499dbc83dd5b798fd655cba73b2d4d49"
+    }
+   ]
+  },
+  {
+   "fixture": "empty",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\empty\\empty.ghz",
+     "sha256": "80fc2ec7dca3de5f6cfe472e13f24469bd4f47fdec4ff41d85bf2b2861cdcd39"
+    }
+   ]
+  },
+  {
+   "fixture": "image-file",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\image-file\\image-file.ghz",
+     "sha256": "6711581457ada022a3e098c9e20eecfcb11099bbb356a028a9aa4d2472e17c62"
+    }
+   ]
+  },
+  {
+   "fixture": "listen-abs",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\listen-abs\\listen-abs.ghz",
+     "sha256": "3f0d9b20c740e1ce2ac1ba6495b65fbabc893a617d0aa7c9d0f7c9da47c5856a"
+    }
+   ]
+  },
+  {
+   "fixture": "listen-active-filea",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\listen-active-filea\\listen-active-filea.ghz",
+     "sha256": "6ea98fa11170f663d4eccfa765c082c1c36fe7b74c2720523e1d2f71073d9950"
+    }
+   ]
+  },
+  {
+   "fixture": "listen-active-fileb",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\listen-active-fileb\\listen-active-fileb.ghz",
+     "sha256": "0b7768063648e23a5dd45db69a703fee0592b35a177f707b08ace16e40059bef"
+    }
+   ]
+  },
+  {
+   "fixture": "listen-active-filec",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\listen-active-filec\\listen-active-filec.ghz",
+     "sha256": "300fa7f52799630684da71dd062e6837fde02c5e1300642f357423a3fb413493"
+    }
+   ]
+  },
+  {
+   "fixture": "listen-active-filed",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\listen-active-filed\\listen-active-filed.ghz",
+     "sha256": "721688e109fd78877fdf4902c7091f6d0e94d76a40a0e552f6037d4b1bdae3c9"
+    }
+   ]
+  },
+  {
+   "fixture": "listen-active-local",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\listen-active-local\\listen-active-local.ghz",
+     "sha256": "7f747478adbb29addd92d00e469fabc3ef4fd3dd731ef128bdbfbbd4343d4b0c"
+    }
+   ]
+  },
+  {
+   "fixture": "listen-both",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\listen-both\\listen-both.ghz",
+     "sha256": "9fb4959c2829a0dd2193ba61bb8254558a0d02d62e5b8b108bab5f25de2b8f52"
+    }
+   ]
+  },
+  {
+   "fixture": "listen-both-differ",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\listen-both-differ\\listen-both-differ.ghz",
+     "sha256": "75d2ba6117bb32411e649b028abd71f2bf47b725456d3933b2563d8167b77f04"
+    }
+   ]
+  },
+  {
+   "fixture": "listen-none",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\listen-none\\listen-none.ghz",
+     "sha256": "dedf61039baa02671ba0eddd7ca323e7a27403249c65ad65761a02b989215fbc"
+    }
+   ]
+  },
+  {
+   "fixture": "listen-rel",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\listen-rel\\listen-rel.ghz",
+     "sha256": "2a86105c83283be652e56472cbba717a7b7965c36e8aef66aee8727513b3fad5"
+    }
+   ]
+  },
+  {
+   "fixture": "listen-slot-a",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\listen-slot-a\\listen-slot-a.ghz",
+     "sha256": "fc0a5e9157023f8f2759610515f4101e67bbc668fb3a54d7fa71260262bdb123"
+    }
+   ]
+  },
+  {
+   "fixture": "listen-slot-b",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\listen-slot-b\\listen-slot-b.ghz",
+     "sha256": "bb062ed0883df14963ce94dbec8415724e0af7a481af55428cc4d0e483e0c044"
+    }
+   ]
+  },
+  {
+   "fixture": "listen-slot-c",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\listen-slot-c\\listen-slot-c.ghz",
+     "sha256": "efac76870da507edbdc3e9b8ca2220ed71455385669b57f836a04d944d5f35bc"
+    }
+   ]
+  },
+  {
+   "fixture": "listen-slot-d",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\listen-slot-d\\listen-slot-d.ghz",
+     "sha256": "0f63b5fd1aed699fe9a55abba1392af64bb8f06ac583d4c5ae5e7a05fdb11562"
+    }
+   ]
+  },
+  {
+   "fixture": "manifest-current",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\manifest-current\\manifest-current.ghz",
+     "sha256": "92a81ddafd9317b33b135a605b30d764a0eb0073a2e6b464521262a8a3ecc905"
+    }
+   ]
+  },
+  {
+   "fixture": "manifest-none",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\manifest-none\\manifest-none.ghz",
+     "sha256": "1c2465ad4853d5af50b0020f65a2f55766e20d5aeb7973d30b21aa84795f7ae6"
+    }
+   ]
+  },
+  {
+   "fixture": "nonascii",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\nonascii\\ordner äö\\ünïcödé 名前.ghz",
+     "sha256": "9ec404c189f8038366dd1508a1647449b6d854280a7a5127e18ceab82c3c1a03"
+    }
+   ]
+  },
+  {
+   "fixture": "plain",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\plain\\plain.ghz",
+     "sha256": "3d9fee099ed6a71b09793187f2528b4a32a324369c536ad423114562eaec311a"
+    }
+   ]
+  },
+  {
+   "fixture": "prov-v1",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\pair\\prov-v1.ghz",
+     "sha256": "ad8f590dbd9f007524b6cb4d78db09d2d42f6f044bcc57047c325ad0a377047d"
+    }
+   ]
+  },
+  {
+   "fixture": "prov-v1",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\pair-named\\prov-v1.ghz",
+     "sha256": "baf63f1f3a6a3617628778529b716c09280c78c8e2ef557849d47d872868660a"
+    }
+   ]
+  },
+  {
+   "fixture": "shout-plain",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\shout-plain\\shout-plain.ghz",
+     "sha256": "15d10e1a3a41ccddebbc8f019a41ed2e91c14d4b487f066431eee20f1ecc05b9"
+    }
+   ]
+  },
+  {
+   "fixture": "shout-stream",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\shout-stream\\shout-stream.ghz",
+     "sha256": "fd0ec07db9b88887aefb5c979bde2239594713b31c87bd92591e3b7968035590"
+    }
+   ]
+  },
+  {
+   "fixture": "shout-stream-backup",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\shout-stream-backup\\shout-stream-backup.ghz",
+     "sha256": "159e855157d4bd9abf6a4a2f7cd40bfe1c10a1e4bb48f7bd41c46b90b278ac95"
+    }
+   ]
+  },
+  {
+   "fixture": "vt-boolean",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\vt-boolean\\vt-boolean.ghz",
+     "sha256": "ccbb7fc36e60893c38742b1d482a29514f824b2a5bf5a0d55d7cb86acafc6f8e"
+    }
+   ]
+  },
+  {
+   "fixture": "vt-color",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\vt-color\\vt-color.ghz",
+     "sha256": "3f0832857bf30c97473639b34181013116e3eadc9a5c00d0cae7fd652aa7760e"
+    }
+   ]
+  },
+  {
+   "fixture": "vt-datetime",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\vt-datetime\\vt-datetime.ghz",
+     "sha256": "1ca1094ce22dba3634191066d9a4d098d20cc9b2ef27a49e7ed060e6caee8590"
+    }
+   ]
+  },
+  {
+   "fixture": "vt-double",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\vt-double\\vt-double.ghz",
+     "sha256": "8a8e80aa56480b84c14c820e223dfa78d8e6defee349bb0d1de2668affc2afc9"
+    }
+   ]
+  },
+  {
+   "fixture": "vt-guid",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\vt-guid\\vt-guid.ghz",
+     "sha256": "9899643116fe5b56d33cbf593bb34950fcd5838cbabd47f22a526e7bb348ff76"
+    }
+   ]
+  },
+  {
+   "fixture": "vt-int32",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\vt-int32\\vt-int32.ghz",
+     "sha256": "7a8b2fe1fb2823e7b149a2f5ab0005a571bebda7f9a9016fef2c6df2c7b77094"
+    }
+   ]
+  },
+  {
+   "fixture": "vt-point",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\vt-point\\vt-point.ghz",
+     "sha256": "ff034bc127b97588e72c14035a49a9027e51965bb0311889db335f0e9c17f9dc"
+    }
+   ]
+  },
+  {
+   "fixture": "vt-pointf",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\vt-pointf\\vt-pointf.ghz",
+     "sha256": "e75d02b7ba6e795b11c3476f48647eea9632fc2f14d95a88495984d9378cc864"
+    }
+   ]
+  },
+  {
+   "fixture": "vt-rectangle",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\vt-rectangle\\vt-rectangle.ghz",
+     "sha256": "02c23d01d816a6d71528fb2043c07f6cc850b70b2d5550740534c13e26c084e0"
+    }
+   ]
+  },
+  {
+   "fixture": "vt-rectanglef",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\vt-rectanglef\\vt-rectanglef.ghz",
+     "sha256": "c12b2f3f9c87a41fed7b6852ff180a9145be33bf87fac1cfcdef9e0cb92fb665"
+    }
+   ]
+  },
+  {
+   "fixture": "vt-size",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\vt-size\\vt-size.ghz",
+     "sha256": "93a0f7bdc352cf16b5564b6db1beaf3617c4877e00f067ebeb3455345b0e39e0"
+    }
+   ]
+  },
+  {
+   "fixture": "vt-sizef",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\vt-sizef\\vt-sizef.ghz",
+     "sha256": "8054100aa9ce767380234f48da1e36799859c6d2cb2ce1ed3bd23939e7c4a94f"
+    }
+   ]
+  },
+  {
+   "fixture": "vt-string",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\vt-string\\vt-string.ghz",
+     "sha256": "e92fd8a4d8540be4a462c0db3fda17139c6dca7a63870c81aa15317ef2a9324e"
+    }
+   ]
+  },
+  {
+   "fixture": "vt-timespan",
+   "gh2_build": "9.1.26315.13001",
+   "files": [
+    {
+     "path": "fixtures\\gen\\9.1.26315.13001\\vt-timespan\\vt-timespan.ghz",
+     "sha256": "3108a78dd5024b9efae85fe807400ccec009042a4e5fe2987888d7b018e0efb6"
+    }
+   ]
+  }
+ ],
+ "set_differs_from_reopened": [
+  {
+   "fixture": "listen-abs",
+   "differences": [
+    {
+     "key": "setting:Spacing:DependencyA",
+     "set": "abs=C:/UDEV/Rook/artifacts/rhino9-gh2/step1a/fixtures/gen/9.1.26315.13001/listen-abs/p1.ghz|rel=None",
+     "reopened": "abs=C:/UDEV/Rook/artifacts/rhino9-gh2/step1a/fixtures/gen/9.1.26315.13001/listen-abs/p1.ghz|rel=./p1.ghz"
+    }
+   ],
+   "note": "the reopened value is the expectation (design F-1)"
+  },
+  {
+   "fixture": "prov-v1",
+   "differences": [
+    {
+     "key": "wires",
+     "set": [
+      "demand.A>Spacing",
+      "n>demand.X"
+     ],
+     "reopened": [
+      ".A>Spacing",
+      "n>.X"
+     ]
+    }
+   ],
+   "note": "the reopened value is the expectation (design F-1)"
+  },
+  {
+   "fixture": "shout-plain",
+   "differences": [
+    {
+     "key": "setting:Spacing:StreamBackup",
+     "set": "False",
+     "reopened": "True"
+    }
+   ],
+   "note": "the reopened value is the expectation (design F-1)"
+  }
+ ],
+ "unsupported_fixtures": [],
+ "unsupported_forms": [
+  {
+   "form": "a stored path item with the absolute form only",
+   "tried": "AbsRelPaths(absolute, null) assigned to Listen.DependencyA (fixture listen-abs)",
+   "happened": "the saved file holds BOTH forms: GH2 added the relative form ./p1.ghz. The relative-only form is stored as set (listen-rel)."
+  },
+  {
+   "form": "container value types Byte, UInteger32, Integer64, UInteger64, BigInteger, Complex128, Serializable",
+   "tried": "every KeyedValues.Set overload on a slider's custom values (fixtures vt-*), and every other generated fixture",
+   "happened": "none of the 111 generated files holds an item of these types. Witnesses, if any, have to come from the shipped examples (see report\\shipped-dump-stats.json)."
+  },
+  {
+   "form": "the older plug-in manifest entry (Plugins.txt), and a file with both manifest entries",
+   "tried": "saving with and without FileContents.Plugins (manifest-current, manifest-none, contents-*)",
+   "happened": "this build writes Requirements.root or nothing. Shipped witnesses exist for Plugins.txt; 'both' can only be made by zip surgery (negative)."
+  },
+  {
+   "form": "format version 1",
+   "tried": "every save option",
+   "happened": "every generated file's version entry starts 02 00 00 00. Shipped witness: Group.ghz."
+  }
+ ],
+ "negative": [
+  {
+   "id": "manifest-both-forms-agree",
+   "made": {
+    "from": "plain.ghz",
+    "done": "all three entries copied whole; a Plugins.txt entry added, written by the probe in the older text form, naming the same two plug-ins (ids and names agree with Requirements.root; the version text 2.0.0.0 is the older form's)",
+    "id": "manifest-both-forms-agree",
+    "utc": "2026-11-23T02:08:56.7335376Z",
+    "gh2_build": "9.1.26315.13001"
+   },
+   "files": [
+    {
+     "path": "fixtures\\negative\\manifest-both-forms-agree\\file.ghz",
+     "sha256": "6787a5a72adac90db517eecc62b31ef7b7c4f1c2eb97d81395f5757d60f8c656"
+    }
+   ]
+  },
+  {
+   "id": "manifest-conflict",
+   "made": {
+    "from": "plain.ghz",
+    "done": "all three entries copied whole; a Plugins.txt entry added naming a DIFFERENT plug-in (Surface Geometry) than Requirements.root does",
+    "id": "manifest-conflict",
+    "utc": "2026-11-23T02:08:56.7361537Z",
+    "gh2_build": "9.1.26315.13001"
+   },
+   "files": [
+    {
+     "path": "fixtures\\negative\\manifest-conflict\\file.ghz",
+     "sha256": "b90776b8811a1082851f06739512af0d5b5380a8c46225d36cd09c2b2c678b7d"
+    }
+   ]
+  },
+  {
+   "id": "manifest-lacks-used-plugin",
+   "made": {
+    "from": "multi.ghz + plain.ghz",
+    "done": "version and Document.root from multi.ghz; Requirements.root copied whole from plain.ghz, which does not name the Curve and Mesh plug-ins multi.ghz uses",
+    "id": "manifest-lacks-used-plugin",
+    "utc": "2026-11-23T02:08:56.7395774Z",
+    "gh2_build": "9.1.26315.13001"
+   },
+   "files": [
+    {
+     "path": "fixtures\\negative\\manifest-lacks-used-plugin\\file.ghz",
+     "sha256": "9eac42439bd3afe86c75d078e4315ab12f976f9184a165131f06c950ede13f6e"
+    }
+   ]
+  },
+  {
+   "id": "manifest-names-unused-plugin",
+   "made": {
+    "from": "plain.ghz + multi.ghz",
+    "done": "version and Document.root from plain.ghz; Requirements.root copied whole from multi.ghz, which names plug-ins plain.ghz does not use",
+    "id": "manifest-names-unused-plugin",
+    "utc": "2026-11-23T02:08:56.7379507Z",
+    "gh2_build": "9.1.26315.13001"
+   },
+   "files": [
+    {
+     "path": "fixtures\\negative\\manifest-names-unused-plugin\\file.ghz",
+     "sha256": "a223cb6e229b983441eb636c15576963ae81b156201af206cda2686308eb7454"
+    }
+   ]
+  },
+  {
+   "id": "manifest-requirement-unmet",
+   "made": {
+    "id": "manifest-requirement-unmet",
+    "from": "plain.ghz",
+    "utc": "2026-11-23T02:08:56.7457812Z",
+    "gh2_build": "9.1.26315.13001",
+    "done": "read with GH2's public IO library (Archive.Read), one `plugin` node added to Requirements.root naming a plug-in that is not installed (id 7e57ab1e-…-d00d, version 99.0.0.0, one object id), `count` raised by one, written back with Archive.Write. Document.root untouched: no object of that plug-in exists in the file."
+   },
+   "files": [
+    {
+     "path": "fixtures\\negative\\manifest-requirement-unmet\\file.ghz",
+     "sha256": "acc0643ec37fd47bc332c55af489cfe3b177db452445da7d2eeba812da561864"
+    }
+   ]
+  }
+ ],
+ "note": "Shipped examples are positive witnesses read in place and are listed in report\\shipped-survey.json, not here."
+}

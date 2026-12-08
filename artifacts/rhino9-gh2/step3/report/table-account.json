@@ -1,0 +1,3299 @@
+{
+ "gh2_build": "9.1.26315.13001",
+ "pairs": 455,
+ "pairs_without_record": [],
+ "types": {
+  "listen": {
+   "pairs": 54,
+   "settings": {
+    "object|AbstractParameter.AccessVariability": {
+     "variants": 4,
+     "took": 4,
+     "stored": [
+      "obj | Access",
+      "obj | AccessVariability"
+     ],
+     "examples": [
+      "None -> ItemsAndTwigs : obj | Access : Integer32 2 -> Integer32 1",
+      "None -> ItemsAndTwigs : obj | AccessVariability : Integer32 0 -> Integer32 1",
+      "None -> ItemsAndTrees : obj | AccessVariability : Integer32 0 -> Integer32 2"
+     ]
+    },
+    "object|AbstractParameter.ExpressionEnabled": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj | ExpressionEnabled"
+     ],
+     "examples": [
+      "True -> False : obj | ExpressionEnabled : Boolean true -> Boolean false"
+     ]
+    },
+    "object|AbstractParameter.ExpressionText": {
+     "variants": 2,
+     "took": 2,
+     "stored": [
+      "obj | ExpressionText"
+     ],
+     "examples": [
+      "None -> abc : obj | ExpressionText : absent -> String \"abc\"",
+      "None -> é 名 : obj | ExpressionText : absent -> String \"é 名\""
+     ]
+    },
+    "object|AbstractParameter.FallbackName": {
+     "variants": 2,
+     "took": 2,
+     "stored": [
+      "obj | FallbackName"
+     ],
+     "examples": [
+      "None -> abc : obj | FallbackName : absent -> String \"abc\"",
+      "None -> é 名 : obj | FallbackName : absent -> String \"é 名\""
+     ]
+    },
+    "object|AbstractParameter.Requirement": {
+     "variants": 2,
+     "took": 2,
+     "stored": [
+      "obj | Requirement"
+     ],
+     "examples": [
+      "MayBeMissing -> MustExist : obj | Requirement : Integer32 2 -> Integer32 0",
+      "MayBeMissing -> MayBeNull : obj | Requirement : Integer32 2 -> Integer32 1"
+     ]
+    },
+    "object|ColourOverride-cmyk": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/ColourOverride | (node)",
+      "obj/ColourOverride | Alpha",
+      "obj/ColourOverride | Channel[*]",
+      "obj/ColourOverride | Space",
+      "obj/ColourOverride | __ioid"
+     ],
+     "examples": [
+      "(default) -> ColourOverride-cmyk : obj/ColourOverride | (node) : absent -> true",
+      "(default) -> ColourOverride-cmyk : obj/ColourOverride | Alpha : absent -> Float32 \"1\"",
+      "(default) -> ColourOverride-cmyk : obj/ColourOverride | Channel[*] : absent -> Float64 \"0.1\""
+     ]
+    },
+    "object|ColourOverride-hsl": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/ColourOverride | (node)",
+      "obj/ColourOverride | Alpha",
+      "obj/ColourOverride | Channel[*]",
+      "obj/ColourOverride | Space",
+      "obj/ColourOverride | __ioid"
+     ],
+     "examples": [
+      "(default) -> ColourOverride-hsl : obj/ColourOverride | (node) : absent -> true",
+      "(default) -> ColourOverride-hsl : obj/ColourOverride | Alpha : absent -> Float32 \"1\"",
+      "(default) -> ColourOverride-hsl : obj/ColourOverride | Channel[*] : absent -> Float64 \"0.3\""
+     ]
+    },
+    "object|ColourOverride-rgb": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/ColourOverride | (node)",
+      "obj/ColourOverride | Alpha",
+      "obj/ColourOverride | Channel[*]",
+      "obj/ColourOverride | Space",
+      "obj/ColourOverride | __ioid"
+     ],
+     "examples": [
+      "(default) -> ColourOverride-rgb : obj/ColourOverride | (node) : absent -> true",
+      "(default) -> ColourOverride-rgb : obj/ColourOverride | Alpha : absent -> Float32 \"1\"",
+      "(default) -> ColourOverride-rgb : obj/ColourOverride | Channel[*] : absent -> Float64 \"1\""
+     ]
+    },
+    "object|ColourOverride-rgb-alpha": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/ColourOverride | (node)",
+      "obj/ColourOverride | Alpha",
+      "obj/ColourOverride | Channel[*]",
+      "obj/ColourOverride | Space",
+      "obj/ColourOverride | __ioid"
+     ],
+     "examples": [
+      "(default) -> ColourOverride-rgb-alpha : obj/ColourOverride | (node) : absent -> true",
+      "(default) -> ColourOverride-rgb-alpha : obj/ColourOverride | Alpha : absent -> Float32 \"0.5\"",
+      "(default) -> ColourOverride-rgb-alpha : obj/ColourOverride | Channel[*] : absent -> Float64 \"0\""
+     ]
+    },
+    "object|DocumentObject.Activity": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj | Activity"
+     ],
+     "examples": [
+      "Enabled -> Disabled : obj | Activity : absent -> Integer32 0"
+     ]
+    },
+    "object|DocumentObject.Display": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj | Display"
+     ],
+     "examples": [
+      "Visible -> Hidden : obj | Display : absent -> Integer32 0"
+     ]
+    },
+    "object|DocumentObject.DisplayStyle": {
+     "variants": 6,
+     "took": 6,
+     "stored": [
+      "obj | DisplayStyle"
+     ],
+     "examples": [
+      "Viewport -> BoundingBox : obj | DisplayStyle : absent -> Integer32 0",
+      "Viewport -> BoundingBoxCorners : obj | DisplayStyle : absent -> Integer32 1",
+      "Viewport -> Wireframe : obj | DisplayStyle : absent -> Integer32 10"
+     ]
+    },
+    "object|DocumentObject.InstanceId": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj | id"
+     ],
+     "examples": [
+      "9dd412c8-99ab-4979-b5dd-e3ea44cf787b -> 9a9a9a9a-0000-4000-8000-000000000001 : obj | id : Guid128 \"9dd412c8-99ab-4979-b5dd-e3ea44cf787b\" -> Guid128 \"9a9a9a9a-0000-4000-8000-000000000001\""
+     ]
+    },
+    "object|DocumentObject.Relevance": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj | Relevance"
+     ],
+     "examples": [
+      "Primary -> Auxiliary : obj | Relevance : absent -> Integer32 1"
+     ]
+    },
+    "object|DocumentObject.Selection": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj | Selection"
+     ],
+     "examples": [
+      "Unselected -> Selected : obj | Selection : absent -> Integer32 1"
+     ]
+    },
+    "object|DocumentObject.UserName": {
+     "variants": 3,
+     "took": 3,
+     "stored": [
+      "blob | kind",
+      "obj | UserName"
+     ],
+     "examples": [
+      "Spacing ->  : blob | kind : String \"parameter: \\\"p1.ghz→Spacing\\\"\" -> String \"parameter: \\\"p1.ghz→\\\"\"",
+      "Spacing ->  : obj | UserName : String \"Spacing\" -> absent",
+      "Spacing -> abc : blob | kind : String \"parameter: \\\"p1.ghz→Spacing\\\"\" -> String \"parameter: \\\"p1.ghz→abc\\\"\""
+     ]
+    },
+    "object|HardMetaData-int": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/HardMetaData | (node)",
+      "obj/HardMetaData | N",
+      "obj/HardMetaData | __ioid",
+      "obj/HardMetaData | n[*]",
+      "obj/HardMetaData | t[*]",
+      "obj/HardMetaData | v[*]"
+     ],
+     "examples": [
+      "(default) -> HardMetaData-int : obj/HardMetaData | (node) : absent -> true",
+      "(default) -> HardMetaData-int : obj/HardMetaData | N : absent -> Integer32 1",
+      "(default) -> HardMetaData-int : obj/HardMetaData | __ioid : absent -> Guid128 \"00000000-3083-4573-b36e-50803b2b2e3f\""
+     ]
+    },
+    "object|HardMetaData-string": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/HardMetaData | (node)",
+      "obj/HardMetaData | N",
+      "obj/HardMetaData | __ioid",
+      "obj/HardMetaData | n[*]",
+      "obj/HardMetaData | t[*]",
+      "obj/HardMetaData | v[*]"
+     ],
+     "examples": [
+      "(default) -> HardMetaData-string : obj/HardMetaData | (node) : absent -> true",
+      "(default) -> HardMetaData-string : obj/HardMetaData | N : absent -> Integer32 1",
+      "(default) -> HardMetaData-string : obj/HardMetaData | __ioid : absent -> Guid128 \"00000000-3083-4573-b36e-50803b2b2e3f\""
+     ]
+    },
+    "object|Listen.ClusterIndex": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "blob | kind",
+      "obj | ClusterBoundary",
+      "obj/Nomen | Info"
+     ],
+     "examples": [
+      "False -> True : blob | kind : String \"parameter: \\\"p1.ghz→Spacing\\\"\" -> String \"parameter: \\\"Loop:Iteration\\\"\"",
+      "False -> True : obj | ClusterBoundary : absent -> Integer32 3",
+      "False -> True : obj/Nomen | Info : String \"Collect data emitted by a matching Shout object in anoth... -> String \"Expose the iteration index of the surrounding looping cl..."
+     ]
+    },
+    "object|Listen.ClusterInput": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "blob | kind",
+      "obj | ClusterBoundary",
+      "obj/Nomen | Info"
+     ],
+     "examples": [
+      "False -> True : blob | kind : String \"parameter: \\\"p1.ghz→Spacing\\\"\" -> String \"parameter: \\\"Cluster:In\\\"\"",
+      "False -> True : obj | ClusterBoundary : absent -> Integer32 1",
+      "False -> True : obj/Nomen | Info : String \"Collect data emitted by a matching Shout object in anoth... -> String \"Act as an input mediator between a cluster and its inner..."
+     ]
+    },
+    "object|Listen.DependencyIndex": {
+     "variants": 4,
+     "took": 4,
+     "stored": [
+      "blob | kind",
+      "obj | DependencyIndex",
+      "obj/Nomen | Info"
+     ],
+     "examples": [
+      "FileA -> FileB : blob | kind : String \"parameter: \\\"p1.ghz→Spacing\\\"\" -> String \"parameter: \\\"Spacing\\\"\"",
+      "FileA -> FileB : obj | DependencyIndex : Integer32 0 -> Integer32 1",
+      "FileA -> FileB : obj/Nomen | Info : String \"Collect data emitted by a matching Shout object in anoth... -> String \"Collect data emitted by a matching Shout object in this ..."
+     ]
+    },
+    "object|Modifiers-WithEmptyTwigRemoval": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Modifiers | RemoveEmptyTwigs"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithEmptyTwigRemoval : obj/Modifiers | RemoveEmptyTwigs : absent -> Boolean true"
+     ]
+    },
+    "object|Modifiers-WithFlatten": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Modifiers | Flatten"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithFlatten : obj/Modifiers | Flatten : absent -> Boolean true"
+     ]
+    },
+    "object|Modifiers-WithGrafting": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Modifiers | Graft"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithGrafting : obj/Modifiers | Graft : absent -> Boolean true"
+     ]
+    },
+    "object|Modifiers-WithIncrement": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Modifiers | Increment"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithIncrement : obj/Modifiers | Increment : absent -> Boolean true"
+     ]
+    },
+    "object|Modifiers-WithInvalidItemRemoval": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Modifiers | RemoveInvalidItems"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithInvalidItemRemoval : obj/Modifiers | RemoveInvalidItems : absent -> Boolean true"
+     ]
+    },
+    "object|Modifiers-WithMetaDataRemoval": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Modifiers | RemoveMetaData"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithMetaDataRemoval : obj/Modifiers | RemoveMetaData : absent -> Boolean true"
+     ]
+    },
+    "object|Modifiers-WithNullItemRemoval": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Modifiers | RemoveNullItems"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithNullItemRemoval : obj/Modifiers | RemoveNullItems : absent -> Boolean true"
+     ]
+    },
+    "object|Modifiers-WithRandomise": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Modifiers | Randomise"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithRandomise : obj/Modifiers | Randomise : absent -> Boolean true"
+     ]
+    },
+    "object|Modifiers-WithRenumber": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Modifiers | Renumber"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithRenumber : obj/Modifiers | Renumber : absent -> Boolean true"
+     ]
+    },
+    "object|Modifiers-WithReverse": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Modifiers | Reverse"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithReverse : obj/Modifiers | Reverse : absent -> Boolean true"
+     ]
+    },
+    "object|Modifiers-WithSimplify": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Modifiers | Simplify"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithSimplify : obj/Modifiers | Simplify : absent -> Boolean true"
+     ]
+    },
+    "object|Modifiers-WithSorting": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Modifiers | Sort"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithSorting : obj/Modifiers | Sort : absent -> Boolean true"
+     ]
+    },
+    "object|Modifiers-WithTrimming": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Modifiers | Trim"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithTrimming : obj/Modifiers | Trim : absent -> Integer32 2"
+     ]
+    },
+    "object|Modifiers-several": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Modifiers | RemoveNullItems",
+      "obj/Modifiers | Reverse",
+      "obj/Modifiers | Simplify",
+      "obj/Modifiers | Sort",
+      "obj/Modifiers | Trim"
+     ],
+     "examples": [
+      "(default) -> Modifiers-several : obj/Modifiers | RemoveNullItems : absent -> Boolean true",
+      "(default) -> Modifiers-several : obj/Modifiers | Reverse : absent -> Boolean true",
+      "(default) -> Modifiers-several : obj/Modifiers | Simplify : absent -> Boolean true"
+     ]
+    },
+    "object|PersistentData-int": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/PersistentData | (node)",
+      "obj/PersistentData | τ",
+      "obj/PersistentData/β[*] | (node)",
+      "obj/PersistentData/β[*] | ι",
+      "obj/PersistentData/β[*] | λκ",
+      "obj/PersistentData/β[*] | τ",
+      "obj/PersistentData/π | (node)",
+      "obj/PersistentData/π | __ioid",
+      "obj/PersistentData/π/Paths | (node)",
+      "obj/PersistentData/π/Paths | n",
+      "obj/PersistentData/π/Paths/i[*] | (node)",
+      "obj/PersistentData/π/Paths/i[*] | Path",
+      "obj/PersistentData/π/Paths/i[*] | __ioid"
+     ],
+     "examples": [
+      "(default) -> PersistentData-int : obj/PersistentData | (node) : absent -> true",
+      "(default) -> PersistentData-int : obj/PersistentData | τ : absent -> String \"System.Int32, System.Private.CoreLib, Version=10.0.0.0, ...",
+      "(default) -> PersistentData-int : obj/PersistentData/β[*] | (node) : absent -> true"
+     ]
+    },
+    "object|SoftMetaData-int": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/SoftMetaData | (node)",
+      "obj/SoftMetaData | N",
+      "obj/SoftMetaData | __ioid",
+      "obj/SoftMetaData | n[*]",
+      "obj/SoftMetaData | t[*]",
+      "obj/SoftMetaData | v[*]"
+     ],
+     "examples": [
+      "(default) -> SoftMetaData-int : obj/SoftMetaData | (node) : absent -> true",
+      "(default) -> SoftMetaData-int : obj/SoftMetaData | N : absent -> Integer32 1",
+      "(default) -> SoftMetaData-int : obj/SoftMetaData | __ioid : absent -> Guid128 \"00000000-3083-4573-b36e-50803b2b2e3f\""
+     ]
+    },
+    "object|SoftMetaData-string": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/SoftMetaData | (node)",
+      "obj/SoftMetaData | N",
+      "obj/SoftMetaData | __ioid",
+      "obj/SoftMetaData | n[*]",
+      "obj/SoftMetaData | t[*]",
+      "obj/SoftMetaData | v[*]"
+     ],
+     "examples": [
+      "(default) -> SoftMetaData-string : obj/SoftMetaData | (node) : absent -> true",
+      "(default) -> SoftMetaData-string : obj/SoftMetaData | N : absent -> Integer32 1",
+      "(default) -> SoftMetaData-string : obj/SoftMetaData | __ioid : absent -> Guid128 \"00000000-3083-4573-b36e-50803b2b2e3f\""
+     ]
+    }
+   },
+   "took_but_nothing_stored": [],
+   "did_not_take": [],
+   "did_not_take_but_stored_changed": [],
+   "varies_without_change": [
+    "format_version"
+   ],
+   "fields_no_variation_moved": [
+    "obj | Dependency[*]",
+    "obj | __ioid",
+    "obj/CustomValues | key:Attr.Bounds",
+    "obj/CustomValues | key:Attr.Pivot",
+    "obj/CustomValues | key:CreatedAt",
+    "obj/CustomValues | key:CreatedBy",
+    "obj/Inputs | Ids",
+    "obj/Inputs | __ioid",
+    "obj/Modifiers | __ioid",
+    "obj/Nomen | Chapter",
+    "obj/Nomen | Name",
+    "obj/Nomen | Rank",
+    "obj/Nomen | Section",
+    "obj/Nomen | Slot",
+    "obj/Nomen | __ioid",
+    "obj/Outputs | Ids",
+    "obj/Outputs | __ioid"
+   ],
+   "moved_items_outside_candidate_fields": []
+  },
+  "shout": {
+   "pairs": 77,
+   "settings": {
+    "object|AbstractParameter.AccessVariability": {
+     "variants": 8,
+     "took": 8,
+     "stored": [
+      "obj | Access",
+      "obj | AccessVariability"
+     ],
+     "examples": [
+      "None -> ItemsAndTwigs : obj | Access : Integer32 2 -> Integer32 1",
+      "None -> ItemsAndTwigs : obj | AccessVariability : Integer32 0 -> Integer32 1",
+      "None -> ItemsAndTrees : obj | AccessVariability : Integer32 0 -> Integer32 2"
+     ]
+    },
+    "object|AbstractParameter.ExpressionEnabled": {
+     "variants": 2,
+     "took": 2,
+     "stored": [
+      "obj | ExpressionEnabled"
+     ],
+     "examples": [
+      "True -> False : obj | ExpressionEnabled : Boolean true -> Boolean false",
+      "True -> False : obj | ExpressionEnabled : Boolean true -> Boolean false"
+     ]
+    },
+    "object|AbstractParameter.ExpressionText": {
+     "variants": 4,
+     "took": 4,
+     "stored": [
+      "obj | ExpressionText"
+     ],
+     "examples": [
+      "None -> abc : obj | ExpressionText : absent -> String \"abc\"",
+      "None -> é 名 : obj | ExpressionText : absent -> String \"é 名\"",
+      "None -> abc : obj | ExpressionText : absent -> String \"abc\""
+     ]
+    },
+    "object|AbstractParameter.FallbackName": {
+     "variants": 4,
+     "took": 4,
+     "stored": [
+      "obj | FallbackName"
+     ],
+     "examples": [
+      "None -> abc : obj | FallbackName : absent -> String \"abc\"",
+      "None -> é 名 : obj | FallbackName : absent -> String \"é 名\"",
+      "None -> abc : obj | FallbackName : absent -> String \"abc\""
+     ]
+    },
+    "object|AbstractParameter.Requirement": {
+     "variants": 4,
+     "took": 4,
+     "stored": [
+      "obj | Requirement"
+     ],
+     "examples": [
+      "MayBeMissing -> MustExist : obj | Requirement : Integer32 2 -> Integer32 0",
+      "MayBeMissing -> MayBeNull : obj | Requirement : Integer32 2 -> Integer32 1",
+      "MayBeMissing -> MustExist : obj | Requirement : Integer32 2 -> Integer32 0"
+     ]
+    },
+    "object|ColourOverride-rgb": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/ColourOverride | (node)",
+      "obj/ColourOverride | Alpha",
+      "obj/ColourOverride | Channel[*]",
+      "obj/ColourOverride | Space",
+      "obj/ColourOverride | __ioid"
+     ],
+     "examples": [
+      "(default) -> ColourOverride-rgb : obj/ColourOverride | (node) : absent -> true",
+      "(default) -> ColourOverride-rgb : obj/ColourOverride | Alpha : absent -> Float32 \"1\"",
+      "(default) -> ColourOverride-rgb : obj/ColourOverride | Channel[*] : absent -> Float64 \"1\""
+     ]
+    },
+    "object|DocumentObject.Activity": {
+     "variants": 2,
+     "took": 2,
+     "stored": [
+      "obj | Activity"
+     ],
+     "examples": [
+      "Enabled -> Disabled : obj | Activity : absent -> Integer32 0",
+      "Enabled -> Disabled : obj | Activity : absent -> Integer32 0"
+     ]
+    },
+    "object|DocumentObject.Display": {
+     "variants": 2,
+     "took": 2,
+     "stored": [
+      "obj | Display"
+     ],
+     "examples": [
+      "Visible -> Hidden : obj | Display : absent -> Integer32 0",
+      "Visible -> Hidden : obj | Display : absent -> Integer32 0"
+     ]
+    },
+    "object|DocumentObject.DisplayStyle": {
+     "variants": 12,
+     "took": 12,
+     "stored": [
+      "obj | DisplayStyle"
+     ],
+     "examples": [
+      "Viewport -> BoundingBox : obj | DisplayStyle : absent -> Integer32 0",
+      "Viewport -> BoundingBoxCorners : obj | DisplayStyle : absent -> Integer32 1",
+      "Viewport -> Wireframe : obj | DisplayStyle : absent -> Integer32 10"
+     ]
+    },
+    "object|DocumentObject.InstanceId": {
+     "variants": 2,
+     "took": 2,
+     "stored": [
+      "obj | id"
+     ],
+     "examples": [
+      "48aa52b2-4503-4791-b505-7ee2c66ca304 -> 9a9a9a9a-0000-4000-8000-000000000001 : obj | id : Guid128 \"48aa52b2-4503-4791-b505-7ee2c66ca304\" -> Guid128 \"9a9a9a9a-0000-4000-8000-000000000001\"",
+      "5b89ed01-ba48-4004-a187-4577a9308d55 -> 9a9a9a9a-0000-4000-8000-000000000001 : obj | id : Guid128 \"5b89ed01-ba48-4004-a187-4577a9308d55\" -> Guid128 \"9a9a9a9a-0000-4000-8000-000000000001\""
+     ]
+    },
+    "object|DocumentObject.Relevance": {
+     "variants": 2,
+     "took": 2,
+     "stored": [
+      "obj | Relevance"
+     ],
+     "examples": [
+      "Primary -> Auxiliary : obj | Relevance : absent -> Integer32 1",
+      "Primary -> Auxiliary : obj | Relevance : absent -> Integer32 1"
+     ]
+    },
+    "object|DocumentObject.Selection": {
+     "variants": 2,
+     "took": 2,
+     "stored": [
+      "obj | Selection"
+     ],
+     "examples": [
+      "Unselected -> Selected : obj | Selection : absent -> Integer32 1",
+      "Unselected -> Selected : obj | Selection : absent -> Integer32 1"
+     ]
+    },
+    "object|DocumentObject.UserName": {
+     "variants": 6,
+     "took": 6,
+     "stored": [
+      "blob | kind",
+      "obj | UserName"
+     ],
+     "examples": [
+      "Spacing ->  : blob | kind : String \"parameter: \\\"Spacing\\\"\" -> String \"parameter: «unnamed»\"",
+      "Spacing ->  : obj | UserName : String \"Spacing\" -> absent",
+      "Spacing -> abc : blob | kind : String \"parameter: \\\"Spacing\\\"\" -> String \"parameter: \\\"abc\\\"\""
+     ]
+    },
+    "object|Modifiers-WithEmptyTwigRemoval": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Modifiers | RemoveEmptyTwigs"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithEmptyTwigRemoval : obj/Modifiers | RemoveEmptyTwigs : absent -> Boolean true"
+     ]
+    },
+    "object|Modifiers-WithFlatten": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Modifiers | Flatten"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithFlatten : obj/Modifiers | Flatten : absent -> Boolean true"
+     ]
+    },
+    "object|Modifiers-WithGrafting": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Modifiers | Graft"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithGrafting : obj/Modifiers | Graft : absent -> Boolean true"
+     ]
+    },
+    "object|Modifiers-WithIncrement": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Modifiers | Increment"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithIncrement : obj/Modifiers | Increment : absent -> Boolean true"
+     ]
+    },
+    "object|Modifiers-WithInvalidItemRemoval": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Modifiers | RemoveInvalidItems"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithInvalidItemRemoval : obj/Modifiers | RemoveInvalidItems : absent -> Boolean true"
+     ]
+    },
+    "object|Modifiers-WithMetaDataRemoval": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Modifiers | RemoveMetaData"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithMetaDataRemoval : obj/Modifiers | RemoveMetaData : absent -> Boolean true"
+     ]
+    },
+    "object|Modifiers-WithNullItemRemoval": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Modifiers | RemoveNullItems"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithNullItemRemoval : obj/Modifiers | RemoveNullItems : absent -> Boolean true"
+     ]
+    },
+    "object|Modifiers-WithRandomise": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Modifiers | Randomise"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithRandomise : obj/Modifiers | Randomise : absent -> Boolean true"
+     ]
+    },
+    "object|Modifiers-WithRenumber": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Modifiers | Renumber"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithRenumber : obj/Modifiers | Renumber : absent -> Boolean true"
+     ]
+    },
+    "object|Modifiers-WithReverse": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Modifiers | Reverse"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithReverse : obj/Modifiers | Reverse : absent -> Boolean true"
+     ]
+    },
+    "object|Modifiers-WithSimplify": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Modifiers | Simplify"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithSimplify : obj/Modifiers | Simplify : absent -> Boolean true"
+     ]
+    },
+    "object|Modifiers-WithSorting": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Modifiers | Sort"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithSorting : obj/Modifiers | Sort : absent -> Boolean true"
+     ]
+    },
+    "object|Modifiers-WithTrimming": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Modifiers | Trim"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithTrimming : obj/Modifiers | Trim : absent -> Integer32 2"
+     ]
+    },
+    "object|Modifiers-several": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Modifiers | RemoveNullItems",
+      "obj/Modifiers | Reverse",
+      "obj/Modifiers | Simplify",
+      "obj/Modifiers | Sort",
+      "obj/Modifiers | Trim"
+     ],
+     "examples": [
+      "(default) -> Modifiers-several : obj/Modifiers | RemoveNullItems : absent -> Boolean true",
+      "(default) -> Modifiers-several : obj/Modifiers | Reverse : absent -> Boolean true",
+      "(default) -> Modifiers-several : obj/Modifiers | Simplify : absent -> Boolean true"
+     ]
+    },
+    "object|PersistentData-int": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/PersistentData | (node)",
+      "obj/PersistentData | τ",
+      "obj/PersistentData/β[*] | (node)",
+      "obj/PersistentData/β[*] | ι",
+      "obj/PersistentData/β[*] | λκ",
+      "obj/PersistentData/β[*] | τ",
+      "obj/PersistentData/π | (node)",
+      "obj/PersistentData/π | __ioid",
+      "obj/PersistentData/π/Paths | (node)",
+      "obj/PersistentData/π/Paths | n",
+      "obj/PersistentData/π/Paths/i[*] | (node)",
+      "obj/PersistentData/π/Paths/i[*] | Path",
+      "obj/PersistentData/π/Paths/i[*] | __ioid"
+     ],
+     "examples": [
+      "(default) -> PersistentData-int : obj/PersistentData | (node) : absent -> true",
+      "(default) -> PersistentData-int : obj/PersistentData | τ : absent -> String \"System.Int32, System.Private.CoreLib, Version=10.0.0.0, ...",
+      "(default) -> PersistentData-int : obj/PersistentData/β[*] | (node) : absent -> true"
+     ]
+    },
+    "object|Shout.ClusterOutput": {
+     "variants": 2,
+     "took": 2,
+     "stored": [
+      "blob | kind",
+      "obj | ClusterBoundary",
+      "obj/Nomen | Info"
+     ],
+     "examples": [
+      "False -> True : blob | kind : String \"parameter: \\\"Spacing\\\"\" -> String \"parameter: \\\"Cluster:Out\\\"\"",
+      "False -> True : obj | ClusterBoundary : absent -> Integer32 2",
+      "False -> True : obj/Nomen | Info : String \"An object which broadcasts its values to all parameters ... -> String \"Act as an output mediator between a cluster and its inne..."
+     ]
+    },
+    "object|Shout.StreamBackup": {
+     "variants": 2,
+     "took": 2,
+     "stored": [
+      "obj/CustomValues | Count",
+      "obj/CustomValues | key:StreamBackup",
+      "obj/CustomValues | key:StreamBackup (Key)",
+      "obj/CustomValues | key:StreamBackup (Typ)"
+     ],
+     "examples": [
+      "True -> False : obj/CustomValues | Count : Integer32 2 -> Integer32 3",
+      "True -> False : obj/CustomValues | key:StreamBackup (Key) : absent -> String \"StreamBackup\"",
+      "True -> False : obj/CustomValues | key:StreamBackup (Typ) : absent -> Integer32 1"
+     ]
+    },
+    "object|Shout.StreamData": {
+     "variants": 2,
+     "took": 2,
+     "stored": [
+      "obj/CustomValues | Count",
+      "obj/CustomValues | key:StreamData",
+      "obj/CustomValues | key:StreamData (Key)",
+      "obj/CustomValues | key:StreamData (Typ)"
+     ],
+     "examples": [
+      "False -> True : obj/CustomValues | Count : Integer32 2 -> Integer32 3",
+      "False -> True : obj/CustomValues | key:StreamData (Key) : absent -> String \"StreamData\"",
+      "False -> True : obj/CustomValues | key:StreamData (Typ) : absent -> Integer32 1"
+     ]
+    },
+    "object|Shout.StreamPath": {
+     "variants": 5,
+     "took": 5,
+     "stored": [
+      "obj/CustomValues | Count",
+      "obj/CustomValues | key:StreamPath",
+      "obj/CustomValues | key:StreamPath (Key)",
+      "obj/CustomValues | key:StreamPath (Typ)"
+     ],
+     "examples": [
+      "None -> abc : obj/CustomValues | Count : Integer32 2 -> Integer32 3",
+      "None -> abc : obj/CustomValues | key:StreamPath (Key) : absent -> String \"StreamPath\"",
+      "None -> abc : obj/CustomValues | key:StreamPath (Typ) : absent -> Integer32 10"
+     ]
+    }
+   },
+   "took_but_nothing_stored": [],
+   "did_not_take": [],
+   "did_not_take_but_stored_changed": [],
+   "varies_without_change": [
+    "format_version"
+   ],
+   "fields_no_variation_moved": [
+    "obj | __ioid",
+    "obj/CustomValues | key:Attr.Bounds",
+    "obj/CustomValues | key:Attr.Pivot",
+    "obj/CustomValues | key:CreatedAt",
+    "obj/CustomValues | key:CreatedBy",
+    "obj/Inputs | Ids",
+    "obj/Inputs | __ioid",
+    "obj/Modifiers | __ioid",
+    "obj/Nomen | Chapter",
+    "obj/Nomen | Name",
+    "obj/Nomen | Rank",
+    "obj/Nomen | Section",
+    "obj/Nomen | Slot",
+    "obj/Nomen | __ioid",
+    "obj/Outputs | Ids",
+    "obj/Outputs | __ioid"
+   ],
+   "moved_items_outside_candidate_fields": [
+    "obj/CustomValues | Count"
+   ]
+  },
+  "data_to_file": {
+   "pairs": 69,
+   "settings": {
+    "attributes|ComponentAttributes.ShowTentativeInputs": {
+     "variants": 1,
+     "took": 1,
+     "stored": [],
+     "examples": []
+    },
+    "attributes|ComponentAttributes.ShowTentativeOutputs": {
+     "variants": 1,
+     "took": 1,
+     "stored": [],
+     "examples": []
+    },
+    "object|Component.IconMode": {
+     "variants": 2,
+     "took": 2,
+     "stored": [
+      "obj | IconMode"
+     ],
+     "examples": [
+      "Application -> Icon : obj | IconMode : absent -> Integer32 0",
+      "Application -> Name : obj | IconMode : absent -> Integer32 1"
+     ]
+    },
+    "object|Component.Threading": {
+     "variants": 2,
+     "took": 2,
+     "stored": [
+      "obj | Threading"
+     ],
+     "examples": [
+      "MultiThreaded -> SingleThreaded : obj | Threading : Integer32 0 -> Integer32 1",
+      "MultiThreaded -> UiSingleThreaded : obj | Threading : Integer32 0 -> Integer32 2"
+     ]
+    },
+    "object|DataToFile.FilePath": {
+     "variants": 3,
+     "took": 3,
+     "stored": [
+      "obj/CustomValues | key:FilePath"
+     ],
+     "examples": [
+      "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\pairs\\9.1.26315.13001\\var-dtf-object-FilePath-0\\data-out.ghdata ->  : obj/CustomValues | key:FilePath : String \"C:\\\\UDEV\\\\Rook\\\\artifacts\\\\rhino9-gh2\\\\step1a\\\\fixtures\\... -> String \"\"",
+      "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\pairs\\9.1.26315.13001\\var-dtf-object-FilePath-1\\data-out.ghdata -> abc : obj/CustomValues | key:FilePath : String \"C:\\\\UDEV\\\\Rook\\\\artifacts\\\\rhino9-gh2\\\\step1a\\\\fixtures\\... -> String \"abc\"",
+      "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\pairs\\9.1.26315.13001\\var-dtf-object-FilePath-2\\data-out.ghdata -> é 名 : obj/CustomValues | key:FilePath : String \"C:\\\\UDEV\\\\Rook\\\\artifacts\\\\rhino9-gh2\\\\step1a\\\\fixtures\\... -> String \"é 名\""
+     ]
+    },
+    "object|DataToFile.Overwrite": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/CustomValues | key:Overwrite"
+     ],
+     "examples": [
+      "True -> False : obj/CustomValues | key:Overwrite : Boolean true -> Boolean false"
+     ]
+    },
+    "object|DocumentObject.Activity": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj | Activity"
+     ],
+     "examples": [
+      "Enabled -> Disabled : obj | Activity : absent -> Integer32 0"
+     ]
+    },
+    "object|DocumentObject.Display": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj | Display"
+     ],
+     "examples": [
+      "Visible -> Hidden : obj | Display : absent -> Integer32 0"
+     ]
+    },
+    "object|DocumentObject.DisplayStyle": {
+     "variants": 6,
+     "took": 6,
+     "stored": [
+      "obj | DisplayStyle"
+     ],
+     "examples": [
+      "Viewport -> BoundingBox : obj | DisplayStyle : absent -> Integer32 0",
+      "Viewport -> BoundingBoxCorners : obj | DisplayStyle : absent -> Integer32 1",
+      "Viewport -> Wireframe : obj | DisplayStyle : absent -> Integer32 10"
+     ]
+    },
+    "object|DocumentObject.InstanceId": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj | id"
+     ],
+     "examples": [
+      "a43e833f-f943-4ad6-9318-0fe057bf8573 -> 9a9a9a9a-0000-4000-8000-000000000001 : obj | id : Guid128 \"a43e833f-f943-4ad6-9318-0fe057bf8573\" -> Guid128 \"9a9a9a9a-0000-4000-8000-000000000001\""
+     ]
+    },
+    "object|DocumentObject.Relevance": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj | Relevance"
+     ],
+     "examples": [
+      "Primary -> Auxiliary : obj | Relevance : absent -> Integer32 1"
+     ]
+    },
+    "object|DocumentObject.Selection": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj | Selection",
+      "obj/Parameters/in/i[*] | Selection"
+     ],
+     "examples": [
+      "Unselected -> Selected : obj | Selection : absent -> Integer32 1",
+      "Unselected -> Selected : obj/Parameters/in/i[*] | Selection : absent -> Integer32 1"
+     ]
+    },
+    "object|DocumentObject.UserName": {
+     "variants": 3,
+     "took": 3,
+     "stored": [
+      "blob | kind",
+      "obj | UserName"
+     ],
+     "examples": [
+      "tofile ->  : blob | kind : String \"component: \\\"tofile\\\"\" -> String \"component: «unnamed»\"",
+      "tofile ->  : obj | UserName : String \"tofile\" -> absent",
+      "tofile -> abc : blob | kind : String \"component: \\\"tofile\\\"\" -> String \"component: \\\"abc\\\"\""
+     ]
+    },
+    "param:in:0|AbstractParameter.AccessVariability": {
+     "variants": 4,
+     "took": 4,
+     "stored": [
+      "obj/Parameters/in/i[*] | Access",
+      "obj/Parameters/in/i[*] | AccessVariability"
+     ],
+     "examples": [
+      "None -> ItemsAndTwigs : obj/Parameters/in/i[*] | Access : Integer32 2 -> Integer32 1",
+      "None -> ItemsAndTwigs : obj/Parameters/in/i[*] | AccessVariability : Integer32 0 -> Integer32 1",
+      "None -> ItemsAndTrees : obj/Parameters/in/i[*] | AccessVariability : Integer32 0 -> Integer32 2"
+     ]
+    },
+    "param:in:0|AbstractParameter.ExpressionEnabled": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*] | ExpressionEnabled"
+     ],
+     "examples": [
+      "True -> False : obj/Parameters/in/i[*] | ExpressionEnabled : Boolean true -> Boolean false"
+     ]
+    },
+    "param:in:0|AbstractParameter.ExpressionText": {
+     "variants": 2,
+     "took": 2,
+     "stored": [
+      "obj/Parameters/in/i[*] | ExpressionText"
+     ],
+     "examples": [
+      "None -> abc : obj/Parameters/in/i[*] | ExpressionText : absent -> String \"abc\"",
+      "None -> é 名 : obj/Parameters/in/i[*] | ExpressionText : absent -> String \"é 名\""
+     ]
+    },
+    "param:in:0|AbstractParameter.FallbackName": {
+     "variants": 2,
+     "took": 2,
+     "stored": [
+      "obj/Parameters/in/i[*] | FallbackName"
+     ],
+     "examples": [
+      "None -> abc : obj/Parameters/in/i[*] | FallbackName : absent -> String \"abc\"",
+      "None -> é 名 : obj/Parameters/in/i[*] | FallbackName : absent -> String \"é 名\""
+     ]
+    },
+    "param:in:0|AbstractParameter.Requirement": {
+     "variants": 2,
+     "took": 2,
+     "stored": [
+      "obj/Parameters/in/i[*] | Requirement"
+     ],
+     "examples": [
+      "MayBeMissing -> MustExist : obj/Parameters/in/i[*] | Requirement : Integer32 2 -> Integer32 0",
+      "MayBeMissing -> MayBeNull : obj/Parameters/in/i[*] | Requirement : Integer32 2 -> Integer32 1"
+     ]
+    },
+    "param:in:0|ColourOverride-rgb": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*]/ColourOverride | (node)",
+      "obj/Parameters/in/i[*]/ColourOverride | Alpha",
+      "obj/Parameters/in/i[*]/ColourOverride | Channel[*]",
+      "obj/Parameters/in/i[*]/ColourOverride | Space",
+      "obj/Parameters/in/i[*]/ColourOverride | __ioid"
+     ],
+     "examples": [
+      "(default) -> ColourOverride-rgb : obj/Parameters/in/i[*]/ColourOverride | (node) : absent -> true",
+      "(default) -> ColourOverride-rgb : obj/Parameters/in/i[*]/ColourOverride | Alpha : absent -> Float32 \"1\"",
+      "(default) -> ColourOverride-rgb : obj/Parameters/in/i[*]/ColourOverride | Channel[*] : absent -> Float64 \"1\""
+     ]
+    },
+    "param:in:0|DocumentObject.Activity": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*] | Activity"
+     ],
+     "examples": [
+      "Enabled -> Disabled : obj/Parameters/in/i[*] | Activity : absent -> Integer32 0"
+     ]
+    },
+    "param:in:0|DocumentObject.Display": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*] | Display"
+     ],
+     "examples": [
+      "Visible -> Hidden : obj/Parameters/in/i[*] | Display : absent -> Integer32 0"
+     ]
+    },
+    "param:in:0|DocumentObject.DisplayStyle": {
+     "variants": 6,
+     "took": 6,
+     "stored": [
+      "obj/Parameters/in/i[*] | DisplayStyle"
+     ],
+     "examples": [
+      "Viewport -> BoundingBox : obj/Parameters/in/i[*] | DisplayStyle : absent -> Integer32 0",
+      "Viewport -> BoundingBoxCorners : obj/Parameters/in/i[*] | DisplayStyle : absent -> Integer32 1",
+      "Viewport -> Wireframe : obj/Parameters/in/i[*] | DisplayStyle : absent -> Integer32 10"
+     ]
+    },
+    "param:in:0|DocumentObject.InstanceId": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*] | id"
+     ],
+     "examples": [
+      "f105cc34-f002-443c-949a-3bbd3c66b4df -> 9a9a9a9a-0000-4000-8000-000000000001 : obj/Parameters/in/i[*] | id : Guid128 \"f105cc34-f002-443c-949a-3bbd3c66b4df\" -> Guid128 \"9a9a9a9a-0000-4000-8000-000000000001\""
+     ]
+    },
+    "param:in:0|DocumentObject.Relevance": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*] | Relevance"
+     ],
+     "examples": [
+      "Primary -> Auxiliary : obj/Parameters/in/i[*] | Relevance : absent -> Integer32 1"
+     ]
+    },
+    "param:in:0|DocumentObject.Selection": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*] | Selection"
+     ],
+     "examples": [
+      "Unselected -> Selected : obj/Parameters/in/i[*] | Selection : absent -> Integer32 1"
+     ]
+    },
+    "param:in:0|DocumentObject.UserName": {
+     "variants": 3,
+     "took": 3,
+     "stored": [
+      "obj/Parameters/in/i[*] | UserName"
+     ],
+     "examples": [
+      "A ->  : obj/Parameters/in/i[*] | UserName : String \"A\" -> absent",
+      "A -> abc : obj/Parameters/in/i[*] | UserName : String \"A\" -> String \"abc\"",
+      "A -> é 名 : obj/Parameters/in/i[*] | UserName : String \"A\" -> String \"é 名\""
+     ]
+    },
+    "param:in:0|Modifiers-WithEmptyTwigRemoval": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*]/Modifiers | RemoveEmptyTwigs"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithEmptyTwigRemoval : obj/Parameters/in/i[*]/Modifiers | RemoveEmptyTwigs : absent -> Boolean true"
+     ]
+    },
+    "param:in:0|Modifiers-WithFlatten": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*]/Modifiers | Flatten"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithFlatten : obj/Parameters/in/i[*]/Modifiers | Flatten : absent -> Boolean true"
+     ]
+    },
+    "param:in:0|Modifiers-WithGrafting": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*]/Modifiers | Graft"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithGrafting : obj/Parameters/in/i[*]/Modifiers | Graft : absent -> Boolean true"
+     ]
+    },
+    "param:in:0|Modifiers-WithIncrement": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*]/Modifiers | Increment"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithIncrement : obj/Parameters/in/i[*]/Modifiers | Increment : absent -> Boolean true"
+     ]
+    },
+    "param:in:0|Modifiers-WithInvalidItemRemoval": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*]/Modifiers | RemoveInvalidItems"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithInvalidItemRemoval : obj/Parameters/in/i[*]/Modifiers | RemoveInvalidItems : absent -> Boolean true"
+     ]
+    },
+    "param:in:0|Modifiers-WithMetaDataRemoval": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*]/Modifiers | RemoveMetaData"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithMetaDataRemoval : obj/Parameters/in/i[*]/Modifiers | RemoveMetaData : absent -> Boolean true"
+     ]
+    },
+    "param:in:0|Modifiers-WithNullItemRemoval": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*]/Modifiers | RemoveNullItems"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithNullItemRemoval : obj/Parameters/in/i[*]/Modifiers | RemoveNullItems : absent -> Boolean true"
+     ]
+    },
+    "param:in:0|Modifiers-WithRandomise": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*]/Modifiers | Randomise"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithRandomise : obj/Parameters/in/i[*]/Modifiers | Randomise : absent -> Boolean true"
+     ]
+    },
+    "param:in:0|Modifiers-WithRenumber": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*]/Modifiers | Renumber"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithRenumber : obj/Parameters/in/i[*]/Modifiers | Renumber : absent -> Boolean true"
+     ]
+    },
+    "param:in:0|Modifiers-WithReverse": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*]/Modifiers | Reverse"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithReverse : obj/Parameters/in/i[*]/Modifiers | Reverse : absent -> Boolean true"
+     ]
+    },
+    "param:in:0|Modifiers-WithSimplify": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*]/Modifiers | Simplify"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithSimplify : obj/Parameters/in/i[*]/Modifiers | Simplify : absent -> Boolean true"
+     ]
+    },
+    "param:in:0|Modifiers-WithSorting": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*]/Modifiers | Sort"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithSorting : obj/Parameters/in/i[*]/Modifiers | Sort : absent -> Boolean true"
+     ]
+    },
+    "param:in:0|Modifiers-WithTrimming": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*]/Modifiers | Trim"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithTrimming : obj/Parameters/in/i[*]/Modifiers | Trim : absent -> Integer32 2"
+     ]
+    },
+    "param:in:0|Modifiers-several": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*]/Modifiers | RemoveNullItems",
+      "obj/Parameters/in/i[*]/Modifiers | Reverse",
+      "obj/Parameters/in/i[*]/Modifiers | Simplify",
+      "obj/Parameters/in/i[*]/Modifiers | Sort",
+      "obj/Parameters/in/i[*]/Modifiers | Trim"
+     ],
+     "examples": [
+      "(default) -> Modifiers-several : obj/Parameters/in/i[*]/Modifiers | RemoveNullItems : absent -> Boolean true",
+      "(default) -> Modifiers-several : obj/Parameters/in/i[*]/Modifiers | Reverse : absent -> Boolean true",
+      "(default) -> Modifiers-several : obj/Parameters/in/i[*]/Modifiers | Simplify : absent -> Boolean true"
+     ]
+    },
+    "param:in:0|PersistentData-bool": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*]/PersistentData | (node)",
+      "obj/Parameters/in/i[*]/PersistentData | τ",
+      "obj/Parameters/in/i[*]/PersistentData/β[*] | (node)",
+      "obj/Parameters/in/i[*]/PersistentData/β[*] | ι",
+      "obj/Parameters/in/i[*]/PersistentData/β[*] | λκ",
+      "obj/Parameters/in/i[*]/PersistentData/β[*] | τ",
+      "obj/Parameters/in/i[*]/PersistentData/π | (node)",
+      "obj/Parameters/in/i[*]/PersistentData/π | __ioid",
+      "obj/Parameters/in/i[*]/PersistentData/π/Paths | (node)",
+      "obj/Parameters/in/i[*]/PersistentData/π/Paths | n",
+      "obj/Parameters/in/i[*]/PersistentData/π/Paths/i[*] | (node)",
+      "obj/Parameters/in/i[*]/PersistentData/π/Paths/i[*] | Path",
+      "obj/Parameters/in/i[*]/PersistentData/π/Paths/i[*] | __ioid"
+     ],
+     "examples": [
+      "(default) -> PersistentData-bool : obj/Parameters/in/i[*]/PersistentData | (node) : absent -> true",
+      "(default) -> PersistentData-bool : obj/Parameters/in/i[*]/PersistentData | τ : absent -> String \"System.Boolean, System.Private.CoreLib, Version=10.0.0.0...",
+      "(default) -> PersistentData-bool : obj/Parameters/in/i[*]/PersistentData/β[*] | (node) : absent -> true"
+     ]
+    },
+    "param:in:0|PersistentData-double": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*]/PersistentData | (node)",
+      "obj/Parameters/in/i[*]/PersistentData | τ",
+      "obj/Parameters/in/i[*]/PersistentData/β[*] | (node)",
+      "obj/Parameters/in/i[*]/PersistentData/β[*] | ι",
+      "obj/Parameters/in/i[*]/PersistentData/β[*] | λκ",
+      "obj/Parameters/in/i[*]/PersistentData/β[*] | τ",
+      "obj/Parameters/in/i[*]/PersistentData/π | (node)",
+      "obj/Parameters/in/i[*]/PersistentData/π | __ioid",
+      "obj/Parameters/in/i[*]/PersistentData/π/Paths | (node)",
+      "obj/Parameters/in/i[*]/PersistentData/π/Paths | n",
+      "obj/Parameters/in/i[*]/PersistentData/π/Paths/i[*] | (node)",
+      "obj/Parameters/in/i[*]/PersistentData/π/Paths/i[*] | Path",
+      "obj/Parameters/in/i[*]/PersistentData/π/Paths/i[*] | __ioid"
+     ],
+     "examples": [
+      "(default) -> PersistentData-double : obj/Parameters/in/i[*]/PersistentData | (node) : absent -> true",
+      "(default) -> PersistentData-double : obj/Parameters/in/i[*]/PersistentData | τ : absent -> String \"System.Double, System.Private.CoreLib, Version=10.0.0.0,...",
+      "(default) -> PersistentData-double : obj/Parameters/in/i[*]/PersistentData/β[*] | (node) : absent -> true"
+     ]
+    },
+    "param:in:0|PersistentData-int": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*]/PersistentData | (node)",
+      "obj/Parameters/in/i[*]/PersistentData | τ",
+      "obj/Parameters/in/i[*]/PersistentData/β[*] | (node)",
+      "obj/Parameters/in/i[*]/PersistentData/β[*] | ι",
+      "obj/Parameters/in/i[*]/PersistentData/β[*] | λκ",
+      "obj/Parameters/in/i[*]/PersistentData/β[*] | τ",
+      "obj/Parameters/in/i[*]/PersistentData/π | (node)",
+      "obj/Parameters/in/i[*]/PersistentData/π | __ioid",
+      "obj/Parameters/in/i[*]/PersistentData/π/Paths | (node)",
+      "obj/Parameters/in/i[*]/PersistentData/π/Paths | n",
+      "obj/Parameters/in/i[*]/PersistentData/π/Paths/i[*] | (node)",
+      "obj/Parameters/in/i[*]/PersistentData/π/Paths/i[*] | Path",
+      "obj/Parameters/in/i[*]/PersistentData/π/Paths/i[*] | __ioid"
+     ],
+     "examples": [
+      "(default) -> PersistentData-int : obj/Parameters/in/i[*]/PersistentData | (node) : absent -> true",
+      "(default) -> PersistentData-int : obj/Parameters/in/i[*]/PersistentData | τ : absent -> String \"System.Int32, System.Private.CoreLib, Version=10.0.0.0, ...",
+      "(default) -> PersistentData-int : obj/Parameters/in/i[*]/PersistentData/β[*] | (node) : absent -> true"
+     ]
+    },
+    "param:in:0|PersistentData-list": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*]/PersistentData | (node)",
+      "obj/Parameters/in/i[*]/PersistentData | τ",
+      "obj/Parameters/in/i[*]/PersistentData/β[*] | (node)",
+      "obj/Parameters/in/i[*]/PersistentData/β[*] | ι",
+      "obj/Parameters/in/i[*]/PersistentData/β[*] | λκ",
+      "obj/Parameters/in/i[*]/PersistentData/β[*] | τ",
+      "obj/Parameters/in/i[*]/PersistentData/π | (node)",
+      "obj/Parameters/in/i[*]/PersistentData/π | __ioid",
+      "obj/Parameters/in/i[*]/PersistentData/π/Paths | (node)",
+      "obj/Parameters/in/i[*]/PersistentData/π/Paths | n",
+      "obj/Parameters/in/i[*]/PersistentData/π/Paths/i[*] | (node)",
+      "obj/Parameters/in/i[*]/PersistentData/π/Paths/i[*] | Path",
+      "obj/Parameters/in/i[*]/PersistentData/π/Paths/i[*] | __ioid"
+     ],
+     "examples": [
+      "(default) -> PersistentData-list : obj/Parameters/in/i[*]/PersistentData | (node) : absent -> true",
+      "(default) -> PersistentData-list : obj/Parameters/in/i[*]/PersistentData | τ : absent -> String \"System.Int32, System.Private.CoreLib, Version=10.0.0.0, ...",
+      "(default) -> PersistentData-list : obj/Parameters/in/i[*]/PersistentData/β[*] | (node) : absent -> true"
+     ]
+    },
+    "param:in:0|PersistentData-string": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*]/PersistentData | (node)",
+      "obj/Parameters/in/i[*]/PersistentData | τ",
+      "obj/Parameters/in/i[*]/PersistentData/β[*] | (node)",
+      "obj/Parameters/in/i[*]/PersistentData/β[*] | ι",
+      "obj/Parameters/in/i[*]/PersistentData/β[*] | λκ",
+      "obj/Parameters/in/i[*]/PersistentData/β[*] | τ",
+      "obj/Parameters/in/i[*]/PersistentData/π | (node)",
+      "obj/Parameters/in/i[*]/PersistentData/π | __ioid",
+      "obj/Parameters/in/i[*]/PersistentData/π/Paths | (node)",
+      "obj/Parameters/in/i[*]/PersistentData/π/Paths | n",
+      "obj/Parameters/in/i[*]/PersistentData/π/Paths/i[*] | (node)",
+      "obj/Parameters/in/i[*]/PersistentData/π/Paths/i[*] | Path",
+      "obj/Parameters/in/i[*]/PersistentData/π/Paths/i[*] | __ioid"
+     ],
+     "examples": [
+      "(default) -> PersistentData-string : obj/Parameters/in/i[*]/PersistentData | (node) : absent -> true",
+      "(default) -> PersistentData-string : obj/Parameters/in/i[*]/PersistentData | τ : absent -> String \"System.String, System.Private.CoreLib, Version=10.0.0.0,...",
+      "(default) -> PersistentData-string : obj/Parameters/in/i[*]/PersistentData/β[*] | (node) : absent -> true"
+     ]
+    }
+   },
+   "took_but_nothing_stored": [
+    "attributes|ComponentAttributes.ShowTentativeInputs",
+    "attributes|ComponentAttributes.ShowTentativeOutputs"
+   ],
+   "did_not_take": [],
+   "did_not_take_but_stored_changed": [],
+   "varies_without_change": [
+    "format_version"
+   ],
+   "fields_no_variation_moved": [
+    "obj | __ioid",
+    "obj/CustomValues | key:Attr.Bounds",
+    "obj/CustomValues | key:Attr.Pivot",
+    "obj/Nomen | Chapter",
+    "obj/Nomen | Info",
+    "obj/Nomen | Name",
+    "obj/Nomen | Rank",
+    "obj/Nomen | Section",
+    "obj/Nomen | Slot",
+    "obj/Nomen | __ioid",
+    "obj/Parameters | MetaMixingBehaviour",
+    "obj/Parameters | __ioid",
+    "obj/Parameters/in | n",
+    "obj/Parameters/in/i[*] | __ioid",
+    "obj/Parameters/in/i[*]/CustomValues | key:Attr.Bounds",
+    "obj/Parameters/in/i[*]/Inputs | Ids",
+    "obj/Parameters/in/i[*]/Inputs | __ioid",
+    "obj/Parameters/in/i[*]/Modifiers | __ioid",
+    "obj/Parameters/in/i[*]/Nomen | Chapter",
+    "obj/Parameters/in/i[*]/Nomen | Info",
+    "obj/Parameters/in/i[*]/Nomen | Name",
+    "obj/Parameters/in/i[*]/Nomen | Rank",
+    "obj/Parameters/in/i[*]/Nomen | Section",
+    "obj/Parameters/in/i[*]/Nomen | Slot",
+    "obj/Parameters/in/i[*]/Nomen | __ioid",
+    "obj/Parameters/in/i[*]/Outputs | Ids",
+    "obj/Parameters/in/i[*]/Outputs | __ioid",
+    "obj/Parameters/out | n"
+   ],
+   "moved_items_outside_candidate_fields": []
+  },
+  "data_from_file": {
+   "pairs": 86,
+   "settings": {
+    "attributes|ComponentAttributes.ShowTentativeInputs": {
+     "variants": 2,
+     "took": 2,
+     "stored": [],
+     "examples": []
+    },
+    "attributes|ComponentAttributes.ShowTentativeOutputs": {
+     "variants": 2,
+     "took": 2,
+     "stored": [],
+     "examples": []
+    },
+    "object|Component.IconMode": {
+     "variants": 4,
+     "took": 4,
+     "stored": [
+      "obj | IconMode"
+     ],
+     "examples": [
+      "Application -> Icon : obj | IconMode : absent -> Integer32 0",
+      "Application -> Name : obj | IconMode : absent -> Integer32 1",
+      "Application -> Icon : obj | IconMode : absent -> Integer32 0"
+     ]
+    },
+    "object|Component.Threading": {
+     "variants": 4,
+     "took": 4,
+     "stored": [
+      "obj | Threading"
+     ],
+     "examples": [
+      "MultiThreaded -> SingleThreaded : obj | Threading : Integer32 0 -> Integer32 1",
+      "MultiThreaded -> UiSingleThreaded : obj | Threading : Integer32 0 -> Integer32 2",
+      "MultiThreaded -> SingleThreaded : obj | Threading : Integer32 0 -> Integer32 1"
+     ]
+    },
+    "object|DataFromFile.ActiveSlot": {
+     "variants": 4,
+     "took": 4,
+     "stored": [
+      "obj/CustomValues | Count",
+      "obj/CustomValues | key:ActiveSlot",
+      "obj/CustomValues | key:ActiveSlot (Key)",
+      "obj/CustomValues | key:ActiveSlot (Typ)"
+     ],
+     "examples": [
+      "A -> B : obj/CustomValues | Count : Integer32 3 -> Integer32 4",
+      "A -> B : obj/CustomValues | key:ActiveSlot (Key) : absent -> String \"ActiveSlot\"",
+      "A -> B : obj/CustomValues | key:ActiveSlot (Typ) : absent -> Integer32 2"
+     ]
+    },
+    "object|DataFromFile.AutoUpdate": {
+     "variants": 2,
+     "took": 2,
+     "stored": [
+      "obj/CustomValues | Count",
+      "obj/CustomValues | key:AutoUpdate",
+      "obj/CustomValues | key:AutoUpdate (Key)",
+      "obj/CustomValues | key:AutoUpdate (Typ)"
+     ],
+     "examples": [
+      "True -> False : obj/CustomValues | Count : Integer32 3 -> Integer32 4",
+      "True -> False : obj/CustomValues | key:AutoUpdate (Key) : absent -> String \"AutoUpdate\"",
+      "True -> False : obj/CustomValues | key:AutoUpdate (Typ) : absent -> Integer32 1"
+     ]
+    },
+    "object|DocumentObject.Activity": {
+     "variants": 2,
+     "took": 2,
+     "stored": [
+      "obj | Activity"
+     ],
+     "examples": [
+      "Enabled -> Disabled : obj | Activity : absent -> Integer32 0",
+      "Enabled -> Disabled : obj | Activity : absent -> Integer32 0"
+     ]
+    },
+    "object|DocumentObject.Display": {
+     "variants": 2,
+     "took": 2,
+     "stored": [
+      "obj | Display"
+     ],
+     "examples": [
+      "Visible -> Hidden : obj | Display : absent -> Integer32 0",
+      "Visible -> Hidden : obj | Display : absent -> Integer32 0"
+     ]
+    },
+    "object|DocumentObject.DisplayStyle": {
+     "variants": 12,
+     "took": 12,
+     "stored": [
+      "obj | DisplayStyle"
+     ],
+     "examples": [
+      "Viewport -> BoundingBox : obj | DisplayStyle : absent -> Integer32 0",
+      "Viewport -> BoundingBoxCorners : obj | DisplayStyle : absent -> Integer32 1",
+      "Viewport -> Wireframe : obj | DisplayStyle : absent -> Integer32 10"
+     ]
+    },
+    "object|DocumentObject.InstanceId": {
+     "variants": 2,
+     "took": 2,
+     "stored": [
+      "obj | id"
+     ],
+     "examples": [
+      "531f85df-f26b-456d-9065-3a916955a1d7 -> 9a9a9a9a-0000-4000-8000-000000000001 : obj | id : Guid128 \"531f85df-f26b-456d-9065-3a916955a1d7\" -> Guid128 \"9a9a9a9a-0000-4000-8000-000000000001\"",
+      "8857919c-d9b9-4bad-b226-a379aeb282aa -> 9a9a9a9a-0000-4000-8000-000000000001 : obj | id : Guid128 \"8857919c-d9b9-4bad-b226-a379aeb282aa\" -> Guid128 \"9a9a9a9a-0000-4000-8000-000000000001\""
+     ]
+    },
+    "object|DocumentObject.Relevance": {
+     "variants": 2,
+     "took": 2,
+     "stored": [
+      "obj | Relevance"
+     ],
+     "examples": [
+      "Primary -> Auxiliary : obj | Relevance : absent -> Integer32 1",
+      "Primary -> Auxiliary : obj | Relevance : absent -> Integer32 1"
+     ]
+    },
+    "object|DocumentObject.Selection": {
+     "variants": 2,
+     "took": 2,
+     "stored": [
+      "obj | Selection",
+      "obj/Parameters/out/i[*] | Selection"
+     ],
+     "examples": [
+      "Unselected -> Selected : obj | Selection : absent -> Integer32 1",
+      "Unselected -> Selected : obj/Parameters/out/i[*] | Selection : absent -> Integer32 1",
+      "Unselected -> Selected : obj | Selection : absent -> Integer32 1"
+     ]
+    },
+    "object|DocumentObject.UserName": {
+     "variants": 6,
+     "took": 6,
+     "stored": [
+      "blob | kind",
+      "obj | UserName"
+     ],
+     "examples": [
+      "fromfile ->  : blob | kind : String \"component: \\\"fromfile\\\"\" -> String \"component: «unnamed»\"",
+      "fromfile ->  : obj | UserName : String \"fromfile\" -> absent",
+      "fromfile -> abc : blob | kind : String \"component: \\\"fromfile\\\"\" -> String \"component: \\\"abc\\\"\""
+     ]
+    },
+    "param:out:0|AbstractParameter.AccessVariability": {
+     "variants": 4,
+     "took": 4,
+     "stored": [
+      "obj/Parameters/out/i[*] | Access",
+      "obj/Parameters/out/i[*] | AccessVariability"
+     ],
+     "examples": [
+      "None -> ItemsAndTwigs : obj/Parameters/out/i[*] | Access : Integer32 2 -> Integer32 1",
+      "None -> ItemsAndTwigs : obj/Parameters/out/i[*] | AccessVariability : Integer32 0 -> Integer32 1",
+      "None -> ItemsAndTrees : obj/Parameters/out/i[*] | AccessVariability : Integer32 0 -> Integer32 2"
+     ]
+    },
+    "param:out:0|AbstractParameter.ExpressionEnabled": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/out/i[*] | ExpressionEnabled"
+     ],
+     "examples": [
+      "True -> False : obj/Parameters/out/i[*] | ExpressionEnabled : Boolean true -> Boolean false"
+     ]
+    },
+    "param:out:0|AbstractParameter.ExpressionText": {
+     "variants": 2,
+     "took": 2,
+     "stored": [
+      "obj/Parameters/out/i[*] | ExpressionText"
+     ],
+     "examples": [
+      "None -> abc : obj/Parameters/out/i[*] | ExpressionText : absent -> String \"abc\"",
+      "None -> é 名 : obj/Parameters/out/i[*] | ExpressionText : absent -> String \"é 名\""
+     ]
+    },
+    "param:out:0|AbstractParameter.FallbackName": {
+     "variants": 3,
+     "took": 3,
+     "stored": [
+      "obj/Parameters/out/i[*] | FallbackName"
+     ],
+     "examples": [
+      "A ->  : obj/Parameters/out/i[*] | FallbackName : String \"A\" -> absent",
+      "A -> abc : obj/Parameters/out/i[*] | FallbackName : String \"A\" -> String \"abc\"",
+      "A -> é 名 : obj/Parameters/out/i[*] | FallbackName : String \"A\" -> String \"é 名\""
+     ]
+    },
+    "param:out:0|AbstractParameter.Requirement": {
+     "variants": 2,
+     "took": 2,
+     "stored": [
+      "obj/Parameters/out/i[*] | Requirement"
+     ],
+     "examples": [
+      "MustExist -> MayBeNull : obj/Parameters/out/i[*] | Requirement : Integer32 0 -> Integer32 1",
+      "MustExist -> MayBeMissing : obj/Parameters/out/i[*] | Requirement : Integer32 0 -> Integer32 2"
+     ]
+    },
+    "param:out:0|ColourOverride-rgb": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/out/i[*]/ColourOverride | (node)",
+      "obj/Parameters/out/i[*]/ColourOverride | Alpha",
+      "obj/Parameters/out/i[*]/ColourOverride | Channel[*]",
+      "obj/Parameters/out/i[*]/ColourOverride | Space",
+      "obj/Parameters/out/i[*]/ColourOverride | __ioid"
+     ],
+     "examples": [
+      "(default) -> ColourOverride-rgb : obj/Parameters/out/i[*]/ColourOverride | (node) : absent -> true",
+      "(default) -> ColourOverride-rgb : obj/Parameters/out/i[*]/ColourOverride | Alpha : absent -> Float32 \"1\"",
+      "(default) -> ColourOverride-rgb : obj/Parameters/out/i[*]/ColourOverride | Channel[*] : absent -> Float64 \"1\""
+     ]
+    },
+    "param:out:0|DocumentObject.Activity": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/out/i[*] | Activity"
+     ],
+     "examples": [
+      "Enabled -> Disabled : obj/Parameters/out/i[*] | Activity : absent -> Integer32 0"
+     ]
+    },
+    "param:out:0|DocumentObject.Display": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/out/i[*] | Display"
+     ],
+     "examples": [
+      "Visible -> Hidden : obj/Parameters/out/i[*] | Display : absent -> Integer32 0"
+     ]
+    },
+    "param:out:0|DocumentObject.DisplayStyle": {
+     "variants": 6,
+     "took": 6,
+     "stored": [
+      "obj/Parameters/out/i[*] | DisplayStyle"
+     ],
+     "examples": [
+      "Viewport -> BoundingBox : obj/Parameters/out/i[*] | DisplayStyle : absent -> Integer32 0",
+      "Viewport -> BoundingBoxCorners : obj/Parameters/out/i[*] | DisplayStyle : absent -> Integer32 1",
+      "Viewport -> Wireframe : obj/Parameters/out/i[*] | DisplayStyle : absent -> Integer32 10"
+     ]
+    },
+    "param:out:0|DocumentObject.InstanceId": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/out/i[*] | id"
+     ],
+     "examples": [
+      "a8c5e59d-fce6-4916-bd49-698808700e5b -> 9a9a9a9a-0000-4000-8000-000000000001 : obj/Parameters/out/i[*] | id : Guid128 \"a8c5e59d-fce6-4916-bd49-698808700e5b\" -> Guid128 \"9a9a9a9a-0000-4000-8000-000000000001\""
+     ]
+    },
+    "param:out:0|DocumentObject.Relevance": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/out/i[*] | Relevance"
+     ],
+     "examples": [
+      "Primary -> Auxiliary : obj/Parameters/out/i[*] | Relevance : absent -> Integer32 1"
+     ]
+    },
+    "param:out:0|DocumentObject.Selection": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/out/i[*] | Selection"
+     ],
+     "examples": [
+      "Unselected -> Selected : obj/Parameters/out/i[*] | Selection : absent -> Integer32 1"
+     ]
+    },
+    "param:out:0|DocumentObject.UserName": {
+     "variants": 2,
+     "took": 2,
+     "stored": [
+      "obj/Parameters/out/i[*] | UserName"
+     ],
+     "examples": [
+      "None -> abc : obj/Parameters/out/i[*] | UserName : absent -> String \"abc\"",
+      "None -> é 名 : obj/Parameters/out/i[*] | UserName : absent -> String \"é 名\""
+     ]
+    },
+    "param:out:0|Modifiers-WithEmptyTwigRemoval": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/out/i[*]/Modifiers | RemoveEmptyTwigs"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithEmptyTwigRemoval : obj/Parameters/out/i[*]/Modifiers | RemoveEmptyTwigs : absent -> Boolean true"
+     ]
+    },
+    "param:out:0|Modifiers-WithFlatten": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/out/i[*]/Modifiers | Flatten"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithFlatten : obj/Parameters/out/i[*]/Modifiers | Flatten : absent -> Boolean true"
+     ]
+    },
+    "param:out:0|Modifiers-WithGrafting": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/out/i[*]/Modifiers | Graft"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithGrafting : obj/Parameters/out/i[*]/Modifiers | Graft : absent -> Boolean true"
+     ]
+    },
+    "param:out:0|Modifiers-WithIncrement": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/out/i[*]/Modifiers | Increment"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithIncrement : obj/Parameters/out/i[*]/Modifiers | Increment : absent -> Boolean true"
+     ]
+    },
+    "param:out:0|Modifiers-WithInvalidItemRemoval": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/out/i[*]/Modifiers | RemoveInvalidItems"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithInvalidItemRemoval : obj/Parameters/out/i[*]/Modifiers | RemoveInvalidItems : absent -> Boolean true"
+     ]
+    },
+    "param:out:0|Modifiers-WithMetaDataRemoval": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/out/i[*]/Modifiers | RemoveMetaData"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithMetaDataRemoval : obj/Parameters/out/i[*]/Modifiers | RemoveMetaData : absent -> Boolean true"
+     ]
+    },
+    "param:out:0|Modifiers-WithNullItemRemoval": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/out/i[*]/Modifiers | RemoveNullItems"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithNullItemRemoval : obj/Parameters/out/i[*]/Modifiers | RemoveNullItems : absent -> Boolean true"
+     ]
+    },
+    "param:out:0|Modifiers-WithRandomise": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/out/i[*]/Modifiers | Randomise"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithRandomise : obj/Parameters/out/i[*]/Modifiers | Randomise : absent -> Boolean true"
+     ]
+    },
+    "param:out:0|Modifiers-WithRenumber": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/out/i[*]/Modifiers | Renumber"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithRenumber : obj/Parameters/out/i[*]/Modifiers | Renumber : absent -> Boolean true"
+     ]
+    },
+    "param:out:0|Modifiers-WithReverse": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/out/i[*]/Modifiers | Reverse"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithReverse : obj/Parameters/out/i[*]/Modifiers | Reverse : absent -> Boolean true"
+     ]
+    },
+    "param:out:0|Modifiers-WithSimplify": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/out/i[*]/Modifiers | Simplify"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithSimplify : obj/Parameters/out/i[*]/Modifiers | Simplify : absent -> Boolean true"
+     ]
+    },
+    "param:out:0|Modifiers-WithSorting": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/out/i[*]/Modifiers | Sort"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithSorting : obj/Parameters/out/i[*]/Modifiers | Sort : absent -> Boolean true"
+     ]
+    },
+    "param:out:0|Modifiers-WithTrimming": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/out/i[*]/Modifiers | Trim"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithTrimming : obj/Parameters/out/i[*]/Modifiers | Trim : absent -> Integer32 2"
+     ]
+    },
+    "param:out:0|Modifiers-several": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/out/i[*]/Modifiers | RemoveNullItems",
+      "obj/Parameters/out/i[*]/Modifiers | Reverse",
+      "obj/Parameters/out/i[*]/Modifiers | Simplify",
+      "obj/Parameters/out/i[*]/Modifiers | Sort",
+      "obj/Parameters/out/i[*]/Modifiers | Trim"
+     ],
+     "examples": [
+      "(default) -> Modifiers-several : obj/Parameters/out/i[*]/Modifiers | RemoveNullItems : absent -> Boolean true",
+      "(default) -> Modifiers-several : obj/Parameters/out/i[*]/Modifiers | Reverse : absent -> Boolean true",
+      "(default) -> Modifiers-several : obj/Parameters/out/i[*]/Modifiers | Simplify : absent -> Boolean true"
+     ]
+    }
+   },
+   "took_but_nothing_stored": [
+    "attributes|ComponentAttributes.ShowTentativeInputs",
+    "attributes|ComponentAttributes.ShowTentativeOutputs"
+   ],
+   "did_not_take": [],
+   "did_not_take_but_stored_changed": [],
+   "varies_without_change": [
+    "format_version"
+   ],
+   "fields_no_variation_moved": [
+    "obj | __ioid",
+    "obj/CustomValues | key:Attr.Bounds",
+    "obj/CustomValues | key:Attr.Pivot",
+    "obj/CustomValues | key:SlotA",
+    "obj/CustomValues | key:SlotB",
+    "obj/CustomValues | key:SlotC",
+    "obj/Nomen | Chapter",
+    "obj/Nomen | Info",
+    "obj/Nomen | Name",
+    "obj/Nomen | Rank",
+    "obj/Nomen | Section",
+    "obj/Nomen | Slot",
+    "obj/Nomen | __ioid",
+    "obj/Parameters | MetaMixingBehaviour",
+    "obj/Parameters | __ioid",
+    "obj/Parameters/in | n",
+    "obj/Parameters/out | n",
+    "obj/Parameters/out/i[*] | __ioid",
+    "obj/Parameters/out/i[*]/Inputs | Ids",
+    "obj/Parameters/out/i[*]/Inputs | __ioid",
+    "obj/Parameters/out/i[*]/Modifiers | __ioid",
+    "obj/Parameters/out/i[*]/Nomen | Chapter",
+    "obj/Parameters/out/i[*]/Nomen | Info",
+    "obj/Parameters/out/i[*]/Nomen | Name",
+    "obj/Parameters/out/i[*]/Nomen | Rank",
+    "obj/Parameters/out/i[*]/Nomen | Section",
+    "obj/Parameters/out/i[*]/Nomen | Slot",
+    "obj/Parameters/out/i[*]/Nomen | __ioid",
+    "obj/Parameters/out/i[*]/Outputs | Ids",
+    "obj/Parameters/out/i[*]/Outputs | __ioid"
+   ],
+   "moved_items_outside_candidate_fields": [
+    "obj/CustomValues | Count"
+   ]
+  },
+  "image": {
+   "pairs": 66,
+   "settings": {
+    "attributes|Size": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/CustomValues | key:Attr.Bounds",
+      "obj/CustomValues | key:Attr.Size"
+     ],
+     "examples": [
+      "(default) -> Size : obj/CustomValues | key:Attr.Size : Float32[] [{\"hex\": \"00007043\", \"repr\": \"240\"}, {\"hex\": \"0000f042\", ... -> Float32[] [{\"hex\": \"00009643\", \"repr\": \"300\"}, {\"hex\": \"00004843\", ...",
+      "(default) -> Size : obj/CustomValues | key:Attr.Bounds : Float32[] [{\"hex\": \"0000dcc2\", \"repr\": \"-110\"}, {\"hex\": \"000048c2\",... -> Float32[] [{\"hex\": \"0000dcc2\", \"repr\": \"-110\"}, {\"hex\": \"000048c2\",..."
+     ]
+    },
+    "object|AbstractParameter.AccessVariability": {
+     "variants": 4,
+     "took": 4,
+     "stored": [
+      "obj | Access",
+      "obj | AccessVariability"
+     ],
+     "examples": [
+      "None -> ItemsAndTwigs : obj | Access : Integer32 2 -> Integer32 1",
+      "None -> ItemsAndTwigs : obj | AccessVariability : Integer32 0 -> Integer32 1",
+      "None -> ItemsAndTrees : obj | AccessVariability : Integer32 0 -> Integer32 2"
+     ]
+    },
+    "object|AbstractParameter.ExpressionEnabled": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj | ExpressionEnabled"
+     ],
+     "examples": [
+      "True -> False : obj | ExpressionEnabled : Boolean true -> Boolean false"
+     ]
+    },
+    "object|AbstractParameter.ExpressionText": {
+     "variants": 2,
+     "took": 2,
+     "stored": [
+      "obj | ExpressionText"
+     ],
+     "examples": [
+      "None -> abc : obj | ExpressionText : absent -> String \"abc\"",
+      "None -> é 名 : obj | ExpressionText : absent -> String \"é 名\""
+     ]
+    },
+    "object|AbstractParameter.FallbackName": {
+     "variants": 2,
+     "took": 2,
+     "stored": [
+      "obj | FallbackName"
+     ],
+     "examples": [
+      "None -> abc : obj | FallbackName : absent -> String \"abc\"",
+      "None -> é 名 : obj | FallbackName : absent -> String \"é 名\""
+     ]
+    },
+    "object|AbstractParameter.Requirement": {
+     "variants": 2,
+     "took": 2,
+     "stored": [
+      "obj | Requirement"
+     ],
+     "examples": [
+      "MustExist -> MayBeNull : obj | Requirement : Integer32 0 -> Integer32 1",
+      "MustExist -> MayBeMissing : obj | Requirement : Integer32 0 -> Integer32 2"
+     ]
+    },
+    "object|ColourOverride-rgb": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/ColourOverride | (node)",
+      "obj/ColourOverride | Alpha",
+      "obj/ColourOverride | Channel[*]",
+      "obj/ColourOverride | Space",
+      "obj/ColourOverride | __ioid"
+     ],
+     "examples": [
+      "(default) -> ColourOverride-rgb : obj/ColourOverride | (node) : absent -> true",
+      "(default) -> ColourOverride-rgb : obj/ColourOverride | Alpha : absent -> Float32 \"1\"",
+      "(default) -> ColourOverride-rgb : obj/ColourOverride | Channel[*] : absent -> Float64 \"1\""
+     ]
+    },
+    "object|DocumentObject.Activity": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj | Activity"
+     ],
+     "examples": [
+      "Enabled -> Disabled : obj | Activity : absent -> Integer32 0"
+     ]
+    },
+    "object|DocumentObject.Display": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj | Display"
+     ],
+     "examples": [
+      "Hidden -> Visible : obj | Display : Integer32 0 -> absent"
+     ]
+    },
+    "object|DocumentObject.DisplayStyle": {
+     "variants": 6,
+     "took": 6,
+     "stored": [
+      "obj | DisplayStyle"
+     ],
+     "examples": [
+      "Viewport -> BoundingBox : obj | DisplayStyle : absent -> Integer32 0",
+      "Viewport -> BoundingBoxCorners : obj | DisplayStyle : absent -> Integer32 1",
+      "Viewport -> Wireframe : obj | DisplayStyle : absent -> Integer32 10"
+     ]
+    },
+    "object|DocumentObject.InstanceId": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj | id"
+     ],
+     "examples": [
+      "03e912f1-c856-44cc-975b-ac4f882e62e0 -> 9a9a9a9a-0000-4000-8000-000000000001 : obj | id : Guid128 \"03e912f1-c856-44cc-975b-ac4f882e62e0\" -> Guid128 \"9a9a9a9a-0000-4000-8000-000000000001\""
+     ]
+    },
+    "object|DocumentObject.Relevance": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj | Relevance"
+     ],
+     "examples": [
+      "Primary -> Auxiliary : obj | Relevance : absent -> Integer32 1"
+     ]
+    },
+    "object|DocumentObject.Selection": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj | Selection"
+     ],
+     "examples": [
+      "Unselected -> Selected : obj | Selection : absent -> Integer32 1"
+     ]
+    },
+    "object|DocumentObject.UserName": {
+     "variants": 3,
+     "took": 3,
+     "stored": [
+      "blob | kind",
+      "obj | UserName"
+     ],
+     "examples": [
+      "img ->  : blob | kind : String \"parameter: \\\"img\\\"\" -> String \"parameter: «unnamed»\"",
+      "img ->  : obj | UserName : String \"img\" -> absent",
+      "img -> abc : blob | kind : String \"parameter: \\\"img\\\"\" -> String \"parameter: \\\"abc\\\"\""
+     ]
+    },
+    "object|DomainX": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/CustomValues | Count",
+      "obj/CustomValues | key:DomainX0",
+      "obj/CustomValues | key:DomainX0 (Key)",
+      "obj/CustomValues | key:DomainX0 (Typ)",
+      "obj/CustomValues | key:DomainX1",
+      "obj/CustomValues | key:DomainX1 (Key)",
+      "obj/CustomValues | key:DomainX1 (Typ)"
+     ],
+     "examples": [
+      "(default) -> DomainX : obj/CustomValues | Count : Integer32 4 -> Integer32 6",
+      "(default) -> DomainX : obj/CustomValues | key:DomainX0 (Key) : absent -> String \"DomainX0\"",
+      "(default) -> DomainX : obj/CustomValues | key:DomainX1 (Key) : absent -> String \"DomainX1\""
+     ]
+    },
+    "object|DomainY": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/CustomValues | Count",
+      "obj/CustomValues | key:DomainY0",
+      "obj/CustomValues | key:DomainY0 (Key)",
+      "obj/CustomValues | key:DomainY0 (Typ)",
+      "obj/CustomValues | key:DomainY1",
+      "obj/CustomValues | key:DomainY1 (Key)",
+      "obj/CustomValues | key:DomainY1 (Typ)"
+     ],
+     "examples": [
+      "(default) -> DomainY : obj/CustomValues | Count : Integer32 4 -> Integer32 6",
+      "(default) -> DomainY : obj/CustomValues | key:DomainY0 (Key) : absent -> String \"DomainY0\"",
+      "(default) -> DomainY : obj/CustomValues | key:DomainY1 (Key) : absent -> String \"DomainY1\""
+     ]
+    },
+    "object|ImageSamplerObject.BoundaryX": {
+     "variants": 3,
+     "took": 3,
+     "stored": [
+      "obj/CustomValues | Count",
+      "obj/CustomValues | key:BoundaryX",
+      "obj/CustomValues | key:BoundaryX (Key)",
+      "obj/CustomValues | key:BoundaryX (Typ)"
+     ],
+     "examples": [
+      "Clamp -> Clip : obj/CustomValues | Count : Integer32 4 -> Integer32 5",
+      "Clamp -> Clip : obj/CustomValues | key:BoundaryX (Key) : absent -> String \"BoundaryX\"",
+      "Clamp -> Clip : obj/CustomValues | key:BoundaryX (Typ) : absent -> Integer32 2"
+     ]
+    },
+    "object|ImageSamplerObject.BoundaryY": {
+     "variants": 3,
+     "took": 3,
+     "stored": [
+      "obj/CustomValues | Count",
+      "obj/CustomValues | key:BoundaryY",
+      "obj/CustomValues | key:BoundaryY (Key)",
+      "obj/CustomValues | key:BoundaryY (Typ)"
+     ],
+     "examples": [
+      "Clamp -> Clip : obj/CustomValues | Count : Integer32 4 -> Integer32 5",
+      "Clamp -> Clip : obj/CustomValues | key:BoundaryY (Key) : absent -> String \"BoundaryY\"",
+      "Clamp -> Clip : obj/CustomValues | key:BoundaryY (Typ) : absent -> Integer32 2"
+     ]
+    },
+    "object|ImageSamplerObject.FilterRadius": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/CustomValues | Count",
+      "obj/CustomValues | key:FilterRadius",
+      "obj/CustomValues | key:FilterRadius (Key)",
+      "obj/CustomValues | key:FilterRadius (Typ)"
+     ],
+     "examples": [
+      "2.0 -> 2.5 : obj/CustomValues | Count : Integer32 4 -> Integer32 5",
+      "2.0 -> 2.5 : obj/CustomValues | key:FilterRadius (Key) : absent -> String \"FilterRadius\"",
+      "2.0 -> 2.5 : obj/CustomValues | key:FilterRadius (Typ) : absent -> Integer32 4"
+     ]
+    },
+    "object|ImageSamplerObject.FilterType": {
+     "variants": 4,
+     "took": 4,
+     "stored": [
+      "obj/CustomValues | Count",
+      "obj/CustomValues | key:FilterType",
+      "obj/CustomValues | key:FilterType (Key)",
+      "obj/CustomValues | key:FilterType (Typ)"
+     ],
+     "examples": [
+      "None -> Blur : obj/CustomValues | Count : Integer32 4 -> Integer32 5",
+      "None -> Blur : obj/CustomValues | key:FilterType (Key) : absent -> String \"FilterType\"",
+      "None -> Blur : obj/CustomValues | key:FilterType (Typ) : absent -> Integer32 2"
+     ]
+    },
+    "object|ImageSamplerObject.ImageUri": {
+     "variants": 3,
+     "took": 2,
+     "stored": [
+      "obj/CustomValues | Count",
+      "obj/CustomValues | key:Attr.Bounds",
+      "obj/CustomValues | key:Attr.Bounds (Key)",
+      "obj/CustomValues | key:Attr.Bounds (Typ)",
+      "obj/CustomValues | key:Attr.Pivot",
+      "obj/CustomValues | key:Attr.Pivot (Key)",
+      "obj/CustomValues | key:Attr.Pivot (Typ)",
+      "obj/CustomValues | key:Attr.Size",
+      "obj/CustomValues | key:Attr.Size (Key)",
+      "obj/CustomValues | key:Attr.Size (Typ)",
+      "obj/CustomValues | key:ImageUri"
+     ],
+     "examples": [
+      "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\pairs\\9.1.26315.13001\\var-image-object-ImageUri-0\\pixel.png ->  : obj/CustomValues | Count : Integer32 4 -> Integer32 3",
+      "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\pairs\\9.1.26315.13001\\var-image-object-ImageUri-0\\pixel.png ->  : obj/CustomValues | key:Attr.Size (Key) : String \"ImageUri\" -> String \"Attr.Size\"",
+      "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step1a\\fixtures\\pairs\\9.1.26315.13001\\var-image-object-ImageUri-0\\pixel.png ->  : obj/CustomValues | key:Attr.Bounds (Key) : String \"Attr.Size\" -> String \"Attr.Bounds\""
+     ]
+    },
+    "object|ImageSamplerObject.Output": {
+     "variants": 9,
+     "took": 9,
+     "stored": [
+      "obj/CustomValues | Count",
+      "obj/CustomValues | key:Output",
+      "obj/CustomValues | key:Output (Key)",
+      "obj/CustomValues | key:Output (Typ)"
+     ],
+     "examples": [
+      "LinearRGB -> LuminancePerceived : obj/CustomValues | Count : Integer32 4 -> Integer32 5",
+      "LinearRGB -> LuminancePerceived : obj/CustomValues | key:Output (Key) : absent -> String \"Output\"",
+      "LinearRGB -> LuminancePerceived : obj/CustomValues | key:Output (Typ) : absent -> Integer32 2"
+     ]
+    },
+    "object|Modifiers-WithEmptyTwigRemoval": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Modifiers | RemoveEmptyTwigs"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithEmptyTwigRemoval : obj/Modifiers | RemoveEmptyTwigs : absent -> Boolean true"
+     ]
+    },
+    "object|Modifiers-WithFlatten": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Modifiers | Flatten"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithFlatten : obj/Modifiers | Flatten : absent -> Boolean true"
+     ]
+    },
+    "object|Modifiers-WithGrafting": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Modifiers | Graft"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithGrafting : obj/Modifiers | Graft : absent -> Boolean true"
+     ]
+    },
+    "object|Modifiers-WithIncrement": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Modifiers | Increment"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithIncrement : obj/Modifiers | Increment : absent -> Boolean true"
+     ]
+    },
+    "object|Modifiers-WithInvalidItemRemoval": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Modifiers | RemoveInvalidItems"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithInvalidItemRemoval : obj/Modifiers | RemoveInvalidItems : absent -> Boolean true"
+     ]
+    },
+    "object|Modifiers-WithMetaDataRemoval": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Modifiers | RemoveMetaData"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithMetaDataRemoval : obj/Modifiers | RemoveMetaData : absent -> Boolean true"
+     ]
+    },
+    "object|Modifiers-WithNullItemRemoval": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Modifiers | RemoveNullItems"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithNullItemRemoval : obj/Modifiers | RemoveNullItems : absent -> Boolean true"
+     ]
+    },
+    "object|Modifiers-WithRandomise": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Modifiers | Randomise"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithRandomise : obj/Modifiers | Randomise : absent -> Boolean true"
+     ]
+    },
+    "object|Modifiers-WithRenumber": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Modifiers | Renumber"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithRenumber : obj/Modifiers | Renumber : absent -> Boolean true"
+     ]
+    },
+    "object|Modifiers-WithReverse": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Modifiers | Reverse"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithReverse : obj/Modifiers | Reverse : absent -> Boolean true"
+     ]
+    },
+    "object|Modifiers-WithSimplify": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Modifiers | Simplify"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithSimplify : obj/Modifiers | Simplify : absent -> Boolean true"
+     ]
+    },
+    "object|Modifiers-WithSorting": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Modifiers | Sort"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithSorting : obj/Modifiers | Sort : absent -> Boolean true"
+     ]
+    },
+    "object|Modifiers-WithTrimming": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Modifiers | Trim"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithTrimming : obj/Modifiers | Trim : absent -> Integer32 2"
+     ]
+    },
+    "object|Modifiers-several": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Modifiers | RemoveNullItems",
+      "obj/Modifiers | Reverse",
+      "obj/Modifiers | Simplify",
+      "obj/Modifiers | Sort",
+      "obj/Modifiers | Trim"
+     ],
+     "examples": [
+      "(default) -> Modifiers-several : obj/Modifiers | RemoveNullItems : absent -> Boolean true",
+      "(default) -> Modifiers-several : obj/Modifiers | Reverse : absent -> Boolean true",
+      "(default) -> Modifiers-several : obj/Modifiers | Simplify : absent -> Boolean true"
+     ]
+    }
+   },
+   "took_but_nothing_stored": [],
+   "did_not_take": [],
+   "did_not_take_but_stored_changed": [],
+   "varies_without_change": [
+    "format_version"
+   ],
+   "fields_no_variation_moved": [
+    "obj | __ioid",
+    "obj/Inputs | Ids",
+    "obj/Inputs | __ioid",
+    "obj/Modifiers | __ioid",
+    "obj/Nomen | Chapter",
+    "obj/Nomen | Info",
+    "obj/Nomen | Name",
+    "obj/Nomen | Rank",
+    "obj/Nomen | Section",
+    "obj/Nomen | Slot",
+    "obj/Nomen | __ioid",
+    "obj/Outputs | Ids",
+    "obj/Outputs | __ioid"
+   ],
+   "moved_items_outside_candidate_fields": [
+    "obj/CustomValues | Count"
+   ]
+  },
+  "cluster": {
+   "pairs": 103,
+   "settings": {
+    "attributes|ComponentAttributes.ShowTentativeInputs": {
+     "variants": 1,
+     "took": 0,
+     "stored": [],
+     "examples": []
+    },
+    "attributes|ComponentAttributes.ShowTentativeOutputs": {
+     "variants": 1,
+     "took": 0,
+     "stored": [],
+     "examples": []
+    },
+    "object|Cluster.LoopSolution": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/CustomValues | Count",
+      "obj/CustomValues | key:LoopSolution",
+      "obj/CustomValues | key:LoopSolution (Key)",
+      "obj/CustomValues | key:LoopSolution (Typ)",
+      "obj/InnerDocument/Objects/blob[*] | kind"
+     ],
+     "examples": [
+      "False -> True : obj/CustomValues | Count : Integer32 4 -> Integer32 5",
+      "False -> True : obj/CustomValues | key:LoopSolution (Key) : absent -> String \"LoopSolution\"",
+      "False -> True : obj/CustomValues | key:LoopSolution (Typ) : absent -> Integer32 1"
+     ]
+    },
+    "object|Cluster.RelayMessages": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/CustomValues | Count",
+      "obj/CustomValues | key:RelayMessages",
+      "obj/CustomValues | key:RelayMessages (Key)",
+      "obj/CustomValues | key:RelayMessages (Typ)"
+     ],
+     "examples": [
+      "False -> True : obj/CustomValues | Count : Integer32 4 -> Integer32 5",
+      "False -> True : obj/CustomValues | key:RelayMessages (Key) : absent -> String \"RelayMessages\"",
+      "False -> True : obj/CustomValues | key:RelayMessages (Typ) : absent -> Integer32 1"
+     ]
+    },
+    "object|Component.IconMode": {
+     "variants": 2,
+     "took": 2,
+     "stored": [
+      "obj | IconMode"
+     ],
+     "examples": [
+      "Application -> Icon : obj | IconMode : absent -> Integer32 0",
+      "Application -> Name : obj | IconMode : absent -> Integer32 1"
+     ]
+    },
+    "object|Component.Threading": {
+     "variants": 2,
+     "took": 2,
+     "stored": [
+      "obj | Threading"
+     ],
+     "examples": [
+      "SingleThreaded -> MultiThreaded : obj | Threading : Integer32 1 -> Integer32 0",
+      "SingleThreaded -> UiSingleThreaded : obj | Threading : Integer32 1 -> Integer32 2"
+     ]
+    },
+    "object|DocumentObject.Activity": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj | Activity"
+     ],
+     "examples": [
+      "Enabled -> Disabled : obj | Activity : absent -> Integer32 0"
+     ]
+    },
+    "object|DocumentObject.Display": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj | Display"
+     ],
+     "examples": [
+      "Visible -> Hidden : obj | Display : absent -> Integer32 0"
+     ]
+    },
+    "object|DocumentObject.DisplayStyle": {
+     "variants": 6,
+     "took": 6,
+     "stored": [
+      "obj | DisplayStyle"
+     ],
+     "examples": [
+      "Viewport -> BoundingBox : obj | DisplayStyle : absent -> Integer32 0",
+      "Viewport -> BoundingBoxCorners : obj | DisplayStyle : absent -> Integer32 1",
+      "Viewport -> Wireframe : obj | DisplayStyle : absent -> Integer32 10"
+     ]
+    },
+    "object|DocumentObject.InstanceId": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj | id"
+     ],
+     "examples": [
+      "530f4814-0af8-4e1b-b046-c4dbe2727bae -> 9a9a9a9a-0000-4000-8000-000000000001 : obj | id : Guid128 \"530f4814-0af8-4e1b-b046-c4dbe2727bae\" -> Guid128 \"9a9a9a9a-0000-4000-8000-000000000001\""
+     ]
+    },
+    "object|DocumentObject.Relevance": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj | Relevance"
+     ],
+     "examples": [
+      "Primary -> Auxiliary : obj | Relevance : absent -> Integer32 1"
+     ]
+    },
+    "object|DocumentObject.Selection": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj | Selection",
+      "obj/Parameters/in/i[*] | Selection",
+      "obj/Parameters/out/i[*] | Selection"
+     ],
+     "examples": [
+      "Unselected -> Selected : obj | Selection : absent -> Integer32 1",
+      "Unselected -> Selected : obj/Parameters/in/i[*] | Selection : absent -> Integer32 1",
+      "Unselected -> Selected : obj/Parameters/out/i[*] | Selection : absent -> Integer32 1"
+     ]
+    },
+    "object|DocumentObject.UserName": {
+     "variants": 3,
+     "took": 3,
+     "stored": [
+      "blob | kind",
+      "obj | UserName"
+     ],
+     "examples": [
+      "c1 ->  : blob | kind : String \"component: \\\"c1\\\"\" -> String \"component: «unnamed»\"",
+      "c1 ->  : obj | UserName : String \"c1\" -> absent",
+      "c1 -> abc : blob | kind : String \"component: \\\"c1\\\"\" -> String \"component: \\\"abc\\\"\""
+     ]
+    },
+    "param:in:0|AbstractParameter.AccessVariability": {
+     "variants": 4,
+     "took": 4,
+     "stored": [
+      "obj/Parameters/in/i[*] | Access",
+      "obj/Parameters/in/i[*] | AccessVariability"
+     ],
+     "examples": [
+      "None -> ItemsAndTwigs : obj/Parameters/in/i[*] | Access : Integer32 2 -> Integer32 1",
+      "None -> ItemsAndTwigs : obj/Parameters/in/i[*] | AccessVariability : Integer32 0 -> Integer32 1",
+      "None -> ItemsAndTrees : obj/Parameters/in/i[*] | AccessVariability : Integer32 0 -> Integer32 2"
+     ]
+    },
+    "param:in:0|AbstractParameter.ExpressionEnabled": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*] | ExpressionEnabled"
+     ],
+     "examples": [
+      "True -> False : obj/Parameters/in/i[*] | ExpressionEnabled : Boolean true -> Boolean false"
+     ]
+    },
+    "param:in:0|AbstractParameter.ExpressionText": {
+     "variants": 2,
+     "took": 2,
+     "stored": [
+      "obj/Parameters/in/i[*] | ExpressionText"
+     ],
+     "examples": [
+      "None -> abc : obj/Parameters/in/i[*] | ExpressionText : absent -> String \"abc\"",
+      "None -> é 名 : obj/Parameters/in/i[*] | ExpressionText : absent -> String \"é 名\""
+     ]
+    },
+    "param:in:0|AbstractParameter.FallbackName": {
+     "variants": 3,
+     "took": 3,
+     "stored": [
+      "obj/Parameters/in/i[*] | FallbackName"
+     ],
+     "examples": [
+      "V ->  : obj/Parameters/in/i[*] | FallbackName : String \"V\" -> absent",
+      "V -> abc : obj/Parameters/in/i[*] | FallbackName : String \"V\" -> String \"abc\"",
+      "V -> é 名 : obj/Parameters/in/i[*] | FallbackName : String \"V\" -> String \"é 名\""
+     ]
+    },
+    "param:in:0|AbstractParameter.Requirement": {
+     "variants": 2,
+     "took": 2,
+     "stored": [
+      "obj/Parameters/in/i[*] | Requirement"
+     ],
+     "examples": [
+      "MayBeMissing -> MustExist : obj/Parameters/in/i[*] | Requirement : Integer32 2 -> Integer32 0",
+      "MayBeMissing -> MayBeNull : obj/Parameters/in/i[*] | Requirement : Integer32 2 -> Integer32 1"
+     ]
+    },
+    "param:in:0|ColourOverride-rgb": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*]/ColourOverride | (node)",
+      "obj/Parameters/in/i[*]/ColourOverride | Alpha",
+      "obj/Parameters/in/i[*]/ColourOverride | Channel[*]",
+      "obj/Parameters/in/i[*]/ColourOverride | Space",
+      "obj/Parameters/in/i[*]/ColourOverride | __ioid"
+     ],
+     "examples": [
+      "(default) -> ColourOverride-rgb : obj/Parameters/in/i[*]/ColourOverride | (node) : absent -> true",
+      "(default) -> ColourOverride-rgb : obj/Parameters/in/i[*]/ColourOverride | Alpha : absent -> Float32 \"1\"",
+      "(default) -> ColourOverride-rgb : obj/Parameters/in/i[*]/ColourOverride | Channel[*] : absent -> Float64 \"1\""
+     ]
+    },
+    "param:in:0|DocumentObject.Activity": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*] | Activity"
+     ],
+     "examples": [
+      "Enabled -> Disabled : obj/Parameters/in/i[*] | Activity : absent -> Integer32 0"
+     ]
+    },
+    "param:in:0|DocumentObject.Display": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*] | Display"
+     ],
+     "examples": [
+      "Visible -> Hidden : obj/Parameters/in/i[*] | Display : absent -> Integer32 0"
+     ]
+    },
+    "param:in:0|DocumentObject.DisplayStyle": {
+     "variants": 6,
+     "took": 6,
+     "stored": [
+      "obj/Parameters/in/i[*] | DisplayStyle"
+     ],
+     "examples": [
+      "Viewport -> BoundingBox : obj/Parameters/in/i[*] | DisplayStyle : absent -> Integer32 0",
+      "Viewport -> BoundingBoxCorners : obj/Parameters/in/i[*] | DisplayStyle : absent -> Integer32 1",
+      "Viewport -> Wireframe : obj/Parameters/in/i[*] | DisplayStyle : absent -> Integer32 10"
+     ]
+    },
+    "param:in:0|DocumentObject.InstanceId": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*] | id"
+     ],
+     "examples": [
+      "d789d5fa-3440-0dfe-3149-b2cfcf2003b3 -> 9a9a9a9a-0000-4000-8000-000000000001 : obj/Parameters/in/i[*] | id : Guid128 \"d789d5fa-3440-0dfe-3149-b2cfcf2003b3\" -> Guid128 \"9a9a9a9a-0000-4000-8000-000000000001\""
+     ]
+    },
+    "param:in:0|DocumentObject.Relevance": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*] | Relevance"
+     ],
+     "examples": [
+      "Primary -> Auxiliary : obj/Parameters/in/i[*] | Relevance : absent -> Integer32 1"
+     ]
+    },
+    "param:in:0|DocumentObject.Selection": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*] | Selection"
+     ],
+     "examples": [
+      "Unselected -> Selected : obj/Parameters/in/i[*] | Selection : absent -> Integer32 1"
+     ]
+    },
+    "param:in:0|DocumentObject.UserName": {
+     "variants": 2,
+     "took": 2,
+     "stored": [
+      "obj/Parameters/in/i[*] | UserName"
+     ],
+     "examples": [
+      "None -> abc : obj/Parameters/in/i[*] | UserName : absent -> String \"abc\"",
+      "None -> é 名 : obj/Parameters/in/i[*] | UserName : absent -> String \"é 名\""
+     ]
+    },
+    "param:in:0|Modifiers-WithEmptyTwigRemoval": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*]/Modifiers | RemoveEmptyTwigs"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithEmptyTwigRemoval : obj/Parameters/in/i[*]/Modifiers | RemoveEmptyTwigs : absent -> Boolean true"
+     ]
+    },
+    "param:in:0|Modifiers-WithFlatten": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*]/Modifiers | Flatten"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithFlatten : obj/Parameters/in/i[*]/Modifiers | Flatten : absent -> Boolean true"
+     ]
+    },
+    "param:in:0|Modifiers-WithGrafting": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*]/Modifiers | Graft"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithGrafting : obj/Parameters/in/i[*]/Modifiers | Graft : absent -> Boolean true"
+     ]
+    },
+    "param:in:0|Modifiers-WithIncrement": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*]/Modifiers | Increment"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithIncrement : obj/Parameters/in/i[*]/Modifiers | Increment : absent -> Boolean true"
+     ]
+    },
+    "param:in:0|Modifiers-WithInvalidItemRemoval": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*]/Modifiers | RemoveInvalidItems"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithInvalidItemRemoval : obj/Parameters/in/i[*]/Modifiers | RemoveInvalidItems : absent -> Boolean true"
+     ]
+    },
+    "param:in:0|Modifiers-WithMetaDataRemoval": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*]/Modifiers | RemoveMetaData"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithMetaDataRemoval : obj/Parameters/in/i[*]/Modifiers | RemoveMetaData : absent -> Boolean true"
+     ]
+    },
+    "param:in:0|Modifiers-WithNullItemRemoval": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*]/Modifiers | RemoveNullItems"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithNullItemRemoval : obj/Parameters/in/i[*]/Modifiers | RemoveNullItems : absent -> Boolean true"
+     ]
+    },
+    "param:in:0|Modifiers-WithRandomise": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*]/Modifiers | Randomise"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithRandomise : obj/Parameters/in/i[*]/Modifiers | Randomise : absent -> Boolean true"
+     ]
+    },
+    "param:in:0|Modifiers-WithRenumber": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*]/Modifiers | Renumber"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithRenumber : obj/Parameters/in/i[*]/Modifiers | Renumber : absent -> Boolean true"
+     ]
+    },
+    "param:in:0|Modifiers-WithReverse": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*]/Modifiers | Reverse"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithReverse : obj/Parameters/in/i[*]/Modifiers | Reverse : absent -> Boolean true"
+     ]
+    },
+    "param:in:0|Modifiers-WithSimplify": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*]/Modifiers | Simplify"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithSimplify : obj/Parameters/in/i[*]/Modifiers | Simplify : absent -> Boolean true"
+     ]
+    },
+    "param:in:0|Modifiers-WithSorting": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*]/Modifiers | Sort"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithSorting : obj/Parameters/in/i[*]/Modifiers | Sort : absent -> Boolean true"
+     ]
+    },
+    "param:in:0|Modifiers-WithTrimming": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*]/Modifiers | Trim"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithTrimming : obj/Parameters/in/i[*]/Modifiers | Trim : absent -> Integer32 2"
+     ]
+    },
+    "param:in:0|Modifiers-several": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*]/Modifiers | RemoveNullItems",
+      "obj/Parameters/in/i[*]/Modifiers | Reverse",
+      "obj/Parameters/in/i[*]/Modifiers | Simplify",
+      "obj/Parameters/in/i[*]/Modifiers | Sort",
+      "obj/Parameters/in/i[*]/Modifiers | Trim"
+     ],
+     "examples": [
+      "(default) -> Modifiers-several : obj/Parameters/in/i[*]/Modifiers | RemoveNullItems : absent -> Boolean true",
+      "(default) -> Modifiers-several : obj/Parameters/in/i[*]/Modifiers | Reverse : absent -> Boolean true",
+      "(default) -> Modifiers-several : obj/Parameters/in/i[*]/Modifiers | Simplify : absent -> Boolean true"
+     ]
+    },
+    "param:in:0|PersistentData-int": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/in/i[*]/PersistentData | (node)",
+      "obj/Parameters/in/i[*]/PersistentData | τ",
+      "obj/Parameters/in/i[*]/PersistentData/β[*] | (node)",
+      "obj/Parameters/in/i[*]/PersistentData/β[*] | ι",
+      "obj/Parameters/in/i[*]/PersistentData/β[*] | λκ",
+      "obj/Parameters/in/i[*]/PersistentData/β[*] | τ",
+      "obj/Parameters/in/i[*]/PersistentData/π | (node)",
+      "obj/Parameters/in/i[*]/PersistentData/π | __ioid",
+      "obj/Parameters/in/i[*]/PersistentData/π/Paths | (node)",
+      "obj/Parameters/in/i[*]/PersistentData/π/Paths | n",
+      "obj/Parameters/in/i[*]/PersistentData/π/Paths/i[*] | (node)",
+      "obj/Parameters/in/i[*]/PersistentData/π/Paths/i[*] | Path",
+      "obj/Parameters/in/i[*]/PersistentData/π/Paths/i[*] | __ioid"
+     ],
+     "examples": [
+      "(default) -> PersistentData-int : obj/Parameters/in/i[*]/PersistentData | (node) : absent -> true",
+      "(default) -> PersistentData-int : obj/Parameters/in/i[*]/PersistentData | τ : absent -> String \"System.Int32, System.Private.CoreLib, Version=10.0.0.0, ...",
+      "(default) -> PersistentData-int : obj/Parameters/in/i[*]/PersistentData/β[*] | (node) : absent -> true"
+     ]
+    },
+    "param:out:0|AbstractParameter.AccessVariability": {
+     "variants": 4,
+     "took": 4,
+     "stored": [
+      "obj/Parameters/out/i[*] | Access",
+      "obj/Parameters/out/i[*] | AccessVariability"
+     ],
+     "examples": [
+      "None -> ItemsAndTwigs : obj/Parameters/out/i[*] | Access : Integer32 2 -> Integer32 1",
+      "None -> ItemsAndTwigs : obj/Parameters/out/i[*] | AccessVariability : Integer32 0 -> Integer32 1",
+      "None -> ItemsAndTrees : obj/Parameters/out/i[*] | AccessVariability : Integer32 0 -> Integer32 2"
+     ]
+    },
+    "param:out:0|AbstractParameter.ExpressionEnabled": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/out/i[*] | ExpressionEnabled"
+     ],
+     "examples": [
+      "True -> False : obj/Parameters/out/i[*] | ExpressionEnabled : Boolean true -> Boolean false"
+     ]
+    },
+    "param:out:0|AbstractParameter.ExpressionText": {
+     "variants": 2,
+     "took": 2,
+     "stored": [
+      "obj/Parameters/out/i[*] | ExpressionText"
+     ],
+     "examples": [
+      "None -> abc : obj/Parameters/out/i[*] | ExpressionText : absent -> String \"abc\"",
+      "None -> é 名 : obj/Parameters/out/i[*] | ExpressionText : absent -> String \"é 名\""
+     ]
+    },
+    "param:out:0|AbstractParameter.FallbackName": {
+     "variants": 3,
+     "took": 3,
+     "stored": [
+      "obj/Parameters/out/i[*] | FallbackName"
+     ],
+     "examples": [
+      "-V ->  : obj/Parameters/out/i[*] | FallbackName : String \"-V\" -> absent",
+      "-V -> abc : obj/Parameters/out/i[*] | FallbackName : String \"-V\" -> String \"abc\"",
+      "-V -> é 名 : obj/Parameters/out/i[*] | FallbackName : String \"-V\" -> String \"é 名\""
+     ]
+    },
+    "param:out:0|AbstractParameter.Requirement": {
+     "variants": 2,
+     "took": 2,
+     "stored": [
+      "obj/Parameters/out/i[*] | Requirement"
+     ],
+     "examples": [
+      "MustExist -> MayBeNull : obj/Parameters/out/i[*] | Requirement : Integer32 0 -> Integer32 1",
+      "MustExist -> MayBeMissing : obj/Parameters/out/i[*] | Requirement : Integer32 0 -> Integer32 2"
+     ]
+    },
+    "param:out:0|ColourOverride-rgb": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/out/i[*]/ColourOverride | (node)",
+      "obj/Parameters/out/i[*]/ColourOverride | Alpha",
+      "obj/Parameters/out/i[*]/ColourOverride | Channel[*]",
+      "obj/Parameters/out/i[*]/ColourOverride | Space",
+      "obj/Parameters/out/i[*]/ColourOverride | __ioid"
+     ],
+     "examples": [
+      "(default) -> ColourOverride-rgb : obj/Parameters/out/i[*]/ColourOverride | (node) : absent -> true",
+      "(default) -> ColourOverride-rgb : obj/Parameters/out/i[*]/ColourOverride | Alpha : absent -> Float32 \"1\"",
+      "(default) -> ColourOverride-rgb : obj/Parameters/out/i[*]/ColourOverride | Channel[*] : absent -> Float64 \"1\""
+     ]
+    },
+    "param:out:0|DocumentObject.Activity": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/out/i[*] | Activity"
+     ],
+     "examples": [
+      "Enabled -> Disabled : obj/Parameters/out/i[*] | Activity : absent -> Integer32 0"
+     ]
+    },
+    "param:out:0|DocumentObject.Display": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/out/i[*] | Display"
+     ],
+     "examples": [
+      "Visible -> Hidden : obj/Parameters/out/i[*] | Display : absent -> Integer32 0"
+     ]
+    },
+    "param:out:0|DocumentObject.DisplayStyle": {
+     "variants": 6,
+     "took": 6,
+     "stored": [
+      "obj/Parameters/out/i[*] | DisplayStyle"
+     ],
+     "examples": [
+      "Viewport -> BoundingBox : obj/Parameters/out/i[*] | DisplayStyle : absent -> Integer32 0",
+      "Viewport -> BoundingBoxCorners : obj/Parameters/out/i[*] | DisplayStyle : absent -> Integer32 1",
+      "Viewport -> Wireframe : obj/Parameters/out/i[*] | DisplayStyle : absent -> Integer32 10"
+     ]
+    },
+    "param:out:0|DocumentObject.InstanceId": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/out/i[*] | id"
+     ],
+     "examples": [
+      "e6cf9151-4701-0821-3119-e8e0d93f87a1 -> 9a9a9a9a-0000-4000-8000-000000000001 : obj/Parameters/out/i[*] | id : Guid128 \"e6cf9151-4701-0821-3119-e8e0d93f87a1\" -> Guid128 \"9a9a9a9a-0000-4000-8000-000000000001\""
+     ]
+    },
+    "param:out:0|DocumentObject.Relevance": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/out/i[*] | Relevance"
+     ],
+     "examples": [
+      "Primary -> Auxiliary : obj/Parameters/out/i[*] | Relevance : absent -> Integer32 1"
+     ]
+    },
+    "param:out:0|DocumentObject.Selection": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/out/i[*] | Selection"
+     ],
+     "examples": [
+      "Unselected -> Selected : obj/Parameters/out/i[*] | Selection : absent -> Integer32 1"
+     ]
+    },
+    "param:out:0|DocumentObject.UserName": {
+     "variants": 2,
+     "took": 2,
+     "stored": [
+      "obj/Parameters/out/i[*] | UserName"
+     ],
+     "examples": [
+      "None -> abc : obj/Parameters/out/i[*] | UserName : absent -> String \"abc\"",
+      "None -> é 名 : obj/Parameters/out/i[*] | UserName : absent -> String \"é 名\""
+     ]
+    },
+    "param:out:0|Modifiers-WithEmptyTwigRemoval": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/out/i[*]/Modifiers | RemoveEmptyTwigs"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithEmptyTwigRemoval : obj/Parameters/out/i[*]/Modifiers | RemoveEmptyTwigs : absent -> Boolean true"
+     ]
+    },
+    "param:out:0|Modifiers-WithFlatten": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/out/i[*]/Modifiers | Flatten"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithFlatten : obj/Parameters/out/i[*]/Modifiers | Flatten : absent -> Boolean true"
+     ]
+    },
+    "param:out:0|Modifiers-WithGrafting": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/out/i[*]/Modifiers | Graft"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithGrafting : obj/Parameters/out/i[*]/Modifiers | Graft : absent -> Boolean true"
+     ]
+    },
+    "param:out:0|Modifiers-WithIncrement": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/out/i[*]/Modifiers | Increment"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithIncrement : obj/Parameters/out/i[*]/Modifiers | Increment : absent -> Boolean true"
+     ]
+    },
+    "param:out:0|Modifiers-WithInvalidItemRemoval": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/out/i[*]/Modifiers | RemoveInvalidItems"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithInvalidItemRemoval : obj/Parameters/out/i[*]/Modifiers | RemoveInvalidItems : absent -> Boolean true"
+     ]
+    },
+    "param:out:0|Modifiers-WithMetaDataRemoval": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/out/i[*]/Modifiers | RemoveMetaData"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithMetaDataRemoval : obj/Parameters/out/i[*]/Modifiers | RemoveMetaData : absent -> Boolean true"
+     ]
+    },
+    "param:out:0|Modifiers-WithNullItemRemoval": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/out/i[*]/Modifiers | RemoveNullItems"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithNullItemRemoval : obj/Parameters/out/i[*]/Modifiers | RemoveNullItems : absent -> Boolean true"
+     ]
+    },
+    "param:out:0|Modifiers-WithRandomise": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/out/i[*]/Modifiers | Randomise"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithRandomise : obj/Parameters/out/i[*]/Modifiers | Randomise : absent -> Boolean true"
+     ]
+    },
+    "param:out:0|Modifiers-WithRenumber": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/out/i[*]/Modifiers | Renumber"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithRenumber : obj/Parameters/out/i[*]/Modifiers | Renumber : absent -> Boolean true"
+     ]
+    },
+    "param:out:0|Modifiers-WithReverse": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/out/i[*]/Modifiers | Reverse"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithReverse : obj/Parameters/out/i[*]/Modifiers | Reverse : absent -> Boolean true"
+     ]
+    },
+    "param:out:0|Modifiers-WithSimplify": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/out/i[*]/Modifiers | Simplify"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithSimplify : obj/Parameters/out/i[*]/Modifiers | Simplify : absent -> Boolean true"
+     ]
+    },
+    "param:out:0|Modifiers-WithSorting": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/out/i[*]/Modifiers | Sort"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithSorting : obj/Parameters/out/i[*]/Modifiers | Sort : absent -> Boolean true"
+     ]
+    },
+    "param:out:0|Modifiers-WithTrimming": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/out/i[*]/Modifiers | Trim"
+     ],
+     "examples": [
+      "(default) -> Modifiers-WithTrimming : obj/Parameters/out/i[*]/Modifiers | Trim : absent -> Integer32 2"
+     ]
+    },
+    "param:out:0|Modifiers-several": {
+     "variants": 1,
+     "took": 1,
+     "stored": [
+      "obj/Parameters/out/i[*]/Modifiers | RemoveNullItems",
+      "obj/Parameters/out/i[*]/Modifiers | Reverse",
+      "obj/Parameters/out/i[*]/Modifiers | Simplify",
+      "obj/Parameters/out/i[*]/Modifiers | Sort",
+      "obj/Parameters/out/i[*]/Modifiers | Trim"
+     ],
+     "examples": [
+      "(default) -> Modifiers-several : obj/Parameters/out/i[*]/Modifiers | RemoveNullItems : absent -> Boolean true",
+      "(default) -> Modifiers-several : obj/Parameters/out/i[*]/Modifiers | Reverse : absent -> Boolean true",
+      "(default) -> Modifiers-several : obj/Parameters/out/i[*]/Modifiers | Simplify : absent -> Boolean true"
+     ]
+    }
+   },
+   "took_but_nothing_stored": [],
+   "did_not_take": [
+    "attributes|ComponentAttributes.ShowTentativeInputs",
+    "attributes|ComponentAttributes.ShowTentativeOutputs"
+   ],
+   "did_not_take_but_stored_changed": [],
+   "varies_without_change": [
+    "format_version"
+   ],
+   "fields_no_variation_moved": [
+    "obj | InnerDocumentHash",
+    "obj | __ioid",
+    "obj/CustomValues | key:Attr.Bounds",
+    "obj/CustomValues | key:Attr.Pivot",
+    "obj/CustomValues | key:CreatedAt",
+    "obj/CustomValues | key:CreatedBy",
+    "obj/CustomValues | key:ModifiedAt",
+    "obj/CustomValues | key:ModifiedBy",
+    "obj/Nomen | Chapter",
+    "obj/Nomen | Info",
+    "obj/Nomen | Name",
+    "obj/Nomen | Rank",
+    "obj/Nomen | Section",
+    "obj/Nomen | Slot",
+    "obj/Nomen | __ioid",
+    "obj/Parameters | MetaMixingBehaviour",
+    "obj/Parameters | __ioid",
+    "obj/Parameters/in | n",
+    "obj/Parameters/in/i[*] | __ioid",
+    "obj/Parameters/in/i[*]/CustomValues | key:Attr.Bounds",
+    "obj/Parameters/in/i[*]/CustomValues | key:__cluster",
+    "obj/Parameters/in/i[*]/Inputs | Ids",
+    "obj/Parameters/in/i[*]/Inputs | __ioid",
+    "obj/Parameters/in/i[*]/Modifiers | __ioid",
+    "obj/Parameters/in/i[*]/Nomen | Chapter",
+    "obj/Parameters/in/i[*]/Nomen | Info",
+    "obj/Parameters/in/i[*]/Nomen | Name",
+    "obj/Parameters/in/i[*]/Nomen | Rank",
+    "obj/Parameters/in/i[*]/Nomen | Section",
+    "obj/Parameters/in/i[*]/Nomen | Slot",
+    "obj/Parameters/in/i[*]/Nomen | SortKey",
+    "obj/Parameters/in/i[*]/Nomen | __ioid",
+    "obj/Parameters/in/i[*]/Outputs | Ids",
+    "obj/Parameters/in/i[*]/Outputs | __ioid",
+    "obj/Parameters/out | n",
+    "obj/Parameters/out/i[*] | __ioid",
+    "obj/Parameters/out/i[*]/CustomValues | key:Attr.Bounds",
+    "obj/Parameters/out/i[*]/CustomValues | key:__cluster",
+    "obj/Parameters/out/i[*]/Inputs | Ids",
+    "obj/Parameters/out/i[*]/Inputs | __ioid",
+    "obj/Parameters/out/i[*]/Modifiers | __ioid",
+    "obj/Parameters/out/i[*]/Nomen | Chapter",
+    "obj/Parameters/out/i[*]/Nomen | Info",
+    "obj/Parameters/out/i[*]/Nomen | Name",
+    "obj/Parameters/out/i[*]/Nomen | Rank",
+    "obj/Parameters/out/i[*]/Nomen | Section",
+    "obj/Parameters/out/i[*]/Nomen | Slot",
+    "obj/Parameters/out/i[*]/Nomen | SortKey",
+    "obj/Parameters/out/i[*]/Nomen | __ioid",
+    "obj/Parameters/out/i[*]/Outputs | Ids",
+    "obj/Parameters/out/i[*]/Outputs | __ioid"
+   ],
+   "moved_items_outside_candidate_fields": [
+    "obj/CustomValues | Count",
+    "obj/InnerDocument/Objects/blob[*] | kind"
+   ]
+  }
+ }
+}

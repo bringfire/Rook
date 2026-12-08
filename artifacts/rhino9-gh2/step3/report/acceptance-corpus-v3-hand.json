@@ -1,0 +1,819 @@
+{
+ "commit": "73b184be",
+ "bundle_revision": "2df9892cfbe9c8e04fa7d460ce38d9e9b1035cf3fccd5ce03989b68a10c7ae57",
+ "corpus_revision": "v3",
+ "readers": {
+  "r1": {
+   "command": [
+    "C:\\UDEV\\Rook\\.claude\\worktrees\\gh2-reader\\gh2\\reader-cs\\Rook.Gh2.Reader.Cli\\bin\\Release\\net8.0\\Rook.Gh2.Reader.Cli.exe"
+   ],
+   "cwd": "C:\\UDEV\\Rook"
+  },
+  "r2": {
+   "command": [
+    "C:\\UDEV\\Rook\\mcp_server\\.venv\\Scripts\\python.exe",
+    "-E",
+    "-s",
+    "-m",
+    "rook_gh2_reader"
+   ],
+   "cwd": "C:\\UDEV\\Rook\\.claude\\worktrees\\gh2-reader\\gh2\\reader-py"
+  }
+ },
+ "sample": 0,
+ "tamper": null,
+ "summary": [
+  {
+   "test": "T-1 <reader> inspect equals the expected output",
+   "set": "hand",
+   "pass": 14,
+   "fail": 0
+  },
+  {
+   "test": "T-1 <reader> refusal equals the expected refusal, cause included",
+   "set": "hand",
+   "pass": 8,
+   "fail": 0
+  },
+  {
+   "test": "T-1 the two readers' inspect outputs are the same bytes",
+   "set": "hand",
+   "pass": 7,
+   "fail": 0
+  },
+  {
+   "test": "T-1 the two readers' tree outputs are the same bytes",
+   "set": "hand",
+   "pass": 7,
+   "fail": 0
+  },
+  {
+   "test": "T-3a <reader> tree equals McNeel's canonical tree",
+   "set": "hand",
+   "pass": 14,
+   "fail": 0
+  },
+  {
+   "test": "T-4 bounded: <reader> inspect ends by itself",
+   "set": "hand",
+   "pass": 22,
+   "fail": 0
+  },
+  {
+   "test": "T-6 <reader> cause is its code's template",
+   "set": "hand",
+   "pass": 8,
+   "fail": 0
+  },
+  {
+   "test": "T-6 <reader> refuses with the fixed code",
+   "set": "hand",
+   "pass": 8,
+   "fail": 0
+  },
+  {
+   "test": "T-6 the two readers give the same refusal (offsets apart)",
+   "set": "hand",
+   "pass": 4,
+   "fail": 0
+  }
+ ],
+ "rows": [
+  {
+   "test": "T-4 bounded: r1 inspect ends by itself",
+   "file": "hand:h1-plain.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-4 bounded: r2 inspect ends by itself",
+   "file": "hand:h1-plain.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-1 r1 inspect equals the expected output",
+   "file": "hand:h1-plain.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-1 r2 inspect equals the expected output",
+   "file": "hand:h1-plain.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-1 the two readers' inspect outputs are the same bytes",
+   "file": "hand:h1-plain.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-1 the two readers' tree outputs are the same bytes",
+   "file": "hand:h1-plain.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-3a r1 tree equals McNeel's canonical tree",
+   "file": "hand:h1-plain.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-3a r2 tree equals McNeel's canonical tree",
+   "file": "hand:h1-plain.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-4 bounded: r1 inspect ends by itself",
+   "file": "hand:h2-consumer.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-4 bounded: r2 inspect ends by itself",
+   "file": "hand:h2-consumer.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-1 r1 inspect equals the expected output",
+   "file": "hand:h2-consumer.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-1 r2 inspect equals the expected output",
+   "file": "hand:h2-consumer.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-1 the two readers' inspect outputs are the same bytes",
+   "file": "hand:h2-consumer.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-1 the two readers' tree outputs are the same bytes",
+   "file": "hand:h2-consumer.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-3a r1 tree equals McNeel's canonical tree",
+   "file": "hand:h2-consumer.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-3a r2 tree equals McNeel's canonical tree",
+   "file": "hand:h2-consumer.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-4 bounded: r1 inspect ends by itself",
+   "file": "hand:h2-provider.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-4 bounded: r2 inspect ends by itself",
+   "file": "hand:h2-provider.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-1 r1 inspect equals the expected output",
+   "file": "hand:h2-provider.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-1 r2 inspect equals the expected output",
+   "file": "hand:h2-provider.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-1 the two readers' inspect outputs are the same bytes",
+   "file": "hand:h2-provider.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-1 the two readers' tree outputs are the same bytes",
+   "file": "hand:h2-provider.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-3a r1 tree equals McNeel's canonical tree",
+   "file": "hand:h2-provider.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-3a r2 tree equals McNeel's canonical tree",
+   "file": "hand:h2-provider.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-4 bounded: r1 inspect ends by itself",
+   "file": "hand:h3-consumer-up.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-4 bounded: r2 inspect ends by itself",
+   "file": "hand:h3-consumer-up.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-1 r1 inspect equals the expected output",
+   "file": "hand:h3-consumer-up.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-1 r2 inspect equals the expected output",
+   "file": "hand:h3-consumer-up.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-1 the two readers' inspect outputs are the same bytes",
+   "file": "hand:h3-consumer-up.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-1 the two readers' tree outputs are the same bytes",
+   "file": "hand:h3-consumer-up.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-3a r1 tree equals McNeel's canonical tree",
+   "file": "hand:h3-consumer-up.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-3a r2 tree equals McNeel's canonical tree",
+   "file": "hand:h3-consumer-up.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-4 bounded: r1 inspect ends by itself",
+   "file": "hand:h4-clusters.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-4 bounded: r2 inspect ends by itself",
+   "file": "hand:h4-clusters.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-6 r1 refuses with the fixed code",
+   "file": "hand:h4-clusters.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-6 r1 cause is its code's template",
+   "file": "hand:h4-clusters.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-6 r2 refuses with the fixed code",
+   "file": "hand:h4-clusters.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-6 r2 cause is its code's template",
+   "file": "hand:h4-clusters.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-6 the two readers give the same refusal (offsets apart)",
+   "file": "hand:h4-clusters.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-1 r1 refusal equals the expected refusal, cause included",
+   "file": "hand:h4-clusters.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-1 r2 refusal equals the expected refusal, cause included",
+   "file": "hand:h4-clusters.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-4 bounded: r1 inspect ends by itself",
+   "file": "hand:h5-files.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-4 bounded: r2 inspect ends by itself",
+   "file": "hand:h5-files.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-6 r1 refuses with the fixed code",
+   "file": "hand:h5-files.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-6 r1 cause is its code's template",
+   "file": "hand:h5-files.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-6 r2 refuses with the fixed code",
+   "file": "hand:h5-files.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-6 r2 cause is its code's template",
+   "file": "hand:h5-files.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-6 the two readers give the same refusal (offsets apart)",
+   "file": "hand:h5-files.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-1 r1 refusal equals the expected refusal, cause included",
+   "file": "hand:h5-files.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-1 r2 refusal equals the expected refusal, cause included",
+   "file": "hand:h5-files.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-4 bounded: r1 inspect ends by itself",
+   "file": "hand:h6-ünïcödé 名前.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-4 bounded: r2 inspect ends by itself",
+   "file": "hand:h6-ünïcödé 名前.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-1 r1 inspect equals the expected output",
+   "file": "hand:h6-ünïcödé 名前.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-1 r2 inspect equals the expected output",
+   "file": "hand:h6-ünïcödé 名前.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-1 the two readers' inspect outputs are the same bytes",
+   "file": "hand:h6-ünïcödé 名前.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-1 the two readers' tree outputs are the same bytes",
+   "file": "hand:h6-ünïcödé 名前.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-3a r1 tree equals McNeel's canonical tree",
+   "file": "hand:h6-ünïcödé 名前.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-3a r2 tree equals McNeel's canonical tree",
+   "file": "hand:h6-ünïcödé 名前.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-4 bounded: r1 inspect ends by itself",
+   "file": "hand:h7-consumer-sub.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-4 bounded: r2 inspect ends by itself",
+   "file": "hand:h7-consumer-sub.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-1 r1 inspect equals the expected output",
+   "file": "hand:h7-consumer-sub.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-1 r2 inspect equals the expected output",
+   "file": "hand:h7-consumer-sub.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-1 the two readers' inspect outputs are the same bytes",
+   "file": "hand:h7-consumer-sub.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-1 the two readers' tree outputs are the same bytes",
+   "file": "hand:h7-consumer-sub.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-3a r1 tree equals McNeel's canonical tree",
+   "file": "hand:h7-consumer-sub.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-3a r2 tree equals McNeel's canonical tree",
+   "file": "hand:h7-consumer-sub.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-4 bounded: r1 inspect ends by itself",
+   "file": "hand:h7b-pick-first.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-4 bounded: r2 inspect ends by itself",
+   "file": "hand:h7b-pick-first.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-1 r1 inspect equals the expected output",
+   "file": "hand:h7b-pick-first.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-1 r2 inspect equals the expected output",
+   "file": "hand:h7b-pick-first.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-1 the two readers' inspect outputs are the same bytes",
+   "file": "hand:h7b-pick-first.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-1 the two readers' tree outputs are the same bytes",
+   "file": "hand:h7b-pick-first.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-3a r1 tree equals McNeel's canonical tree",
+   "file": "hand:h7b-pick-first.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-3a r2 tree equals McNeel's canonical tree",
+   "file": "hand:h7b-pick-first.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-4 bounded: r1 inspect ends by itself",
+   "file": "hand:h8-stream-image.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-4 bounded: r2 inspect ends by itself",
+   "file": "hand:h8-stream-image.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-6 r1 refuses with the fixed code",
+   "file": "hand:h8-stream-image.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-6 r1 cause is its code's template",
+   "file": "hand:h8-stream-image.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-6 r2 refuses with the fixed code",
+   "file": "hand:h8-stream-image.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-6 r2 cause is its code's template",
+   "file": "hand:h8-stream-image.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-6 the two readers give the same refusal (offsets apart)",
+   "file": "hand:h8-stream-image.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-1 r1 refusal equals the expected refusal, cause included",
+   "file": "hand:h8-stream-image.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-1 r2 refusal equals the expected refusal, cause included",
+   "file": "hand:h8-stream-image.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-4 bounded: r1 inspect ends by itself",
+   "file": "hand:h9-cluster-siblings.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-4 bounded: r2 inspect ends by itself",
+   "file": "hand:h9-cluster-siblings.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-6 r1 refuses with the fixed code",
+   "file": "hand:h9-cluster-siblings.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-6 r1 cause is its code's template",
+   "file": "hand:h9-cluster-siblings.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-6 r2 refuses with the fixed code",
+   "file": "hand:h9-cluster-siblings.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-6 r2 cause is its code's template",
+   "file": "hand:h9-cluster-siblings.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-6 the two readers give the same refusal (offsets apart)",
+   "file": "hand:h9-cluster-siblings.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-1 r1 refusal equals the expected refusal, cause included",
+   "file": "hand:h9-cluster-siblings.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  },
+  {
+   "test": "T-1 r2 refusal equals the expected refusal, cause included",
+   "file": "hand:h9-cluster-siblings.ghz",
+   "set": "hand",
+   "source": "hand",
+   "result": "pass",
+   "detail": ""
+  }
+ ]
+}

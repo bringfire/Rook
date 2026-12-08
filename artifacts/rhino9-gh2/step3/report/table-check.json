@@ -1,0 +1,174 @@
+{
+ "instances": 2908,
+ "files_outside_their_row": {
+  "pair:var-cluster-param_in_0-PersistentData-int-s/b.ghz": {
+   "kind": "cluster",
+   "codes": [
+    "examined_field_unexpected"
+   ],
+   "first": "obj/Parameters/in/i[*]/PersistentData | (child)"
+  },
+  "pair:var-cluster-param_in_0-PersistentData-int-s/b2.ghz": {
+   "kind": "cluster",
+   "codes": [
+    "examined_field_unexpected"
+   ],
+   "first": "obj/Parameters/in/i[*]/PersistentData | (child)"
+  },
+  "pair:var-dtf-param_in_0-PersistentData-bool-s/b.ghz": {
+   "kind": "data_to_file",
+   "codes": [
+    "examined_field_unexpected"
+   ],
+   "first": "obj/Parameters/in/i[*]/PersistentData | (child)"
+  },
+  "pair:var-dtf-param_in_0-PersistentData-bool-s/b2.ghz": {
+   "kind": "data_to_file",
+   "codes": [
+    "examined_field_unexpected"
+   ],
+   "first": "obj/Parameters/in/i[*]/PersistentData | (child)"
+  },
+  "pair:var-dtf-param_in_0-PersistentData-double-s/b.ghz": {
+   "kind": "data_to_file",
+   "codes": [
+    "examined_field_unexpected"
+   ],
+   "first": "obj/Parameters/in/i[*]/PersistentData | (child)"
+  },
+  "pair:var-dtf-param_in_0-PersistentData-double-s/b2.ghz": {
+   "kind": "data_to_file",
+   "codes": [
+    "examined_field_unexpected"
+   ],
+   "first": "obj/Parameters/in/i[*]/PersistentData | (child)"
+  },
+  "pair:var-dtf-param_in_0-PersistentData-int-s/b.ghz": {
+   "kind": "data_to_file",
+   "codes": [
+    "examined_field_unexpected"
+   ],
+   "first": "obj/Parameters/in/i[*]/PersistentData | (child)"
+  },
+  "pair:var-dtf-param_in_0-PersistentData-int-s/b2.ghz": {
+   "kind": "data_to_file",
+   "codes": [
+    "examined_field_unexpected"
+   ],
+   "first": "obj/Parameters/in/i[*]/PersistentData | (child)"
+  },
+  "pair:var-dtf-param_in_0-PersistentData-list-s/b.ghz": {
+   "kind": "data_to_file",
+   "codes": [
+    "examined_field_unexpected"
+   ],
+   "first": "obj/Parameters/in/i[*]/PersistentData | (child)"
+  },
+  "pair:var-dtf-param_in_0-PersistentData-list-s/b2.ghz": {
+   "kind": "data_to_file",
+   "codes": [
+    "examined_field_unexpected"
+   ],
+   "first": "obj/Parameters/in/i[*]/PersistentData | (child)"
+  },
+  "pair:var-dtf-param_in_0-PersistentData-string-s/b.ghz": {
+   "kind": "data_to_file",
+   "codes": [
+    "examined_field_unexpected"
+   ],
+   "first": "obj/Parameters/in/i[*]/PersistentData | (child)"
+  },
+  "pair:var-dtf-param_in_0-PersistentData-string-s/b2.ghz": {
+   "kind": "data_to_file",
+   "codes": [
+    "examined_field_unexpected"
+   ],
+   "first": "obj/Parameters/in/i[*]/PersistentData | (child)"
+  },
+  "pair:var-listen-object-HardMetaData-int-s/b.ghz": {
+   "kind": "listen",
+   "codes": [
+    "examined_field_unexpected"
+   ],
+   "first": "obj/HardMetaData | (child)"
+  },
+  "pair:var-listen-object-HardMetaData-int-s/b2.ghz": {
+   "kind": "listen",
+   "codes": [
+    "examined_field_unexpected"
+   ],
+   "first": "obj/HardMetaData | (child)"
+  },
+  "pair:var-listen-object-HardMetaData-string-s/b.ghz": {
+   "kind": "listen",
+   "codes": [
+    "examined_field_unexpected"
+   ],
+   "first": "obj/HardMetaData | (child)"
+  },
+  "pair:var-listen-object-HardMetaData-string-s/b2.ghz": {
+   "kind": "listen",
+   "codes": [
+    "examined_field_unexpected"
+   ],
+   "first": "obj/HardMetaData | (child)"
+  },
+  "pair:var-listen-object-PersistentData-int-s/b.ghz": {
+   "kind": "listen",
+   "codes": [
+    "examined_field_unexpected"
+   ],
+   "first": "obj/PersistentData | (child)"
+  },
+  "pair:var-listen-object-PersistentData-int-s/b2.ghz": {
+   "kind": "listen",
+   "codes": [
+    "examined_field_unexpected"
+   ],
+   "first": "obj/PersistentData | (child)"
+  },
+  "pair:var-listen-object-SoftMetaData-int-s/b.ghz": {
+   "kind": "listen",
+   "codes": [
+    "examined_field_unexpected"
+   ],
+   "first": "obj/SoftMetaData | (child)"
+  },
+  "pair:var-listen-object-SoftMetaData-int-s/b2.ghz": {
+   "kind": "listen",
+   "codes": [
+    "examined_field_unexpected"
+   ],
+   "first": "obj/SoftMetaData | (child)"
+  },
+  "pair:var-listen-object-SoftMetaData-string-s/b.ghz": {
+   "kind": "listen",
+   "codes": [
+    "examined_field_unexpected"
+   ],
+   "first": "obj/SoftMetaData | (child)"
+  },
+  "pair:var-listen-object-SoftMetaData-string-s/b2.ghz": {
+   "kind": "listen",
+   "codes": [
+    "examined_field_unexpected"
+   ],
+   "first": "obj/SoftMetaData | (child)"
+  },
+  "pair:var-shout-object-PersistentData-int-s/b.ghz": {
+   "kind": "shout",
+   "codes": [
+    "examined_field_unexpected"
+   ],
+   "first": "obj/PersistentData | (child)"
+  },
+  "pair:var-shout-object-PersistentData-int-s/b2.ghz": {
+   "kind": "shout",
+   "codes": [
+    "examined_field_unexpected"
+   ],
+   "first": "obj/PersistentData | (child)"
+  }
+ },
+ "violations_not_in_a_left_out_subtree": []
+}

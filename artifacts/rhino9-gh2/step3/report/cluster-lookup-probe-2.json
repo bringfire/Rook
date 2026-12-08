@@ -1,0 +1,433 @@
+{
+ "run": "C:/UDEV/Rook/artifacts/rhino9-gh2/step1a/out/run-20261124T185038Z-pid49132",
+ "cases": [
+  {
+   "case": "deep-gives",
+   "file": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step3\\out\\p15\\deep-gives-bb0b\\deep-gives.ghz",
+   "sha256": "6ef7196728488e5ff93109be73344117bf028685930877270105cd766774cb8d",
+   "stored": [
+    {
+     "doc": "",
+     "index": 2,
+     "name": "outer",
+     "hash": "5246e721-87ac-d14c-ec00-b144e72b9471",
+     "stored": true,
+     "order": 0,
+     "carriers_of_hash_in_file": 1
+    },
+    {
+     "doc": "/2",
+     "index": 0,
+     "name": "deep",
+     "hash": "e0b52a6c-7101-c079-5c8c-2d1382f9c458",
+     "stored": true,
+     "order": 1,
+     "carriers_of_hash_in_file": 2
+    },
+    {
+     "doc": "",
+     "index": 5,
+     "name": "top",
+     "hash": "e0b52a6c-7101-c079-5c8c-2d1382f9c458",
+     "stored": true,
+     "order": 2,
+     "carriers_of_hash_in_file": 2
+    }
+   ],
+   "resaved_same_arrangement": true,
+   "gh2_all_sharing_equal": true,
+   "control": true
+  },
+  {
+   "case": "deep-top-third",
+   "file": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step3\\out\\p15\\deep-top-third-61e7\\deep-top-third.ghz",
+   "sha256": "4779b5afff10c39489ad47ae2152887fa0b5fb7f1a65ccb6df06374c2c072ae0",
+   "stored": [
+    {
+     "doc": "",
+     "index": 2,
+     "name": "outerA",
+     "hash": "8278911d-252c-6152-60ff-5e6b1a6f7c6b",
+     "stored": true,
+     "order": 0,
+     "carriers_of_hash_in_file": 1
+    },
+    {
+     "doc": "/2",
+     "index": 0,
+     "name": "deep",
+     "hash": "3b12821e-387d-a7df-13c5-dcb9eb0d6ac7",
+     "stored": true,
+     "order": 1,
+     "carriers_of_hash_in_file": 2
+    },
+    {
+     "doc": "",
+     "index": 5,
+     "name": "top",
+     "hash": "3b12821e-387d-a7df-13c5-dcb9eb0d6ac7",
+     "stored": true,
+     "order": 2,
+     "carriers_of_hash_in_file": 2
+    },
+    {
+     "doc": "",
+     "index": 8,
+     "name": "outerC",
+     "hash": "d0052557-7292-3f17-4a73-03b3d2fa5bf9",
+     "stored": true,
+     "order": 3,
+     "carriers_of_hash_in_file": 1
+    },
+    {
+     "doc": "/8",
+     "index": 0,
+     "name": "deep3",
+     "hash": "3b12821e-387d-a7df-13c5-dcb9eb0d6ac7",
+     "stored": false,
+     "order": 4,
+     "carriers_of_hash_in_file": 2,
+     "relations": [
+      "another branch, earlier in the file",
+      "enclosing list (1 up), earlier in the file"
+     ]
+    }
+   ],
+   "resaved_same_arrangement": true,
+   "gh2_all_sharing_equal": true,
+   "control": true
+  },
+  {
+   "case": "enclosing-carrier-first",
+   "file": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step3\\out\\p15\\enclosing-carrier-first-d843\\enclosing-carrier-first.ghz",
+   "sha256": "69feef292a574de3725fb11bd2411dd61d5df32669f97360d8d84817159816da",
+   "stored": [
+    {
+     "doc": "",
+     "index": 2,
+     "name": "top",
+     "hash": "c4fcd3f8-5638-efd0-5f41-8ddb929bcc0b",
+     "stored": true,
+     "order": 0,
+     "carriers_of_hash_in_file": 1
+    },
+    {
+     "doc": "",
+     "index": 5,
+     "name": "outer",
+     "hash": "97a0019b-6aad-6310-121d-fe464d1937de",
+     "stored": true,
+     "order": 1,
+     "carriers_of_hash_in_file": 1
+    },
+    {
+     "doc": "/5",
+     "index": 0,
+     "name": "deep",
+     "hash": "c4fcd3f8-5638-efd0-5f41-8ddb929bcc0b",
+     "stored": false,
+     "order": 2,
+     "carriers_of_hash_in_file": 1,
+     "relations": [
+      "enclosing list (1 up), earlier in the file"
+     ]
+    }
+   ],
+   "resaved_same_arrangement": true,
+   "gh2_all_sharing_equal": true,
+   "control": true
+  },
+  {
+   "case": "enclosing-outer-first",
+   "file": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step3\\out\\p15\\enclosing-outer-first-4943\\enclosing-outer-first.ghz",
+   "sha256": "f50ba835f1c949b509b93cd435503d531a7d6cb3436a56358b39fd20ab091fc2",
+   "stored": [
+    {
+     "doc": "",
+     "index": 2,
+     "name": "outer",
+     "hash": "51cdfed3-8e96-b358-ccfb-1f9ce49bce28",
+     "stored": true,
+     "order": 0,
+     "carriers_of_hash_in_file": 1
+    },
+    {
+     "doc": "/2",
+     "index": 0,
+     "name": "deep",
+     "hash": "b685cc53-acca-b779-be24-5ef964d1957d",
+     "stored": true,
+     "order": 1,
+     "carriers_of_hash_in_file": 2
+    },
+    {
+     "doc": "",
+     "index": 5,
+     "name": "top",
+     "hash": "b685cc53-acca-b779-be24-5ef964d1957d",
+     "stored": true,
+     "order": 2,
+     "carriers_of_hash_in_file": 2
+    }
+   ],
+   "resaved_same_arrangement": true,
+   "gh2_all_sharing_equal": true,
+   "control": true
+  },
+  {
+   "case": "independent",
+   "file": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step3\\out\\p15\\independent-acbe\\independent.ghz",
+   "sha256": "7d29ae23b03d65271e8943981b4c34d7a4eea2ac7409822f05a96c1809597c0b",
+   "stored": [
+    {
+     "doc": "",
+     "index": 2,
+     "name": "same1",
+     "hash": "d0a513bf-e832-e864-f34f-8988cd2dcc88",
+     "stored": true,
+     "order": 0,
+     "carriers_of_hash_in_file": 1
+    },
+    {
+     "doc": "",
+     "index": 5,
+     "name": "same2",
+     "hash": "cfcc59f2-ebab-4adb-ed02-f1c954bd2711",
+     "stored": true,
+     "order": 1,
+     "carriers_of_hash_in_file": 1
+    }
+   ],
+   "resaved_same_arrangement": true,
+   "gh2_all_sharing_equal": false,
+   "control": true
+  },
+  {
+   "case": "sibling",
+   "file": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step3\\out\\p15\\sibling-e86f\\sibling.ghz",
+   "sha256": "651bb4a7f2ae3b47c207cca5db4300713f6f2f7350cd35320525b8ac61a6e8b1",
+   "stored": [
+    {
+     "doc": "",
+     "index": 2,
+     "name": "outerA",
+     "hash": "a5d7b23f-d4f6-5eea-fc88-c58f61343868",
+     "stored": true,
+     "order": 0,
+     "carriers_of_hash_in_file": 1
+    },
+    {
+     "doc": "/2",
+     "index": 0,
+     "name": "deepA",
+     "hash": "105281e2-212e-7daf-22e0-c850764bf035",
+     "stored": true,
+     "order": 1,
+     "carriers_of_hash_in_file": 2
+    },
+    {
+     "doc": "",
+     "index": 5,
+     "name": "outerB",
+     "hash": "e2ec9ecd-2f68-983e-4e6a-32fb92aefa0a",
+     "stored": true,
+     "order": 2,
+     "carriers_of_hash_in_file": 1
+    },
+    {
+     "doc": "/5",
+     "index": 0,
+     "name": "deepB",
+     "hash": "105281e2-212e-7daf-22e0-c850764bf035",
+     "stored": true,
+     "order": 3,
+     "carriers_of_hash_in_file": 2
+    }
+   ],
+   "resaved_same_arrangement": true,
+   "gh2_all_sharing_equal": true,
+   "control": true
+  },
+  {
+   "case": "three-places",
+   "file": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step3\\out\\p15\\three-places-cfce\\three-places.ghz",
+   "sha256": "c20555adfcca1786800ba47f5fd69f84235d9c3ead503f5fb3618d6d2d2cc6c6",
+   "stored": [
+    {
+     "doc": "",
+     "index": 2,
+     "name": "top",
+     "hash": "7de61a1a-d3b6-cd18-c7e9-07e1fbd496a3",
+     "stored": true,
+     "order": 0,
+     "carriers_of_hash_in_file": 1
+    },
+    {
+     "doc": "",
+     "index": 5,
+     "name": "beside",
+     "hash": "7de61a1a-d3b6-cd18-c7e9-07e1fbd496a3",
+     "stored": false,
+     "order": 1,
+     "carriers_of_hash_in_file": 1,
+     "relations": [
+      "same list, earlier in the file"
+     ]
+    },
+    {
+     "doc": "",
+     "index": 8,
+     "name": "outer",
+     "hash": "fbf3efa9-e338-e946-494c-ccce65301a83",
+     "stored": true,
+     "order": 2,
+     "carriers_of_hash_in_file": 1
+    },
+    {
+     "doc": "/8",
+     "index": 0,
+     "name": "deep",
+     "hash": "7de61a1a-d3b6-cd18-c7e9-07e1fbd496a3",
+     "stored": false,
+     "order": 3,
+     "carriers_of_hash_in_file": 1,
+     "relations": [
+      "enclosing list (1 up), earlier in the file"
+     ]
+    }
+   ],
+   "resaved_same_arrangement": true,
+   "gh2_all_sharing_equal": true,
+   "control": true
+  },
+  {
+   "case": "top-first-deep-gives",
+   "file": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step3\\out\\p15\\top-first-deep-gives-9fae\\top-first-deep-gives.ghz",
+   "sha256": "9ece7ad4d8738cf9a096e41afe01a8f18524229eefc78a35f1bea91064f642f3",
+   "stored": [
+    {
+     "doc": "",
+     "index": 2,
+     "name": "top",
+     "hash": "82057307-1d0c-bbca-0557-e380a5fbb5ec",
+     "stored": true,
+     "order": 0,
+     "carriers_of_hash_in_file": 1
+    },
+    {
+     "doc": "",
+     "index": 5,
+     "name": "outer",
+     "hash": "020fa494-0977-38b5-c310-d2d8f6c2e4dd",
+     "stored": true,
+     "order": 1,
+     "carriers_of_hash_in_file": 1
+    },
+    {
+     "doc": "/5",
+     "index": 0,
+     "name": "deep",
+     "hash": "82057307-1d0c-bbca-0557-e380a5fbb5ec",
+     "stored": false,
+     "order": 2,
+     "carriers_of_hash_in_file": 1,
+     "relations": [
+      "enclosing list (1 up), earlier in the file"
+     ]
+    }
+   ],
+   "resaved_same_arrangement": true,
+   "gh2_all_sharing_equal": true,
+   "control": true
+  },
+  {
+   "case": "two-inside-one",
+   "file": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step3\\out\\p15\\two-inside-one-c4cc\\two-inside-one.ghz",
+   "sha256": "5e0902f246b944cb96cc73af019248ac2a8a097fb7f378c7040eadd87381da18",
+   "stored": [
+    {
+     "doc": "",
+     "index": 4,
+     "name": "outer",
+     "hash": "47f3923a-77b4-79a1-87f6-cd4bd8f718f8",
+     "stored": true,
+     "order": 0,
+     "carriers_of_hash_in_file": 1
+    },
+    {
+     "doc": "/4",
+     "index": 0,
+     "name": "deepA",
+     "hash": "e2428157-35ff-af22-a593-e103e6d162fb",
+     "stored": true,
+     "order": 1,
+     "carriers_of_hash_in_file": 1
+    },
+    {
+     "doc": "/4",
+     "index": 1,
+     "name": "deepB",
+     "hash": "e2428157-35ff-af22-a593-e103e6d162fb",
+     "stored": false,
+     "order": 2,
+     "carriers_of_hash_in_file": 1,
+     "relations": [
+      "same list, earlier in the file"
+     ]
+    }
+   ],
+   "resaved_same_arrangement": true,
+   "gh2_all_sharing_equal": true,
+   "control": true
+  },
+  {
+   "case": "two-levels",
+   "file": "C:\\UDEV\\Rook\\artifacts\\rhino9-gh2\\step3\\out\\p15\\two-levels-1eaa\\two-levels.ghz",
+   "sha256": "b498533f5097f1eda9cb1d38aec6a7dddeee5d8d7e7d571b2585808617ef6298",
+   "stored": [
+    {
+     "doc": "",
+     "index": 2,
+     "name": "top",
+     "hash": "1baa7587-06ac-9859-7fe4-fc10b14064b0",
+     "stored": true,
+     "order": 0,
+     "carriers_of_hash_in_file": 1
+    },
+    {
+     "doc": "",
+     "index": 5,
+     "name": "outer",
+     "hash": "af2e20aa-d2c2-fbc8-9df8-e30e162c1f6c",
+     "stored": true,
+     "order": 1,
+     "carriers_of_hash_in_file": 1
+    },
+    {
+     "doc": "/5",
+     "index": 0,
+     "name": "mid",
+     "hash": "6aba264a-7fd1-1f66-4924-5091b3fbb8e1",
+     "stored": true,
+     "order": 2,
+     "carriers_of_hash_in_file": 1
+    },
+    {
+     "doc": "/5/0",
+     "index": 0,
+     "name": "deep",
+     "hash": "1baa7587-06ac-9859-7fe4-fc10b14064b0",
+     "stored": false,
+     "order": 3,
+     "carriers_of_hash_in_file": 1,
+     "relations": [
+      "enclosing list (2 up), earlier in the file"
+     ]
+    }
+   ],
+   "resaved_same_arrangement": true,
+   "gh2_all_sharing_equal": true,
+   "control": true
+  }
+ ]
+}

@@ -1,0 +1,81 @@
+{
+ "corpus_revision": "v1",
+ "files_measured": 3698,
+ "files_without_a_dump": 0,
+ "reserve_excluded": true,
+ "note": "expanded BYTES are not measurable from the oracle's dumps (no byte offsets); the readers report them at acceptance",
+ "maxima": {
+  "archive_bytes": {
+   "value": 112499,
+   "file": "census:G2VectorComponents/00000000-96c5-4276-9588-498791db0b2a.ghz"
+  },
+  "entries": {
+   "value": 4,
+   "file": "gen:contents-all/contents-all.ghz"
+  },
+  "directory_bytes": {
+   "value": 231,
+   "file": "gen:contents-all/contents-all.ghz"
+  },
+  "entry_uncompressed_bytes": {
+   "value": 141723,
+   "file": "census:G2MeshComponents/00000000-80bf-489b-965b-b7493b034313.ghz"
+  },
+  "total_uncompressed_bytes": {
+   "value": 141950,
+   "file": "census:G2MeshComponents/00000000-80bf-489b-965b-b7493b034313.ghz"
+  },
+  "compression_ratio_x100": {
+   "value": 1259,
+   "file": "shipped:BarycentricCoordinates.ghz/BarycentricCoordinates.ghz"
+  },
+  "node_depth": {
+   "value": 16,
+   "file": "gen:bindings/bindings.ghz"
+  },
+  "total_nodes": {
+   "value": 649,
+   "file": "shipped:ColourFromLab.ghz/ColourFromLab.ghz"
+  },
+  "total_items": {
+   "value": 2833,
+   "file": "shipped:ColourFromLab.ghz/ColourFromLab.ghz"
+  },
+  "array_elements_one": {
+   "value": 135596,
+   "file": "census:G2MeshComponents/00000000-80bf-489b-965b-b7493b034313.ghz"
+  },
+  "array_elements_total": {
+   "value": 135650,
+   "file": "census:G2MeshComponents/00000000-80bf-489b-965b-b7493b034313.ghz"
+  },
+  "string_bytes": {
+   "value": 632,
+   "file": "pair:var-listen-object-Modifiers-WithInvalidItemRemoval-s/p1.ghz"
+  },
+  "cluster_nesting": {
+   "value": 2,
+   "file": "gen:bindings/bindings.ghz"
+  },
+  "shared_references": {
+   "value": 2,
+   "file": "gen:bindings/bindings.ghz"
+  },
+  "stored_objects": {
+   "value": 27,
+   "file": "shipped:ColourFromLab.ghz/ColourFromLab.ghz"
+  },
+  "expanded_objects": {
+   "value": 27,
+   "file": "shipped:ColourFromLab.ghz/ColourFromLab.ghz"
+  },
+  "expanded_documents": {
+   "value": 6,
+   "file": "gen:bindings/bindings.ghz"
+  },
+  "total_work": {
+   "value": 135878,
+   "file": "census:G2MeshComponents/00000000-80bf-489b-965b-b7493b034313.ghz"
+  }
+ }
+}

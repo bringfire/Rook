@@ -1,0 +1,130 @@
+{
+ "dumps": 231,
+ "entry_sets": {
+  "Document.root:root,Requirements.root:root": 226,
+  "Document.root:root,Plugins.txt:text": 2,
+  "Document.root:root,Notes.txt:text,Requirements.root:root": 3
+ },
+ "entry_set_examples": {
+  "Document.root:root,Requirements.root:root": [
+   "AdjustSpace.ghz.json",
+   "AngleInDegrees.ghz.json",
+   "AngularCoordinates.ghz.json"
+  ],
+  "Document.root:root,Plugins.txt:text": [
+   "Group.ghz.json",
+   "ThicknessDisplay.ghz.json"
+  ],
+  "Document.root:root,Notes.txt:text,Requirements.root:root": [
+   "GroupsAndPins.ghz.json",
+   "Integer.ghz.json",
+   "Number.ghz.json"
+  ]
+ },
+ "format_version_heads": {
+  "02000000": 230,
+  "01000000": 1
+ },
+ "format_version_head_examples": {
+  "02000000": [
+   "AdjustSpace.ghz.json",
+   "AngleInDegrees.ghz.json",
+   "AngularCoordinates.ghz.json"
+  ],
+  "01000000": [
+   "Group.ghz.json"
+  ]
+ },
+ "value_types": {
+  "Boolean": {
+   "count": 8678,
+   "witness": "AdjustSpace.ghz.json",
+   "item": "Document.root | ViewportDragging"
+  },
+  "Integer32": {
+   "count": 66797,
+   "witness": "AdjustSpace.ghz.json",
+   "item": "Document.root/Backup | Method"
+  },
+  "DateTime64": {
+   "count": 3513,
+   "witness": "AdjustSpace.ghz.json",
+   "item": "Document.root/Display | Throttling"
+  },
+  "String": {
+   "count": 62961,
+   "witness": "AdjustSpace.ghz.json",
+   "item": "Document.root/Objects/blob[0] | kind"
+  },
+  "Guid128": {
+   "count": 43092,
+   "witness": "AdjustSpace.ghz.json",
+   "item": "Document.root/Objects/blob[0] | pId"
+  },
+  "Float32": {
+   "count": 956,
+   "witness": "AdjustSpace.ghz.json",
+   "item": "Document.root/Objects/blob[0]/obj | VerticalScroll"
+  },
+  "Float64": {
+   "count": 3786,
+   "witness": "AdjustSpace.ghz.json",
+   "item": "Document.root/Objects/blob[0]/obj/CustomValues | Val"
+  },
+  "Float32[]": {
+   "count": 10024,
+   "witness": "AdjustSpace.ghz.json",
+   "item": "Document.root/Objects/blob[0]/obj/CustomValues | Val"
+  },
+  "Guid128[]": {
+   "count": 10121,
+   "witness": "AdjustSpace.ghz.json",
+   "item": "Document.root/Objects/blob[0]/obj/Inputs | Ids"
+  },
+  "String[]": {
+   "count": 964,
+   "witness": "AdjustSpace.ghz.json",
+   "item": "Document.root/Objects/blob[0]/obj/PersistentData/β[0] | ι"
+  },
+  "Integer32[]": {
+   "count": 1677,
+   "witness": "AdjustSpace.ghz.json",
+   "item": "Document.root/Objects/blob[0]/obj/PersistentData/π/Paths/i[0] | Path"
+  },
+  "Version": {
+   "count": 755,
+   "witness": "AdjustSpace.ghz.json",
+   "item": "Requirements.root/plugin[0] | version"
+  },
+  "Decimal96": {
+   "count": 1844,
+   "witness": "AngleInDegrees.ghz.json",
+   "item": "Document.root/Objects/blob[1]/obj/Parameters/in/i[0]/Hint | Lower"
+  },
+  "Float64[]": {
+   "count": 1036,
+   "witness": "AngleInDegrees.ghz.json",
+   "item": "Document.root/Objects/blob[2]/obj/PersistentData/β[0] | ι"
+  },
+  "Boolean[]": {
+   "count": 218,
+   "witness": "AssignDisplayDashes.ghz.json",
+   "item": "Document.root/Objects/blob[3]/obj/Parameters/in/i[2]/PersistentData/β[0] | ι"
+  },
+  "Byte[]": {
+   "count": 23,
+   "witness": "BlendThroughPoint.ghz.json",
+   "item": "Document.root/Objects/blob[0]/obj/PersistentData/β[0] | ι"
+  },
+  "Byte": {
+   "count": 59,
+   "witness": "FigurineMultiple.ghz.json",
+   "item": "Document.root/Objects/blob[4]/obj/PersistentData/β[0]/ι[0] | System"
+  },
+  "Complex128": {
+   "count": 2,
+   "witness": "LocusFromUV.ghz.json",
+   "item": "Document.root/Objects/blob[4]/obj | value"
+  }
+ }
+}

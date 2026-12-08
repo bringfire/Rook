@@ -1,0 +1,197 @@
+[
+ {
+  "reader": "r1",
+  "defect": "a declared field dropped",
+  "planted": true,
+  "builds": true,
+  "caught": true,
+  "failing_tests": [
+   "Rook.Gh2.Reader.Tests.BundleTests.Boundary_case_gives_exactly_its_expected_bytes(id:",
+   "Rook.Gh2.Reader.Tests.BundleTests.Development_fixture_gives_exactly_its_expected_bytes(id:",
+   "Rook.Gh2.Reader.Tests.BundleTests.Negative_is_refused_with_its_code_and_a_cause_of_its_template(id:",
+   "Rook.Gh2.Reader.Tests.BundleTests.Result_bytes_cases_of_the_bundle_fit_together",
+   "Rook.Gh2.Reader.Tests.ObjectTests.Examined_and_unexamined_objects_are_listed",
+   "Rook.Gh2.Reader.Tests.V5Tests.The_case_that_was_refused_across_lists_is_read"
+  ],
+  "failing_count": 6,
+  "detail": ""
+ },
+ {
+  "reader": "r1",
+  "defect": "the second of a duplicate item accepted",
+  "planted": true,
+  "builds": true,
+  "caught": true,
+  "failing_tests": [
+   "Rook.Gh2.Reader.Tests.BundleTests.Negative_is_refused_with_its_code_and_a_cause_of_its_template(id:",
+   "Rook.Gh2.Reader.Tests.TreeTests.Children_and_items_are_in_ascending_order_of_name_bytes_then_index"
+  ],
+  "failing_count": 2,
+  "detail": ""
+ },
+ {
+  "reader": "r1",
+  "defect": "a hash-only reference bound to the wrong document",
+  "planted": true,
+  "builds": true,
+  "caught": true,
+  "failing_tests": [
+   "Rook.Gh2.Reader.Tests.BundleTests.Archive_facts_agree_with_the_facts_files",
+   "Rook.Gh2.Reader.Tests.BundleTests.Array_elements_cases_of_the_bundle_turn_on_a_folder_count",
+   "Rook.Gh2.Reader.Tests.BundleTests.Boundary_case_gives_exactly_its_expected_bytes(id:",
+   "Rook.Gh2.Reader.Tests.BundleTests.Development_fixture_gives_exactly_its_expected_bytes(id:",
+   "Rook.Gh2.Reader.Tests.BundleTests.Multi_fault_causes_name_the_first_fault",
+   "Rook.Gh2.Reader.Tests.BundleTests.Negative_is_refused_with_its_code_and_a_cause_of_its_template(id:",
+   "Rook.Gh2.Reader.Tests.BundleTests.Order_of_checks_on_a_file_that_breaks_several_rules(id:",
+   "Rook.Gh2.Reader.Tests.BundleTests.Result_bytes_cases_of_the_bundle_fit_together",
+   "Rook.Gh2.Reader.Tests.ObjectTests.Cluster_rules",
+   "Rook.Gh2.Reader.Tests.ObjectTests.Clusters_carried_and_bound",
+   "Rook.Gh2.Reader.Tests.V4OrderTests.Too_many_stored_documents_are_refused_in_phase_10_and_not_before(limit:",
+   "Rook.Gh2.Reader.Tests.V5Tests.A1_a_bound_object_is_bound_to_an_earlier_carrier_of_an_enclosing_list"
+  ],
+  "failing_count": 26,
+  "detail": ""
+ },
+ {
+  "reader": "r1",
+  "defect": "one limit raised by one",
+  "planted": true,
+  "builds": true,
+  "caught": true,
+  "failing_tests": [
+   "Rook.Gh2.Reader.Tests.BundleTests.Negative_is_refused_with_its_code_and_a_cause_of_its_template(id:",
+   "Rook.Gh2.Reader.Tests.TreeTests.Depth_is_refused_before_the_node_is_read"
+  ],
+  "failing_count": 2,
+  "detail": ""
+ },
+ {
+  "reader": "r1",
+  "defect": "an unlisted field of an examined type skipped",
+  "planted": true,
+  "builds": true,
+  "caught": true,
+  "failing_tests": [
+   "Rook.Gh2.Reader.Tests.BundleTests.Negative_is_refused_with_its_code_and_a_cause_of_its_template(id:",
+   "Rook.Gh2.Reader.Tests.ObjectTests.Field_texts_of_the_examined_refusals",
+   "Rook.Gh2.Reader.Tests.ObjectTests.Steps_of_one_object_in_their_order",
+   "Rook.Gh2.Reader.Tests.V5Tests.A7_a_field_of_512_bytes_or_fewer_is_written_whole(nameLength:",
+   "Rook.Gh2.Reader.Tests.V5Tests.A7_the_cut_never_falls_inside_a_character",
+   "Rook.Gh2.Reader.Tests.V5Tests.A7_the_whole_field_text_is_measured_with_what_the_reader_adds_to_the_name",
+   "Rook.Gh2.Reader.Tests.V5Tests.Cases_of_bundle_v5_that_must_be_refused(id:"
+  ],
+  "failing_count": 7,
+  "detail": ""
+ },
+ {
+  "reader": "r1",
+  "defect": "an unlisted field inside a child skipped",
+  "planted": true,
+  "builds": true,
+  "caught": true,
+  "failing_tests": [
+   "Rook.Gh2.Reader.Tests.BundleTests.Negative_is_refused_with_its_code_and_a_cause_of_its_template(id:"
+  ],
+  "failing_count": 1,
+  "detail": ""
+ },
+ {
+  "reader": "r1",
+  "defect": "a later check answered before an earlier one",
+  "planted": true,
+  "builds": true,
+  "caught": true,
+  "failing_tests": [
+   "Rook.Gh2.Reader.Tests.BundleTests.Multi_fault_causes_name_the_first_fault",
+   "Rook.Gh2.Reader.Tests.BundleTests.Negative_is_refused_with_its_code_and_a_cause_of_its_template(id:",
+   "Rook.Gh2.Reader.Tests.BundleTests.Order_of_checks_on_a_file_that_breaks_several_rules(id:",
+   "Rook.Gh2.Reader.Tests.ObjectTests.Steps_of_one_object_in_their_order"
+  ],
+  "failing_count": 4,
+  "detail": ""
+ },
+ {
+  "reader": "r2",
+  "defect": "a declared field dropped",
+  "planted": true,
+  "builds": true,
+  "caught": true,
+  "failing_tests": [
+   "tests/test_bundle.py::test_development_fixture[10ab0a6b02435e07]"
+  ],
+  "failing_count": 1,
+  "detail": ""
+ },
+ {
+  "reader": "r2",
+  "defect": "the second of a duplicate item accepted",
+  "planted": true,
+  "builds": true,
+  "caught": true,
+  "failing_tests": [
+   "tests/test_bundle.py::test_negative[duplicate-indexed-item]"
+  ],
+  "failing_count": 1,
+  "detail": ""
+ },
+ {
+  "reader": "r2",
+  "defect": "a hash-only reference bound to the wrong document",
+  "planted": true,
+  "builds": true,
+  "caught": true,
+  "failing_tests": [
+   "tests/test_bundle.py::test_development_fixture[10ab0a6b02435e07]"
+  ],
+  "failing_count": 1,
+  "detail": ""
+ },
+ {
+  "reader": "r2",
+  "defect": "one limit raised by one",
+  "planted": true,
+  "builds": true,
+  "caught": true,
+  "failing_tests": [
+   "tests/test_bundle.py::test_negative[limit-node_depth-over]"
+  ],
+  "failing_count": 1,
+  "detail": ""
+ },
+ {
+  "reader": "r2",
+  "defect": "an unlisted field of an examined type skipped",
+  "planted": true,
+  "builds": true,
+  "caught": true,
+  "failing_tests": [
+   "tests/test_bundle.py::test_negative[examined-unlisted-item]"
+  ],
+  "failing_count": 1,
+  "detail": ""
+ },
+ {
+  "reader": "r2",
+  "defect": "an unlisted field inside a child skipped",
+  "planted": true,
+  "builds": true,
+  "caught": true,
+  "failing_tests": [
+   "tests/test_bundle.py::test_negative[examined-unlisted-item-in-child]"
+  ],
+  "failing_count": 1,
+  "detail": ""
+ },
+ {
+  "reader": "r2",
+  "defect": "a later check answered before an earlier one",
+  "planted": true,
+  "builds": true,
+  "caught": true,
+  "failing_tests": [
+   "tests/test_bundle.py::test_negative[multi-wrong-type-and-unlisted-earlier]"
+  ],
+  "failing_count": 1,
+  "detail": ""
+ }
+]

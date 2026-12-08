@@ -1,0 +1,5755 @@
+{
+ "revision": "3",
+ "gh2_build": "9.1.26315.13001",
+ "rule": "A type listed here is examined. In an object of a listed type, every stored item and keyed-bag key must be listed at its exact path with one of its value types (otherwise examined_field_unexpected or examined_field_wrong_type), every child node must be a listed child or a traversed child (otherwise examined_field_unexpected), and every field and child marked always/one must be present in each occurrence of its parent (otherwise examined_field_missing). The keyed bag's own Count, Key, Typ and Val items and a document stored under a traversed child are rules of the format, not of a row. left_out names subtrees GH2 can store that this revision does not allow.",
+ "rules": [
+  {
+   "id": "E-1",
+   "rule": "The editor's stamp keys CreatedBy, CreatedAt, ModifiedBy and ModifiedAt, with the Typ and value types files show for them, are allowed at obj/CustomValues of every examined type, optional, whether or not a file shows them on that type. Decided by the owner on 2026-11-23; the table lists them on each type, so a reader needs no special case."
+  },
+  {
+   "id": "E-2",
+   "rule": "On the keyed bag of a parameter of an examined type (obj/Parameters/in/i[*]/CustomValues, obj/Parameters/out/i[*]/CustomValues) the layout keys Attr.Bounds and Attr.Pivot and the editor's stamp keys ModifiedBy and ModifiedAt are allowed, optional, with the Typ and value types that parameter bags of any type show for them in the corpus, whether or not a file shows the key at that position. Where no file made through the interface has such a bag (the output parameter of Data From File) the bag itself is optional. A key or bag that revision 2 listed keeps the presence revision 2 gave it. Shown at these positions by hand-saved files: Attr.Bounds on all four, Attr.Pivot on a cluster's inputs and outputs. Shown on parameters of other types only (McNeel's shipped examples): ModifiedBy, ModifiedAt. Not allowed, because what they do is not known: __hiddenWires, DefaultOutput and every other key. Written by the author on 2026-11-24 after the owner asked that the parameter bags be settled in one revision; the table lists the keys at each position, so a reader needs no special case."
+  }
+ ],
+ "types": [
+  {
+   "type_id": "00000000-0400-48a6-95da-69f309009e06",
+   "type_name": "Grasshopper2.Parameters.Special.Listen",
+   "kind": "listen",
+   "effect_class": 2,
+   "fields": [
+    {
+     "path": "blob",
+     "name": "kind",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz"
+    },
+    {
+     "path": "blob",
+     "name": "name",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz"
+    },
+    {
+     "path": "blob",
+     "name": "pId",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz"
+    },
+    {
+     "path": "blob",
+     "name": "pName",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "Access",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "AccessVariability",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "Activity",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-listen-object-Activity-0/b.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "ClusterBoundary",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "gen:cluster-boundary/cluster-boundary.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "Dependency",
+     "indexed": true,
+     "channel": "store",
+     "value_types": [
+      "FilePath"
+     ],
+     "presence": "optional",
+     "witness": "gen:bindings/bindings.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "DependencyIndex",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "Display",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-listen-object-Display-0/b.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "DisplayStyle",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-listen-object-DisplayStyle-0/b.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "ExpressionEnabled",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "ExpressionText",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-listen-object-ExpressionText-0/b.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "FallbackName",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-listen-object-FallbackName-0/b.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "Relevance",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-listen-object-Relevance-0/b.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "Requirement",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "Selection",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-listen-object-Selection-0/b.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "UserName",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "id",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz"
+    }
+   ],
+   "children": [
+    {
+     "path": "obj/ColourOverride",
+     "multiplicity": "optional",
+     "witness": "pair:var-listen-object-ColourOverride-cmyk-s/b.ghz",
+     "fields": [
+      {
+       "name": "Alpha",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Float32"
+       ],
+       "presence": "always",
+       "witness": "pair:var-listen-object-ColourOverride-cmyk-s/b.ghz"
+      },
+      {
+       "name": "Channel",
+       "indexed": true,
+       "channel": "store",
+       "value_types": [
+        "Float64"
+       ],
+       "presence": "always",
+       "witness": "pair:var-listen-object-ColourOverride-cmyk-s/b.ghz"
+      },
+      {
+       "name": "Space",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "pair:var-listen-object-ColourOverride-cmyk-s/b.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "pair:var-listen-object-ColourOverride-cmyk-s/b.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/CustomValues",
+     "multiplicity": "one",
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz",
+     "fields": [
+      {
+       "name": "Attr.Bounds",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        106
+       ],
+       "value_types": [
+        "Float32[]"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz"
+      },
+      {
+       "name": "Attr.Pivot",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        102
+       ],
+       "value_types": [
+        "Float32[]"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz"
+      },
+      {
+       "name": "CreatedAt",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        12
+       ],
+       "value_types": [
+        "DateTime64"
+       ],
+       "presence": "optional",
+       "witness": "shipped:BlurNumbers.ghz/BlurNumbers.ghz"
+      },
+      {
+       "name": "CreatedBy",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        10
+       ],
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "shipped:BlurNumbers.ghz/BlurNumbers.ghz"
+      },
+      {
+       "name": "ModifiedAt",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        12
+       ],
+       "value_types": [
+        "DateTime64"
+       ],
+       "presence": "optional",
+       "witness": "shipped:IsovistDirection.ghz/IsovistDirection.ghz"
+      },
+      {
+       "name": "ModifiedBy",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        10
+       ],
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "shipped:IsovistDirection.ghz/IsovistDirection.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Inputs",
+     "multiplicity": "one",
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz",
+     "fields": [
+      {
+       "name": "Ids",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128[]"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Modifiers",
+     "multiplicity": "one",
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz",
+     "fields": [
+      {
+       "name": "Flatten",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-listen-object-Modifiers-WithFlatten-s/b.ghz"
+      },
+      {
+       "name": "Graft",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-listen-object-Modifiers-WithGrafting-s/b.ghz"
+      },
+      {
+       "name": "Increment",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-listen-object-Modifiers-WithIncrement-s/b.ghz"
+      },
+      {
+       "name": "Randomise",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-listen-object-Modifiers-WithRandomise-s/b.ghz"
+      },
+      {
+       "name": "RemoveEmptyTwigs",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-listen-object-Modifiers-WithEmptyTwigRemoval-s/b.ghz"
+      },
+      {
+       "name": "RemoveInvalidItems",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-listen-object-Modifiers-WithInvalidItemRemoval-s/b.ghz"
+      },
+      {
+       "name": "RemoveMetaData",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-listen-object-Modifiers-WithMetaDataRemoval-s/b.ghz"
+      },
+      {
+       "name": "RemoveNullItems",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-listen-object-Modifiers-WithNullItemRemoval-s/b.ghz"
+      },
+      {
+       "name": "Renumber",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-listen-object-Modifiers-WithRenumber-s/b.ghz"
+      },
+      {
+       "name": "Reverse",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-listen-object-Modifiers-WithReverse-s/b.ghz"
+      },
+      {
+       "name": "Simplify",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-listen-object-Modifiers-WithSimplify-s/b.ghz"
+      },
+      {
+       "name": "Sort",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-listen-object-Modifiers-WithSorting-s/b.ghz"
+      },
+      {
+       "name": "Trim",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-listen-object-Modifiers-WithTrimming-s/b.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Nomen",
+     "multiplicity": "one",
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz",
+     "fields": [
+      {
+       "name": "Chapter",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz"
+      },
+      {
+       "name": "Info",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz"
+      },
+      {
+       "name": "Name",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz"
+      },
+      {
+       "name": "Rank",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz"
+      },
+      {
+       "name": "Section",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz"
+      },
+      {
+       "name": "Slot",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Outputs",
+     "multiplicity": "one",
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz",
+     "fields": [
+      {
+       "name": "Ids",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128[]"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz"
+      }
+     ]
+    }
+   ],
+   "traversed_children": [],
+   "locations": [
+    {
+     "field": "obj | Dependency[*]",
+     "direction": "read",
+     "form": "path pair (absolute and relative), one per filled slot 0-3; the slot in use is obj | DependencyIndex (-1 = none)",
+     "derived": null
+    },
+    {
+     "field": "obj/Nomen | Info",
+     "direction": "none (display text)",
+     "form": "a description followed by the provider path as text, absolute or relative; GH2 rewrites it on saving",
+     "derived": "restated from the slot in use; not an authority for the location"
+    },
+    {
+     "field": "blob | kind",
+     "direction": "none (display text)",
+     "form": "text naming the provider file and the Shout name",
+     "derived": "restated from the slot in use and the user name"
+    }
+   ],
+   "left_out": [
+    {
+     "path": "obj/HardMetaData",
+     "reason": "typed name-value pairs (type code t[*], value v[*]); witnessed on Listen only, for a string and an integer value; the other value kinds were not witnessed",
+     "witness": "pair:var-listen-object-HardMetaData-int-s/b.ghz"
+    },
+    {
+     "path": "obj/PersistentData",
+     "reason": "stores an assembly-qualified .NET type name (item τ) for the tree and for each twig, and values of any data type; what GH2 does with that name when reading was not observed, and a table of path, name and value type cannot bound it",
+     "witness": "pair:var-listen-object-PersistentData-int-s/b.ghz"
+    },
+    {
+     "path": "obj/SoftMetaData",
+     "reason": "typed name-value pairs (type code t[*], value v[*]); witnessed on Listen only, for a string and an integer value; the other value kinds were not witnessed",
+     "witness": "pair:var-listen-object-SoftMetaData-int-s/b.ghz"
+    }
+   ],
+   "variation": {
+    "pairs": 54,
+    "settings_varied_alone": 38,
+    "took_but_nothing_stored": [],
+    "did_not_take": []
+   }
+  },
+  {
+   "type_id": "00000000-0f71-4e41-9379-bbc5c94e3bfb",
+   "type_name": "Grasshopper2.Parameters.Special.Shout",
+   "kind": "shout",
+   "effect_class": 2,
+   "fields": [
+    {
+     "path": "blob",
+     "name": "kind",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz"
+    },
+    {
+     "path": "blob",
+     "name": "name",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz"
+    },
+    {
+     "path": "blob",
+     "name": "pId",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz"
+    },
+    {
+     "path": "blob",
+     "name": "pName",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "Access",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "AccessVariability",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "Activity",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-shout-object-Activity-0/b.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "ClusterBoundary",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "gen:bindings/bindings.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "Display",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-shout-object-Display-0/b.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "DisplayStyle",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-shout-object-DisplayStyle-0/b.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "ExpressionEnabled",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "ExpressionText",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-shout-object-ExpressionText-0/b.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "FallbackName",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-shout-object-FallbackName-0/b.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "Relevance",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-shout-object-Relevance-0/b.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "Requirement",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "Selection",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-shout-object-Selection-0/b.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "UserName",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "id",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz"
+    }
+   ],
+   "children": [
+    {
+     "path": "obj/ColourOverride",
+     "multiplicity": "optional",
+     "witness": "pair:var-shout-object-ColourOverride-rgb-s/b.ghz",
+     "fields": [
+      {
+       "name": "Alpha",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Float32"
+       ],
+       "presence": "always",
+       "witness": "pair:var-shout-object-ColourOverride-rgb-s/b.ghz"
+      },
+      {
+       "name": "Channel",
+       "indexed": true,
+       "channel": "store",
+       "value_types": [
+        "Float64"
+       ],
+       "presence": "always",
+       "witness": "pair:var-shout-object-ColourOverride-rgb-s/b.ghz"
+      },
+      {
+       "name": "Space",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "pair:var-shout-object-ColourOverride-rgb-s/b.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "pair:var-shout-object-ColourOverride-rgb-s/b.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/CustomValues",
+     "multiplicity": "one",
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz",
+     "fields": [
+      {
+       "name": "Attr.Bounds",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        106
+       ],
+       "value_types": [
+        "Float32[]"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz"
+      },
+      {
+       "name": "Attr.Pivot",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        102
+       ],
+       "value_types": [
+        "Float32[]"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz"
+      },
+      {
+       "name": "CreatedAt",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        12
+       ],
+       "value_types": [
+        "DateTime64"
+       ],
+       "presence": "optional",
+       "witness": "shipped:BlurNumbers.ghz/BlurNumbers.ghz"
+      },
+      {
+       "name": "CreatedBy",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        10
+       ],
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "shipped:BlurNumbers.ghz/BlurNumbers.ghz"
+      },
+      {
+       "name": "ModifiedAt",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        12
+       ],
+       "value_types": [
+        "DateTime64"
+       ],
+       "presence": "optional",
+       "witness": "rule E-1 (not shown on this type; shown on cluster, listen, first by shipped:IsovistDirection.ghz/IsovistDirection.ghz)"
+      },
+      {
+       "name": "ModifiedBy",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        10
+       ],
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "rule E-1 (not shown on this type; shown on cluster, listen, first by shipped:IsovistDirection.ghz/IsovistDirection.ghz)"
+      },
+      {
+       "name": "StreamBackup",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        1
+       ],
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "gen:shout-stream-backup/shout-stream-backup.ghz"
+      },
+      {
+       "name": "StreamData",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        1
+       ],
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "gen:shout-stream-backup/shout-stream-backup.ghz"
+      },
+      {
+       "name": "StreamPath",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        10
+       ],
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "gen:shout-stream-backup/shout-stream-backup.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Inputs",
+     "multiplicity": "one",
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz",
+     "fields": [
+      {
+       "name": "Ids",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128[]"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Modifiers",
+     "multiplicity": "one",
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz",
+     "fields": [
+      {
+       "name": "Flatten",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-shout-object-Modifiers-WithFlatten-s/b.ghz"
+      },
+      {
+       "name": "Graft",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-shout-object-Modifiers-WithGrafting-s/b.ghz"
+      },
+      {
+       "name": "Increment",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-shout-object-Modifiers-WithIncrement-s/b.ghz"
+      },
+      {
+       "name": "Randomise",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-shout-object-Modifiers-WithRandomise-s/b.ghz"
+      },
+      {
+       "name": "RemoveEmptyTwigs",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-shout-object-Modifiers-WithEmptyTwigRemoval-s/b.ghz"
+      },
+      {
+       "name": "RemoveInvalidItems",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-shout-object-Modifiers-WithInvalidItemRemoval-s/b.ghz"
+      },
+      {
+       "name": "RemoveMetaData",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-shout-object-Modifiers-WithMetaDataRemoval-s/b.ghz"
+      },
+      {
+       "name": "RemoveNullItems",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-shout-object-Modifiers-WithNullItemRemoval-s/b.ghz"
+      },
+      {
+       "name": "Renumber",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-shout-object-Modifiers-WithRenumber-s/b.ghz"
+      },
+      {
+       "name": "Reverse",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-shout-object-Modifiers-WithReverse-s/b.ghz"
+      },
+      {
+       "name": "Simplify",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-shout-object-Modifiers-WithSimplify-s/b.ghz"
+      },
+      {
+       "name": "Sort",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-shout-object-Modifiers-WithSorting-s/b.ghz"
+      },
+      {
+       "name": "Trim",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-shout-object-Modifiers-WithTrimming-s/b.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Nomen",
+     "multiplicity": "one",
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz",
+     "fields": [
+      {
+       "name": "Chapter",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz"
+      },
+      {
+       "name": "Info",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz"
+      },
+      {
+       "name": "Name",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz"
+      },
+      {
+       "name": "Rank",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz"
+      },
+      {
+       "name": "Section",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz"
+      },
+      {
+       "name": "Slot",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Outputs",
+     "multiplicity": "one",
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz",
+     "fields": [
+      {
+       "name": "Ids",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128[]"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz"
+      }
+     ]
+    }
+   ],
+   "traversed_children": [],
+   "locations": [
+    {
+     "field": "obj/CustomValues | key:StreamPath",
+     "direction": "write",
+     "form": "string",
+     "derived": "a backup folder named 'GH2 Data Backup' beside the stream file (not stored; step 1a claim F13)"
+    }
+   ],
+   "left_out": [
+    {
+     "path": "obj/PersistentData",
+     "reason": "stores an assembly-qualified .NET type name (item τ) for the tree and for each twig, and values of any data type; what GH2 does with that name when reading was not observed, and a table of path, name and value type cannot bound it",
+     "witness": "pair:var-shout-object-PersistentData-int-s/b.ghz"
+    }
+   ],
+   "variation": {
+    "pairs": 77,
+    "settings_varied_alone": 32,
+    "took_but_nothing_stored": [],
+    "did_not_take": []
+   }
+  },
+  {
+   "type_id": "00000000-f321-47fa-97f7-7889aa3f4334",
+   "type_name": "Grasshopper2.Components.Standard.DataToFile",
+   "kind": "data_to_file",
+   "effect_class": 2,
+   "fields": [
+    {
+     "path": "blob",
+     "name": "kind",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+    },
+    {
+     "path": "blob",
+     "name": "name",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+    },
+    {
+     "path": "blob",
+     "name": "pId",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+    },
+    {
+     "path": "blob",
+     "name": "pName",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "Activity",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dtf-object-Activity-0/b.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "Display",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dtf-object-Display-0/b.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "DisplayStyle",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dtf-object-DisplayStyle-0/b.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "IconMode",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dtf-object-IconMode-0/b.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "Relevance",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dtf-object-Relevance-0/b.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "Selection",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dtf-object-Selection-0/b.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "Threading",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "UserName",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "gen:dff-loaded/dtf-solved.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "id",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+    }
+   ],
+   "children": [
+    {
+     "path": "obj/CustomValues",
+     "multiplicity": "one",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "fields": [
+      {
+       "name": "Attr.Bounds",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        106
+       ],
+       "value_types": [
+        "Float32[]"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+      },
+      {
+       "name": "Attr.Pivot",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        102
+       ],
+       "value_types": [
+        "Float32[]"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+      },
+      {
+       "name": "CreatedAt",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        12
+       ],
+       "value_types": [
+        "DateTime64"
+       ],
+       "presence": "optional",
+       "witness": "rule E-1 (not shown on this type; shown on cluster, listen, shout, first by shipped:BlurNumbers.ghz/BlurNumbers.ghz)"
+      },
+      {
+       "name": "CreatedBy",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        10
+       ],
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "rule E-1 (not shown on this type; shown on cluster, listen, shout, first by shipped:BlurNumbers.ghz/BlurNumbers.ghz)"
+      },
+      {
+       "name": "FilePath",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        10
+       ],
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "gen:dff-loaded/dtf-solved.ghz"
+      },
+      {
+       "name": "ModifiedAt",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        12
+       ],
+       "value_types": [
+        "DateTime64"
+       ],
+       "presence": "optional",
+       "witness": "rule E-1 (not shown on this type; shown on cluster, listen, first by shipped:IsovistDirection.ghz/IsovistDirection.ghz)"
+      },
+      {
+       "name": "ModifiedBy",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        10
+       ],
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "rule E-1 (not shown on this type; shown on cluster, listen, first by shipped:IsovistDirection.ghz/IsovistDirection.ghz)"
+      },
+      {
+       "name": "Overwrite",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        1
+       ],
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Nomen",
+     "multiplicity": "one",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "fields": [
+      {
+       "name": "Chapter",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+      },
+      {
+       "name": "Info",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+      },
+      {
+       "name": "Name",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+      },
+      {
+       "name": "Rank",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+      },
+      {
+       "name": "Section",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+      },
+      {
+       "name": "Slot",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters",
+     "multiplicity": "one",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "fields": [
+      {
+       "name": "MetaMixingBehaviour",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters/in",
+     "multiplicity": "one",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "fields": [
+      {
+       "name": "n",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters/in/i[*]",
+     "multiplicity": "indexed",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "fields": [
+      {
+       "name": "Access",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+      },
+      {
+       "name": "AccessVariability",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+      },
+      {
+       "name": "Activity",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-dtf-param_in_0-Activity-0/b.ghz"
+      },
+      {
+       "name": "Display",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-dtf-param_in_0-Display-0/b.ghz"
+      },
+      {
+       "name": "DisplayStyle",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-dtf-param_in_0-DisplayStyle-0/b.ghz"
+      },
+      {
+       "name": "ExpressionEnabled",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+      },
+      {
+       "name": "ExpressionText",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-dtf-param_in_0-ExpressionText-0/b.ghz"
+      },
+      {
+       "name": "FallbackName",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-dtf-param_in_0-FallbackName-0/b.ghz"
+      },
+      {
+       "name": "Relevance",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-dtf-param_in_0-Relevance-0/b.ghz"
+      },
+      {
+       "name": "Requirement",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+      },
+      {
+       "name": "Selection",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-dtf-object-Selection-0/b.ghz"
+      },
+      {
+       "name": "UserName",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+      },
+      {
+       "name": "id",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/ColourOverride",
+     "multiplicity": "optional",
+     "witness": "pair:var-dtf-param_in_0-ColourOverride-rgb-s/b.ghz",
+     "fields": [
+      {
+       "name": "Alpha",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Float32"
+       ],
+       "presence": "always",
+       "witness": "pair:var-dtf-param_in_0-ColourOverride-rgb-s/b.ghz"
+      },
+      {
+       "name": "Channel",
+       "indexed": true,
+       "channel": "store",
+       "value_types": [
+        "Float64"
+       ],
+       "presence": "always",
+       "witness": "pair:var-dtf-param_in_0-ColourOverride-rgb-s/b.ghz"
+      },
+      {
+       "name": "Space",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "pair:var-dtf-param_in_0-ColourOverride-rgb-s/b.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "pair:var-dtf-param_in_0-ColourOverride-rgb-s/b.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/CustomValues",
+     "multiplicity": "one",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "fields": [
+      {
+       "name": "Attr.Bounds",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        106
+       ],
+       "value_types": [
+        "Float32[]"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+      },
+      {
+       "name": "Attr.Pivot",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        102
+       ],
+       "value_types": [
+        "Float32[]"
+       ],
+       "presence": "optional",
+       "witness": "rule E-2 (not shown at this position; shown on parameter bags of 2 hand, 196 shipped, first by hand:h9-cluster-siblings.ghz)"
+      },
+      {
+       "name": "ModifiedAt",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        12
+       ],
+       "value_types": [
+        "DateTime64"
+       ],
+       "presence": "optional",
+       "witness": "rule E-2 (not shown at this position; shown on parameter bags of 859 shipped, first by shipped:AngularCoordinates.ghz/AngularCoordinates.ghz)"
+      },
+      {
+       "name": "ModifiedBy",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        10
+       ],
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "rule E-2 (not shown at this position; shown on parameter bags of 859 shipped, first by shipped:AngularCoordinates.ghz/AngularCoordinates.ghz)"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Inputs",
+     "multiplicity": "one",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "fields": [
+      {
+       "name": "Ids",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128[]"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Modifiers",
+     "multiplicity": "one",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "fields": [
+      {
+       "name": "Flatten",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-dtf-param_in_0-Modifiers-WithFlatten-s/b.ghz"
+      },
+      {
+       "name": "Graft",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-dtf-param_in_0-Modifiers-WithGrafting-s/b.ghz"
+      },
+      {
+       "name": "Increment",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-dtf-param_in_0-Modifiers-WithIncrement-s/b.ghz"
+      },
+      {
+       "name": "Randomise",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-dtf-param_in_0-Modifiers-WithRandomise-s/b.ghz"
+      },
+      {
+       "name": "RemoveEmptyTwigs",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-dtf-param_in_0-Modifiers-WithEmptyTwigRemoval-s/b.ghz"
+      },
+      {
+       "name": "RemoveInvalidItems",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-dtf-param_in_0-Modifiers-WithInvalidItemRemoval-s/b.ghz"
+      },
+      {
+       "name": "RemoveMetaData",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-dtf-param_in_0-Modifiers-WithMetaDataRemoval-s/b.ghz"
+      },
+      {
+       "name": "RemoveNullItems",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-dtf-param_in_0-Modifiers-WithNullItemRemoval-s/b.ghz"
+      },
+      {
+       "name": "Renumber",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-dtf-param_in_0-Modifiers-WithRenumber-s/b.ghz"
+      },
+      {
+       "name": "Reverse",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-dtf-param_in_0-Modifiers-WithReverse-s/b.ghz"
+      },
+      {
+       "name": "Simplify",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-dtf-param_in_0-Modifiers-WithSimplify-s/b.ghz"
+      },
+      {
+       "name": "Sort",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-dtf-param_in_0-Modifiers-WithSorting-s/b.ghz"
+      },
+      {
+       "name": "Trim",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-dtf-param_in_0-Modifiers-WithTrimming-s/b.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Nomen",
+     "multiplicity": "one",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "fields": [
+      {
+       "name": "Chapter",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+      },
+      {
+       "name": "Info",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+      },
+      {
+       "name": "Name",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+      },
+      {
+       "name": "Rank",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+      },
+      {
+       "name": "Section",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+      },
+      {
+       "name": "Slot",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Outputs",
+     "multiplicity": "one",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "fields": [
+      {
+       "name": "Ids",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128[]"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters/out",
+     "multiplicity": "one",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "fields": [
+      {
+       "name": "n",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+      }
+     ]
+    }
+   ],
+   "traversed_children": [],
+   "locations": [
+    {
+     "field": "obj/CustomValues | key:FilePath",
+     "direction": "write",
+     "form": "string",
+     "derived": null
+    }
+   ],
+   "left_out": [
+    {
+     "path": "obj/Parameters/in/i[*]/PersistentData",
+     "reason": "stores an assembly-qualified .NET type name (item τ) for the tree and for each twig, and values of any data type; what GH2 does with that name when reading was not observed, and a table of path, name and value type cannot bound it",
+     "witness": "pair:var-dtf-param_in_0-PersistentData-bool-s/b.ghz"
+    }
+   ],
+   "variation": {
+    "pairs": 69,
+    "settings_varied_alone": 45,
+    "took_but_nothing_stored": [
+     "attributes|ComponentAttributes.ShowTentativeInputs",
+     "attributes|ComponentAttributes.ShowTentativeOutputs"
+    ],
+    "did_not_take": []
+   }
+  },
+  {
+   "type_id": "00000000-304f-4153-94ac-221a9195c40e",
+   "type_name": "Grasshopper2.Components.Standard.DataFromFile",
+   "kind": "data_from_file",
+   "effect_class": 2,
+   "fields": [
+    {
+     "path": "blob",
+     "name": "kind",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz"
+    },
+    {
+     "path": "blob",
+     "name": "name",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz"
+    },
+    {
+     "path": "blob",
+     "name": "pId",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz"
+    },
+    {
+     "path": "blob",
+     "name": "pName",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "Activity",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dff-loaded-object-Activity-0/b.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "Display",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dff-loaded-object-Display-0/b.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "DisplayStyle",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dff-loaded-object-DisplayStyle-0/b.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "IconMode",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dff-loaded-object-IconMode-0/b.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "Relevance",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dff-loaded-object-Relevance-0/b.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "Selection",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dff-loaded-object-Selection-0/b.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "Threading",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "UserName",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "gen:dff-loaded/dff-loaded.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "id",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz"
+    }
+   ],
+   "children": [
+    {
+     "path": "obj/CustomValues",
+     "multiplicity": "one",
+     "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz",
+     "fields": [
+      {
+       "name": "ActiveSlot",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        2
+       ],
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "optional",
+       "witness": "gen:dff-slot-a-active-b/dff-slot-a-active-b.ghz"
+      },
+      {
+       "name": "Attr.Bounds",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        106
+       ],
+       "value_types": [
+        "Float32[]"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz"
+      },
+      {
+       "name": "Attr.Pivot",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        102
+       ],
+       "value_types": [
+        "Float32[]"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz"
+      },
+      {
+       "name": "AutoUpdate",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        1
+       ],
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-dff-loaded-object-AutoUpdate-0/b.ghz"
+      },
+      {
+       "name": "CreatedAt",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        12
+       ],
+       "value_types": [
+        "DateTime64"
+       ],
+       "presence": "optional",
+       "witness": "rule E-1 (not shown on this type; shown on cluster, listen, shout, first by shipped:BlurNumbers.ghz/BlurNumbers.ghz)"
+      },
+      {
+       "name": "CreatedBy",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        10
+       ],
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "rule E-1 (not shown on this type; shown on cluster, listen, shout, first by shipped:BlurNumbers.ghz/BlurNumbers.ghz)"
+      },
+      {
+       "name": "ModifiedAt",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        12
+       ],
+       "value_types": [
+        "DateTime64"
+       ],
+       "presence": "optional",
+       "witness": "rule E-1 (not shown on this type; shown on cluster, listen, first by shipped:IsovistDirection.ghz/IsovistDirection.ghz)"
+      },
+      {
+       "name": "ModifiedBy",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        10
+       ],
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "rule E-1 (not shown on this type; shown on cluster, listen, first by shipped:IsovistDirection.ghz/IsovistDirection.ghz)"
+      },
+      {
+       "name": "SlotA",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        10
+       ],
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "gen:dff-loaded/dff-loaded.ghz"
+      },
+      {
+       "name": "SlotB",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        10
+       ],
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "gen:dff-slot-b-active-a/dff-slot-b-active-a.ghz"
+      },
+      {
+       "name": "SlotC",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        10
+       ],
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "gen:dff-slot-c-active-a/dff-slot-c-active-a.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Nomen",
+     "multiplicity": "one",
+     "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz",
+     "fields": [
+      {
+       "name": "Chapter",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz"
+      },
+      {
+       "name": "Info",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz"
+      },
+      {
+       "name": "Name",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz"
+      },
+      {
+       "name": "Rank",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz"
+      },
+      {
+       "name": "Section",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz"
+      },
+      {
+       "name": "Slot",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters",
+     "multiplicity": "one",
+     "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz",
+     "fields": [
+      {
+       "name": "MetaMixingBehaviour",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters/in",
+     "multiplicity": "one",
+     "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz",
+     "fields": [
+      {
+       "name": "n",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters/out",
+     "multiplicity": "one",
+     "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz",
+     "fields": [
+      {
+       "name": "n",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters/out/i[*]",
+     "multiplicity": "indexed",
+     "witness": "gen:dff-loaded/dff-loaded.ghz",
+     "fields": [
+      {
+       "name": "Access",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "gen:dff-loaded/dff-loaded.ghz"
+      },
+      {
+       "name": "AccessVariability",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "gen:dff-loaded/dff-loaded.ghz"
+      },
+      {
+       "name": "Activity",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-dff-loaded-param_out_0-Activity-0/b.ghz"
+      },
+      {
+       "name": "Display",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-dff-loaded-param_out_0-Display-0/b.ghz"
+      },
+      {
+       "name": "DisplayStyle",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-dff-loaded-param_out_0-DisplayStyle-0/b.ghz"
+      },
+      {
+       "name": "ExpressionEnabled",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "always",
+       "witness": "gen:dff-loaded/dff-loaded.ghz"
+      },
+      {
+       "name": "ExpressionText",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-dff-loaded-param_out_0-ExpressionText-0/b.ghz"
+      },
+      {
+       "name": "FallbackName",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "gen:dff-loaded/dff-loaded.ghz"
+      },
+      {
+       "name": "Relevance",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-dff-loaded-param_out_0-Relevance-0/b.ghz"
+      },
+      {
+       "name": "Requirement",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "gen:dff-loaded/dff-loaded.ghz"
+      },
+      {
+       "name": "Selection",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-dff-loaded-object-Selection-0/b.ghz"
+      },
+      {
+       "name": "UserName",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-dff-loaded-param_out_0-UserName-0/b.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "gen:dff-loaded/dff-loaded.ghz"
+      },
+      {
+       "name": "id",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "gen:dff-loaded/dff-loaded.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/ColourOverride",
+     "multiplicity": "optional",
+     "witness": "pair:var-dff-loaded-param_out_0-ColourOverride-rgb-s/b.ghz",
+     "fields": [
+      {
+       "name": "Alpha",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Float32"
+       ],
+       "presence": "always",
+       "witness": "pair:var-dff-loaded-param_out_0-ColourOverride-rgb-s/b.ghz"
+      },
+      {
+       "name": "Channel",
+       "indexed": true,
+       "channel": "store",
+       "value_types": [
+        "Float64"
+       ],
+       "presence": "always",
+       "witness": "pair:var-dff-loaded-param_out_0-ColourOverride-rgb-s/b.ghz"
+      },
+      {
+       "name": "Space",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "pair:var-dff-loaded-param_out_0-ColourOverride-rgb-s/b.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "pair:var-dff-loaded-param_out_0-ColourOverride-rgb-s/b.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/CustomValues",
+     "multiplicity": "optional",
+     "witness": "hand:h5-files.ghz",
+     "fields": [
+      {
+       "name": "Attr.Bounds",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        106
+       ],
+       "value_types": [
+        "Float32[]"
+       ],
+       "presence": "optional",
+       "witness": "hand:h5-files.ghz"
+      },
+      {
+       "name": "Attr.Pivot",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        102
+       ],
+       "value_types": [
+        "Float32[]"
+       ],
+       "presence": "optional",
+       "witness": "rule E-2 (not shown at this position; shown on parameter bags of 2 hand, 196 shipped, first by hand:h9-cluster-siblings.ghz)"
+      },
+      {
+       "name": "ModifiedAt",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        12
+       ],
+       "value_types": [
+        "DateTime64"
+       ],
+       "presence": "optional",
+       "witness": "rule E-2 (not shown at this position; shown on parameter bags of 859 shipped, first by shipped:AngularCoordinates.ghz/AngularCoordinates.ghz)"
+      },
+      {
+       "name": "ModifiedBy",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        10
+       ],
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "rule E-2 (not shown at this position; shown on parameter bags of 859 shipped, first by shipped:AngularCoordinates.ghz/AngularCoordinates.ghz)"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Inputs",
+     "multiplicity": "one",
+     "witness": "gen:dff-loaded/dff-loaded.ghz",
+     "fields": [
+      {
+       "name": "Ids",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128[]"
+       ],
+       "presence": "always",
+       "witness": "gen:dff-loaded/dff-loaded.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "gen:dff-loaded/dff-loaded.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Modifiers",
+     "multiplicity": "one",
+     "witness": "gen:dff-loaded/dff-loaded.ghz",
+     "fields": [
+      {
+       "name": "Flatten",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-dff-loaded-param_out_0-Modifiers-WithFlatten-s/b.ghz"
+      },
+      {
+       "name": "Graft",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-dff-loaded-param_out_0-Modifiers-WithGrafting-s/b.ghz"
+      },
+      {
+       "name": "Increment",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-dff-loaded-param_out_0-Modifiers-WithIncrement-s/b.ghz"
+      },
+      {
+       "name": "Randomise",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-dff-loaded-param_out_0-Modifiers-WithRandomise-s/b.ghz"
+      },
+      {
+       "name": "RemoveEmptyTwigs",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-dff-loaded-param_out_0-Modifiers-WithEmptyTwigRemoval-s/b.ghz"
+      },
+      {
+       "name": "RemoveInvalidItems",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-dff-loaded-param_out_0-Modifiers-WithInvalidItemRemoval-s/b.ghz"
+      },
+      {
+       "name": "RemoveMetaData",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-dff-loaded-param_out_0-Modifiers-WithMetaDataRemoval-s/b.ghz"
+      },
+      {
+       "name": "RemoveNullItems",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-dff-loaded-param_out_0-Modifiers-WithNullItemRemoval-s/b.ghz"
+      },
+      {
+       "name": "Renumber",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-dff-loaded-param_out_0-Modifiers-WithRenumber-s/b.ghz"
+      },
+      {
+       "name": "Reverse",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-dff-loaded-param_out_0-Modifiers-WithReverse-s/b.ghz"
+      },
+      {
+       "name": "Simplify",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-dff-loaded-param_out_0-Modifiers-WithSimplify-s/b.ghz"
+      },
+      {
+       "name": "Sort",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-dff-loaded-param_out_0-Modifiers-WithSorting-s/b.ghz"
+      },
+      {
+       "name": "Trim",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-dff-loaded-param_out_0-Modifiers-WithTrimming-s/b.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "gen:dff-loaded/dff-loaded.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Nomen",
+     "multiplicity": "one",
+     "witness": "gen:dff-loaded/dff-loaded.ghz",
+     "fields": [
+      {
+       "name": "Chapter",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "gen:dff-loaded/dff-loaded.ghz"
+      },
+      {
+       "name": "Info",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "gen:dff-loaded/dff-loaded.ghz"
+      },
+      {
+       "name": "Name",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "gen:dff-loaded/dff-loaded.ghz"
+      },
+      {
+       "name": "Rank",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "gen:dff-loaded/dff-loaded.ghz"
+      },
+      {
+       "name": "Section",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "gen:dff-loaded/dff-loaded.ghz"
+      },
+      {
+       "name": "Slot",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "gen:dff-loaded/dff-loaded.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "gen:dff-loaded/dff-loaded.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Outputs",
+     "multiplicity": "one",
+     "witness": "gen:dff-loaded/dff-loaded.ghz",
+     "fields": [
+      {
+       "name": "Ids",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128[]"
+       ],
+       "presence": "always",
+       "witness": "gen:dff-loaded/dff-loaded.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "gen:dff-loaded/dff-loaded.ghz"
+      }
+     ]
+    }
+   ],
+   "traversed_children": [],
+   "locations": [
+    {
+     "field": "obj/CustomValues | key:SlotA, key:SlotB, key:SlotC",
+     "direction": "read",
+     "form": "string; the slot in use is key:ActiveSlot",
+     "derived": null
+    }
+   ],
+   "left_out": [],
+   "variation": {
+    "pairs": 86,
+    "settings_varied_alone": 40,
+    "took_but_nothing_stored": [
+     "attributes|ComponentAttributes.ShowTentativeInputs",
+     "attributes|ComponentAttributes.ShowTentativeOutputs"
+    ],
+    "did_not_take": []
+   }
+  },
+  {
+   "type_id": "00000000-704a-4f9b-84f7-9fe6e23eb8dc",
+   "type_name": "Grasshopper2.Parameters.Special.ImageSamplerObject",
+   "kind": "image",
+   "effect_class": 2,
+   "fields": [
+    {
+     "path": "blob",
+     "name": "kind",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz"
+    },
+    {
+     "path": "blob",
+     "name": "name",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz"
+    },
+    {
+     "path": "blob",
+     "name": "pId",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz"
+    },
+    {
+     "path": "blob",
+     "name": "pName",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "Access",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "AccessVariability",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "Activity",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-image-object-Activity-0/b.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "Display",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "DisplayStyle",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-image-object-DisplayStyle-0/b.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "ExpressionEnabled",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "ExpressionText",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-image-object-ExpressionText-0/b.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "FallbackName",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-image-object-FallbackName-0/b.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "Relevance",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-image-object-Relevance-0/b.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "Requirement",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "Selection",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-image-object-Selection-0/b.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "UserName",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "gen:image-file/image-file.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "id",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz"
+    }
+   ],
+   "children": [
+    {
+     "path": "obj/ColourOverride",
+     "multiplicity": "optional",
+     "witness": "pair:var-image-object-ColourOverride-rgb-s/b.ghz",
+     "fields": [
+      {
+       "name": "Alpha",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Float32"
+       ],
+       "presence": "always",
+       "witness": "pair:var-image-object-ColourOverride-rgb-s/b.ghz"
+      },
+      {
+       "name": "Channel",
+       "indexed": true,
+       "channel": "store",
+       "value_types": [
+        "Float64"
+       ],
+       "presence": "always",
+       "witness": "pair:var-image-object-ColourOverride-rgb-s/b.ghz"
+      },
+      {
+       "name": "Space",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "pair:var-image-object-ColourOverride-rgb-s/b.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "pair:var-image-object-ColourOverride-rgb-s/b.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/CustomValues",
+     "multiplicity": "one",
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz",
+     "fields": [
+      {
+       "name": "Attr.Bounds",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        106
+       ],
+       "value_types": [
+        "Float32[]"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz"
+      },
+      {
+       "name": "Attr.Pivot",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        102
+       ],
+       "value_types": [
+        "Float32[]"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz"
+      },
+      {
+       "name": "Attr.Size",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        104
+       ],
+       "value_types": [
+        "Float32[]"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz"
+      },
+      {
+       "name": "BoundaryX",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        2
+       ],
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-image-object-BoundaryX-0/b.ghz"
+      },
+      {
+       "name": "BoundaryY",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        2
+       ],
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-image-object-BoundaryY-0/b.ghz"
+      },
+      {
+       "name": "CreatedAt",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        12
+       ],
+       "value_types": [
+        "DateTime64"
+       ],
+       "presence": "optional",
+       "witness": "rule E-1 (not shown on this type; shown on cluster, listen, shout, first by shipped:BlurNumbers.ghz/BlurNumbers.ghz)"
+      },
+      {
+       "name": "CreatedBy",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        10
+       ],
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "rule E-1 (not shown on this type; shown on cluster, listen, shout, first by shipped:BlurNumbers.ghz/BlurNumbers.ghz)"
+      },
+      {
+       "name": "DomainX0",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        4
+       ],
+       "value_types": [
+        "Float64"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-image-object-DomainX-s/b.ghz"
+      },
+      {
+       "name": "DomainX1",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        4
+       ],
+       "value_types": [
+        "Float64"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-image-object-DomainX-s/b.ghz"
+      },
+      {
+       "name": "DomainY0",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        4
+       ],
+       "value_types": [
+        "Float64"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-image-object-DomainY-s/b.ghz"
+      },
+      {
+       "name": "DomainY1",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        4
+       ],
+       "value_types": [
+        "Float64"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-image-object-DomainY-s/b.ghz"
+      },
+      {
+       "name": "FilterRadius",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        4
+       ],
+       "value_types": [
+        "Float64"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-image-object-FilterRadius-0/b.ghz"
+      },
+      {
+       "name": "FilterType",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        2
+       ],
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-image-object-FilterType-0/b.ghz"
+      },
+      {
+       "name": "ImageUri",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        10
+       ],
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz"
+      },
+      {
+       "name": "ModifiedAt",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        12
+       ],
+       "value_types": [
+        "DateTime64"
+       ],
+       "presence": "optional",
+       "witness": "rule E-1 (not shown on this type; shown on cluster, listen, first by shipped:IsovistDirection.ghz/IsovistDirection.ghz)"
+      },
+      {
+       "name": "ModifiedBy",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        10
+       ],
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "rule E-1 (not shown on this type; shown on cluster, listen, first by shipped:IsovistDirection.ghz/IsovistDirection.ghz)"
+      },
+      {
+       "name": "Output",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        2
+       ],
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-image-object-Output-0/b.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Inputs",
+     "multiplicity": "one",
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz",
+     "fields": [
+      {
+       "name": "Ids",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128[]"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Modifiers",
+     "multiplicity": "one",
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz",
+     "fields": [
+      {
+       "name": "Flatten",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-image-object-Modifiers-WithFlatten-s/b.ghz"
+      },
+      {
+       "name": "Graft",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-image-object-Modifiers-WithGrafting-s/b.ghz"
+      },
+      {
+       "name": "Increment",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-image-object-Modifiers-WithIncrement-s/b.ghz"
+      },
+      {
+       "name": "Randomise",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-image-object-Modifiers-WithRandomise-s/b.ghz"
+      },
+      {
+       "name": "RemoveEmptyTwigs",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-image-object-Modifiers-WithEmptyTwigRemoval-s/b.ghz"
+      },
+      {
+       "name": "RemoveInvalidItems",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-image-object-Modifiers-WithInvalidItemRemoval-s/b.ghz"
+      },
+      {
+       "name": "RemoveMetaData",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-image-object-Modifiers-WithMetaDataRemoval-s/b.ghz"
+      },
+      {
+       "name": "RemoveNullItems",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-image-object-Modifiers-WithNullItemRemoval-s/b.ghz"
+      },
+      {
+       "name": "Renumber",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-image-object-Modifiers-WithRenumber-s/b.ghz"
+      },
+      {
+       "name": "Reverse",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-image-object-Modifiers-WithReverse-s/b.ghz"
+      },
+      {
+       "name": "Simplify",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-image-object-Modifiers-WithSimplify-s/b.ghz"
+      },
+      {
+       "name": "Sort",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-image-object-Modifiers-WithSorting-s/b.ghz"
+      },
+      {
+       "name": "Trim",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-image-object-Modifiers-WithTrimming-s/b.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Nomen",
+     "multiplicity": "one",
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz",
+     "fields": [
+      {
+       "name": "Chapter",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz"
+      },
+      {
+       "name": "Info",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz"
+      },
+      {
+       "name": "Name",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz"
+      },
+      {
+       "name": "Rank",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz"
+      },
+      {
+       "name": "Section",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz"
+      },
+      {
+       "name": "Slot",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Outputs",
+     "multiplicity": "one",
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz",
+     "fields": [
+      {
+       "name": "Ids",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128[]"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz"
+      }
+     ]
+    }
+   ],
+   "traversed_children": [],
+   "locations": [
+    {
+     "field": "obj/CustomValues | key:ImageUri",
+     "direction": "read",
+     "form": "string: a file path or a web address (a stored http address was requested; step 1a claim F14)",
+     "derived": null
+    }
+   ],
+   "left_out": [],
+   "variation": {
+    "pairs": 66,
+    "settings_varied_alone": 36,
+    "took_but_nothing_stored": [],
+    "did_not_take": []
+   }
+  },
+  {
+   "type_id": "00000000-5b8c-4ffa-b0d9-38e86ca1f51d",
+   "type_name": "Grasshopper2.Components.Standard.Cluster",
+   "kind": "cluster",
+   "effect_class": 1,
+   "fields": [
+    {
+     "path": "blob",
+     "name": "kind",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz"
+    },
+    {
+     "path": "blob",
+     "name": "name",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz"
+    },
+    {
+     "path": "blob",
+     "name": "pId",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz"
+    },
+    {
+     "path": "blob",
+     "name": "pName",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "Activity",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-object-Activity-0/b.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "Display",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-object-Display-0/b.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "DisplayStyle",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-object-DisplayStyle-0/b.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "IconMode",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-object-IconMode-0/b.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "InnerDocumentHash",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "Relevance",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-object-Relevance-0/b.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "Selection",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-object-Selection-0/b.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "Threading",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "UserName",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "gen:bindings/bindings.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "id",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz"
+    }
+   ],
+   "children": [
+    {
+     "path": "obj/CustomValues",
+     "multiplicity": "one",
+     "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz",
+     "fields": [
+      {
+       "name": "Attr.Bounds",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        106
+       ],
+       "value_types": [
+        "Float32[]"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz"
+      },
+      {
+       "name": "Attr.Pivot",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        102
+       ],
+       "value_types": [
+        "Float32[]"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz"
+      },
+      {
+       "name": "CreatedAt",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        12
+       ],
+       "value_types": [
+        "DateTime64"
+       ],
+       "presence": "optional",
+       "witness": "gen:bindings/bindings.ghz"
+      },
+      {
+       "name": "CreatedBy",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        10
+       ],
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "gen:bindings/bindings.ghz"
+      },
+      {
+       "name": "LoopSolution",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        1
+       ],
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-cluster-object-LoopSolution-0/b.ghz"
+      },
+      {
+       "name": "ModifiedAt",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        12
+       ],
+       "value_types": [
+        "DateTime64"
+       ],
+       "presence": "optional",
+       "witness": "shipped:ColourFromHsp.ghz/ColourFromHsp.ghz"
+      },
+      {
+       "name": "ModifiedBy",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        10
+       ],
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "shipped:ColourFromHsp.ghz/ColourFromHsp.ghz"
+      },
+      {
+       "name": "RelayMessages",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        1
+       ],
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-cluster-object-RelayMessages-0/b.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Nomen",
+     "multiplicity": "one",
+     "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz",
+     "fields": [
+      {
+       "name": "Chapter",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz"
+      },
+      {
+       "name": "Info",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz"
+      },
+      {
+       "name": "Name",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz"
+      },
+      {
+       "name": "Rank",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz"
+      },
+      {
+       "name": "Section",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz"
+      },
+      {
+       "name": "Slot",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters",
+     "multiplicity": "one",
+     "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz",
+     "fields": [
+      {
+       "name": "MetaMixingBehaviour",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters/in",
+     "multiplicity": "one",
+     "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz",
+     "fields": [
+      {
+       "name": "n",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters/in/i[*]",
+     "multiplicity": "indexed",
+     "witness": "gen:cluster-boundary/cluster-boundary.ghz",
+     "fields": [
+      {
+       "name": "Access",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "gen:cluster-boundary/cluster-boundary.ghz"
+      },
+      {
+       "name": "AccessVariability",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "gen:cluster-boundary/cluster-boundary.ghz"
+      },
+      {
+       "name": "Activity",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-cluster-param_in_0-Activity-0/b.ghz"
+      },
+      {
+       "name": "Display",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-cluster-param_in_0-Display-0/b.ghz"
+      },
+      {
+       "name": "DisplayStyle",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-cluster-param_in_0-DisplayStyle-0/b.ghz"
+      },
+      {
+       "name": "ExpressionEnabled",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "always",
+       "witness": "gen:cluster-boundary/cluster-boundary.ghz"
+      },
+      {
+       "name": "ExpressionText",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-cluster-param_in_0-ExpressionText-0/b.ghz"
+      },
+      {
+       "name": "FallbackName",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "gen:cluster-boundary/cluster-boundary.ghz"
+      },
+      {
+       "name": "Relevance",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-cluster-param_in_0-Relevance-0/b.ghz"
+      },
+      {
+       "name": "Requirement",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "gen:cluster-boundary/cluster-boundary.ghz"
+      },
+      {
+       "name": "Selection",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-cluster-object-Selection-0/b.ghz"
+      },
+      {
+       "name": "UserName",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-cluster-param_in_0-UserName-0/b.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "gen:cluster-boundary/cluster-boundary.ghz"
+      },
+      {
+       "name": "id",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "gen:cluster-boundary/cluster-boundary.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/ColourOverride",
+     "multiplicity": "optional",
+     "witness": "pair:var-cluster-param_in_0-ColourOverride-rgb-s/b.ghz",
+     "fields": [
+      {
+       "name": "Alpha",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Float32"
+       ],
+       "presence": "always",
+       "witness": "pair:var-cluster-param_in_0-ColourOverride-rgb-s/b.ghz"
+      },
+      {
+       "name": "Channel",
+       "indexed": true,
+       "channel": "store",
+       "value_types": [
+        "Float64"
+       ],
+       "presence": "always",
+       "witness": "pair:var-cluster-param_in_0-ColourOverride-rgb-s/b.ghz"
+      },
+      {
+       "name": "Space",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "pair:var-cluster-param_in_0-ColourOverride-rgb-s/b.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "pair:var-cluster-param_in_0-ColourOverride-rgb-s/b.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/CustomValues",
+     "multiplicity": "one",
+     "witness": "gen:cluster-boundary/cluster-boundary.ghz",
+     "fields": [
+      {
+       "name": "Attr.Bounds",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        106
+       ],
+       "value_types": [
+        "Float32[]"
+       ],
+       "presence": "optional",
+       "witness": "gen:cluster-boundary/cluster-boundary.ghz"
+      },
+      {
+       "name": "Attr.Pivot",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        102
+       ],
+       "value_types": [
+        "Float32[]"
+       ],
+       "presence": "optional",
+       "witness": "hand:h9-cluster-siblings.ghz"
+      },
+      {
+       "name": "LoopAccess",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        2
+       ],
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "optional",
+       "witness": "shipped:LoopRepeatPin.ghz/LoopRepeatPin.ghz"
+      },
+      {
+       "name": "ModifiedAt",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        12
+       ],
+       "value_types": [
+        "DateTime64"
+       ],
+       "presence": "optional",
+       "witness": "rule E-2 (not shown at this position; shown on parameter bags of 859 shipped, first by shipped:AngularCoordinates.ghz/AngularCoordinates.ghz)"
+      },
+      {
+       "name": "ModifiedBy",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        10
+       ],
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "rule E-2 (not shown at this position; shown on parameter bags of 859 shipped, first by shipped:AngularCoordinates.ghz/AngularCoordinates.ghz)"
+      },
+      {
+       "name": "__cluster",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        11
+       ],
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "gen:cluster-boundary/cluster-boundary.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Inputs",
+     "multiplicity": "one",
+     "witness": "gen:cluster-boundary/cluster-boundary.ghz",
+     "fields": [
+      {
+       "name": "Ids",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128[]"
+       ],
+       "presence": "always",
+       "witness": "gen:cluster-boundary/cluster-boundary.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "gen:cluster-boundary/cluster-boundary.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Modifiers",
+     "multiplicity": "one",
+     "witness": "gen:cluster-boundary/cluster-boundary.ghz",
+     "fields": [
+      {
+       "name": "Flatten",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-cluster-param_in_0-Modifiers-WithFlatten-s/b.ghz"
+      },
+      {
+       "name": "Graft",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-cluster-param_in_0-Modifiers-WithGrafting-s/b.ghz"
+      },
+      {
+       "name": "Increment",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-cluster-param_in_0-Modifiers-WithIncrement-s/b.ghz"
+      },
+      {
+       "name": "Randomise",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-cluster-param_in_0-Modifiers-WithRandomise-s/b.ghz"
+      },
+      {
+       "name": "RemoveEmptyTwigs",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-cluster-param_in_0-Modifiers-WithEmptyTwigRemoval-s/b.ghz"
+      },
+      {
+       "name": "RemoveInvalidItems",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-cluster-param_in_0-Modifiers-WithInvalidItemRemoval-s/b.ghz"
+      },
+      {
+       "name": "RemoveMetaData",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-cluster-param_in_0-Modifiers-WithMetaDataRemoval-s/b.ghz"
+      },
+      {
+       "name": "RemoveNullItems",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-cluster-param_in_0-Modifiers-WithNullItemRemoval-s/b.ghz"
+      },
+      {
+       "name": "Renumber",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-cluster-param_in_0-Modifiers-WithRenumber-s/b.ghz"
+      },
+      {
+       "name": "Reverse",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-cluster-param_in_0-Modifiers-WithReverse-s/b.ghz"
+      },
+      {
+       "name": "Simplify",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-cluster-param_in_0-Modifiers-WithSimplify-s/b.ghz"
+      },
+      {
+       "name": "Sort",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-cluster-param_in_0-Modifiers-WithSorting-s/b.ghz"
+      },
+      {
+       "name": "Trim",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-cluster-param_in_0-Modifiers-WithTrimming-s/b.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "gen:cluster-boundary/cluster-boundary.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Nomen",
+     "multiplicity": "one",
+     "witness": "gen:cluster-boundary/cluster-boundary.ghz",
+     "fields": [
+      {
+       "name": "Chapter",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "gen:cluster-boundary/cluster-boundary.ghz"
+      },
+      {
+       "name": "Info",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "gen:cluster-boundary/cluster-boundary.ghz"
+      },
+      {
+       "name": "Name",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "gen:cluster-boundary/cluster-boundary.ghz"
+      },
+      {
+       "name": "Rank",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "gen:cluster-boundary/cluster-boundary.ghz"
+      },
+      {
+       "name": "Section",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "gen:cluster-boundary/cluster-boundary.ghz"
+      },
+      {
+       "name": "Slot",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "gen:cluster-boundary/cluster-boundary.ghz"
+      },
+      {
+       "name": "SortKey",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "gen:cluster-boundary/cluster-boundary.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "gen:cluster-boundary/cluster-boundary.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Outputs",
+     "multiplicity": "one",
+     "witness": "gen:cluster-boundary/cluster-boundary.ghz",
+     "fields": [
+      {
+       "name": "Ids",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128[]"
+       ],
+       "presence": "always",
+       "witness": "gen:cluster-boundary/cluster-boundary.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "gen:cluster-boundary/cluster-boundary.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters/out",
+     "multiplicity": "one",
+     "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz",
+     "fields": [
+      {
+       "name": "n",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters/out/i[*]",
+     "multiplicity": "indexed",
+     "witness": "gen:bindings/bindings.ghz",
+     "fields": [
+      {
+       "name": "Access",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "gen:bindings/bindings.ghz"
+      },
+      {
+       "name": "AccessVariability",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "gen:bindings/bindings.ghz"
+      },
+      {
+       "name": "Activity",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-cluster-param_out_0-Activity-0/b.ghz"
+      },
+      {
+       "name": "Display",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-cluster-param_out_0-Display-0/b.ghz"
+      },
+      {
+       "name": "DisplayStyle",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-cluster-param_out_0-DisplayStyle-0/b.ghz"
+      },
+      {
+       "name": "ExpressionEnabled",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "always",
+       "witness": "gen:bindings/bindings.ghz"
+      },
+      {
+       "name": "ExpressionText",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-cluster-param_out_0-ExpressionText-0/b.ghz"
+      },
+      {
+       "name": "FallbackName",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "gen:bindings/bindings.ghz"
+      },
+      {
+       "name": "Relevance",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-cluster-param_out_0-Relevance-0/b.ghz"
+      },
+      {
+       "name": "Requirement",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "gen:bindings/bindings.ghz"
+      },
+      {
+       "name": "Selection",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-cluster-object-Selection-0/b.ghz"
+      },
+      {
+       "name": "UserName",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-cluster-param_out_0-UserName-0/b.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "gen:bindings/bindings.ghz"
+      },
+      {
+       "name": "id",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "gen:bindings/bindings.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/ColourOverride",
+     "multiplicity": "optional",
+     "witness": "pair:var-cluster-param_out_0-ColourOverride-rgb-s/b.ghz",
+     "fields": [
+      {
+       "name": "Alpha",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Float32"
+       ],
+       "presence": "always",
+       "witness": "pair:var-cluster-param_out_0-ColourOverride-rgb-s/b.ghz"
+      },
+      {
+       "name": "Channel",
+       "indexed": true,
+       "channel": "store",
+       "value_types": [
+        "Float64"
+       ],
+       "presence": "always",
+       "witness": "pair:var-cluster-param_out_0-ColourOverride-rgb-s/b.ghz"
+      },
+      {
+       "name": "Space",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "pair:var-cluster-param_out_0-ColourOverride-rgb-s/b.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "pair:var-cluster-param_out_0-ColourOverride-rgb-s/b.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/CustomValues",
+     "multiplicity": "one",
+     "witness": "gen:bindings/bindings.ghz",
+     "fields": [
+      {
+       "name": "Attr.Bounds",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        106
+       ],
+       "value_types": [
+        "Float32[]"
+       ],
+       "presence": "optional",
+       "witness": "gen:bindings/bindings.ghz"
+      },
+      {
+       "name": "Attr.Pivot",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        102
+       ],
+       "value_types": [
+        "Float32[]"
+       ],
+       "presence": "optional",
+       "witness": "hand:h9-cluster-siblings.ghz"
+      },
+      {
+       "name": "LoopCycle",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        2
+       ],
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "optional",
+       "witness": "shipped:LoopRepeatPin.ghz/LoopRepeatPin.ghz"
+      },
+      {
+       "name": "ModifiedAt",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        12
+       ],
+       "value_types": [
+        "DateTime64"
+       ],
+       "presence": "optional",
+       "witness": "rule E-2 (not shown at this position; shown on parameter bags of 859 shipped, first by shipped:AngularCoordinates.ghz/AngularCoordinates.ghz)"
+      },
+      {
+       "name": "ModifiedBy",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        10
+       ],
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "rule E-2 (not shown at this position; shown on parameter bags of 859 shipped, first by shipped:AngularCoordinates.ghz/AngularCoordinates.ghz)"
+      },
+      {
+       "name": "__cluster",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        11
+       ],
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "gen:bindings/bindings.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Inputs",
+     "multiplicity": "one",
+     "witness": "gen:bindings/bindings.ghz",
+     "fields": [
+      {
+       "name": "Ids",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128[]"
+       ],
+       "presence": "always",
+       "witness": "gen:bindings/bindings.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "gen:bindings/bindings.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Modifiers",
+     "multiplicity": "one",
+     "witness": "gen:bindings/bindings.ghz",
+     "fields": [
+      {
+       "name": "Flatten",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-cluster-param_out_0-Modifiers-WithFlatten-s/b.ghz"
+      },
+      {
+       "name": "Graft",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-cluster-param_out_0-Modifiers-WithGrafting-s/b.ghz"
+      },
+      {
+       "name": "Increment",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-cluster-param_out_0-Modifiers-WithIncrement-s/b.ghz"
+      },
+      {
+       "name": "Randomise",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-cluster-param_out_0-Modifiers-WithRandomise-s/b.ghz"
+      },
+      {
+       "name": "RemoveEmptyTwigs",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-cluster-param_out_0-Modifiers-WithEmptyTwigRemoval-s/b.ghz"
+      },
+      {
+       "name": "RemoveInvalidItems",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-cluster-param_out_0-Modifiers-WithInvalidItemRemoval-s/b.ghz"
+      },
+      {
+       "name": "RemoveMetaData",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-cluster-param_out_0-Modifiers-WithMetaDataRemoval-s/b.ghz"
+      },
+      {
+       "name": "RemoveNullItems",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-cluster-param_out_0-Modifiers-WithNullItemRemoval-s/b.ghz"
+      },
+      {
+       "name": "Renumber",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-cluster-param_out_0-Modifiers-WithRenumber-s/b.ghz"
+      },
+      {
+       "name": "Reverse",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-cluster-param_out_0-Modifiers-WithReverse-s/b.ghz"
+      },
+      {
+       "name": "Simplify",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-cluster-param_out_0-Modifiers-WithSimplify-s/b.ghz"
+      },
+      {
+       "name": "Sort",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-cluster-param_out_0-Modifiers-WithSorting-s/b.ghz"
+      },
+      {
+       "name": "Trim",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "optional",
+       "witness": "pair:var-cluster-param_out_0-Modifiers-WithTrimming-s/b.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "gen:bindings/bindings.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Nomen",
+     "multiplicity": "one",
+     "witness": "gen:bindings/bindings.ghz",
+     "fields": [
+      {
+       "name": "Chapter",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "gen:bindings/bindings.ghz"
+      },
+      {
+       "name": "Info",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "gen:bindings/bindings.ghz"
+      },
+      {
+       "name": "Name",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "gen:bindings/bindings.ghz"
+      },
+      {
+       "name": "Rank",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "gen:bindings/bindings.ghz"
+      },
+      {
+       "name": "Section",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "gen:bindings/bindings.ghz"
+      },
+      {
+       "name": "Slot",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "gen:bindings/bindings.ghz"
+      },
+      {
+       "name": "SortKey",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "gen:bindings/bindings.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "gen:bindings/bindings.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Outputs",
+     "multiplicity": "one",
+     "witness": "gen:bindings/bindings.ghz",
+     "fields": [
+      {
+       "name": "Ids",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128[]"
+       ],
+       "presence": "always",
+       "witness": "gen:bindings/bindings.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "gen:bindings/bindings.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Pins",
+     "multiplicity": "one",
+     "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz",
+     "fields": [
+      {
+       "name": "AboveGuids",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128[]"
+       ],
+       "presence": "optional",
+       "witness": "shipped:LoopRepeatPin.ghz/LoopRepeatPin.ghz"
+      },
+      {
+       "name": "AboveTypes",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128[]"
+       ],
+       "presence": "optional",
+       "witness": "shipped:LoopRepeatPin.ghz/LoopRepeatPin.ghz"
+      }
+     ]
+    }
+   ],
+   "traversed_children": [
+    "obj/InnerDocument"
+   ],
+   "locations": [],
+   "left_out": [
+    {
+     "path": "obj/Parameters/in/i[*]/PersistentData",
+     "reason": "stores an assembly-qualified .NET type name (item τ) for the tree and for each twig, and values of any data type; what GH2 does with that name when reading was not observed, and a table of path, name and value type cannot bound it",
+     "witness": "pair:var-cluster-param_in_0-PersistentData-int-s/b.ghz"
+    }
+   ],
+   "variation": {
+    "pairs": 103,
+    "settings_varied_alone": 68,
+    "took_but_nothing_stored": [],
+    "did_not_take": [
+     "attributes|ComponentAttributes.ShowTentativeInputs",
+     "attributes|ComponentAttributes.ShowTentativeOutputs"
+    ]
+   }
+  }
+ ]
+}

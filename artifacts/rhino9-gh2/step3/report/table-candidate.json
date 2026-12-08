@@ -1,0 +1,7695 @@
+{
+ "gh2_build": "9.1.26315.13001",
+ "corpus_revision": "v1",
+ "built_from": "every set (the reserve was opened at the acceptance of bundle v1)",
+ "types": [
+  {
+   "type_id": "00000000-0400-48a6-95da-69f309009e06",
+   "type_name": "Grasshopper2.Parameters.Special.Listen",
+   "kind": "listen",
+   "effect_class": 2,
+   "build_instances": 700,
+   "build_files": 684,
+   "fields": [
+    {
+     "path": "blob",
+     "name": "kind",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz",
+     "seen_in": 700,
+     "of": 700,
+     "families": 206
+    },
+    {
+     "path": "blob",
+     "name": "name",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz",
+     "seen_in": 700,
+     "of": 700,
+     "families": 206
+    },
+    {
+     "path": "blob",
+     "name": "pId",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz",
+     "seen_in": 700,
+     "of": 700,
+     "families": 206
+    },
+    {
+     "path": "blob",
+     "name": "pName",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz",
+     "seen_in": 700,
+     "of": 700,
+     "families": 206
+    },
+    {
+     "path": "obj",
+     "name": "Access",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz",
+     "seen_in": 700,
+     "of": 700,
+     "families": 206
+    },
+    {
+     "path": "obj",
+     "name": "AccessVariability",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz",
+     "seen_in": 700,
+     "of": 700,
+     "families": 206
+    },
+    {
+     "path": "obj",
+     "name": "Activity",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-listen-object-Activity-0/b.ghz",
+     "seen_in": 2,
+     "of": 700,
+     "families": 1
+    },
+    {
+     "path": "obj",
+     "name": "ClusterBoundary",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "gen:cluster-boundary/cluster-boundary.ghz",
+     "seen_in": 440,
+     "of": 700,
+     "families": 122
+    },
+    {
+     "path": "obj",
+     "name": "DependencyIndex",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz",
+     "seen_in": 700,
+     "of": 700,
+     "families": 206
+    },
+    {
+     "path": "obj",
+     "name": "Dependency",
+     "indexed": true,
+     "channel": "store",
+     "value_types": [
+      "FilePath"
+     ],
+     "presence": "optional",
+     "witness": "gen:bindings/bindings.ghz",
+     "seen_in": 253,
+     "of": 700,
+     "families": 83
+    },
+    {
+     "path": "obj",
+     "name": "Display",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-listen-object-Display-0/b.ghz",
+     "seen_in": 3,
+     "of": 700,
+     "families": 2
+    },
+    {
+     "path": "obj",
+     "name": "DisplayStyle",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-listen-object-DisplayStyle-0/b.ghz",
+     "seen_in": 12,
+     "of": 700,
+     "families": 6
+    },
+    {
+     "path": "obj",
+     "name": "ExpressionEnabled",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz",
+     "seen_in": 700,
+     "of": 700,
+     "families": 206
+    },
+    {
+     "path": "obj",
+     "name": "ExpressionText",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-listen-object-ExpressionText-0/b.ghz",
+     "seen_in": 4,
+     "of": 700,
+     "families": 2
+    },
+    {
+     "path": "obj",
+     "name": "FallbackName",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-listen-object-FallbackName-0/b.ghz",
+     "seen_in": 4,
+     "of": 700,
+     "families": 2
+    },
+    {
+     "path": "obj",
+     "name": "Relevance",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-listen-object-Relevance-0/b.ghz",
+     "seen_in": 2,
+     "of": 700,
+     "families": 1
+    },
+    {
+     "path": "obj",
+     "name": "Requirement",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz",
+     "seen_in": 700,
+     "of": 700,
+     "families": 206
+    },
+    {
+     "path": "obj",
+     "name": "Selection",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-listen-object-Selection-0/b.ghz",
+     "seen_in": 2,
+     "of": 700,
+     "families": 1
+    },
+    {
+     "path": "obj",
+     "name": "UserName",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz",
+     "seen_in": 698,
+     "of": 700,
+     "families": 206
+    },
+    {
+     "path": "obj",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz",
+     "seen_in": 700,
+     "of": 700,
+     "families": 206
+    },
+    {
+     "path": "obj",
+     "name": "id",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz",
+     "seen_in": 700,
+     "of": 700,
+     "families": 206
+    },
+    {
+     "path": "obj/ColourOverride",
+     "name": "Alpha",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Float32"
+     ],
+     "presence": "always",
+     "witness": "pair:var-listen-object-ColourOverride-cmyk-s/b.ghz",
+     "seen_in": 8,
+     "of": 8,
+     "families": 4
+    },
+    {
+     "path": "obj/ColourOverride",
+     "name": "Channel",
+     "indexed": true,
+     "channel": "store",
+     "value_types": [
+      "Float64"
+     ],
+     "presence": "always",
+     "witness": "pair:var-listen-object-ColourOverride-cmyk-s/b.ghz",
+     "seen_in": 8,
+     "of": 8,
+     "families": 4
+    },
+    {
+     "path": "obj/ColourOverride",
+     "name": "Space",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "pair:var-listen-object-ColourOverride-cmyk-s/b.ghz",
+     "seen_in": 8,
+     "of": 8,
+     "families": 4
+    },
+    {
+     "path": "obj/ColourOverride",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "pair:var-listen-object-ColourOverride-cmyk-s/b.ghz",
+     "seen_in": 8,
+     "of": 8,
+     "families": 4
+    },
+    {
+     "path": "obj/CustomValues",
+     "name": "Attr.Bounds",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      106
+     ],
+     "value_types": [
+      "Float32[]"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz",
+     "seen_in": 700,
+     "of": 700,
+     "families": 206
+    },
+    {
+     "path": "obj/CustomValues",
+     "name": "Attr.Pivot",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      102
+     ],
+     "value_types": [
+      "Float32[]"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz",
+     "seen_in": 700,
+     "of": 700,
+     "families": 206
+    },
+    {
+     "path": "obj/CustomValues",
+     "name": "CreatedAt",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      12
+     ],
+     "value_types": [
+      "DateTime64"
+     ],
+     "presence": "optional",
+     "witness": "shipped:BlurNumbers.ghz/BlurNumbers.ghz",
+     "seen_in": 7,
+     "of": 700,
+     "families": 3
+    },
+    {
+     "path": "obj/CustomValues",
+     "name": "CreatedBy",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      10
+     ],
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "shipped:BlurNumbers.ghz/BlurNumbers.ghz",
+     "seen_in": 7,
+     "of": 700,
+     "families": 3
+    },
+    {
+     "path": "obj/CustomValues",
+     "name": "ModifiedAt",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      12
+     ],
+     "value_types": [
+      "DateTime64"
+     ],
+     "presence": "optional",
+     "witness": "shipped:IsovistDirection.ghz/IsovistDirection.ghz",
+     "seen_in": 1,
+     "of": 700,
+     "families": 1
+    },
+    {
+     "path": "obj/CustomValues",
+     "name": "ModifiedBy",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      10
+     ],
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "shipped:IsovistDirection.ghz/IsovistDirection.ghz",
+     "seen_in": 1,
+     "of": 700,
+     "families": 1
+    },
+    {
+     "path": "obj/HardMetaData",
+     "name": "N",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "pair:var-listen-object-HardMetaData-int-s/b.ghz",
+     "seen_in": 4,
+     "of": 4,
+     "families": 2
+    },
+    {
+     "path": "obj/HardMetaData",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "pair:var-listen-object-HardMetaData-int-s/b.ghz",
+     "seen_in": 4,
+     "of": 4,
+     "families": 2
+    },
+    {
+     "path": "obj/HardMetaData",
+     "name": "n",
+     "indexed": true,
+     "channel": "store",
+     "value_types": [
+      "String[]"
+     ],
+     "presence": "always",
+     "witness": "pair:var-listen-object-HardMetaData-int-s/b.ghz",
+     "seen_in": 4,
+     "of": 4,
+     "families": 2
+    },
+    {
+     "path": "obj/HardMetaData",
+     "name": "t",
+     "indexed": true,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "pair:var-listen-object-HardMetaData-int-s/b.ghz",
+     "seen_in": 4,
+     "of": 4,
+     "families": 2
+    },
+    {
+     "path": "obj/HardMetaData",
+     "name": "v",
+     "indexed": true,
+     "channel": "store",
+     "value_types": [
+      "Integer32",
+      "String"
+     ],
+     "presence": "always",
+     "witness": "pair:var-listen-object-HardMetaData-int-s/b.ghz",
+     "seen_in": 4,
+     "of": 4,
+     "families": 2
+    },
+    {
+     "path": "obj/Inputs",
+     "name": "Ids",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128[]"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz",
+     "seen_in": 700,
+     "of": 700,
+     "families": 206
+    },
+    {
+     "path": "obj/Inputs",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz",
+     "seen_in": 700,
+     "of": 700,
+     "families": 206
+    },
+    {
+     "path": "obj/Modifiers",
+     "name": "Flatten",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-listen-object-Modifiers-WithFlatten-s/b.ghz",
+     "seen_in": 2,
+     "of": 700,
+     "families": 1
+    },
+    {
+     "path": "obj/Modifiers",
+     "name": "Graft",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-listen-object-Modifiers-WithGrafting-s/b.ghz",
+     "seen_in": 2,
+     "of": 700,
+     "families": 1
+    },
+    {
+     "path": "obj/Modifiers",
+     "name": "Increment",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-listen-object-Modifiers-WithIncrement-s/b.ghz",
+     "seen_in": 2,
+     "of": 700,
+     "families": 1
+    },
+    {
+     "path": "obj/Modifiers",
+     "name": "Randomise",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-listen-object-Modifiers-WithRandomise-s/b.ghz",
+     "seen_in": 2,
+     "of": 700,
+     "families": 1
+    },
+    {
+     "path": "obj/Modifiers",
+     "name": "RemoveEmptyTwigs",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-listen-object-Modifiers-WithEmptyTwigRemoval-s/b.ghz",
+     "seen_in": 2,
+     "of": 700,
+     "families": 1
+    },
+    {
+     "path": "obj/Modifiers",
+     "name": "RemoveInvalidItems",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-listen-object-Modifiers-WithInvalidItemRemoval-s/b.ghz",
+     "seen_in": 2,
+     "of": 700,
+     "families": 1
+    },
+    {
+     "path": "obj/Modifiers",
+     "name": "RemoveMetaData",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-listen-object-Modifiers-WithMetaDataRemoval-s/b.ghz",
+     "seen_in": 2,
+     "of": 700,
+     "families": 1
+    },
+    {
+     "path": "obj/Modifiers",
+     "name": "RemoveNullItems",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-listen-object-Modifiers-WithNullItemRemoval-s/b.ghz",
+     "seen_in": 4,
+     "of": 700,
+     "families": 2
+    },
+    {
+     "path": "obj/Modifiers",
+     "name": "Renumber",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-listen-object-Modifiers-WithRenumber-s/b.ghz",
+     "seen_in": 2,
+     "of": 700,
+     "families": 1
+    },
+    {
+     "path": "obj/Modifiers",
+     "name": "Reverse",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-listen-object-Modifiers-WithReverse-s/b.ghz",
+     "seen_in": 4,
+     "of": 700,
+     "families": 2
+    },
+    {
+     "path": "obj/Modifiers",
+     "name": "Simplify",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-listen-object-Modifiers-WithSimplify-s/b.ghz",
+     "seen_in": 4,
+     "of": 700,
+     "families": 2
+    },
+    {
+     "path": "obj/Modifiers",
+     "name": "Sort",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-listen-object-Modifiers-WithSorting-s/b.ghz",
+     "seen_in": 4,
+     "of": 700,
+     "families": 2
+    },
+    {
+     "path": "obj/Modifiers",
+     "name": "Trim",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-listen-object-Modifiers-WithTrimming-s/b.ghz",
+     "seen_in": 4,
+     "of": 700,
+     "families": 2
+    },
+    {
+     "path": "obj/Modifiers",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz",
+     "seen_in": 700,
+     "of": 700,
+     "families": 206
+    },
+    {
+     "path": "obj/Nomen",
+     "name": "Chapter",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz",
+     "seen_in": 700,
+     "of": 700,
+     "families": 206
+    },
+    {
+     "path": "obj/Nomen",
+     "name": "Info",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz",
+     "seen_in": 700,
+     "of": 700,
+     "families": 206
+    },
+    {
+     "path": "obj/Nomen",
+     "name": "Name",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz",
+     "seen_in": 700,
+     "of": 700,
+     "families": 206
+    },
+    {
+     "path": "obj/Nomen",
+     "name": "Rank",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz",
+     "seen_in": 700,
+     "of": 700,
+     "families": 206
+    },
+    {
+     "path": "obj/Nomen",
+     "name": "Section",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz",
+     "seen_in": 700,
+     "of": 700,
+     "families": 206
+    },
+    {
+     "path": "obj/Nomen",
+     "name": "Slot",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz",
+     "seen_in": 700,
+     "of": 700,
+     "families": 206
+    },
+    {
+     "path": "obj/Nomen",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz",
+     "seen_in": 700,
+     "of": 700,
+     "families": 206
+    },
+    {
+     "path": "obj/Outputs",
+     "name": "Ids",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128[]"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz",
+     "seen_in": 700,
+     "of": 700,
+     "families": 206
+    },
+    {
+     "path": "obj/Outputs",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz",
+     "seen_in": 700,
+     "of": 700,
+     "families": 206
+    },
+    {
+     "path": "obj/PersistentData",
+     "name": "τ",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "pair:var-listen-object-PersistentData-int-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/PersistentData/β[*]",
+     "name": "ι",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32[]"
+     ],
+     "presence": "always",
+     "witness": "pair:var-listen-object-PersistentData-int-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/PersistentData/β[*]",
+     "name": "λκ",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "pair:var-listen-object-PersistentData-int-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/PersistentData/β[*]",
+     "name": "τ",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "pair:var-listen-object-PersistentData-int-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/PersistentData/π",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "pair:var-listen-object-PersistentData-int-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/PersistentData/π/Paths",
+     "name": "n",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "pair:var-listen-object-PersistentData-int-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/PersistentData/π/Paths/i[*]",
+     "name": "Path",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32[]"
+     ],
+     "presence": "always",
+     "witness": "pair:var-listen-object-PersistentData-int-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/PersistentData/π/Paths/i[*]",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "pair:var-listen-object-PersistentData-int-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/SoftMetaData",
+     "name": "N",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "pair:var-listen-object-SoftMetaData-int-s/b.ghz",
+     "seen_in": 4,
+     "of": 4,
+     "families": 2
+    },
+    {
+     "path": "obj/SoftMetaData",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "pair:var-listen-object-SoftMetaData-int-s/b.ghz",
+     "seen_in": 4,
+     "of": 4,
+     "families": 2
+    },
+    {
+     "path": "obj/SoftMetaData",
+     "name": "n",
+     "indexed": true,
+     "channel": "store",
+     "value_types": [
+      "String[]"
+     ],
+     "presence": "always",
+     "witness": "pair:var-listen-object-SoftMetaData-int-s/b.ghz",
+     "seen_in": 4,
+     "of": 4,
+     "families": 2
+    },
+    {
+     "path": "obj/SoftMetaData",
+     "name": "t",
+     "indexed": true,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "pair:var-listen-object-SoftMetaData-int-s/b.ghz",
+     "seen_in": 4,
+     "of": 4,
+     "families": 2
+    },
+    {
+     "path": "obj/SoftMetaData",
+     "name": "v",
+     "indexed": true,
+     "channel": "store",
+     "value_types": [
+      "Integer32",
+      "String"
+     ],
+     "presence": "always",
+     "witness": "pair:var-listen-object-SoftMetaData-int-s/b.ghz",
+     "seen_in": 4,
+     "of": 4,
+     "families": 2
+    }
+   ],
+   "children": [
+    {
+     "path": "obj/ColourOverride",
+     "multiplicity": "optional",
+     "witnessed_min": 0,
+     "witnessed_max": 1,
+     "witness": "pair:var-listen-object-ColourOverride-cmyk-s/b.ghz"
+    },
+    {
+     "path": "obj/CustomValues",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz"
+    },
+    {
+     "path": "obj/HardMetaData",
+     "multiplicity": "optional",
+     "witnessed_min": 0,
+     "witnessed_max": 1,
+     "witness": "pair:var-listen-object-HardMetaData-int-s/b.ghz"
+    },
+    {
+     "path": "obj/Inputs",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz"
+    },
+    {
+     "path": "obj/Modifiers",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz"
+    },
+    {
+     "path": "obj/Nomen",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz"
+    },
+    {
+     "path": "obj/Outputs",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "census:Grasshopper2/00000000-0400-48a6-95da-69f309009e06.ghz"
+    },
+    {
+     "path": "obj/PersistentData",
+     "multiplicity": "optional",
+     "witnessed_min": 0,
+     "witnessed_max": 1,
+     "witness": "pair:var-listen-object-PersistentData-int-s/b.ghz"
+    },
+    {
+     "path": "obj/PersistentData/β[*]",
+     "multiplicity": "indexed",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "pair:var-listen-object-PersistentData-int-s/b.ghz"
+    },
+    {
+     "path": "obj/PersistentData/π",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "pair:var-listen-object-PersistentData-int-s/b.ghz"
+    },
+    {
+     "path": "obj/PersistentData/π/Paths",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "pair:var-listen-object-PersistentData-int-s/b.ghz"
+    },
+    {
+     "path": "obj/PersistentData/π/Paths/i[*]",
+     "multiplicity": "indexed",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "pair:var-listen-object-PersistentData-int-s/b.ghz"
+    },
+    {
+     "path": "obj/SoftMetaData",
+     "multiplicity": "optional",
+     "witnessed_min": 0,
+     "witnessed_max": 1,
+     "witness": "pair:var-listen-object-SoftMetaData-int-s/b.ghz"
+    }
+   ]
+  },
+  {
+   "type_id": "00000000-0f71-4e41-9379-bbc5c94e3bfb",
+   "type_name": "Grasshopper2.Parameters.Special.Shout",
+   "kind": "shout",
+   "effect_class": 2,
+   "build_instances": 867,
+   "build_files": 861,
+   "fields": [
+    {
+     "path": "blob",
+     "name": "kind",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz",
+     "seen_in": 867,
+     "of": 867,
+     "families": 294
+    },
+    {
+     "path": "blob",
+     "name": "name",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz",
+     "seen_in": 867,
+     "of": 867,
+     "families": 294
+    },
+    {
+     "path": "blob",
+     "name": "pId",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz",
+     "seen_in": 867,
+     "of": 867,
+     "families": 294
+    },
+    {
+     "path": "blob",
+     "name": "pName",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz",
+     "seen_in": 867,
+     "of": 867,
+     "families": 294
+    },
+    {
+     "path": "obj",
+     "name": "Access",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz",
+     "seen_in": 867,
+     "of": 867,
+     "families": 294
+    },
+    {
+     "path": "obj",
+     "name": "AccessVariability",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz",
+     "seen_in": 867,
+     "of": 867,
+     "families": 294
+    },
+    {
+     "path": "obj",
+     "name": "Activity",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-shout-object-Activity-0/b.ghz",
+     "seen_in": 4,
+     "of": 867,
+     "families": 2
+    },
+    {
+     "path": "obj",
+     "name": "ClusterBoundary",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "gen:bindings/bindings.ghz",
+     "seen_in": 438,
+     "of": 867,
+     "families": 122
+    },
+    {
+     "path": "obj",
+     "name": "Display",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-shout-object-Display-0/b.ghz",
+     "seen_in": 4,
+     "of": 867,
+     "families": 2
+    },
+    {
+     "path": "obj",
+     "name": "DisplayStyle",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-shout-object-DisplayStyle-0/b.ghz",
+     "seen_in": 24,
+     "of": 867,
+     "families": 12
+    },
+    {
+     "path": "obj",
+     "name": "ExpressionEnabled",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz",
+     "seen_in": 867,
+     "of": 867,
+     "families": 294
+    },
+    {
+     "path": "obj",
+     "name": "ExpressionText",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-shout-object-ExpressionText-0/b.ghz",
+     "seen_in": 8,
+     "of": 867,
+     "families": 4
+    },
+    {
+     "path": "obj",
+     "name": "FallbackName",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-shout-object-FallbackName-0/b.ghz",
+     "seen_in": 8,
+     "of": 867,
+     "families": 4
+    },
+    {
+     "path": "obj",
+     "name": "Relevance",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-shout-object-Relevance-0/b.ghz",
+     "seen_in": 4,
+     "of": 867,
+     "families": 2
+    },
+    {
+     "path": "obj",
+     "name": "Requirement",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz",
+     "seen_in": 867,
+     "of": 867,
+     "families": 294
+    },
+    {
+     "path": "obj",
+     "name": "Selection",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-shout-object-Selection-0/b.ghz",
+     "seen_in": 4,
+     "of": 867,
+     "families": 2
+    },
+    {
+     "path": "obj",
+     "name": "UserName",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz",
+     "seen_in": 863,
+     "of": 867,
+     "families": 294
+    },
+    {
+     "path": "obj",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz",
+     "seen_in": 867,
+     "of": 867,
+     "families": 294
+    },
+    {
+     "path": "obj",
+     "name": "id",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz",
+     "seen_in": 867,
+     "of": 867,
+     "families": 294
+    },
+    {
+     "path": "obj/ColourOverride",
+     "name": "Alpha",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Float32"
+     ],
+     "presence": "always",
+     "witness": "pair:var-shout-object-ColourOverride-rgb-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/ColourOverride",
+     "name": "Channel",
+     "indexed": true,
+     "channel": "store",
+     "value_types": [
+      "Float64"
+     ],
+     "presence": "always",
+     "witness": "pair:var-shout-object-ColourOverride-rgb-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/ColourOverride",
+     "name": "Space",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "pair:var-shout-object-ColourOverride-rgb-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/ColourOverride",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "pair:var-shout-object-ColourOverride-rgb-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/CustomValues",
+     "name": "Attr.Bounds",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      106
+     ],
+     "value_types": [
+      "Float32[]"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz",
+     "seen_in": 867,
+     "of": 867,
+     "families": 294
+    },
+    {
+     "path": "obj/CustomValues",
+     "name": "Attr.Pivot",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      102
+     ],
+     "value_types": [
+      "Float32[]"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz",
+     "seen_in": 867,
+     "of": 867,
+     "families": 294
+    },
+    {
+     "path": "obj/CustomValues",
+     "name": "CreatedAt",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      12
+     ],
+     "value_types": [
+      "DateTime64"
+     ],
+     "presence": "optional",
+     "witness": "shipped:BlurNumbers.ghz/BlurNumbers.ghz",
+     "seen_in": 6,
+     "of": 867,
+     "families": 4
+    },
+    {
+     "path": "obj/CustomValues",
+     "name": "CreatedBy",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      10
+     ],
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "shipped:BlurNumbers.ghz/BlurNumbers.ghz",
+     "seen_in": 6,
+     "of": 867,
+     "families": 4
+    },
+    {
+     "path": "obj/CustomValues",
+     "name": "StreamBackup",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      1
+     ],
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "gen:shout-stream-backup/shout-stream-backup.ghz",
+     "seen_in": 6,
+     "of": 867,
+     "families": 4
+    },
+    {
+     "path": "obj/CustomValues",
+     "name": "StreamData",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      1
+     ],
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "gen:shout-stream-backup/shout-stream-backup.ghz",
+     "seen_in": 128,
+     "of": 867,
+     "families": 34
+    },
+    {
+     "path": "obj/CustomValues",
+     "name": "StreamPath",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      10
+     ],
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "gen:shout-stream-backup/shout-stream-backup.ghz",
+     "seen_in": 130,
+     "of": 867,
+     "families": 35
+    },
+    {
+     "path": "obj/Inputs",
+     "name": "Ids",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128[]"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz",
+     "seen_in": 867,
+     "of": 867,
+     "families": 294
+    },
+    {
+     "path": "obj/Inputs",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz",
+     "seen_in": 867,
+     "of": 867,
+     "families": 294
+    },
+    {
+     "path": "obj/Modifiers",
+     "name": "Flatten",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-shout-object-Modifiers-WithFlatten-s/b.ghz",
+     "seen_in": 2,
+     "of": 867,
+     "families": 1
+    },
+    {
+     "path": "obj/Modifiers",
+     "name": "Graft",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-shout-object-Modifiers-WithGrafting-s/b.ghz",
+     "seen_in": 2,
+     "of": 867,
+     "families": 1
+    },
+    {
+     "path": "obj/Modifiers",
+     "name": "Increment",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-shout-object-Modifiers-WithIncrement-s/b.ghz",
+     "seen_in": 2,
+     "of": 867,
+     "families": 1
+    },
+    {
+     "path": "obj/Modifiers",
+     "name": "Randomise",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-shout-object-Modifiers-WithRandomise-s/b.ghz",
+     "seen_in": 2,
+     "of": 867,
+     "families": 1
+    },
+    {
+     "path": "obj/Modifiers",
+     "name": "RemoveEmptyTwigs",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-shout-object-Modifiers-WithEmptyTwigRemoval-s/b.ghz",
+     "seen_in": 2,
+     "of": 867,
+     "families": 1
+    },
+    {
+     "path": "obj/Modifiers",
+     "name": "RemoveInvalidItems",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-shout-object-Modifiers-WithInvalidItemRemoval-s/b.ghz",
+     "seen_in": 2,
+     "of": 867,
+     "families": 1
+    },
+    {
+     "path": "obj/Modifiers",
+     "name": "RemoveMetaData",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-shout-object-Modifiers-WithMetaDataRemoval-s/b.ghz",
+     "seen_in": 2,
+     "of": 867,
+     "families": 1
+    },
+    {
+     "path": "obj/Modifiers",
+     "name": "RemoveNullItems",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-shout-object-Modifiers-WithNullItemRemoval-s/b.ghz",
+     "seen_in": 4,
+     "of": 867,
+     "families": 2
+    },
+    {
+     "path": "obj/Modifiers",
+     "name": "Renumber",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-shout-object-Modifiers-WithRenumber-s/b.ghz",
+     "seen_in": 2,
+     "of": 867,
+     "families": 1
+    },
+    {
+     "path": "obj/Modifiers",
+     "name": "Reverse",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-shout-object-Modifiers-WithReverse-s/b.ghz",
+     "seen_in": 4,
+     "of": 867,
+     "families": 2
+    },
+    {
+     "path": "obj/Modifiers",
+     "name": "Simplify",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-shout-object-Modifiers-WithSimplify-s/b.ghz",
+     "seen_in": 4,
+     "of": 867,
+     "families": 2
+    },
+    {
+     "path": "obj/Modifiers",
+     "name": "Sort",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-shout-object-Modifiers-WithSorting-s/b.ghz",
+     "seen_in": 4,
+     "of": 867,
+     "families": 2
+    },
+    {
+     "path": "obj/Modifiers",
+     "name": "Trim",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-shout-object-Modifiers-WithTrimming-s/b.ghz",
+     "seen_in": 4,
+     "of": 867,
+     "families": 2
+    },
+    {
+     "path": "obj/Modifiers",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz",
+     "seen_in": 867,
+     "of": 867,
+     "families": 294
+    },
+    {
+     "path": "obj/Nomen",
+     "name": "Chapter",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz",
+     "seen_in": 867,
+     "of": 867,
+     "families": 294
+    },
+    {
+     "path": "obj/Nomen",
+     "name": "Info",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz",
+     "seen_in": 867,
+     "of": 867,
+     "families": 294
+    },
+    {
+     "path": "obj/Nomen",
+     "name": "Name",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz",
+     "seen_in": 867,
+     "of": 867,
+     "families": 294
+    },
+    {
+     "path": "obj/Nomen",
+     "name": "Rank",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz",
+     "seen_in": 867,
+     "of": 867,
+     "families": 294
+    },
+    {
+     "path": "obj/Nomen",
+     "name": "Section",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz",
+     "seen_in": 867,
+     "of": 867,
+     "families": 294
+    },
+    {
+     "path": "obj/Nomen",
+     "name": "Slot",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz",
+     "seen_in": 867,
+     "of": 867,
+     "families": 294
+    },
+    {
+     "path": "obj/Nomen",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz",
+     "seen_in": 867,
+     "of": 867,
+     "families": 294
+    },
+    {
+     "path": "obj/Outputs",
+     "name": "Ids",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128[]"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz",
+     "seen_in": 867,
+     "of": 867,
+     "families": 294
+    },
+    {
+     "path": "obj/Outputs",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz",
+     "seen_in": 867,
+     "of": 867,
+     "families": 294
+    },
+    {
+     "path": "obj/PersistentData",
+     "name": "τ",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "pair:var-shout-object-PersistentData-int-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/PersistentData/β[*]",
+     "name": "ι",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32[]"
+     ],
+     "presence": "always",
+     "witness": "pair:var-shout-object-PersistentData-int-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/PersistentData/β[*]",
+     "name": "λκ",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "pair:var-shout-object-PersistentData-int-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/PersistentData/β[*]",
+     "name": "τ",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "pair:var-shout-object-PersistentData-int-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/PersistentData/π",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "pair:var-shout-object-PersistentData-int-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/PersistentData/π/Paths",
+     "name": "n",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "pair:var-shout-object-PersistentData-int-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/PersistentData/π/Paths/i[*]",
+     "name": "Path",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32[]"
+     ],
+     "presence": "always",
+     "witness": "pair:var-shout-object-PersistentData-int-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/PersistentData/π/Paths/i[*]",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "pair:var-shout-object-PersistentData-int-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    }
+   ],
+   "children": [
+    {
+     "path": "obj/ColourOverride",
+     "multiplicity": "optional",
+     "witnessed_min": 0,
+     "witnessed_max": 1,
+     "witness": "pair:var-shout-object-ColourOverride-rgb-s/b.ghz"
+    },
+    {
+     "path": "obj/CustomValues",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz"
+    },
+    {
+     "path": "obj/Inputs",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz"
+    },
+    {
+     "path": "obj/Modifiers",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz"
+    },
+    {
+     "path": "obj/Nomen",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz"
+    },
+    {
+     "path": "obj/Outputs",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "census:Grasshopper2/00000000-0f71-4e41-9379-bbc5c94e3bfb.ghz"
+    },
+    {
+     "path": "obj/PersistentData",
+     "multiplicity": "optional",
+     "witnessed_min": 0,
+     "witnessed_max": 1,
+     "witness": "pair:var-shout-object-PersistentData-int-s/b.ghz"
+    },
+    {
+     "path": "obj/PersistentData/β[*]",
+     "multiplicity": "indexed",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "pair:var-shout-object-PersistentData-int-s/b.ghz"
+    },
+    {
+     "path": "obj/PersistentData/π",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "pair:var-shout-object-PersistentData-int-s/b.ghz"
+    },
+    {
+     "path": "obj/PersistentData/π/Paths",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "pair:var-shout-object-PersistentData-int-s/b.ghz"
+    },
+    {
+     "path": "obj/PersistentData/π/Paths/i[*]",
+     "multiplicity": "indexed",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "pair:var-shout-object-PersistentData-int-s/b.ghz"
+    }
+   ]
+  },
+  {
+   "type_id": "00000000-f321-47fa-97f7-7889aa3f4334",
+   "type_name": "Grasshopper2.Components.Standard.DataToFile",
+   "kind": "data_to_file",
+   "effect_class": 2,
+   "build_instances": 279,
+   "build_files": 279,
+   "fields": [
+    {
+     "path": "blob",
+     "name": "kind",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "seen_in": 279,
+     "of": 279,
+     "families": 72
+    },
+    {
+     "path": "blob",
+     "name": "name",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "seen_in": 279,
+     "of": 279,
+     "families": 72
+    },
+    {
+     "path": "blob",
+     "name": "pId",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "seen_in": 279,
+     "of": 279,
+     "families": 72
+    },
+    {
+     "path": "blob",
+     "name": "pName",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "seen_in": 279,
+     "of": 279,
+     "families": 72
+    },
+    {
+     "path": "obj",
+     "name": "Activity",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dtf-object-Activity-0/b.ghz",
+     "seen_in": 2,
+     "of": 279,
+     "families": 1
+    },
+    {
+     "path": "obj",
+     "name": "Display",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dtf-object-Display-0/b.ghz",
+     "seen_in": 2,
+     "of": 279,
+     "families": 1
+    },
+    {
+     "path": "obj",
+     "name": "DisplayStyle",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dtf-object-DisplayStyle-0/b.ghz",
+     "seen_in": 12,
+     "of": 279,
+     "families": 6
+    },
+    {
+     "path": "obj",
+     "name": "IconMode",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dtf-object-IconMode-0/b.ghz",
+     "seen_in": 4,
+     "of": 279,
+     "families": 2
+    },
+    {
+     "path": "obj",
+     "name": "Relevance",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dtf-object-Relevance-0/b.ghz",
+     "seen_in": 2,
+     "of": 279,
+     "families": 1
+    },
+    {
+     "path": "obj",
+     "name": "Selection",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dtf-object-Selection-0/b.ghz",
+     "seen_in": 2,
+     "of": 279,
+     "families": 1
+    },
+    {
+     "path": "obj",
+     "name": "Threading",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "seen_in": 279,
+     "of": 279,
+     "families": 72
+    },
+    {
+     "path": "obj",
+     "name": "UserName",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "gen:dff-loaded/dtf-solved.ghz",
+     "seen_in": 276,
+     "of": 279,
+     "families": 71
+    },
+    {
+     "path": "obj",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "seen_in": 279,
+     "of": 279,
+     "families": 72
+    },
+    {
+     "path": "obj",
+     "name": "id",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "seen_in": 279,
+     "of": 279,
+     "families": 72
+    },
+    {
+     "path": "obj/CustomValues",
+     "name": "Attr.Bounds",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      106
+     ],
+     "value_types": [
+      "Float32[]"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "seen_in": 279,
+     "of": 279,
+     "families": 72
+    },
+    {
+     "path": "obj/CustomValues",
+     "name": "Attr.Pivot",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      102
+     ],
+     "value_types": [
+      "Float32[]"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "seen_in": 279,
+     "of": 279,
+     "families": 72
+    },
+    {
+     "path": "obj/CustomValues",
+     "name": "FilePath",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      10
+     ],
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "gen:dff-loaded/dtf-solved.ghz",
+     "seen_in": 278,
+     "of": 279,
+     "families": 71
+    },
+    {
+     "path": "obj/CustomValues",
+     "name": "Overwrite",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      1
+     ],
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "seen_in": 279,
+     "of": 279,
+     "families": 72
+    },
+    {
+     "path": "obj/Nomen",
+     "name": "Chapter",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "seen_in": 279,
+     "of": 279,
+     "families": 72
+    },
+    {
+     "path": "obj/Nomen",
+     "name": "Info",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "seen_in": 279,
+     "of": 279,
+     "families": 72
+    },
+    {
+     "path": "obj/Nomen",
+     "name": "Name",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "seen_in": 279,
+     "of": 279,
+     "families": 72
+    },
+    {
+     "path": "obj/Nomen",
+     "name": "Rank",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "seen_in": 279,
+     "of": 279,
+     "families": 72
+    },
+    {
+     "path": "obj/Nomen",
+     "name": "Section",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "seen_in": 279,
+     "of": 279,
+     "families": 72
+    },
+    {
+     "path": "obj/Nomen",
+     "name": "Slot",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "seen_in": 279,
+     "of": 279,
+     "families": 72
+    },
+    {
+     "path": "obj/Nomen",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "seen_in": 279,
+     "of": 279,
+     "families": 72
+    },
+    {
+     "path": "obj/Parameters",
+     "name": "MetaMixingBehaviour",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "seen_in": 279,
+     "of": 279,
+     "families": 72
+    },
+    {
+     "path": "obj/Parameters",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "seen_in": 279,
+     "of": 279,
+     "families": 72
+    },
+    {
+     "path": "obj/Parameters/in",
+     "name": "n",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "seen_in": 279,
+     "of": 279,
+     "families": 72
+    },
+    {
+     "path": "obj/Parameters/in/i[*]",
+     "name": "Access",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "seen_in": 279,
+     "of": 279,
+     "families": 72
+    },
+    {
+     "path": "obj/Parameters/in/i[*]",
+     "name": "AccessVariability",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "seen_in": 279,
+     "of": 279,
+     "families": 72
+    },
+    {
+     "path": "obj/Parameters/in/i[*]",
+     "name": "Activity",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dtf-param_in_0-Activity-0/b.ghz",
+     "seen_in": 2,
+     "of": 279,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/in/i[*]",
+     "name": "Display",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dtf-param_in_0-Display-0/b.ghz",
+     "seen_in": 2,
+     "of": 279,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/in/i[*]",
+     "name": "DisplayStyle",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dtf-param_in_0-DisplayStyle-0/b.ghz",
+     "seen_in": 12,
+     "of": 279,
+     "families": 6
+    },
+    {
+     "path": "obj/Parameters/in/i[*]",
+     "name": "ExpressionEnabled",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "seen_in": 279,
+     "of": 279,
+     "families": 72
+    },
+    {
+     "path": "obj/Parameters/in/i[*]",
+     "name": "ExpressionText",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dtf-param_in_0-ExpressionText-0/b.ghz",
+     "seen_in": 4,
+     "of": 279,
+     "families": 2
+    },
+    {
+     "path": "obj/Parameters/in/i[*]",
+     "name": "FallbackName",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dtf-param_in_0-FallbackName-0/b.ghz",
+     "seen_in": 4,
+     "of": 279,
+     "families": 2
+    },
+    {
+     "path": "obj/Parameters/in/i[*]",
+     "name": "Relevance",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dtf-param_in_0-Relevance-0/b.ghz",
+     "seen_in": 2,
+     "of": 279,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/in/i[*]",
+     "name": "Requirement",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "seen_in": 279,
+     "of": 279,
+     "families": 72
+    },
+    {
+     "path": "obj/Parameters/in/i[*]",
+     "name": "Selection",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dtf-object-Selection-0/b.ghz",
+     "seen_in": 4,
+     "of": 279,
+     "families": 2
+    },
+    {
+     "path": "obj/Parameters/in/i[*]",
+     "name": "UserName",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "seen_in": 277,
+     "of": 279,
+     "families": 72
+    },
+    {
+     "path": "obj/Parameters/in/i[*]",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "seen_in": 279,
+     "of": 279,
+     "families": 72
+    },
+    {
+     "path": "obj/Parameters/in/i[*]",
+     "name": "id",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "seen_in": 279,
+     "of": 279,
+     "families": 72
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/ColourOverride",
+     "name": "Alpha",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Float32"
+     ],
+     "presence": "always",
+     "witness": "pair:var-dtf-param_in_0-ColourOverride-rgb-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/ColourOverride",
+     "name": "Channel",
+     "indexed": true,
+     "channel": "store",
+     "value_types": [
+      "Float64"
+     ],
+     "presence": "always",
+     "witness": "pair:var-dtf-param_in_0-ColourOverride-rgb-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/ColourOverride",
+     "name": "Space",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "pair:var-dtf-param_in_0-ColourOverride-rgb-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/ColourOverride",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "pair:var-dtf-param_in_0-ColourOverride-rgb-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/CustomValues",
+     "name": "Attr.Bounds",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      106
+     ],
+     "value_types": [
+      "Float32[]"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "seen_in": 279,
+     "of": 279,
+     "families": 72
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Inputs",
+     "name": "Ids",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128[]"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "seen_in": 279,
+     "of": 279,
+     "families": 72
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Inputs",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "seen_in": 279,
+     "of": 279,
+     "families": 72
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Modifiers",
+     "name": "Flatten",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dtf-param_in_0-Modifiers-WithFlatten-s/b.ghz",
+     "seen_in": 2,
+     "of": 279,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Modifiers",
+     "name": "Graft",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dtf-param_in_0-Modifiers-WithGrafting-s/b.ghz",
+     "seen_in": 2,
+     "of": 279,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Modifiers",
+     "name": "Increment",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dtf-param_in_0-Modifiers-WithIncrement-s/b.ghz",
+     "seen_in": 2,
+     "of": 279,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Modifiers",
+     "name": "Randomise",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dtf-param_in_0-Modifiers-WithRandomise-s/b.ghz",
+     "seen_in": 2,
+     "of": 279,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Modifiers",
+     "name": "RemoveEmptyTwigs",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dtf-param_in_0-Modifiers-WithEmptyTwigRemoval-s/b.ghz",
+     "seen_in": 2,
+     "of": 279,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Modifiers",
+     "name": "RemoveInvalidItems",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dtf-param_in_0-Modifiers-WithInvalidItemRemoval-s/b.ghz",
+     "seen_in": 2,
+     "of": 279,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Modifiers",
+     "name": "RemoveMetaData",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dtf-param_in_0-Modifiers-WithMetaDataRemoval-s/b.ghz",
+     "seen_in": 2,
+     "of": 279,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Modifiers",
+     "name": "RemoveNullItems",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dtf-param_in_0-Modifiers-WithNullItemRemoval-s/b.ghz",
+     "seen_in": 4,
+     "of": 279,
+     "families": 2
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Modifiers",
+     "name": "Renumber",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dtf-param_in_0-Modifiers-WithRenumber-s/b.ghz",
+     "seen_in": 2,
+     "of": 279,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Modifiers",
+     "name": "Reverse",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dtf-param_in_0-Modifiers-WithReverse-s/b.ghz",
+     "seen_in": 4,
+     "of": 279,
+     "families": 2
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Modifiers",
+     "name": "Simplify",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dtf-param_in_0-Modifiers-WithSimplify-s/b.ghz",
+     "seen_in": 4,
+     "of": 279,
+     "families": 2
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Modifiers",
+     "name": "Sort",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dtf-param_in_0-Modifiers-WithSorting-s/b.ghz",
+     "seen_in": 4,
+     "of": 279,
+     "families": 2
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Modifiers",
+     "name": "Trim",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dtf-param_in_0-Modifiers-WithTrimming-s/b.ghz",
+     "seen_in": 4,
+     "of": 279,
+     "families": 2
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Modifiers",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "seen_in": 279,
+     "of": 279,
+     "families": 72
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Nomen",
+     "name": "Chapter",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "seen_in": 279,
+     "of": 279,
+     "families": 72
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Nomen",
+     "name": "Info",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "seen_in": 279,
+     "of": 279,
+     "families": 72
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Nomen",
+     "name": "Name",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "seen_in": 279,
+     "of": 279,
+     "families": 72
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Nomen",
+     "name": "Rank",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "seen_in": 279,
+     "of": 279,
+     "families": 72
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Nomen",
+     "name": "Section",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "seen_in": 279,
+     "of": 279,
+     "families": 72
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Nomen",
+     "name": "Slot",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "seen_in": 279,
+     "of": 279,
+     "families": 72
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Nomen",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "seen_in": 279,
+     "of": 279,
+     "families": 72
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Outputs",
+     "name": "Ids",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128[]"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "seen_in": 279,
+     "of": 279,
+     "families": 72
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Outputs",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "seen_in": 279,
+     "of": 279,
+     "families": 72
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/PersistentData",
+     "name": "τ",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "pair:var-dtf-param_in_0-PersistentData-bool-s/b.ghz",
+     "seen_in": 10,
+     "of": 10,
+     "families": 5
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/PersistentData/β[*]",
+     "name": "ι",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean[]",
+      "Float64[]",
+      "Integer32[]",
+      "String[]"
+     ],
+     "presence": "always",
+     "witness": "pair:var-dtf-param_in_0-PersistentData-bool-s/b.ghz",
+     "seen_in": 10,
+     "of": 10,
+     "families": 5
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/PersistentData/β[*]",
+     "name": "λκ",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "pair:var-dtf-param_in_0-PersistentData-bool-s/b.ghz",
+     "seen_in": 10,
+     "of": 10,
+     "families": 5
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/PersistentData/β[*]",
+     "name": "τ",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "pair:var-dtf-param_in_0-PersistentData-bool-s/b.ghz",
+     "seen_in": 10,
+     "of": 10,
+     "families": 5
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/PersistentData/π",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "pair:var-dtf-param_in_0-PersistentData-bool-s/b.ghz",
+     "seen_in": 10,
+     "of": 10,
+     "families": 5
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/PersistentData/π/Paths",
+     "name": "n",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "pair:var-dtf-param_in_0-PersistentData-bool-s/b.ghz",
+     "seen_in": 10,
+     "of": 10,
+     "families": 5
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/PersistentData/π/Paths/i[*]",
+     "name": "Path",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32[]"
+     ],
+     "presence": "always",
+     "witness": "pair:var-dtf-param_in_0-PersistentData-bool-s/b.ghz",
+     "seen_in": 10,
+     "of": 10,
+     "families": 5
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/PersistentData/π/Paths/i[*]",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "pair:var-dtf-param_in_0-PersistentData-bool-s/b.ghz",
+     "seen_in": 10,
+     "of": 10,
+     "families": 5
+    },
+    {
+     "path": "obj/Parameters/out",
+     "name": "n",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz",
+     "seen_in": 279,
+     "of": 279,
+     "families": 72
+    }
+   ],
+   "children": [
+    {
+     "path": "obj/CustomValues",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+    },
+    {
+     "path": "obj/Nomen",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+    },
+    {
+     "path": "obj/Parameters",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+    },
+    {
+     "path": "obj/Parameters/in",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+    },
+    {
+     "path": "obj/Parameters/in/i[*]",
+     "multiplicity": "indexed",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/ColourOverride",
+     "multiplicity": "optional",
+     "witnessed_min": 0,
+     "witnessed_max": 1,
+     "witness": "pair:var-dtf-param_in_0-ColourOverride-rgb-s/b.ghz"
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/CustomValues",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Inputs",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Modifiers",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Nomen",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Outputs",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/PersistentData",
+     "multiplicity": "optional",
+     "witnessed_min": 0,
+     "witnessed_max": 1,
+     "witness": "pair:var-dtf-param_in_0-PersistentData-bool-s/b.ghz"
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/PersistentData/β[*]",
+     "multiplicity": "indexed",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "pair:var-dtf-param_in_0-PersistentData-bool-s/b.ghz"
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/PersistentData/π",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "pair:var-dtf-param_in_0-PersistentData-bool-s/b.ghz"
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/PersistentData/π/Paths",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "pair:var-dtf-param_in_0-PersistentData-bool-s/b.ghz"
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/PersistentData/π/Paths/i[*]",
+     "multiplicity": "indexed",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "pair:var-dtf-param_in_0-PersistentData-bool-s/b.ghz"
+    },
+    {
+     "path": "obj/Parameters/out",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+    }
+   ]
+  },
+  {
+   "type_id": "00000000-304f-4153-94ac-221a9195c40e",
+   "type_name": "Grasshopper2.Components.Standard.DataFromFile",
+   "kind": "data_from_file",
+   "effect_class": 2,
+   "build_instances": 359,
+   "build_files": 359,
+   "fields": [
+    {
+     "path": "blob",
+     "name": "kind",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz",
+     "seen_in": 359,
+     "of": 359,
+     "families": 100
+    },
+    {
+     "path": "blob",
+     "name": "name",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz",
+     "seen_in": 359,
+     "of": 359,
+     "families": 100
+    },
+    {
+     "path": "blob",
+     "name": "pId",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz",
+     "seen_in": 359,
+     "of": 359,
+     "families": 100
+    },
+    {
+     "path": "blob",
+     "name": "pName",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz",
+     "seen_in": 359,
+     "of": 359,
+     "families": 100
+    },
+    {
+     "path": "obj",
+     "name": "Activity",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dff-loaded-object-Activity-0/b.ghz",
+     "seen_in": 4,
+     "of": 359,
+     "families": 2
+    },
+    {
+     "path": "obj",
+     "name": "Display",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dff-loaded-object-Display-0/b.ghz",
+     "seen_in": 4,
+     "of": 359,
+     "families": 2
+    },
+    {
+     "path": "obj",
+     "name": "DisplayStyle",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dff-loaded-object-DisplayStyle-0/b.ghz",
+     "seen_in": 24,
+     "of": 359,
+     "families": 12
+    },
+    {
+     "path": "obj",
+     "name": "IconMode",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dff-loaded-object-IconMode-0/b.ghz",
+     "seen_in": 8,
+     "of": 359,
+     "families": 4
+    },
+    {
+     "path": "obj",
+     "name": "Relevance",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dff-loaded-object-Relevance-0/b.ghz",
+     "seen_in": 4,
+     "of": 359,
+     "families": 2
+    },
+    {
+     "path": "obj",
+     "name": "Selection",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dff-loaded-object-Selection-0/b.ghz",
+     "seen_in": 4,
+     "of": 359,
+     "families": 2
+    },
+    {
+     "path": "obj",
+     "name": "Threading",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz",
+     "seen_in": 359,
+     "of": 359,
+     "families": 100
+    },
+    {
+     "path": "obj",
+     "name": "UserName",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "gen:dff-loaded/dff-loaded.ghz",
+     "seen_in": 354,
+     "of": 359,
+     "families": 99
+    },
+    {
+     "path": "obj",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz",
+     "seen_in": 359,
+     "of": 359,
+     "families": 100
+    },
+    {
+     "path": "obj",
+     "name": "id",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz",
+     "seen_in": 359,
+     "of": 359,
+     "families": 100
+    },
+    {
+     "path": "obj/CustomValues",
+     "name": "ActiveSlot",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      2
+     ],
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "gen:dff-slot-a-active-b/dff-slot-a-active-b.ghz",
+     "seen_in": 16,
+     "of": 359,
+     "families": 12
+    },
+    {
+     "path": "obj/CustomValues",
+     "name": "Attr.Bounds",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      106
+     ],
+     "value_types": [
+      "Float32[]"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz",
+     "seen_in": 359,
+     "of": 359,
+     "families": 100
+    },
+    {
+     "path": "obj/CustomValues",
+     "name": "Attr.Pivot",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      102
+     ],
+     "value_types": [
+      "Float32[]"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz",
+     "seen_in": 359,
+     "of": 359,
+     "families": 100
+    },
+    {
+     "path": "obj/CustomValues",
+     "name": "AutoUpdate",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      1
+     ],
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dff-loaded-object-AutoUpdate-0/b.ghz",
+     "seen_in": 4,
+     "of": 359,
+     "families": 2
+    },
+    {
+     "path": "obj/CustomValues",
+     "name": "SlotA",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      10
+     ],
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "gen:dff-loaded/dff-loaded.ghz",
+     "seen_in": 350,
+     "of": 359,
+     "families": 91
+    },
+    {
+     "path": "obj/CustomValues",
+     "name": "SlotB",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      10
+     ],
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "gen:dff-slot-b-active-a/dff-slot-b-active-a.ghz",
+     "seen_in": 4,
+     "of": 359,
+     "families": 4
+    },
+    {
+     "path": "obj/CustomValues",
+     "name": "SlotC",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      10
+     ],
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "gen:dff-slot-c-active-a/dff-slot-c-active-a.ghz",
+     "seen_in": 4,
+     "of": 359,
+     "families": 4
+    },
+    {
+     "path": "obj/Nomen",
+     "name": "Chapter",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz",
+     "seen_in": 359,
+     "of": 359,
+     "families": 100
+    },
+    {
+     "path": "obj/Nomen",
+     "name": "Info",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz",
+     "seen_in": 359,
+     "of": 359,
+     "families": 100
+    },
+    {
+     "path": "obj/Nomen",
+     "name": "Name",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz",
+     "seen_in": 359,
+     "of": 359,
+     "families": 100
+    },
+    {
+     "path": "obj/Nomen",
+     "name": "Rank",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz",
+     "seen_in": 359,
+     "of": 359,
+     "families": 100
+    },
+    {
+     "path": "obj/Nomen",
+     "name": "Section",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz",
+     "seen_in": 359,
+     "of": 359,
+     "families": 100
+    },
+    {
+     "path": "obj/Nomen",
+     "name": "Slot",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz",
+     "seen_in": 359,
+     "of": 359,
+     "families": 100
+    },
+    {
+     "path": "obj/Nomen",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz",
+     "seen_in": 359,
+     "of": 359,
+     "families": 100
+    },
+    {
+     "path": "obj/Parameters",
+     "name": "MetaMixingBehaviour",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz",
+     "seen_in": 359,
+     "of": 359,
+     "families": 100
+    },
+    {
+     "path": "obj/Parameters",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz",
+     "seen_in": 359,
+     "of": 359,
+     "families": 100
+    },
+    {
+     "path": "obj/Parameters/in",
+     "name": "n",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz",
+     "seen_in": 359,
+     "of": 359,
+     "families": 100
+    },
+    {
+     "path": "obj/Parameters/out",
+     "name": "n",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz",
+     "seen_in": 359,
+     "of": 359,
+     "families": 100
+    },
+    {
+     "path": "obj/Parameters/out/i[*]",
+     "name": "Access",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "gen:dff-loaded/dff-loaded.ghz",
+     "seen_in": 253,
+     "of": 253,
+     "families": 64
+    },
+    {
+     "path": "obj/Parameters/out/i[*]",
+     "name": "AccessVariability",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "gen:dff-loaded/dff-loaded.ghz",
+     "seen_in": 253,
+     "of": 253,
+     "families": 64
+    },
+    {
+     "path": "obj/Parameters/out/i[*]",
+     "name": "Activity",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dff-loaded-param_out_0-Activity-0/b.ghz",
+     "seen_in": 2,
+     "of": 253,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/out/i[*]",
+     "name": "Display",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dff-loaded-param_out_0-Display-0/b.ghz",
+     "seen_in": 2,
+     "of": 253,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/out/i[*]",
+     "name": "DisplayStyle",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dff-loaded-param_out_0-DisplayStyle-0/b.ghz",
+     "seen_in": 12,
+     "of": 253,
+     "families": 6
+    },
+    {
+     "path": "obj/Parameters/out/i[*]",
+     "name": "ExpressionEnabled",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "always",
+     "witness": "gen:dff-loaded/dff-loaded.ghz",
+     "seen_in": 253,
+     "of": 253,
+     "families": 64
+    },
+    {
+     "path": "obj/Parameters/out/i[*]",
+     "name": "ExpressionText",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dff-loaded-param_out_0-ExpressionText-0/b.ghz",
+     "seen_in": 4,
+     "of": 253,
+     "families": 2
+    },
+    {
+     "path": "obj/Parameters/out/i[*]",
+     "name": "FallbackName",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "gen:dff-loaded/dff-loaded.ghz",
+     "seen_in": 251,
+     "of": 253,
+     "families": 64
+    },
+    {
+     "path": "obj/Parameters/out/i[*]",
+     "name": "Relevance",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dff-loaded-param_out_0-Relevance-0/b.ghz",
+     "seen_in": 2,
+     "of": 253,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/out/i[*]",
+     "name": "Requirement",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "gen:dff-loaded/dff-loaded.ghz",
+     "seen_in": 253,
+     "of": 253,
+     "families": 64
+    },
+    {
+     "path": "obj/Parameters/out/i[*]",
+     "name": "Selection",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dff-loaded-object-Selection-0/b.ghz",
+     "seen_in": 4,
+     "of": 253,
+     "families": 2
+    },
+    {
+     "path": "obj/Parameters/out/i[*]",
+     "name": "UserName",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dff-loaded-param_out_0-UserName-0/b.ghz",
+     "seen_in": 4,
+     "of": 253,
+     "families": 2
+    },
+    {
+     "path": "obj/Parameters/out/i[*]",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "gen:dff-loaded/dff-loaded.ghz",
+     "seen_in": 253,
+     "of": 253,
+     "families": 64
+    },
+    {
+     "path": "obj/Parameters/out/i[*]",
+     "name": "id",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "gen:dff-loaded/dff-loaded.ghz",
+     "seen_in": 253,
+     "of": 253,
+     "families": 64
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/ColourOverride",
+     "name": "Alpha",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Float32"
+     ],
+     "presence": "always",
+     "witness": "pair:var-dff-loaded-param_out_0-ColourOverride-rgb-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/ColourOverride",
+     "name": "Channel",
+     "indexed": true,
+     "channel": "store",
+     "value_types": [
+      "Float64"
+     ],
+     "presence": "always",
+     "witness": "pair:var-dff-loaded-param_out_0-ColourOverride-rgb-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/ColourOverride",
+     "name": "Space",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "pair:var-dff-loaded-param_out_0-ColourOverride-rgb-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/ColourOverride",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "pair:var-dff-loaded-param_out_0-ColourOverride-rgb-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Inputs",
+     "name": "Ids",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128[]"
+     ],
+     "presence": "always",
+     "witness": "gen:dff-loaded/dff-loaded.ghz",
+     "seen_in": 253,
+     "of": 253,
+     "families": 64
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Inputs",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "gen:dff-loaded/dff-loaded.ghz",
+     "seen_in": 253,
+     "of": 253,
+     "families": 64
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Modifiers",
+     "name": "Flatten",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dff-loaded-param_out_0-Modifiers-WithFlatten-s/b.ghz",
+     "seen_in": 2,
+     "of": 253,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Modifiers",
+     "name": "Graft",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dff-loaded-param_out_0-Modifiers-WithGrafting-s/b.ghz",
+     "seen_in": 2,
+     "of": 253,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Modifiers",
+     "name": "Increment",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dff-loaded-param_out_0-Modifiers-WithIncrement-s/b.ghz",
+     "seen_in": 2,
+     "of": 253,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Modifiers",
+     "name": "Randomise",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dff-loaded-param_out_0-Modifiers-WithRandomise-s/b.ghz",
+     "seen_in": 2,
+     "of": 253,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Modifiers",
+     "name": "RemoveEmptyTwigs",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dff-loaded-param_out_0-Modifiers-WithEmptyTwigRemoval-s/b.ghz",
+     "seen_in": 2,
+     "of": 253,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Modifiers",
+     "name": "RemoveInvalidItems",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dff-loaded-param_out_0-Modifiers-WithInvalidItemRemoval-s/b.ghz",
+     "seen_in": 2,
+     "of": 253,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Modifiers",
+     "name": "RemoveMetaData",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dff-loaded-param_out_0-Modifiers-WithMetaDataRemoval-s/b.ghz",
+     "seen_in": 2,
+     "of": 253,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Modifiers",
+     "name": "RemoveNullItems",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dff-loaded-param_out_0-Modifiers-WithNullItemRemoval-s/b.ghz",
+     "seen_in": 4,
+     "of": 253,
+     "families": 2
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Modifiers",
+     "name": "Renumber",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dff-loaded-param_out_0-Modifiers-WithRenumber-s/b.ghz",
+     "seen_in": 2,
+     "of": 253,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Modifiers",
+     "name": "Reverse",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dff-loaded-param_out_0-Modifiers-WithReverse-s/b.ghz",
+     "seen_in": 4,
+     "of": 253,
+     "families": 2
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Modifiers",
+     "name": "Simplify",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dff-loaded-param_out_0-Modifiers-WithSimplify-s/b.ghz",
+     "seen_in": 4,
+     "of": 253,
+     "families": 2
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Modifiers",
+     "name": "Sort",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dff-loaded-param_out_0-Modifiers-WithSorting-s/b.ghz",
+     "seen_in": 4,
+     "of": 253,
+     "families": 2
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Modifiers",
+     "name": "Trim",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-dff-loaded-param_out_0-Modifiers-WithTrimming-s/b.ghz",
+     "seen_in": 4,
+     "of": 253,
+     "families": 2
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Modifiers",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "gen:dff-loaded/dff-loaded.ghz",
+     "seen_in": 253,
+     "of": 253,
+     "families": 64
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Nomen",
+     "name": "Chapter",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "gen:dff-loaded/dff-loaded.ghz",
+     "seen_in": 253,
+     "of": 253,
+     "families": 64
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Nomen",
+     "name": "Info",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "gen:dff-loaded/dff-loaded.ghz",
+     "seen_in": 253,
+     "of": 253,
+     "families": 64
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Nomen",
+     "name": "Name",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "gen:dff-loaded/dff-loaded.ghz",
+     "seen_in": 253,
+     "of": 253,
+     "families": 64
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Nomen",
+     "name": "Rank",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "gen:dff-loaded/dff-loaded.ghz",
+     "seen_in": 253,
+     "of": 253,
+     "families": 64
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Nomen",
+     "name": "Section",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "gen:dff-loaded/dff-loaded.ghz",
+     "seen_in": 253,
+     "of": 253,
+     "families": 64
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Nomen",
+     "name": "Slot",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "gen:dff-loaded/dff-loaded.ghz",
+     "seen_in": 253,
+     "of": 253,
+     "families": 64
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Nomen",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "gen:dff-loaded/dff-loaded.ghz",
+     "seen_in": 253,
+     "of": 253,
+     "families": 64
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Outputs",
+     "name": "Ids",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128[]"
+     ],
+     "presence": "always",
+     "witness": "gen:dff-loaded/dff-loaded.ghz",
+     "seen_in": 253,
+     "of": 253,
+     "families": 64
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Outputs",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "gen:dff-loaded/dff-loaded.ghz",
+     "seen_in": 253,
+     "of": 253,
+     "families": 64
+    }
+   ],
+   "children": [
+    {
+     "path": "obj/CustomValues",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz"
+    },
+    {
+     "path": "obj/Nomen",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz"
+    },
+    {
+     "path": "obj/Parameters",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz"
+    },
+    {
+     "path": "obj/Parameters/in",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz"
+    },
+    {
+     "path": "obj/Parameters/out",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "census:Grasshopper2/00000000-304f-4153-94ac-221a9195c40e.ghz"
+    },
+    {
+     "path": "obj/Parameters/out/i[*]",
+     "multiplicity": "indexed",
+     "witnessed_min": 0,
+     "witnessed_max": 1,
+     "witness": "gen:dff-loaded/dff-loaded.ghz"
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/ColourOverride",
+     "multiplicity": "optional",
+     "witnessed_min": 0,
+     "witnessed_max": 1,
+     "witness": "pair:var-dff-loaded-param_out_0-ColourOverride-rgb-s/b.ghz"
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Inputs",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "gen:dff-loaded/dff-loaded.ghz"
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Modifiers",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "gen:dff-loaded/dff-loaded.ghz"
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Nomen",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "gen:dff-loaded/dff-loaded.ghz"
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Outputs",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "gen:dff-loaded/dff-loaded.ghz"
+    }
+   ]
+  },
+  {
+   "type_id": "00000000-704a-4f9b-84f7-9fe6e23eb8dc",
+   "type_name": "Grasshopper2.Parameters.Special.ImageSamplerObject",
+   "kind": "image",
+   "effect_class": 2,
+   "build_instances": 266,
+   "build_files": 266,
+   "fields": [
+    {
+     "path": "blob",
+     "name": "kind",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz",
+     "seen_in": 266,
+     "of": 266,
+     "families": 68
+    },
+    {
+     "path": "blob",
+     "name": "name",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz",
+     "seen_in": 266,
+     "of": 266,
+     "families": 68
+    },
+    {
+     "path": "blob",
+     "name": "pId",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz",
+     "seen_in": 266,
+     "of": 266,
+     "families": 68
+    },
+    {
+     "path": "blob",
+     "name": "pName",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz",
+     "seen_in": 266,
+     "of": 266,
+     "families": 68
+    },
+    {
+     "path": "obj",
+     "name": "Access",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz",
+     "seen_in": 266,
+     "of": 266,
+     "families": 68
+    },
+    {
+     "path": "obj",
+     "name": "AccessVariability",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz",
+     "seen_in": 266,
+     "of": 266,
+     "families": 68
+    },
+    {
+     "path": "obj",
+     "name": "Activity",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-image-object-Activity-0/b.ghz",
+     "seen_in": 2,
+     "of": 266,
+     "families": 1
+    },
+    {
+     "path": "obj",
+     "name": "Display",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz",
+     "seen_in": 264,
+     "of": 266,
+     "families": 68
+    },
+    {
+     "path": "obj",
+     "name": "DisplayStyle",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-image-object-DisplayStyle-0/b.ghz",
+     "seen_in": 12,
+     "of": 266,
+     "families": 6
+    },
+    {
+     "path": "obj",
+     "name": "ExpressionEnabled",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz",
+     "seen_in": 266,
+     "of": 266,
+     "families": 68
+    },
+    {
+     "path": "obj",
+     "name": "ExpressionText",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-image-object-ExpressionText-0/b.ghz",
+     "seen_in": 4,
+     "of": 266,
+     "families": 2
+    },
+    {
+     "path": "obj",
+     "name": "FallbackName",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-image-object-FallbackName-0/b.ghz",
+     "seen_in": 4,
+     "of": 266,
+     "families": 2
+    },
+    {
+     "path": "obj",
+     "name": "Relevance",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-image-object-Relevance-0/b.ghz",
+     "seen_in": 2,
+     "of": 266,
+     "families": 1
+    },
+    {
+     "path": "obj",
+     "name": "Requirement",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz",
+     "seen_in": 266,
+     "of": 266,
+     "families": 68
+    },
+    {
+     "path": "obj",
+     "name": "Selection",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-image-object-Selection-0/b.ghz",
+     "seen_in": 2,
+     "of": 266,
+     "families": 1
+    },
+    {
+     "path": "obj",
+     "name": "UserName",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "gen:image-file/image-file.ghz",
+     "seen_in": 263,
+     "of": 266,
+     "families": 67
+    },
+    {
+     "path": "obj",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz",
+     "seen_in": 266,
+     "of": 266,
+     "families": 68
+    },
+    {
+     "path": "obj",
+     "name": "id",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz",
+     "seen_in": 266,
+     "of": 266,
+     "families": 68
+    },
+    {
+     "path": "obj/ColourOverride",
+     "name": "Alpha",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Float32"
+     ],
+     "presence": "always",
+     "witness": "pair:var-image-object-ColourOverride-rgb-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/ColourOverride",
+     "name": "Channel",
+     "indexed": true,
+     "channel": "store",
+     "value_types": [
+      "Float64"
+     ],
+     "presence": "always",
+     "witness": "pair:var-image-object-ColourOverride-rgb-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/ColourOverride",
+     "name": "Space",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "pair:var-image-object-ColourOverride-rgb-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/ColourOverride",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "pair:var-image-object-ColourOverride-rgb-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/CustomValues",
+     "name": "Attr.Bounds",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      106
+     ],
+     "value_types": [
+      "Float32[]"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz",
+     "seen_in": 266,
+     "of": 266,
+     "families": 68
+    },
+    {
+     "path": "obj/CustomValues",
+     "name": "Attr.Pivot",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      102
+     ],
+     "value_types": [
+      "Float32[]"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz",
+     "seen_in": 266,
+     "of": 266,
+     "families": 68
+    },
+    {
+     "path": "obj/CustomValues",
+     "name": "Attr.Size",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      104
+     ],
+     "value_types": [
+      "Float32[]"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz",
+     "seen_in": 266,
+     "of": 266,
+     "families": 68
+    },
+    {
+     "path": "obj/CustomValues",
+     "name": "BoundaryX",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      2
+     ],
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-image-object-BoundaryX-0/b.ghz",
+     "seen_in": 6,
+     "of": 266,
+     "families": 3
+    },
+    {
+     "path": "obj/CustomValues",
+     "name": "BoundaryY",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      2
+     ],
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-image-object-BoundaryY-0/b.ghz",
+     "seen_in": 6,
+     "of": 266,
+     "families": 3
+    },
+    {
+     "path": "obj/CustomValues",
+     "name": "DomainX0",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      4
+     ],
+     "value_types": [
+      "Float64"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-image-object-DomainX-s/b.ghz",
+     "seen_in": 2,
+     "of": 266,
+     "families": 1
+    },
+    {
+     "path": "obj/CustomValues",
+     "name": "DomainX1",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      4
+     ],
+     "value_types": [
+      "Float64"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-image-object-DomainX-s/b.ghz",
+     "seen_in": 2,
+     "of": 266,
+     "families": 1
+    },
+    {
+     "path": "obj/CustomValues",
+     "name": "DomainY0",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      4
+     ],
+     "value_types": [
+      "Float64"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-image-object-DomainY-s/b.ghz",
+     "seen_in": 2,
+     "of": 266,
+     "families": 1
+    },
+    {
+     "path": "obj/CustomValues",
+     "name": "DomainY1",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      4
+     ],
+     "value_types": [
+      "Float64"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-image-object-DomainY-s/b.ghz",
+     "seen_in": 2,
+     "of": 266,
+     "families": 1
+    },
+    {
+     "path": "obj/CustomValues",
+     "name": "FilterRadius",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      4
+     ],
+     "value_types": [
+      "Float64"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-image-object-FilterRadius-0/b.ghz",
+     "seen_in": 2,
+     "of": 266,
+     "families": 1
+    },
+    {
+     "path": "obj/CustomValues",
+     "name": "FilterType",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      2
+     ],
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-image-object-FilterType-0/b.ghz",
+     "seen_in": 8,
+     "of": 266,
+     "families": 4
+    },
+    {
+     "path": "obj/CustomValues",
+     "name": "ImageUri",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      10
+     ],
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz",
+     "seen_in": 264,
+     "of": 266,
+     "families": 68
+    },
+    {
+     "path": "obj/CustomValues",
+     "name": "Output",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      2
+     ],
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-image-object-Output-0/b.ghz",
+     "seen_in": 18,
+     "of": 266,
+     "families": 9
+    },
+    {
+     "path": "obj/Inputs",
+     "name": "Ids",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128[]"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz",
+     "seen_in": 266,
+     "of": 266,
+     "families": 68
+    },
+    {
+     "path": "obj/Inputs",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz",
+     "seen_in": 266,
+     "of": 266,
+     "families": 68
+    },
+    {
+     "path": "obj/Modifiers",
+     "name": "Flatten",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-image-object-Modifiers-WithFlatten-s/b.ghz",
+     "seen_in": 2,
+     "of": 266,
+     "families": 1
+    },
+    {
+     "path": "obj/Modifiers",
+     "name": "Graft",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-image-object-Modifiers-WithGrafting-s/b.ghz",
+     "seen_in": 2,
+     "of": 266,
+     "families": 1
+    },
+    {
+     "path": "obj/Modifiers",
+     "name": "Increment",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-image-object-Modifiers-WithIncrement-s/b.ghz",
+     "seen_in": 2,
+     "of": 266,
+     "families": 1
+    },
+    {
+     "path": "obj/Modifiers",
+     "name": "Randomise",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-image-object-Modifiers-WithRandomise-s/b.ghz",
+     "seen_in": 2,
+     "of": 266,
+     "families": 1
+    },
+    {
+     "path": "obj/Modifiers",
+     "name": "RemoveEmptyTwigs",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-image-object-Modifiers-WithEmptyTwigRemoval-s/b.ghz",
+     "seen_in": 2,
+     "of": 266,
+     "families": 1
+    },
+    {
+     "path": "obj/Modifiers",
+     "name": "RemoveInvalidItems",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-image-object-Modifiers-WithInvalidItemRemoval-s/b.ghz",
+     "seen_in": 2,
+     "of": 266,
+     "families": 1
+    },
+    {
+     "path": "obj/Modifiers",
+     "name": "RemoveMetaData",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-image-object-Modifiers-WithMetaDataRemoval-s/b.ghz",
+     "seen_in": 2,
+     "of": 266,
+     "families": 1
+    },
+    {
+     "path": "obj/Modifiers",
+     "name": "RemoveNullItems",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-image-object-Modifiers-WithNullItemRemoval-s/b.ghz",
+     "seen_in": 4,
+     "of": 266,
+     "families": 2
+    },
+    {
+     "path": "obj/Modifiers",
+     "name": "Renumber",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-image-object-Modifiers-WithRenumber-s/b.ghz",
+     "seen_in": 2,
+     "of": 266,
+     "families": 1
+    },
+    {
+     "path": "obj/Modifiers",
+     "name": "Reverse",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-image-object-Modifiers-WithReverse-s/b.ghz",
+     "seen_in": 4,
+     "of": 266,
+     "families": 2
+    },
+    {
+     "path": "obj/Modifiers",
+     "name": "Simplify",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-image-object-Modifiers-WithSimplify-s/b.ghz",
+     "seen_in": 4,
+     "of": 266,
+     "families": 2
+    },
+    {
+     "path": "obj/Modifiers",
+     "name": "Sort",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-image-object-Modifiers-WithSorting-s/b.ghz",
+     "seen_in": 4,
+     "of": 266,
+     "families": 2
+    },
+    {
+     "path": "obj/Modifiers",
+     "name": "Trim",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-image-object-Modifiers-WithTrimming-s/b.ghz",
+     "seen_in": 4,
+     "of": 266,
+     "families": 2
+    },
+    {
+     "path": "obj/Modifiers",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz",
+     "seen_in": 266,
+     "of": 266,
+     "families": 68
+    },
+    {
+     "path": "obj/Nomen",
+     "name": "Chapter",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz",
+     "seen_in": 266,
+     "of": 266,
+     "families": 68
+    },
+    {
+     "path": "obj/Nomen",
+     "name": "Info",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz",
+     "seen_in": 266,
+     "of": 266,
+     "families": 68
+    },
+    {
+     "path": "obj/Nomen",
+     "name": "Name",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz",
+     "seen_in": 266,
+     "of": 266,
+     "families": 68
+    },
+    {
+     "path": "obj/Nomen",
+     "name": "Rank",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz",
+     "seen_in": 266,
+     "of": 266,
+     "families": 68
+    },
+    {
+     "path": "obj/Nomen",
+     "name": "Section",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz",
+     "seen_in": 266,
+     "of": 266,
+     "families": 68
+    },
+    {
+     "path": "obj/Nomen",
+     "name": "Slot",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz",
+     "seen_in": 266,
+     "of": 266,
+     "families": 68
+    },
+    {
+     "path": "obj/Nomen",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz",
+     "seen_in": 266,
+     "of": 266,
+     "families": 68
+    },
+    {
+     "path": "obj/Outputs",
+     "name": "Ids",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128[]"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz",
+     "seen_in": 266,
+     "of": 266,
+     "families": 68
+    },
+    {
+     "path": "obj/Outputs",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz",
+     "seen_in": 266,
+     "of": 266,
+     "families": 68
+    }
+   ],
+   "children": [
+    {
+     "path": "obj/ColourOverride",
+     "multiplicity": "optional",
+     "witnessed_min": 0,
+     "witnessed_max": 1,
+     "witness": "pair:var-image-object-ColourOverride-rgb-s/b.ghz"
+    },
+    {
+     "path": "obj/CustomValues",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz"
+    },
+    {
+     "path": "obj/Inputs",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz"
+    },
+    {
+     "path": "obj/Modifiers",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz"
+    },
+    {
+     "path": "obj/Nomen",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz"
+    },
+    {
+     "path": "obj/Outputs",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "census:Grasshopper2/00000000-704a-4f9b-84f7-9fe6e23eb8dc.ghz"
+    }
+   ]
+  },
+  {
+   "type_id": "00000000-5b8c-4ffa-b0d9-38e86ca1f51d",
+   "type_name": "Grasshopper2.Components.Standard.Cluster",
+   "kind": "cluster",
+   "effect_class": 1,
+   "build_instances": 437,
+   "build_files": 431,
+   "fields": [
+    {
+     "path": "blob",
+     "name": "kind",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz",
+     "seen_in": 437,
+     "of": 437,
+     "families": 121
+    },
+    {
+     "path": "blob",
+     "name": "name",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz",
+     "seen_in": 437,
+     "of": 437,
+     "families": 121
+    },
+    {
+     "path": "blob",
+     "name": "pId",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz",
+     "seen_in": 437,
+     "of": 437,
+     "families": 121
+    },
+    {
+     "path": "blob",
+     "name": "pName",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz",
+     "seen_in": 437,
+     "of": 437,
+     "families": 121
+    },
+    {
+     "path": "obj",
+     "name": "Activity",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-object-Activity-0/b.ghz",
+     "seen_in": 2,
+     "of": 437,
+     "families": 1
+    },
+    {
+     "path": "obj",
+     "name": "Display",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-object-Display-0/b.ghz",
+     "seen_in": 7,
+     "of": 437,
+     "families": 6
+    },
+    {
+     "path": "obj",
+     "name": "DisplayStyle",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-object-DisplayStyle-0/b.ghz",
+     "seen_in": 12,
+     "of": 437,
+     "families": 6
+    },
+    {
+     "path": "obj",
+     "name": "IconMode",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-object-IconMode-0/b.ghz",
+     "seen_in": 4,
+     "of": 437,
+     "families": 2
+    },
+    {
+     "path": "obj",
+     "name": "InnerDocumentHash",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz",
+     "seen_in": 437,
+     "of": 437,
+     "families": 121
+    },
+    {
+     "path": "obj",
+     "name": "Relevance",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-object-Relevance-0/b.ghz",
+     "seen_in": 2,
+     "of": 437,
+     "families": 1
+    },
+    {
+     "path": "obj",
+     "name": "Selection",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-object-Selection-0/b.ghz",
+     "seen_in": 2,
+     "of": 437,
+     "families": 1
+    },
+    {
+     "path": "obj",
+     "name": "Threading",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz",
+     "seen_in": 437,
+     "of": 437,
+     "families": 121
+    },
+    {
+     "path": "obj",
+     "name": "UserName",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "gen:bindings/bindings.ghz",
+     "seen_in": 429,
+     "of": 437,
+     "families": 115
+    },
+    {
+     "path": "obj",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz",
+     "seen_in": 437,
+     "of": 437,
+     "families": 121
+    },
+    {
+     "path": "obj",
+     "name": "id",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz",
+     "seen_in": 437,
+     "of": 437,
+     "families": 121
+    },
+    {
+     "path": "obj/CustomValues",
+     "name": "Attr.Bounds",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      106
+     ],
+     "value_types": [
+      "Float32[]"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz",
+     "seen_in": 437,
+     "of": 437,
+     "families": 121
+    },
+    {
+     "path": "obj/CustomValues",
+     "name": "Attr.Pivot",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      102
+     ],
+     "value_types": [
+      "Float32[]"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz",
+     "seen_in": 437,
+     "of": 437,
+     "families": 121
+    },
+    {
+     "path": "obj/CustomValues",
+     "name": "CreatedAt",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      12
+     ],
+     "value_types": [
+      "DateTime64"
+     ],
+     "presence": "optional",
+     "witness": "gen:bindings/bindings.ghz",
+     "seen_in": 436,
+     "of": 437,
+     "families": 120
+    },
+    {
+     "path": "obj/CustomValues",
+     "name": "CreatedBy",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      10
+     ],
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "gen:bindings/bindings.ghz",
+     "seen_in": 436,
+     "of": 437,
+     "families": 120
+    },
+    {
+     "path": "obj/CustomValues",
+     "name": "LoopSolution",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      1
+     ],
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-object-LoopSolution-0/b.ghz",
+     "seen_in": 3,
+     "of": 437,
+     "families": 2
+    },
+    {
+     "path": "obj/CustomValues",
+     "name": "ModifiedAt",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      12
+     ],
+     "value_types": [
+      "DateTime64"
+     ],
+     "presence": "optional",
+     "witness": "shipped:ColourFromHsp.ghz/ColourFromHsp.ghz",
+     "seen_in": 6,
+     "of": 437,
+     "families": 6
+    },
+    {
+     "path": "obj/CustomValues",
+     "name": "ModifiedBy",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      10
+     ],
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "shipped:ColourFromHsp.ghz/ColourFromHsp.ghz",
+     "seen_in": 6,
+     "of": 437,
+     "families": 6
+    },
+    {
+     "path": "obj/CustomValues",
+     "name": "RelayMessages",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      1
+     ],
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-object-RelayMessages-0/b.ghz",
+     "seen_in": 2,
+     "of": 437,
+     "families": 1
+    },
+    {
+     "path": "obj/Nomen",
+     "name": "Chapter",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz",
+     "seen_in": 437,
+     "of": 437,
+     "families": 121
+    },
+    {
+     "path": "obj/Nomen",
+     "name": "Info",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz",
+     "seen_in": 437,
+     "of": 437,
+     "families": 121
+    },
+    {
+     "path": "obj/Nomen",
+     "name": "Name",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz",
+     "seen_in": 437,
+     "of": 437,
+     "families": 121
+    },
+    {
+     "path": "obj/Nomen",
+     "name": "Rank",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz",
+     "seen_in": 437,
+     "of": 437,
+     "families": 121
+    },
+    {
+     "path": "obj/Nomen",
+     "name": "Section",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz",
+     "seen_in": 437,
+     "of": 437,
+     "families": 121
+    },
+    {
+     "path": "obj/Nomen",
+     "name": "Slot",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz",
+     "seen_in": 437,
+     "of": 437,
+     "families": 121
+    },
+    {
+     "path": "obj/Nomen",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz",
+     "seen_in": 437,
+     "of": 437,
+     "families": 121
+    },
+    {
+     "path": "obj/Parameters",
+     "name": "MetaMixingBehaviour",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz",
+     "seen_in": 437,
+     "of": 437,
+     "families": 121
+    },
+    {
+     "path": "obj/Parameters",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz",
+     "seen_in": 437,
+     "of": 437,
+     "families": 121
+    },
+    {
+     "path": "obj/Parameters/in",
+     "name": "n",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz",
+     "seen_in": 437,
+     "of": 437,
+     "families": 121
+    },
+    {
+     "path": "obj/Parameters/in/i[*]",
+     "name": "Access",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "gen:cluster-boundary/cluster-boundary.ghz",
+     "seen_in": 435,
+     "of": 435,
+     "families": 118
+    },
+    {
+     "path": "obj/Parameters/in/i[*]",
+     "name": "AccessVariability",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "gen:cluster-boundary/cluster-boundary.ghz",
+     "seen_in": 435,
+     "of": 435,
+     "families": 118
+    },
+    {
+     "path": "obj/Parameters/in/i[*]",
+     "name": "Activity",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-param_in_0-Activity-0/b.ghz",
+     "seen_in": 2,
+     "of": 435,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/in/i[*]",
+     "name": "Display",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-param_in_0-Display-0/b.ghz",
+     "seen_in": 2,
+     "of": 435,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/in/i[*]",
+     "name": "DisplayStyle",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-param_in_0-DisplayStyle-0/b.ghz",
+     "seen_in": 12,
+     "of": 435,
+     "families": 6
+    },
+    {
+     "path": "obj/Parameters/in/i[*]",
+     "name": "ExpressionEnabled",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "always",
+     "witness": "gen:cluster-boundary/cluster-boundary.ghz",
+     "seen_in": 435,
+     "of": 435,
+     "families": 118
+    },
+    {
+     "path": "obj/Parameters/in/i[*]",
+     "name": "ExpressionText",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-param_in_0-ExpressionText-0/b.ghz",
+     "seen_in": 4,
+     "of": 435,
+     "families": 2
+    },
+    {
+     "path": "obj/Parameters/in/i[*]",
+     "name": "FallbackName",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "gen:cluster-boundary/cluster-boundary.ghz",
+     "seen_in": 432,
+     "of": 435,
+     "families": 118
+    },
+    {
+     "path": "obj/Parameters/in/i[*]",
+     "name": "Relevance",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-param_in_0-Relevance-0/b.ghz",
+     "seen_in": 2,
+     "of": 435,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/in/i[*]",
+     "name": "Requirement",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "gen:cluster-boundary/cluster-boundary.ghz",
+     "seen_in": 435,
+     "of": 435,
+     "families": 118
+    },
+    {
+     "path": "obj/Parameters/in/i[*]",
+     "name": "Selection",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-object-Selection-0/b.ghz",
+     "seen_in": 4,
+     "of": 435,
+     "families": 2
+    },
+    {
+     "path": "obj/Parameters/in/i[*]",
+     "name": "UserName",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-param_in_0-UserName-0/b.ghz",
+     "seen_in": 5,
+     "of": 435,
+     "families": 3
+    },
+    {
+     "path": "obj/Parameters/in/i[*]",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "gen:cluster-boundary/cluster-boundary.ghz",
+     "seen_in": 435,
+     "of": 435,
+     "families": 118
+    },
+    {
+     "path": "obj/Parameters/in/i[*]",
+     "name": "id",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "gen:cluster-boundary/cluster-boundary.ghz",
+     "seen_in": 435,
+     "of": 435,
+     "families": 118
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/ColourOverride",
+     "name": "Alpha",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Float32"
+     ],
+     "presence": "always",
+     "witness": "pair:var-cluster-param_in_0-ColourOverride-rgb-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/ColourOverride",
+     "name": "Channel",
+     "indexed": true,
+     "channel": "store",
+     "value_types": [
+      "Float64"
+     ],
+     "presence": "always",
+     "witness": "pair:var-cluster-param_in_0-ColourOverride-rgb-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/ColourOverride",
+     "name": "Space",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "pair:var-cluster-param_in_0-ColourOverride-rgb-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/ColourOverride",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "pair:var-cluster-param_in_0-ColourOverride-rgb-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/CustomValues",
+     "name": "Attr.Bounds",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      106
+     ],
+     "value_types": [
+      "Float32[]"
+     ],
+     "presence": "optional",
+     "witness": "gen:cluster-boundary/cluster-boundary.ghz",
+     "seen_in": 434,
+     "of": 435,
+     "families": 118
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/CustomValues",
+     "name": "LoopAccess",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      2
+     ],
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "shipped:LoopRepeatPin.ghz/LoopRepeatPin.ghz",
+     "seen_in": 1,
+     "of": 435,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/CustomValues",
+     "name": "__cluster",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      11
+     ],
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "gen:cluster-boundary/cluster-boundary.ghz",
+     "seen_in": 435,
+     "of": 435,
+     "families": 118
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Inputs",
+     "name": "Ids",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128[]"
+     ],
+     "presence": "always",
+     "witness": "gen:cluster-boundary/cluster-boundary.ghz",
+     "seen_in": 435,
+     "of": 435,
+     "families": 118
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Inputs",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "gen:cluster-boundary/cluster-boundary.ghz",
+     "seen_in": 435,
+     "of": 435,
+     "families": 118
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Modifiers",
+     "name": "Flatten",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-param_in_0-Modifiers-WithFlatten-s/b.ghz",
+     "seen_in": 2,
+     "of": 435,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Modifiers",
+     "name": "Graft",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-param_in_0-Modifiers-WithGrafting-s/b.ghz",
+     "seen_in": 2,
+     "of": 435,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Modifiers",
+     "name": "Increment",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-param_in_0-Modifiers-WithIncrement-s/b.ghz",
+     "seen_in": 2,
+     "of": 435,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Modifiers",
+     "name": "Randomise",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-param_in_0-Modifiers-WithRandomise-s/b.ghz",
+     "seen_in": 2,
+     "of": 435,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Modifiers",
+     "name": "RemoveEmptyTwigs",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-param_in_0-Modifiers-WithEmptyTwigRemoval-s/b.ghz",
+     "seen_in": 2,
+     "of": 435,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Modifiers",
+     "name": "RemoveInvalidItems",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-param_in_0-Modifiers-WithInvalidItemRemoval-s/b.ghz",
+     "seen_in": 2,
+     "of": 435,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Modifiers",
+     "name": "RemoveMetaData",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-param_in_0-Modifiers-WithMetaDataRemoval-s/b.ghz",
+     "seen_in": 2,
+     "of": 435,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Modifiers",
+     "name": "RemoveNullItems",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-param_in_0-Modifiers-WithNullItemRemoval-s/b.ghz",
+     "seen_in": 4,
+     "of": 435,
+     "families": 2
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Modifiers",
+     "name": "Renumber",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-param_in_0-Modifiers-WithRenumber-s/b.ghz",
+     "seen_in": 2,
+     "of": 435,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Modifiers",
+     "name": "Reverse",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-param_in_0-Modifiers-WithReverse-s/b.ghz",
+     "seen_in": 4,
+     "of": 435,
+     "families": 2
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Modifiers",
+     "name": "Simplify",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-param_in_0-Modifiers-WithSimplify-s/b.ghz",
+     "seen_in": 4,
+     "of": 435,
+     "families": 2
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Modifiers",
+     "name": "Sort",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-param_in_0-Modifiers-WithSorting-s/b.ghz",
+     "seen_in": 4,
+     "of": 435,
+     "families": 2
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Modifiers",
+     "name": "Trim",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-param_in_0-Modifiers-WithTrimming-s/b.ghz",
+     "seen_in": 4,
+     "of": 435,
+     "families": 2
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Modifiers",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "gen:cluster-boundary/cluster-boundary.ghz",
+     "seen_in": 435,
+     "of": 435,
+     "families": 118
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Nomen",
+     "name": "Chapter",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "gen:cluster-boundary/cluster-boundary.ghz",
+     "seen_in": 435,
+     "of": 435,
+     "families": 118
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Nomen",
+     "name": "Info",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "gen:cluster-boundary/cluster-boundary.ghz",
+     "seen_in": 435,
+     "of": 435,
+     "families": 118
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Nomen",
+     "name": "Name",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "gen:cluster-boundary/cluster-boundary.ghz",
+     "seen_in": 435,
+     "of": 435,
+     "families": 118
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Nomen",
+     "name": "Rank",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "gen:cluster-boundary/cluster-boundary.ghz",
+     "seen_in": 435,
+     "of": 435,
+     "families": 118
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Nomen",
+     "name": "Section",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "gen:cluster-boundary/cluster-boundary.ghz",
+     "seen_in": 435,
+     "of": 435,
+     "families": 118
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Nomen",
+     "name": "Slot",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "gen:cluster-boundary/cluster-boundary.ghz",
+     "seen_in": 435,
+     "of": 435,
+     "families": 118
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Nomen",
+     "name": "SortKey",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "gen:cluster-boundary/cluster-boundary.ghz",
+     "seen_in": 435,
+     "of": 435,
+     "families": 118
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Nomen",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "gen:cluster-boundary/cluster-boundary.ghz",
+     "seen_in": 435,
+     "of": 435,
+     "families": 118
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Outputs",
+     "name": "Ids",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128[]"
+     ],
+     "presence": "always",
+     "witness": "gen:cluster-boundary/cluster-boundary.ghz",
+     "seen_in": 435,
+     "of": 435,
+     "families": 118
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Outputs",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "gen:cluster-boundary/cluster-boundary.ghz",
+     "seen_in": 435,
+     "of": 435,
+     "families": 118
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/PersistentData",
+     "name": "τ",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "pair:var-cluster-param_in_0-PersistentData-int-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/PersistentData/β[*]",
+     "name": "ι",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32[]"
+     ],
+     "presence": "always",
+     "witness": "pair:var-cluster-param_in_0-PersistentData-int-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/PersistentData/β[*]",
+     "name": "λκ",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "pair:var-cluster-param_in_0-PersistentData-int-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/PersistentData/β[*]",
+     "name": "τ",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "pair:var-cluster-param_in_0-PersistentData-int-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/PersistentData/π",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "pair:var-cluster-param_in_0-PersistentData-int-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/PersistentData/π/Paths",
+     "name": "n",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "pair:var-cluster-param_in_0-PersistentData-int-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/PersistentData/π/Paths/i[*]",
+     "name": "Path",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32[]"
+     ],
+     "presence": "always",
+     "witness": "pair:var-cluster-param_in_0-PersistentData-int-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/PersistentData/π/Paths/i[*]",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "pair:var-cluster-param_in_0-PersistentData-int-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/out",
+     "name": "n",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz",
+     "seen_in": 437,
+     "of": 437,
+     "families": 121
+    },
+    {
+     "path": "obj/Parameters/out/i[*]",
+     "name": "Access",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "gen:bindings/bindings.ghz",
+     "seen_in": 436,
+     "of": 436,
+     "families": 120
+    },
+    {
+     "path": "obj/Parameters/out/i[*]",
+     "name": "AccessVariability",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "gen:bindings/bindings.ghz",
+     "seen_in": 436,
+     "of": 436,
+     "families": 120
+    },
+    {
+     "path": "obj/Parameters/out/i[*]",
+     "name": "Activity",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-param_out_0-Activity-0/b.ghz",
+     "seen_in": 2,
+     "of": 436,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/out/i[*]",
+     "name": "Display",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-param_out_0-Display-0/b.ghz",
+     "seen_in": 2,
+     "of": 436,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/out/i[*]",
+     "name": "DisplayStyle",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-param_out_0-DisplayStyle-0/b.ghz",
+     "seen_in": 12,
+     "of": 436,
+     "families": 6
+    },
+    {
+     "path": "obj/Parameters/out/i[*]",
+     "name": "ExpressionEnabled",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "always",
+     "witness": "gen:bindings/bindings.ghz",
+     "seen_in": 436,
+     "of": 436,
+     "families": 120
+    },
+    {
+     "path": "obj/Parameters/out/i[*]",
+     "name": "ExpressionText",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-param_out_0-ExpressionText-0/b.ghz",
+     "seen_in": 4,
+     "of": 436,
+     "families": 2
+    },
+    {
+     "path": "obj/Parameters/out/i[*]",
+     "name": "FallbackName",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "gen:bindings/bindings.ghz",
+     "seen_in": 432,
+     "of": 436,
+     "families": 120
+    },
+    {
+     "path": "obj/Parameters/out/i[*]",
+     "name": "Relevance",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-param_out_0-Relevance-0/b.ghz",
+     "seen_in": 2,
+     "of": 436,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/out/i[*]",
+     "name": "Requirement",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "gen:bindings/bindings.ghz",
+     "seen_in": 436,
+     "of": 436,
+     "families": 120
+    },
+    {
+     "path": "obj/Parameters/out/i[*]",
+     "name": "Selection",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-object-Selection-0/b.ghz",
+     "seen_in": 4,
+     "of": 436,
+     "families": 2
+    },
+    {
+     "path": "obj/Parameters/out/i[*]",
+     "name": "UserName",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-param_out_0-UserName-0/b.ghz",
+     "seen_in": 5,
+     "of": 436,
+     "families": 3
+    },
+    {
+     "path": "obj/Parameters/out/i[*]",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "gen:bindings/bindings.ghz",
+     "seen_in": 436,
+     "of": 436,
+     "families": 120
+    },
+    {
+     "path": "obj/Parameters/out/i[*]",
+     "name": "id",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "gen:bindings/bindings.ghz",
+     "seen_in": 436,
+     "of": 436,
+     "families": 120
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/ColourOverride",
+     "name": "Alpha",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Float32"
+     ],
+     "presence": "always",
+     "witness": "pair:var-cluster-param_out_0-ColourOverride-rgb-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/ColourOverride",
+     "name": "Channel",
+     "indexed": true,
+     "channel": "store",
+     "value_types": [
+      "Float64"
+     ],
+     "presence": "always",
+     "witness": "pair:var-cluster-param_out_0-ColourOverride-rgb-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/ColourOverride",
+     "name": "Space",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "pair:var-cluster-param_out_0-ColourOverride-rgb-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/ColourOverride",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "pair:var-cluster-param_out_0-ColourOverride-rgb-s/b.ghz",
+     "seen_in": 2,
+     "of": 2,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/CustomValues",
+     "name": "Attr.Bounds",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      106
+     ],
+     "value_types": [
+      "Float32[]"
+     ],
+     "presence": "optional",
+     "witness": "gen:bindings/bindings.ghz",
+     "seen_in": 434,
+     "of": 436,
+     "families": 120
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/CustomValues",
+     "name": "LoopCycle",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      2
+     ],
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "shipped:LoopRepeatPin.ghz/LoopRepeatPin.ghz",
+     "seen_in": 1,
+     "of": 436,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/CustomValues",
+     "name": "__cluster",
+     "indexed": false,
+     "channel": "keyed-bag",
+     "typ": [
+      11
+     ],
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "gen:bindings/bindings.ghz",
+     "seen_in": 436,
+     "of": 436,
+     "families": 120
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Inputs",
+     "name": "Ids",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128[]"
+     ],
+     "presence": "always",
+     "witness": "gen:bindings/bindings.ghz",
+     "seen_in": 436,
+     "of": 436,
+     "families": 120
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Inputs",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "gen:bindings/bindings.ghz",
+     "seen_in": 436,
+     "of": 436,
+     "families": 120
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Modifiers",
+     "name": "Flatten",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-param_out_0-Modifiers-WithFlatten-s/b.ghz",
+     "seen_in": 2,
+     "of": 436,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Modifiers",
+     "name": "Graft",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-param_out_0-Modifiers-WithGrafting-s/b.ghz",
+     "seen_in": 2,
+     "of": 436,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Modifiers",
+     "name": "Increment",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-param_out_0-Modifiers-WithIncrement-s/b.ghz",
+     "seen_in": 2,
+     "of": 436,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Modifiers",
+     "name": "Randomise",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-param_out_0-Modifiers-WithRandomise-s/b.ghz",
+     "seen_in": 2,
+     "of": 436,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Modifiers",
+     "name": "RemoveEmptyTwigs",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-param_out_0-Modifiers-WithEmptyTwigRemoval-s/b.ghz",
+     "seen_in": 2,
+     "of": 436,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Modifiers",
+     "name": "RemoveInvalidItems",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-param_out_0-Modifiers-WithInvalidItemRemoval-s/b.ghz",
+     "seen_in": 2,
+     "of": 436,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Modifiers",
+     "name": "RemoveMetaData",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-param_out_0-Modifiers-WithMetaDataRemoval-s/b.ghz",
+     "seen_in": 2,
+     "of": 436,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Modifiers",
+     "name": "RemoveNullItems",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-param_out_0-Modifiers-WithNullItemRemoval-s/b.ghz",
+     "seen_in": 4,
+     "of": 436,
+     "families": 2
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Modifiers",
+     "name": "Renumber",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-param_out_0-Modifiers-WithRenumber-s/b.ghz",
+     "seen_in": 2,
+     "of": 436,
+     "families": 1
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Modifiers",
+     "name": "Reverse",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-param_out_0-Modifiers-WithReverse-s/b.ghz",
+     "seen_in": 4,
+     "of": 436,
+     "families": 2
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Modifiers",
+     "name": "Simplify",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-param_out_0-Modifiers-WithSimplify-s/b.ghz",
+     "seen_in": 4,
+     "of": 436,
+     "families": 2
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Modifiers",
+     "name": "Sort",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Boolean"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-param_out_0-Modifiers-WithSorting-s/b.ghz",
+     "seen_in": 4,
+     "of": 436,
+     "families": 2
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Modifiers",
+     "name": "Trim",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "pair:var-cluster-param_out_0-Modifiers-WithTrimming-s/b.ghz",
+     "seen_in": 4,
+     "of": 436,
+     "families": 2
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Modifiers",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "gen:bindings/bindings.ghz",
+     "seen_in": 436,
+     "of": 436,
+     "families": 120
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Nomen",
+     "name": "Chapter",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "gen:bindings/bindings.ghz",
+     "seen_in": 436,
+     "of": 436,
+     "families": 120
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Nomen",
+     "name": "Info",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "gen:bindings/bindings.ghz",
+     "seen_in": 436,
+     "of": 436,
+     "families": 120
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Nomen",
+     "name": "Name",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "gen:bindings/bindings.ghz",
+     "seen_in": 436,
+     "of": 436,
+     "families": 120
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Nomen",
+     "name": "Rank",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "gen:bindings/bindings.ghz",
+     "seen_in": 436,
+     "of": 436,
+     "families": 120
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Nomen",
+     "name": "Section",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "gen:bindings/bindings.ghz",
+     "seen_in": 436,
+     "of": 436,
+     "families": 120
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Nomen",
+     "name": "Slot",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "gen:bindings/bindings.ghz",
+     "seen_in": 436,
+     "of": 436,
+     "families": 120
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Nomen",
+     "name": "SortKey",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "gen:bindings/bindings.ghz",
+     "seen_in": 431,
+     "of": 436,
+     "families": 115
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Nomen",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "gen:bindings/bindings.ghz",
+     "seen_in": 436,
+     "of": 436,
+     "families": 120
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Outputs",
+     "name": "Ids",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128[]"
+     ],
+     "presence": "always",
+     "witness": "gen:bindings/bindings.ghz",
+     "seen_in": 436,
+     "of": 436,
+     "families": 120
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Outputs",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "gen:bindings/bindings.ghz",
+     "seen_in": 436,
+     "of": 436,
+     "families": 120
+    },
+    {
+     "path": "obj/Pins",
+     "name": "AboveGuids",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128[]"
+     ],
+     "presence": "optional",
+     "witness": "shipped:LoopRepeatPin.ghz/LoopRepeatPin.ghz",
+     "seen_in": 1,
+     "of": 437,
+     "families": 1
+    },
+    {
+     "path": "obj/Pins",
+     "name": "AboveTypes",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128[]"
+     ],
+     "presence": "optional",
+     "witness": "shipped:LoopRepeatPin.ghz/LoopRepeatPin.ghz",
+     "seen_in": 1,
+     "of": 437,
+     "families": 1
+    }
+   ],
+   "children": [
+    {
+     "path": "obj/CustomValues",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz"
+    },
+    {
+     "path": "obj/Nomen",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz"
+    },
+    {
+     "path": "obj/Parameters",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz"
+    },
+    {
+     "path": "obj/Parameters/in",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz"
+    },
+    {
+     "path": "obj/Parameters/in/i[*]",
+     "multiplicity": "indexed",
+     "witnessed_min": 0,
+     "witnessed_max": 2,
+     "witness": "gen:cluster-boundary/cluster-boundary.ghz"
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/ColourOverride",
+     "multiplicity": "optional",
+     "witnessed_min": 0,
+     "witnessed_max": 1,
+     "witness": "pair:var-cluster-param_in_0-ColourOverride-rgb-s/b.ghz"
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/CustomValues",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "gen:cluster-boundary/cluster-boundary.ghz"
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Inputs",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "gen:cluster-boundary/cluster-boundary.ghz"
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Modifiers",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "gen:cluster-boundary/cluster-boundary.ghz"
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Nomen",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "gen:cluster-boundary/cluster-boundary.ghz"
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Outputs",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "gen:cluster-boundary/cluster-boundary.ghz"
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/PersistentData",
+     "multiplicity": "optional",
+     "witnessed_min": 0,
+     "witnessed_max": 1,
+     "witness": "pair:var-cluster-param_in_0-PersistentData-int-s/b.ghz"
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/PersistentData/β[*]",
+     "multiplicity": "indexed",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "pair:var-cluster-param_in_0-PersistentData-int-s/b.ghz"
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/PersistentData/π",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "pair:var-cluster-param_in_0-PersistentData-int-s/b.ghz"
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/PersistentData/π/Paths",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "pair:var-cluster-param_in_0-PersistentData-int-s/b.ghz"
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/PersistentData/π/Paths/i[*]",
+     "multiplicity": "indexed",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "pair:var-cluster-param_in_0-PersistentData-int-s/b.ghz"
+    },
+    {
+     "path": "obj/Parameters/out",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz"
+    },
+    {
+     "path": "obj/Parameters/out/i[*]",
+     "multiplicity": "indexed",
+     "witnessed_min": 0,
+     "witnessed_max": 1,
+     "witness": "gen:bindings/bindings.ghz"
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/ColourOverride",
+     "multiplicity": "optional",
+     "witnessed_min": 0,
+     "witnessed_max": 1,
+     "witness": "pair:var-cluster-param_out_0-ColourOverride-rgb-s/b.ghz"
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/CustomValues",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "gen:bindings/bindings.ghz"
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Inputs",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "gen:bindings/bindings.ghz"
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Modifiers",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "gen:bindings/bindings.ghz"
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Nomen",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "gen:bindings/bindings.ghz"
+    },
+    {
+     "path": "obj/Parameters/out/i[*]/Outputs",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "gen:bindings/bindings.ghz"
+    },
+    {
+     "path": "obj/Pins",
+     "multiplicity": "one",
+     "witnessed_min": 1,
+     "witnessed_max": 1,
+     "witness": "census:Grasshopper2/00000000-5b8c-4ffa-b0d9-38e86ca1f51d.ghz"
+    }
+   ]
+  }
+ ]
+}
