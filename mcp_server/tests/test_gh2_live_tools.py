@@ -23,6 +23,7 @@ LIVE_GH2_ROUTES = {
     "gh2_update_script": ("/gh2/update-script", "POST"),
     "gh2_bake": ("/gh2/bake", "POST"),
     "gh2_reference": ("/gh2/reference", "POST"),
+    "gh2_cluster": ("/gh2/cluster", "POST"),
 }
 
 LIVE_GH2_READ_TOOLS = {
@@ -41,6 +42,7 @@ LIVE_GH2_MUTATE_TOOLS = {
     "gh2_update_script",
     "gh2_bake",
     "gh2_reference",
+    "gh2_cluster",
 }
 
 SAMPLE_ARGS = {
@@ -88,6 +90,13 @@ SAMPLE_ARGS = {
         "action": "set",
         "object_id": "22222222-2222-2222-2222-222222222222",
         "rhino_object_ids": ["33333333-3333-3333-3333-333333333333"],
+    },
+    "gh2_cluster": {
+        "doc_identity": "11111111-1111-1111-1111-111111111111",
+        "expected_epoch": 2,
+        "action": "create",
+        "object_ids": ["22222222-2222-2222-2222-222222222222"],
+        "name": "MyCluster",
     },
 }
 
@@ -367,3 +376,26 @@ def test_slice2_phase22_snapshot_inspect_and_edit_schemas(monkeypatch):
         "set_preview",
     ):
         assert op_name in edit_desc
+
+
+def test_slice2_phase25_groups_clusters_and_traversal_schemas(monkeypatch):
+    monkeypatch.setenv("ROOK_MCP_TOOL_PROFILE", "full")
+    tools = {t.name: t for t in asyncio.run(server.list_tools())}
+
+    cluster_tool = tools["gh2_cluster"]
+    cluster_props = cluster_tool.inputSchema["properties"]
+    assert cluster_props["action"]["enum"] == ["create", "explode"]
+    assert cluster_props["object_ids"]["type"] == "array"
+    assert cluster_props["cluster_id"]["type"] == "string"
+    assert cluster_props["name"]["type"] == "string"
+    assert cluster_props["max_bytes"]["type"] == "integer"
+
+    edit_desc = tools["gh2_edit"].description
+    for op_name in ("create_group", "update_group", "remove_group"):
+        assert op_name in edit_desc
+
+    for read_name in ("gh2_snapshot", "gh2_inspect_output", "gh2_errors"):
+        props = tools[read_name].inputSchema["properties"]
+        assert props["cluster_id"]["type"] == "string"
+        assert props["cluster_path"]["type"] == "array"
+        assert props["cluster_path"]["maxItems"] == 8

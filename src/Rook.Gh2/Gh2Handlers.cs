@@ -90,11 +90,12 @@ namespace Rook.Gh2
                 "update_script" => HandleUpdateScript(req, maxCapacityBytes, expectedRhinoSerial),
                 "bake" => HandleBake(req, maxCapacityBytes, expectedRhinoSerial),
                 "reference" => HandleReference(req, maxCapacityBytes, expectedRhinoSerial),
+                "cluster" => HandleCluster(req, maxCapacityBytes, expectedRhinoSerial),
                 _ => Gh2Responses.Error(
                     400,
                     "unknown_gh2_op",
                     $"Unsupported GH2 operation '{op}'.",
-                    "Use one of: status, document, library, snapshot, inspect_output, errors, edit, undo, create_script, update_script, bake, reference."),
+                    "Use one of: status, document, library, snapshot, inspect_output, errors, edit, undo, create_script, update_script, bake, reference, cluster."),
             };
         }
 
@@ -102,17 +103,20 @@ namespace Rook.Gh2
             int Status, string ErrCode, string ErrMsg, string NextAction, string DocId, long Epoch,
             bool Mod, int Mods, string Hash, string? FilePath, string CustodyMode,
             int UndoDepth, string? FirstUndo, string? FirstRedo,
-            List<object> Items, List<object> Wires, List<object> Groups);
+            List<object> Items, List<object> Wires, List<object> Groups,
+            string TargetDocId = "", string[]? ClusterPath = null, string InnerRevisionToken = "");
 
         private sealed record InspectOutputUiResult(
             int Status, string ErrCode, string ErrMsg, string Next,
             string DocId, long Epoch, long SolveGen, string ParamId, string ParamName,
             string Phase, bool Stale, string StateKind,
             bool ComponentFaulted, string? ComponentPhase,
-            List<object> Messages, List<InspectTwigEntry> Twigs, List<object>? CommonMeta, object? AmbiguousMatches);
+            List<object> Messages, List<InspectTwigEntry> Twigs, List<object>? CommonMeta, object? AmbiguousMatches,
+            string TargetDocId = "", string[]? ClusterPath = null, string InnerRevisionToken = "");
 
         private sealed record ErrorsUiResult(
-            bool Ok, string ErrCode, string ErrMsg, string DocId, long Epoch, long SolveGen, List<object> Items);
+            bool Ok, string ErrCode, string ErrMsg, string DocId, long Epoch, long SolveGen, List<object> Items,
+            int Status = 200, string NextAction = "", string TargetDocId = "", string[]? ClusterPath = null, string InnerRevisionToken = "");
 
         private sealed record EditMutationUiResult(
             int Status, string ErrCode, string ErrMsg, string Next,

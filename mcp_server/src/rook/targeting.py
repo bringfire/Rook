@@ -279,6 +279,7 @@ _ALL_KNOWN_TOOLS = {
     "gh_validate_scenarios",
     "gh_wait_for_solve_readiness",
     "gh2_bake",
+    "gh2_cluster",
     "gh2_create_script",
     "gh2_document",
     "gh2_edit",

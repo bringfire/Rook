@@ -825,6 +825,168 @@ namespace Rook.Gh2
             hash.AsSpan(0, 16).CopyTo(guidBytes);
             return new Guid(guidBytes);
         }
+
+        public const int MaxClusterTraversalDepth = 8;
+
+        private static readonly (string Name, byte R, byte G, byte B, bool ExcludeFromNearest)[] OpenColorFamilyPalette =
+        {
+            ("Gray",   173, 181, 189, false),
+            ("Red",    255, 107, 107, false),
+            ("Pink",   240, 101, 149, false),
+            ("Grape",  204,  93, 232, false),
+            ("Violet", 132,  94, 247, false),
+            ("Indigo",  92, 124, 250, false),
+            ("Blue",    51, 154, 240, false),
+            ("Cyan",    34, 184, 207, false),
+            ("Teal",    32, 201, 151, false),
+            ("Green",   81, 207, 102, false),
+            ("Lime",   148, 216,  45, false),
+            ("Yellow", 252, 196,  25, false),
+            ("Orange", 255, 146,  43, false),
+            ("Flat",   189, 189, 189, true),
+        };
+
+        private static readonly Dictionary<string, string> CanonicalOpenColorFamilies =
+            BuildOpenColorFamilyMap();
+
+        private static Dictionary<string, string> BuildOpenColorFamilyMap()
+        {
+            var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in OpenColorFamilyPalette)
+            {
+                dict[entry.Name] = entry.Name;
+            }
+            dict["grey"] = "Gray";
+            return dict;
+        }
+
+        public static bool TryParseGroupColourFamily(JsonElement el, out string familyName, out string? errorMsg)
+        {
+            familyName = "Gray";
+            errorMsg = null;
+
+            if (el.ValueKind == JsonValueKind.String)
+            {
+                var raw = (el.GetString() ?? "").Trim();
+                if (CanonicalOpenColorFamilies.TryGetValue(raw, out var canonical))
+                {
+                    familyName = canonical;
+                    return true;
+                }
+            }
+
+            if (TryParseColourElement(el, out var r, out var g, out var b, out _, out var colErr))
+            {
+                var bestName = "Gray";
+                var bestDistSq = long.MaxValue;
+                foreach (var entry in OpenColorFamilyPalette)
+                {
+                    if (entry.ExcludeFromNearest) continue;
+                    var dr = (long)r - entry.R;
+                    var dg = (long)g - entry.G;
+                    var db = (long)b - entry.B;
+                    var distSq = dr * dr + dg * dg + db * db;
+                    if (distSq < bestDistSq)
+                    {
+                        bestDistSq = distSq;
+                        bestName = entry.Name;
+                    }
+                }
+                familyName = bestName;
+                return true;
+            }
+
+            errorMsg = $"Invalid group colour '{el}'. Use an OpenColor.Family name (e.g. Blue, Green, Orange, Gray) or RGBA/hex colour ({colErr}).";
+            return false;
+        }
+
+        public static bool TryParseClusterPath(
+            JsonElement req,
+            out IReadOnlyList<Guid> clusterPath,
+            out string? errorCode,
+            out string? errorMessage)
+        {
+            clusterPath = Array.Empty<Guid>();
+            errorCode = null;
+            errorMessage = null;
+
+            JsonElement singleEl = default;
+            JsonElement pathEl = default;
+            var hasSingle = req.ValueKind == JsonValueKind.Object &&
+                req.TryGetProperty("cluster_id", out singleEl) &&
+                singleEl.ValueKind != JsonValueKind.Null;
+            var hasPath = req.ValueKind == JsonValueKind.Object &&
+                req.TryGetProperty("cluster_path", out pathEl) &&
+                pathEl.ValueKind != JsonValueKind.Null;
+
+            if (hasSingle && hasPath)
+            {
+                errorCode = "conflicting_cluster_selector";
+                errorMessage = "Specify either 'cluster_id' OR 'cluster_path', never both.";
+                return false;
+            }
+
+            if (!hasSingle && !hasPath)
+            {
+                return true;
+            }
+
+            var parsed = new List<Guid>();
+            if (hasSingle)
+            {
+                if (singleEl.ValueKind != JsonValueKind.String || !Guid.TryParse(singleEl.GetString(), out var singleGuid) || singleGuid == Guid.Empty)
+                {
+                    errorCode = "invalid_cluster_id";
+                    errorMessage = $"Invalid cluster_id GUID '{singleEl}'.";
+                    return false;
+                }
+                parsed.Add(singleGuid);
+            }
+            else
+            {
+                if (pathEl.ValueKind != JsonValueKind.Array)
+                {
+                    errorCode = "invalid_cluster_path";
+                    errorMessage = "'cluster_path' must be an array of cluster GUID strings.";
+                    return false;
+                }
+
+                var seen = new HashSet<Guid>();
+                foreach (var item in pathEl.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.String || !Guid.TryParse(item.GetString(), out var gid) || gid == Guid.Empty)
+                    {
+                        errorCode = "invalid_cluster_id";
+                        errorMessage = $"Every entry in 'cluster_path' must be a valid non-empty cluster GUID; got '{item}'.";
+                        return false;
+                    }
+
+                    if (parsed.Count >= MaxClusterTraversalDepth)
+                    {
+                        errorCode = "cluster_depth_exceeded";
+                        errorMessage = $"cluster_path depth exceeds maximum allowed depth of {MaxClusterTraversalDepth}.";
+                        return false;
+                    }
+
+                    if (!seen.Add(gid))
+                    {
+                        errorCode = "cluster_cycle_detected";
+                        errorMessage = $"Duplicate cluster GUID '{gid:D}' detected in cluster_path.";
+                        return false;
+                    }
+
+                    parsed.Add(gid);
+                }
+            }
+
+            clusterPath = parsed;
+            return true;
+        }
+
+        public static string FormatClusterPathKey(IReadOnlyList<Guid> clusterPath)
+            => clusterPath.Count == 0
+                ? ""
+                : string.Join("/", clusterPath.Select(g => g.ToString("D")));
     }
 
     /// <summary>

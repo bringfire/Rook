@@ -123,6 +123,7 @@ void HandleGh2CreateScript(const httplib::Request& req, httplib::Response& res);
 void HandleGh2UpdateScript(const httplib::Request& req, httplib::Response& res);
 void HandleGh2Bake(const httplib::Request& req, httplib::Response& res);
 void HandleGh2Reference(const httplib::Request& req, httplib::Response& res);
+void HandleGh2Cluster(const httplib::Request& req, httplib::Response& res);
 void HandleManagedUvPlanar(const httplib::Request& req, httplib::Response& res);
 void HandleManagedGameExportPrepare(const httplib::Request& req, httplib::Response& res);
 void ProxyManagedCompanionRequest(

@@ -1478,5 +1478,106 @@ namespace Rook.Gh2.Tests
             Assert.True(dl.IsExpired);
             Assert.Equal(0, dl.CapMs(5000));
         }
+
+        [Fact]
+        public void TryParseGroupColourFamily_SupportsAllNamesGreyAliasRgbAndHex()
+        {
+            var expectedFamilies = new[]
+            {
+                "Gray", "Red", "Pink", "Grape", "Violet", "Indigo", "Blue",
+                "Cyan", "Teal", "Green", "Lime", "Yellow", "Orange", "Flat",
+            };
+            foreach (var fam in expectedFamilies)
+            {
+                using var doc = JsonDocument.Parse(JsonSerializer.Serialize(fam.ToLowerInvariant()));
+                Assert.True(Gh2EditValueParsers.TryParseGroupColourFamily(doc.RootElement, out var parsed, out var err), err);
+                Assert.Equal(fam, parsed);
+            }
+
+            using (var greyDoc = JsonDocument.Parse("\"grey\""))
+            {
+                Assert.True(Gh2EditValueParsers.TryParseGroupColourFamily(greyDoc.RootElement, out var parsed, out var err), err);
+                Assert.Equal("Gray", parsed);
+            }
+
+            using (var rgbDoc = JsonDocument.Parse("[255, 107, 107]"))
+            {
+                Assert.True(Gh2EditValueParsers.TryParseGroupColourFamily(rgbDoc.RootElement, out var parsed, out var err), err);
+                Assert.Equal("Red", parsed);
+            }
+
+            using (var hexDoc = JsonDocument.Parse("\"#339AF0\""))
+            {
+                Assert.True(Gh2EditValueParsers.TryParseGroupColourFamily(hexDoc.RootElement, out var parsed, out var err), err);
+                Assert.Equal("Blue", parsed);
+            }
+
+            // Even exact Gray/Flat neutral RGB (#bdbdbd) must never select Flat from RGB proximity
+            using (var flatRgbDoc = JsonDocument.Parse("[189, 189, 189]"))
+            {
+                Assert.True(Gh2EditValueParsers.TryParseGroupColourFamily(flatRgbDoc.RootElement, out var parsed, out var err), err);
+                Assert.NotEqual("Flat", parsed);
+                Assert.Equal("Gray", parsed);
+            }
+
+            using (var badDoc = JsonDocument.Parse("\"not-a-colour\""))
+            {
+                Assert.False(Gh2EditValueParsers.TryParseGroupColourFamily(badDoc.RootElement, out _, out var err));
+                Assert.False(string.IsNullOrWhiteSpace(err));
+            }
+        }
+
+        [Fact]
+        public void TryParseClusterPath_ValidatesDepthCyclesConflictsAndGuids()
+        {
+            using (var emptyDoc = JsonDocument.Parse("{}"))
+            {
+                Assert.True(Gh2EditValueParsers.TryParseClusterPath(emptyDoc.RootElement, out var path, out var ec, out var em), em);
+                Assert.Empty(path);
+                Assert.Equal("", Gh2EditValueParsers.FormatClusterPathKey(path));
+            }
+
+            var g1 = Guid.NewGuid();
+            using (var singleDoc = JsonDocument.Parse($"{{\"cluster_id\":\"{g1:D}\"}}"))
+            {
+                Assert.True(Gh2EditValueParsers.TryParseClusterPath(singleDoc.RootElement, out var path, out _, out var em), em);
+                Assert.Single(path);
+                Assert.Equal(g1, path[0]);
+                Assert.Equal(g1.ToString("D"), Gh2EditValueParsers.FormatClusterPathKey(path));
+            }
+
+            var guids8 = Enumerable.Range(0, 8).Select(_ => Guid.NewGuid()).ToArray();
+            using (var depth8Doc = JsonDocument.Parse($"{{\"cluster_path\":{JsonSerializer.Serialize(guids8.Select(g => g.ToString("D")))}}}"))
+            {
+                Assert.True(Gh2EditValueParsers.TryParseClusterPath(depth8Doc.RootElement, out var path, out _, out var em), em);
+                Assert.Equal(8, path.Count);
+                Assert.Equal(string.Join("/", guids8.Select(g => g.ToString("D"))), Gh2EditValueParsers.FormatClusterPathKey(path));
+            }
+
+            using (var conflictDoc = JsonDocument.Parse($"{{\"cluster_id\":\"{g1:D}\",\"cluster_path\":[\"{g1:D}\"]}}"))
+            {
+                Assert.False(Gh2EditValueParsers.TryParseClusterPath(conflictDoc.RootElement, out _, out var ec, out _));
+                Assert.Equal("conflicting_cluster_selector", ec);
+            }
+
+            var guids9 = Enumerable.Range(0, 9).Select(_ => Guid.NewGuid()).ToArray();
+            using (var depth9Doc = JsonDocument.Parse($"{{\"cluster_path\":{JsonSerializer.Serialize(guids9.Select(g => g.ToString("D")))}}}"))
+            {
+                Assert.False(Gh2EditValueParsers.TryParseClusterPath(depth9Doc.RootElement, out _, out var ec, out _));
+                Assert.Equal("cluster_depth_exceeded", ec);
+            }
+
+            using (var cycleDoc = JsonDocument.Parse($"{{\"cluster_path\":[\"{g1:D}\",\"{Guid.NewGuid():D}\",\"{g1:D}\"]}}"))
+            {
+                Assert.False(Gh2EditValueParsers.TryParseClusterPath(cycleDoc.RootElement, out _, out var ec, out _));
+                Assert.Equal("cluster_cycle_detected", ec);
+            }
+
+            using (var emptyGuidDoc = JsonDocument.Parse($"{{\"cluster_id\":\"{Guid.Empty:D}\"}}"))
+            {
+                Assert.False(Gh2EditValueParsers.TryParseClusterPath(emptyGuidDoc.RootElement, out _, out var ec, out _));
+                Assert.Equal("invalid_cluster_id", ec);
+            }
+        }
     }
 }

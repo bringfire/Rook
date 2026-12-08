@@ -44,6 +44,12 @@ namespace Rook.Gh2
             var cursorStr = GetString(req, "cursor");
             var maxBytes = Gh2Responses.NormalizeMaxBytes(GetInt(req, "max_bytes"), maxCapacityBytes);
 
+            if (!Gh2EditValueParsers.TryParseClusterPath(req, out var clusterPathGuids, out var cpErrCode, out var cpErrMsg))
+            {
+                return Gh2Responses.Error(400, cpErrCode!, cpErrMsg!, "Pass either 'cluster_id' OR 'cluster_path' (<= 8 unique cluster GUIDs).");
+            }
+            var clusterPathKey = Gh2EditValueParsers.FormatClusterPathKey(clusterPathGuids);
+
             HashSet<Guid>? objectIdFilter = null;
             var canonicalOids = "";
             if (req.TryGetProperty("object_ids", out var oidsEl) && oidsEl.ValueKind != JsonValueKind.Null)
@@ -86,17 +92,35 @@ namespace Rook.Gh2
                 }
 
                 var rec = _runtime.EnsureTrackedOnUiThread(doc);
+                if (!TryResolveClusterTargetOnUiThread(
+                    doc,
+                    clusterPathGuids,
+                    out var targetDoc,
+                    out var resolvedClusterPath,
+                    out var innerRevToken,
+                    out var clStatus,
+                    out var clErrCode,
+                    out var clErrMsg,
+                    out var clNextAction))
+                {
+                    return new SnapshotUiResult(clStatus, clErrCode!, clErrMsg!, clNextAction!,
+                        "", 0L, false, 0, "", null, "untrusted", 0, null, null, new List<object>(), new List<object>(), new List<object>());
+                }
+
                 var items = new List<object>();
                 var groups = new List<object>();
 
-                foreach (var obj in doc.Objects.Forwards)
+                foreach (var obj in targetDoc!.Objects.Forwards)
                 {
                     if (obj is GroupObject grp)
                     {
                         groups.Add(new
                         {
+                            groupId = grp.InstanceId.ToString("D"),
                             instanceId = grp.InstanceId.ToString("D"),
+                            name = grp.UserName,
                             userName = grp.UserName,
+                            colour = grp.GroupColour.ToString(),
                             memberIds = grp.ContentIds.Select(id => id.ToString("D")).ToList(),
                         });
                     }
@@ -180,6 +204,9 @@ namespace Rook.Gh2
                         userName = obj.UserName,
                         nomenName = obj.Nomen.Name,
                         displayName = obj.DisplayName,
+                        innerDocIdentity = obj is Cluster clusterItem && clusterItem.InnerDocument != null
+                            ? clusterItem.InnerDocument.Identity.ToString("D")
+                            : null,
                         phase = obj.Phase.ToString(),
                         enabled = obj.Activity == ObjectActivity.Enabled,
                         previewVisible = obj.DisplayCapable ? (bool?)(obj.Display == ObjectDisplay.Visible) : null,
@@ -198,7 +225,7 @@ namespace Rook.Gh2
                 }
 
                 var wires = includeWires
-                    ? doc.Objects.AllWires.Select(w => (object)new { sourceParamId = w.Source.ToString("D"), targetParamId = w.Target.ToString("D") }).ToList()
+                    ? targetDoc.Objects.AllWires.Select(w => (object)new { sourceParamId = w.Source.ToString("D"), targetParamId = w.Target.ToString("D") }).ToList()
                     : new List<object>();
 
                 return new SnapshotUiResult(
@@ -215,7 +242,10 @@ namespace Rook.Gh2
                     Gh2RuntimeService.FormatUndoRecordName(doc.Undo.FirstRedo?.Record),
                     items,
                     wires,
-                    groups);
+                    groups,
+                    targetDoc.Identity.ToString("D"),
+                    resolvedClusterPath,
+                    innerRevToken);
             });
 
             if (snapData.Status != 200)
@@ -223,11 +253,59 @@ namespace Rook.Gh2
                 return Gh2Responses.Error(snapData.Status, snapData.ErrCode, snapData.ErrMsg, snapData.NextAction);
             }
 
-            var versionKey = $"{snapData.DocId}:{snapData.Epoch}";
-            var filterHash = Gh2Json.ComputeSha256Hex($"wires={includeWires}|layout={includeLayout}|woff={wireOffset}|wo={wiresOnly}|src={includeScriptSource}|oids={canonicalOids}");
-            if (!Gh2Cursor.TryDecodeAndValidate(cursorStr, hostGen, "snapshot", versionKey, filterHash, out var token, out var cursorErr))
+            var resolvedClusterPathArr = snapData.ClusterPath is { Length: > 0 } cpArr ? cpArr : null;
+            var innerDocIdField = resolvedClusterPathArr != null ? snapData.TargetDocId : null;
+            var versionKey = resolvedClusterPathArr != null
+                ? $"{snapData.DocId}:{snapData.Epoch}|cp={clusterPathKey}|in={snapData.InnerRevisionToken}"
+                : $"{snapData.DocId}:{snapData.Epoch}";
+            var filterHash = Gh2Json.ComputeSha256Hex($"wires={includeWires}|layout={includeLayout}|woff={wireOffset}|wo={wiresOnly}|src={includeScriptSource}|oids={canonicalOids}|cp={clusterPathKey}");
+            var wireFilterHash = Gh2Json.ComputeSha256Hex($"wires={includeWires}|layout={includeLayout}|src={includeScriptSource}|oids={canonicalOids}|cp={clusterPathKey}");
+
+            Gh2CursorToken? token;
+            if (wireOffset > 0)
             {
-                return Gh2Responses.Error(409, "stale_cursor", cursorErr!, "Retry gh2_snapshot without cursor.");
+                if (string.IsNullOrWhiteSpace(cursorStr))
+                {
+                    return Gh2Responses.Error(
+                        409,
+                        "stale_cursor",
+                        "wire_offset > 0 requires a valid nextWireCursor token from the prior gh2_snapshot response.",
+                        "Retry gh2_snapshot from wire_offset=0 or pass the returned nextWireCursor as cursor.");
+                }
+                if (!Gh2Cursor.TryDecodeAndValidate(cursorStr, hostGen, "snapshot_wires", versionKey, wireFilterHash, out token, out var wireCursorErr))
+                {
+                    return Gh2Responses.Error(409, "stale_cursor", wireCursorErr!, "Retry gh2_snapshot from wire_offset=0.");
+                }
+                if (token!.Offset != wireOffset)
+                {
+                    return Gh2Responses.Error(
+                        409,
+                        "stale_cursor",
+                        $"wire_offset {wireOffset} does not match cursor wire offset {token.Offset}.",
+                        "Pass the exact nextWireOffset paired with nextWireCursor, or retry from wire_offset=0.");
+                }
+            }
+            else if (wiresOnly)
+            {
+                if (!Gh2Cursor.TryDecodeAndValidate(cursorStr, hostGen, "snapshot_wires", versionKey, wireFilterHash, out token, out var wireCursorErr))
+                {
+                    return Gh2Responses.Error(409, "stale_cursor", wireCursorErr!, "Retry gh2_snapshot without cursor.");
+                }
+                if (token!.Offset != 0)
+                {
+                    return Gh2Responses.Error(
+                        409,
+                        "stale_cursor",
+                        $"wire_offset 0 does not match cursor wire offset {token.Offset}.",
+                        "Retry gh2_snapshot without cursor.");
+                }
+            }
+            else
+            {
+                if (!Gh2Cursor.TryDecodeAndValidate(cursorStr, hostGen, "snapshot", versionKey, filterHash, out token, out var cursorErr))
+                {
+                    return Gh2Responses.Error(409, "stale_cursor", cursorErr!, "Retry gh2_snapshot without cursor.");
+                }
             }
 
             if (wireOffset > snapData.Wires.Count)
@@ -240,6 +318,9 @@ namespace Rook.Gh2
             var wireCandidates = sendWiresOnPage
                 ? snapData.Wires.Skip(wireOffset).ToList()
                 : new List<object>();
+
+            string? EncodeNextWireCursor(int nextOffset) =>
+                Gh2Cursor.Encode(new Gh2CursorToken(hostGen, "snapshot_wires", versionKey, wireFilterHash, nextOffset));
 
             List<object> fittedObjects;
             int remainingObjs;
@@ -254,6 +335,7 @@ namespace Rook.Gh2
             }
             else
             {
+                var initialWireCursor = sendWiresOnPage && wireCandidates.Count > 0 ? EncodeNextWireCursor(wireOffset) : null;
                 objResult = Gh2Responses.BuildPagedEnvelope(
                     maxBytes,
                     snapData.Items,
@@ -266,6 +348,8 @@ namespace Rook.Gh2
                     {
                         ["docIdentity"] = snapData.DocId,
                         ["epoch"] = snapData.Epoch,
+                        ["clusterPath"] = resolvedClusterPathArr,
+                        ["innerDocIdentity"] = innerDocIdField,
                         ["modified"] = snapData.Mod,
                         ["modifications"] = snapData.Mods,
                         ["hash"] = snapData.Hash,
@@ -285,6 +369,7 @@ namespace Rook.Gh2
                         ["returnedWiresCount"] = 0,
                         ["wiresUnlistedCount"] = sendWiresOnPage ? wireCandidates.Count : 0,
                         ["nextWireOffset"] = (int?)null,
+                        ["nextWireCursor"] = initialWireCursor,
                         ["wiresRequiresWiresOnly"] = sendWiresOnPage && wireCandidates.Count > 0 ? (bool?)true : null,
                         ["serializedUtf8Bytes"] = utf8Bytes,
                         ["groups"] = token.Offset == 0 && snapData.Groups.Count > 0 ? snapData.Groups : null,
@@ -309,10 +394,15 @@ namespace Rook.Gh2
 
             string SerializeSnapWithWires(IReadOnlyList<object> wList, int? nextWOff, int wUnlisted, bool reqWiresOnly)
             {
+                var nextWireCursor = nextWOff.HasValue || reqWiresOnly
+                    ? EncodeNextWireCursor(nextWOff ?? wireOffset)
+                    : null;
                 Dictionary<string, object?> BuildDict(int byteCount) => new()
                 {
                     ["docIdentity"] = snapData.DocId,
                     ["epoch"] = snapData.Epoch,
+                    ["clusterPath"] = resolvedClusterPathArr,
+                    ["innerDocIdentity"] = innerDocIdField,
                     ["modified"] = snapData.Mod,
                     ["modifications"] = snapData.Mods,
                     ["hash"] = snapData.Hash,
@@ -332,9 +422,10 @@ namespace Rook.Gh2
                     ["returnedWiresCount"] = wList.Count,
                     ["wiresUnlistedCount"] = wUnlisted,
                     ["nextWireOffset"] = nextWOff,
+                    ["nextWireCursor"] = nextWireCursor,
                     ["wiresRequiresWiresOnly"] = reqWiresOnly ? (bool?)true : null,
                     ["serializedUtf8Bytes"] = byteCount,
-                    ["groups"] = token!.Offset == 0 && snapData.Groups.Count > 0 ? snapData.Groups : null,
+                    ["groups"] = token!.Offset == 0 && !skipObjects && snapData.Groups.Count > 0 ? snapData.Groups : null,
                     ["objects"] = fittedObjects,
                     ["wires"] = wList,
                 };
@@ -411,6 +502,12 @@ namespace Rook.Gh2
             var cursorStr = GetString(req, "cursor");
             var maxBytes = Gh2Responses.NormalizeMaxBytes(GetInt(req, "max_bytes"), maxCapacityBytes);
 
+            if (!Gh2EditValueParsers.TryParseClusterPath(req, out var clusterPathGuids, out var cpErrCode, out var cpErrMsg))
+            {
+                return Gh2Responses.Error(400, cpErrCode!, cpErrMsg!, "Pass either 'cluster_id' OR 'cluster_path' (<= 8 unique cluster GUIDs).");
+            }
+            var clusterPathKey = Gh2EditValueParsers.FormatClusterPathKey(clusterPathGuids);
+
             var inspectData = _runtime.RunOnUiThread(() =>
             {
                 if (expectedRhinoSerial.HasValue)
@@ -433,10 +530,25 @@ namespace Rook.Gh2
                 }
 
                 var rec = _runtime.EnsureTrackedOnUiThread(doc);
-                var obj = doc.Objects.Find(objectGuid);
+                if (!TryResolveClusterTargetOnUiThread(
+                    doc,
+                    clusterPathGuids,
+                    out var targetDoc,
+                    out var resolvedClusterPath,
+                    out var innerRevToken,
+                    out var clStatus,
+                    out var clErrCode,
+                    out var clErrMsg,
+                    out var clNextAction))
+                {
+                    return new InspectOutputUiResult(clStatus, clErrCode!, clErrMsg!, clNextAction!,
+                        "", 0L, 0L, "", "", "", false, "", false, null, new List<object>(), new List<InspectTwigEntry>(), null, null);
+                }
+
+                var obj = targetDoc!.Objects.Find(objectGuid);
                 if (obj == null)
                 {
-                    return new InspectOutputUiResult(404, "object_not_found", $"Object '{objectGuid:D}' was not found in document '{doc.Identity:D}'.",
+                    return new InspectOutputUiResult(404, "object_not_found", $"Object '{objectGuid:D}' was not found in document '{targetDoc.Identity:D}'.",
                         "Call gh2_snapshot to list current object IDs.", "", 0L, 0L, "", "", "", false, "", false, null, new List<object>(), new List<InspectTwigEntry>(), null, null);
                 }
 
@@ -626,7 +738,8 @@ namespace Rook.Gh2
 
                 return new InspectOutputUiResult(200, "", "", "", doc.Identity.ToString("D"), rec.Epoch, rec.SolveGeneration,
                     targetParam.InstanceId.ToString("D"), targetParam.UserName ?? targetParam.Nomen.Name,
-                    phaseStr, stale, stateKind, ownerFaulted, ownerPhase, msgs, twigs, commonMeta, null);
+                    phaseStr, stale, stateKind, ownerFaulted, ownerPhase, msgs, twigs, commonMeta, null,
+                    targetDoc.Identity.ToString("D"), resolvedClusterPath, innerRevToken);
             });
 
             if (inspectData.Status != 200)
@@ -639,8 +752,12 @@ namespace Rook.Gh2
                     details: inspectData.AmbiguousMatches);
             }
 
-            var versionKey = $"{inspectData.DocId}:{inspectData.Epoch}:s{inspectData.SolveGen}:{inspectData.ParamId}";
-            var filterHash = Gh2Json.ComputeSha256Hex($"obj={objectGuid:D}|p={inspectData.ParamId}|cap={maxItemsPerTwig}|meta={includeMetadata}");
+            var resolvedInspectClusterPath = inspectData.ClusterPath is { Length: > 0 } icpArr ? icpArr : null;
+            var inspectInnerDocId = resolvedInspectClusterPath != null ? inspectData.TargetDocId : null;
+            var versionKey = resolvedInspectClusterPath != null
+                ? $"{inspectData.DocId}:{inspectData.Epoch}:s{inspectData.SolveGen}:{inspectData.ParamId}|cp={clusterPathKey}|in={inspectData.InnerRevisionToken}"
+                : $"{inspectData.DocId}:{inspectData.Epoch}:s{inspectData.SolveGen}:{inspectData.ParamId}";
+            var filterHash = Gh2Json.ComputeSha256Hex($"obj={objectGuid:D}|p={inspectData.ParamId}|cap={maxItemsPerTwig}|meta={includeMetadata}|cp={clusterPathKey}");
             if (!Gh2Cursor.TryDecodeAndValidate(cursorStr, hostGen, "inspect_output", versionKey, filterHash, out var token, out var cursorErr))
             {
                 return Gh2Responses.Error(409, "stale_cursor", cursorErr!, "Retry gh2_inspect_output without cursor.");
@@ -658,6 +775,8 @@ namespace Rook.Gh2
                     ["docIdentity"] = inspectData.DocId,
                     ["epoch"] = inspectData.Epoch,
                     ["solveGeneration"] = inspectData.SolveGen,
+                    ["clusterPath"] = resolvedInspectClusterPath,
+                    ["innerDocIdentity"] = inspectInnerDocId,
                     ["objectId"] = objectGuid.ToString("D"),
                     ["paramId"] = inspectData.ParamId,
                     ["paramName"] = inspectData.ParamName,
@@ -704,6 +823,12 @@ namespace Rook.Gh2
             var cursorStr = GetString(req, "cursor");
             var maxBytes = Gh2Responses.NormalizeMaxBytes(GetInt(req, "max_bytes"), maxCapacityBytes);
 
+            if (!Gh2EditValueParsers.TryParseClusterPath(req, out var clusterPathGuids, out var cpErrCode, out var cpErrMsg))
+            {
+                return Gh2Responses.Error(400, cpErrCode!, cpErrMsg!, "Pass either 'cluster_id' OR 'cluster_path' (<= 8 unique cluster GUIDs).");
+            }
+            var clusterPathKey = Gh2EditValueParsers.FormatClusterPathKey(clusterPathGuids);
+
             var errorsResult = _runtime.RunOnUiThread(() =>
             {
                 if (expectedRhinoSerial.HasValue)
@@ -713,17 +838,31 @@ namespace Rook.Gh2
                     {
                         return new ErrorsUiResult(false, "rhino_doc_serial_mismatch",
                             $"Request rhino_doc_serial {expectedRhinoSerial.Value} does not match active RhinoDoc serial {actualSerial}.",
-                            "", 0L, 0L, new List<object>());
+                            "", 0L, 0L, new List<object>(), 409, "Refresh rhino_sessions / gh2_status and rebind before retrying.");
                     }
                 }
 
                 var doc = _runtime.ResolveDocumentOnUiThread(docIdStr, out var errCode, out var errMsg);
                 if (doc == null)
                 {
-                    return new ErrorsUiResult(false, errCode!, errMsg!, "", 0L, 0L, new List<object>());
+                    return new ErrorsUiResult(false, errCode!, errMsg!, "", 0L, 0L, new List<object>(), 404, "Open a GH2 document first.");
                 }
 
                 var rec = _runtime.EnsureTrackedOnUiThread(doc);
+                if (!TryResolveClusterTargetOnUiThread(
+                    doc,
+                    clusterPathGuids,
+                    out var targetDoc,
+                    out var resolvedClusterPath,
+                    out var innerRevToken,
+                    out var clStatus,
+                    out var clErrCode,
+                    out var clErrMsg,
+                    out var clNextAction))
+                {
+                    return new ErrorsUiResult(false, clErrCode!, clErrMsg!, "", 0L, 0L, new List<object>(), clStatus, clNextAction!);
+                }
+
                 var items = new List<object>();
 
                 void AddMsgsForObject(IDocumentObject target, string scope, string? parentId)
@@ -769,7 +908,7 @@ namespace Rook.Gh2
                     }
                 }
 
-                foreach (var obj in doc.Objects.Forwards)
+                foreach (var obj in targetDoc!.Objects.Forwards)
                 {
                     AddMsgsForObject(obj, "object", null);
                     if (obj is Component comp)
@@ -780,20 +919,29 @@ namespace Rook.Gh2
                     }
                 }
 
-                return new ErrorsUiResult(true, "", "", doc.Identity.ToString("D"), rec.Epoch, rec.SolveGeneration, items);
+                return new ErrorsUiResult(true, "", "", doc.Identity.ToString("D"), rec.Epoch, rec.SolveGeneration, items,
+                    200, "", targetDoc.Identity.ToString("D"), resolvedClusterPath, innerRevToken);
             });
 
             if (!errorsResult.Ok)
             {
-                var status = errorsResult.ErrCode == "rhino_doc_serial_mismatch" ? 409 : 404;
-                var next = errorsResult.ErrCode == "rhino_doc_serial_mismatch"
-                    ? "Refresh rhino_sessions / gh2_status and rebind before retrying."
-                    : "Open a GH2 document first.";
+                var status = errorsResult.Status != 200
+                    ? errorsResult.Status
+                    : (errorsResult.ErrCode == "rhino_doc_serial_mismatch" ? 409 : 404);
+                var next = !string.IsNullOrWhiteSpace(errorsResult.NextAction)
+                    ? errorsResult.NextAction
+                    : (errorsResult.ErrCode == "rhino_doc_serial_mismatch"
+                        ? "Refresh rhino_sessions / gh2_status and rebind before retrying."
+                        : "Open a GH2 document first.");
                 return Gh2Responses.Error(status, errorsResult.ErrCode, errorsResult.ErrMsg, next);
             }
 
-            var versionKey = $"{errorsResult.DocId}:{errorsResult.Epoch}:s{errorsResult.SolveGen}";
-            var filterHash = Gh2Json.ComputeSha256Hex($"sev={severity}");
+            var resolvedErrClusterPath = errorsResult.ClusterPath is { Length: > 0 } ecpArr ? ecpArr : null;
+            var errInnerDocId = resolvedErrClusterPath != null ? errorsResult.TargetDocId : null;
+            var versionKey = resolvedErrClusterPath != null
+                ? $"{errorsResult.DocId}:{errorsResult.Epoch}:s{errorsResult.SolveGen}|cp={clusterPathKey}|in={errorsResult.InnerRevisionToken}"
+                : $"{errorsResult.DocId}:{errorsResult.Epoch}:s{errorsResult.SolveGen}";
+            var filterHash = Gh2Json.ComputeSha256Hex($"sev={severity}|cp={clusterPathKey}");
             if (!Gh2Cursor.TryDecodeAndValidate(cursorStr, hostGen, "errors", versionKey, filterHash, out var token, out var cursorErr))
             {
                 return Gh2Responses.Error(409, "stale_cursor", cursorErr!, "Retry gh2_errors without cursor.");
@@ -811,6 +959,8 @@ namespace Rook.Gh2
                 {
                     ["docIdentity"] = errorsResult.DocId,
                     ["epoch"] = errorsResult.Epoch,
+                    ["clusterPath"] = resolvedErrClusterPath,
+                    ["innerDocIdentity"] = errInnerDocId,
                     ["severity"] = severity,
                     ["totalMatching"] = errorsResult.Items.Count,
                     ["returnedCount"] = count,
@@ -1107,6 +1257,132 @@ namespace Rook.Gh2
 
             var text = MetaValue.FormatValue(mv.IntendedData ?? mv.InternalData);
             return text != null && text.Length > maxStrLen ? text[..maxStrLen] + "..." : text;
+        }
+
+        private bool TryResolveClusterTargetOnUiThread(
+            Document rootDoc,
+            IReadOnlyList<Guid> clusterPath,
+            out Document? targetDoc,
+            out string[] resolvedPath,
+            out string innerRevisionToken,
+            out int errStatus,
+            out string? errCode,
+            out string? errMsg,
+            out string? nextAction)
+        {
+            targetDoc = rootDoc;
+            resolvedPath = Array.Empty<string>();
+            innerRevisionToken = "";
+            errStatus = 200;
+            errCode = null;
+            errMsg = null;
+            nextAction = null;
+
+            if (clusterPath.Count == 0)
+            {
+                return true;
+            }
+
+            var current = rootDoc;
+            var resolved = new string[clusterPath.Count];
+            var chainTokens = new List<string>(clusterPath.Count);
+
+            for (var i = 0; i < clusterPath.Count; i++)
+            {
+                var stepId = clusterPath[i];
+                var obj = current.Objects.Find(stepId);
+                if (obj == null)
+                {
+                    errStatus = 404;
+                    errCode = "cluster_not_found";
+                    errMsg = $"Cluster '{stepId:D}' was not found in document '{current.Identity:D}'.";
+                    nextAction = "Inspect gh2_snapshot to verify cluster instanceId values.";
+                    targetDoc = null;
+                    return false;
+                }
+
+                if (obj is not Cluster clusterObj)
+                {
+                    errStatus = 400;
+                    errCode = "not_a_cluster";
+                    errMsg = $"Object '{stepId:D}' is '{obj.GetType().Name}', not a Cluster.";
+                    nextAction = "Pass the instanceId of a Cluster object from gh2_snapshot.";
+                    targetDoc = null;
+                    return false;
+                }
+
+                var innerDoc = clusterObj.InnerDocument;
+                if (innerDoc == null)
+                {
+                    errStatus = 400;
+                    errCode = "cluster_has_no_inner_document";
+                    errMsg = $"Cluster '{stepId:D}' has no InnerDocument.";
+                    nextAction = "Verify the cluster object in gh2_snapshot.";
+                    targetDoc = null;
+                    return false;
+                }
+
+                var (innerEpoch, innerSolveGen) = _runtime.EnsureInnerDocumentTrackedOnUiThread(innerDoc, rootDoc.Identity);
+                resolved[i] = stepId.ToString("D");
+                chainTokens.Add($"{innerDoc.Identity:D}:{innerEpoch}:{innerSolveGen}");
+                current = innerDoc;
+            }
+
+            targetDoc = current;
+            resolvedPath = resolved;
+            innerRevisionToken = $"{string.Join(";", chainTokens)}|fp={ComputeInnerDocumentFingerprint(current)}";
+            return true;
+        }
+
+        private static string ComputeInnerDocumentFingerprint(Document innerDoc)
+        {
+            var sb = new SysText.StringBuilder(256);
+            sb.Append(innerDoc.Identity.ToString("D")).Append('|')
+              .Append(innerDoc.Objects.Count).Append('|')
+              .Append(innerDoc.Objects.AllWires.Count()).Append('|')
+              .Append(innerDoc.Modifications).Append('|')
+              .Append(innerDoc.Hash.ToString("D"));
+
+            foreach (var obj in innerDoc.Objects.Forwards)
+            {
+                sb.Append(';').Append(obj.InstanceId.ToString("D"))
+                  .Append('|').Append(obj.UserName ?? "")
+                  .Append('|').Append((int)obj.Phase)
+                  .Append('|').Append((int)obj.Activity);
+
+                var st = obj.State;
+                if (st != null)
+                {
+                    sb.Append('|').Append((int)st.Phase)
+                      .Append('|').Append(st.Data?.Tree()?.LeafCount ?? 0)
+                      .Append('|').Append(st.Data?.Messages?.Count ?? 0)
+                      .Append('|').Append(st.FaultException?.Message ?? "");
+                }
+
+                switch (obj)
+                {
+                    case NumberSliderObject s:
+                        sb.Append("|sl=").Append(s.InternalSlider.Values.Average.ToString(CultureInfo.InvariantCulture));
+                        break;
+                    case ToggleObject t:
+                        sb.Append("|tg=").Append(t.ToggleState ? '1' : '0');
+                        break;
+                    case GroupObject g:
+                        sb.Append("|gp=").Append(g.GroupColour).Append(':')
+                          .Append(string.Join(",", g.ContentIds.OrderBy(id => id).Select(id => id.ToString("D"))));
+                        break;
+                    case Component c:
+                        foreach (var op in c.Parameters.Outputs)
+                        {
+                            sb.Append("|op=").Append(op.InstanceId.ToString("D"))
+                              .Append(':').Append(op.UserName ?? "")
+                              .Append(':').Append(op.State?.Data?.Tree()?.LeafCount ?? 0);
+                        }
+                        break;
+                }
+            }
+
+            return Gh2Json.ComputeSha256Hex(sb.ToString())[..16];
         }
 
     }

@@ -587,6 +587,14 @@ namespace Rook.Gh2
                 {
                     sb.Append("|S=").Append(sh.StreamData).Append('|').Append(sh.StreamPath).Append('|').Append(sh.StreamBackup);
                 }
+                else if (obj is Grasshopper2.SpecialObjects.GroupObject grp)
+                {
+                    sb.Append("|GRP=").Append(grp.GroupColour.ToString()).Append('|');
+                    foreach (var mid in grp.ContentIds.OrderBy(g => g))
+                    {
+                        sb.Append(mid.ToString("N")).Append(',');
+                    }
+                }
                 sb.Append('\n');
             }
 

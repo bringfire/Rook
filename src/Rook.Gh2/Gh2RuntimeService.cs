@@ -32,8 +32,31 @@ namespace Rook.Gh2
             typeof(Grasshopper2.Undo.Node).GetProperty("Id", BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance);
 
         private static readonly List<Guid> EmptyGuidList = new();
+        private sealed class InnerTrackedDocRecord
+        {
+            public InnerTrackedDocRecord(Guid innerDocIdentity, Guid rootDocIdentity, Document docRef)
+            {
+                InnerDocIdentity = innerDocIdentity;
+                RootDocIdentity = rootDocIdentity;
+                DocRef = new WeakReference<Document>(docRef);
+                LastModifications = docRef.Modifications;
+                LastHash = docRef.Hash;
+            }
+
+            public Guid InnerDocIdentity { get; }
+            public Guid RootDocIdentity { get; set; }
+            public WeakReference<Document> DocRef { get; set; }
+            public long Epoch { get; set; } = 1;
+            public long SolveGeneration { get; set; }
+            public int LastModifications { get; set; }
+            public Guid LastHash { get; set; }
+            public bool Subscribed { get; set; }
+            public Func<bool>? UnsubscribeEvents { get; set; }
+        }
+
         private readonly object _sync = new();
         private readonly Dictionary<Guid, TrackedDocRecord> _docs = new();
+        private readonly Dictionary<Guid, InnerTrackedDocRecord> _innerDocs = new();
         private readonly Gh2PolicyGuard _policyGuard;
         private PersistedUndoOrderStore? _persistedOrderStore;
         private string? _lastLoggedPersistError;
@@ -628,7 +651,12 @@ namespace Rook.Gh2
                             _pendingUnsub.EnqueueRange(new[] { staleRec.UnsubscribeEvents });
                         }
                     }
+
+                    PruneInnerDocsForRootLocked(staleId);
                 }
+
+                // Prune any dead weak-referenced inner cluster documents
+                PruneDeadInnerDocsLocked();
 
                 return rec;
             }
@@ -886,6 +914,167 @@ namespace Rook.Gh2
             };
 
             rec.Subscribed = true;
+        }
+
+        public (long InnerEpoch, long InnerSolveGeneration) EnsureInnerDocumentTrackedOnUiThread(Document innerDoc, Guid rootDocIdentity)
+        {
+            lock (_sync)
+            {
+                if (_innerDocs.TryGetValue(innerDoc.Identity, out var existing))
+                {
+                    existing.RootDocIdentity = rootDocIdentity;
+                    if (!existing.DocRef.TryGetTarget(out var prevRef) || !ReferenceEquals(prevRef, innerDoc))
+                    {
+                        DetachInnerRecordLocked(existing);
+                        existing.DocRef = new WeakReference<Document>(innerDoc);
+                        existing.Epoch++;
+                        existing.Subscribed = false;
+                        SubscribeInnerDocumentEvents(innerDoc, existing);
+                    }
+                    else if (innerDoc.Modifications != existing.LastModifications || innerDoc.Hash != existing.LastHash)
+                    {
+                        existing.LastModifications = innerDoc.Modifications;
+                        existing.LastHash = innerDoc.Hash;
+                        existing.Epoch++;
+                    }
+                    return (existing.Epoch, existing.SolveGeneration);
+                }
+
+                var created = new InnerTrackedDocRecord(innerDoc.Identity, rootDocIdentity, innerDoc);
+                SubscribeInnerDocumentEvents(innerDoc, created);
+                _innerDocs[innerDoc.Identity] = created;
+                return (created.Epoch, created.SolveGeneration);
+            }
+        }
+
+        private void PruneInnerDocsForRootLocked(Guid rootDocIdentity)
+        {
+            foreach (var innerId in _innerDocs.Where(kv => kv.Value.RootDocIdentity == rootDocIdentity).Select(kv => kv.Key).ToList())
+            {
+                if (_innerDocs.Remove(innerId, out var irec))
+                {
+                    DetachInnerRecordLocked(irec);
+                }
+            }
+        }
+
+        private void PruneDeadInnerDocsLocked()
+        {
+            foreach (var innerId in _innerDocs.Where(kv => !kv.Value.DocRef.TryGetTarget(out _)).Select(kv => kv.Key).ToList())
+            {
+                if (_innerDocs.Remove(innerId, out var irec))
+                {
+                    DetachInnerRecordLocked(irec);
+                }
+            }
+        }
+
+        private void DetachInnerRecordLocked(InnerTrackedDocRecord irec)
+        {
+            if (irec.UnsubscribeEvents == null) return;
+            var detached = false;
+            try
+            {
+                detached = irec.UnsubscribeEvents();
+            }
+            catch
+            {
+            }
+            if (!detached)
+            {
+                _pendingUnsub.EnqueueRange(new[] { irec.UnsubscribeEvents });
+            }
+        }
+
+        private void SubscribeInnerDocumentEvents(Document innerDoc, InnerTrackedDocRecord irec)
+        {
+            if (irec.Subscribed)
+            {
+                return;
+            }
+
+            void MarkInnerEvent(bool isSolution)
+            {
+                lock (_sync)
+                {
+                    irec.Epoch++;
+                    if (isSolution)
+                    {
+                        irec.SolveGeneration++;
+                    }
+                    irec.LastModifications = innerDoc.Modifications;
+                    irec.LastHash = innerDoc.Hash;
+                }
+            }
+
+            EventHandler<DocumentModifiedEventArgs> onMod = (_, _) => MarkInnerEvent(false);
+            EventHandler<DocumentStateEventArgs> onState = (_, _) => MarkInnerEvent(false);
+            EventHandler<AfterAddObjectEventArgs> onAdd = (_, _) => MarkInnerEvent(false);
+            EventHandler<AfterRemoveObjectEventArgs> onRm = (_, _) => MarkInnerEvent(false);
+            EventHandler<ObjectNameEventArgs> onName = (_, _) => MarkInnerEvent(false);
+            EventHandler<ObjectEventArgs> onExp = (_, _) => MarkInnerEvent(false);
+            EventHandler<ObjectEventArgs> onEn = (_, _) => MarkInnerEvent(false);
+            EventHandler<ObjectEventArgs> onLay = (_, _) => MarkInnerEvent(false);
+            EventHandler<ObjectGuidEventArgs> onId = (_, _) => MarkInnerEvent(false);
+            EventHandler<Grasshopper2.Undo.UndoNodeEventArgs> onNodeAdd = (_, _) => MarkInnerEvent(false);
+            EventHandler<Grasshopper2.Undo.UndoNodeEventArgs> onNodeMrg = (_, _) => MarkInnerEvent(false);
+            EventHandler<Grasshopper2.Undo.UndoNodeEventArgs> onNodeRm = (_, _) => MarkInnerEvent(false);
+            EventHandler<Grasshopper2.Undo.UndoEventArgs> onUndo = (_, _) => MarkInnerEvent(false);
+            EventHandler<Grasshopper2.Undo.UndoEventArgs> onRedo = (_, _) => MarkInnerEvent(false);
+            EventHandler<SolutionEventArgs> onSol = (_, _) => MarkInnerEvent(true);
+
+            innerDoc.ModifiedChanged += onMod;
+            innerDoc.StateChanged += onState;
+            innerDoc.Objects.ObjectAdded += onAdd;
+            innerDoc.Objects.ObjectRemoved += onRm;
+            innerDoc.Objects.ObjectNameChanged += onName;
+            innerDoc.Objects.ObjectExpired += onExp;
+            innerDoc.Objects.ObjectEnabledChanged += onEn;
+            innerDoc.Objects.ObjectLayoutChanged += onLay;
+            innerDoc.Objects.ObjectInstanceIdChanged += onId;
+            innerDoc.Undo.NodeAdded += onNodeAdd;
+            innerDoc.Undo.NodeMerged += onNodeMrg;
+            innerDoc.Undo.NodeRemoved += onNodeRm;
+            innerDoc.Undo.Undone += onUndo;
+            innerDoc.Undo.Redone += onRedo;
+            innerDoc.Solution.SolutionStarted += onSol;
+
+            var detachSteps = new List<Action>
+            {
+                () => innerDoc.ModifiedChanged -= onMod,
+                () => innerDoc.StateChanged -= onState,
+                () => innerDoc.Objects.ObjectAdded -= onAdd,
+                () => innerDoc.Objects.ObjectRemoved -= onRm,
+                () => innerDoc.Objects.ObjectNameChanged -= onName,
+                () => innerDoc.Objects.ObjectExpired -= onExp,
+                () => innerDoc.Objects.ObjectEnabledChanged -= onEn,
+                () => innerDoc.Objects.ObjectLayoutChanged -= onLay,
+                () => innerDoc.Objects.ObjectInstanceIdChanged -= onId,
+                () => innerDoc.Undo.NodeAdded -= onNodeAdd,
+                () => innerDoc.Undo.NodeMerged -= onNodeMrg,
+                () => innerDoc.Undo.NodeRemoved -= onNodeRm,
+                () => innerDoc.Undo.Undone -= onUndo,
+                () => innerDoc.Undo.Redone -= onRedo,
+                () => innerDoc.Solution.SolutionStarted -= onSol,
+            };
+
+            irec.UnsubscribeEvents = () =>
+            {
+                for (var i = detachSteps.Count - 1; i >= 0; i--)
+                {
+                    try
+                    {
+                        detachSteps[i]();
+                        detachSteps.RemoveAt(i);
+                    }
+                    catch
+                    {
+                    }
+                }
+                return detachSteps.Count == 0;
+            };
+
+            irec.Subscribed = true;
         }
 
         public bool WasRecordMerged(Document doc, Grasshopper2.Undo.Record? record)

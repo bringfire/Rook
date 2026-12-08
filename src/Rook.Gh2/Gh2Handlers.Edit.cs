@@ -352,7 +352,7 @@ namespace Rook.Gh2
                                     break;
                                 }
                                 return new EditMutationUiResult(400, "unknown_edit_op", $"op[{i}] unsupported edit op '{kind}'.",
-                                    "Supported ops: add_object, remove_object, connect, disconnect, set_slider, rename, move, set_enabled, configure_listen, configure_shout, set_panel, set_toggle, set_colour, set_value_picker, set_persistent_data, set_modifiers, set_preview.",
+                                    "Supported ops: add_object, remove_object, connect, disconnect, set_slider, rename, move, set_enabled, configure_listen, configure_shout, set_panel, set_toggle, set_colour, set_value_picker, set_persistent_data, set_modifiers, set_preview, create_group, update_group, remove_group.",
                                     false, false, curEpoch, new Dictionary<string, string>(), i, true);
                         }
                     }
@@ -673,7 +673,7 @@ namespace Rook.Gh2
                                 }
 
                                 default:
-                                    ExecuteSlice2EditOp(doc, opItem, kind, createdByTemp, rollbacks, al);
+                                    ExecuteSlice2EditOp(doc, opItem, kind, createdByTemp, createdIds, rollbacks, al);
                                     break;
                             }
                         }

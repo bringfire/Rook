@@ -14045,11 +14045,21 @@ Exclusions: requires Rhino 9+; specify doc_identity if multiple GH2 documents ar
                     "wire_offset": {
                         "type": "integer",
                         "minimum": 0,
-                        "description": "Zero-based starting index for paging wire pairs within max_bytes (default 0).",
+                        "description": "Zero-based starting index for paging wire pairs within max_bytes (default 0; values > 0 require cursor=nextWireCursor).",
+                    },
+                    "cluster_id": {
+                        "type": "string",
+                        "description": "Optional single-level Cluster instanceId GUID to inspect read-only instead of the root canvas (mutually exclusive with cluster_path).",
+                    },
+                    "cluster_path": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "maxItems": 8,
+                        "description": "Optional nested Cluster instanceId path from root (depth <= 8, no cycles; mutually exclusive with cluster_id).",
                     },
                     "cursor": {
                         "type": "string",
-                        "description": "Opaque cursor bound to host, doc_identity, epoch, and query.",
+                        "description": "Opaque cursor (nextCursor or nextWireCursor) bound to host, doc_identity, epoch, cluster path, and query.",
                     },
                     "max_bytes": {
                         "type": "integer",
@@ -14082,6 +14092,16 @@ Exclusions: requires Rhino 9+; ambiguous output names return 400 ambiguous_param
                     "doc_identity": {
                         "type": "string",
                         "description": "Optional GH2 Document.Identity GUID (required if multiple documents are open).",
+                    },
+                    "cluster_id": {
+                        "type": "string",
+                        "description": "Optional single-level Cluster instanceId GUID containing the target object (mutually exclusive with cluster_path).",
+                    },
+                    "cluster_path": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "maxItems": 8,
+                        "description": "Optional nested Cluster instanceId path containing the target object (depth <= 8, no cycles; mutually exclusive with cluster_id).",
                     },
                     "max_items_per_twig": {
                         "type": "integer",
@@ -14122,6 +14142,16 @@ Exclusions: requires Rhino 9+; reflects the latest completed or faulted solve st
                         "type": "string",
                         "description": "Optional GH2 Document.Identity GUID.",
                     },
+                    "cluster_id": {
+                        "type": "string",
+                        "description": "Optional single-level Cluster instanceId GUID to list errors within (mutually exclusive with cluster_path).",
+                    },
+                    "cluster_path": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "maxItems": 8,
+                        "description": "Optional nested Cluster instanceId path to list errors within (depth <= 8, no cycles; mutually exclusive with cluster_id).",
+                    },
                     "severity": {
                         "type": "string",
                         "enum": ["all", "error", "warning", "remark"],
@@ -14144,7 +14174,7 @@ Exclusions: requires Rhino 9+; reflects the latest completed or faulted solve st
             name="gh2_edit",
             description="""Apply an atomic batch of edits to an open Grasshopper 2 document with explicit doc_identity + expected_epoch binding, compensating rollback on failure, Undo ActionList commit, and correlated async solve settlement.
 
-Supported ops: add_object (io_id, temp_id?, x?, y?, user_name?), remove_object (object_id), connect (source_object_id, source_param?, target_object_id, target_param?), disconnect, set_slider (object_id, value checked against [min, max]), rename (object_id, user_name), move (object_id, x, y), set_enabled (object_id, enabled), configure_listen (object_id, user_name?, slot?, path?, origin_path?, omit_relative?, activate?), configure_shout (object_id, user_name?, stream_data?, stream_path?, stream_backup?), set_panel (object_id, text?, lines?, multiline?), set_toggle (object_id, value), set_colour (object_id, rgba?, hex?), set_value_picker (object_id, selected_index?, selected_label?), set_persistent_data (object_id, param_name_or_index?, mode?, values?, tree?, type_hint?, meta?, disconnect_wires?), set_modifiers (object_id, param_name_or_index?, side?, graft?, flatten?, simplify?, reverse?, remove_nulls?, remove_empty_twigs?, remove_invalid_items?, sort?, expression?, access?), set_preview (object_id, visible).
+Supported ops: add_object (io_id, temp_id?, x?, y?, user_name?), remove_object (object_id), connect (source_object_id, source_param?, target_object_id, target_param?), disconnect, set_slider (object_id, value checked against [min, max]), rename (object_id, user_name), move (object_id, x, y), set_enabled (object_id, enabled), configure_listen (object_id, user_name?, slot?, path?, origin_path?, omit_relative?, activate?), configure_shout (object_id, user_name?, stream_data?, stream_path?, stream_backup?), set_panel (object_id, text?, lines?, multiline?), set_toggle (object_id, value), set_colour (object_id, rgba?, hex?), set_value_picker (object_id, selected_index?, selected_label?), set_persistent_data (object_id, param_name_or_index?, mode?, values?, tree?, type_hint?, meta?, disconnect_wires?), set_modifiers (object_id, param_name_or_index?, side?, graft?, flatten?, simplify?, reverse?, remove_nulls?, remove_empty_twigs?, remove_invalid_items?, sort?, expression?, access?), set_preview (object_id, visible), create_group (object_ids, name?, colour?, temp_id?), update_group (group_id, name?, colour?, add_object_ids?, remove_object_ids?), remove_group (group_id, delete_members?).
 
 Exclusions: requires Rhino 9+, explicit doc_identity, and matching expected_epoch; returns HTTP 504 with pollable operationId if solve exceeds timeout_ms.""",
             inputSchema={
@@ -14607,6 +14637,72 @@ Exclusions: requires Rhino 9+, explicit doc_identity, matching expected_epoch, a
                     },
                 },
                 "required": ["doc_identity", "expected_epoch", "action", "object_id"],
+            },
+        ),
+        Tool(
+            name="gh2_cluster",
+            description="""Create or explode a Grasshopper 2 Cluster on an open document's root canvas with Undo support and dangling cluster-wire cleanup.
+
+Action 'create' wraps the specified top-level objects into a new Cluster and reports its instanceId, memberCount, and generated inputPins/outputPins within max_bytes. Action 'explode' expands an existing Cluster back onto the root canvas cleanly and removes any dangling cluster-pin wires within the same Undo record.
+
+Exclusions: requires Rhino 9+, explicit doc_identity, and matching expected_epoch; mutates top-level canvas only (use gh2_snapshot/gh2_inspect_output/gh2_errors with cluster_id/cluster_path for read-only inner cluster inspection).""",
+            inputSchema={
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "doc_identity": {
+                        "type": "string",
+                        "description": "GH2 Document.Identity GUID.",
+                    },
+                    "expected_epoch": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Current monotonic epoch from gh2_snapshot or prior mutation.",
+                    },
+                    "action": {
+                        "type": "string",
+                        "enum": ["create", "explode"],
+                        "description": "Create a cluster from top-level object_ids or explode an existing cluster_id.",
+                    },
+                    "object_ids": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Top-level object instanceId GUIDs to group into a cluster (required when action='create').",
+                    },
+                    "name": {
+                        "type": "string",
+                        "description": "Optional user name assigned to the created cluster (action='create').",
+                    },
+                    "cluster_id": {
+                        "type": "string",
+                        "description": "Target Cluster instanceId GUID to explode (required when action='explode').",
+                    },
+                    "solve": {
+                        "type": "boolean",
+                        "description": "Run headless async solve and wait for settlement after committing (default true).",
+                    },
+                    "timeout_ms": {
+                        "type": "integer",
+                        "minimum": 100,
+                        "maximum": 105000,
+                        "description": "Solve timeout in milliseconds (default 30000).",
+                    },
+                    "max_bytes": {
+                        "type": "integer",
+                        "minimum": 4096,
+                        "maximum": 900000,
+                        "description": "Serialized UTF-8 receipt budget in bytes (default native server capacity).",
+                    },
+                    "host_generation_id": {
+                        "type": "string",
+                        "description": "Optional host generation binding verified against live Rhino 9 host.",
+                    },
+                    "rhino_doc_serial": {
+                        "type": "integer",
+                        "description": "Optional active RhinoDoc RuntimeSerialNumber binding.",
+                    },
+                },
+                "required": ["doc_identity", "expected_epoch", "action"],
             },
         ),
         Tool(
@@ -18077,6 +18173,9 @@ async def _call_tool_dispatch(name: str, arguments: dict[str, Any]) -> dict[str,
 
         case "gh2_reference":
             result = await _dispatch_gh2_live("/gh2/reference", "POST", arguments, port=port)
+
+        case "gh2_cluster":
+            result = await _dispatch_gh2_live("/gh2/cluster", "POST", arguments, port=port)
 
         case "gh2_project_scan":
             from rook.gh2_index import scan_project

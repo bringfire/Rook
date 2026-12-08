@@ -2743,5 +2743,12 @@ void HandleGh2Reference(const httplib::Request& req, httplib::Response& res)
         ForwardGh2Dispatch(res, "reference", body);
 }
 
+void HandleGh2Cluster(const httplib::Request& req, httplib::Response& res)
+{
+    nlohmann::json body;
+    if (ParseGh2PostBody(req, res, "cluster", body))
+        ForwardGh2Dispatch(res, "cluster", body);
+}
+
 } // namespace Handlers
 } // namespace Rook

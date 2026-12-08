@@ -11,12 +11,14 @@ using Grasshopper2.Doc;
 using Grasshopper2.Framework;
 using Grasshopper2.Parameters;
 using Grasshopper2.Parameters.Special;
+using Grasshopper2.SpecialObjects;
 using Grasshopper2.Undo;
 using Grasshopper2.Undo.Actions;
 using GrasshopperIO;
 using Rhino.Geometry;
 using GhColour = Grasshopper2.Types.Colour.Colour;
 using GhPath = Grasshopper2.Data.Path;
+using OpenColorFamily = Grasshopper2.Eto.Drawing.OpenColor.Family;
 using SysAction = System.Action;
 
 namespace Rook.Gh2
@@ -35,7 +37,10 @@ namespace Rook.Gh2
             "set_value_picker" or
             "set_persistent_data" or
             "set_modifiers" or
-            "set_preview";
+            "set_preview" or
+            "create_group" or
+            "update_group" or
+            "remove_group";
 
         private static GhColour ToGhColour(byte r, byte g, byte b, byte a)
             => GhColour.FromRgb(r / 255.0, g / 255.0, b / 255.0, (float)(a / 255.0));
@@ -149,6 +154,11 @@ namespace Rook.Gh2
         {
             EditMutationUiResult Fail(int status, string code, string msg, string next)
                 => new(status, code, $"op[{opIndex}] {kind}: {msg}", next, false, false, curEpoch, new Dictionary<string, string>(), opIndex, true);
+
+            if (kind is "create_group" or "update_group" or "remove_group")
+            {
+                return ValidateGroupEditOp(doc, opItem, kind, Fail, tempIds, overlay);
+            }
 
             var target = GetString(opItem, "object_id");
             if (string.IsNullOrWhiteSpace(target))
@@ -397,9 +407,16 @@ namespace Rook.Gh2
             JsonElement opItem,
             string kind,
             Dictionary<string, IDocumentObject> createdByTemp,
+            Dictionary<string, string> createdIds,
             List<SysAction> rollbacks,
             ActionList al)
         {
+            if (kind is "create_group" or "update_group" or "remove_group")
+            {
+                ExecuteGroupEditOp(doc, opItem, kind, createdByTemp, createdIds, rollbacks, al);
+                return;
+            }
+
             var idStr = GetString(opItem, "object_id")!;
             var obj = ResolveObject(doc, idStr, createdByTemp)
                 ?? throw new KeyNotFoundException($"Object '{idStr}' not found.");
@@ -1353,6 +1370,434 @@ namespace Rook.Gh2
 
             var tree = Garden.TreeFromTwigs(paths, twigs);
             param.Set(tree);
+        }
+
+        private static EditMutationUiResult? ValidateGroupEditOp(
+            Document doc,
+            JsonElement opItem,
+            string kind,
+            Func<int, string, string, string, EditMutationUiResult> fail,
+            HashSet<string> tempIds,
+            BatchWireOverlay overlay)
+        {
+            bool TryCheckObjectRef(string? idOrTemp, string fieldName, out Type? refType, out EditMutationUiResult? err)
+            {
+                refType = null;
+                err = null;
+                if (string.IsNullOrWhiteSpace(idOrTemp))
+                {
+                    err = fail(400, "invalid_group_objects", $"'{fieldName}' entries must be non-empty GUIDs or temp_ids.", "Check object identifiers in gh2_snapshot.");
+                    return false;
+                }
+                if (overlay.IsRemoved(idOrTemp))
+                {
+                    err = fail(404, "object_not_found", $"'{idOrTemp}' was removed earlier in this batch.", "Do not reference removed objects.");
+                    return false;
+                }
+                if (tempIds.Contains(idOrTemp))
+                {
+                    overlay.TryGetTemp(idOrTemp, out _, out refType);
+                    return true;
+                }
+                var existing = doc.Objects.Find(ParseGuidOrEmpty(idOrTemp));
+                if (existing == null)
+                {
+                    err = fail(404, "object_not_found", $"object '{idOrTemp}' not found in document.", "Verify object IDs via gh2_snapshot.");
+                    return false;
+                }
+                refType = existing.GetType();
+                return true;
+            }
+
+            switch (kind)
+            {
+                case "create_group":
+                {
+                    if (!opItem.TryGetProperty("object_ids", out var oidsEl) || oidsEl.ValueKind != JsonValueKind.Array || oidsEl.GetArrayLength() == 0)
+                    {
+                        return fail(400, "invalid_group_objects", "create_group requires a non-empty 'object_ids' array.", "Supply at least one object GUID or temp_id.");
+                    }
+
+                    foreach (var el in oidsEl.EnumerateArray())
+                    {
+                        Type? refType = null;
+                        EditMutationUiResult? refErr = null;
+                        if (el.ValueKind != JsonValueKind.String || !TryCheckObjectRef(el.GetString(), "object_ids", out refType, out refErr))
+                        {
+                            return refErr ?? fail(400, "invalid_group_objects", "All entries in 'object_ids' must be valid strings.", "Check object_ids.");
+                        }
+                        if (refType != null && !typeof(IDocumentObject).IsAssignableFrom(refType))
+                        {
+                            return fail(400, "invalid_group_member", $"Target type '{refType.Name}' is not groupable.", "Pass document objects.");
+                        }
+                    }
+
+                    if (opItem.TryGetProperty("colour", out var colEl) && colEl.ValueKind != JsonValueKind.Null)
+                    {
+                        if (!Gh2EditValueParsers.TryParseGroupColourFamily(colEl, out _, out var colErr))
+                        {
+                            return fail(400, "invalid_group_colour", colErr!, "Use an OpenColor.Family name or RGBA/hex colour.");
+                        }
+                    }
+
+                    var tempId = GetString(opItem, "temp_id");
+                    if (!string.IsNullOrWhiteSpace(tempId))
+                    {
+                        if (!tempIds.Add(tempId))
+                        {
+                            return fail(400, "duplicate_temp_id", $"duplicate temp_id '{tempId}'.", "Use distinct temp_id strings.");
+                        }
+                        overlay.RegisterTemp(tempId, new Guid("00000000-a510-4750-84a8-2494cf1a3b17"), typeof(GroupObject));
+                    }
+                    return null;
+                }
+
+                case "update_group":
+                {
+                    var groupId = GetString(opItem, "group_id") ?? GetString(opItem, "object_id");
+                    if (string.IsNullOrWhiteSpace(groupId))
+                    {
+                        return fail(400, "missing_group_id", "update_group requires 'group_id'.", "Supply a GroupObject GUID or temp_id.");
+                    }
+                    if (!TryCheckObjectRef(groupId, "group_id", out var grpType, out var grpErr))
+                    {
+                        return grpErr!;
+                    }
+                    if (grpType != null && !typeof(GroupObject).IsAssignableFrom(grpType))
+                    {
+                        return fail(400, "invalid_group_target", $"target '{groupId}' is {grpType.Name}, not a GroupObject.", "Target a group from gh2_snapshot.groups.");
+                    }
+
+                    var hasName = opItem.TryGetProperty("name", out var nameEl) && nameEl.ValueKind != JsonValueKind.Null;
+                    var hasColour = opItem.TryGetProperty("colour", out var colEl) && colEl.ValueKind != JsonValueKind.Null;
+                    var hasAdd = opItem.TryGetProperty("add_object_ids", out var addEl) && addEl.ValueKind != JsonValueKind.Null;
+                    var hasRemove = opItem.TryGetProperty("remove_object_ids", out var remEl) && remEl.ValueKind != JsonValueKind.Null;
+
+                    if (!hasName && !hasColour && !hasAdd && !hasRemove)
+                    {
+                        return fail(400, "empty_group_update", "update_group requires at least one of: name, colour, add_object_ids, remove_object_ids.", "Specify what to update.");
+                    }
+                    if (hasName && nameEl.ValueKind != JsonValueKind.String)
+                    {
+                        return fail(400, "invalid_group_name", "'name' must be a string.", "Pass a string group name.");
+                    }
+                    if (hasColour && !Gh2EditValueParsers.TryParseGroupColourFamily(colEl, out _, out var colErr))
+                    {
+                        return fail(400, "invalid_group_colour", colErr!, "Use an OpenColor.Family name or RGBA/hex colour.");
+                    }
+                    if (hasAdd)
+                    {
+                        if (addEl.ValueKind != JsonValueKind.Array)
+                        {
+                            return fail(400, "invalid_group_member", "'add_object_ids' must be an array.", "Pass an array of object GUIDs.");
+                        }
+                        foreach (var el in addEl.EnumerateArray())
+                        {
+                            EditMutationUiResult? addErr = null;
+                            if (el.ValueKind != JsonValueKind.String || !TryCheckObjectRef(el.GetString(), "add_object_ids", out _, out addErr))
+                            {
+                                return addErr ?? fail(400, "invalid_group_member", "Each add_object_ids entry must be a string.", "Check add_object_ids.");
+                            }
+                            if (string.Equals(NormSimTargetKey(el.GetString()!), NormSimTargetKey(groupId), StringComparison.OrdinalIgnoreCase))
+                            {
+                                return fail(400, "invalid_group_member", "A group cannot contain itself.", "Remove group_id from add_object_ids.");
+                            }
+                        }
+                    }
+                    if (hasRemove)
+                    {
+                        if (remEl.ValueKind != JsonValueKind.Array)
+                        {
+                            return fail(400, "invalid_group_member", "'remove_object_ids' must be an array.", "Pass an array of member GUIDs.");
+                        }
+                        foreach (var el in remEl.EnumerateArray())
+                        {
+                            if (el.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(el.GetString()))
+                            {
+                                return fail(400, "invalid_group_member", "Each remove_object_ids entry must be a non-empty string.", "Check remove_object_ids.");
+                            }
+                        }
+                    }
+                    return null;
+                }
+
+                case "remove_group":
+                {
+                    var groupId = GetString(opItem, "group_id") ?? GetString(opItem, "object_id");
+                    if (string.IsNullOrWhiteSpace(groupId))
+                    {
+                        return fail(400, "missing_group_id", "remove_group requires 'group_id'.", "Supply a GroupObject GUID or temp_id.");
+                    }
+                    if (!TryCheckObjectRef(groupId, "group_id", out var grpType, out var grpErr))
+                    {
+                        return grpErr!;
+                    }
+                    if (grpType != null && !typeof(GroupObject).IsAssignableFrom(grpType))
+                    {
+                        return fail(400, "invalid_group_target", $"target '{groupId}' is {grpType.Name}, not a GroupObject.", "Target a group from gh2_snapshot.groups.");
+                    }
+                    if (opItem.TryGetProperty("delete_members", out var dmEl) && dmEl.ValueKind != JsonValueKind.Null &&
+                        dmEl.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                    {
+                        return fail(400, "invalid_delete_members", "'delete_members' must be a boolean.", "Pass delete_members: true or false.");
+                    }
+                    var deleteMembers = GetBool(opItem, "delete_members") ?? false;
+                    overlay.RecordRemoveObject(
+                        tempIds.Contains(groupId) ? groupId : BatchWireOverlay.ExistingObjectKey(ParseGuidOrEmpty(groupId)),
+                        Array.Empty<string>());
+                    if (deleteMembers && !tempIds.Contains(groupId) && doc.Objects.Find(ParseGuidOrEmpty(groupId)) is GroupObject existingGrp)
+                    {
+                        foreach (var cid in existingGrp.ContentIds)
+                        {
+                            overlay.RecordRemoveObject(BatchWireOverlay.ExistingObjectKey(cid), Array.Empty<string>());
+                        }
+                    }
+                    return null;
+                }
+
+                default:
+                    return null;
+            }
+        }
+
+        private static void ExecuteGroupEditOp(
+            Document doc,
+            JsonElement opItem,
+            string kind,
+            Dictionary<string, IDocumentObject> createdByTemp,
+            Dictionary<string, string> createdIds,
+            List<SysAction> rollbacks,
+            ActionList al)
+        {
+            switch (kind)
+            {
+                case "create_group":
+                {
+                    var members = new List<IDocumentObject>();
+                    var seenIds = new HashSet<Guid>();
+                    foreach (var el in opItem.GetProperty("object_ids").EnumerateArray())
+                    {
+                        var refStr = el.GetString()!;
+                        var memberObj = ResolveObject(doc, refStr, createdByTemp)
+                            ?? throw new KeyNotFoundException($"Object '{refStr}' not found for create_group.");
+                        if (seenIds.Add(memberObj.InstanceId))
+                        {
+                            members.Add(memberObj);
+                        }
+                    }
+                    if (members.Count == 0)
+                    {
+                        throw new InvalidOperationException("create_group requires at least one valid member object.");
+                    }
+
+                    var name = GetString(opItem, "name") ?? "";
+                    OpenColorFamily? family = null;
+                    if (opItem.TryGetProperty("colour", out var colEl) && colEl.ValueKind != JsonValueKind.Null)
+                    {
+                        if (!Gh2EditValueParsers.TryParseGroupColourFamily(colEl, out var famName, out var colErr))
+                        {
+                            throw new ArgumentException(colErr);
+                        }
+                        family = Enum.Parse<OpenColorFamily>(famName, ignoreCase: true);
+                    }
+
+                    var grp = doc.Methods.GroupObjects(members.ToArray(), name, family, al)
+                        ?? throw new InvalidOperationException("DocumentMethods.GroupObjects returned null.");
+                    rollbacks.Add(() => doc.Objects.Remove(grp));
+
+                    var tempId = GetString(opItem, "temp_id");
+                    if (!string.IsNullOrWhiteSpace(tempId))
+                    {
+                        createdByTemp[tempId] = grp;
+                        createdIds[tempId] = grp.InstanceId.ToString("D");
+                    }
+                    break;
+                }
+
+                case "update_group":
+                {
+                    var groupId = GetString(opItem, "group_id") ?? GetString(opItem, "object_id")!;
+                    var grp = ResolveObject(doc, groupId, createdByTemp) as GroupObject
+                        ?? throw new InvalidOperationException($"Target '{groupId}' is not a GroupObject.");
+
+                    var beforeName = grp.UserName ?? "";
+                    var beforeColour = grp.GroupColour;
+                    var beforeIds = grp.ContentIds.ToList();
+
+                    rollbacks.Add(() => ApplyGroupState(grp, beforeName, beforeColour, beforeIds));
+
+                    if (opItem.TryGetProperty("name", out var nameEl) && nameEl.ValueKind == JsonValueKind.String)
+                    {
+                        grp.UserName = nameEl.GetString() ?? "";
+                    }
+                    if (opItem.TryGetProperty("colour", out var colEl) && colEl.ValueKind != JsonValueKind.Null)
+                    {
+                        if (!Gh2EditValueParsers.TryParseGroupColourFamily(colEl, out var famName, out var colErr))
+                        {
+                            throw new ArgumentException(colErr);
+                        }
+                        grp.GroupColour = Enum.Parse<OpenColorFamily>(famName, ignoreCase: true);
+                    }
+                    if (opItem.TryGetProperty("remove_object_ids", out var remEl) && remEl.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var el in remEl.EnumerateArray())
+                        {
+                            var refStr = el.GetString()!;
+                            var remGuid = ResolveObject(doc, refStr, createdByTemp)?.InstanceId ?? ParseGuidOrEmpty(refStr);
+                            if (remGuid != Guid.Empty && grp.IsContent(remGuid))
+                            {
+                                grp.RemoveContent(remGuid);
+                            }
+                        }
+                    }
+                    if (opItem.TryGetProperty("add_object_ids", out var addEl) && addEl.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var el in addEl.EnumerateArray())
+                        {
+                            var refStr = el.GetString()!;
+                            var addObj = ResolveObject(doc, refStr, createdByTemp)
+                                ?? throw new KeyNotFoundException($"Object '{refStr}' not found for update_group add_object_ids.");
+                            if (addObj.InstanceId == grp.InstanceId)
+                            {
+                                throw new InvalidOperationException("Group cannot contain itself.");
+                            }
+                            if (!grp.IsContent(addObj.InstanceId))
+                            {
+                                grp.AddContent(addObj.InstanceId);
+                            }
+                        }
+                    }
+
+                    grp.Expire();
+                    al.Add(new GroupStateUndoAction(
+                        grp,
+                        beforeName, grp.UserName ?? "",
+                        beforeColour, grp.GroupColour,
+                        beforeIds, grp.ContentIds.ToList()));
+                    break;
+                }
+
+                case "remove_group":
+                {
+                    var groupId = GetString(opItem, "group_id") ?? GetString(opItem, "object_id")!;
+                    var grp = ResolveObject(doc, groupId, createdByTemp) as GroupObject
+                        ?? throw new InvalidOperationException($"Target '{groupId}' is not a GroupObject.");
+                    var deleteMembers = GetBool(opItem, "delete_members") ?? false;
+
+                    var targets = new List<IDocumentObject> { grp };
+                    if (deleteMembers)
+                    {
+                        var seenIds = new HashSet<Guid> { grp.InstanceId };
+                        foreach (var cid in grp.ContentIds)
+                        {
+                            if (!seenIds.Add(cid))
+                            {
+                                continue;
+                            }
+                            var member = doc.Objects.Find(cid);
+                            if (member != null)
+                            {
+                                targets.Add(member);
+                            }
+                        }
+                    }
+
+                    var targetStates = targets
+                        .Select(t => (Obj: t, Pivot: t.Attributes.Pivot, CanvasIndex: GetCanvasObjectIndex(doc, t)))
+                        .ToList();
+                    var incidentWires = CaptureIncidentWiresForSet(doc, targets, out var priorOutputs, out var priorInputs);
+
+                    rollbacks.Add(() =>
+                    {
+                        foreach (var state in targetStates.OrderBy(s => s.CanvasIndex))
+                        {
+                            if (doc.Objects.Find(state.Obj.InstanceId) == null)
+                            {
+                                InsertObjectAtCanvasIndex(doc, state.Obj, state.CanvasIndex);
+                                state.Obj.Attributes.Pivot = state.Pivot;
+                            }
+                        }
+                        RestoreCapturedWires(incidentWires, priorOutputs, priorInputs);
+                    });
+                    doc.Methods.DeleteObjects(targets.ToArray(), Array.Empty<WireEnds>(), al);
+                    break;
+                }
+            }
+        }
+
+        private static void ApplyGroupState(
+            GroupObject grp,
+            string name,
+            OpenColorFamily colour,
+            IReadOnlyList<Guid> memberIds)
+        {
+            grp.UserName = name;
+            grp.GroupColour = colour;
+
+            var targetSet = new HashSet<Guid>(memberIds);
+            foreach (var curId in grp.ContentIds.ToList())
+            {
+                if (!targetSet.Contains(curId))
+                {
+                    grp.RemoveContent(curId);
+                }
+            }
+            foreach (var targetId in memberIds)
+            {
+                if (!grp.IsContent(targetId))
+                {
+                    grp.AddContent(targetId);
+                }
+            }
+            grp.Expire();
+        }
+
+        private sealed class GroupStateUndoAction : Grasshopper2.Undo.Action
+        {
+            private readonly GroupObject _grp;
+            private readonly Guid _grpId;
+            private readonly string _beforeName;
+            private readonly string _afterName;
+            private readonly OpenColorFamily _beforeColour;
+            private readonly OpenColorFamily _afterColour;
+            private readonly IReadOnlyList<Guid> _beforeMembers;
+            private readonly IReadOnlyList<Guid> _afterMembers;
+
+            public GroupStateUndoAction(
+                GroupObject grp,
+                string beforeName,
+                string afterName,
+                OpenColorFamily beforeColour,
+                OpenColorFamily afterColour,
+                IReadOnlyList<Guid> beforeMembers,
+                IReadOnlyList<Guid> afterMembers)
+                : base(Effects.ExpireLayout | Effects.ExpireDisplay)
+            {
+                _grp = grp;
+                _grpId = grp.InstanceId;
+                _beforeName = beforeName;
+                _afterName = afterName;
+                _beforeColour = beforeColour;
+                _afterColour = afterColour;
+                _beforeMembers = beforeMembers;
+                _afterMembers = afterMembers;
+            }
+
+            public override void Store(IWriter writer)
+            {
+            }
+
+            protected override void PerformUndoInternal(Document doc)
+            {
+                var target = (doc.Objects.Find(_grpId) as GroupObject) ?? _grp;
+                ApplyGroupState(target, _beforeName, _beforeColour, _beforeMembers);
+            }
+
+            protected override void PerformRedoInternal(Document doc)
+            {
+                var target = (doc.Objects.Find(_grpId) as GroupObject) ?? _grp;
+                ApplyGroupState(target, _afterName, _afterColour, _afterMembers);
+            }
         }
     }
 }
