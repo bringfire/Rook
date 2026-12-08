@@ -4,6 +4,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using Grasshopper2.Components;
+using Grasshopper2.Components.Standard;
 using Grasshopper2.Data;
 using Grasshopper2.Data.Meta;
 using Grasshopper2.Doc;
@@ -667,8 +668,20 @@ namespace Rook.Gh2
             Document doc,
             RhinoDoc rdoc,
             Guid? replacedRhinoGuid,
-            Rhino.DocObjects.RhinoObject? replacementRhinoObj)
+            Rhino.DocObjects.RhinoObject? replacementRhinoObj,
+            int depth = 0,
+            HashSet<Guid>? visitedDocIds = null)
         {
+            if (depth > Gh2EditValueParsers.MaxClusterTraversalDepth)
+            {
+                return 0;
+            }
+            visitedDocIds ??= new HashSet<Guid>();
+            if (!visitedDocIds.Add(doc.Identity))
+            {
+                return 0;
+            }
+
             var refreshedCount = 0;
             foreach (var obj in doc.Objects.Forwards)
             {
@@ -687,6 +700,22 @@ namespace Rook.Gh2
                             TryRefreshSingleReferencedParam(inAp, rdoc, replacedRhinoGuid, replacementRhinoObj))
                         {
                             refreshedCount++;
+                        }
+                    }
+
+                    if (obj is Cluster clusterObj && clusterObj.InnerDocument != null)
+                    {
+                        var innerRefreshed = RefreshReferencedParametersInternal(
+                            clusterObj.InnerDocument,
+                            rdoc,
+                            replacedRhinoGuid,
+                            replacementRhinoObj,
+                            depth + 1,
+                            visitedDocIds);
+                        if (innerRefreshed > 0)
+                        {
+                            clusterObj.Expire();
+                            refreshedCount += innerRefreshed;
                         }
                     }
                 }
@@ -752,16 +781,14 @@ namespace Rook.Gh2
                         leaves.Add((freshGeom, md));
                         anyLeafUpdated = true;
                     }
-                    else if (replacedRhinoGuid.HasValue)
-                    {
-                        // Specifically replaced/deleted target leaf becomes null while keeping its MetaData binding ID and all sibling leaves.
-                        leaves.Add((null, md));
-                        anyLeafUpdated = true;
-                    }
                     else
                     {
-                        // Full reconcile on reopen: preserve missing sibling leaf value and MetaData untouched.
-                        leaves.Add((existingVal, md));
+                        // Missing or incompatible target becomes null while keeping its MetaData binding ID and all sibling leaves.
+                        leaves.Add((null, md));
+                        if (existingVal != null)
+                        {
+                            anyLeafUpdated = true;
+                        }
                     }
                 }
 
