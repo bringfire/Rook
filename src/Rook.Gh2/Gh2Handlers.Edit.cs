@@ -43,7 +43,7 @@ namespace Rook.Gh2
         private static string NormSimTargetKey(string raw)
             => Guid.TryParse(raw, out var g) ? g.ToString("D") : raw;
 
-        private Gh2Result HandleEdit(JsonElement req, uint? expectedRhinoSerial)
+        private Gh2Result HandleEdit(JsonElement req, int maxCapacityBytes, uint? expectedRhinoSerial)
         {
             var docIdStr = GetString(req, "doc_identity");
             if (string.IsNullOrWhiteSpace(docIdStr))
@@ -117,6 +117,7 @@ namespace Rook.Gh2
 
                     // Phase 1: Zero-mutation pre-validation of all ops with cumulative batch state tracking
                     var tempIds = new HashSet<string>(StringComparer.Ordinal);
+                    var overlay = new BatchWireOverlay();
                     var simListens = new Dictionary<string, SimListenState>(StringComparer.Ordinal);
                     var simShouts = new Dictionary<string, SimShoutState>(StringComparer.Ordinal);
                     for (var i = 0; i < opElements.Count; i++)
@@ -134,17 +135,23 @@ namespace Rook.Gh2
                                         "Query gh2_library for valid component io_id values.", false, false, curEpoch, new Dictionary<string, string>(), i, true);
                                 }
                                 var tempId = GetString(opItem, "temp_id");
-                                if (!string.IsNullOrWhiteSpace(tempId) && !tempIds.Add(tempId))
+                                if (!string.IsNullOrWhiteSpace(tempId))
                                 {
-                                    return new EditMutationUiResult(400, "duplicate_temp_id", $"op[{i}] duplicate temp_id '{tempId}'.",
-                                        "Use distinct temp_id strings per added object.", false, false, curEpoch, new Dictionary<string, string>(), i, true);
+                                    if (!tempIds.Add(tempId))
+                                    {
+                                        return new EditMutationUiResult(400, "duplicate_temp_id", $"op[{i}] duplicate temp_id '{tempId}'.",
+                                            "Use distinct temp_id strings per added object.", false, false, curEpoch, new Dictionary<string, string>(), i, true);
+                                    }
+                                    overlay.RegisterTemp(tempId, ioGuid, ObjectProxies.FindById(ioGuid)?.Type);
                                 }
                                 break;
                             }
                             case "remove_object":
                             {
                                 var target = GetString(opItem, "object_id");
-                                if (ResolveObjRef(doc, target, tempIds) == null && !tempIds.Contains(target ?? ""))
+                                var existingRm = ResolveObjRef(doc, target, tempIds);
+                                var isTempRm = !string.IsNullOrWhiteSpace(target) && tempIds.Contains(target);
+                                if ((existingRm == null && !isTempRm) || overlay.IsRemoved(target))
                                 {
                                     return new EditMutationUiResult(404, "object_not_found", $"op[{i}] remove_object: object_id '{target}' not found.",
                                         "Check object_id via gh2_snapshot.", false, false, curEpoch, new Dictionary<string, string>(), i, true);
@@ -154,17 +161,34 @@ namespace Rook.Gh2
                                     var norm = NormSimTargetKey(target);
                                     simListens.Remove(norm);
                                     simShouts.Remove(norm);
+                                    var owned = existingRm != null
+                                        ? CollectParameterIds(existingRm).Select(BatchWireOverlay.ExistingParamKey)
+                                        : Array.Empty<string>();
+                                    overlay.RecordRemoveObject(existingRm != null ? BatchWireOverlay.ExistingObjectKey(existingRm.InstanceId) : target, owned);
                                 }
                                 break;
                             }
                             case "connect":
                             case "disconnect":
                             {
-                                if (string.IsNullOrWhiteSpace(GetString(opItem, "source_object_id")) ||
-                                    string.IsNullOrWhiteSpace(GetString(opItem, "target_object_id")))
+                                var srcObjId = GetString(opItem, "source_object_id");
+                                var dstObjId = GetString(opItem, "target_object_id");
+                                if (string.IsNullOrWhiteSpace(srcObjId) || string.IsNullOrWhiteSpace(dstObjId))
                                 {
                                     return new EditMutationUiResult(400, "missing_wire_endpoints", $"op[{i}] {kind} requires source_object_id and target_object_id.",
                                         "Provide source/target object IDs or temp_ids.", false, false, curEpoch, new Dictionary<string, string>(), i, true);
+                                }
+                                if (TryResolveOverlayParamKey(doc, overlay, tempIds, srcObjId, opItem, "source_param", false, out _, out var srcParamKey) &&
+                                    TryResolveOverlayParamKey(doc, overlay, tempIds, dstObjId, opItem, "target_param", true, out var dstObjKey, out var dstParamKey))
+                                {
+                                    if (kind == "connect")
+                                    {
+                                        overlay.RecordConnect(srcParamKey, dstObjKey, dstParamKey);
+                                    }
+                                    else
+                                    {
+                                        overlay.RecordDisconnect(srcParamKey, dstParamKey);
+                                    }
                                 }
                                 break;
                             }
@@ -318,8 +342,17 @@ namespace Rook.Gh2
                                 break;
                             }
                             default:
+                                if (IsSlice2EditOp(kind))
+                                {
+                                    var slice2Err = ValidateSlice2EditOp(doc, opItem, kind, i, curEpoch, tempIds, overlay);
+                                    if (slice2Err != null)
+                                    {
+                                        return slice2Err;
+                                    }
+                                    break;
+                                }
                                 return new EditMutationUiResult(400, "unknown_edit_op", $"op[{i}] unsupported edit op '{kind}'.",
-                                    "Supported ops: add_object, remove_object, connect, disconnect, set_slider, rename, move, set_enabled, configure_listen, configure_shout.",
+                                    "Supported ops: add_object, remove_object, connect, disconnect, set_slider, rename, move, set_enabled, configure_listen, configure_shout, set_panel, set_toggle, set_colour, set_value_picker, set_persistent_data, set_modifiers, set_preview.",
                                     false, false, curEpoch, new Dictionary<string, string>(), i, true);
                         }
                     }
@@ -638,6 +671,10 @@ namespace Rook.Gh2
                                     obj.Expire();
                                     break;
                                 }
+
+                                default:
+                                    ExecuteSlice2EditOp(doc, opItem, kind, createdByTemp, rollbacks, al);
+                                    break;
                             }
                         }
 
@@ -747,16 +784,29 @@ namespace Rook.Gh2
                 if (!solve || targetDoc == null)
                 {
                     _ops.Complete(opRecord!.OperationId, "completed", mutationOutcome.Changed, "not_requested");
-                    return Gh2Responses.Ok(new
-                    {
-                        docIdentity = parsedDocId.ToString("D"),
-                        epoch = mutationOutcome.Epoch,
-                        operationId = opRecord.OperationId,
-                        changed = mutationOutcome.Changed,
-                        createdObjectIds = mutationOutcome.CreatedIds,
-                        undoMergedWithPrior = mutationOutcome.UndoMerged,
-                        solveState = "not_requested",
-                    });
+                    return BuildBudgetedCommittedReceipt(
+                        maxCapacityBytes,
+                        fullData: new
+                        {
+                            docIdentity = parsedDocId.ToString("D"),
+                            epoch = mutationOutcome.Epoch,
+                            operationId = opRecord.OperationId,
+                            changed = mutationOutcome.Changed,
+                            createdObjectIds = mutationOutcome.CreatedIds,
+                            undoMergedWithPrior = mutationOutcome.UndoMerged,
+                            solveState = "not_requested",
+                        },
+                        compactDataFactory: () => new
+                        {
+                            docIdentity = parsedDocId.ToString("D"),
+                            epoch = mutationOutcome.Epoch,
+                            operationId = opRecord.OperationId,
+                            changed = mutationOutcome.Changed,
+                            createdObjectIdsOmitted = true,
+                            createdCount = mutationOutcome.CreatedIds.Count,
+                            undoMergedWithPrior = mutationOutcome.UndoMerged,
+                            solveState = "not_requested",
+                        });
                 }
 
                 var settlement = _runtime.ExecuteSolveAndWait(
@@ -787,22 +837,40 @@ namespace Rook.Gh2
                 }
 
                 _ops.Complete(opRecord!.OperationId, "completed", editCommitted, settlement.SolveState, settlement.ErrorMessage);
-                return Gh2Responses.Ok(new
-                {
-                    docIdentity = parsedDocId.ToString("D"),
-                    epoch = settlement.PostEpoch,
-                    postEpochObserved = settlement.PostEpoch.HasValue,
-                    operationId = opRecord.OperationId,
-                    changed = mutationOutcome.Changed,
-                    createdObjectIds = mutationOutcome.CreatedIds,
-                    undoMergedWithPrior = mutationOutcome.UndoMerged,
-                    solveState = settlement.SolveState,
-                    solutionId = settlement.SolutionId,
-                    phase = settlement.Phase,
-                    supersededBySolutionId = settlement.SupersededBySolutionId,
-                    concurrentEditDuringSolve = settlement.ConcurrentEditDuringSolve,
-                    errorMessage = settlement.ErrorMessage,
-                });
+                return BuildBudgetedCommittedReceipt(
+                    maxCapacityBytes,
+                    fullData: new
+                    {
+                        docIdentity = parsedDocId.ToString("D"),
+                        epoch = settlement.PostEpoch,
+                        postEpochObserved = settlement.PostEpoch.HasValue,
+                        operationId = opRecord.OperationId,
+                        changed = mutationOutcome.Changed,
+                        createdObjectIds = mutationOutcome.CreatedIds,
+                        undoMergedWithPrior = mutationOutcome.UndoMerged,
+                        solveState = settlement.SolveState,
+                        solutionId = settlement.SolutionId,
+                        phase = settlement.Phase,
+                        supersededBySolutionId = settlement.SupersededBySolutionId,
+                        concurrentEditDuringSolve = settlement.ConcurrentEditDuringSolve,
+                        errorMessage = settlement.ErrorMessage,
+                    },
+                    compactDataFactory: () => new
+                    {
+                        docIdentity = parsedDocId.ToString("D"),
+                        epoch = settlement.PostEpoch,
+                        postEpochObserved = settlement.PostEpoch.HasValue,
+                        operationId = opRecord.OperationId,
+                        changed = mutationOutcome.Changed,
+                        createdObjectIdsOmitted = true,
+                        createdCount = mutationOutcome.CreatedIds.Count,
+                        undoMergedWithPrior = mutationOutcome.UndoMerged,
+                        solveState = settlement.SolveState,
+                        solutionId = settlement.SolutionId,
+                        phase = settlement.Phase,
+                        supersededBySolutionId = settlement.SupersededBySolutionId,
+                        concurrentEditDuringSolve = settlement.ConcurrentEditDuringSolve,
+                    });
             }
             catch (UiDispatchInProgressException uiEx)
             {
@@ -813,6 +881,53 @@ namespace Rook.Gh2
                 var committed = editCommitted || Volatile.Read(ref editCommittedFlag) == 1;
                 _ops.Complete(opRecord!.OperationId, "failed", committed, message: ex.Message);
                 return Gh2Responses.Error(500, "edit_failed", ex.Message, "Call gh2_status and gh2_snapshot to inspect state.", changed: committed, operationId: opRecord.OperationId);
+            }
+        }
+
+        private static bool TryResolveOverlayParamKey(
+            Document doc,
+            BatchWireOverlay overlay,
+            HashSet<string> tempIds,
+            string objIdOrTemp,
+            JsonElement opItem,
+            string selectorKey,
+            bool isInput,
+            out string objectKey,
+            out string paramKey)
+        {
+            objectKey = "";
+            paramKey = "";
+            if (string.IsNullOrWhiteSpace(objIdOrTemp) || overlay.IsRemoved(objIdOrTemp))
+            {
+                return false;
+            }
+
+            if (tempIds.Contains(objIdOrTemp))
+            {
+                objectKey = objIdOrTemp;
+                paramKey = BatchWireOverlay.TempParamKey(objIdOrTemp, NormalizeSelectorKey(opItem, selectorKey));
+                return true;
+            }
+
+            try
+            {
+                var obj = doc.Objects.Find(ParseGuidOrEmpty(objIdOrTemp));
+                if (obj == null) return false;
+                var param = ResolveParam(doc, new Dictionary<string, IDocumentObject>(), objIdOrTemp, opItem, selectorKey, isInput);
+                objectKey = BatchWireOverlay.ExistingObjectKey(obj.InstanceId);
+                paramKey = BatchWireOverlay.ExistingParamKey(param.InstanceId);
+                if (isInput)
+                {
+                    overlay.SeedExistingIncomingWires(
+                        objectKey,
+                        paramKey,
+                        param.Inputs.Forwards.Select(g => BatchWireOverlay.ExistingParamKey(g)));
+                }
+                return true;
+            }
+            catch
+            {
+                return false;
             }
         }
 

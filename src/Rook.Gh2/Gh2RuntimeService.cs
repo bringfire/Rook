@@ -387,6 +387,7 @@ namespace Rook.Gh2
                             var section = proxy.Nomen.Section ?? "";
                             var pluginId = proxy.Plugin?.Id.ToString("D") ?? "";
                             var pluginName = proxy.Plugin?.Name ?? "";
+                            var pluginVersion = proxy.Plugin?.Version?.ToString() ?? "";
                             var typeFull = proxy.Type?.FullName ?? "";
 
                             entries.Add(new CatalogueEntryDto(
@@ -398,6 +399,7 @@ namespace Rook.Gh2
                                 proxy.Obsolete,
                                 pluginId,
                                 pluginName,
+                                pluginVersion,
                                 typeFull));
 
                             var isScript = typeFull.Contains("ScriptComponents.", StringComparison.OrdinalIgnoreCase);

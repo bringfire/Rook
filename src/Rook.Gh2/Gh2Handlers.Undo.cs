@@ -545,6 +545,7 @@ namespace Rook.Gh2
                 sb.Append("O:").Append(obj.InstanceId.ToString("N"))
                   .Append('|').Append(obj.UserName)
                   .Append('|').Append(obj.Activity)
+                  .Append("|D=").Append((int)obj.Display)
                   .Append('|').Append(obj.Attributes.Pivot.X.ToString("R", CultureInfo.InvariantCulture))
                   .Append(',').Append(obj.Attributes.Pivot.Y.ToString("R", CultureInfo.InvariantCulture));
                 if (obj is NumberSliderObject sl)
@@ -556,6 +557,22 @@ namespace Rook.Gh2
                     foreach (var v in sl.InternalSlider.Values.Values)
                     {
                         sb.Append(v.ToString(CultureInfo.InvariantCulture)).Append(';');
+                    }
+                }
+                else if (obj is ToggleObject tg)
+                {
+                    sb.Append("|TG=").Append(tg.ToggleState);
+                }
+                else if (obj is ColourSwatchObject cs)
+                {
+                    sb.Append("|CS=").Append(cs.Colour.ToString());
+                }
+                else if (obj is ValueListObject vl)
+                {
+                    sb.Append("|VL=");
+                    for (var vk = 0; vk < vl.ItemCount; vk++)
+                    {
+                        sb.Append(vl.ItemSelected(vk) ? '1' : '0');
                     }
                 }
                 else if (obj is Listen li)
@@ -599,6 +616,34 @@ namespace Rook.Gh2
                 {
                     if (idx > 0) sb.Append(',');
                     sb.Append(prm.Outputs[idx].ToString("N"));
+                }
+                if (prm is AbstractParameter ap)
+                {
+                    var m = ap.Modifiers;
+                    sb.Append("|MOD=")
+                      .Append(m.Graft ? 'G' : '-').Append(m.Flatten ? 'F' : '-')
+                      .Append(m.Simplify ? 'S' : '-').Append(m.Reverse ? 'R' : '-')
+                      .Append(m.RemoveNullItems ? 'N' : '-').Append(m.RemoveEmptyTwigs ? 'E' : '-')
+                      .Append(m.RemoveInvalidItems ? 'I' : '-').Append(m.Sort ? 'O' : '-')
+                      .Append("|EX=").Append(ap.ExpressionEnabled).Append(':').Append(ap.ExpressionText)
+                      .Append("|AC=").Append((int)ap.Access);
+                    var pTree = ap.PersistentDataWeak;
+                    if (pTree != null)
+                    {
+                        sb.Append("|PD=").Append(pTree.PathCount).Append(':').Append(pTree.LeafCount);
+                        var pPaths = pTree.Paths;
+                        for (var pi = 0; pi < pTree.PathCount; pi++)
+                        {
+                            var tw = pTree.Twigs[pi];
+                            sb.Append('{').Append(pPaths[pi].ToString()).Append('=');
+                            var lim = Math.Min(tw.LeafCount, 16);
+                            for (var ji = 0; ji < lim; ji++)
+                            {
+                                sb.Append(tw.ItemAt(ji)?.ToString() ?? "<null>").Append(',');
+                            }
+                            sb.Append('}');
+                        }
+                    }
                 }
                 sb.Append('\n');
             }

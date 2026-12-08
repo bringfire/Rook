@@ -8,21 +8,26 @@ using System.Threading;
 using Grasshopper2.Components;
 using Grasshopper2.Components.Standard;
 using Grasshopper2.Data;
+using Grasshopper2.Data.Meta;
 using Grasshopper2.Doc;
 using Grasshopper2.Framework;
 using Grasshopper2.Parameters;
 using Grasshopper2.Parameters.Special;
+using Grasshopper2.SpecialObjects;
 using Grasshopper2.UI;
 using Grasshopper2.Undo;
 using Grasshopper2.Undo.Actions;
 using GrasshopperIO;
 using Rhino;
+using Rhino.Geometry;
 using Rook.Gh2.Support;
 using EtoPointF = Eto.Drawing.PointF;
+using GhColour = Grasshopper2.Types.Colour.Colour;
 using IoDirectory = System.IO.Directory;
 using IoFile = System.IO.File;
 using IoPath = System.IO.Path;
 using SysAction = System.Action;
+using SysText = System.Text;
 
 namespace Rook.Gh2
 {
@@ -33,10 +38,31 @@ namespace Rook.Gh2
             var docIdStr = GetString(req, "doc_identity");
             var includeWires = GetBool(req, "include_wires") ?? true;
             var includeLayout = GetBool(req, "include_layout") ?? false;
+            var includeScriptSource = GetBool(req, "include_script_source") ?? false;
             var wireOffset = Math.Max(0, GetInt(req, "wire_offset") ?? 0);
             var wiresOnly = GetBool(req, "wires_only") ?? false;
             var cursorStr = GetString(req, "cursor");
             var maxBytes = Gh2Responses.NormalizeMaxBytes(GetInt(req, "max_bytes"), maxCapacityBytes);
+
+            HashSet<Guid>? objectIdFilter = null;
+            var canonicalOids = "";
+            if (req.TryGetProperty("object_ids", out var oidsEl) && oidsEl.ValueKind != JsonValueKind.Null)
+            {
+                if (oidsEl.ValueKind != JsonValueKind.Array)
+                {
+                    return Gh2Responses.Error(400, "invalid_object_ids", "'object_ids' must be an array of GUID strings.", "Pass object_ids as GUID strings or omit it.");
+                }
+                objectIdFilter = new HashSet<Guid>();
+                foreach (var oidEl in oidsEl.EnumerateArray())
+                {
+                    if (oidEl.ValueKind != JsonValueKind.String || !Guid.TryParse(oidEl.GetString(), out var og))
+                    {
+                        return Gh2Responses.Error(400, "invalid_object_ids", "Every entry in 'object_ids' must be a valid GUID string.", "Check instanceId values in gh2_snapshot.");
+                    }
+                    objectIdFilter.Add(og);
+                }
+                canonicalOids = string.Join(",", objectIdFilter.OrderBy(g => g).Select(g => g.ToString("D")));
+            }
 
             var snapData = _runtime.RunOnUiThread(() =>
             {
@@ -48,7 +74,7 @@ namespace Rook.Gh2
                         return new SnapshotUiResult(409, "rhino_doc_serial_mismatch",
                             $"Request rhino_doc_serial {expectedRhinoSerial.Value} does not match active RhinoDoc serial {actualSerial}.",
                             "Refresh rhino_sessions / gh2_status and rebind before retrying.",
-                            "", 0L, false, 0, "", null, "untrusted", 0, null, null, new List<object>(), new List<object>());
+                            "", 0L, false, 0, "", null, "untrusted", 0, null, null, new List<object>(), new List<object>(), new List<object>());
                     }
                 }
 
@@ -56,14 +82,30 @@ namespace Rook.Gh2
                 if (doc == null)
                 {
                     return new SnapshotUiResult(404, errCode!, errMsg!, "Open or create a GH2 document via gh2_document.",
-                        "", 0L, false, 0, "", null, "untrusted", 0, null, null, new List<object>(), new List<object>());
+                        "", 0L, false, 0, "", null, "untrusted", 0, null, null, new List<object>(), new List<object>(), new List<object>());
                 }
 
                 var rec = _runtime.EnsureTrackedOnUiThread(doc);
                 var items = new List<object>();
+                var groups = new List<object>();
 
                 foreach (var obj in doc.Objects.Forwards)
                 {
+                    if (obj is GroupObject grp)
+                    {
+                        groups.Add(new
+                        {
+                            instanceId = grp.InstanceId.ToString("D"),
+                            userName = grp.UserName,
+                            memberIds = grp.ContentIds.Select(id => id.ToString("D")).ToList(),
+                        });
+                    }
+
+                    if (objectIdFilter != null && !objectIdFilter.Contains(obj.InstanceId))
+                    {
+                        continue;
+                    }
+
                     double? sliderMin = null, sliderMax = null, sliderVal = null;
                     if (obj is NumberSliderObject slider)
                     {
@@ -78,28 +120,19 @@ namespace Rook.Gh2
                     if (obj is Component comp)
                     {
                         inParams = comp.Parameters.Inputs
-                            .Select((p, idx) => (object)new
-                            {
-                                index = idx,
-                                paramId = p.InstanceId.ToString("D"),
-                                userName = p.UserName,
-                                name = p.Nomen.Name,
-                                access = p.Access.ToString(),
-                                phase = p.Phase.ToString(),
-                            })
+                            .Select((p, idx) => SerializeSnapshotParam(p, idx, includeRefs: true))
                             .ToList();
                         outParams = comp.Parameters.Outputs
-                            .Select((p, idx) => (object)new
-                            {
-                                index = idx,
-                                paramId = p.InstanceId.ToString("D"),
-                                userName = p.UserName,
-                                name = p.Nomen.Name,
-                                access = p.Access.ToString(),
-                                phase = p.Phase.ToString(),
-                            })
+                            .Select((p, idx) => SerializeSnapshotParam(p, idx, includeRefs: false))
                             .ToList();
                     }
+
+                    var directAp = obj as AbstractParameter;
+                    var directMods = directAp != null ? SerializeParameterModifiers(directAp) : null;
+                    var directPersistent = directAp != null && obj is not DataPanelObject and not ToggleObject and not ColourSwatchObject and not ValueListObject and not NumberSliderObject
+                        ? SerializePersistentDataSummary(directAp.PersistentDataWeak)
+                        : null;
+                    var directRefs = directAp != null ? ExtractRhinoReferencesSummary(directAp.PersistentDataWeak) : null;
 
                     object? listenInfo = null;
                     if (obj is Listen listenObj)
@@ -134,18 +167,29 @@ namespace Rook.Gh2
                     }
 
                     var proxy = ObjectProxies.FindByType(obj.GetType());
+                    var inputState = ExtractSnapshotInputState(obj);
+                    var scriptSource = includeScriptSource ? ExtractScriptSource(obj, maxBytes) : null;
+
                     items.Add(new
                     {
                         instanceId = obj.InstanceId.ToString("D"),
                         ioId = proxy?.Id.ToString("D"),
+                        pluginId = proxy?.Plugin?.Id.ToString("D"),
+                        pluginVersion = proxy?.Plugin?.Version?.ToString(),
                         typeName = obj.GetType().FullName,
                         userName = obj.UserName,
                         nomenName = obj.Nomen.Name,
                         displayName = obj.DisplayName,
                         phase = obj.Phase.ToString(),
                         enabled = obj.Activity == ObjectActivity.Enabled,
+                        previewVisible = obj.DisplayCapable ? (bool?)(obj.Display == ObjectDisplay.Visible) : null,
                         pivot = includeLayout ? new { x = obj.Attributes.Pivot.X, y = obj.Attributes.Pivot.Y } : null,
                         slider = sliderVal.HasValue ? new { value = sliderVal, min = sliderMin, max = sliderMax } : null,
+                        inputState,
+                        modifiers = directMods,
+                        persistentDataSummary = directPersistent,
+                        rhinoReferences = directRefs,
+                        scriptSource,
                         listen = listenInfo,
                         shout = shoutInfo,
                         inputs = inParams,
@@ -170,7 +214,8 @@ namespace Rook.Gh2
                     Gh2RuntimeService.FormatUndoRecordName(doc.Undo.FirstUndo?.Record),
                     Gh2RuntimeService.FormatUndoRecordName(doc.Undo.FirstRedo?.Record),
                     items,
-                    wires);
+                    wires,
+                    groups);
             });
 
             if (snapData.Status != 200)
@@ -179,7 +224,7 @@ namespace Rook.Gh2
             }
 
             var versionKey = $"{snapData.DocId}:{snapData.Epoch}";
-            var filterHash = Gh2Json.ComputeSha256Hex($"wires={includeWires}|layout={includeLayout}|woff={wireOffset}|wo={wiresOnly}");
+            var filterHash = Gh2Json.ComputeSha256Hex($"wires={includeWires}|layout={includeLayout}|woff={wireOffset}|wo={wiresOnly}|src={includeScriptSource}|oids={canonicalOids}");
             if (!Gh2Cursor.TryDecodeAndValidate(cursorStr, hostGen, "snapshot", versionKey, filterHash, out var token, out var cursorErr))
             {
                 return Gh2Responses.Error(409, "stale_cursor", cursorErr!, "Retry gh2_snapshot without cursor.");
@@ -242,6 +287,7 @@ namespace Rook.Gh2
                         ["nextWireOffset"] = (int?)null,
                         ["wiresRequiresWiresOnly"] = sendWiresOnPage && wireCandidates.Count > 0 ? (bool?)true : null,
                         ["serializedUtf8Bytes"] = utf8Bytes,
+                        ["groups"] = token.Offset == 0 && snapData.Groups.Count > 0 ? snapData.Groups : null,
                         ["objects"] = page,
                         ["wires"] = sendWiresOnPage ? Array.Empty<object>() : null,
                     });
@@ -288,6 +334,7 @@ namespace Rook.Gh2
                     ["nextWireOffset"] = nextWOff,
                     ["wiresRequiresWiresOnly"] = reqWiresOnly ? (bool?)true : null,
                     ["serializedUtf8Bytes"] = byteCount,
+                    ["groups"] = token!.Offset == 0 && snapData.Groups.Count > 0 ? snapData.Groups : null,
                     ["objects"] = fittedObjects,
                     ["wires"] = wList,
                 };
@@ -360,6 +407,7 @@ namespace Rook.Gh2
                 ? selectorEl.GetString()
                 : (selectorEl.ValueKind == JsonValueKind.Number ? selectorEl.GetInt32().ToString(CultureInfo.InvariantCulture) : null);
             var maxItemsPerTwig = Math.Clamp(GetInt(req, "max_items_per_twig") ?? 100, 1, 2000);
+            var includeMetadata = GetBool(req, "include_metadata") ?? true;
             var cursorStr = GetString(req, "cursor");
             var maxBytes = Gh2Responses.NormalizeMaxBytes(GetInt(req, "max_bytes"), maxCapacityBytes);
 
@@ -373,7 +421,7 @@ namespace Rook.Gh2
                         return new InspectOutputUiResult(409, "rhino_doc_serial_mismatch",
                             $"Request rhino_doc_serial {expectedRhinoSerial.Value} does not match active RhinoDoc serial {actualSerial}.",
                             "Refresh rhino_sessions / gh2_status and rebind before retrying.",
-                            "", 0L, 0L, "", "", "", false, "", false, null, new List<object>(), new List<object>(), null);
+                            "", 0L, 0L, "", "", "", false, "", false, null, new List<object>(), new List<InspectTwigEntry>(), null, null);
                     }
                 }
 
@@ -381,7 +429,7 @@ namespace Rook.Gh2
                 if (doc == null)
                 {
                     return new InspectOutputUiResult(404, errCode!, errMsg!, "Open a GH2 document.",
-                        "", 0L, 0L, "", "", "", false, "", false, null, new List<object>(), new List<object>(), null);
+                        "", 0L, 0L, "", "", "", false, "", false, null, new List<object>(), new List<InspectTwigEntry>(), null, null);
                 }
 
                 var rec = _runtime.EnsureTrackedOnUiThread(doc);
@@ -389,7 +437,7 @@ namespace Rook.Gh2
                 if (obj == null)
                 {
                     return new InspectOutputUiResult(404, "object_not_found", $"Object '{objectGuid:D}' was not found in document '{doc.Identity:D}'.",
-                        "Call gh2_snapshot to list current object IDs.", "", 0L, 0L, "", "", "", false, "", false, null, new List<object>(), new List<object>(), null);
+                        "Call gh2_snapshot to list current object IDs.", "", 0L, 0L, "", "", "", false, "", false, null, new List<object>(), new List<InspectTwigEntry>(), null, null);
                 }
 
                 Component? ownerComp = null;
@@ -405,7 +453,7 @@ namespace Rook.Gh2
                     if (outputs.Count == 0)
                     {
                         return new InspectOutputUiResult(400, "component_has_no_outputs", $"Component '{obj.UserName}' has zero output parameters.",
-                            "Inspect another component or parameter.", "", 0L, 0L, "", "", "", false, "", false, null, new List<object>(), new List<object>(), null);
+                            "Inspect another component or parameter.", "", 0L, 0L, "", "", "", false, "", false, null, new List<object>(), new List<InspectTwigEntry>(), null, null);
                     }
 
                     if (string.IsNullOrWhiteSpace(selectorStr))
@@ -420,7 +468,7 @@ namespace Rook.Gh2
                         {
                             return new InspectOutputUiResult(400, "parameter_index_out_of_range",
                                 $"Output index {idx} out of range [0..{outputs.Count - 1}].",
-                                "Use a valid param_name_or_index.", "", 0L, 0L, "", "", "", false, "", false, null, new List<object>(), new List<object>(), null);
+                                "Use a valid param_name_or_index.", "", 0L, 0L, "", "", "", false, "", false, null, new List<object>(), new List<InspectTwigEntry>(), null, null);
                         }
                         targetParam = outputs[idx];
                     }
@@ -430,7 +478,7 @@ namespace Rook.Gh2
                         if (targetParam == null)
                         {
                             return new InspectOutputUiResult(404, "parameter_not_found", $"Output parameter GUID '{pGuid:D}' not found on component.",
-                                "Use gh2_snapshot to check output paramIds.", "", 0L, 0L, "", "", "", false, "", false, null, new List<object>(), new List<object>(), null);
+                                "Use gh2_snapshot to check output paramIds.", "", 0L, 0L, "", "", "", false, "", false, null, new List<object>(), new List<InspectTwigEntry>(), null, null);
                         }
                     }
                     else
@@ -443,14 +491,14 @@ namespace Rook.Gh2
                         if (matches.Count == 0)
                         {
                             return new InspectOutputUiResult(404, "parameter_not_found", $"Output '{selectorStr}' not found.",
-                                "Pass an exact output name, GUID, or 0-based index.", "", 0L, 0L, "", "", "", false, "", false, null, new List<object>(), new List<object>(), null);
+                                "Pass an exact output name, GUID, or 0-based index.", "", 0L, 0L, "", "", "", false, "", false, null, new List<object>(), new List<InspectTwigEntry>(), null, null);
                         }
                         if (matches.Count > 1)
                         {
                             var matchList = matches.Select(m => new { index = m.Index, paramId = m.Param.InstanceId.ToString("D"), userName = m.Param.UserName }).ToList();
                             return new InspectOutputUiResult(400, "ambiguous_parameter_selector",
                                 $"Multiple outputs match '{selectorStr}'. Pass an explicit numeric index or paramId.",
-                                "Retry with param_name_or_index set to one of the returned indices.", "", 0L, 0L, "", "", "", false, "", false, null, new List<object>(), new List<object>(), matchList);
+                                "Retry with param_name_or_index set to one of the returned indices.", "", 0L, 0L, "", "", "", false, "", false, null, new List<object>(), new List<InspectTwigEntry>(), null, matchList);
                         }
                         targetParam = matches[0].Param;
                     }
@@ -458,7 +506,7 @@ namespace Rook.Gh2
                 else
                 {
                     return new InspectOutputUiResult(400, "object_not_inspectable", $"Object '{obj.GetType().Name}' does not expose parameters.",
-                        "Select a component or standalone parameter.", "", 0L, 0L, "", "", "", false, "", false, null, new List<object>(), new List<object>(), null);
+                        "Select a component or standalone parameter.", "", 0L, 0L, "", "", "", false, "", false, null, new List<object>(), new List<InspectTwigEntry>(), null, null);
                 }
 
                 var st = targetParam.State;
@@ -469,7 +517,8 @@ namespace Rook.Gh2
                 var tree = data?.Tree();
 
                 string stateKind;
-                var twigs = new List<object>();
+                var twigs = new List<InspectTwigEntry>();
+                List<object>? commonMeta = null;
 
                 if (ownerFaulted)
                 {
@@ -504,6 +553,11 @@ namespace Rook.Gh2
 
                 if (tree != null)
                 {
+                    if (includeMetadata)
+                    {
+                        commonMeta = SerializeMetaDataEntries(tree.CommonMetaData, 32, 512, out _);
+                    }
+
                     var paths = tree.Paths;
                     for (var ti = 0; ti < tree.PathCount; ti++)
                     {
@@ -512,25 +566,67 @@ namespace Rook.Gh2
                         var itemCount = twig.LeafCount;
                         var cap = Math.Min(itemCount, maxItemsPerTwig);
                         var serializedItems = new List<object?>();
+                        List<object>? itemMetaList = null;
+                        var totalMetaEntries = 0;
+
                         for (var ii = 0; ii < cap; ii++)
                         {
                             serializedItems.Add(FormatDataItem(twig.ItemAt(ii)));
+                            if (includeMetadata)
+                            {
+                                var itemMd = twig.MetaAt(ii);
+                                var serializedMd = SerializeMetaDataEntries(itemMd, 16, 256, out var itemOmitted);
+                                if (serializedMd != null)
+                                {
+                                    itemMetaList ??= new List<object>();
+                                    itemMetaList.Add(new
+                                    {
+                                        index = ii,
+                                        meta = serializedMd,
+                                        metaOmitted = itemOmitted > 0 ? (int?)itemOmitted : null,
+                                    });
+                                    totalMetaEntries += serializedMd.Count + itemOmitted;
+                                }
+                            }
                         }
 
-                        twigs.Add(new
+                        var twigMetaOmitted = 0;
+                        var twigMetaList = includeMetadata ? SerializeMetaDataEntries(twig.CommonMetaData, 32, 512, out twigMetaOmitted) : null;
+                        if (twigMetaList != null)
+                        {
+                            totalMetaEntries += twigMetaList.Count + twigMetaOmitted;
+                        }
+
+                        var hasMeta = twigMetaList != null || itemMetaList != null;
+                        var fullTwig = new
                         {
                             path = pathLabel,
                             totalItems = itemCount,
                             nullCount = twig.NullCount,
                             omittedItems = itemCount - cap,
                             items = serializedItems,
-                        });
+                            twigMeta = twigMetaList,
+                            itemMeta = itemMetaList,
+                        };
+                        var strippedTwig = hasMeta
+                            ? (object)new
+                            {
+                                path = pathLabel,
+                                totalItems = itemCount,
+                                nullCount = twig.NullCount,
+                                omittedItems = itemCount - cap,
+                                items = serializedItems,
+                                metaTruncated = true,
+                                metaOmittedCount = totalMetaEntries,
+                            }
+                            : fullTwig;
+                        twigs.Add(new InspectTwigEntry(fullTwig, strippedTwig, hasMeta));
                     }
                 }
 
                 return new InspectOutputUiResult(200, "", "", "", doc.Identity.ToString("D"), rec.Epoch, rec.SolveGeneration,
                     targetParam.InstanceId.ToString("D"), targetParam.UserName ?? targetParam.Nomen.Name,
-                    phaseStr, stale, stateKind, ownerFaulted, ownerPhase, msgs, twigs, null);
+                    phaseStr, stale, stateKind, ownerFaulted, ownerPhase, msgs, twigs, commonMeta, null);
             });
 
             if (inspectData.Status != 200)
@@ -544,18 +640,17 @@ namespace Rook.Gh2
             }
 
             var versionKey = $"{inspectData.DocId}:{inspectData.Epoch}:s{inspectData.SolveGen}:{inspectData.ParamId}";
-            var filterHash = Gh2Json.ComputeSha256Hex($"obj={objectGuid:D}|p={inspectData.ParamId}|cap={maxItemsPerTwig}");
+            var filterHash = Gh2Json.ComputeSha256Hex($"obj={objectGuid:D}|p={inspectData.ParamId}|cap={maxItemsPerTwig}|meta={includeMetadata}");
             if (!Gh2Cursor.TryDecodeAndValidate(cursorStr, hostGen, "inspect_output", versionKey, filterHash, out var token, out var cursorErr))
             {
                 return Gh2Responses.Error(409, "stale_cursor", cursorErr!, "Retry gh2_inspect_output without cursor.");
             }
 
-            Gh2Result RunPagedInspect(IReadOnlyList<object> pageMsgs, int omittedMsgs) => Gh2Responses.BuildPagedEnvelope(
+            Gh2Result RunPagedInspect(IReadOnlyList<object> pageMsgs, int omittedMsgs) => Gh2EditValueParsers.BuildPagedInspectWithMetaFallback(
                 maxBytes,
                 inspectData.Twigs,
                 token!.Offset,
                 hostGen,
-                "inspect_output",
                 versionKey,
                 filterHash,
                 (page, remaining, count, nextCursor, utf8Bytes) => new Dictionary<string, object?>
@@ -571,6 +666,7 @@ namespace Rook.Gh2
                     ["stateKind"] = inspectData.StateKind,
                     ["componentFaulted"] = inspectData.ComponentFaulted,
                     ["componentPhase"] = inspectData.ComponentPhase,
+                    ["commonMeta"] = token.Offset == 0 ? inspectData.CommonMeta : null,
                     ["messages"] = token.Offset == 0 ? pageMsgs : null,
                     ["messagesOmittedCount"] = token.Offset == 0 && omittedMsgs > 0 ? omittedMsgs : (int?)null,
                     ["totalTwigs"] = inspectData.Twigs.Count,
@@ -724,6 +820,287 @@ namespace Rook.Gh2
                     ["serializedUtf8Bytes"] = utf8Bytes,
                     ["errors"] = page,
                 });
+        }
+
+        private static object SerializeSnapshotParam(IParameter p, int idx, bool includeRefs)
+        {
+            var ap = p as AbstractParameter;
+            return new
+            {
+                index = idx,
+                paramId = p.InstanceId.ToString("D"),
+                userName = p.UserName,
+                name = p.Nomen.Name,
+                access = p.Access.ToString(),
+                phase = p.Phase.ToString(),
+                modifiers = ap != null ? SerializeParameterModifiers(ap) : null,
+                persistentDataSummary = ap != null ? SerializePersistentDataSummary(ap.PersistentDataWeak) : null,
+                rhinoReferences = includeRefs && ap != null ? ExtractRhinoReferencesSummary(ap.PersistentDataWeak) : null,
+            };
+        }
+
+        private static object? SerializeParameterModifiers(AbstractParameter ap)
+        {
+            var m = ap.Modifiers;
+            if (m.IsEmpty && !ap.ExpressionEnabled && string.IsNullOrEmpty(ap.ExpressionText))
+            {
+                return null;
+            }
+            return new
+            {
+                graft = m.Graft,
+                flatten = m.Flatten,
+                simplify = m.Simplify,
+                reverse = m.Reverse,
+                removeNulls = m.RemoveNullItems,
+                removeEmptyTwigs = m.RemoveEmptyTwigs,
+                removeInvalidItems = m.RemoveInvalidItems,
+                sort = m.Sort,
+                expressionEnabled = ap.ExpressionEnabled,
+                expressionText = string.IsNullOrEmpty(ap.ExpressionText) ? null : ap.ExpressionText,
+            };
+        }
+
+        private static object? SerializePersistentDataSummary(ITree? tree)
+        {
+            if (tree == null || (tree.PathCount == 0 && tree.LeafCount == 0))
+            {
+                return null;
+            }
+
+            var preview = new List<object?>();
+            for (var ti = 0; ti < tree.PathCount && preview.Count < 5; ti++)
+            {
+                var twig = tree.Twigs[ti];
+                for (var ii = 0; ii < twig.LeafCount && preview.Count < 5; ii++)
+                {
+                    var formatted = FormatDataItem(twig.ItemAt(ii));
+                    if (formatted is string s && s.Length > 80)
+                    {
+                        formatted = s[..80] + "...";
+                    }
+                    preview.Add(formatted);
+                }
+            }
+
+            return new
+            {
+                hasData = true,
+                pathCount = tree.PathCount,
+                itemCount = tree.ItemCount,
+                nullCount = tree.NullCount,
+                samplePreview = preview,
+            };
+        }
+
+        private static object? ExtractRhinoReferencesSummary(ITree? tree)
+        {
+            if (tree == null || tree.LeafCount == 0)
+            {
+                return null;
+            }
+
+            var seen = new HashSet<Guid>();
+            var refs = new List<object>();
+            var activeDoc = RhinoDoc.ActiveDoc;
+            var scanned = 0;
+            for (var ti = 0; ti < tree.PathCount && scanned < 100; ti++)
+            {
+                var twig = tree.Twigs[ti];
+                for (var ii = 0; ii < twig.LeafCount && scanned < 100; ii++)
+                {
+                    scanned++;
+                    var md = twig.MetaAt(ii);
+                    if (md != null && md.Get(StandardNames.Rhino.Id, out Guid rId) && rId != Guid.Empty && seen.Add(rId))
+                    {
+                        var rObj = activeDoc?.Objects.FindId(rId);
+                        refs.Add(new
+                        {
+                            rhinoObjectGuid = rId.ToString("D"),
+                            existsInActiveDoc = rObj != null && !rObj.IsDeleted,
+                            objectType = rObj?.ObjectType.ToString(),
+                        });
+                    }
+                }
+            }
+
+            return refs.Count > 0 ? refs : null;
+        }
+
+        private static object? ExtractSnapshotInputState(IDocumentObject obj)
+        {
+            switch (obj)
+            {
+                case DataPanelObject panel:
+                {
+                    var tree = panel.PersistentDataWeak;
+                    var lines = new List<string>();
+                    if (tree != null)
+                    {
+                        for (var ti = 0; ti < tree.PathCount && lines.Count < 64; ti++)
+                        {
+                            var twig = tree.Twigs[ti];
+                            for (var ii = 0; ii < twig.LeafCount && lines.Count < 64; ii++)
+                            {
+                                lines.Add(twig.ItemAt(ii)?.ToString() ?? "");
+                            }
+                        }
+                    }
+                    return new
+                    {
+                        kind = "panel",
+                        lines,
+                        text = string.Join("\n", lines),
+                    };
+                }
+                case ToggleObject toggle:
+                    return new
+                    {
+                        kind = "toggle",
+                        value = toggle.ToggleState,
+                    };
+                case ColourSwatchObject swatch:
+                {
+                    var (r, g, b, a, hex) = FromGhColour(swatch.Colour);
+                    return new
+                    {
+                        kind = "colour_swatch",
+                        rgba = new[] { (int)r, (int)g, (int)b, (int)a },
+                        hex,
+                    };
+                }
+                case ValueListObject vlist:
+                {
+                    var pears = vlist.Items.ToList();
+                    var entries = new List<object>(pears.Count);
+                    var selectedIndices = new List<int>();
+                    for (var i = 0; i < pears.Count; i++)
+                    {
+                        var sel = vlist.ItemSelected(i);
+                        if (sel) selectedIndices.Add(i);
+                        entries.Add(new
+                        {
+                            index = i,
+                            label = pears[i]?.Item?.ToString() ?? pears[i]?.ToString() ?? "",
+                            selected = sel,
+                        });
+                    }
+                    return new
+                    {
+                        kind = "value_list",
+                        mode = vlist.Mode.ToString(),
+                        itemCount = vlist.ItemCount,
+                        selectedIndices,
+                        items = entries,
+                    };
+                }
+                default:
+                    return null;
+            }
+        }
+
+        private static object? ExtractScriptSource(IDocumentObject obj, int maxBytes)
+        {
+            var iscType = obj.GetType().GetInterfaces().FirstOrDefault(i => i.FullName == "RhinoCodePlatform.GH.IScriptComponent");
+            if (iscType == null)
+            {
+                return null;
+            }
+
+            var body = iscType.GetProperty("Text")?.GetValue(obj) as string ?? "";
+            var langSpec = iscType.GetProperty("LanguageSpec")?.GetValue(obj)?.ToString() ?? "";
+            var bodyCap = Math.Clamp(maxBytes / 2, 2048, 65_536);
+            var bounded = TruncateUtf8String(body, bodyCap, out var truncated, out var totalUtf8Bytes);
+            return new
+            {
+                languageSpec = langSpec,
+                body = bounded,
+                bodyTruncated = truncated,
+                bodyTotalUtf8Bytes = totalUtf8Bytes,
+            };
+        }
+
+        private static string TruncateUtf8String(string input, int maxUtf8Bytes, out bool truncated, out int totalBytes)
+        {
+            totalBytes = SysText.Encoding.UTF8.GetByteCount(input);
+            if (totalBytes <= maxUtf8Bytes)
+            {
+                truncated = false;
+                return input;
+            }
+
+            truncated = true;
+            var byteCount = 0;
+            var charCount = 0;
+            while (charCount < input.Length)
+            {
+                var step = char.IsHighSurrogate(input[charCount]) && charCount + 1 < input.Length && char.IsLowSurrogate(input[charCount + 1]) ? 2 : 1;
+                var segBytes = SysText.Encoding.UTF8.GetByteCount(input.AsSpan(charCount, step));
+                if (byteCount + segBytes > maxUtf8Bytes)
+                {
+                    break;
+                }
+                byteCount += segBytes;
+                charCount += step;
+            }
+            return input[..charCount];
+        }
+
+        private static List<object>? SerializeMetaDataEntries(MetaData? md, int maxEntries, int maxStrLen, out int omittedCount)
+        {
+            omittedCount = 0;
+            if (md == null || md.Count == 0)
+            {
+                return null;
+            }
+
+            md.GetNamesAndValues(out MetaName[] names, out MetaValue[] values);
+            var list = new List<object>();
+            var cap = Math.Min(names.Length, maxEntries);
+            omittedCount = Math.Max(0, names.Length - cap);
+            for (var i = 0; i < cap; i++)
+            {
+                list.Add(new
+                {
+                    key = names[i].ToString(),
+                    type = values[i].Type.ToString(),
+                    value = FormatMetaValue(values[i], maxStrLen),
+                });
+            }
+            return list.Count > 0 ? list : null;
+        }
+
+        private static object? FormatMetaValue(MetaValue mv, int maxStrLen)
+        {
+            if (mv.Type == MetaType.None) return null;
+            if (mv.Get(out string sVal))
+            {
+                return sVal != null && sVal.Length > maxStrLen ? sVal[..maxStrLen] + "..." : sVal;
+            }
+            if (mv.Get(out bool bVal)) return bVal;
+            if (mv.Get(out int iVal)) return iVal;
+            if (mv.Get(out double dVal)) return dVal;
+            if (mv.Get(out GhColour ghCol))
+            {
+                var (r, g, b, a, _) = FromGhColour(ghCol);
+                return new[] { (int)r, (int)g, (int)b, (int)a };
+            }
+            if (mv.Get(out Eto.Drawing.Color etoCol))
+            {
+                return new[]
+                {
+                    (int)Math.Clamp((int)Math.Round(etoCol.R * 255.0), 0, 255),
+                    (int)Math.Clamp((int)Math.Round(etoCol.G * 255.0), 0, 255),
+                    (int)Math.Clamp((int)Math.Round(etoCol.B * 255.0), 0, 255),
+                    (int)Math.Clamp((int)Math.Round(etoCol.A * 255.0), 0, 255),
+                };
+            }
+            if (mv.Get(out Guid gVal)) return gVal.ToString("D");
+            if (mv.Get(out Point3d pVal)) return new[] { pVal.X, pVal.Y, pVal.Z };
+            if (mv.Get(out Vector3d vVal)) return new[] { vVal.X, vVal.Y, vVal.Z };
+
+            var text = MetaValue.FormatValue(mv.IntendedData ?? mv.InternalData);
+            return text != null && text.Length > maxStrLen ? text[..maxStrLen] + "..." : text;
         }
 
     }

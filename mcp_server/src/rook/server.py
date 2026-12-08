@@ -14008,7 +14008,7 @@ Exclusions: requires Rhino 9+; searches currently loaded GH2 plugins in the targ
         ),
         Tool(
             name="gh2_snapshot",
-            description="""Read the live state of an open Grasshopper 2 document in Rhino 9, including objects, parameter IDs, slider limits/values, wires, undo/redo depth, and monotonic epoch.
+            description="""Read the live state of an open Grasshopper 2 document in Rhino 9, including objects, parameter IDs, modifiers, input states, persistent data summaries, Rhino reference checks, preview flags, groups, slider limits/values, wires, undo/redo depth, and monotonic epoch.
 
 Use this to obtain exact doc_identity, expected_epoch, object instanceId, slider bounds, and parameter paramId values before mutating. Read-only, byte-budgeted, cursor-paged.
 
@@ -14033,6 +14033,15 @@ Exclusions: requires Rhino 9+; specify doc_identity if multiple GH2 documents ar
                         "type": "boolean",
                         "description": "Include canvas pivot (x, y) coordinates per object (default false).",
                     },
+                    "include_script_source": {
+                        "type": "boolean",
+                        "description": "Include script component languageSpec and byte-bounded body source (default false).",
+                    },
+                    "object_ids": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Optional list of object instanceId GUIDs to filter snapshot output.",
+                    },
                     "wire_offset": {
                         "type": "integer",
                         "minimum": 0,
@@ -14055,7 +14064,7 @@ Exclusions: requires Rhino 9+; specify doc_identity if multiple GH2 documents ar
             name="gh2_inspect_output",
             description="""Inspect a Grasshopper 2 component output or standalone parameter tree, distinguishing values, missing_data, null_items, empty_tree, unavailable_unsolved, and unreadable states.
 
-Also reports parameter phase, staleness (phase != Completed), and SolutionData messages, paged by twig within UTF-8 byte limits. Read-only.
+Also reports parameter phase, staleness (phase != Completed), SolutionData messages, and GH2 MetaData (commonMeta, twigMeta, sparse itemMeta), paged by twig within UTF-8 byte limits. Read-only.
 
 Exclusions: requires Rhino 9+; ambiguous output names return 400 ambiguous_parameter_selector with matching indices.""",
             inputSchema={
@@ -14068,7 +14077,7 @@ Exclusions: requires Rhino 9+; ambiguous output names return 400 ambiguous_param
                     },
                     "param_name_or_index": {
                         "type": ["string", "integer"],
-                        "description": "Output parameter name, GUID, or 0-based output index (for C# scripts, index 0 is Console).",
+                        "description": "Output parameter name, GUID, or 0-based output index (for C#/Python3 scripts, index 0 is Console).",
                     },
                     "doc_identity": {
                         "type": "string",
@@ -14079,6 +14088,10 @@ Exclusions: requires Rhino 9+; ambiguous output names return 400 ambiguous_param
                         "minimum": 1,
                         "maximum": 2000,
                         "description": "Maximum serialized items per twig branch (default 100).",
+                    },
+                    "include_metadata": {
+                        "type": "boolean",
+                        "description": "Include GH2 MetaData on trees, twigs, and items (default true).",
                     },
                     "cursor": {
                         "type": "string",
@@ -14131,7 +14144,7 @@ Exclusions: requires Rhino 9+; reflects the latest completed or faulted solve st
             name="gh2_edit",
             description="""Apply an atomic batch of edits to an open Grasshopper 2 document with explicit doc_identity + expected_epoch binding, compensating rollback on failure, Undo ActionList commit, and correlated async solve settlement.
 
-Supported ops: add_object (io_id, temp_id?, x?, y?, user_name?), remove_object (object_id), connect (source_object_id, source_param?, target_object_id, target_param?), disconnect, set_slider (object_id, value checked against [min, max]), rename (object_id, user_name), move (object_id, x, y), set_enabled (object_id, enabled), configure_listen (object_id, user_name?, slot?, path?, origin_path?, omit_relative?, activate?), configure_shout (object_id, user_name?, stream_data?, stream_path?, stream_backup?).
+Supported ops: add_object (io_id, temp_id?, x?, y?, user_name?), remove_object (object_id), connect (source_object_id, source_param?, target_object_id, target_param?), disconnect, set_slider (object_id, value checked against [min, max]), rename (object_id, user_name), move (object_id, x, y), set_enabled (object_id, enabled), configure_listen (object_id, user_name?, slot?, path?, origin_path?, omit_relative?, activate?), configure_shout (object_id, user_name?, stream_data?, stream_path?, stream_backup?), set_panel (object_id, text?, lines?, multiline?), set_toggle (object_id, value), set_colour (object_id, rgba?, hex?), set_value_picker (object_id, selected_index?, selected_label?), set_persistent_data (object_id, param_name_or_index?, mode?, values?, tree?, type_hint?, meta?, disconnect_wires?), set_modifiers (object_id, param_name_or_index?, side?, graft?, flatten?, simplify?, reverse?, remove_nulls?, remove_empty_twigs?, remove_invalid_items?, sort?, expression?, access?), set_preview (object_id, visible).
 
 Exclusions: requires Rhino 9+, explicit doc_identity, and matching expected_epoch; returns HTTP 504 with pollable operationId if solve exceeds timeout_ms.""",
             inputSchema={

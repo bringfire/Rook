@@ -265,44 +265,40 @@ namespace Rook.Gh2
                 }
 
                 _ops.Complete(opRecord!.OperationId, "completed", true, settlement?.SolveState ?? "not_requested");
-                var effectiveMax = Math.Min(Gh2Responses.MaxAllowedBytes, maxCapacityBytes > 0 ? maxCapacityBytes : Gh2Responses.MaxAllowedBytes);
-                var fullCreateRes = Gh2Responses.Ok(new
-                {
-                    docIdentity = parsedDocId.ToString("D"),
-                    objectId = createRes.ObjectId,
-                    consoleOutputId = createRes.ConsoleOutId,
-                    title,
-                    inputs = createRes.InPins,
-                    outputs = createRes.OutPins,
-                    epoch = solve ? settlement?.PostEpoch : createRes.Epoch,
-                    postEpochObserved = solve ? (bool?)settlement!.PostEpoch.HasValue : true,
-                    operationId = opRecord.OperationId,
-                    changed = true,
-                    solveState = settlement?.SolveState ?? "not_requested",
-                    solutionId = settlement?.SolutionId,
-                    concurrentEditDuringSolve = settlement?.ConcurrentEditDuringSolve,
-                });
-                if (Gh2Json.Utf8ByteCount(fullCreateRes.ResponseJson) <= effectiveMax)
-                {
-                    return fullCreateRes;
-                }
-
-                return Gh2Responses.Ok(new
-                {
-                    docIdentity = parsedDocId.ToString("D"),
-                    objectId = createRes.ObjectId,
-                    consoleOutputId = createRes.ConsoleOutId,
-                    epoch = solve ? settlement?.PostEpoch : createRes.Epoch,
-                    postEpochObserved = solve ? (bool?)settlement!.PostEpoch.HasValue : true,
-                    operationId = opRecord.OperationId,
-                    changed = true,
-                    pinsOmitted = true,
-                    inputCount = createRes.InPins.Count,
-                    outputCount = createRes.OutPins.Count,
-                    solveState = settlement?.SolveState ?? "not_requested",
-                    solutionId = settlement?.SolutionId,
-                    concurrentEditDuringSolve = settlement?.ConcurrentEditDuringSolve,
-                });
+                return BuildBudgetedCommittedReceipt(
+                    maxCapacityBytes,
+                    fullData: new
+                    {
+                        docIdentity = parsedDocId.ToString("D"),
+                        objectId = createRes.ObjectId,
+                        consoleOutputId = createRes.ConsoleOutId,
+                        title,
+                        inputs = createRes.InPins,
+                        outputs = createRes.OutPins,
+                        epoch = solve ? settlement?.PostEpoch : createRes.Epoch,
+                        postEpochObserved = solve ? (bool?)settlement!.PostEpoch.HasValue : true,
+                        operationId = opRecord.OperationId,
+                        changed = true,
+                        solveState = settlement?.SolveState ?? "not_requested",
+                        solutionId = settlement?.SolutionId,
+                        concurrentEditDuringSolve = settlement?.ConcurrentEditDuringSolve,
+                    },
+                    compactDataFactory: () => new
+                    {
+                        docIdentity = parsedDocId.ToString("D"),
+                        objectId = createRes.ObjectId,
+                        consoleOutputId = createRes.ConsoleOutId,
+                        epoch = solve ? settlement?.PostEpoch : createRes.Epoch,
+                        postEpochObserved = solve ? (bool?)settlement!.PostEpoch.HasValue : true,
+                        operationId = opRecord.OperationId,
+                        changed = true,
+                        pinsOmitted = true,
+                        inputCount = createRes.InPins.Count,
+                        outputCount = createRes.OutPins.Count,
+                        solveState = settlement?.SolveState ?? "not_requested",
+                        solutionId = settlement?.SolutionId,
+                        concurrentEditDuringSolve = settlement?.ConcurrentEditDuringSolve,
+                    });
             }
             catch (UiDispatchInProgressException uiEx)
             {

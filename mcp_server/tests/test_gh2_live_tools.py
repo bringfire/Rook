@@ -305,3 +305,27 @@ def test_gh2_live_dispatch_pins_verified_instance_and_requires_host_gen(monkeypa
     assert dup_payload["error"] == "ambiguous_native_bridge"
     assert dup_payload["changed"] is False
     assert seen_verified == []
+
+
+def test_slice2_phase22_snapshot_inspect_and_edit_schemas(monkeypatch):
+    monkeypatch.setenv("ROOK_MCP_TOOL_PROFILE", "full")
+    tools = {t.name: t for t in asyncio.run(server.list_tools())}
+
+    snap_props = tools["gh2_snapshot"].inputSchema["properties"]
+    assert snap_props["include_script_source"]["type"] == "boolean"
+    assert snap_props["object_ids"]["type"] == "array"
+
+    insp_props = tools["gh2_inspect_output"].inputSchema["properties"]
+    assert insp_props["include_metadata"]["type"] == "boolean"
+
+    edit_desc = tools["gh2_edit"].description
+    for op_name in (
+        "set_panel",
+        "set_toggle",
+        "set_colour",
+        "set_value_picker",
+        "set_persistent_data",
+        "set_modifiers",
+        "set_preview",
+    ):
+        assert op_name in edit_desc

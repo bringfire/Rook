@@ -27,6 +27,7 @@ namespace Rook.Gh2
         bool Obsolete,
         string PluginId,
         string PluginName,
+        string PluginVersion,
         string TypeFullName);
 
     public sealed record TrackedDocumentSnapshot(

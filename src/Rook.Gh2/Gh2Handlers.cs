@@ -83,7 +83,7 @@ namespace Rook.Gh2
                 "snapshot" => HandleSnapshot(req, hostGen, maxCapacityBytes, expectedRhinoSerial),
                 "inspect_output" => HandleInspectOutput(req, hostGen, maxCapacityBytes, expectedRhinoSerial),
                 "errors" => HandleErrors(req, hostGen, maxCapacityBytes, expectedRhinoSerial),
-                "edit" => HandleEdit(req, expectedRhinoSerial),
+                "edit" => HandleEdit(req, maxCapacityBytes, expectedRhinoSerial),
                 "undo" => HandleUndo(req, expectedRhinoSerial),
                 "create_script" => HandleCreateScript(req, maxCapacityBytes, expectedRhinoSerial),
                 _ => Gh2Responses.Error(
@@ -98,14 +98,14 @@ namespace Rook.Gh2
             int Status, string ErrCode, string ErrMsg, string NextAction, string DocId, long Epoch,
             bool Mod, int Mods, string Hash, string? FilePath, string CustodyMode,
             int UndoDepth, string? FirstUndo, string? FirstRedo,
-            List<object> Items, List<object> Wires);
+            List<object> Items, List<object> Wires, List<object> Groups);
 
         private sealed record InspectOutputUiResult(
             int Status, string ErrCode, string ErrMsg, string Next,
             string DocId, long Epoch, long SolveGen, string ParamId, string ParamName,
             string Phase, bool Stale, string StateKind,
             bool ComponentFaulted, string? ComponentPhase,
-            List<object> Messages, List<object> Twigs, object? AmbiguousMatches);
+            List<object> Messages, List<InspectTwigEntry> Twigs, List<object>? CommonMeta, object? AmbiguousMatches);
 
         private sealed record ErrorsUiResult(
             bool Ok, string ErrCode, string ErrMsg, string DocId, long Epoch, long SolveGen, List<object> Items);
@@ -139,6 +139,17 @@ namespace Rook.Gh2
             contentSha256 = sha256,
             custodyMode,
         };
+
+        private static Gh2Result BuildBudgetedCommittedReceipt(int maxCapacityBytes, object fullData, Func<object> compactDataFactory)
+        {
+            var effectiveMax = Math.Min(Gh2Responses.MaxAllowedBytes, maxCapacityBytes > 0 ? maxCapacityBytes : Gh2Responses.MaxAllowedBytes);
+            var fullRes = Gh2Responses.Ok(fullData);
+            if (Gh2Json.Utf8ByteCount(fullRes.ResponseJson) <= effectiveMax)
+            {
+                return fullRes;
+            }
+            return Gh2Responses.Ok(compactDataFactory());
+        }
 
         private static IReadOnlyList<T> CapReceiptList<T>(IReadOnlyList<T> source, int cap, out int omitted)
         {

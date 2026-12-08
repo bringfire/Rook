@@ -1086,5 +1086,184 @@ namespace Rook.Gh2.Tests
                 }
             }
         }
+
+        [Fact]
+        public void EditValueParsers_ColourRgbaAndHex_ValidateAndConvertCleanly()
+        {
+            using var rgbaDoc = JsonDocument.Parse("{\"rgba\":[10, 120, 240, 200]}");
+            Assert.True(Gh2EditValueParsers.TryParseColourRgba(rgbaDoc.RootElement, out var r, out var g, out var b, out var a, out _, out _));
+            Assert.Equal((10, 120, 240, 200), (r, g, b, a));
+
+            using var hexDoc = JsonDocument.Parse("{\"hex\":\"#FF8000\"}");
+            Assert.True(Gh2EditValueParsers.TryParseColourRgba(hexDoc.RootElement, out r, out g, out b, out a, out _, out _));
+            Assert.Equal((255, 128, 0, 255), (r, g, b, a));
+
+            using var bothDoc = JsonDocument.Parse("{\"rgba\":[1,2,3],\"hex\":\"#010203\"}");
+            Assert.False(Gh2EditValueParsers.TryParseColourRgba(bothDoc.RootElement, out _, out _, out _, out _, out var errCode, out _));
+            Assert.Equal("conflicting_colour_fields", errCode);
+
+            using var badRangeDoc = JsonDocument.Parse("{\"rgba\":[256,0,0]}");
+            Assert.False(Gh2EditValueParsers.TryParseColourRgba(badRangeDoc.RootElement, out _, out _, out _, out _, out errCode, out _));
+            Assert.Equal("invalid_colour_value", errCode);
+        }
+
+        [Fact]
+        public void EditValueParsers_GhPathAndModifierPatch_ValidateStrictContracts()
+        {
+            Assert.True(Gh2EditValueParsers.TryParseGhPath("{0;1;2}", out var p1, out _));
+            Assert.Equal(new[] { 0, 1, 2 }, p1);
+            Assert.True(Gh2EditValueParsers.TryParseGhPath("3", out var p2, out _));
+            Assert.Equal(new[] { 3 }, p2);
+            Assert.False(Gh2EditValueParsers.TryParseGhPath("{0;-1}", out _, out _));
+            Assert.False(Gh2EditValueParsers.TryParseGhPath("{0;;1}", out _, out _));
+
+            using var graftPlusExistingFlatten = JsonDocument.Parse("{\"graft\":true}");
+            Assert.False(Gh2EditValueParsers.ValidateModifierPatch(currentGraft: false, currentFlatten: true, graftPlusExistingFlatten.RootElement, out _, out var code, out _));
+            Assert.Equal("conflicting_modifiers", code);
+
+            using var invertDoc = JsonDocument.Parse("{\"invert\":true}");
+            Assert.False(Gh2EditValueParsers.ValidateModifierPatch(false, false, invertDoc.RootElement, out _, out code, out _));
+            Assert.Equal("unsupported_modifier", code);
+
+            using var emptyDoc = JsonDocument.Parse("{\"op\":\"set_modifiers\"}");
+            Assert.False(Gh2EditValueParsers.ValidateModifierPatch(false, false, emptyDoc.RootElement, out _, out code, out _));
+            Assert.Equal("empty_modifier_patch", code);
+
+            using var validPatchDoc = JsonDocument.Parse("{\"graft\":true,\"reverse\":true,\"expression\":\"x * 2\",\"access\":\"list\"}");
+            Assert.True(Gh2EditValueParsers.ValidateModifierPatch(false, false, validPatchDoc.RootElement, out var patch, out _, out _));
+            Assert.True(patch.Graft);
+            Assert.True(patch.Reverse);
+            Assert.Equal("x * 2", patch.Expression);
+            Assert.Equal("list", patch.Access);
+        }
+
+        [Fact]
+        public void EditValueParsers_PersistentValues_ConvertPrimitivesGeometryAndRejectBadInputs()
+        {
+            using var doc = JsonDocument.Parse("{\"n\":1.5,\"pt\":[1,2,3],\"vec\":{\"x\":4,\"y\":5,\"z\":6},\"iv\":[0,10],\"pl\":\"xz\",\"col\":\"#11223344\",\"bad\":\"nope\"}");
+            var root = doc.RootElement;
+
+            Assert.True(Gh2EditValueParsers.TryParseStructuredPersistentValue(root.GetProperty("n"), "auto", "System.Double", out var h1, out var numVal, out _));
+            Assert.Equal("number", h1);
+            Assert.Equal(1.5, Assert.IsType<double>(numVal));
+
+            Assert.True(Gh2EditValueParsers.TryParseStructuredPersistentValue(root.GetProperty("pt"), "point3d", null, out var h2, out var ptVal, out _));
+            Assert.Equal("point3d", h2);
+            Assert.Equal(new ParsedXyz(1, 2, 3), Assert.IsType<ParsedXyz>(ptVal));
+
+            Assert.True(Gh2EditValueParsers.TryParseStructuredPersistentValue(root.GetProperty("vec"), "vector3d", null, out var h3, out var vecVal, out _));
+            Assert.Equal("vector3d", h3);
+            Assert.Equal(new ParsedXyz(4, 5, 6), Assert.IsType<ParsedXyz>(vecVal));
+
+            Assert.True(Gh2EditValueParsers.TryParseStructuredPersistentValue(root.GetProperty("iv"), "interval", null, out _, out var ivVal, out _));
+            Assert.Equal(new ParsedInterval(0, 10), Assert.IsType<ParsedInterval>(ivVal));
+
+            Assert.True(Gh2EditValueParsers.TryParseStructuredPersistentValue(root.GetProperty("pl"), "plane", null, out _, out var plVal, out _));
+            Assert.Equal("xz", Assert.IsType<ParsedPlaneSpec>(plVal).Preset);
+
+            Assert.True(Gh2EditValueParsers.TryParseStructuredPersistentValue(root.GetProperty("col"), "auto", "Grasshopper2.Types.Colour.Colour", out var hCol, out var colVal, out _));
+            Assert.Equal("colour", hCol);
+            Assert.Equal(new ParsedColourRgba(0x11, 0x22, 0x33, 0x44), Assert.IsType<ParsedColourRgba>(colVal));
+
+            Assert.False(Gh2EditValueParsers.TryParseStructuredPersistentValue(root.GetProperty("bad"), "number", "System.Double", out _, out _, out _));
+        }
+
+        [Fact]
+        public void BatchWireOverlay_TracksDisconnectAndConnectIntraBatch()
+        {
+            var overlay = new BatchWireOverlay();
+            var srcParam = BatchWireOverlay.ExistingParamKey(Guid.Parse("10000000-0000-0000-0000-000000000001"));
+            var dstObj = BatchWireOverlay.ExistingObjectKey(Guid.Parse("20000000-0000-0000-0000-000000000001"));
+            var dstParam = BatchWireOverlay.ExistingParamKey(Guid.Parse("20000000-0000-0000-0000-000000000002"));
+
+            overlay.SeedExistingIncomingWires(dstObj, dstParam, new[] { srcParam });
+            Assert.True(overlay.HasIncomingWires(dstParam));
+
+            // disconnect -> set_persistent_data allowed once disconnected
+            overlay.RecordDisconnect(srcParam, dstParam);
+            Assert.False(overlay.HasIncomingWires(dstParam));
+
+            // connect -> set_persistent_data sees wire added earlier in batch
+            var tempKey = BatchWireOverlay.TempParamKey("t1", "__default_0");
+            overlay.RecordConnect(srcParam, "t1", tempKey);
+            Assert.True(overlay.HasIncomingWires(tempKey));
+
+            // remove_object clears incoming wires owned by removed object
+            overlay.RecordRemoveObject("t1", Array.Empty<string>());
+            Assert.True(overlay.IsRemoved("t1"));
+            Assert.False(overlay.HasIncomingWires(tempKey));
+        }
+
+        [Fact]
+        public void BuildPagedInspectWithMetaFallback_StripsOversizedMetaBeforeReturning413()
+        {
+            var bigMetaValue = new string('M', 5000);
+            var fullTwig = new
+            {
+                path = "{0}",
+                totalItems = 1,
+                nullCount = 0,
+                omittedItems = 0,
+                items = new object[] { 42.0 },
+                twigMeta = new[] { new { key = "Rhino.UserStrings.Huge", type = "Text", value = bigMetaValue } },
+            };
+            var strippedTwig = new
+            {
+                path = "{0}",
+                totalItems = 1,
+                nullCount = 0,
+                omittedItems = 0,
+                items = new object[] { 42.0 },
+                metaTruncated = true,
+                metaOmittedCount = 1,
+            };
+
+            var res = Gh2EditValueParsers.BuildPagedInspectWithMetaFallback(
+                maxBytes: 4096,
+                twigEntries: new[] { new InspectTwigEntry(fullTwig, strippedTwig, HasMeta: true) },
+                startOffset: 0,
+                hostGenerationId: "host-1",
+                versionKey: "doc:1:s1:p1",
+                filterHash: "fh",
+                buildData: (page, remaining, count, nextCursor, utf8Bytes) => new Dictionary<string, object?>
+                {
+                    ["returnedCount"] = count,
+                    ["unlistedCount"] = remaining,
+                    ["nextCursor"] = nextCursor,
+                    ["serializedUtf8Bytes"] = utf8Bytes,
+                    ["twigs"] = page,
+                });
+
+            Assert.Equal(200, res.StatusCode);
+            using var parsed = JsonDocument.Parse(res.ResponseJson);
+            var twig0 = parsed.RootElement.GetProperty("data").GetProperty("twigs")[0];
+            Assert.True(twig0.GetProperty("metaTruncated").GetBoolean());
+            Assert.Equal(1, twig0.GetProperty("metaOmittedCount").GetInt32());
+
+            // An indivisible metadata-free twig exceeding maxBytes must still return 413
+            var hugeScalarTwig = new
+            {
+                path = "{0}",
+                totalItems = 1,
+                nullCount = 0,
+                omittedItems = 0,
+                items = new object[] { new string('X', 5000) },
+            };
+            var tooBig = Gh2EditValueParsers.BuildPagedInspectWithMetaFallback(
+                maxBytes: 4096,
+                twigEntries: new[] { new InspectTwigEntry(hugeScalarTwig, hugeScalarTwig, HasMeta: false) },
+                startOffset: 0,
+                hostGenerationId: "host-1",
+                versionKey: "doc:1:s1:p1",
+                filterHash: "fh",
+                buildData: (page, remaining, count, nextCursor, utf8Bytes) => new Dictionary<string, object?>
+                {
+                    ["returnedCount"] = count,
+                    ["unlistedCount"] = remaining,
+                    ["serializedUtf8Bytes"] = utf8Bytes,
+                    ["twigs"] = page,
+                });
+            Assert.Equal(413, tooBig.StatusCode);
+        }
     }
 }
