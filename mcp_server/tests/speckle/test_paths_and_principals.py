@@ -1,0 +1,94 @@
+"""Unit tests for Speckle path containment, opaque keys, origins, and revocation tombstones."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from rook.speckle.paths import (
+    SpecklePathError,
+    atomic_write_json,
+    assert_contained_path,
+    opaque_key,
+    read_json_file,
+    validate_operation_id,
+)
+from rook.speckle.principals import (
+    OriginError,
+    PrincipalStorage,
+    clear_revocation,
+    compute_principal_key,
+    get_revocation,
+    normalize_origin,
+    record_revocation,
+)
+
+
+def test_validate_operation_id_grammar() -> None:
+    assert validate_operation_id("op-123_ABC") == "op-123_ABC"
+    assert validate_operation_id("a" * 64) == "a" * 64
+    for bad in ("", "../escape", "a/b", "a\\b", "-leading", "_leading", "a" * 65, "op id"):
+        with pytest.raises(SpecklePathError):
+            validate_operation_id(bad)
+
+
+def test_opaque_key_and_containment(tmp_path: Path) -> None:
+    root = tmp_path / "speckle"
+    root.mkdir()
+    key = opaque_key("../evil/op")
+    assert "/" not in key and "\\" not in key and len(key) == 24
+
+    inside = root / "principals" / "p1" / f"{key}.json"
+    atomic_write_json(inside, {"ok": True}, root)
+    assert read_json_file(inside, root) == {"ok": True}
+
+    escaped = tmp_path / "outside.json"
+    with pytest.raises(SpecklePathError):
+        assert_contained_path(escaped, root)
+    with pytest.raises(SpecklePathError):
+        atomic_write_json(root / ".." / "outside.json", {"bad": 1}, root)
+
+
+def test_normalize_origin_enforces_https_and_strips_default_ports() -> None:
+    assert normalize_origin("HTTPS://App.Speckle.Systems:443/") == "https://app.speckle.systems"
+    assert normalize_origin("speckle.mycorp.com:8443") == "https://speckle.mycorp.com:8443"
+
+    with pytest.raises(OriginError):
+        normalize_origin("http://app.speckle.systems")
+    with pytest.raises(OriginError):
+        normalize_origin("http://localhost:3000")
+    assert (
+        normalize_origin(
+            "http://localhost:3000/",
+            env={"ROOK_SPECKLE_ALLOW_INSECURE_HTTP": "1"},
+        )
+        == "http://localhost:3000"
+    )
+    with pytest.raises(OriginError):
+        normalize_origin("https://user:pass@app.speckle.systems")
+    with pytest.raises(OriginError):
+        normalize_origin("https://app.speckle.systems/extra/path")
+
+
+def test_principal_isolation_and_revocation_tombstones(tmp_path: Path) -> None:
+    s_a = PrincipalStorage.for_principal(
+        canonical_origin="https://app.speckle.systems",
+        user_id="user-a",
+        data_root=tmp_path,
+    )
+    s_b = PrincipalStorage.for_principal(
+        canonical_origin="https://app.speckle.systems",
+        user_id="user-b",
+        data_root=tmp_path,
+    )
+    assert s_a.principal_key != s_b.principal_key
+    assert compute_principal_key("https://app.speckle.systems", "user-a") == s_a.principal_key
+
+    record_revocation(s_a, project_id="proj-1", reason="forbidden", status_code=403)
+    assert get_revocation(s_a, project_id="proj-1") is not None
+    assert get_revocation(s_a, project_id="proj-2") is None
+    assert get_revocation(s_b, project_id="proj-1") is None
+
+    assert clear_revocation(s_a, project_id="proj-1") is True
+    assert get_revocation(s_a, project_id="proj-1") is None

@@ -99,6 +99,7 @@ from .dispatch_registry import (
     TOOL_HANDLERS,
     collect_extracted_schemas,
 )
+from .handlers import speckle as _speckle_handlers
 from .gh_document_custody import (
     GhDispatchContext,
     GhDocumentCustodyError,
