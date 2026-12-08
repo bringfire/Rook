@@ -406,12 +406,14 @@ namespace Rook.Gh2
             _mutexName = @"Local\RookGh2UndoOrders_" + hashHex[..16];
         }
 
-        private bool WithCrossProcessMutex(int timeoutMs, Func<bool> action, out bool acquired)
+        private bool WithCrossProcessMutex(int timeoutMs, Func<bool> action, out bool acquired, out string? mutexError)
         {
-            using var mutex = new Mutex(initiallyOwned: false, _mutexName);
+            Mutex? mutex = null;
             acquired = false;
+            mutexError = null;
             try
             {
+                mutex = new Mutex(initiallyOwned: false, _mutexName);
                 try
                 {
                     acquired = mutex.WaitOne(Math.Max(0, timeoutMs));
@@ -423,12 +425,18 @@ namespace Rook.Gh2
 
                 return acquired && action();
             }
+            catch (Exception ex)
+            {
+                mutexError = ex.Message;
+                return false;
+            }
             finally
             {
-                if (acquired)
+                if (acquired && mutex != null)
                 {
                     try { mutex.ReleaseMutex(); } catch { }
                 }
+                mutex?.Dispose();
             }
         }
 
@@ -629,7 +637,7 @@ namespace Rook.Gh2
                 _lastLength = ln;
                 _loadedOnce = true;
                 return true;
-            }, out var acquired);
+            }, out var acquired, out var mutexError);
 
             if (ok)
             {
@@ -639,7 +647,13 @@ namespace Rook.Gh2
                 return true;
             }
 
-            if (!acquired)
+            if (mutexError != null)
+            {
+                _lastFlushOutcome = PersistFlushOutcome.WriteFailed;
+                _consecutiveMutexTimeouts = 0;
+                _lastPersistError = mutexError;
+            }
+            else if (!acquired)
             {
                 _lastFlushOutcome = PersistFlushOutcome.MutexTimedOut;
                 _consecutiveMutexTimeouts++;
@@ -673,7 +687,7 @@ namespace Rook.Gh2
                 var (exists, writeTicks, len) = ProbeFileMetadataNoThrow();
                 if (exists && (!_loadedOnce || writeTicks != _lastWriteUtcTicks || len != _lastLength))
                 {
-                    WithCrossProcessMutex(_mutexTimeoutMs, ReloadFromDiskLocked, out _);
+                    WithCrossProcessMutex(_mutexTimeoutMs, ReloadFromDiskLocked, out _, out _);
                     if (_cache.TryGetValue(key, out orders))
                     {
                         return true;

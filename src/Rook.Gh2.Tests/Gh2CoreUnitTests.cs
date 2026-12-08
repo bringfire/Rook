@@ -954,6 +954,13 @@ namespace Rook.Gh2.Tests
             Assert.Equal(
                 new[] { idX, idA, idListen },
                 Gh2CanvasOrderPlanner.SimulateAscendingReplaceRepair(new[] { idListen, idX, idA }, t5d));
+
+            // Multi-replace (Astra v10): ref [L1, A, L2], dest [A, X, L2, L1] preserves X before L2 -> [L1, A, X, L2]
+            var bridgedRef = new List<Guid> { idA, idT, idListen };
+            var t5e = Gh2CanvasOrderPlanner.ComputeAnchorRelativeTargets(new[] { idT, idX, idListen, idA }, bridgedRef, multiReplaced);
+            Assert.Equal(
+                new[] { idA, idT, idX, idListen },
+                Gh2CanvasOrderPlanner.SimulateAscendingReplaceRepair(new[] { idT, idX, idListen, idA }, t5e));
         }
 
         [Fact]

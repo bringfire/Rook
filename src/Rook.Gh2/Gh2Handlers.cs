@@ -4028,7 +4028,9 @@ namespace Rook.Gh2
                 {
                     for (var k = 0; k < baseOrder.Count; k++)
                     {
-                        if (currentIndexById.TryGetValue(baseOrder[k], out var baseCurIdx) && baseCurIdx > curRidIdx)
+                        if (nonReplacedSet.Contains(baseOrder[k]) &&
+                            currentIndexById.TryGetValue(baseOrder[k], out var baseCurIdx) &&
+                            baseCurIdx > curRidIdx)
                         {
                             preferredDestIdx = k;
                             break;

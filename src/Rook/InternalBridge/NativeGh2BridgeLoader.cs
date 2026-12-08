@@ -183,9 +183,25 @@ namespace Rook.InternalBridge
             {
             }
 
+            static bool SafeWaitQuiescent(Func<int, bool>? fn, int timeoutMs)
+            {
+                if (fn == null)
+                {
+                    return true;
+                }
+                try
+                {
+                    return fn(timeoutMs);
+                }
+                catch
+                {
+                    return false;
+                }
+            }
+
             clearBridge?.Invoke();
             InFlightZeroEvent.Wait(TimeSpan.FromSeconds(10));
-            var quiescent = waitQuiescent == null || waitQuiescent(10_000);
+            var quiescent = SafeWaitQuiescent(waitQuiescent, 10_000);
 
             int currentInFlight;
             lock (DispatchCountSync)
@@ -197,7 +213,7 @@ namespace Rook.InternalBridge
             if (quiescent && currentInFlight == 0)
             {
                 try { shutdown?.Invoke(); } catch { }
-                postShutdownQuiescent = waitQuiescent == null || waitQuiescent(5000);
+                postShutdownQuiescent = SafeWaitQuiescent(waitQuiescent, 5000);
                 if (postShutdownQuiescent)
                 {
                     lock (LifecycleSync)
