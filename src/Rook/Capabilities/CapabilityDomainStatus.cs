@@ -383,6 +383,10 @@ namespace Rook.Capabilities
                     "POST /cad/select-entities",
                     "POST /cad/clear-selection",
                     "POST /cad/zoom",
+                    "POST /cad/dwg-health",
+                    "POST /cad/operation-receipt",
+                    "POST /cad/recover-dwg",
+                    "POST /cad/manage-xref",
                 },
                 operations: new[]
                 {
@@ -395,6 +399,10 @@ namespace Rook.Capabilities
                     "select_entities",
                     "clear_selection",
                     "zoom",
+                    "dwg_health",
+                    "operation_receipt",
+                    "recover_dwg",
+                    "manage_xref",
                 },
                 diagnostics: new[] { "GET /cad/status" },
                 evidence: evidence,

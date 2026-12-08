@@ -13,7 +13,8 @@ namespace RookCad.AutoCad
             out Document? document,
             out CadOpenDocumentSummary? summary,
             out CadApiResponse? error,
-            bool requireActive = false)
+            bool requireActive = false,
+            CadErrorCode nonActiveErrorCode = CadErrorCode.DocumentMismatch)
         {
             document = null;
             summary = null;
@@ -55,8 +56,8 @@ namespace RookCad.AutoCad
                     if (requireActive && !isActive)
                     {
                         error = CadApiResponse.Fail(
-                            CadErrorCode.DocumentMismatch,
-                            $"Target AutoCAD drawing '{candidateSummary.Name}' is open but not active; capture and UI-sync operations require the active drawing and do not switch tabs.",
+                            nonActiveErrorCode,
+                            $"Target AutoCAD drawing '{candidateSummary.Name}' is open but not active; this operation requires the active drawing and does not switch tabs.",
                             409);
                         return false;
                     }
@@ -67,9 +68,13 @@ namespace RookCad.AutoCad
                 }
             }
 
+            var boundedKey = targetKey.Length > 128
+                ? targetKey.Substring(0, 128) + "..."
+                : targetKey;
+
             error = CadApiResponse.Fail(
                 CadErrorCode.DocumentMismatch,
-                $"No open AutoCAD drawing matched documentKey '{targetKey}'. Call /cad/status to inspect open documents.",
+                $"No open AutoCAD drawing matched documentKey '{boundedKey}'. Call /cad/status to inspect open documents.",
                 409);
             return false;
         }

@@ -143,6 +143,56 @@ namespace Rook.Tests.Handlers
                     Mode = request.Mode,
                     ActiveLayout = "Model",
                 });
+
+            public CadApiResponse DwgHealth(CadDiagnosticContext diagnostics, CadDwgHealthRequest request) =>
+                CadApiResponse.Ok(new CadDwgHealthResponse
+                {
+                    Healthy = request.IncludeAudit && request.FilePath != null ? "true" : "unknown",
+                    Target = new CadDwgHealthTargetInfo
+                    {
+                        Mode = request.FilePath != null ? "file" : "editor",
+                        FilePath = request.FilePath,
+                    },
+                    Audit = new CadDwgAuditInfo
+                    {
+                        Checked = request.IncludeAudit && request.FilePath != null,
+                        Findings = new[] { "Sample line 1", "Sample line 2" },
+                        FindingsTotalCount = 2,
+                        FindingsReturnedCount = 2,
+                        TotalErrorsFound = 0,
+                        ReportAvailable = request.IncludeAudit && request.FilePath != null,
+                        ReportStatus = request.IncludeAudit && request.FilePath != null ? "parsed" : "skipped",
+                    },
+                });
+
+            public CadApiResponse OperationReceipt(CadDiagnosticContext diagnostics, CadOperationReceiptRequest request) =>
+                CadApiResponse.Ok(new CadOperationReceiptListResponse
+                {
+                    HostSessionId = "fake-session",
+                    Kept = 256,
+                    RetainedTtlSeconds = 900,
+                });
+
+            public CadApiResponse RecoverDwg(CadDiagnosticContext diagnostics, CadRecoverDwgRequest request) =>
+                CadApiResponse.Ok(new CadRecoverDwgResponse
+                {
+                    HostSessionId = "fake-session",
+                    OperationId = request.OperationId ?? "fake-op",
+                    Mode = request.InPlace ? "in_place" : "copy",
+                    SourcePath = request.FilePath,
+                    OutputPath = request.OutputPath ?? request.FilePath,
+                });
+
+            public CadApiResponse ManageXref(CadDiagnosticContext diagnostics, CadManageXrefRequest request) =>
+                CadApiResponse.Ok(new CadManageXrefResponse
+                {
+                    HostSessionId = "fake-session",
+                    OperationId = request.OperationId ?? "fake-op",
+                    Action = request.Action,
+                    DocumentSaved = false,
+                    AffectedCount = 1,
+                    ReturnedCount = 1,
+                });
         }
 
         [Fact]
@@ -241,13 +291,16 @@ namespace Rook.Tests.Handlers
         }
 
         [Fact]
-        public void CadWritePolicy_EnvParsing_DefaultsToReadOnly()
+        public void CadWritePolicy_EnvParsing_RequiresLiteralOne()
         {
             Assert.False(CadWritePolicy.IsHostWriteAllowed(_ => null));
             Assert.False(CadWritePolicy.IsHostWriteAllowed(_ => "0"));
             Assert.False(CadWritePolicy.IsHostWriteAllowed(_ => "false"));
+            Assert.False(CadWritePolicy.IsHostWriteAllowed(_ => "true"));
+            Assert.False(CadWritePolicy.IsHostWriteAllowed(_ => "yes"));
+            Assert.False(CadWritePolicy.IsHostWriteAllowed(_ => "on"));
             Assert.True(CadWritePolicy.IsHostWriteAllowed(_ => "1"));
-            Assert.True(CadWritePolicy.IsHostWriteAllowed(_ => "true"));
+            Assert.True(CadWritePolicy.IsHostWriteAllowed(_ => " 1 "));
             Assert.Equal("read_only", CadWritePolicy.EffectiveMode(false));
             Assert.Equal("read_write", CadWritePolicy.EffectiveMode(true));
         }
@@ -443,6 +496,416 @@ namespace Rook.Tests.Handlers
             {
                 RookCadRuntimeRegistry.ResetForTests();
             }
+        }
+
+        [Theory]
+        [InlineData("{\"op\":\"recover_dwg\",\"filePath\":\"C:\\\\proj\\\\a.dwg\",\"inPlace\":true}", "POST /cad/recover-dwg", "recover_dwg")]
+        [InlineData("{\"op\":\"manage_xref\",\"action\":\"reload\",\"all\":true}", "POST /cad/manage-xref", "manage_xref")]
+        public void Slice3MutatingOps_BlockedInReadOnlyMode_EmitDiagnosticAndProjectDataFields(
+            string payload,
+            string expectedRoute,
+            string expectedOp)
+        {
+            var activated = false;
+            var handler = new CadHandler(
+                rhinoInsideProvider: () => true,
+                hostWriteAllowedProvider: () => false,
+                runtimeProvider: () => new FakeCadRuntime(),
+                moduleActivator: _ => { activated = true; });
+
+            var resp = handler.Dispatch(payload);
+            Assert.False(activated);
+            Assert.False(resp.Success);
+            Assert.Equal(403, resp.HttpStatus);
+            Assert.NotNull(resp.Diagnostic);
+
+            using var diag = JsonDocument.Parse(JsonSerializer.Serialize(resp.Diagnostic));
+            Assert.Equal("host_read_only", diag.RootElement.GetProperty("reasonCode").GetString());
+            Assert.Equal(expectedRoute, diag.RootElement.GetProperty("route").GetString());
+            Assert.Equal(expectedOp, diag.RootElement.GetProperty("operation").GetString());
+
+            using var data = JsonDocument.Parse(JsonSerializer.Serialize(resp.Data));
+            Assert.Equal("host_read_only", data.RootElement.GetProperty("errorCode").GetString());
+            Assert.False(data.RootElement.GetProperty("retryable").GetBoolean());
+            Assert.Equal("not_started", data.RootElement.GetProperty("outcome").GetString());
+            Assert.Contains("ROOK_CAD_ALLOW_HOST_WRITES=1", data.RootElement.GetProperty("recommendedNextStep").GetString());
+        }
+
+        [Fact]
+        public void Slice3Ops_RequestValidationMatrices_EnforceStrictRules()
+        {
+            var handler = new CadHandler(
+                rhinoInsideProvider: () => true,
+                hostWriteAllowedProvider: () => true,
+                runtimeProvider: () => new FakeCadRuntime(),
+                moduleActivator: _ => { });
+
+            // Valid calls
+            Assert.Equal(200, handler.Dispatch("{\"op\":\"dwg_health\",\"filePath\":\"C:\\\\p\\\\a.dwg\"}").HttpStatus);
+            Assert.Equal(200, handler.Dispatch("{\"op\":\"operation_receipt\",\"operationId\":\"op_1.a-2\"}").HttpStatus);
+            Assert.Equal(200, handler.Dispatch("{\"op\":\"recover_dwg\",\"filePath\":\"C:\\\\p\\\\a.dwg\",\"inPlace\":true}").HttpStatus);
+            Assert.Equal(200, handler.Dispatch("{\"op\":\"recover_dwg\",\"filePath\":\"C:\\\\p\\\\a.dwg\",\"outputPath\":\"C:\\\\p\\\\b.dwg\",\"targetVersion\":\"ac1018\"}").HttpStatus);
+            Assert.Equal(200, handler.Dispatch("{\"op\":\"manage_xref\",\"action\":\"reload\",\"all\":true}").HttpStatus);
+            Assert.Equal(200, handler.Dispatch("{\"op\":\"manage_xref\",\"action\":\"attach\",\"filePath\":\"C:\\\\p\\\\x.dwg\"}").HttpStatus);
+            Assert.Equal(200, handler.Dispatch("{\"op\":\"manage_xref\",\"action\":\"repath\",\"name\":\"XREF1\",\"filePath\":\"C:\\\\p\\\\x2.dwg\"}").HttpStatus);
+            Assert.Equal(200, handler.Dispatch("{\"op\":\"manage_xref\",\"action\":\"detach\",\"xrefNames\":[\"XREF1\"]}").HttpStatus);
+
+            // Rejections -> 400 invalid_request
+            Assert.Equal(400, handler.Dispatch("{\"op\":\"dwg_health\",\"filePath\":\"C:\\\\p\\\\a.dwg\",\"documentKey\":\"abc\"}").HttpStatus);
+            Assert.Equal(400, handler.Dispatch("{\"op\":\"dwg_health\",\"filePath\":\"C:\\\\p\\\\a.dxf\"}").HttpStatus);
+            Assert.Equal(400, handler.Dispatch("{\"op\":\"dwg_health\",\"maxAuditLines\":0}").HttpStatus);
+            Assert.Equal(400, handler.Dispatch("{\"op\":\"operation_receipt\",\"operationId\":\"bad/id\"}").HttpStatus);
+            Assert.Equal(400, handler.Dispatch("{\"op\":\"recover_dwg\",\"filePath\":\"C:\\\\p\\\\a.dwg\"}").HttpStatus);
+            Assert.Equal(400, handler.Dispatch("{\"op\":\"recover_dwg\",\"filePath\":\"C:\\\\p\\\\a.dwg\",\"inPlace\":true,\"outputPath\":\"C:\\\\p\\\\b.dwg\"}").HttpStatus);
+            Assert.Equal(400, handler.Dispatch("{\"op\":\"recover_dwg\",\"filePath\":\"C:\\\\p\\\\a.dwg\",\"inPlace\":true,\"targetVersion\":\"ac9999\"}").HttpStatus);
+
+            // manage_xref forbidden combinations / duplicates / null / zero scale
+            Assert.Equal(400, handler.Dispatch("{\"op\":\"manage_xref\",\"action\":\"reload\"}").HttpStatus);
+            Assert.Equal(400, handler.Dispatch("{\"op\":\"manage_xref\",\"action\":\"reload\",\"all\":true,\"xrefNames\":[\"X1\"]}").HttpStatus);
+            Assert.Equal(400, handler.Dispatch("{\"op\":\"manage_xref\",\"action\":\"reload\",\"all\":true,\"filePath\":null}").HttpStatus);
+            Assert.Equal(400, handler.Dispatch("{\"op\":\"manage_xref\",\"action\":\"reload\",\"xrefNames\":[\"x1\",\"X1\"]}").HttpStatus);
+            Assert.Equal(400, handler.Dispatch("{\"op\":\"manage_xref\",\"action\":\"detach\",\"all\":true}").HttpStatus);
+            Assert.Equal(400, handler.Dispatch("{\"op\":\"manage_xref\",\"action\":\"repath\",\"filePath\":\"C:\\\\p\\\\x.dwg\",\"xrefNames\":[\"a\",\"b\"]}").HttpStatus);
+            Assert.Equal(400, handler.Dispatch("{\"op\":\"manage_xref\",\"action\":\"attach\",\"filePath\":\"C:\\\\p\\\\x.dwg\",\"scale\":[1,0,1]}").HttpStatus);
+            Assert.Equal(400, handler.Dispatch("{\"op\":\"manage_xref\",\"action\":\"attach\",\"filePath\":\"C:\\\\p\\\\x.dwg\",\"name\":null}").HttpStatus);
+
+            // Explicit null rejection on Slice 3 optional/document selectors and options (#12)
+            Assert.Equal(400, handler.Dispatch("{\"op\":\"manage_xref\",\"action\":\"detach\",\"xrefNames\":[\"X1\"],\"documentKey\":null}").HttpStatus);
+            Assert.Equal(400, handler.Dispatch("{\"op\":\"manage_xref\",\"action\":\"reload\",\"all\":true,\"operationId\":null}").HttpStatus);
+            Assert.Equal(400, handler.Dispatch("{\"op\":\"recover_dwg\",\"filePath\":\"C:\\\\p\\\\a.dwg\",\"inPlace\":true,\"outputPath\":null}").HttpStatus);
+            Assert.Equal(400, handler.Dispatch("{\"op\":\"recover_dwg\",\"filePath\":\"C:\\\\p\\\\a.dwg\",\"inPlace\":true,\"createBackup\":null}").HttpStatus);
+            Assert.Equal(400, handler.Dispatch("{\"op\":\"dwg_health\",\"documentKey\":null}").HttpStatus);
+            Assert.Equal(400, handler.Dispatch("{\"op\":\"dwg_health\",\"includeAudit\":null}").HttpStatus);
+            Assert.Equal(400, handler.Dispatch("{\"op\":\"operation_receipt\",\"operationId\":null}").HttpStatus);
+        }
+
+        private sealed class OversizedReceiptRuntime : IRookCadRuntime
+        {
+            private readonly FakeCadRuntime inner = new FakeCadRuntime();
+            public CadStatusResponse Status(CadDiagnosticContext diagnostics) => inner.Status(diagnostics);
+            public CadApiResponse ActiveDocument(CadDiagnosticContext diagnostics) => inner.ActiveDocument(diagnostics);
+            public CadApiResponse Xrefs(CadDiagnosticContext diagnostics, CadXrefsRequest request) => inner.Xrefs(diagnostics, request);
+            public CadApiResponse QueryEntities(CadDiagnosticContext diagnostics, CadQueryEntitiesRequest request) => inner.QueryEntities(diagnostics, request);
+            public CadApiResponse EntityInfo(CadDiagnosticContext diagnostics, CadEntityInfoRequest request) => inner.EntityInfo(diagnostics, request);
+            public CadApiResponse Capture(CadDiagnosticContext diagnostics, CadCaptureRequest request) => inner.Capture(diagnostics, request);
+            public CadApiResponse SelectEntities(CadDiagnosticContext diagnostics, CadSelectEntitiesRequest request) => inner.SelectEntities(diagnostics, request);
+            public CadApiResponse ClearSelection(CadDiagnosticContext diagnostics, CadClearSelectionRequest request) => inner.ClearSelection(diagnostics, request);
+            public CadApiResponse Zoom(CadDiagnosticContext diagnostics, CadZoomRequest request) => inner.Zoom(diagnostics, request);
+            public CadApiResponse DwgHealth(CadDiagnosticContext diagnostics, CadDwgHealthRequest request) => inner.DwgHealth(diagnostics, request);
+            public CadApiResponse RecoverDwg(CadDiagnosticContext diagnostics, CadRecoverDwgRequest request) =>
+                CadApiResponse.Fail(
+                    CadErrorCode.SameFileRequiresInPlace,
+                    $"Destination '{request.OutputPath}' resolves to source '{request.FilePath}'.",
+                    400);
+            public CadApiResponse ManageXref(CadDiagnosticContext diagnostics, CadManageXrefRequest request) => inner.ManageXref(diagnostics, request);
+
+            public CadApiResponse OperationReceipt(CadDiagnosticContext diagnostics, CadOperationReceiptRequest request)
+            {
+                var hugeLine = new string('F', 4096);
+                var lines = new List<string>(400);
+                for (var i = 0; i < 400; i++)
+                {
+                    lines.Add(hugeLine);
+                }
+
+                return CadApiResponse.Ok(new CadOperationReceiptResponse
+                {
+                    HostSessionId = "s-receipt",
+                    OperationId = request.OperationId ?? "op-big",
+                    Op = "recover_dwg",
+                    State = "committed",
+                    Outcome = "committed",
+                    HttpStatus = 200,
+                    ResultData = new CadRecoverDwgResponse
+                    {
+                        HostSessionId = "s-receipt",
+                        OperationId = request.OperationId ?? "op-big",
+                        CommitState = "committed",
+                        SourcePath = @"C:\p\a.dwg",
+                        OutputPath = @"C:\p\b.dwg",
+                        FixAudit = new CadDwgAuditInfo
+                        {
+                            Checked = true,
+                            FixErrors = true,
+                            ReportAvailable = true,
+                            ReportStatus = "parsed",
+                            TotalErrorsFound = 400,
+                            FindingsTotalCount = 400,
+                            FindingsReturnedCount = 400,
+                            Findings = lines,
+                        },
+                    },
+                });
+            }
+        }
+
+        [Fact]
+        public void EnvelopeSizeCap_TrimsOversizedReceiptResultData_AndBoundsValidationErrors()
+        {
+            var receiptHandler = new CadHandler(
+                rhinoInsideProvider: () => true,
+                hostWriteAllowedProvider: () => false,
+                runtimeProvider: () => new OversizedReceiptRuntime(),
+                moduleActivator: _ => { });
+
+            var receiptResp = receiptHandler.Dispatch("{\"op\":\"operation_receipt\",\"operationId\":\"op-big\"}");
+            Assert.True(receiptResp.Success);
+            Assert.Equal(200, receiptResp.HttpStatus);
+
+            var serializedReceipt = JsonSerializer.Serialize(new { success = receiptResp.Success, data = receiptResp.Data });
+            Assert.True(System.Text.Encoding.UTF8.GetByteCount(serializedReceipt) <= CadHandler.MaxBridgeEnvelopeBytes);
+            using var receiptJson = JsonDocument.Parse(JsonSerializer.Serialize(receiptResp.Data));
+            Assert.Equal("op-big", receiptJson.RootElement.GetProperty("operationId").GetString());
+            Assert.Equal("committed", receiptJson.RootElement.GetProperty("state").GetString());
+            Assert.True(receiptJson.RootElement.GetProperty("envelopeTruncated").GetBoolean());
+
+            // Huge unexpected property name must be bounded inside error envelope (#19).
+            var giantKey = new string('K', 20000);
+            var errResp = receiptHandler.Dispatch($"{{\"op\":\"dwg_health\",\"{giantKey}\":1}}");
+            Assert.False(errResp.Success);
+            Assert.Equal(400, errResp.HttpStatus);
+            using var errJson = JsonDocument.Parse(JsonSerializer.Serialize(errResp.Data));
+            Assert.Equal("invalid_request", errJson.RootElement.GetProperty("errorCode").GetString());
+            Assert.False(errJson.RootElement.GetProperty("retryable").GetBoolean());
+            Assert.Equal("not_started", errJson.RootElement.GetProperty("outcome").GetString());
+            Assert.True(errJson.RootElement.GetProperty("message").GetString()!.Length < 256);
+        }
+
+        private sealed class GiantHealthRuntime : IRookCadRuntime
+        {
+            private readonly FakeCadRuntime inner = new FakeCadRuntime();
+
+            public CadStatusResponse Status(CadDiagnosticContext diagnostics) => inner.Status(diagnostics);
+            public CadApiResponse ActiveDocument(CadDiagnosticContext diagnostics) => inner.ActiveDocument(diagnostics);
+            public CadApiResponse Xrefs(CadDiagnosticContext diagnostics, CadXrefsRequest request) => inner.Xrefs(diagnostics, request);
+            public CadApiResponse QueryEntities(CadDiagnosticContext diagnostics, CadQueryEntitiesRequest request) => inner.QueryEntities(diagnostics, request);
+            public CadApiResponse EntityInfo(CadDiagnosticContext diagnostics, CadEntityInfoRequest request) => inner.EntityInfo(diagnostics, request);
+            public CadApiResponse Capture(CadDiagnosticContext diagnostics, CadCaptureRequest request) => inner.Capture(diagnostics, request);
+            public CadApiResponse SelectEntities(CadDiagnosticContext diagnostics, CadSelectEntitiesRequest request) => inner.SelectEntities(diagnostics, request);
+            public CadApiResponse ClearSelection(CadDiagnosticContext diagnostics, CadClearSelectionRequest request) => inner.ClearSelection(diagnostics, request);
+            public CadApiResponse Zoom(CadDiagnosticContext diagnostics, CadZoomRequest request) => inner.Zoom(diagnostics, request);
+            public CadApiResponse OperationReceipt(CadDiagnosticContext diagnostics, CadOperationReceiptRequest request) => inner.OperationReceipt(diagnostics, request);
+            public CadApiResponse RecoverDwg(CadDiagnosticContext diagnostics, CadRecoverDwgRequest request) => inner.RecoverDwg(diagnostics, request);
+            public CadApiResponse ManageXref(CadDiagnosticContext diagnostics, CadManageXrefRequest request) => inner.ManageXref(diagnostics, request);
+
+            public CadApiResponse DwgHealth(CadDiagnosticContext diagnostics, CadDwgHealthRequest request)
+            {
+                var hugeLine = new string('X', 4096);
+                var lines = new List<string>(400);
+                for (var i = 0; i < 400; i++)
+                {
+                    lines.Add(hugeLine);
+                }
+
+                return CadApiResponse.Ok(new CadDwgHealthResponse
+                {
+                    Healthy = "false",
+                    Audit = new CadDwgAuditInfo
+                    {
+                        Checked = true,
+                        ReportAvailable = true,
+                        ReportStatus = "parsed",
+                        TotalErrorsFound = 400,
+                        FindingsTotalCount = 400,
+                        FindingsReturnedCount = 400,
+                        Findings = lines,
+                    },
+                });
+            }
+        }
+
+        [Fact]
+        public void EnvelopeSizeCap_TruncatesOversizedPayloadsUnder768KiB()
+        {
+            var handler = new CadHandler(
+                rhinoInsideProvider: () => true,
+                hostWriteAllowedProvider: () => false,
+                runtimeProvider: () => new GiantHealthRuntime(),
+                moduleActivator: _ => { });
+
+            var resp = handler.Dispatch("{\"op\":\"dwg_health\",\"filePath\":\"C:\\\\p\\\\big.dwg\"}");
+            Assert.True(resp.Success);
+            Assert.Equal(200, resp.HttpStatus);
+
+            var serialized = JsonSerializer.Serialize(new { success = resp.Success, data = resp.Data });
+            Assert.True(System.Text.Encoding.UTF8.GetByteCount(serialized) <= CadHandler.MaxBridgeEnvelopeBytes);
+
+            using var doc = JsonDocument.Parse(JsonSerializer.Serialize(resp.Data));
+            Assert.True(doc.RootElement.GetProperty("envelopeTruncated").GetBoolean());
+            Assert.True(doc.RootElement.GetProperty("audit").GetProperty("truncated").GetBoolean());
+        }
+
+        private sealed class LargeSlice2AndScalarReceiptRuntime : IRookCadRuntime
+        {
+            private readonly FakeCadRuntime inner = new FakeCadRuntime();
+
+            public CadStatusResponse Status(CadDiagnosticContext diagnostics) => inner.Status(diagnostics);
+            public CadApiResponse ActiveDocument(CadDiagnosticContext diagnostics) => inner.ActiveDocument(diagnostics);
+            public CadApiResponse Xrefs(CadDiagnosticContext diagnostics, CadXrefsRequest request) => inner.Xrefs(diagnostics, request);
+            public CadApiResponse QueryEntities(CadDiagnosticContext diagnostics, CadQueryEntitiesRequest request) => inner.QueryEntities(diagnostics, request);
+            public CadApiResponse Capture(CadDiagnosticContext diagnostics, CadCaptureRequest request) => inner.Capture(diagnostics, request);
+            public CadApiResponse SelectEntities(CadDiagnosticContext diagnostics, CadSelectEntitiesRequest request) => inner.SelectEntities(diagnostics, request);
+            public CadApiResponse ClearSelection(CadDiagnosticContext diagnostics, CadClearSelectionRequest request) => inner.ClearSelection(diagnostics, request);
+            public CadApiResponse Zoom(CadDiagnosticContext diagnostics, CadZoomRequest request) => inner.Zoom(diagnostics, request);
+            public CadApiResponse DwgHealth(CadDiagnosticContext diagnostics, CadDwgHealthRequest request) => inner.DwgHealth(diagnostics, request);
+            public CadApiResponse RecoverDwg(CadDiagnosticContext diagnostics, CadRecoverDwgRequest request) =>
+                CadApiResponse.Fail(
+                    CadErrorCode.SameFileRequiresInPlace,
+                    $"Destination '{request.OutputPath}' resolves to source '{request.FilePath}'.",
+                    400);
+
+            public CadApiResponse EntityInfo(CadDiagnosticContext diagnostics, CadEntityInfoRequest request)
+            {
+                // ~820 KiB Slice 2 MText payload (> 768 KiB, < 1 MiB) must preserve Slice 2 contract.
+                return CadApiResponse.Ok(new CadEntityInfoResponse
+                {
+                    Entity = new CadEntityRecord
+                    {
+                        EntityType = "MText",
+                        Text = new string('M', 820 * 1024),
+                        Identity = new CadEntityIdentity { Handle = request.Handle, EntityKey = "host:" + request.Handle },
+                    },
+                    ObservedUtc = "2026-12-08T00:00:00Z",
+                });
+            }
+
+            public CadApiResponse ManageXref(CadDiagnosticContext diagnostics, CadManageXrefRequest request)
+            {
+                return CadApiResponse.Fail(
+                    CadErrorCode.PartialPublication,
+                    new string('E', 900 * 1024),
+                    500,
+                    retryable: false,
+                    outcome: "indeterminate",
+                    operationId: request.OperationId ?? "op-huge-err",
+                    hostSessionId: "sess-1",
+                    autocadErrorStatus: "eLockViolation",
+                    recommendedNextStep: "Inspect survivingPaths before retrying.",
+                    survivingPaths: new { dest = "present" });
+            }
+
+            public CadApiResponse OperationReceipt(CadDiagnosticContext diagnostics, CadOperationReceiptRequest request)
+            {
+                return CadApiResponse.Ok(new CadOperationReceiptResponse
+                {
+                    HostSessionId = "sess-1",
+                    OperationId = request.OperationId ?? "op-huge-receipt",
+                    Op = "recover_dwg",
+                    State = "failed",
+                    Outcome = "indeterminate",
+                    Retryable = false,
+                    HttpStatus = 500,
+                    ErrorCode = "partial_publication",
+                    Message = new string('R', 900 * 1024),
+                    RecommendedNextStep = "Inspect survivingPaths immediately.",
+                    SurvivingPaths = new { dest = "present" },
+                });
+            }
+        }
+
+        [Fact]
+        public void Slice2EntityInfo_820KiBPayload_IsNotBlockedBySlice3SizeCap()
+        {
+            var handler = new CadHandler(
+                rhinoInsideProvider: () => true,
+                hostWriteAllowedProvider: () => false,
+                runtimeProvider: () => new LargeSlice2AndScalarReceiptRuntime(),
+                moduleActivator: _ => { });
+
+            var resp = handler.Dispatch("{\"op\":\"entity_info\",\"handle\":\"1A\"}");
+            Assert.True(resp.Success);
+            Assert.Equal(200, resp.HttpStatus);
+            using var doc = JsonDocument.Parse(JsonSerializer.Serialize(resp.Data));
+            Assert.Equal(820 * 1024, doc.RootElement.GetProperty("entity").GetProperty("text").GetString()!.Length);
+        }
+
+        [Fact]
+        public void OversizedScalarFailureAndReceipt_PreserveOriginalErrorIdsOutcomeAndSurvivingPathsUnder768KiB()
+        {
+            var handler = new CadHandler(
+                rhinoInsideProvider: () => true,
+                hostWriteAllowedProvider: () => true,
+                runtimeProvider: () => new LargeSlice2AndScalarReceiptRuntime(),
+                moduleActivator: _ => { });
+
+            // 1. Direct failed response with 900 KiB scalar message keeps original error/ids/survivingPaths.
+            var failResp = handler.Dispatch("{\"op\":\"manage_xref\",\"action\":\"detach\",\"xrefNames\":[\"X-ARCH\"],\"operationId\":\"op-huge-err\"}");
+            Assert.False(failResp.Success);
+            Assert.Equal(500, failResp.HttpStatus);
+            var failBytes = System.Text.Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(new { success = failResp.Success, data = failResp.Data, diagnostic = failResp.Diagnostic }));
+            Assert.True(failBytes <= CadHandler.MaxBridgeEnvelopeBytes);
+            using var failDoc = JsonDocument.Parse(JsonSerializer.Serialize(failResp.Data));
+            Assert.Equal("partial_publication", failDoc.RootElement.GetProperty("errorCode").GetString());
+            Assert.Equal("indeterminate", failDoc.RootElement.GetProperty("outcome").GetString());
+            Assert.Equal("op-huge-err", failDoc.RootElement.GetProperty("operationId").GetString());
+            Assert.Equal("sess-1", failDoc.RootElement.GetProperty("hostSessionId").GetString());
+            Assert.Equal("present", failDoc.RootElement.GetProperty("survivingPaths").GetProperty("dest").GetString());
+            Assert.True(failDoc.RootElement.GetProperty("envelopeTruncated").GetBoolean());
+
+            // 2. Receipt response with 900 KiB scalar message remains Success=true & readable under 768 KiB.
+            var receiptResp = handler.Dispatch("{\"op\":\"operation_receipt\",\"operationId\":\"op-huge-receipt\"}");
+            Assert.True(receiptResp.Success);
+            Assert.Equal(200, receiptResp.HttpStatus);
+            var receiptBytes = System.Text.Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(new { success = receiptResp.Success, data = receiptResp.Data }));
+            Assert.True(receiptBytes <= CadHandler.MaxBridgeEnvelopeBytes);
+            using var receiptDoc = JsonDocument.Parse(JsonSerializer.Serialize(receiptResp.Data));
+            Assert.Equal("partial_publication", receiptDoc.RootElement.GetProperty("errorCode").GetString());
+            Assert.Equal("indeterminate", receiptDoc.RootElement.GetProperty("outcome").GetString());
+            Assert.Equal("op-huge-receipt", receiptDoc.RootElement.GetProperty("operationId").GetString());
+            Assert.Equal("present", receiptDoc.RootElement.GetProperty("survivingPaths").GetProperty("dest").GetString());
+            Assert.True(receiptDoc.RootElement.GetProperty("envelopeTruncated").GetBoolean());
+        }
+
+        [Fact]
+        public void OperationId_WhitespaceAndPaddedOverlength_AreRejectedVerbatim()
+        {
+            var handler = new CadHandler(
+                rhinoInsideProvider: () => true,
+                hostWriteAllowedProvider: () => true,
+                runtimeProvider: () => new FakeCadRuntime(),
+                moduleActivator: _ => { });
+
+            foreach (var badOpId in new[] { " job-1", "job-1 ", " " + new string('a', 64) })
+            {
+                var body = JsonSerializer.Serialize(new
+                {
+                    op = "recover_dwg",
+                    filePath = @"C:\drawings\in.dwg",
+                    outputPath = @"C:\drawings\out.dwg",
+                    operationId = badOpId,
+                });
+                var resp = handler.Dispatch(body);
+                Assert.False(resp.Success);
+                Assert.Equal(400, resp.HttpStatus);
+                using var doc = JsonDocument.Parse(JsonSerializer.Serialize(resp.Data));
+                Assert.Equal("invalid_request", doc.RootElement.GetProperty("errorCode").GetString());
+            }
+
+            var receiptResp = handler.Dispatch("{\"op\":\"operation_receipt\",\"operationId\":\" job-1 \"}");
+            Assert.False(receiptResp.Success);
+            Assert.Equal(400, receiptResp.HttpStatus);
+        }
+
+        [Fact]
+        public void ImmediateErrorAndDiagnostic_MatchSharedPolicyRecommendedNextStep()
+        {
+            var handler = new CadHandler(
+                rhinoInsideProvider: () => true,
+                hostWriteAllowedProvider: () => true,
+                runtimeProvider: () => new LargeSlice2AndScalarReceiptRuntime(),
+                moduleActivator: _ => { });
+
+            var resp = handler.Dispatch("{\"op\":\"recover_dwg\",\"filePath\":\"C:\\\\drawings\\\\a.dwg\",\"outputPath\":\"C:\\\\drawings\\\\a.dwg\"}");
+            Assert.False(resp.Success);
+            Assert.Equal(400, resp.HttpStatus);
+
+            var expectedNext = CadErrorCode.SameFileRequiresInPlace.GetErrorPolicy().RecommendedNextStep;
+            using var doc = JsonDocument.Parse(JsonSerializer.Serialize(resp.Data));
+            Assert.Equal("same_file_requires_in_place", doc.RootElement.GetProperty("errorCode").GetString());
+            Assert.Equal(expectedNext, doc.RootElement.GetProperty("recommendedNextStep").GetString());
+
+            using var diagDoc = JsonDocument.Parse(JsonSerializer.Serialize(resp.Diagnostic));
+            Assert.Equal(expectedNext, diagDoc.RootElement.GetProperty("recommendedNextStep").GetString());
         }
     }
 }

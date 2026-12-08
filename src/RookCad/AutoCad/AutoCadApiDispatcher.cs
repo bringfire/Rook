@@ -8,6 +8,23 @@ using Rhino;
 
 namespace RookCad.AutoCad
 {
+    internal enum CadDispatchTimeoutPhase
+    {
+        BeforeExecutionStarted,
+        WhileExecuting,
+    }
+
+    internal sealed class CadDispatchTimeoutException : TimeoutException
+    {
+        public CadDispatchTimeoutException(string message, CadDispatchTimeoutPhase phase)
+            : base(message)
+        {
+            Phase = phase;
+        }
+
+        public CadDispatchTimeoutPhase Phase { get; }
+    }
+
     internal sealed class AutoCadApiDispatcher
     {
         private const int StatePending = 0;
@@ -61,6 +78,21 @@ namespace RookCad.AutoCad
             TimeSpan timeout,
             CancellationToken cancellationToken = default)
         {
+            try
+            {
+                return await InvokeOnApplicationContextWithPhaseAsync(work, timeout, cancellationToken).ConfigureAwait(false);
+            }
+            catch (CadDispatchTimeoutException ex)
+            {
+                throw new TimeoutException(ex.Message, ex);
+            }
+        }
+
+        public async Task<T> InvokeOnApplicationContextWithPhaseAsync<T>(
+            Func<T> work,
+            TimeSpan timeout,
+            CancellationToken cancellationToken = default)
+        {
             if (work == null)
             {
                 throw new ArgumentNullException(nameof(work));
@@ -69,8 +101,9 @@ namespace RookCad.AutoCad
             var deadline = Stopwatch.StartNew();
             if (!await concurrencyGate.WaitAsync(timeout, cancellationToken).ConfigureAwait(false))
             {
-                throw new TimeoutException(
-                    "RookCAD concurrency gate timed out waiting for an available AutoCAD dispatch slot.");
+                throw new CadDispatchTimeoutException(
+                    "RookCAD concurrency gate timed out waiting for an available AutoCAD dispatch slot.",
+                    CadDispatchTimeoutPhase.BeforeExecutionStarted);
             }
 
             var gateReleased = 0;
@@ -87,8 +120,9 @@ namespace RookCad.AutoCad
             {
                 ReleaseGateOnce();
                 cancellationToken.ThrowIfCancellationRequested();
-                throw new TimeoutException(
-                    $"AutoCAD UI dispatch budget exhausted after {(int)timeout.TotalMilliseconds} ms while waiting for a dispatch slot.");
+                throw new CadDispatchTimeoutException(
+                    $"AutoCAD UI dispatch budget exhausted after {(int)timeout.TotalMilliseconds} ms while waiting for a dispatch slot.",
+                    CadDispatchTimeoutPhase.BeforeExecutionStarted);
             }
 
             var state = StatePending;
@@ -175,12 +209,22 @@ namespace RookCad.AutoCad
             if (completed != tcs.Task)
             {
                 var previousState = Interlocked.CompareExchange(ref state, StateTimedOut, StatePending);
+                if (previousState == StateCompleted)
+                {
+                    delayCts.Cancel();
+                    return await tcs.Task.ConfigureAwait(false);
+                }
+
                 cancellationToken.ThrowIfCancellationRequested();
-                var phase = previousState == StateExecuting
+                var phaseEnum = previousState == StateExecuting
+                    ? CadDispatchTimeoutPhase.WhileExecuting
+                    : CadDispatchTimeoutPhase.BeforeExecutionStarted;
+                var phaseText = phaseEnum == CadDispatchTimeoutPhase.WhileExecuting
                     ? "while executing on AutoCAD UI thread"
                     : "before AutoCAD execution started";
-                throw new TimeoutException(
-                    $"AutoCAD UI dispatch timed out after {(int)timeout.TotalMilliseconds} ms ({phase}).");
+                throw new CadDispatchTimeoutException(
+                    $"AutoCAD UI dispatch timed out after {(int)timeout.TotalMilliseconds} ms ({phaseText}).",
+                    phaseEnum);
             }
 
             delayCts.Cancel();
@@ -200,12 +244,11 @@ namespace RookCad.AutoCad
             try
             {
                 var result = work();
-                Interlocked.Exchange(ref state, StateCompleted);
                 tcs.TrySetResult(result);
+                Interlocked.Exchange(ref state, StateCompleted);
             }
             catch (Exception ex)
             {
-                Interlocked.Exchange(ref state, StateCompleted);
                 var dispatch = ExceptionDispatchInfo.Capture(ex);
                 try
                 {
@@ -215,6 +258,8 @@ namespace RookCad.AutoCad
                 {
                     tcs.TrySetException(captured);
                 }
+
+                Interlocked.Exchange(ref state, StateCompleted);
             }
         }
     }

@@ -13602,7 +13602,7 @@ Returns the full profile JSON including features, surfaces, and elements.""",
             inputSchema=_rookbim_transaction_receipt_schema(),
         ),
 
-        # --- RookCAD (AutoCAD / Rhino.Inside.AutoCAD bridge, Slice 1 + 2) ---
+        # --- RookCAD (AutoCAD / Rhino.Inside.AutoCAD bridge, Slice 1 + 2 + 3) ---
         Tool(
             name="rookcad_status",
             description=(
@@ -13763,6 +13763,107 @@ Returns the full profile JSON including features, surfaces, and elements.""",
                     "port": {"type": "integer", "description": "Specific Rhino port to target."},
                 },
                 "required": [],
+                "additionalProperties": False,
+            },
+        ),
+
+        Tool(
+            name="rookcad_dwg_health",
+            description=(
+                "Read-only DWG health check inspecting file header/code-page versions, isolated Audit report findings, "
+                "fonts (SHX/BigFont/TTF), proxy entities/objects, and xref resolution. Pass filePath for isolated disk snapshot "
+                "inspection (runs Audit in an isolated temp directory) or omit/pass documentKey for open editor inspection."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "filePath": {"type": "string", "description": "Existing regular .dwg file path on disk (mutually exclusive with documentKey)."},
+                    "documentKey": {"type": "string", "description": "Open drawing documentKey from rookcad_status (skips Audit to avoid .adt collision)."},
+                    "includeAudit": {"type": "boolean", "description": "Run isolated Audit check when mode='file' (default true)."},
+                    "includeFonts": {"type": "boolean", "description": "Inspect TextStyle SHX/BigFont/TTF resolution (default true)."},
+                    "includeProxies": {"type": "boolean", "description": "Inspect ProxyEntity/ProxyObject instances (default true)."},
+                    "includeXrefs": {"type": "boolean", "description": "Inspect external reference resolution (default true)."},
+                    "allowLossyCodePageConversion": {"type": "boolean", "description": "Allow opening legacy pre-2007 DWGs when exact Windows code page NLS tables are missing (default false)."},
+                    "maxAuditLines": {"type": "integer", "minimum": 1, "maximum": 500, "description": "Maximum audit finding lines to return (1..500, default 100)."},
+                    "maxFonts": {"type": "integer", "minimum": 1, "maximum": 500, "description": "Maximum font issues to return (1..500, default 100)."},
+                    "maxProxies": {"type": "integer", "minimum": 1, "maximum": 500, "description": "Maximum proxy groups to return (1..500, default 100)."},
+                    "maxXrefs": {"type": "integer", "minimum": 1, "maximum": 500, "description": "Maximum unresolved xrefs to return (1..500, default 100)."},
+                    "port": {"type": "integer", "description": "Specific Rhino port to target."},
+                },
+                "required": [],
+                "additionalProperties": False,
+            },
+        ),
+        Tool(
+            name="rookcad_operation_receipt",
+            description=(
+                "Read-only lookup of mutating CAD operation receipts (recover-dwg / manage-xref) retained in the active AutoCAD session. "
+                "Never enqueues work onto the AutoCAD UI thread. Use when a mutating call timed out or returned an indeterminate status."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "operationId": {"type": "string", "maxLength": 64, "pattern": "^[A-Za-z0-9._-]+$", "description": "Optional operationId (max 64 chars [A-Za-z0-9._-]). Omit to list recent retained receipts."},
+                    "port": {"type": "integer", "description": "Specific Rhino port to target."},
+                },
+                "required": [],
+                "additionalProperties": False,
+            },
+        ),
+        Tool(
+            name="rookcad_recover_dwg",
+            description=(
+                "Headless isolated DWG recovery & audit repair with version preservation, staged verification before publication, "
+                "atomic file replacement with optional backup, and optional post-commit xref reload. Requires ROOK_CAD_ALLOW_HOST_WRITES=1."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "filePath": {"type": "string", "description": "Existing source .dwg file path on local/mapped disk."},
+                    "outputPath": {"type": "string", "description": "Output .dwg path (mutually exclusive with inPlace=true)."},
+                    "inPlace": {"type": "boolean", "description": "Recover source file in place with backup option (default false; mutually exclusive with outputPath)."},
+                    "overwrite": {"type": "boolean", "description": "Allow replacing existing outputPath (default false)."},
+                    "createBackup": {"type": "boolean", "description": "Keep .rook_bak_<timestamp>_<uid8>.dwg backup when replacing an existing file (default true)."},
+                    "targetVersion": {"type": "string", "enum": ["preserve", "ac1014", "ac1015", "ac1018", "ac1021", "ac1024", "ac1027", "ac1032"], "description": "Output DWG version (default 'preserve')."},
+                    "allowLossyCodePageConversion": {"type": "boolean", "description": "Allow opening legacy DWGs when host code page NLS tables are missing (default false)."},
+                    "reloadReferencingXrefs": {"type": "boolean", "description": "Best-effort reload of active open host xrefs pointing to the recovered file (default false)."},
+                    "skipUnloadedXrefs": {"type": "boolean", "description": "Preserve unloaded xref states during post-commit reload (default true)."},
+                    "verifyAfterWrite": {"type": "boolean", "description": "Re-open and audit staged output in an isolated verify folder before publication (default true)."},
+                    "maxAuditLines": {"type": "integer", "minimum": 1, "maximum": 500, "description": "Maximum fix audit lines to return (1..500, default 100)."},
+                    "operationId": {"type": "string", "maxLength": 64, "pattern": "^[A-Za-z0-9._-]+$", "description": "Optional client idempotency key (max 64 chars [A-Za-z0-9._-])."},
+                    "port": {"type": "integer", "description": "Specific Rhino port to target."},
+                },
+                "required": ["filePath"],
+                "additionalProperties": False,
+            },
+        ),
+        Tool(
+            name="rookcad_manage_xref",
+            description=(
+                "Manage top-level external references in the active AutoCAD document inside a single atomic transaction "
+                "(reload, unload, detach, repath, or attach). Does not save the host drawing to disk. Requires ROOK_CAD_ALLOW_HOST_WRITES=1."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["reload", "unload", "repath", "attach", "detach"], "description": "Xref mutation action to perform."},
+                    "documentKey": {"type": "string", "description": "Optional open drawing documentKey; must match the active drawing."},
+                    "xrefNames": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1, "maxItems": 100, "description": "Top-level xref names (required for detach/reload/unload unless all=true; 1 item or 'name' for repath)."},
+                    "all": {"type": "boolean", "description": "Apply to all top-level xrefs (allowed only for reload/unload, default false)."},
+                    "name": {"type": "string", "description": "Target xref name (for repath) or explicit block name (optional for attach)."},
+                    "filePath": {"type": "string", "description": "Target .dwg file path on local/mapped disk (required for attach/repath)."},
+                    "xrefType": {"type": "string", "enum": ["overlay", "attach"], "description": "Reference type for attach (default 'overlay')."},
+                    "pathType": {"type": "string", "enum": ["relative", "full"], "description": "Stored path mode for attach/repath (default 'relative')."},
+                    "reloadAfterRepath": {"type": "boolean", "description": "Reload and verify identity before commit on repath (default true)."},
+                    "space": {"type": "string", "enum": ["model_space", "paper_space"], "description": "Insertion space for attach (default 'model_space')."},
+                    "layer": {"type": "string", "description": "Existing host layer name for attached BlockReference."},
+                    "insertionPoint": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "description": "3-element [x, y, z] insertion point for attach (default [0,0,0])."},
+                    "scale": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "description": "3-element [sx, sy, sz] non-zero scale factors for attach (default [1,1,1])."},
+                    "rotationDeg": {"type": "number", "description": "Rotation in degrees for attach (default 0.0)."},
+                    "operationId": {"type": "string", "maxLength": 64, "pattern": "^[A-Za-z0-9._-]+$", "description": "Optional client idempotency key (max 64 chars [A-Za-z0-9._-])."},
+                    "port": {"type": "integer", "description": "Specific Rhino port to target."},
+                },
+                "required": ["action"],
                 "additionalProperties": False,
             },
         ),
@@ -21739,7 +21840,7 @@ async def _call_tool_dispatch(name: str, arguments: dict[str, Any]) -> dict[str,
                 "/bim/transaction-receipt", "POST", arguments, port=port
             )
 
-        # --- RookCAD (AutoCAD / Rhino.Inside.AutoCAD bridge, Slice 1 + 2) ---
+        # --- RookCAD (AutoCAD / Rhino.Inside.AutoCAD bridge, Slice 1 + 2 + 3) ---
         case "rookcad_status":
             result = await call_rhino("/cad/status", "GET", None, port=port)
 
@@ -21766,6 +21867,18 @@ async def _call_tool_dispatch(name: str, arguments: dict[str, Any]) -> dict[str,
 
         case "rookcad_zoom":
             result = await call_rhino("/cad/zoom", "POST", arguments, port=port)
+
+        case "rookcad_dwg_health":
+            result = await call_rhino("/cad/dwg-health", "POST", arguments, port=port)
+
+        case "rookcad_operation_receipt":
+            result = await call_rhino("/cad/operation-receipt", "POST", arguments, port=port)
+
+        case "rookcad_recover_dwg":
+            result = await call_rhino("/cad/recover-dwg", "POST", arguments, port=port)
+
+        case "rookcad_manage_xref":
+            result = await call_rhino("/cad/manage-xref", "POST", arguments, port=port)
 
         case "rookbim_export_preset_to_rhino":
             from . import rookbim_export_to_rhino

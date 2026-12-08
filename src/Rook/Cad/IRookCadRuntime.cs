@@ -19,5 +19,13 @@ namespace Rook.Cad
         CadApiResponse ClearSelection(CadDiagnosticContext diagnostics, CadClearSelectionRequest request);
 
         CadApiResponse Zoom(CadDiagnosticContext diagnostics, CadZoomRequest request);
+
+        CadApiResponse DwgHealth(CadDiagnosticContext diagnostics, CadDwgHealthRequest request);
+
+        CadApiResponse OperationReceipt(CadDiagnosticContext diagnostics, CadOperationReceiptRequest request);
+
+        CadApiResponse RecoverDwg(CadDiagnosticContext diagnostics, CadRecoverDwgRequest request);
+
+        CadApiResponse ManageXref(CadDiagnosticContext diagnostics, CadManageXrefRequest request);
     }
 }

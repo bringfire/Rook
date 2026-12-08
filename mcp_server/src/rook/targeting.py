@@ -551,8 +551,12 @@ _ALL_KNOWN_TOOLS = {
     "rookcad_active_document",
     "rookcad_capture",
     "rookcad_clear_selection",
+    "rookcad_dwg_health",
     "rookcad_entity_info",
+    "rookcad_manage_xref",
+    "rookcad_operation_receipt",
     "rookcad_query_entities",
+    "rookcad_recover_dwg",
     "rookcad_select_entities",
     "rookcad_status",
     "rookcad_xrefs",
@@ -740,7 +744,9 @@ _RHINO_READ_TOOLS = {
     "rookbim_transaction_receipt",
     "rookcad_active_document",
     "rookcad_capture",
+    "rookcad_dwg_health",
     "rookcad_entity_info",
+    "rookcad_operation_receipt",
     "rookcad_query_entities",
     "rookcad_status",
     "rookcad_xrefs",
@@ -771,9 +777,15 @@ _ROOKCAD_UI_SYNC_MUTATE_TOOLS = {
     "rookcad_zoom",
 }
 
+_ROOKCAD_HOST_MUTATE_TOOLS = {
+    "rookcad_recover_dwg",
+    "rookcad_manage_xref",
+}
+
 _RHINO_MUTATE_TOOLS = (
     _ROOKBIM_SELECTION_MUTATE_TOOLS
     | _ROOKCAD_UI_SYNC_MUTATE_TOOLS
+    | _ROOKCAD_HOST_MUTATE_TOOLS
     | (
         _ALL_KNOWN_TOOLS
         - _META_TOOLS

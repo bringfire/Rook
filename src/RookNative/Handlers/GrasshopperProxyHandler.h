@@ -126,6 +126,10 @@ void HandleCadCapture(const httplib::Request& req, httplib::Response& res);
 void HandleCadSelectEntities(const httplib::Request& req, httplib::Response& res);
 void HandleCadClearSelection(const httplib::Request& req, httplib::Response& res);
 void HandleCadZoom(const httplib::Request& req, httplib::Response& res);
+void HandleCadDwgHealth(const httplib::Request& req, httplib::Response& res);
+void HandleCadOperationReceipt(const httplib::Request& req, httplib::Response& res);
+void HandleCadRecoverDwg(const httplib::Request& req, httplib::Response& res);
+void HandleCadManageXref(const httplib::Request& req, httplib::Response& res);
 void HandleManagedUvPlanar(const httplib::Request& req, httplib::Response& res);
 void HandleManagedGameExportPrepare(const httplib::Request& req, httplib::Response& res);
 void ProxyManagedCompanionRequest(

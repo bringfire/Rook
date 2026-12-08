@@ -23,6 +23,8 @@ ROOKCAD_READONLY_ROUTES = {
     "rookcad_query_entities": ("/cad/query-entities", "POST", {}),
     "rookcad_entity_info": ("/cad/entity-info", "POST", {"handle": "1A4F"}),
     "rookcad_capture": ("/cad/capture", "POST", {}),
+    "rookcad_dwg_health": ("/cad/dwg-health", "POST", {"filePath": r"C:\proj\A-101.dwg"}),
+    "rookcad_operation_receipt": ("/cad/operation-receipt", "POST", {}),
 }
 
 ROOKCAD_UI_SYNC_ROUTES = {
@@ -31,7 +33,12 @@ ROOKCAD_UI_SYNC_ROUTES = {
     "rookcad_zoom": ("/cad/zoom", "POST", {}),
 }
 
-ROOKCAD_ALL_ROUTES = {**ROOKCAD_READONLY_ROUTES, **ROOKCAD_UI_SYNC_ROUTES}
+ROOKCAD_HOST_MUTATE_ROUTES = {
+    "rookcad_recover_dwg": ("/cad/recover-dwg", "POST", {"filePath": r"C:\proj\A-101.dwg", "inPlace": True}),
+    "rookcad_manage_xref": ("/cad/manage-xref", "POST", {"action": "reload", "all": True}),
+}
+
+ROOKCAD_ALL_ROUTES = {**ROOKCAD_READONLY_ROUTES, **ROOKCAD_UI_SYNC_ROUTES, **ROOKCAD_HOST_MUTATE_ROUTES}
 
 
 @pytest.fixture(autouse=True)
@@ -200,3 +207,125 @@ async def test_rookcad_slice2_schema_hardening_fields():
     entity_info_props = tools_by_name["rookcad_entity_info"].inputSchema["properties"]
     assert "space" in entity_info_props
     assert ">" in entity_info_props["hostXrefHandle"]["description"]
+
+    for tool_name in ("rookcad_operation_receipt", "rookcad_recover_dwg", "rookcad_manage_xref"):
+        op_id_schema = tools_by_name[tool_name].inputSchema["properties"]["operationId"]
+        assert op_id_schema["maxLength"] == 64
+        assert op_id_schema["pattern"] == "^[A-Za-z0-9._-]+$"
+
+
+@pytest.mark.parametrize(
+    "exc_factory",
+    [
+        lambda req: __import__("httpx").ReadTimeout("read timeout", request=req),
+        lambda req: __import__("httpx").ReadError("conn dropped", request=req),
+        lambda req: __import__("httpx").WriteError("write dropped", request=req),
+        lambda req: __import__("httpx").CloseError("close dropped", request=req),
+        lambda req: __import__("httpx").RemoteProtocolError("protocol drop", request=req),
+    ],
+)
+@pytest.mark.parametrize("endpoint", ["/cad/recover-dwg", "/cad/manage-xref"])
+def test_mutating_cad_routes_classify_post_send_disconnects_and_timeouts_as_indeterminate(
+    monkeypatch, endpoint, exc_factory
+):
+    import httpx
+    from rook import bridge
+
+    monkeypatch.setattr(bridge, "_is_pid_alive", lambda pid: True)
+    monkeypatch.setattr(bridge, "_is_port_listening", lambda host, port: True)
+
+    req = httpx.Request("POST", f"http://127.0.0.1:9950{endpoint}")
+    target = {
+        "session": "s1",
+        "processId": 7101,
+        "port": 9950,
+        "endpoint": endpoint,
+        "method": "POST",
+    }
+
+    res = bridge.diagnose_bridge_failure(target, exc_factory(req))
+    assert res["success"] is False
+    data = res["data"]
+    assert data["code"] == "rook_native_mutation_timeout_indeterminate"
+    assert data["retryable"] is False
+    assert data["outcome"] == "indeterminate"
+    assert "rookcad_operation_receipt" in data["next_action"]
+
+    # Dead PID after post-send transmit/timeout STILL stays indeterminate + attaches dead_host_evidence (#13).
+    monkeypatch.setattr(bridge, "_is_pid_alive", lambda pid: False)
+    dead_after_send = bridge.diagnose_bridge_failure(target, exc_factory(req))
+    assert dead_after_send["data"]["code"] == "rook_native_mutation_timeout_indeterminate"
+    assert dead_after_send["data"]["retryable"] is False
+    assert dead_after_send["data"]["outcome"] == "indeterminate"
+    assert dead_after_send["data"]["dead_host_evidence"] is True
+
+    # Pre-send ConnectError with dead PID cleanly diagnoses rhino_session_dead.
+    dead_connect = bridge.diagnose_bridge_failure(target, httpx.ConnectError("refused", request=req))
+    assert dead_connect["data"]["code"] == "rhino_session_dead"
+
+
+def test_readonly_cad_timeout_remains_retryable_request_timeout(monkeypatch):
+    import httpx
+    from rook import bridge
+
+    monkeypatch.setattr(bridge, "_is_pid_alive", lambda pid: True)
+    req = httpx.Request("POST", "http://127.0.0.1:9950/cad/dwg-health")
+    target = {
+        "session": "s1",
+        "processId": 7101,
+        "port": 9950,
+        "endpoint": "/cad/dwg-health",
+        "method": "POST",
+    }
+    res = bridge.diagnose_bridge_failure(target, httpx.ReadTimeout("slow audit", request=req))
+    assert res["data"]["code"] == "rook_native_request_timeout"
+    assert res["data"]["retryable"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["/cad/recover-dwg", "/cad/manage-xref"])
+@pytest.mark.parametrize(
+    "response_kwargs",
+    [
+        {"status_code": 200, "headers": {"Content-Encoding": "gzip"}, "content": b"not-valid-gzip"},
+        {"status_code": 200, "headers": {"Content-Type": "application/json"}, "content": b"{invalid-json"},
+    ],
+)
+async def test_mutating_cad_decode_or_json_errors_return_indeterminate_not_retryable(
+    monkeypatch, endpoint, response_kwargs
+):
+    import httpx
+    from rook import bridge
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(**response_kwargs)
+
+    monkeypatch.setattr(
+        bridge,
+        "native_client",
+        lambda **kwargs: httpx.AsyncClient(transport=httpx.MockTransport(handler), **kwargs),
+    )
+    monkeypatch.setattr(
+        bridge,
+        "select_rhino_instance",
+        lambda **kwargs: {
+            "host": "127.0.0.1",
+            "port": 9950,
+            "processId": 7101,
+            "pluginType": "native",
+            "session": "s1",
+        },
+    )
+    monkeypatch.setattr(bridge, "discover_instances", lambda: [
+        {"host": "127.0.0.1", "port": 9950, "processId": 7101, "pluginType": "native", "session": "s1"},
+    ])
+    monkeypatch.setattr(bridge, "_is_pid_alive", lambda pid: True)
+
+    res = await bridge.call_rhino(endpoint, method="POST", data={"operationId": "op-decode-1"})
+
+    assert res["success"] is False
+    data = res["data"]
+    assert data["code"] == "rook_native_mutation_timeout_indeterminate"
+    assert data["retryable"] is False
+    assert data["outcome"] == "indeterminate"
+    assert "rookcad_operation_receipt" in data["next_action"]

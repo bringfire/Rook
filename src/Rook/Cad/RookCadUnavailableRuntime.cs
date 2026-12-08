@@ -74,6 +74,18 @@ namespace Rook.Cad
 
         public CadApiResponse Zoom(CadDiagnosticContext diagnostics, CadZoomRequest request) => FailUnavailable();
 
+        public CadApiResponse DwgHealth(CadDiagnosticContext diagnostics, CadDwgHealthRequest request) =>
+            FailUnavailable();
+
+        public CadApiResponse OperationReceipt(CadDiagnosticContext diagnostics, CadOperationReceiptRequest request) =>
+            FailUnavailable();
+
+        public CadApiResponse RecoverDwg(CadDiagnosticContext diagnostics, CadRecoverDwgRequest request) =>
+            FailUnavailable();
+
+        public CadApiResponse ManageXref(CadDiagnosticContext diagnostics, CadManageXrefRequest request) =>
+            FailUnavailable();
+
         private CadApiResponse FailUnavailable()
         {
             var errorCode = string.Equals(reasonCode, "not_rhino_inside_autocad", StringComparison.Ordinal)

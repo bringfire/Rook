@@ -303,7 +303,7 @@ TOOL_GROUPS: Dict[str, List[str]] = {
         "rookbim_transaction_receipt",
     ],
 
-    # --- RookCAD (AutoCAD / Rhino.Inside.AutoCAD bridge, Slice 1 + 2) ---
+    # --- RookCAD (AutoCAD / Rhino.Inside.AutoCAD bridge, Slice 1 + 2 + 3) ---
     "rookcad": [
         "rookcad_status",
         "rookcad_active_document",
@@ -314,6 +314,10 @@ TOOL_GROUPS: Dict[str, List[str]] = {
         "rookcad_select_entities",
         "rookcad_clear_selection",
         "rookcad_zoom",
+        "rookcad_dwg_health",
+        "rookcad_operation_receipt",
+        "rookcad_recover_dwg",
+        "rookcad_manage_xref",
     ],
     "rookcad_readonly": [
         "rookcad_status",
@@ -322,6 +326,8 @@ TOOL_GROUPS: Dict[str, List[str]] = {
         "rookcad_query_entities",
         "rookcad_entity_info",
         "rookcad_capture",
+        "rookcad_dwg_health",
+        "rookcad_operation_receipt",
     ],
 
     # --- Rhino Commands (direct) ---

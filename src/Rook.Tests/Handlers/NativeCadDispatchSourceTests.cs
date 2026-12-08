@@ -18,6 +18,10 @@ namespace Rook.Tests.Handlers
         [InlineData("Post", "/cad/select-entities", "HandleCadSelectEntities", "select_entities")]
         [InlineData("Post", "/cad/clear-selection", "HandleCadClearSelection", "clear_selection")]
         [InlineData("Post", "/cad/zoom", "HandleCadZoom", "zoom")]
+        [InlineData("Post", "/cad/dwg-health", "HandleCadDwgHealth", "dwg_health")]
+        [InlineData("Post", "/cad/operation-receipt", "HandleCadOperationReceipt", "operation_receipt")]
+        [InlineData("Post", "/cad/recover-dwg", "HandleCadRecoverDwg", "recover_dwg")]
+        [InlineData("Post", "/cad/manage-xref", "HandleCadManageXref", "manage_xref")]
         public void RookServer_RegistersCadRoutesWithCanonicalOps(
             string method,
             string route,
@@ -28,8 +32,7 @@ namespace Rook.Tests.Handlers
             var proxySource = ReadSourceFile("src", "RookNative", "Handlers", "GrasshopperProxyHandler.cpp");
             var handler = ExtractFunction(proxySource, handlerName);
 
-            Assert.Contains($"m_server->{method}(\"{route}\"", serverSource);
-            Assert.Contains($"Rook::Handlers::{handlerName}", serverSource);
+            Assert.Contains($"m_server->{method}(\"{route}\", Rook::Handlers::{handlerName});", serverSource);
             Assert.Contains($"ForwardCadDispatch(req, res, \"{method.ToUpperInvariant()} {route}\", \"{op}\"", handler);
         }
 
@@ -105,6 +108,79 @@ namespace Rook.Tests.Handlers
             Assert.Contains("CompanionDomainStringOr", serverSource);
             Assert.Contains("const bool cadModuleLoaded = CompanionDomainBoolOr(companionStatus, \"cad.rhino_inside_autocad\", \"loaded\", false);", serverSource);
             Assert.Contains("Evidence(\"module\", \"activated\", cadModuleLoaded)", serverSource);
+
+            var capCs = ReadSourceFile("src", "Rook", "Capabilities", "CapabilityDomainStatus.cs");
+
+            var nativeCadStart = serverSource.IndexOf("Domain(\"cad.rhino_inside_autocad\"", StringComparison.Ordinal);
+            Assert.True(nativeCadStart >= 0);
+            var nativeCadEnd = serverSource.IndexOf("Domain(\"chat.ui\"", nativeCadStart, StringComparison.Ordinal);
+            Assert.True(nativeCadEnd > nativeCadStart);
+            var nativeCadBlock = serverSource.Substring(nativeCadStart, nativeCadEnd - nativeCadStart);
+
+            var managedCadStart = capCs.IndexOf("private static CapabilityDomainStatus CadDomain", StringComparison.Ordinal);
+            Assert.True(managedCadStart >= 0);
+            var managedCadEnd = capCs.IndexOf("private static CapabilityDomainStatus Domain(", managedCadStart, StringComparison.Ordinal);
+            Assert.True(managedCadEnd > managedCadStart);
+            var managedCadBlock = capCs.Substring(managedCadStart, managedCadEnd - managedCadStart);
+
+            var expectedRoutes = new[]
+            {
+                "GET /cad/status",
+                "GET /cad/active-document",
+                "POST /cad/xrefs",
+                "POST /cad/query-entities",
+                "POST /cad/entity-info",
+                "POST /cad/capture",
+                "POST /cad/select-entities",
+                "POST /cad/clear-selection",
+                "POST /cad/zoom",
+                "POST /cad/dwg-health",
+                "POST /cad/operation-receipt",
+                "POST /cad/recover-dwg",
+                "POST /cad/manage-xref",
+            };
+
+            Assert.Equal(13, Rook.Handlers.CadHandler.ExpectedCadOps.Count);
+
+            static string[] ExtractQuotedStrings(string block)
+            {
+                return System.Text.RegularExpressions.Regex.Matches(block, "\"([^\"]+)\"")
+                    .Cast<System.Text.RegularExpressions.Match>()
+                    .Select(m => m.Groups[1].Value)
+                    .ToArray();
+            }
+
+            // Parse native routes and operations arrays independently of diagnostics array
+            var nativeArraysMatch = System.Text.RegularExpressions.Regex.Match(
+                nativeCadBlock,
+                @"cadStateSource,\s*StringArray\(\{(?<routes>[^}]*)\}\),\s*StringArray\(\{(?<ops>[^}]*)\}\),\s*StringArray\(\{",
+                System.Text.RegularExpressions.RegexOptions.Singleline);
+            Assert.True(nativeArraysMatch.Success, "Native cad domain routes/operations arrays not found.");
+            var nativeRoutes = ExtractQuotedStrings(nativeArraysMatch.Groups["routes"].Value);
+            var nativeOps = ExtractQuotedStrings(nativeArraysMatch.Groups["ops"].Value);
+            Assert.Equal(expectedRoutes, nativeRoutes);
+            Assert.Equal(Rook.Handlers.CadHandler.ExpectedCadOps.ToArray(), nativeOps);
+
+            // Parse managed routes and operations arrays independently of diagnostics parameter
+            var managedRoutesMatch = System.Text.RegularExpressions.Regex.Match(
+                managedCadBlock,
+                @"routes:\s*new\[\]\s*\{(?<routes>[^}]*)\},\s*operations:\s*new\[\]\s*\{(?<ops>[^}]*)\},\s*diagnostics:",
+                System.Text.RegularExpressions.RegexOptions.Singleline);
+            Assert.True(managedRoutesMatch.Success, "Managed CadDomain routes/operations arrays not found.");
+            var managedRoutes = ExtractQuotedStrings(managedRoutesMatch.Groups["routes"].Value);
+            var managedOps = ExtractQuotedStrings(managedRoutesMatch.Groups["ops"].Value);
+            Assert.Equal(expectedRoutes, managedRoutes);
+            Assert.Equal(Rook.Handlers.CadHandler.ExpectedCadOps.ToArray(), managedOps);
+
+            var proxySource = ReadSourceFile("src", "RookNative", "Handlers", "GrasshopperProxyHandler.cpp");
+            var sendErr = ExtractFunction(proxySource, "SendCadDispatchError");
+            Assert.Contains("data[\"retryable\"]", sendErr);
+            Assert.Contains("data[\"outcome\"]", sendErr);
+
+            var parseBody = ExtractFunction(proxySource, "ParseCadPostBody");
+            Assert.Contains("nlohmann::json::parse_error", parseBody);
+            Assert.Contains("ex.byte", parseBody);
+            Assert.Contains("kMaxDetailBytes", parseBody);
         }
 
         [Fact]

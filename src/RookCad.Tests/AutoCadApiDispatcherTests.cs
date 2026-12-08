@@ -114,5 +114,53 @@ namespace RookCad.Tests
             Assert.Equal("DocumentManager unavailable", ex.Message);
             Assert.Equal(1, dispatcher.AvailableSlots);
         }
+
+        [Fact]
+        public async Task InvokeOnApplicationContextAsync_DistinguishesBeforeStartVsWhileExecutingTimeouts()
+        {
+            using var releasePending = new ManualResetEventSlim(false);
+            var dispatcher = new AutoCadApiDispatcher(
+                uiInvoker: action =>
+                {
+                    releasePending.Wait(TimeSpan.FromSeconds(5));
+                    action();
+                },
+                isApplicationContext: () => true,
+                applicationContextInvoker: action => action(),
+                maxConcurrency: 1);
+
+            var preStartEx = await Assert.ThrowsAsync<CadDispatchTimeoutException>(async () =>
+                await dispatcher.InvokeOnApplicationContextWithPhaseAsync(() => 1, TimeSpan.FromMilliseconds(40)));
+            Assert.Equal(CadDispatchTimeoutPhase.BeforeExecutionStarted, preStartEx.Phase);
+
+            releasePending.Set();
+            var deadline = DateTime.UtcNow.AddSeconds(2);
+            while (dispatcher.AvailableSlots == 0 && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(10);
+            }
+
+            using var started = new ManualResetEventSlim(false);
+            using var releaseWork = new ManualResetEventSlim(false);
+            var runningDispatcher = new AutoCadApiDispatcher(
+                uiInvoker: action => action(),
+                isApplicationContext: () => true,
+                applicationContextInvoker: action => action(),
+                maxConcurrency: 1);
+
+            var runningTask = runningDispatcher.InvokeOnApplicationContextWithPhaseAsync(
+                () =>
+                {
+                    started.Set();
+                    releaseWork.Wait(TimeSpan.FromSeconds(5));
+                    return 2;
+                },
+                TimeSpan.FromMilliseconds(40));
+
+            Assert.True(started.Wait(TimeSpan.FromSeconds(2)));
+            var inFlightEx = await Assert.ThrowsAsync<CadDispatchTimeoutException>(async () => await runningTask);
+            Assert.Equal(CadDispatchTimeoutPhase.WhileExecuting, inFlightEx.Phase);
+            releaseWork.Set();
+        }
     }
 }

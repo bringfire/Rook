@@ -1718,6 +1718,8 @@ void SendCadDispatchError(
     nlohmann::json data;
     data["errorCode"] = errorCode;
     data["message"] = message;
+    data["retryable"] = (errorCode == "rookcad_unavailable");
+    data["outcome"] = (errorCode == "internal_error") ? "indeterminate" : "not_started";
     envelope["success"] = false;
     envelope["data"] = data;
     if (diagnostic != nullptr)
@@ -1808,14 +1810,31 @@ bool ParseCadPostBody(
     {
         body = nlohmann::json::parse(req.body);
     }
-    catch (const std::exception& ex)
+    catch (const nlohmann::json::parse_error& ex)
     {
         SendCadDispatchError(
             res,
             op,
             400,
             "invalid_request",
-            std::string("Invalid JSON body for /cad/") + op + ": " + ex.what());
+            std::string("Invalid JSON body for /cad/") + op + ": malformed JSON at byte " + std::to_string(ex.byte) + ".");
+        return false;
+    }
+    catch (const std::exception& ex)
+    {
+        std::string detail(ex.what());
+        constexpr size_t kMaxDetailBytes = 256;
+        if (detail.size() > kMaxDetailBytes)
+        {
+            detail.resize(kMaxDetailBytes);
+            detail += "...";
+        }
+        SendCadDispatchError(
+            res,
+            op,
+            400,
+            "invalid_request",
+            std::string("Invalid JSON body for /cad/") + op + ": " + detail);
         return false;
     }
 
@@ -1891,6 +1910,34 @@ void HandleCadZoom(const httplib::Request& req, httplib::Response& res)
     nlohmann::json body;
     if (ParseCadPostBody(req, res, "zoom", body))
         ForwardCadDispatch(req, res, "POST /cad/zoom", "zoom", body);
+}
+
+void HandleCadDwgHealth(const httplib::Request& req, httplib::Response& res)
+{
+    nlohmann::json body;
+    if (ParseCadPostBody(req, res, "dwg_health", body))
+        ForwardCadDispatch(req, res, "POST /cad/dwg-health", "dwg_health", body);
+}
+
+void HandleCadOperationReceipt(const httplib::Request& req, httplib::Response& res)
+{
+    nlohmann::json body;
+    if (ParseCadPostBody(req, res, "operation_receipt", body))
+        ForwardCadDispatch(req, res, "POST /cad/operation-receipt", "operation_receipt", body);
+}
+
+void HandleCadRecoverDwg(const httplib::Request& req, httplib::Response& res)
+{
+    nlohmann::json body;
+    if (ParseCadPostBody(req, res, "recover_dwg", body))
+        ForwardCadDispatch(req, res, "POST /cad/recover-dwg", "recover_dwg", body);
+}
+
+void HandleCadManageXref(const httplib::Request& req, httplib::Response& res)
+{
+    nlohmann::json body;
+    if (ParseCadPostBody(req, res, "manage_xref", body))
+        ForwardCadDispatch(req, res, "POST /cad/manage-xref", "manage_xref", body);
 }
 
 void HandleManagedUvPlanar(const httplib::Request& req, httplib::Response& res)

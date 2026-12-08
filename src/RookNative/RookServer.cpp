@@ -1215,6 +1215,10 @@ void CRookServer::RegisterRoutes()
     m_server->Post("/cad/select-entities", Rook::Handlers::HandleCadSelectEntities);
     m_server->Post("/cad/clear-selection", Rook::Handlers::HandleCadClearSelection);
     m_server->Post("/cad/zoom", Rook::Handlers::HandleCadZoom);
+    m_server->Post("/cad/dwg-health", Rook::Handlers::HandleCadDwgHealth);
+    m_server->Post("/cad/operation-receipt", Rook::Handlers::HandleCadOperationReceipt);
+    m_server->Post("/cad/recover-dwg", Rook::Handlers::HandleCadRecoverDwg);
+    m_server->Post("/cad/manage-xref", Rook::Handlers::HandleCadManageXref);
 
     m_server->Get("/display-modes", [this](const httplib::Request& req, httplib::Response& res) {
         HandleGetDisplayModes(req, res);
@@ -2329,7 +2333,11 @@ nlohmann::json BuildRookCapabilitiesDocument(
             "POST /cad/capture",
             "POST /cad/select-entities",
             "POST /cad/clear-selection",
-            "POST /cad/zoom" }),
+            "POST /cad/zoom",
+            "POST /cad/dwg-health",
+            "POST /cad/operation-receipt",
+            "POST /cad/recover-dwg",
+            "POST /cad/manage-xref" }),
         StringArray({
             "status",
             "active_document",
@@ -2339,7 +2347,11 @@ nlohmann::json BuildRookCapabilitiesDocument(
             "capture",
             "select_entities",
             "clear_selection",
-            "zoom" }),
+            "zoom",
+            "dwg_health",
+            "operation_receipt",
+            "recover_dwg",
+            "manage_xref" }),
         StringArray({ "GET /cad/status" }),
         nlohmann::json::array({ Evidence("callback", "cadDispatch", cadDispatchReady), Evidence("module", "activated", cadModuleLoaded), Evidence("host", "rhinoInside", rhinoInside) }),
         CompanionEvidenceFor(companionStatus, "cad.rhino_inside_autocad")));

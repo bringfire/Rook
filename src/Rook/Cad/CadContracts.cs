@@ -18,7 +18,130 @@ namespace Rook.Cad
         EntityNotFound,
         LayoutNotActive,
         DocumentMismatch,
+        DocumentNotActive,
+        InvalidPathPolicy,
+        SameFileRequiresInPlace,
+        FileNotFound,
+        FileAlreadyExists,
+        FileLocked,
+        FileModifiedConcurrently,
+        DwgOpenInEditor,
+        CodePageConversionUnavailable,
+        UnsupportedDwgVersion,
+        DwgUnreadable,
+        PartialPublication,
+        OperationIdConflict,
+        OperationReceiptNotFound,
+        XrefNotFound,
+        XrefFileNotFound,
+        NestedXrefNotMutable,
+        RelativePathUnavailable,
+        XrefNameConflict,
+        XrefCycleDetected,
+        XrefPathResolutionMismatch,
+        OperationInFlight,
         InternalError
+    }
+
+    public readonly struct CadErrorPolicyInfo
+    {
+        public CadErrorPolicyInfo(bool retryable, string outcome, string recommendedNextStep)
+        {
+            Retryable = retryable;
+            Outcome = outcome;
+            RecommendedNextStep = recommendedNextStep;
+        }
+
+        public bool Retryable { get; }
+
+        public string Outcome { get; }
+
+        public string RecommendedNextStep { get; }
+    }
+
+    public static class CadErrorCodeExtensions
+    {
+        public static CadErrorPolicyInfo GetErrorPolicy(this CadErrorCode code)
+        {
+            return code switch
+            {
+                CadErrorCode.HostReadOnly => new CadErrorPolicyInfo(false, "not_started", $"Host write policy is read_only. Set {CadWritePolicy.AllowHostWritesEnvVar}=1 to opt in."),
+                CadErrorCode.DocumentMismatch => new CadErrorPolicyInfo(false, "not_started", "Call GET /cad/status to inspect open documentKey values and retry with an open drawing."),
+                CadErrorCode.DocumentNotActive => new CadErrorPolicyInfo(false, "not_started", "Activate the target AutoCAD drawing tab or omit documentKey to act on the active drawing."),
+                CadErrorCode.InvalidPathPolicy => new CadErrorPolicyInfo(false, "not_started", "Provide a rooted local or mapped drive .dwg path (no UNC paths, device prefixes, or symlinks/junctions)."),
+                CadErrorCode.InvalidRequest => new CadErrorPolicyInfo(false, "not_started", "Check request parameters against the schema and retry."),
+                CadErrorCode.SameFileRequiresInPlace => new CadErrorPolicyInfo(false, "not_started", "Pass inPlace=true without outputPath to recover a file in place."),
+                CadErrorCode.FileNotFound => new CadErrorPolicyInfo(false, "not_started", "Verify the source .dwg file and output parent directory exist."),
+                CadErrorCode.FileAlreadyExists => new CadErrorPolicyInfo(false, "not_started", "Choose a new outputPath or set overwrite=true."),
+                CadErrorCode.FileLocked => new CadErrorPolicyInfo(true, "not_committed", "Close or release external writers/readers holding the DWG file and retry."),
+                CadErrorCode.FileModifiedConcurrently => new CadErrorPolicyInfo(true, "not_committed", "Re-run rookcad_dwg_health and retry once concurrent writers finish."),
+                CadErrorCode.DwgOpenInEditor => new CadErrorPolicyInfo(false, "not_started", "Save/close the target DWG in AutoCAD or recover to a separate outputPath."),
+                CadErrorCode.CodePageConversionUnavailable => new CadErrorPolicyInfo(false, "not_started", "Install the required Windows code page NLS tables or explicitly pass allowLossyCodePageConversion=true."),
+                CadErrorCode.UnsupportedDwgVersion => new CadErrorPolicyInfo(false, "not_started", "Specify a writable targetVersion (e.g. ac1032) instead of preserve."),
+                CadErrorCode.DwgUnreadable => new CadErrorPolicyInfo(false, "not_committed", "Inspect the file header or open interactively in AutoCAD RECOVER if severely damaged."),
+                CadErrorCode.PartialPublication => new CadErrorPolicyInfo(false, "indeterminate", "Inspect survivingPaths immediately before issuing any further writes."),
+                CadErrorCode.OperationIdConflict => new CadErrorPolicyInfo(false, "not_started", "Reuse the exact original request parameters or supply a fresh operationId."),
+                CadErrorCode.OperationReceiptNotFound => new CadErrorPolicyInfo(false, "unknown_or_expired", "Call rookcad_dwg_health or rookcad_xrefs to inspect host state before issuing a new operation."),
+                CadErrorCode.XrefNotFound => new CadErrorPolicyInfo(false, "not_started", "Call rookcad_xrefs to inspect exact top-level xref names."),
+                CadErrorCode.XrefFileNotFound => new CadErrorPolicyInfo(false, "not_started", "Verify the target .dwg file exists at the specified path."),
+                CadErrorCode.NestedXrefNotMutable => new CadErrorPolicyInfo(false, "not_started", "Modify the nested xref inside its immediate parent DWG instead of the root host."),
+                CadErrorCode.RelativePathUnavailable => new CadErrorPolicyInfo(false, "not_started", "Save the host drawing on the same drive volume or use pathType='full'."),
+                CadErrorCode.XrefNameConflict => new CadErrorPolicyInfo(false, "not_started", "Specify a unique 'name' that does not already exist in the host BlockTable."),
+                CadErrorCode.XrefCycleDetected => new CadErrorPolicyInfo(false, "not_started", "Break the circular or overly deep (>16 levels) external reference chain before attaching or repathing."),
+                CadErrorCode.XrefPathResolutionMismatch => new CadErrorPolicyInfo(false, "not_committed", "Remove shadowing files from AutoCAD support search paths or pass a unique filename."),
+                CadErrorCode.AutoCadOperationTimeout => new CadErrorPolicyInfo(true, "not_started", "Retry once AutoCAD is responsive; the queued operation did not start."),
+                CadErrorCode.OperationInFlight => new CadErrorPolicyInfo(false, "indeterminate", "Do NOT retry immediately; poll rookcad_operation_receipt with operationId to inspect the outcome."),
+                CadErrorCode.AutoCadNotIdle => new CadErrorPolicyInfo(true, "not_started", "Finish or cancel the active AutoCAD command, then retry."),
+                CadErrorCode.NoActiveDocument => new CadErrorPolicyInfo(true, "not_started", "Open an active AutoCAD drawing, then retry."),
+                CadErrorCode.LayoutNotActive => new CadErrorPolicyInfo(false, "not_started", "Activate the target AutoCAD layout or omit 'layout' to capture the active view."),
+                CadErrorCode.EntityNotFound => new CadErrorPolicyInfo(false, "not_started", "Verify the entity handle (and xref host reference if nested) via /cad/query-entities."),
+                _ => new CadErrorPolicyInfo(false, "not_started", "Inspect the error message and /cad/status diagnostics."),
+            };
+        }
+
+        public static string ToErrorCodeString(this CadErrorCode code)
+        {
+            return code switch
+            {
+                CadErrorCode.RookCadUnavailable => "rookcad_unavailable",
+                CadErrorCode.NotRhinoInsideAutoCad => "not_rhino_inside_autocad",
+                CadErrorCode.AutoCadUnavailable => "autocad_unavailable",
+                CadErrorCode.NoActiveDocument => "no_active_document",
+                CadErrorCode.InvalidRequest => "invalid_request",
+                CadErrorCode.HostReadOnly => "host_read_only",
+                CadErrorCode.AutoCadNotIdle => "autocad_not_idle",
+                CadErrorCode.AutoCadOperationTimeout => "autocad_operation_timeout",
+                CadErrorCode.ModalDialogBlocking => "modal_dialog_blocking",
+                CadErrorCode.EntityNotFound => "entity_not_found",
+                CadErrorCode.LayoutNotActive => "layout_not_active",
+                CadErrorCode.DocumentMismatch => "document_mismatch",
+                CadErrorCode.DocumentNotActive => "document_not_active",
+                CadErrorCode.InvalidPathPolicy => "invalid_path_policy",
+                CadErrorCode.SameFileRequiresInPlace => "same_file_requires_in_place",
+                CadErrorCode.FileNotFound => "file_not_found",
+                CadErrorCode.FileAlreadyExists => "file_already_exists",
+                CadErrorCode.FileLocked => "file_locked",
+                CadErrorCode.FileModifiedConcurrently => "file_modified_concurrently",
+                CadErrorCode.DwgOpenInEditor => "dwg_open_in_editor",
+                CadErrorCode.CodePageConversionUnavailable => "code_page_conversion_unavailable",
+                CadErrorCode.UnsupportedDwgVersion => "unsupported_dwg_version",
+                CadErrorCode.DwgUnreadable => "dwg_unreadable",
+                CadErrorCode.PartialPublication => "partial_publication",
+                CadErrorCode.OperationIdConflict => "operation_id_conflict",
+                CadErrorCode.OperationReceiptNotFound => "operation_receipt_not_found",
+                CadErrorCode.XrefNotFound => "xref_not_found",
+                CadErrorCode.XrefFileNotFound => "xref_file_not_found",
+                CadErrorCode.NestedXrefNotMutable => "nested_xref_not_mutable",
+                CadErrorCode.RelativePathUnavailable => "relative_path_unavailable",
+                CadErrorCode.XrefNameConflict => "xref_name_conflict",
+                CadErrorCode.XrefCycleDetected => "xref_cycle_detected",
+                CadErrorCode.XrefPathResolutionMismatch => "xref_path_resolution_mismatch",
+                CadErrorCode.OperationInFlight => "cad_operation_in_flight",
+                CadErrorCode.InternalError => "internal_error",
+                CadErrorCode.None => "internal_error",
+                _ => "internal_error",
+            };
+        }
     }
 
     public enum CadOpClass
@@ -48,9 +171,7 @@ namespace Rook.Cad
             }
 
             var trimmed = raw!.Trim();
-            return string.Equals(trimmed, "1", StringComparison.Ordinal) ||
-                   string.Equals(trimmed, "true", StringComparison.OrdinalIgnoreCase) ||
-                   string.Equals(trimmed, "yes", StringComparison.OrdinalIgnoreCase);
+            return string.Equals(trimmed, "1", StringComparison.Ordinal);
         }
 
         public static string EffectiveMode(bool allowWrites)
@@ -492,6 +613,501 @@ namespace Rook.Cad
         public string ObservedUtc { get; set; } = string.Empty;
     }
 
+    public sealed class CadDwgHealthRequest
+    {
+        public string? FilePath { get; set; }
+
+        public string? DocumentKey { get; set; }
+
+        public bool IncludeAudit { get; set; } = true;
+
+        public bool IncludeFonts { get; set; } = true;
+
+        public bool IncludeProxies { get; set; } = true;
+
+        public bool IncludeXrefs { get; set; } = true;
+
+        public bool AllowLossyCodePageConversion { get; set; }
+
+        public int MaxAuditLines { get; set; } = 100;
+
+        public int MaxFonts { get; set; } = 100;
+
+        public int MaxProxies { get; set; } = 100;
+
+        public int MaxXrefs { get; set; } = 100;
+    }
+
+    public sealed class CadDwgHealthTargetInfo
+    {
+        public string Mode { get; set; } = "file";
+
+        public string? FilePath { get; set; }
+
+        public string? DocumentKey { get; set; }
+
+        public string DocumentName { get; set; } = string.Empty;
+
+        public bool IsNamedDrawing { get; set; }
+
+        public bool OpenInEditor { get; set; }
+
+        public bool? EditorModifiedState { get; set; }
+
+        public bool DiskBytesInspectedOnly { get; set; }
+
+        public long? FileSizeBytes { get; set; }
+
+        public string? ModifiedUtc { get; set; }
+
+        public string? FileIdentity { get; set; }
+    }
+
+    public sealed class CadDwgVersionsInfo
+    {
+        public string? RawHeaderTag { get; set; }
+
+        public string? RawHeaderHex { get; set; }
+
+        public string? RawHeaderFamily { get; set; }
+
+        public string OriginalFileVersion { get; set; } = string.Empty;
+
+        public string LastSavedAsVersion { get; set; } = string.Empty;
+
+        public int? HeaderCodePageId { get; set; }
+
+        public int? WindowsCodePage { get; set; }
+
+        public int ApproxNumObjects { get; set; }
+    }
+
+    public sealed class CadDwgAuditInfo
+    {
+        public bool Checked { get; set; }
+
+        public bool FixErrors { get; set; }
+
+        public bool ReportAvailable { get; set; }
+
+        public string ReportStatus { get; set; } = "skipped";
+
+        public int? TotalObjectsAudited { get; set; }
+
+        public int? TotalErrorsFound { get; set; }
+
+        public int? TotalErrorsFixed { get; set; }
+
+        public int? ErasedObjects { get; set; }
+
+        public int FindingsTotalCount { get; set; }
+
+        public int FindingsReturnedCount { get; set; }
+
+        public IReadOnlyList<string> Findings { get; set; } = Array.Empty<string>();
+
+        public bool Truncated { get; set; }
+    }
+
+    public sealed class CadDwgFontIssueInfo
+    {
+        public string StyleName { get; set; } = string.Empty;
+
+        public string FontKind { get; set; } = "unknown";
+
+        public string RequestedFont { get; set; } = string.Empty;
+
+        public string IssueStatus { get; set; } = "missing";
+
+        public string? ResolvedPath { get; set; }
+
+        public string? Detail { get; set; }
+    }
+
+    public sealed class CadDwgFontsInfo
+    {
+        public bool Checked { get; set; }
+
+        public int? TextStyleCount { get; set; }
+
+        public int? MissingCount { get; set; }
+
+        public int? SubstitutedCount { get; set; }
+
+        public int? IndeterminateCount { get; set; }
+
+        public int ReturnedCount { get; set; }
+
+        public IReadOnlyList<CadDwgFontIssueInfo> Issues { get; set; } = Array.Empty<CadDwgFontIssueInfo>();
+
+        public bool Truncated { get; set; }
+    }
+
+    public sealed class CadDwgProxyGroupInfo
+    {
+        public string ProxyKind { get; set; } = "entity";
+
+        public string OriginalClassName { get; set; } = string.Empty;
+
+        public string OriginalDxfName { get; set; } = string.Empty;
+
+        public string ApplicationDescription { get; set; } = string.Empty;
+
+        public int Count { get; set; }
+    }
+
+    public sealed class CadDwgProxiesInfo
+    {
+        public bool Checked { get; set; }
+
+        public string Coverage { get; set; } = "skipped";
+
+        public bool TotalsComplete { get; set; }
+
+        public int? ObservedEntityCount { get; set; }
+
+        public int? ObservedObjectCount { get; set; }
+
+        public int? ObservedGroupCount { get; set; }
+
+        public int ReturnedGroupCount { get; set; }
+
+        public IReadOnlyList<CadDwgProxyGroupInfo> Groups { get; set; } = Array.Empty<CadDwgProxyGroupInfo>();
+
+        public bool Truncated { get; set; }
+
+        public bool ScanBudgetExhausted { get; set; }
+    }
+
+    public sealed class CadDwgUnresolvedXrefInfo
+    {
+        public string Name { get; set; } = string.Empty;
+
+        public string Status { get; set; } = "unresolved";
+
+        public string SavedPath { get; set; } = string.Empty;
+    }
+
+    public sealed class CadDwgHealthXrefsInfo
+    {
+        public bool Checked { get; set; }
+
+        public string ResolutionMode { get; set; } = "skipped";
+
+        public int? TotalCount { get; set; }
+
+        public int? ResolvedCount { get; set; }
+
+        public int? UnloadedCount { get; set; }
+
+        public int? UnresolvedCount { get; set; }
+
+        public int ReturnedUnresolvedCount { get; set; }
+
+        public IReadOnlyList<CadDwgUnresolvedXrefInfo> Unresolved { get; set; } =
+            Array.Empty<CadDwgUnresolvedXrefInfo>();
+
+        public bool Truncated { get; set; }
+    }
+
+    public sealed class CadDwgHealthResponse
+    {
+        public string Healthy { get; set; } = "unknown";
+
+        public bool HasWarnings { get; set; }
+
+        public IReadOnlyList<string> Warnings { get; set; } = Array.Empty<string>();
+
+        public CadDwgHealthTargetInfo Target { get; set; } = new CadDwgHealthTargetInfo();
+
+        public bool NeedsRecovery { get; set; }
+
+        public CadDwgVersionsInfo Versions { get; set; } = new CadDwgVersionsInfo();
+
+        public CadDwgAuditInfo Audit { get; set; } = new CadDwgAuditInfo();
+
+        public CadDwgFontsInfo Fonts { get; set; } = new CadDwgFontsInfo();
+
+        public CadDwgProxiesInfo Proxies { get; set; } = new CadDwgProxiesInfo();
+
+        public CadDwgHealthXrefsInfo Xrefs { get; set; } = new CadDwgHealthXrefsInfo();
+
+        public IReadOnlyList<string> RecommendedActions { get; set; } = Array.Empty<string>();
+
+        public string ObservedUtc { get; set; } = string.Empty;
+    }
+
+    public sealed class CadOperationReceiptRequest
+    {
+        public string? OperationId { get; set; }
+    }
+
+    public sealed class CadOperationReceiptSummaryItem
+    {
+        public string OperationId { get; set; } = string.Empty;
+
+        public string Op { get; set; } = string.Empty;
+
+        public string State { get; set; } = string.Empty;
+
+        public string Outcome { get; set; } = string.Empty;
+
+        public string? ErrorCode { get; set; }
+
+        public string UpdatedUtc { get; set; } = string.Empty;
+
+        public string? ResultSummary { get; set; }
+    }
+
+    public sealed class CadOperationReceiptListResponse
+    {
+        public string HostSessionId { get; set; } = string.Empty;
+
+        public int Kept { get; set; }
+
+        public int RetainedTtlSeconds { get; set; }
+
+        public int ActiveCount { get; set; }
+
+        public int CompletedCount { get; set; }
+
+        public IReadOnlyList<CadOperationReceiptSummaryItem> Receipts { get; set; } =
+            Array.Empty<CadOperationReceiptSummaryItem>();
+    }
+
+    public sealed class CadOperationReceiptResponse
+    {
+        public string HostSessionId { get; set; } = string.Empty;
+
+        public string OperationId { get; set; } = string.Empty;
+
+        public string Op { get; set; } = string.Empty;
+
+        public string State { get; set; } = string.Empty;
+
+        public string Outcome { get; set; } = string.Empty;
+
+        public bool Retryable { get; set; }
+
+        public int HttpStatus { get; set; }
+
+        public string? ErrorCode { get; set; }
+
+        public string? Message { get; set; }
+
+        public string StartedUtc { get; set; } = string.Empty;
+
+        public string UpdatedUtc { get; set; } = string.Empty;
+
+        public string? CompletedUtc { get; set; }
+
+        public string? ExpiresUtc { get; set; }
+
+        public string? RecommendedNextStep { get; set; }
+
+        public string? AutocadErrorStatus { get; set; }
+
+        public object? SurvivingPaths { get; set; }
+
+        public object? ResultData { get; set; }
+    }
+
+    public sealed class CadRecoverDwgRequest
+    {
+        public string FilePath { get; set; } = string.Empty;
+
+        public string? OutputPath { get; set; }
+
+        public bool InPlace { get; set; }
+
+        public bool Overwrite { get; set; }
+
+        public bool CreateBackup { get; set; } = true;
+
+        public string TargetVersion { get; set; } = "preserve";
+
+        public bool AllowLossyCodePageConversion { get; set; }
+
+        public bool ReloadReferencingXrefs { get; set; }
+
+        public bool SkipUnloadedXrefs { get; set; } = true;
+
+        public bool VerifyAfterWrite { get; set; } = true;
+
+        public int MaxAuditLines { get; set; } = 100;
+
+        public string? OperationId { get; set; }
+    }
+
+    public sealed class CadRecoverVerificationInfo
+    {
+        public bool Requested { get; set; }
+
+        public bool Verified { get; set; }
+
+        public bool? NeedsRecovery { get; set; }
+
+        public string? RawHeaderTag { get; set; }
+
+        public string? RawHeaderHex { get; set; }
+
+        public int? TotalErrorsFound { get; set; }
+
+        public string ReportStatus { get; set; } = "skipped";
+    }
+
+    public sealed class CadRecoverXrefReloadDocResult
+    {
+        public string DocumentKey { get; set; } = string.Empty;
+
+        public string DocumentName { get; set; } = string.Empty;
+
+        public string Status { get; set; } = string.Empty;
+
+        public IReadOnlyList<string> ReloadedXrefs { get; set; } = Array.Empty<string>();
+
+        public string? Reason { get; set; }
+    }
+
+    public sealed class CadRecoverXrefReloadInfo
+    {
+        public bool Requested { get; set; }
+
+        public int ReloadedDocumentCount { get; set; }
+
+        public int SkippedCount { get; set; }
+
+        public int FailedCount { get; set; }
+
+        public IReadOnlyList<CadRecoverXrefReloadDocResult> Documents { get; set; } =
+            Array.Empty<CadRecoverXrefReloadDocResult>();
+    }
+
+    public sealed class CadRecoverDwgResponse
+    {
+        public string HostSessionId { get; set; } = string.Empty;
+
+        public string OperationId { get; set; } = string.Empty;
+
+        public string CommitState { get; set; } = "committed";
+
+        public string Mode { get; set; } = "copy";
+
+        public string SourcePath { get; set; } = string.Empty;
+
+        public string OutputPath { get; set; } = string.Empty;
+
+        public bool BackupCreated { get; set; }
+
+        public string? BackupPath { get; set; }
+
+        public string? LingeringTempBackupPath { get; set; }
+
+        public string SourceOriginalFileVersion { get; set; } = string.Empty;
+
+        public string WrittenVersion { get; set; } = string.Empty;
+
+        public CadDwgAuditInfo FixAudit { get; set; } = new CadDwgAuditInfo();
+
+        public CadRecoverVerificationInfo Verification { get; set; } = new CadRecoverVerificationInfo();
+
+        public CadRecoverXrefReloadInfo XrefReload { get; set; } = new CadRecoverXrefReloadInfo();
+
+        public bool HasWarnings { get; set; }
+
+        public IReadOnlyList<string> Warnings { get; set; } = Array.Empty<string>();
+
+        public string ObservedUtc { get; set; } = string.Empty;
+    }
+
+    public sealed class CadManageXrefRequest
+    {
+        public string Action { get; set; } = string.Empty;
+
+        public string? DocumentKey { get; set; }
+
+        public IReadOnlyList<string>? XrefNames { get; set; }
+
+        public bool All { get; set; }
+
+        public string? Name { get; set; }
+
+        public string? FilePath { get; set; }
+
+        public string XrefType { get; set; } = "overlay";
+
+        public string PathType { get; set; } = "relative";
+
+        public bool ReloadAfterRepath { get; set; } = true;
+
+        public string Space { get; set; } = "model_space";
+
+        public string? Layer { get; set; }
+
+        public double[] InsertionPoint { get; set; } = new[] { 0.0, 0.0, 0.0 };
+
+        public double[] Scale { get; set; } = new[] { 1.0, 1.0, 1.0 };
+
+        public double RotationDeg { get; set; }
+
+        public string? OperationId { get; set; }
+    }
+
+    public sealed class CadManageXrefItemResult
+    {
+        public string Name { get; set; } = string.Empty;
+
+        public string? Handle { get; set; }
+
+        public string XrefType { get; set; } = "overlay";
+
+        public bool Changed { get; set; }
+
+        public string PreviousStatus { get; set; } = string.Empty;
+
+        public string CurrentStatus { get; set; } = string.Empty;
+
+        public string? PreviousPath { get; set; }
+
+        public string? CurrentPath { get; set; }
+
+        public string? ResolvedPath { get; set; }
+
+        public bool? TargetIdentityVerified { get; set; }
+
+        public string VerificationStatus { get; set; } = "not_applicable";
+    }
+
+    public sealed class CadManageXrefResponse
+    {
+        public string HostSessionId { get; set; } = string.Empty;
+
+        public string OperationId { get; set; } = string.Empty;
+
+        public string CommitState { get; set; } = "committed";
+
+        public string Action { get; set; } = string.Empty;
+
+        public CadOpenDocumentSummary Document { get; set; } = new CadOpenDocumentSummary();
+
+        public bool DocumentSaved { get; set; }
+
+        public int AffectedCount { get; set; }
+
+        public int ReturnedCount { get; set; }
+
+        public bool Truncated { get; set; }
+
+        public bool HasWarnings { get; set; }
+
+        public IReadOnlyList<string> Warnings { get; set; } = Array.Empty<string>();
+
+        public IReadOnlyList<CadManageXrefItemResult> Results { get; set; } =
+            Array.Empty<CadManageXrefItemResult>();
+
+        public string ObservedUtc { get; set; } = string.Empty;
+    }
+
     public sealed class CadApiResponse
     {
         public bool Success { get; set; }
@@ -503,6 +1119,20 @@ namespace Rook.Cad
         public string? Message { get; set; }
 
         public int HttpStatus { get; set; } = 200;
+
+        public bool? Retryable { get; set; }
+
+        public string? Outcome { get; set; }
+
+        public string? OperationId { get; set; }
+
+        public string? HostSessionId { get; set; }
+
+        public string? RecommendedNextStep { get; set; }
+
+        public string? AutocadErrorStatus { get; set; }
+
+        public object? SurvivingPaths { get; set; }
 
         public static CadApiResponse Ok(object? data, int httpStatus = 200)
         {
@@ -519,7 +1149,14 @@ namespace Rook.Cad
             CadErrorCode errorCode,
             string message,
             int httpStatus = 400,
-            object? details = null)
+            object? details = null,
+            bool? retryable = null,
+            string? outcome = null,
+            string? operationId = null,
+            string? hostSessionId = null,
+            string? recommendedNextStep = null,
+            string? autocadErrorStatus = null,
+            object? survivingPaths = null)
         {
             return new CadApiResponse
             {
@@ -527,7 +1164,14 @@ namespace Rook.Cad
                 Data = details,
                 ErrorCode = errorCode,
                 Message = message,
-                HttpStatus = httpStatus
+                HttpStatus = httpStatus,
+                Retryable = retryable,
+                Outcome = outcome,
+                OperationId = operationId,
+                HostSessionId = hostSessionId,
+                RecommendedNextStep = recommendedNextStep,
+                AutocadErrorStatus = autocadErrorStatus,
+                SurvivingPaths = survivingPaths
             };
         }
     }
