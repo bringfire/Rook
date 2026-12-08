@@ -190,6 +190,24 @@ def _default_capabilities(plugin_type: str) -> dict[str, Any]:
     }
 
 
+def _normalize_rhino_version_fields(data: dict[str, Any]) -> tuple[int | None, str]:
+    """Normalize host version fields across legacy (untagged) and Rhino 8/9 discovery records."""
+    raw_major = data.get("rhinoMajorVersion")
+    major = (
+        raw_major
+        if isinstance(raw_major, int) and not isinstance(raw_major, bool) and raw_major > 0
+        else None
+    )
+    raw_version = data.get("rhinoVersion")
+    if isinstance(raw_version, str) and raw_version.strip():
+        version = raw_version.strip()
+    elif major is not None:
+        version = str(major)
+    else:
+        version = "unknown"
+    return major, version
+
+
 def _normalize_instance(data: dict[str, Any]) -> dict[str, Any]:
     """Normalize discovery records across plugin generations."""
     plugin_type = data.get("pluginType") or "native"
@@ -201,6 +219,9 @@ def _normalize_instance(data: dict[str, Any]) -> dict[str, Any]:
     data = dict(data)
     data["pluginType"] = plugin_type
     data["capabilities"] = capabilities
+    major_version, rhino_version = _normalize_rhino_version_fields(data)
+    data["rhinoMajorVersion"] = major_version
+    data["rhinoVersion"] = rhino_version
 
     # Validate discovery host is loopback — prevents forged discovery files
     # from redirecting tool traffic to an attacker-controlled server.
@@ -687,6 +708,7 @@ def list_sessions() -> list[dict[str, Any]]:
         if process_id in seen_process_ids:
             continue
         seen_process_ids.add(process_id)
+        major_version, rhino_version = _normalize_rhino_version_fields(instance)
         sessions.append({
             "session": session_id_for_instance(instance),
             "processId": pid,
@@ -695,6 +717,8 @@ def list_sessions() -> list[dict[str, Any]]:
             "pluginType": instance.get("pluginType"),
             "pluginVersion": instance.get("pluginVersion"),
             "rhinoInside": instance.get("rhinoInside"),
+            "rhinoMajorVersion": major_version,
+            "rhinoVersion": rhino_version,
             "liveness": classify_session_liveness(instance),
         })
     return sessions
@@ -774,11 +798,16 @@ async def get_session_capabilities(session_id: Any) -> dict[str, Any]:
                 "The live Rook host generation could not be verified.",
                 instances=instances,
             )
+        live_major, live_version = _normalize_rhino_version_fields(live_capabilities)
+        if live_major is None and live_version == "unknown":
+            live_major, live_version = _normalize_rhino_version_fields(instance)
         return {
             "success": True,
             "data": {
                 "session": session_id,
                 "processId": process_id,
+                "rhinoMajorVersion": live_major,
+                "rhinoVersion": live_version,
                 "liveness": {
                     "state": "live",
                     "pidAlive": None,
@@ -820,11 +849,19 @@ async def get_session_capabilities(session_id: Any) -> dict[str, Any]:
     safe_capabilities["liveEndpoint"] = endpoint
     safe_instance["capabilities"] = safe_capabilities
     resolved = await resolve_capabilities(safe_instance)
+    resolved_payload = resolved.get("capabilities")
+    resolved_major, resolved_version = _normalize_rhino_version_fields(
+        resolved_payload if isinstance(resolved_payload, dict) else {}
+    )
+    if resolved_major is None and resolved_version == "unknown":
+        resolved_major, resolved_version = _normalize_rhino_version_fields(instance)
     return {
         "success": True,
         "data": {
             "session": session_id,
             "processId": process_id,
+            "rhinoMajorVersion": resolved_major,
+            "rhinoVersion": resolved_version,
             "liveness": liveness,
             "capabilities": resolved,
         },
