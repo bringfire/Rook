@@ -87,7 +87,10 @@ def query_project(
             "Provide either project_root or project_id.",
         )
 
-    reg = lookup_project(project_root=project_root, project_id=project_id, storage_root=storage_root)
+    try:
+        reg = lookup_project(project_root=project_root, project_id=project_id, storage_root=storage_root)
+    except ValueError as exc:
+        return _refusal("ambiguous_project_id", str(exc))
     if reg is None or not Path(reg["db_path"]).is_file():
         return _refusal(
             "project_not_indexed",
@@ -114,9 +117,14 @@ def query_project(
         scan_id = scan["scan_id"]
         scan_unlisted = int(scan["unlisted_count"])
         scan_unlisted_reasons = json.loads(scan["unlisted_by_reason_json"])
+        walk_recorded = scan["walk_errors_recorded"] if "walk_errors_recorded" in scan.keys() else None
         raw_walk_cnt = scan["walk_errors_count"] if "walk_errors_count" in scan.keys() else None
-        walk_errors_count = None if raw_walk_cnt is None else int(raw_walk_cnt)
-        walk_complete = None if walk_errors_count is None else (walk_errors_count == 0)
+        if raw_walk_cnt is None or (int(raw_walk_cnt) == 0 and walk_recorded != 1):
+            walk_errors_count = None
+            walk_complete = None
+        else:
+            walk_errors_count = int(raw_walk_cnt)
+            walk_complete = walk_errors_count == 0
         scope = {
             "project_id": scan["project_id"],
             "project_root": scan["project_root"],

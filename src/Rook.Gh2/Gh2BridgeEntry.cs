@@ -13,6 +13,7 @@ namespace Rook.Gh2
         private static Gh2PolicyGuard? _policy;
         private static Gh2OperationRegistry? _ops;
         private static Gh2RuntimeService? _runtime;
+        private static Gh2RuntimeService? _retiringRuntime;
         private static Gh2Handlers? _handlers;
 
         private static Gh2Handlers EnsureHandlers()
@@ -81,12 +82,26 @@ namespace Rook.Gh2
         public static bool WaitQuiescent(int timeoutMs)
         {
             Gh2RuntimeService? runtime;
+            Gh2RuntimeService? retiring;
             lock (InitSync)
             {
                 runtime = _runtime;
+                retiring = _retiringRuntime;
             }
 
-            return runtime == null || runtime.WaitForActiveContinuations(timeoutMs);
+            var okMain = runtime == null || runtime.WaitForActiveContinuations(timeoutMs);
+            var okRetiring = retiring == null || retiring.WaitForActiveContinuations(timeoutMs);
+            if (okRetiring && retiring != null)
+            {
+                lock (InitSync)
+                {
+                    if (ReferenceEquals(_retiringRuntime, retiring))
+                    {
+                        _retiringRuntime = null;
+                    }
+                }
+            }
+            return okMain && okRetiring;
         }
 
         public static void Shutdown()
@@ -97,6 +112,7 @@ namespace Rook.Gh2
             {
                 ops = _ops;
                 runtime = _runtime;
+                _retiringRuntime = runtime;
                 _handlers = null;
                 _runtime = null;
                 _ops = null;
@@ -105,7 +121,17 @@ namespace Rook.Gh2
 
             ops?.Shutdown();
             runtime?.Shutdown();
-            runtime?.WaitForActiveContinuations(5000);
+            var drained = runtime?.WaitForActiveContinuations(5000) ?? true;
+            if (drained && runtime != null)
+            {
+                lock (InitSync)
+                {
+                    if (ReferenceEquals(_retiringRuntime, runtime))
+                    {
+                        _retiringRuntime = null;
+                    }
+                }
+            }
         }
     }
 }

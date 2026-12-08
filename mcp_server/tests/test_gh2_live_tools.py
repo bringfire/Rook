@@ -291,3 +291,17 @@ def test_gh2_live_dispatch_pins_verified_instance_and_requires_host_gen(monkeypa
     assert err_payload["error"] == "gh2_host_generation_missing"
     assert err_payload["changed"] is False
     assert seen_verified == []
+
+    # M7: Duplicate native host:port with different PIDs must fail closed in GH2 preflight
+    inst_dup_1 = _rhino9_instance(port=19999)
+    inst_dup_2 = _rhino9_instance(port=19999)
+    inst_dup_2["processId"] = 99998
+    monkeypatch.setattr(targeting, "discover_instances", lambda: [inst_dup_1, inst_dup_2])
+    monkeypatch.setattr(bridge, "discover_instances", lambda: [inst_dup_1, inst_dup_2])
+    seen_verified.clear()
+    res_dup = asyncio.run(server.call_tool("gh2_edit", dict(SAMPLE_ARGS["gh2_edit"], port=19999)))
+    assert res_dup[0].text.startswith("Error: ")
+    dup_payload = json.loads(res_dup[0].text[len("Error: "):])
+    assert dup_payload["error"] == "ambiguous_native_bridge"
+    assert dup_payload["changed"] is False
+    assert seen_verified == []

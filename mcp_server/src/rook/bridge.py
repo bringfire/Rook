@@ -1472,6 +1472,27 @@ def preflight_gh2_target(
             None,
         )
 
+    if _has_native_host_port_collision(selected, instances):
+        host = selected.get("host") or DEFAULT_HOST
+        pid = selected.get("processId")
+        return (
+            {
+                "success": False,
+                "data": {
+                    "error": "ambiguous_native_bridge",
+                    "message": (
+                        f"Ambiguous native bridge discovery for PID {pid}: "
+                        f"multiple native instances advertise {host}:{selected_port}. "
+                        "Refusing to route request because the target Rhino process is not uniquely addressable."
+                    ),
+                    "changed": False,
+                },
+            },
+            None,
+            selected_port,
+            None,
+        )
+
     err_result, host_gen = _validate_gh2_selected_instance(selected, endpoint=endpoint)
     if err_result is not None:
         return err_result, None, selected_port, None

@@ -32,7 +32,8 @@ CREATE TABLE IF NOT EXISTS scans (
     trusted_roots_status TEXT NOT NULL,
     trusted_roots_json TEXT NOT NULL,
     walk_errors_count INTEGER,
-    walk_errors_json TEXT
+    walk_errors_json TEXT,
+    walk_errors_recorded INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS scan_files (
@@ -200,6 +201,12 @@ def _table_exists(conn: sqlite3.Connection, table_name: str) -> bool:
     return row is not None
 
 
+_MIGR_PK_COLS: dict[str, tuple[str, ...]] = {
+    "declared_listens": ("scan_id", "rel_path", "doc_path", "obj_index"),
+    "predicted_links": ("scan_id", "source_rel_path", "source_doc", "source_index"),
+}
+
+
 def _recover_interrupted_table(conn: sqlite3.Connection, base_name: str, migr_name: str) -> None:
     if not _table_exists(conn, migr_name):
         return
@@ -208,11 +215,61 @@ def _recover_interrupted_table(conn: sqlite3.Connection, base_name: str, migr_na
         return
     base_count = int(conn.execute(f"SELECT COUNT(*) FROM {base_name}").fetchone()[0])
     migr_count = int(conn.execute(f"SELECT COUNT(*) FROM {migr_name}").fetchone()[0])
-    if base_count == 0 and migr_count > 0:
+    if migr_count == 0:
+        conn.execute(f"DROP TABLE {migr_name}")
+        return
+    if base_count == 0:
         conn.execute(f"DROP TABLE {base_name}")
         conn.execute(f"ALTER TABLE {migr_name} RENAME TO {base_name}")
-    else:
-        conn.execute(f"DROP TABLE {migr_name}")
+        return
+
+    base_info = conn.execute(f"PRAGMA table_info({base_name})").fetchall()
+    migr_info = conn.execute(f"PRAGMA table_info({migr_name})").fetchall()
+    base_cols = [str(r["name"]) for r in base_info]
+    migr_cols = [str(r["name"]) for r in migr_info]
+    if base_cols != migr_cols:
+        raise RuntimeError(
+            f"Interrupted migration schema mismatch between {base_name} and {migr_name}; refusing to drop either table."
+        )
+
+    pk_cols = _MIGR_PK_COLS[base_name]
+    non_pk_cols = [c for c in base_cols if c not in pk_cols]
+    pk_join = " AND ".join(f"b.{c} = m.{c}" for c in pk_cols)
+    if non_pk_cols:
+        diff_cond = " OR ".join(f"b.{c} IS NOT m.{c}" for c in non_pk_cols)
+        conflict_count = int(
+            conn.execute(f"SELECT COUNT(*) FROM {base_name} b JOIN {migr_name} m ON {pk_join} WHERE {diff_cond}").fetchone()[0]
+        )
+        if conflict_count > 0:
+            raise RuntimeError(
+                f"Interrupted migration conflict between {base_name} and {migr_name}: "
+                f"{conflict_count} primary key(s) have differing rows; refusing to drop {migr_name}."
+            )
+
+    base_notnull = {str(r["name"]): int(r["notnull"]) for r in base_info}
+    migr_notnull = {str(r["name"]): int(r["notnull"]) for r in migr_info}
+    if base_notnull.get("active_slot", 0) == 1 and migr_notnull.get("active_slot", 0) == 0:
+        conn.execute(f"INSERT OR IGNORE INTO {migr_name} SELECT * FROM {base_name}")
+        missing = int(
+            conn.execute(
+                f"SELECT COUNT(*) FROM {base_name} b WHERE NOT EXISTS (SELECT 1 FROM {migr_name} m WHERE {pk_join})"
+            ).fetchone()[0]
+        )
+        if missing > 0:
+            raise RuntimeError(f"Failed to preserve {missing} row(s) from {base_name} during interrupted migration recovery.")
+        conn.execute(f"DROP TABLE {base_name}")
+        conn.execute(f"ALTER TABLE {migr_name} RENAME TO {base_name}")
+        return
+
+    conn.execute(f"INSERT OR IGNORE INTO {base_name} SELECT * FROM {migr_name}")
+    missing = int(
+        conn.execute(
+            f"SELECT COUNT(*) FROM {migr_name} m WHERE NOT EXISTS (SELECT 1 FROM {base_name} b WHERE {pk_join})"
+        ).fetchone()[0]
+    )
+    if missing > 0:
+        raise RuntimeError(f"Failed to preserve {missing} row(s) from {migr_name} during interrupted migration recovery.")
+    conn.execute(f"DROP TABLE {migr_name}")
 
 
 def _migrate_schema(conn: sqlite3.Connection) -> None:
@@ -222,6 +279,9 @@ def _migrate_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE scans ADD COLUMN walk_errors_count INTEGER")
     if "walk_errors_json" not in scan_cols:
         conn.execute("ALTER TABLE scans ADD COLUMN walk_errors_json TEXT")
+    if "walk_errors_recorded" not in scan_cols:
+        conn.execute("ALTER TABLE scans ADD COLUMN walk_errors_recorded INTEGER")
+        conn.execute("UPDATE scans SET walk_errors_recorded = 1 WHERE walk_errors_count > 0 AND walk_errors_recorded IS NULL")
 
     listen_cols = {row["name"]: int(row["notnull"]) for row in conn.execute("PRAGMA table_info(declared_listens)").fetchall()}
     pred_cols = {row["name"]: int(row["notnull"]) for row in conn.execute("PRAGMA table_info(predicted_links)").fetchall()}

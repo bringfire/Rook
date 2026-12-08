@@ -402,7 +402,30 @@ namespace Rook.Gh2.Tests
                 Assert.Equal("incompatible_plugin_version", errObj.Value.Code);
             }
 
-            // Legacy entry without objects[] falls back to flexible version comparison (single-part "2" vs "1.9.0.0")
+            // Empty objects[] list on a loaded non-core plugin MUST be admitted per PluginRequirement.IsSatisfied
+            using (var emptyObjsDoc = JsonDocument.Parse(JsonSerializer.Serialize(new
+            {
+                manifests = new
+                {
+                    requirements = new[]
+                    {
+                        new
+                        {
+                            id = thirdPartyId.ToString("D"),
+                            name = "ThirdParty",
+                            version = "9.9.9.9",
+                            core = false,
+                            objects = Array.Empty<string>(),
+                        },
+                    },
+                },
+            })))
+            {
+                Assert.Null(Gh2PolicyGuard.CheckManifests(emptyObjsDoc.RootElement, loaded, IsKnownCatalogObj));
+            }
+
+            // Legacy Plugins.txt entry without objects[] is admitted when type resolution is active (0 unresolved types),
+            // and falls back to numeric version check only when no type resolver is supplied.
             using (var legacyVerDoc = JsonDocument.Parse(JsonSerializer.Serialize(new
             {
                 manifests = new
@@ -411,7 +434,8 @@ namespace Rook.Gh2.Tests
                 },
             })))
             {
-                var errVer = Gh2PolicyGuard.CheckManifests(legacyVerDoc.RootElement, loaded, IsKnownCatalogObj);
+                Assert.Null(Gh2PolicyGuard.CheckManifests(legacyVerDoc.RootElement, loaded, IsKnownCatalogObj));
+                var errVer = Gh2PolicyGuard.CheckManifests(legacyVerDoc.RootElement, loaded, isKnownCatalogId: null);
                 Assert.NotNull(errVer);
                 Assert.Equal("incompatible_plugin_version", errVer.Value.Code);
             }
@@ -458,8 +482,10 @@ namespace Rook.Gh2.Tests
                 Assert.Equal(150, rem.TotalWork);
                 Assert.Equal(150, rem.ExpandedObjects);
 
-                // H8: Placeholder set is keyed by GH2 major.minor build
+                // H8: Placeholder set is keyed by exact GH2 build version (not truncated major.minor)
                 Assert.True(Gh2PolicyGuard.GetKnownPlaceholderIds("9.1.26315.13001").ContainsKey(new Guid("00000000-3e24-44e9-82de-919a63af803b")));
+                Assert.Empty(Gh2PolicyGuard.GetKnownPlaceholderIds("9.1.26316.13001"));
+                Assert.Empty(Gh2PolicyGuard.GetKnownPlaceholderIds("9.1"));
                 Assert.Empty(Gh2PolicyGuard.GetKnownPlaceholderIds("10.0.0.0"));
             }
             finally
@@ -472,26 +498,85 @@ namespace Rook.Gh2.Tests
         }
 
         [Fact]
-        public void RuntimeService_ExecuteWithGuaranteedRestore_RestoresGlobalEnableOnException()
+        public void RuntimeService_GlobalMutationScopeGate_RestoresOnBookkeepingException_IncludingNested()
         {
-            bool? saved = true;
-            bool restoredTo = false;
-            int restoreCount = 0;
+            var gate = new GlobalMutationScopeGate();
+            var enableSolutions = true;
 
+            // Outermost scope suspends solutions (true -> false)
+            gate.Enter(
+                bookkeep: () => { },
+                readEnable: () => enableSolutions,
+                setEnable: v => enableSolutions = v);
+            Assert.Equal(1, gate.Depth);
+            Assert.False(enableSolutions);
+
+            // Inner nested scope enters -> depth 2
+            gate.Enter(
+                bookkeep: () => { },
+                readEnable: () => enableSolutions,
+                setEnable: v => enableSolutions = v);
+            Assert.Equal(2, gate.Depth);
+
+            // Inner scope exit throws during EnsureTrackedOnUiThread-style bookkeeping -> depth MUST still decrement to 1!
             Assert.Throws<InvalidOperationException>(() =>
-                Gh2RuntimeService.ExecuteWithGuaranteedRestore(
-                    updateState: () => throw new InvalidOperationException("simulated scope failure"),
-                    readSaved: () => saved,
-                    clearSaved: () => saved = null,
-                    applyRestore: v =>
-                    {
-                        restoreCount++;
-                        restoredTo = v;
-                    }));
+                gate.Exit(
+                    bookkeep: () => throw new InvalidOperationException("inner bookkeeping failure"),
+                    setEnable: v => enableSolutions = v));
+            Assert.Equal(1, gate.Depth);
+            Assert.False(enableSolutions);
 
-            Assert.Equal(1, restoreCount);
-            Assert.True(restoredTo);
-            Assert.Null(saved);
+            // Outermost scope exit throws during EnsureTrackedOnUiThread-style bookkeeping -> depth reaches 0 and EnableSolutions is restored!
+            Assert.Throws<InvalidOperationException>(() =>
+                gate.Exit(
+                    bookkeep: () => throw new InvalidOperationException("outer bookkeeping failure"),
+                    setEnable: v => enableSolutions = v));
+            Assert.Equal(0, gate.Depth);
+            Assert.False(gate.HasSavedState);
+            Assert.True(enableSolutions);
+
+            // Subsequent mutation re-enters cleanly as a fresh outermost scope
+            gate.Enter(
+                bookkeep: () => { },
+                readEnable: () => enableSolutions,
+                setEnable: v => enableSolutions = v);
+            Assert.Equal(1, gate.Depth);
+            Assert.False(enableSolutions);
+            gate.Exit(bookkeep: () => { }, setEnable: v => enableSolutions = v);
+            Assert.Equal(0, gate.Depth);
+            Assert.True(enableSolutions);
+        }
+
+        [Fact]
+        public void CanvasOrderPlanner_MultiListenAscendingRepair_PreservesExactSequenceAcrossBothSdkAppendOrders()
+        {
+            var a = Guid.Parse("11111111-1111-1111-1111-111111111111");
+            var l1 = Guid.Parse("22222222-2222-2222-2222-222222222222");
+            var l2 = Guid.Parse("33333333-3333-3333-3333-333333333333");
+            var b = Guid.Parse("44444444-4444-4444-4444-444444444444");
+            var t = Guid.Parse("55555555-5555-5555-5555-555555555555");
+
+            // Simulate dictionary populated in reverse order (L2 first, then L1) matching [A, L1, L2, T]
+            var reverseTargets = new Dictionary<Guid, int>
+            {
+                [l2] = 2,
+                [l1] = 1,
+            };
+
+            var repaired1 = Gh2CanvasOrderPlanner.SimulateAscendingReplaceRepair(new[] { a, t, l2, l1 }, reverseTargets);
+            Assert.Equal(new[] { a, l1, l2, t }, repaired1);
+
+            var repaired2 = Gh2CanvasOrderPlanner.SimulateAscendingReplaceRepair(new[] { a, t, l1, l2 }, reverseTargets);
+            Assert.Equal(new[] { a, l1, l2, t }, repaired2);
+
+            // Non-adjacent boundaries [L1, A, B, L2]
+            var nonAdjTargets = new Dictionary<Guid, int>
+            {
+                [l2] = 3,
+                [l1] = 0,
+            };
+            var repaired3 = Gh2CanvasOrderPlanner.SimulateAscendingReplaceRepair(new[] { a, b, l2, l1 }, nonAdjTargets);
+            Assert.Equal(new[] { l1, a, b, l2 }, repaired3);
         }
 
         [Fact]
@@ -516,6 +601,56 @@ namespace Rook.Gh2.Tests
             var snap = reg.TryGet(op.OperationId);
             Assert.NotNull(snap);
             Assert.Equal("timed_out_running", snap!.State);
+        }
+
+        [Fact]
+        public void PolicyGuard_ValidateDeclaredDataFromFileRow_ChecksActiveSlotAgainstTrustedRoots()
+        {
+            var dataDir = Path.Combine(_tempRoot, "data_dff");
+            var allowedDir = Path.Combine(_tempRoot, "allowed_dff");
+            var outsideFile = Path.Combine(_tempRoot, "outside_data.csv");
+            Directory.CreateDirectory(dataDir);
+            Directory.CreateDirectory(allowedDir);
+            File.WriteAllText(outsideFile, "1,2,3");
+            File.WriteAllText(Path.Combine(dataDir, "trusted-roots.json"), JsonSerializer.Serialize(new[] { allowedDir }));
+
+            var guard = new Gh2PolicyGuard(dataDirOverride: dataDir);
+            var roots = guard.LoadTrustedRoots();
+            var deps = new List<string>();
+
+            // Inactive outside slot is disclosed without blocking; active inside slot passes
+            using (var okDoc = JsonDocument.Parse(JsonSerializer.Serialize(new
+            {
+                kind = "data_from_file",
+                active_slot = 0,
+                slots = new object[]
+                {
+                    new { slot = 0, path = "inside.csv" },
+                    new { slot = 1, path = outsideFile },
+                },
+            })))
+            {
+                Assert.Null(guard.ValidateDeclaredDataFromFileRow(okDoc.RootElement, allowedDir, roots, deps));
+                Assert.Equal(2, deps.Count);
+            }
+
+            // Active slot targeting outside trusted roots is refused
+            using (var badDoc = JsonDocument.Parse(JsonSerializer.Serialize(new
+            {
+                kind = "data_from_file",
+                active_slot = 1,
+                slots = new object[]
+                {
+                    new { slot = 0, path = "inside.csv" },
+                    new { slot = 1, path = outsideFile },
+                },
+            })))
+            {
+                var outcome = guard.ValidateDeclaredDataFromFileRow(badDoc.RootElement, allowedDir, roots, deps);
+                Assert.NotNull(outcome);
+                Assert.False(outcome!.Allowed);
+                Assert.Equal("path_outside_trusted_roots", outcome.ErrorCode);
+            }
         }
     }
 }

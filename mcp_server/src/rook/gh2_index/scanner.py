@@ -607,15 +607,15 @@ def scan_project(
                     contract_revision, version_namespace, version_namespace_source,
                     total_files_found, total_files_indexed, unlisted_count, unlisted_by_reason_json,
                     trusted_roots_status, trusted_roots_json,
-                    walk_errors_count, walk_errors_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    walk_errors_count, walk_errors_json, walk_errors_recorded
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     scan_id, pid, real_root, scanned_at, machine,
                     contract_revision, str(ns), ns_source,
                     total_found, len(scanned_file_rows), unlisted_count, json.dumps(unlisted_by_reason, sort_keys=True),
                     trusted_info["status"], json.dumps(trusted_roots),
-                    len(walk_errors), json.dumps(walk_errors),
+                    len(walk_errors), json.dumps(walk_errors), 1,
                 ),
             )
             conn.executemany(

@@ -193,24 +193,30 @@ namespace Rook.InternalBridge
                 currentInFlight = _inFlightDispatches;
             }
 
+            var postShutdownQuiescent = true;
             if (quiescent && currentInFlight == 0)
             {
-                lock (LifecycleSync)
+                try { shutdown?.Invoke(); } catch { }
+                postShutdownQuiescent = waitQuiescent == null || waitQuiescent(5000);
+                if (postShutdownQuiescent)
                 {
-                    if (_retireEpoch == myEpoch)
+                    lock (LifecycleSync)
                     {
-                        _managedDispatch = null;
-                        _managedBeginShutdown = null;
-                        _managedWaitQuiescent = null;
-                        _managedShutdown = null;
-                        try { shutdown?.Invoke(); } catch { }
-                        _retiring = false;
+                        if (_retireEpoch == myEpoch)
+                        {
+                            _managedDispatch = null;
+                            _managedBeginShutdown = null;
+                            _managedWaitQuiescent = null;
+                            _managedShutdown = null;
+                            _retiring = false;
+                        }
                     }
+                    return;
                 }
-                return;
             }
 
             // Defer final delegate clearing, shutdown, and clearing _retiring until all work drains.
+            var shutdownInvoked = !postShutdownQuiescent;
             _ = Task.Run(() =>
             {
                 try
@@ -226,6 +232,16 @@ namespace Rook.InternalBridge
                         }
                         if (drainedNative && drainedManaged && rem == 0)
                         {
+                            if (!shutdownInvoked)
+                            {
+                                shutdownInvoked = true;
+                                try { shutdown?.Invoke(); } catch { }
+                                var drainedAfterShutdown = waitQuiescent == null || waitQuiescent(2000);
+                                if (!drainedAfterShutdown)
+                                {
+                                    continue;
+                                }
+                            }
                             break;
                         }
                         lock (LifecycleSync)
@@ -247,7 +263,6 @@ namespace Rook.InternalBridge
                         _managedBeginShutdown = null;
                         _managedWaitQuiescent = null;
                         _managedShutdown = null;
-                        try { shutdown?.Invoke(); } catch { }
                         _retiring = false;
                     }
                 }

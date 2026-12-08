@@ -22,7 +22,18 @@ namespace Rook.Gh2.Reader
             if (archive == null) throw new ArgumentNullException(nameof(archive));
             if (table == null) throw new ArgumentNullException(nameof(table));
             if (limits == null) throw new ArgumentNullException(nameof(limits));
-            return Run(archive, table, limits);
+            return Run(archive, table, limits, null);
+        }
+
+        /// <summary>
+        /// Inspection overload with an optional aggregate expanded-work cap (<c>nodes + elements + items + objects</c>).
+        /// </summary>
+        public static InspectionOutcome Inspect(Stream archive, ExaminedTypesTable table, Limits limits, long? maxExpandedWork)
+        {
+            if (archive == null) throw new ArgumentNullException(nameof(archive));
+            if (table == null) throw new ArgumentNullException(nameof(table));
+            if (limits == null) throw new ArgumentNullException(nameof(limits));
+            return Run(archive, table, limits, maxExpandedWork);
         }
 
         /// <summary>
@@ -53,11 +64,11 @@ namespace Rook.Gh2.Reader
             }
         }
 
-        private static InspectionOutcome Run(Stream archive, ExaminedTypesTable? table, Limits limits)
+        private static InspectionOutcome Run(Stream archive, ExaminedTypesTable? table, Limits limits, long? maxExpandedWork = null)
         {
             try
             {
-                return InspectionOutcome.Read(Execute(archive, table, limits, null));
+                return InspectionOutcome.Read(Execute(archive, table, limits, null, maxExpandedWork));
             }
             catch (RefusalException refusal)
             {
@@ -76,7 +87,7 @@ namespace Rook.Gh2.Reader
         /// phase is reached, if no earlier check has refused the file by then. The order of refusals is therefore
         /// that of the format description, whatever the order of the work.
         /// </summary>
-        private static byte[] Execute(Stream archive, ExaminedTypesTable? table, Limits limits, Stream? sink)
+        private static byte[] Execute(Stream archive, ExaminedTypesTable? table, Limits limits, Stream? sink, long? maxExpandedWork = null)
         {
             // One array holds a result, so no output longer than an array is ever accepted, whatever the limit says.
             long resultLimit = Math.Min(limits.ResultBytes, (long)Array.MaxLength);
@@ -91,7 +102,7 @@ namespace Rook.Gh2.Reader
             if (read.FileLength >= LargeArchive) GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
 
             NodeTable document = TreeParser.Parse(read.Buffer, (int)read.Document.UncompressedSize, limits, new TreeTotals(), read.Document.NodeCount);
-            var inspector = new Inspector(table!, limits, read.Entries, document, read.Totals, read.Requirements, read.Plugins);
+            var inspector = new Inspector(table!, limits, read.Entries, document, read.Totals, read.Requirements, read.Plugins, maxExpandedWork);
             inspector.CheckDocuments();                                                   // phase 8
             if (read.Requirements?.Refusal != null) throw read.Requirements.Refusal;      // phase 9
             if (read.Plugins?.Refusal != null) throw read.Plugins.Refusal;

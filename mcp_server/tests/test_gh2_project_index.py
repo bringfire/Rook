@@ -616,3 +616,150 @@ def test_offline_index_interrupted_migration_recovery_and_exact_case_precedence(
     assert reads_hist["declared_reads"][0]["user_name"] == "HistListen"
     assert reads_hist["scope"]["walk_complete"] is None
     assert reads_hist["scope"]["walk_errors_count"] is None
+
+    # M5: Case-only ambiguous lookup without exact match or project_root refuses cleanly
+    with pytest.raises(ValueError, match="Ambiguous project_id"):
+        lookup_project(project_id="PROJONE", storage_root=data)
+    amb_res = query_project(query="declared_reads", project_id="PROJONE", storage_root=data)
+    assert amb_res["success"] is False
+    assert amb_res["error"] == "ambiguous_project_id"
+
+
+def test_v3_two_populated_table_recovery_and_v3_provenance_preserved(tmp_path: Path):
+    import pytest
+    from rook.gh2_index.db import open_db
+    from rook.gh2_index.queries import query_project
+    from rook.gh2_index.scanner import scan_project
+    from rook.gh2_index.storage import get_or_register_project, project_db_path
+
+    data = tmp_path / "data_v5_migr"
+    proj = tmp_path / "proj_migr"
+    proj.mkdir()
+    reg_info = get_or_register_project(str(proj), project_id="v3proj", storage_root=data)
+
+    # Simulate v2->v3 upgrade (scans has walk_errors_count=0/'[]' without walk_errors_recorded)
+    # AND two populated tables: older scan s1 in __migr + newer scan s2 in base table
+    dbp = Path(reg_info["db_path"])
+    dbp.parent.mkdir(parents=True, exist_ok=True)
+    raw = sqlite3.connect(str(dbp))
+    raw.executescript(
+        """
+        CREATE TABLE scans (
+            scan_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, project_root TEXT NOT NULL,
+            scanned_at TEXT NOT NULL, machine TEXT NOT NULL, contract_revision TEXT NOT NULL,
+            version_namespace TEXT NOT NULL, version_namespace_source TEXT NOT NULL,
+            total_files_found INTEGER NOT NULL, total_files_indexed INTEGER NOT NULL,
+            unlisted_count INTEGER NOT NULL, unlisted_by_reason_json TEXT NOT NULL,
+            trusted_roots_status TEXT NOT NULL, trusted_roots_json TEXT NOT NULL,
+            walk_errors_count INTEGER NOT NULL DEFAULT 0,
+            walk_errors_json TEXT NOT NULL DEFAULT '[]'
+        );
+        CREATE TABLE declared_listens (
+            scan_id TEXT NOT NULL, rel_path TEXT NOT NULL, doc_path TEXT NOT NULL,
+            obj_index INTEGER NOT NULL, type_id TEXT NOT NULL, instance_id TEXT NOT NULL,
+            active_slot INTEGER, user_name TEXT, fallback_name TEXT, cluster_boundary INTEGER,
+            PRIMARY KEY (scan_id, rel_path, doc_path, obj_index)
+        );
+        CREATE TABLE declared_listens__migr (
+            scan_id TEXT NOT NULL, rel_path TEXT NOT NULL, doc_path TEXT NOT NULL,
+            obj_index INTEGER NOT NULL, type_id TEXT NOT NULL, instance_id TEXT NOT NULL,
+            active_slot INTEGER, user_name TEXT, fallback_name TEXT, cluster_boundary INTEGER,
+            PRIMARY KEY (scan_id, rel_path, doc_path, obj_index)
+        );
+        CREATE TABLE predicted_links (
+            scan_id TEXT NOT NULL, source_rel_path TEXT NOT NULL, source_doc TEXT NOT NULL,
+            source_index INTEGER NOT NULL, listener_name TEXT, active_slot INTEGER,
+            basis TEXT NOT NULL, target_raw_path TEXT, target_rel_path TEXT,
+            target_canonical_key TEXT, target_in_project INTEGER NOT NULL, target_exists INTEGER NOT NULL,
+            target_trusted_contained INTEGER, target_trusted_reason TEXT,
+            match_status TEXT NOT NULL, match_count INTEGER NOT NULL,
+            matched_shouts_json TEXT NOT NULL, witness TEXT NOT NULL,
+            PRIMARY KEY (scan_id, source_rel_path, source_doc, source_index)
+        );
+        CREATE TABLE predicted_links__migr (
+            scan_id TEXT NOT NULL, source_rel_path TEXT NOT NULL, source_doc TEXT NOT NULL,
+            source_index INTEGER NOT NULL, listener_name TEXT, active_slot INTEGER,
+            basis TEXT NOT NULL, target_raw_path TEXT, target_rel_path TEXT,
+            target_canonical_key TEXT, target_in_project INTEGER NOT NULL, target_exists INTEGER NOT NULL,
+            target_trusted_contained INTEGER, target_trusted_reason TEXT,
+            match_status TEXT NOT NULL, match_count INTEGER NOT NULL,
+            matched_shouts_json TEXT NOT NULL, witness TEXT NOT NULL,
+            PRIMARY KEY (scan_id, source_rel_path, source_doc, source_index)
+        );
+        """
+    )
+    raw.execute(
+        "INSERT INTO scans VALUES ('s1','v3proj',?,'2026-12-08T00:00:00Z','m1','r1','ns','rook_default',1,1,0,'{}','unconfigured','[]',0,'[]')",
+        (str(proj),),
+    )
+    raw.execute(
+        "INSERT INTO scans VALUES ('s2','v3proj',?,'2026-12-08T01:00:00Z','m1','r1','ns','rook_default',1,1,0,'{}','unconfigured','[]',0,'[]')",
+        (str(proj),),
+    )
+    raw.execute(
+        "INSERT INTO declared_listens__migr VALUES ('s1','hist.ghz','',0,'t1','i1',NULL,'HistoricListen',NULL,NULL)"
+    )
+    raw.execute(
+        "INSERT INTO declared_listens VALUES ('s2','recent.ghz','',0,'t1','i2',0,'RecentListen',NULL,NULL)"
+    )
+    raw.execute(
+        "INSERT INTO predicted_links__migr VALUES ('s1','hist.ghz','',0,'HistoricListen',NULL,'none',NULL,NULL,NULL,0,0,NULL,NULL,'missing',0,'[]','w1')"
+    )
+    raw.execute(
+        "INSERT INTO predicted_links VALUES ('s2','recent.ghz','',0,'RecentListen',0,'none',NULL,NULL,NULL,0,0,NULL,NULL,'missing',0,'[]','w2')"
+    )
+    raw.commit()
+    raw.close()
+
+    conn = open_db(dbp)
+    try:
+        listen_scans = {r["scan_id"] for r in conn.execute("SELECT scan_id FROM declared_listens").fetchall()}
+        pred_scans = {r["scan_id"] for r in conn.execute("SELECT scan_id FROM predicted_links").fetchall()}
+        assert listen_scans == {"s1", "s2"}
+        assert pred_scans == {"s1", "s2"}
+        assert conn.execute("SELECT 1 FROM sqlite_master WHERE name='declared_listens__migr'").fetchone() is None
+        assert conn.execute("SELECT 1 FROM sqlite_master WHERE name='predicted_links__migr'").fetchone() is None
+    finally:
+        conn.close()
+
+    # M6: v2->v3->v5 historical (0, '[]') scan still renders walk_complete=None until a real v5 scan runs
+    v3_q = query_project(query="declared_reads", project_id="v3proj", storage_root=data)
+    assert v3_q["scope"]["walk_complete"] is None
+    assert v3_q["scope"]["walk_errors_count"] is None
+
+    scan_project(str(proj), project_id="v3proj", storage_root=data)
+    v5_q = query_project(query="declared_reads", project_id="v3proj", storage_root=data)
+    assert v5_q["scope"]["walk_complete"] is True
+    assert v5_q["scope"]["walk_errors_count"] == 0
+
+    # Conflicting rows on the same PK must raise without dropping either table
+    db_conflict = tmp_path / "conflict.sqlite"
+    rc = sqlite3.connect(str(db_conflict))
+    rc.executescript(
+        """
+        CREATE TABLE declared_listens (
+            scan_id TEXT NOT NULL, rel_path TEXT NOT NULL, doc_path TEXT NOT NULL,
+            obj_index INTEGER NOT NULL, type_id TEXT NOT NULL, instance_id TEXT NOT NULL,
+            active_slot INTEGER, user_name TEXT, fallback_name TEXT, cluster_boundary INTEGER,
+            PRIMARY KEY (scan_id, rel_path, doc_path, obj_index)
+        );
+        CREATE TABLE declared_listens__migr (
+            scan_id TEXT NOT NULL, rel_path TEXT NOT NULL, doc_path TEXT NOT NULL,
+            obj_index INTEGER NOT NULL, type_id TEXT NOT NULL, instance_id TEXT NOT NULL,
+            active_slot INTEGER, user_name TEXT, fallback_name TEXT, cluster_boundary INTEGER,
+            PRIMARY KEY (scan_id, rel_path, doc_path, obj_index)
+        );
+        INSERT INTO declared_listens VALUES ('s1','a.ghz','',0,'t1','i1',0,'BaseName',NULL,NULL);
+        INSERT INTO declared_listens__migr VALUES ('s1','a.ghz','',0,'t1','i1',0,'MigrName',NULL,NULL);
+        """
+    )
+    rc.commit()
+    rc.close()
+    with pytest.raises(RuntimeError, match="conflict"):
+        open_db(db_conflict)
+    check_c = sqlite3.connect(str(db_conflict))
+    try:
+        assert check_c.execute("SELECT user_name FROM declared_listens").fetchone()[0] == "BaseName"
+        assert check_c.execute("SELECT user_name FROM declared_listens__migr").fetchone()[0] == "MigrName"
+    finally:
+        check_c.close()

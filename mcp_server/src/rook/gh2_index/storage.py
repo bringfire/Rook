@@ -202,14 +202,24 @@ def lookup_project(
             return {**entry, "db_path": str(project_db_path(data_dir, entry["project_id"])), "data_dir": str(data_dir)}
 
     pid_folded = project_id.casefold() if project_id is not None else None
+    folded_matches = []
     for entry in reg["projects"]:
         entry_pid = entry.get("project_id")
         if pid_folded is not None and (not isinstance(entry_pid, str) or entry_pid.casefold() != pid_folded):
             continue
         if target_key is not None and entry.get("canonical_key") != target_key:
             continue
-        return {**entry, "db_path": str(project_db_path(data_dir, entry["project_id"])), "data_dir": str(data_dir)}
-    return None
+        folded_matches.append(entry)
+    if not folded_matches:
+        return None
+    if len(folded_matches) > 1:
+        ids = ", ".join(str(e.get("project_id")) for e in folded_matches)
+        raise ValueError(
+            f"Ambiguous project_id {project_id!r} matches multiple registered projects ({ids}); "
+            "provide exact project_id casing or project_root."
+        )
+    chosen = folded_matches[0]
+    return {**chosen, "db_path": str(project_db_path(data_dir, chosen["project_id"])), "data_dir": str(data_dir)}
 
 
 def load_trusted_roots(storage_root: str | os.PathLike[str] | None = None) -> dict[str, Any]:

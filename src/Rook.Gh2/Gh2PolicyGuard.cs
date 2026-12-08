@@ -79,16 +79,18 @@ namespace Rook.Gh2
         private static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<Guid, string>> BuildKeyedPlaceholderIds =
             new Dictionary<string, IReadOnlyDictionary<Guid, string>>(StringComparer.OrdinalIgnoreCase)
             {
-                ["9.1"] = KnownPlaceholderIds,
+                ["9.1.26315.13001"] = KnownPlaceholderIds,
             };
 
         public static IReadOnlyDictionary<Guid, string> GetKnownPlaceholderIds(string? gh2BuildVersion)
         {
             if (!string.IsNullOrWhiteSpace(gh2BuildVersion) &&
-                TryParseFlexibleVersion(gh2BuildVersion, out var parsed))
+                Version.TryParse(gh2BuildVersion.Trim(), out var parsed) &&
+                parsed.Build >= 0 &&
+                parsed.Revision >= 0)
             {
-                var majorMinor = $"{parsed.Major}.{parsed.Minor}";
-                if (BuildKeyedPlaceholderIds.TryGetValue(majorMinor, out var keyed))
+                var exactBuild = $"{parsed.Major}.{parsed.Minor}.{parsed.Build}.{parsed.Revision}";
+                if (BuildKeyedPlaceholderIds.TryGetValue(exactBuild, out var keyed))
                 {
                     return keyed;
                 }
@@ -412,6 +414,7 @@ namespace Rook.Gh2
                     }
 
                     var effectiveLimits = BuildRemainingLimits(budget);
+                    var remainingWork = Math.Max(0L, budget.MaxWork - budget.Work);
                     using var stream = new FileStream(currentPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
                     fileLength = stream.Length;
                     if (fileLength > effectiveLimits.ArchiveBytes)
@@ -423,7 +426,7 @@ namespace Rook.Gh2
                             "Split the GH2 definition into smaller modular files.");
                     }
 
-                    var outcome = GhzReader.Inspect(stream, _table, effectiveLimits);
+                    var outcome = GhzReader.Inspect(stream, _table, effectiveLimits, remainingWork);
                     if (outcome.Refusal != null)
                     {
                         return Fail(
@@ -594,6 +597,14 @@ namespace Rook.Gh2
                                 }
                             }
                         }
+                        else if (string.Equals(kind, "data_from_file", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var dffErr = ValidateDeclaredDataFromFileRow(row, consumerDir, roots, declaredDeps);
+                            if (dffErr != null)
+                            {
+                                return dffErr;
+                            }
+                        }
                     }
                 }
             }
@@ -612,6 +623,61 @@ namespace Rook.Gh2
                 Scripts: scripts.Distinct().ToList(),
                 ThirdPartyTypes: thirdParty.Distinct().ToList(),
                 AiComponents: aiComponents.Distinct().ToList());
+        }
+
+        public PreOpenCheckOutcome? ValidateDeclaredDataFromFileRow(
+            JsonElement row,
+            string? consumerDir,
+            TrustedRootsSnapshot roots,
+            List<string> declaredDeps)
+        {
+            var dffActiveSlot = row.TryGetProperty("active_slot", out var actEl) &&
+                                actEl.ValueKind == JsonValueKind.Number &&
+                                actEl.TryGetInt32(out var actIdx)
+                ? actIdx
+                : 0;
+            if (!row.TryGetProperty("slots", out var dffSlots) || dffSlots.ValueKind != JsonValueKind.Array)
+            {
+                return null;
+            }
+
+            foreach (var slotEl in dffSlots.EnumerateArray())
+            {
+                var slotIdx = slotEl.TryGetProperty("slot", out var sEl) &&
+                              sEl.ValueKind == JsonValueKind.Number &&
+                              sEl.TryGetInt32(out var si)
+                    ? si
+                    : -1;
+                var slotPath = slotEl.TryGetProperty("path", out var pEl) && pEl.ValueKind == JsonValueKind.String
+                    ? pEl.GetString()
+                    : null;
+                if (string.IsNullOrWhiteSpace(slotPath))
+                {
+                    continue;
+                }
+
+                var isActive = slotIdx == dffActiveSlot;
+                declaredDeps.Add($"data_from_file[{slotIdx}]: '{slotPath}' active={isActive}");
+                if (!isActive)
+                {
+                    continue;
+                }
+
+                var resolvedSource = ResolveSimpleCandidate(consumerDir, slotPath);
+                if (!string.IsNullOrWhiteSpace(resolvedSource))
+                {
+                    var readCheck = CheckPathAgainstPolicy(resolvedSource, forWrite: false, roots);
+                    if (!readCheck.Allowed)
+                    {
+                        return Fail(
+                            readCheck.ErrorCode!,
+                            readCheck.Message!,
+                            "Move the DataFromFile source inside configured trusted roots or update trusted-roots.json.");
+                    }
+                }
+            }
+
+            return null;
         }
 
         private void InspectListenDeclaredRow(
@@ -864,8 +930,7 @@ namespace Rook.Gh2
 
                     if (isKnownCatalogId != null &&
                         entry.TryGetProperty("objects", out var objsEl) &&
-                        objsEl.ValueKind == JsonValueKind.Array &&
-                        objsEl.GetArrayLength() > 0)
+                        objsEl.ValueKind == JsonValueKind.Array)
                     {
                         foreach (var objItem in objsEl.EnumerateArray())
                         {
@@ -879,8 +944,15 @@ namespace Rook.Gh2
                             }
                         }
 
-                        // Per GH2 PluginRequirement.IsSatisfied / IsOutdated, when all required object types resolve,
-                        // version differences alone do not make the document incompatible.
+                        // Per GH2 PluginRequirement.IsSatisfied, a loaded plugin with zero unresolved object types
+                        // (including an empty objects list) satisfies the requirement regardless of version.
+                        continue;
+                    }
+
+                    if (isKnownCatalogId != null)
+                    {
+                        // Legacy manifest entries (e.g., Plugins.txt) carry no per-object GUIDs; when the plugin is loaded,
+                        // GH2 resolves objects by type table with zero unresolved types rather than rejecting on version metadata.
                         continue;
                     }
 

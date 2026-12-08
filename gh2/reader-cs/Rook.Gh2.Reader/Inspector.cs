@@ -199,10 +199,12 @@ namespace Rook.Gh2.Reader
         private readonly KeyedBag _bag = new KeyedBag();
         private readonly Dictionary<ExaminedType, List<int>[]> _occurrences = new Dictionary<ExaminedType, List<int>[]>();
 
+        private readonly long? _maxExpandedWork;
+
         /// <param name="document">Document.root, parsed; the totals are those of all node entries.</param>
         /// <param name="requirements">What phase 9 made of Requirements.root; null when the archive has none.</param>
         /// <param name="plugins">What phase 9 made of Plugins.txt; null when the archive has none.</param>
-        public Inspector(ExaminedTypesTable table, Limits limits, List<ZipEntry> entries, NodeTable document, TreeTotals totals, ManifestPart? requirements, ManifestPart? plugins)
+        public Inspector(ExaminedTypesTable table, Limits limits, List<ZipEntry> entries, NodeTable document, TreeTotals totals, ManifestPart? requirements, ManifestPart? plugins, long? maxExpandedWork = null)
         {
             _table = table;
             _limits = limits;
@@ -211,6 +213,7 @@ namespace Rook.Gh2.Reader
             _plugins = plugins;
             _totals = totals;
             _t = document;
+            _maxExpandedWork = maxExpandedWork;
         }
 
         private static string Text(ReadOnlySpan<byte> utf8) => Encoding.UTF8.GetString(utf8);
@@ -772,6 +775,12 @@ namespace Rook.Gh2.Reader
             if (_live.Documents > _limits.ExpandedDocuments) throw Refuse.WorkLimitExceeded("expanded_documents", _limits.ExpandedDocuments);
             if (_live.Objects > _limits.ExpandedObjects) throw Refuse.WorkLimitExceeded("expanded_objects", _limits.ExpandedObjects);
             if (_live.Bytes > _limits.ExpandedBytes) throw Refuse.WorkLimitExceeded("expanded_bytes", _limits.ExpandedBytes);
+            if (_maxExpandedWork.HasValue)
+            {
+                long expandedWork = Add(Add(Add(_live.Nodes, _live.Elements), _live.Items), _live.Objects);
+                if (expandedWork > _maxExpandedWork.Value)
+                    throw Refuse.WorkLimitExceeded("expanded_work", _maxExpandedWork.Value);
+            }
         }
 
         // ------------------------------------------------------------------ the result

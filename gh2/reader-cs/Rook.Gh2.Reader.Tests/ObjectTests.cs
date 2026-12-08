@@ -417,6 +417,12 @@ namespace Rook.Gh2.Reader.Tests
                 "work_limit_exceeded", "the file exceeds the limit expanded_objects of 5");
             AssertCause(Ghz.Inspect(file, TestLimits.With("expanded_bytes", bytes + innerBytes - 1)),
                 "work_limit_exceeded", "the file exceeds the limit expanded_bytes of " + (bytes + innerBytes - 1));
+            // M1: combined expanded_work overload caps nodes + elements + items + objects inside the reader.
+            long expWork = Count(json, "\"expanded\":{", "nodes") + Count(json, "\"expanded\":{", "elements") +
+                           Count(json, "\"expanded\":{", "items") + Count(json, "\"expanded\":{", "objects");
+            Ghz.AssertRead(Rook.Gh2.Reader.GhzReader.Inspect(new System.IO.MemoryStream(file), Ghz.Table, TestLimits.Default, expWork));
+            AssertCause(Rook.Gh2.Reader.GhzReader.Inspect(new System.IO.MemoryStream(file), Ghz.Table, TestLimits.Default, expWork - 1),
+                "work_limit_exceeded", "the file exceeds the limit expanded_work of " + (expWork - 1));
             // The tree form does not judge work.
             Ghz.AssertRead(Ghz.Tree(file, TestLimits.With("total_work", 0)));
         }
