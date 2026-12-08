@@ -13890,6 +13890,373 @@ Returns the full profile JSON including features, surfaces, and elements.""",
             },
         ),
         Tool(
+            name="gh2_status",
+            description="""Inspect Rhino 9 Grasshopper 2 bridge readiness, K1 component catalogue state, loaded GH2 plugins, trusted-roots configuration, active operations, and open GH2 documents.
+
+Also looks up settled or timed-out operation receipts by operation_id. Read-only; safe to call when GH2 is not yet initialized to diagnose state.
+
+Exclusions: requires a Rhino 9+ session; GH2 routes do not apply to Rhino 8.""",
+            inputSchema={
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "operation_id": {
+                        "type": "string",
+                        "description": "Optional operationId returned by a prior gh2_edit, gh2_undo, or gh2_create_script call (including timed-out 504 ops).",
+                    },
+                    "doc_identity": {
+                        "type": "string",
+                        "description": "Optional GH2 Document.Identity GUID filter.",
+                    },
+                },
+            },
+        ),
+        Tool(
+            name="gh2_document",
+            description="""Create, open, save, save a copy of, or close a Grasshopper 2 (.ghz) document in Rhino 9.
+
+Runs R1 pre-open inspection (surfaces Listen/Shout links, N1 missing-relative slots, scripts, AiComponent, and checks plugin manifests + obsolete placeholder IDs before DocumentIO.Open). Emits a structured receipt with doc_identity, epoch, custody mode, and dependencies.
+
+Exclusions: requires Rhino 9+; strictly refuses legacy Grasshopper 1 (.gh/.ghx) files (use gh_document / gh_open_document); refuses overwriting existing targets without overwrite=true; refuses closing dirty documents without save_if_dirty=true; save_copy writes a separate copy without transferring its path onto an unsaved source document.""",
+            inputSchema={
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["new", "open", "save", "save_copy", "close"],
+                        "description": "Document lifecycle action to execute.",
+                    },
+                    "path": {
+                        "type": "string",
+                        "description": "Target .ghz file path for open, save, or save_copy.",
+                    },
+                    "doc_identity": {
+                        "type": "string",
+                        "description": "GH2 Document.Identity GUID for save, save_copy, or close.",
+                    },
+                    "expected_epoch": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Expected monotonic epoch for save, save_copy, or close.",
+                    },
+                    "overwrite": {
+                        "type": "boolean",
+                        "description": "Set true to overwrite an existing .ghz file on save or save_copy (default false).",
+                    },
+                    "save_if_dirty": {
+                        "type": "boolean",
+                        "description": "Set true to allow closing a modified document without losing work unexpectedly (default false).",
+                    },
+                },
+                "required": ["action"],
+            },
+        ),
+        Tool(
+            name="gh2_library",
+            description="""Search and inspect Grasshopper 2's loaded K1 component catalogue without instantiating components.
+
+Returns io_id GUIDs, names, descriptions, chapters, sections, plugin attribution, and obsolete status, paged cleanly within a UTF-8 byte budget. Read-only.
+
+Exclusions: requires Rhino 9+; searches currently loaded GH2 plugins in the targeted session.""",
+            inputSchema={
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Case-insensitive substring matching component name, section, or description.",
+                    },
+                    "chapter": {
+                        "type": "string",
+                        "description": "Optional chapter filter.",
+                    },
+                    "io_id": {
+                        "type": "string",
+                        "description": "Exact component IoId GUID filter.",
+                    },
+                    "include_obsolete": {
+                        "type": "boolean",
+                        "description": "Include obsolete GH2 components (default false).",
+                    },
+                    "cursor": {
+                        "type": "string",
+                        "description": "Opaque cursor returned by a previous page.",
+                    },
+                    "max_bytes": {
+                        "type": "integer",
+                        "minimum": 4096,
+                        "maximum": 900000,
+                        "description": "Serialized UTF-8 response budget in bytes (default 262144, range 4096..900000).",
+                    },
+                },
+            },
+        ),
+        Tool(
+            name="gh2_snapshot",
+            description="""Read the live state of an open Grasshopper 2 document in Rhino 9, including objects, parameter IDs, slider limits/values, wires, undo/redo depth, and monotonic epoch.
+
+Use this to obtain exact doc_identity, expected_epoch, object instanceId, slider bounds, and parameter paramId values before mutating. Read-only, byte-budgeted, cursor-paged.
+
+Exclusions: requires Rhino 9+; specify doc_identity if multiple GH2 documents are open.""",
+            inputSchema={
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "doc_identity": {
+                        "type": "string",
+                        "description": "Optional GH2 Document.Identity GUID (required when multiple documents are open).",
+                    },
+                    "include_wires": {
+                        "type": "boolean",
+                        "description": "Include wire endpoint pairs (default true on page 0).",
+                    },
+                    "include_layout": {
+                        "type": "boolean",
+                        "description": "Include canvas pivot (x, y) coordinates per object (default false).",
+                    },
+                    "cursor": {
+                        "type": "string",
+                        "description": "Opaque cursor bound to host, doc_identity, epoch, and query.",
+                    },
+                    "max_bytes": {
+                        "type": "integer",
+                        "minimum": 4096,
+                        "maximum": 900000,
+                        "description": "Serialized UTF-8 response budget in bytes (default 262144).",
+                    },
+                },
+            },
+        ),
+        Tool(
+            name="gh2_inspect_output",
+            description="""Inspect a Grasshopper 2 component output or standalone parameter tree, distinguishing values, missing_data, null_items, empty_tree, unavailable_unsolved, and unreadable states.
+
+Also reports parameter phase, staleness (phase != Completed), and SolutionData messages, paged by twig within UTF-8 byte limits. Read-only.
+
+Exclusions: requires Rhino 9+; ambiguous output names return 400 ambiguous_parameter_selector with matching indices.""",
+            inputSchema={
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "object_id": {
+                        "type": "string",
+                        "description": "Object or parameter instanceId GUID from gh2_snapshot.",
+                    },
+                    "param_name_or_index": {
+                        "type": ["string", "integer"],
+                        "description": "Output parameter name, GUID, or 0-based output index (for C# scripts, index 0 is Console).",
+                    },
+                    "doc_identity": {
+                        "type": "string",
+                        "description": "Optional GH2 Document.Identity GUID (required if multiple documents are open).",
+                    },
+                    "max_items_per_twig": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 2000,
+                        "description": "Maximum serialized items per twig branch (default 100).",
+                    },
+                    "cursor": {
+                        "type": "string",
+                        "description": "Opaque cursor for subsequent twig pages.",
+                    },
+                    "max_bytes": {
+                        "type": "integer",
+                        "minimum": 4096,
+                        "maximum": 900000,
+                        "description": "Serialized UTF-8 response budget in bytes (default 262144).",
+                    },
+                },
+                "required": ["object_id"],
+            },
+        ),
+        Tool(
+            name="gh2_errors",
+            description="""List Grasshopper 2 component and parameter solution messages (errors, warnings, remarks) and FaultExceptions for an open document.
+
+Read-only, severity-filterable, and byte-budgeted with cursor pagination.
+
+Exclusions: requires Rhino 9+; reflects the latest completed or faulted solve state.""",
+            inputSchema={
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "doc_identity": {
+                        "type": "string",
+                        "description": "Optional GH2 Document.Identity GUID.",
+                    },
+                    "severity": {
+                        "type": "string",
+                        "enum": ["all", "error", "warning", "remark"],
+                        "description": "Message severity filter (default 'all').",
+                    },
+                    "cursor": {
+                        "type": "string",
+                        "description": "Opaque cursor for subsequent error pages.",
+                    },
+                    "max_bytes": {
+                        "type": "integer",
+                        "minimum": 4096,
+                        "maximum": 900000,
+                        "description": "Serialized UTF-8 response budget in bytes (default 262144).",
+                    },
+                },
+            },
+        ),
+        Tool(
+            name="gh2_edit",
+            description="""Apply an atomic batch of edits to an open Grasshopper 2 document with explicit doc_identity + expected_epoch binding, compensating rollback on failure, Undo ActionList commit, and correlated async solve settlement.
+
+Supported ops: add_object (io_id, temp_id?, x?, y?, user_name?), remove_object (object_id), connect (source_object_id, source_param?, target_object_id, target_param?), disconnect, set_slider (object_id, value checked against [min, max]), rename (object_id, user_name), move (object_id, x, y), set_enabled (object_id, enabled).
+
+Exclusions: requires Rhino 9+, explicit doc_identity, and matching expected_epoch; returns HTTP 504 with pollable operationId if solve exceeds timeout_ms.""",
+            inputSchema={
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "doc_identity": {
+                        "type": "string",
+                        "description": "GH2 Document.Identity GUID.",
+                    },
+                    "expected_epoch": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Current monotonic epoch from gh2_snapshot or prior mutation.",
+                    },
+                    "ops": {
+                        "type": "array",
+                        "items": {"type": "object"},
+                        "description": "Ordered list of up to 256 edit operations.",
+                    },
+                    "solve": {
+                        "type": "boolean",
+                        "description": "Run headless async solve and wait for settlement after committing ops (default true).",
+                    },
+                    "timeout_ms": {
+                        "type": "integer",
+                        "minimum": 100,
+                        "maximum": 105000,
+                        "description": "Solve timeout in milliseconds (default 30000, range 100..105000).",
+                    },
+                },
+                "required": ["doc_identity", "expected_epoch", "ops"],
+            },
+        ),
+        Tool(
+            name="gh2_undo",
+            description="""Undo or redo the top record on an open Grasshopper 2 document's undo history with epoch binding and optional post-undo solve settlement.
+
+Reports recordName, associatedIds, pre/post stack depth, and mergedRecordDetected.
+
+Exclusions: requires Rhino 9+, explicit doc_identity, and matching expected_epoch.""",
+            inputSchema={
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "doc_identity": {
+                        "type": "string",
+                        "description": "GH2 Document.Identity GUID.",
+                    },
+                    "expected_epoch": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Current monotonic epoch.",
+                    },
+                    "direction": {
+                        "type": "string",
+                        "enum": ["undo", "redo"],
+                        "description": "Undo or redo one step on Document.Undo.",
+                    },
+                    "solve": {
+                        "type": "boolean",
+                        "description": "Wait for post-undo headless solve settlement (default true).",
+                    },
+                    "timeout_ms": {
+                        "type": "integer",
+                        "minimum": 100,
+                        "maximum": 105000,
+                        "description": "Optional solve timeout in ms (default 30000).",
+                    },
+                },
+                "required": ["doc_identity", "expected_epoch", "direction"],
+            },
+        ),
+        Tool(
+            name="gh2_create_script",
+            description="""Create a Grasshopper 2 C# script component with explicit validated input/output pins, preserving Console output at physical output index 0 and mapping user outputs to physical indices 1..m.
+
+IMPORTANT: body must contain ONLY the statements executed inside RunScript(...), NOT the enclosing method signature or class wrapper (e.g., 'Sum = Convert.ToDouble(A) + Convert.ToDouble(B);'). Supports item-access pins with valid unique non-keyword C# identifiers.
+
+Exclusions: requires Rhino 9+, explicit doc_identity, and matching expected_epoch; Slice 1 supports access='item' only.""",
+            inputSchema={
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "doc_identity": {
+                        "type": "string",
+                        "description": "GH2 Document.Identity GUID.",
+                    },
+                    "expected_epoch": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Current monotonic epoch.",
+                    },
+                    "title": {
+                        "type": "string",
+                        "description": "Display name/title for the CSharpComponent.",
+                    },
+                    "body": {
+                        "type": "string",
+                        "description": "Statements inside RunScript(...) (do NOT include method signature or braces).",
+                    },
+                    "inputs": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": {"type": "string"},
+                                "access": {"type": "string", "enum": ["item"]},
+                            },
+                            "required": ["name"],
+                        },
+                        "description": "Ordered input pin definitions.",
+                    },
+                    "outputs": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": {"type": "string"},
+                                "access": {"type": "string", "enum": ["item"]},
+                            },
+                            "required": ["name"],
+                        },
+                        "description": "Ordered user output pin definitions (mapped after read-only Console output at index 0).",
+                    },
+                    "x": {
+                        "type": "number",
+                        "description": "Canvas X coordinate (default 0).",
+                    },
+                    "y": {
+                        "type": "number",
+                        "description": "Canvas Y coordinate (default 0).",
+                    },
+                    "solve": {
+                        "type": "boolean",
+                        "description": "Compile and solve immediately after creation (default true).",
+                    },
+                    "timeout_ms": {
+                        "type": "integer",
+                        "minimum": 100,
+                        "maximum": 105000,
+                        "description": "Solve timeout in milliseconds (default 30000).",
+                    },
+                },
+                "required": ["doc_identity", "expected_epoch", "title", "body"],
+            },
+        ),
+        Tool(
             name="gh2_project_scan",
             description="""Scan a local folder of Grasshopper 2 (.ghz) files into Rook's offline SQLite project index (no Rhino required).
 
@@ -14961,6 +15328,38 @@ async def _execute_chirp_create(
             terminal_chirp_failure,
             deterministic_only,
         )
+
+
+async def _dispatch_gh2_live(
+    endpoint: str,
+    method: str,
+    arguments: dict[str, Any],
+    *,
+    port: int | None = None,
+) -> dict[str, Any]:
+    """Host-gate and forward live Grasshopper 2 requests to Rhino 9+ /gh2/* endpoints."""
+    from .bridge import check_gh2_host_preflight
+
+    err_result, host_gen = check_gh2_host_preflight(port=port)
+    if err_result is not None:
+        return err_result
+
+    payload = dict(arguments) if arguments else {}
+    if host_gen and "host_generation_id" not in payload:
+        payload["host_generation_id"] = host_gen
+
+    timeout_ms = payload.get("timeout_ms")
+    http_timeout: float | None = None
+    if isinstance(timeout_ms, (int, float)) and not isinstance(timeout_ms, bool):
+        http_timeout = min(120.0, max(30.0, float(timeout_ms) / 1000.0 + 15.0))
+
+    return await call_rhino(
+        endpoint,
+        method,
+        payload,
+        port=port,
+        timeout=http_timeout,
+    )
 
 
 async def _call_tool_dispatch_with_gh_context(
@@ -17288,6 +17687,33 @@ async def _call_tool_dispatch(name: str, arguments: dict[str, Any]) -> dict[str,
                 }
             except Exception as e:
                 result = {"success": False, "data": f"Knowledge reload failed: {str(e)}"}
+
+        case "gh2_status":
+            result = await _dispatch_gh2_live("/gh2/status", "POST", arguments, port=port)
+
+        case "gh2_document":
+            result = await _dispatch_gh2_live("/gh2/document", "POST", arguments, port=port)
+
+        case "gh2_library":
+            result = await _dispatch_gh2_live("/gh2/library", "POST", arguments, port=port)
+
+        case "gh2_snapshot":
+            result = await _dispatch_gh2_live("/gh2/snapshot", "POST", arguments, port=port)
+
+        case "gh2_inspect_output":
+            result = await _dispatch_gh2_live("/gh2/inspect-output", "POST", arguments, port=port)
+
+        case "gh2_errors":
+            result = await _dispatch_gh2_live("/gh2/errors", "POST", arguments, port=port)
+
+        case "gh2_edit":
+            result = await _dispatch_gh2_live("/gh2/edit", "POST", arguments, port=port)
+
+        case "gh2_undo":
+            result = await _dispatch_gh2_live("/gh2/undo", "POST", arguments, port=port)
+
+        case "gh2_create_script":
+            result = await _dispatch_gh2_live("/gh2/create-script", "POST", arguments, port=port)
 
         case "gh2_project_scan":
             from rook.gh2_index import scan_project

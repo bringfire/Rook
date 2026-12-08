@@ -1203,6 +1203,20 @@ void CRookServer::RegisterRoutes()
     m_server->Post("/bim/run-transaction", Rook::Handlers::HandleBimRunTransaction);
     m_server->Post("/bim/transaction-receipt", Rook::Handlers::HandleBimTransactionReceipt);
 
+    // Grasshopper 2 (Rhino 9+): public native /gh2/* routes proxy through an
+    // optional isolated net8.0 callback (RookRegisterGh2Bridge, ABI v1). Native
+    // injects the "op" discriminator route-side and forwards the JSON body.
+    m_server->Get("/gh2/status", Rook::Handlers::HandleGh2Status);
+    m_server->Post("/gh2/status", Rook::Handlers::HandleGh2Status);
+    m_server->Post("/gh2/document", Rook::Handlers::HandleGh2Document);
+    m_server->Post("/gh2/library", Rook::Handlers::HandleGh2Library);
+    m_server->Post("/gh2/snapshot", Rook::Handlers::HandleGh2Snapshot);
+    m_server->Post("/gh2/inspect-output", Rook::Handlers::HandleGh2InspectOutput);
+    m_server->Post("/gh2/errors", Rook::Handlers::HandleGh2Errors);
+    m_server->Post("/gh2/edit", Rook::Handlers::HandleGh2Edit);
+    m_server->Post("/gh2/undo", Rook::Handlers::HandleGh2Undo);
+    m_server->Post("/gh2/create-script", Rook::Handlers::HandleGh2CreateScript);
+
     m_server->Get("/display-modes", [this](const httplib::Request& req, httplib::Response& res) {
         HandleGetDisplayModes(req, res);
     });
@@ -2244,11 +2258,21 @@ nlohmann::json BuildRookCapabilitiesDocument(
     }
     else if (rhinoMajorVersion >= 9)
     {
-        domains.push_back(Domain("gh2.bridge", "unknown", false, "not_loaded", false,
-            "gh2_bridge_not_registered", true, "native_bridge_callback_registration",
-            nlohmann::json::array(), StringArray({ "status", "document", "library", "snapshot", "inspect_output", "errors", "edit", "undo", "create_script" }),
-            StringArray({ "GET /capabilities" }),
-            nlohmann::json::array({ Evidence("host", "rhinoMajorVersion", rhinoMajorVersion), Evidence("host", "rhinoVersion", rhinoVersion), Evidence("callback", "gh2Bridge", false) }),
+        const bool gh2BridgeReady = Rook::Handlers::IsGh2BridgeRegistered();
+        domains.push_back(Domain("gh2.bridge",
+            gh2BridgeReady ? "present" : "unknown",
+            gh2BridgeReady,
+            gh2BridgeReady ? "ready" : "not_loaded",
+            gh2BridgeReady,
+            gh2BridgeReady ? "gh2_bridge_registered" : "gh2_bridge_not_registered",
+            !gh2BridgeReady,
+            gh2BridgeReady ? "gh2_status_route" : "native_bridge_callback_registration",
+            gh2BridgeReady
+                ? StringArray({ "GET /gh2/status", "POST /gh2/status", "POST /gh2/document", "POST /gh2/library", "POST /gh2/snapshot", "POST /gh2/inspect-output", "POST /gh2/errors", "POST /gh2/edit", "POST /gh2/undo", "POST /gh2/create-script" })
+                : nlohmann::json::array(),
+            StringArray({ "status", "document", "library", "snapshot", "inspect_output", "errors", "edit", "undo", "create_script" }),
+            gh2BridgeReady ? StringArray({ "GET /gh2/status" }) : StringArray({ "GET /capabilities" }),
+            nlohmann::json::array({ Evidence("host", "rhinoMajorVersion", rhinoMajorVersion), Evidence("host", "rhinoVersion", rhinoVersion), Evidence("callback", "gh2Bridge", gh2BridgeReady) }),
             CompanionEvidenceFor(companionStatus, "gh2.bridge")));
     }
     else

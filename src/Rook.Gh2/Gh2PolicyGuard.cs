@@ -1,0 +1,807 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using Rook.Gh2.Reader;
+using Rook.Gh2.Support;
+
+namespace Rook.Gh2
+{
+    public sealed record TrustedRootsSnapshot(
+        string Status, // "unconfigured" | "configured" | "malformed"
+        string Path,
+        IReadOnlyList<string> Roots,
+        IReadOnlyList<string> UnresolvableRoots,
+        string? Error);
+
+    public sealed record N1SlotDiagnostic(
+        string ConsumerPath,
+        string? ObjectTypeName,
+        string? TypeId,
+        int SlotIndex,
+        string? MissingRelative,
+        string ResolvedAbsolute,
+        bool Contained,
+        bool N1MissingRelative);
+
+    public sealed record LoadedPluginDescriptor(
+        Guid Id,
+        string Name,
+        string Version,
+        bool IsMcNeel);
+
+    public sealed record CatalogueTypeMetadata(
+        string DisplayName,
+        string? PluginName,
+        bool IsAiComponent,
+        bool IsScript);
+
+    public sealed record PreOpenCheckOutcome(
+        bool Allowed,
+        string? ErrorCode,
+        string? Message,
+        string? NextAction,
+        string? CanonicalPath,
+        string? ContentSha256,
+        string CustodyMode,
+        IReadOnlyList<string> VisitedFiles,
+        IReadOnlyList<N1SlotDiagnostic> N1Slots,
+        IReadOnlyList<string> DeclaredDependencies,
+        IReadOnlyList<string> Scripts,
+        IReadOnlyList<string> ThirdPartyTypes,
+        IReadOnlyList<string> AiComponents,
+        object? Details = null);
+
+    /// <summary>
+    /// Capability-First GH2 pre-open &amp; path guardrail evaluator:
+    /// - Trusted roots are opt-in: absent file ("unconfigured") permits local paths like GH1.
+    ///   If present, enforces containment via Rook.Gh2.Support.Containment (failing closed if
+    ///   malformed or explicitly empty roots:[]).
+    /// - Rook internal data dir (trusted-roots.json, projects-registry.json, Rook\gh2\) is always write-protected.
+    /// - Built-in McNeel types, scripts, and N1 editor-saved missing-relative slots are admitted cleanly
+    ///   with visibility diagnostics on the receipt.
+    /// - Refuses .gh/.ghx (use GH1), missing/incompatible plugin manifests, and known placeholder-producing IDs.
+    /// </summary>
+    public sealed class Gh2PolicyGuard
+    {
+        public static readonly IReadOnlyDictionary<Guid, string> KnownPlaceholderIds =
+            new Dictionary<Guid, string>
+            {
+                // Historical obsolete Loft GUID documented in ThicknessDisplay.ghz (Step 1a/Step 3)
+                [new Guid("d8b2f818-5036-4f5f-9464-4821f6e3aa71")] = "ThicknessDisplay/Obsolete Loft placeholder",
+            };
+
+        private readonly string _contractsDir;
+        private readonly string? _dataDirOverride;
+        private readonly ExaminedTypesTable _table;
+        private readonly Limits _limits;
+
+        public Gh2PolicyGuard(string? contractsDir = null, string? dataDirOverride = null)
+        {
+            _dataDirOverride = dataDirOverride;
+            _contractsDir = contractsDir ?? ResolveDefaultContractsDir();
+
+            var tableBytes = File.ReadAllBytes(Path.Combine(_contractsDir, "examined-types-table.json"));
+            var limitsBytes = File.ReadAllBytes(Path.Combine(_contractsDir, "limits.json"));
+            _table = ExaminedTypesTable.Parse(tableBytes);
+            _limits = Limits.Parse(limitsBytes);
+        }
+
+        public string ExaminedTableRevision => _table.Revision;
+        public string LimitsRevision => _limits.Revision;
+
+        public static string ResolveDefaultContractsDir()
+        {
+            var baseDir = Path.GetDirectoryName(typeof(Gh2PolicyGuard).Assembly.Location) ?? AppContext.BaseDirectory;
+            var candidate = Path.Combine(baseDir, "gh2-contracts");
+            if (Directory.Exists(candidate))
+            {
+                return candidate;
+            }
+
+            return Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "gh2", "contracts"));
+        }
+
+        public string ResolveDataDirectory()
+        {
+            if (!string.IsNullOrWhiteSpace(_dataDirOverride))
+            {
+                return Path.GetFullPath(_dataDirOverride);
+            }
+
+            var envDir = Environment.GetEnvironmentVariable("ROOK_GH2_DATA_DIR");
+            if (!string.IsNullOrWhiteSpace(envDir))
+            {
+                return Path.GetFullPath(envDir);
+            }
+
+            var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            return Path.GetFullPath(Path.Combine(localAppData, "Rook", "gh2"));
+        }
+
+        public TrustedRootsSnapshot LoadTrustedRoots()
+        {
+            var dataDir = ResolveDataDirectory();
+            var rootsFile = Path.Combine(dataDir, "trusted-roots.json");
+            if (!File.Exists(rootsFile))
+            {
+                return new TrustedRootsSnapshot("unconfigured", rootsFile, Array.Empty<string>(), Array.Empty<string>(), null);
+            }
+
+            try
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllText(rootsFile));
+                JsonElement arrayEl;
+                if (doc.RootElement.ValueKind == JsonValueKind.Array)
+                {
+                    arrayEl = doc.RootElement;
+                }
+                else if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                         doc.RootElement.TryGetProperty("roots", out var nested) &&
+                         nested.ValueKind == JsonValueKind.Array)
+                {
+                    arrayEl = nested;
+                }
+                else
+                {
+                    return new TrustedRootsSnapshot(
+                        "malformed",
+                        rootsFile,
+                        Array.Empty<string>(),
+                        Array.Empty<string>(),
+                        "trusted-roots.json must be a JSON array of strings or an object with a 'roots' array.");
+                }
+
+                var validRoots = new List<string>();
+                var unresolvable = new List<string>();
+                foreach (var el in arrayEl.EnumerateArray())
+                {
+                    if (el.ValueKind != JsonValueKind.String)
+                    {
+                        return new TrustedRootsSnapshot(
+                            "malformed",
+                            rootsFile,
+                            Array.Empty<string>(),
+                            Array.Empty<string>(),
+                            "trusted-roots.json entries must all be strings.");
+                    }
+
+                    var raw = el.GetString();
+                    if (string.IsNullOrWhiteSpace(raw))
+                    {
+                        continue;
+                    }
+
+                    if (Directory.Exists(raw))
+                    {
+                        validRoots.Add(Path.GetFullPath(raw));
+                    }
+                    else
+                    {
+                        unresolvable.Add(raw);
+                    }
+                }
+
+                return new TrustedRootsSnapshot("configured", rootsFile, validRoots, unresolvable, null);
+            }
+            catch (Exception ex)
+            {
+                return new TrustedRootsSnapshot("malformed", rootsFile, Array.Empty<string>(), Array.Empty<string>(), ex.Message);
+            }
+        }
+
+        public bool IsProtectedInternalWritePath(string candidatePath, out string? reason)
+        {
+            reason = null;
+            if (string.IsNullOrWhiteSpace(candidatePath))
+            {
+                return false;
+            }
+
+            var dataDir = ResolveDataDirectory();
+            var fullDataDir = NormalizeDir(Path.GetFullPath(dataDir));
+            var fullCandidate = NormalizePathSafe(candidatePath);
+            var fileName = Path.GetFileName(fullCandidate);
+
+            if (fullCandidate.StartsWith(fullDataDir, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(fileName, "trusted-roots.json", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(fileName, "projects-registry.json", StringComparison.OrdinalIgnoreCase))
+            {
+                reason = $"Write destination '{candidatePath}' targets Rook internal GH2 store '{fullDataDir}'.";
+                return true;
+            }
+
+            return false;
+        }
+
+        public (bool Allowed, string? ErrorCode, string? Message, string CustodyMode) CheckPathAgainstPolicy(
+            string path,
+            bool forWrite,
+            TrustedRootsSnapshot? cachedSnapshot = null)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                return (false, "invalid_path", "File path is required.", "untrusted");
+            }
+
+            if (forWrite && IsProtectedInternalWritePath(path, out var protectedMsg))
+            {
+                return (false, "protected_internal_path_refused", protectedMsg, "untrusted");
+            }
+
+            var roots = cachedSnapshot ?? LoadTrustedRoots();
+            if (roots.Status == "malformed")
+            {
+                return (false, "trusted_roots_malformed", roots.Error ?? "trusted-roots.json is malformed.", "untrusted");
+            }
+
+            if (roots.Status == "unconfigured")
+            {
+                return (true, null, null, "trusted_file");
+            }
+
+            if (roots.Roots.Count == 0)
+            {
+                return (false, "trusted_roots_empty", "trusted-roots.json is configured with an empty roots list.", "untrusted");
+            }
+
+            var (contained, reason) = CheckAnyRoot(path, roots.Roots);
+            if (!contained)
+            {
+                return (false, "path_outside_trusted_roots", $"Path '{path}' is outside configured trusted roots ({reason}).", "untrusted");
+            }
+
+            return (true, null, null, "trusted_file");
+        }
+
+        public PreOpenCheckOutcome InspectArchiveForOpen(
+            string path,
+            IReadOnlyDictionary<Guid, LoadedPluginDescriptor> loadedPlugins,
+            Func<Guid, CatalogueTypeMetadata?>? resolveTypeMetadata = null,
+            Func<Guid, bool>? isKnownCatalogId = null)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                return Fail("missing_path", "Path is required to open a GH2 document.", "Provide the full path to a .ghz file.");
+            }
+
+            var ext = Path.GetExtension(path);
+            if (string.Equals(ext, ".gh", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(ext, ".ghx", StringComparison.OrdinalIgnoreCase))
+            {
+                return Fail(
+                    "unsupported_format_use_gh1",
+                    $"Legacy Grasshopper 1 file '{Path.GetFileName(path)}' cannot be opened cleanly via GH2 routes without migration modals.",
+                    "Use gh_open_document / gh_document on Grasshopper 1 instead.");
+            }
+
+            if (!string.Equals(ext, ".ghz", StringComparison.OrdinalIgnoreCase))
+            {
+                return Fail(
+                    "unsupported_file_extension",
+                    $"Expected a .ghz Grasshopper 2 document, got '{ext}'.",
+                    "Pass a valid .ghz file path.");
+            }
+
+            if (!File.Exists(path))
+            {
+                return Fail("file_not_found", $"File not found: '{path}'.", "Verify the .ghz path exists on disk.");
+            }
+
+            var roots = LoadTrustedRoots();
+            var pathCheck = CheckPathAgainstPolicy(path, forWrite: false, roots);
+            if (!pathCheck.Allowed)
+            {
+                return Fail(
+                    pathCheck.ErrorCode!,
+                    pathCheck.Message!,
+                    roots.Status == "malformed"
+                        ? $"Fix JSON syntax in '{roots.Path}' or remove it to use default local access."
+                        : $"Add the folder containing '{path}' to '{roots.Path}' or remove trusted-roots.json.");
+            }
+
+            var budget = new AdmissionBudget(maxFiles: 64, maxBytes: 134_217_728L, maxWork: 100_000_000L);
+            var visitedFiles = new List<string>();
+            var n1Slots = new List<N1SlotDiagnostic>();
+            var declaredDeps = new List<string>();
+            var scripts = new List<string>();
+            var thirdParty = new List<string>();
+            var aiComponents = new List<string>();
+            string? rootCanonicalPath = null;
+            string? rootSha256 = null;
+
+            var queue = new Queue<string>();
+            queue.Enqueue(Path.GetFullPath(path));
+
+            while (queue.Count > 0)
+            {
+                var currentPath = queue.Dequeue();
+                var canonicalPath = ResolveRealPath(currentPath);
+                if (budget.ContainsVisited(canonicalPath))
+                {
+                    continue;
+                }
+
+                byte[] outcomeBytes;
+                long fileLength;
+                try
+                {
+                    using var stream = new FileStream(currentPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                    fileLength = stream.Length;
+                    var outcome = GhzReader.Inspect(stream, _table, _limits);
+                    if (outcome.Refusal != null)
+                    {
+                        return Fail(
+                            outcome.Refusal.Code,
+                            $"R1 inspection refused '{currentPath}': {outcome.Refusal.Cause}",
+                            "Repair or re-save the .ghz file in Grasshopper 2 before opening via Rook.");
+                    }
+
+                    outcomeBytes = outcome.CanonicalJson!;
+                }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                {
+                    return Fail(
+                        "file_read_failed",
+                        $"Could not read '{currentPath}': {ex.Message}",
+                        "Check file permissions and ensure the path is readable.");
+                }
+
+                using var json = JsonDocument.Parse(outcomeBytes);
+                var rootEl = json.RootElement;
+                var sha = rootEl.GetProperty("archive").GetProperty("sha256").GetString() ?? "";
+                var totalWork = ComputeExpandedWork(rootEl);
+
+                var decision = budget.TryAdmit(canonicalPath, fileLength, totalWork);
+                if (!decision.Admitted)
+                {
+                    return Fail(
+                        decision.Reason,
+                        $"Admission budget exceeded while traversing '{currentPath}': {decision.Reason} (files={decision.Files}, bytes={decision.Bytes}, work={decision.Work}).",
+                        "Split or simplify deeply nested Listen provider chains.");
+                }
+
+                if (rootCanonicalPath == null)
+                {
+                    rootCanonicalPath = canonicalPath;
+                    rootSha256 = sha;
+                }
+
+                visitedFiles.Add(canonicalPath);
+
+                // Check manifests against loaded GH2 plugins
+                var manifestErr = CheckManifests(rootEl, loadedPlugins);
+                if (manifestErr != null)
+                {
+                    return Fail(manifestErr.Value.Code, manifestErr.Value.Message, manifestErr.Value.NextAction);
+                }
+
+                // Scan objects[] ({ doc, examined, index, inner, instance_id, type_id })
+                if (rootEl.TryGetProperty("objects", out var objectsEl) && objectsEl.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var obj in objectsEl.EnumerateArray())
+                    {
+                        var typeIdStr = obj.TryGetProperty("type_id", out var tidEl) ? tidEl.GetString() : null;
+                        if (!Guid.TryParse(typeIdStr, out var typeGuid))
+                        {
+                            continue;
+                        }
+
+                        if (KnownPlaceholderIds.TryGetValue(typeGuid, out var phLabel))
+                        {
+                            return Fail(
+                                "obsolete_placeholder_component",
+                                $"Document '{Path.GetFileName(currentPath)}' contains disqualified obsolete/placeholder component {typeGuid} ({phLabel}).",
+                                "Replace the obsolete component in Grasshopper 2 before opening via Rook.");
+                        }
+
+                        var meta = resolveTypeMetadata?.Invoke(typeGuid);
+                        if (isKnownCatalogId != null && !isKnownCatalogId(typeGuid))
+                        {
+                            var label = meta?.DisplayName ?? typeIdStr;
+                            return Fail(
+                                "unknown_component_id",
+                                $"Component '{label}' ({typeGuid}) is not registered in the loaded Grasshopper 2 catalogue.",
+                                "Load the required GH2 plugin or verify the document opens cleanly in Rhino 9.");
+                        }
+
+                        if (meta != null)
+                        {
+                            if (meta.IsScript)
+                            {
+                                scripts.Add($"{meta.DisplayName} ({typeGuid})");
+                            }
+
+                            if (meta.IsAiComponent)
+                            {
+                                aiComponents.Add($"{meta.DisplayName} ({typeGuid})");
+                            }
+
+                            if (!string.IsNullOrWhiteSpace(meta.PluginName) &&
+                                !meta.PluginName.StartsWith("Grasshopper", StringComparison.OrdinalIgnoreCase) &&
+                                !meta.PluginName.StartsWith("G2", StringComparison.OrdinalIgnoreCase))
+                            {
+                                thirdParty.Add($"{meta.DisplayName} [{meta.PluginName}] ({typeGuid})");
+                            }
+                        }
+                    }
+                }
+
+                // Scan top-level declared[] rows per rook.gh2.inspection/2
+                if (rootEl.TryGetProperty("declared", out var declaredEl) && declaredEl.ValueKind == JsonValueKind.Array)
+                {
+                    var consumerDir = Path.GetDirectoryName(currentPath);
+                    var predictionCtx = !string.IsNullOrWhiteSpace(consumerDir)
+                        ? PredictionContext.File(consumerDir)
+                        : PredictionContext.NoPath;
+
+                    foreach (var row in declaredEl.EnumerateArray())
+                    {
+                        var docPath = row.TryGetProperty("doc", out var dpEl) ? dpEl.GetString() ?? "/" : "/";
+                        var isInnerDoc = docPath != "/";
+                        var rowCtx = isInnerDoc ? PredictionContext.InnerDocument : predictionCtx;
+                        var kind = row.TryGetProperty("kind", out var kEl) ? kEl.GetString() ?? "" : "";
+                        var typeIdStr = row.TryGetProperty("type_id", out var tidEl) ? tidEl.GetString() : null;
+                        var meta = Guid.TryParse(typeIdStr, out var tidGuid) ? resolveTypeMetadata?.Invoke(tidGuid) : null;
+
+                        if (string.Equals(kind, "listen", StringComparison.OrdinalIgnoreCase))
+                        {
+                            InspectListenDeclaredRow(
+                                row, currentPath, rowCtx, meta?.DisplayName, typeIdStr,
+                                roots, out var err, queue, declaredDeps, n1Slots);
+                            if (err != null)
+                            {
+                                return err;
+                            }
+                        }
+                        else if (string.Equals(kind, "shout", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var sp = row.TryGetProperty("stream_path", out var spEl) && spEl.ValueKind == JsonValueKind.String
+                                ? spEl.GetString()
+                                : null;
+                            if (!string.IsNullOrWhiteSpace(sp))
+                            {
+                                declaredDeps.Add($"shout: '{sp}'");
+                                var resolvedShout = ResolveSimpleCandidate(consumerDir, sp);
+                                if (!string.IsNullOrWhiteSpace(resolvedShout))
+                                {
+                                    var writeCheck = CheckPathAgainstPolicy(resolvedShout, forWrite: true, roots);
+                                    if (!writeCheck.Allowed)
+                                    {
+                                        return Fail(
+                                            writeCheck.ErrorCode!,
+                                            writeCheck.Message!,
+                                            "Choose a Shout output path outside Rook's internal directory and inside trusted roots.");
+                                    }
+                                }
+                            }
+                        }
+                        else if (string.Equals(kind, "data_to_file", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var fp = row.TryGetProperty("file_path", out var fpEl) && fpEl.ValueKind == JsonValueKind.String
+                                ? fpEl.GetString()
+                                : null;
+                            if (!string.IsNullOrWhiteSpace(fp))
+                            {
+                                declaredDeps.Add($"data_to_file: '{fp}'");
+                                var resolvedTarget = ResolveSimpleCandidate(consumerDir, fp);
+                                if (!string.IsNullOrWhiteSpace(resolvedTarget))
+                                {
+                                    var writeCheck = CheckPathAgainstPolicy(resolvedTarget, forWrite: true, roots);
+                                    if (!writeCheck.Allowed)
+                                    {
+                                        return Fail(
+                                            writeCheck.ErrorCode!,
+                                            writeCheck.Message!,
+                                            "Choose a DataToFile output path outside Rook's internal directory and inside trusted roots.");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            return new PreOpenCheckOutcome(
+                Allowed: true,
+                ErrorCode: null,
+                Message: null,
+                NextAction: null,
+                CanonicalPath: rootCanonicalPath,
+                ContentSha256: rootSha256,
+                CustodyMode: pathCheck.CustodyMode,
+                VisitedFiles: visitedFiles,
+                N1Slots: n1Slots,
+                DeclaredDependencies: declaredDeps,
+                Scripts: scripts.Distinct().ToList(),
+                ThirdPartyTypes: thirdParty.Distinct().ToList(),
+                AiComponents: aiComponents.Distinct().ToList());
+        }
+
+        private void InspectListenDeclaredRow(
+            JsonElement row,
+            string currentPath,
+            PredictionContext rowCtx,
+            string? displayName,
+            string? typeIdStr,
+            TrustedRootsSnapshot roots,
+            out PreOpenCheckOutcome? errorOutcome,
+            Queue<string> queue,
+            List<string> declaredDeps,
+            List<N1SlotDiagnostic> n1Slots)
+        {
+            errorOutcome = null;
+            if (!row.TryGetProperty("slots", out var slotsEl) || slotsEl.ValueKind != JsonValueKind.Array)
+            {
+                return;
+            }
+
+            var activeSlot = row.TryGetProperty("active_slot", out var actEl) && actEl.TryGetInt32(out var aIdx)
+                ? aIdx
+                : -1;
+
+            foreach (var slotEl in slotsEl.EnumerateArray())
+            {
+                var slotIdx = slotEl.TryGetProperty("slot", out var idxEl) && idxEl.TryGetInt32(out var si) ? si : -1;
+                var relStored = ParseStoredPath(slotEl, "relative");
+                var absStored = ParseStoredPath(slotEl, "absolute");
+                if (relStored == null && absStored == null)
+                {
+                    continue;
+                }
+
+                var listenSlot = new ListenSlot(absStored, relStored);
+                var materialized = ProviderPrediction.Materialize(listenSlot, rowCtx);
+                var relPath = materialized.Relative;
+                var absPath = materialized.Absolute;
+
+                declaredDeps.Add($"listen[{slotIdx}]: rel='{relPath ?? ""}' abs='{absPath ?? ""}' active={slotIdx == activeSlot}");
+
+                var relExists = !string.IsNullOrWhiteSpace(relPath) && File.Exists(relPath);
+                var absExists = !string.IsNullOrWhiteSpace(absPath) && File.Exists(absPath);
+
+                // Capability-First D1: admit N1 missing-relative slots with valid Absolute target,
+                // recording diagnostic info cleanly without blocking open.
+                if (!string.IsNullOrWhiteSpace(relPath) && !relExists && absExists)
+                {
+                    var containedAbs = CheckPathAgainstPolicy(absPath!, forWrite: false, roots).Allowed;
+                    n1Slots.Add(new N1SlotDiagnostic(
+                        currentPath,
+                        displayName,
+                        typeIdStr,
+                        slotIdx,
+                        relPath,
+                        absPath!,
+                        containedAbs,
+                        N1MissingRelative: true));
+                }
+
+                var prediction = ProviderPrediction.Predict(listenSlot, rowCtx, File.Exists);
+                var chosen = prediction.Candidate;
+                if (string.IsNullOrWhiteSpace(chosen))
+                {
+                    continue;
+                }
+
+                var depCheck = CheckPathAgainstPolicy(chosen, forWrite: false, roots);
+                if (!depCheck.Allowed)
+                {
+                    errorOutcome = Fail(
+                        depCheck.ErrorCode!,
+                        depCheck.Message!,
+                        "Move provider inside configured trusted root or update trusted-roots.json.");
+                    return;
+                }
+
+                var chosenExt = Path.GetExtension(chosen);
+                if (string.Equals(chosenExt, ".gh", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(chosenExt, ".ghx", StringComparison.OrdinalIgnoreCase))
+                {
+                    errorOutcome = Fail(
+                        "unsupported_provider_format",
+                        $"Listen dependency '{chosen}' uses legacy GH1 format (.gh/.ghx).",
+                        "Convert the dependency to .ghz before opening in GH2.");
+                    return;
+                }
+
+                if (string.Equals(chosenExt, ".ghz", StringComparison.OrdinalIgnoreCase))
+                {
+                    queue.Enqueue(chosen);
+                }
+            }
+        }
+
+        private static StoredPath? ParseStoredPath(JsonElement slotEl, string propertyName)
+        {
+            if (!slotEl.TryGetProperty(propertyName, out var formEl) || formEl.ValueKind != JsonValueKind.Object)
+            {
+                return null;
+            }
+
+            var folders = new List<string>();
+            if (formEl.TryGetProperty("folders", out var fEl) && fEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in fEl.EnumerateArray())
+                {
+                    if (item.ValueKind == JsonValueKind.String && item.GetString() is string s)
+                    {
+                        folders.Add(s);
+                    }
+                }
+            }
+
+            var file = formEl.TryGetProperty("file", out var fileEl) && fileEl.ValueKind == JsonValueKind.String
+                ? fileEl.GetString() ?? ""
+                : "";
+            var ext = formEl.TryGetProperty("extension", out var extEl) && extEl.ValueKind == JsonValueKind.String
+                ? extEl.GetString() ?? ""
+                : "";
+
+            return new StoredPath(folders.ToArray(), file, ext);
+        }
+
+        private static long ComputeExpandedWork(JsonElement rootEl)
+        {
+            if (!rootEl.TryGetProperty("work", out var workEl) || workEl.ValueKind != JsonValueKind.Object)
+            {
+                return 0L;
+            }
+
+            if (!workEl.TryGetProperty("expanded", out var expEl) || expEl.ValueKind != JsonValueKind.Object)
+            {
+                return 0L;
+            }
+
+            long work = 0;
+            if (expEl.TryGetProperty("nodes", out var nEl) && nEl.TryGetInt64(out var nodes)) work += nodes;
+            if (expEl.TryGetProperty("elements", out var eEl) && eEl.TryGetInt64(out var elements)) work += elements;
+            if (expEl.TryGetProperty("items", out var iEl) && iEl.TryGetInt64(out var items)) work += items;
+            if (expEl.TryGetProperty("objects", out var oEl) && oEl.TryGetInt64(out var objects)) work += objects;
+            return work;
+        }
+
+        private static (string Code, string Message, string NextAction)? CheckManifests(
+            JsonElement rootEl,
+            IReadOnlyDictionary<Guid, LoadedPluginDescriptor> loadedPlugins)
+        {
+            if (!rootEl.TryGetProperty("manifests", out var mEl) || mEl.ValueKind != JsonValueKind.Object)
+            {
+                return null;
+            }
+
+            if (mEl.TryGetProperty("requirements", out var reqEl) && reqEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var entry in reqEl.EnumerateArray())
+                {
+                    var idStr = entry.TryGetProperty("id", out var idProp) ? idProp.GetString() : null;
+                    var name = entry.TryGetProperty("name", out var nmProp) ? nmProp.GetString() : idStr;
+                    var reqVer = entry.TryGetProperty("version", out var vProp) ? vProp.GetString() : null;
+                    if (!Guid.TryParse(idStr, out var pid))
+                    {
+                        continue;
+                    }
+
+                    if (!loadedPlugins.TryGetValue(pid, out var loaded))
+                    {
+                        return (
+                            "missing_required_plugin",
+                            $"Required GH2 plugin '{name}' ({pid}) is not loaded in Rhino 9.",
+                            "Install/load the required Grasshopper 2 plugin or check gh2_status.");
+                    }
+
+                    if (Version.TryParse(reqVer, out var minVer) &&
+                        Version.TryParse(loaded.Version, out var actualVer) &&
+                        actualVer.Major < minVer.Major)
+                    {
+                        return (
+                            "incompatible_plugin_version",
+                            $"Plugin '{name}' requires version >= {reqVer}, but loaded version is {loaded.Version}.",
+                            "Update the Grasshopper 2 plugin version in Rhino 9.");
+                    }
+                }
+            }
+            else if (mEl.TryGetProperty("plugins_txt", out var pEl) && pEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var entry in pEl.EnumerateArray())
+                {
+                    var idStr = entry.TryGetProperty("id", out var idProp) ? idProp.GetString() : null;
+                    var name = entry.TryGetProperty("name", out var nmProp) ? nmProp.GetString() : idStr;
+                    if (!Guid.TryParse(idStr, out var pid))
+                    {
+                        continue;
+                    }
+
+                    if (!loadedPlugins.TryGetValue(pid, out _))
+                    {
+                        return (
+                            "missing_required_plugin",
+                            $"Required legacy Plugins.txt entry '{name}' ({pid}) is not loaded in Rhino 9.",
+                            "Install/load the required Grasshopper 2 plugin or check gh2_status.");
+                    }
+                }
+            }
+
+            return null;
+        }
+
+        private static (bool Contained, string Reason) CheckAnyRoot(string path, IReadOnlyList<string> roots)
+        {
+            var lastReason = "outside";
+            foreach (var root in roots)
+            {
+                var res = Containment.IsContained(path, root);
+                if (res.Contained)
+                {
+                    return (true, res.Reason);
+                }
+                lastReason = res.Reason;
+            }
+            return (false, lastReason);
+        }
+
+        private static string? ResolveSimpleCandidate(string? consumerDir, string? raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                return null;
+            }
+
+            if (Path.IsPathRooted(raw))
+            {
+                return Path.GetFullPath(raw);
+            }
+
+            return !string.IsNullOrWhiteSpace(consumerDir) ? Path.GetFullPath(Path.Combine(consumerDir, raw)) : null;
+        }
+
+        private static string ResolveRealPath(string path)
+        {
+            try
+            {
+                var info = new FileInfo(path);
+                return info.LinkTarget != null
+                    ? Path.GetFullPath(info.ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? path)
+                    : info.FullName;
+            }
+            catch
+            {
+                return Path.GetFullPath(path);
+            }
+        }
+
+        private static string NormalizeDir(string dir)
+        {
+            var full = Path.GetFullPath(dir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            return full + Path.DirectorySeparatorChar;
+        }
+
+        private static string NormalizePathSafe(string path)
+        {
+            try
+            {
+                return Path.GetFullPath(path);
+            }
+            catch
+            {
+                return path;
+            }
+        }
+
+        private static PreOpenCheckOutcome Fail(string code, string msg, string nextAction) =>
+            new(
+                Allowed: false,
+                ErrorCode: code,
+                Message: msg,
+                NextAction: nextAction,
+                CanonicalPath: null,
+                ContentSha256: null,
+                CustodyMode: "untrusted",
+                VisitedFiles: Array.Empty<string>(),
+                N1Slots: Array.Empty<N1SlotDiagnostic>(),
+                DeclaredDependencies: Array.Empty<string>(),
+                Scripts: Array.Empty<string>(),
+                ThirdPartyTypes: Array.Empty<string>(),
+                AiComponents: Array.Empty<string>());
+    }
+}

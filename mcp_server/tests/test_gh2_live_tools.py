@@ -1,0 +1,195 @@
+"""MCP-layer tests for the 9 live Grasshopper 2 (Rhino 9+) tools."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from unittest.mock import AsyncMock
+
+import pytest
+
+from rook import bridge, mcp_tool_profiles, server, targeting
+
+LIVE_GH2_ROUTES = {
+    "gh2_status": ("/gh2/status", "POST"),
+    "gh2_document": ("/gh2/document", "POST"),
+    "gh2_library": ("/gh2/library", "POST"),
+    "gh2_snapshot": ("/gh2/snapshot", "POST"),
+    "gh2_inspect_output": ("/gh2/inspect-output", "POST"),
+    "gh2_errors": ("/gh2/errors", "POST"),
+    "gh2_edit": ("/gh2/edit", "POST"),
+    "gh2_undo": ("/gh2/undo", "POST"),
+    "gh2_create_script": ("/gh2/create-script", "POST"),
+}
+
+LIVE_GH2_READ_TOOLS = {
+    "gh2_status",
+    "gh2_library",
+    "gh2_snapshot",
+    "gh2_inspect_output",
+    "gh2_errors",
+}
+
+LIVE_GH2_MUTATE_TOOLS = {
+    "gh2_document",
+    "gh2_edit",
+    "gh2_undo",
+    "gh2_create_script",
+}
+
+SAMPLE_ARGS = {
+    "gh2_status": {"operation_id": "op-1"},
+    "gh2_document": {"action": "new"},
+    "gh2_library": {"query": "slider", "max_bytes": 32768},
+    "gh2_snapshot": {"doc_identity": "11111111-1111-1111-1111-111111111111"},
+    "gh2_inspect_output": {"object_id": "22222222-2222-2222-2222-222222222222", "param_name_or_index": 1},
+    "gh2_errors": {"severity": "error"},
+    "gh2_edit": {
+        "doc_identity": "11111111-1111-1111-1111-111111111111",
+        "expected_epoch": 1,
+        "ops": [{"op": "move", "object_id": "22222222-2222-2222-2222-222222222222", "x": 10, "y": 20}],
+        "timeout_ms": 45000,
+    },
+    "gh2_undo": {
+        "doc_identity": "11111111-1111-1111-1111-111111111111",
+        "expected_epoch": 2,
+        "direction": "undo",
+    },
+    "gh2_create_script": {
+        "doc_identity": "11111111-1111-1111-1111-111111111111",
+        "expected_epoch": 2,
+        "title": "Adder",
+        "body": "Sum = Convert.ToDouble(A) + Convert.ToDouble(B);",
+        "inputs": [{"name": "A", "access": "item"}, {"name": "B", "access": "item"}],
+        "outputs": [{"name": "Sum", "access": "item"}],
+    },
+}
+
+
+def _rhino9_instance(port: int = 64216, pid: int = 26740) -> dict:
+    return {
+        "host": "127.0.0.1",
+        "port": port,
+        "processId": pid,
+        "pluginType": "native",
+        "rhinoMajorVersion": 9,
+        "rhinoVersion": "9.1",
+        "capabilities": {
+            "hostGenerationId": "gen-r9-test",
+            "rhinoMajorVersion": 9,
+            "rhinoVersion": "9.1",
+        },
+    }
+
+
+def _rhino8_instance(port: int = 19876, pid: int = 18000) -> dict:
+    return {
+        "host": "127.0.0.1",
+        "port": port,
+        "processId": pid,
+        "pluginType": "native",
+        "capabilities": {
+            "hostGenerationId": "gen-r8-legacy",
+        },
+    }
+
+
+def test_live_gh2_tool_policies_and_profiles(monkeypatch):
+    monkeypatch.setenv("ROOK_MCP_TOOL_PROFILE", "full")
+    full_names = {t.name for t in asyncio.run(server.list_tools())}
+    assert set(LIVE_GH2_ROUTES) <= full_names
+
+    assert LIVE_GH2_READ_TOOLS <= mcp_tool_profiles.PUBLIC_READONLY_TOOL_NAMES
+    assert LIVE_GH2_MUTATE_TOOLS.isdisjoint(mcp_tool_profiles.PUBLIC_READONLY_TOOL_NAMES)
+
+    for name in LIVE_GH2_READ_TOOLS:
+        pol = targeting.policy_for_tool(name)
+        assert (pol.requires_rhino, pol.risk) == (True, "read")
+
+    for name in LIVE_GH2_MUTATE_TOOLS:
+        pol = targeting.policy_for_tool(name)
+        assert (pol.requires_rhino, pol.risk) == (True, "mutate")
+
+
+def test_create_script_description_states_body_inside_runscript(monkeypatch):
+    monkeypatch.setenv("ROOK_MCP_TOOL_PROFILE", "full")
+    tools = {t.name: t for t in asyncio.run(server.list_tools())}
+    desc = tools["gh2_create_script"].description
+    assert "RunScript" in desc
+    assert "access='item'" in desc
+
+
+def test_readonly_blocks_all_4_mutators_direct_and_gateway(monkeypatch):
+    monkeypatch.setenv("ROOK_MCP_TOOL_PROFILE", "readonly")
+    monkeypatch.setattr(targeting, "discover_instances", lambda: [_rhino9_instance()])
+    monkeypatch.setattr(bridge, "discover_instances", lambda: [_rhino9_instance()])
+    mock_call = AsyncMock(return_value={"success": True, "data": {}})
+    monkeypatch.setattr(server, "call_rhino", mock_call)
+
+    for name in LIVE_GH2_MUTATE_TOOLS:
+        res_direct = asyncio.run(server.call_tool(name, dict(SAMPLE_ARGS[name])))
+        assert res_direct[0].text.startswith("Error: ")
+        payload_direct = json.loads(res_direct[0].text[len("Error: "):])
+        assert payload_direct["code"] == "tool_profile_blocked"
+
+        res_gw = asyncio.run(server.call_tool("rook_tools_call", {"name": name, "arguments": dict(SAMPLE_ARGS[name])}))
+        assert res_gw[0].text.startswith("Error: ")
+        payload_gw = json.loads(res_gw[0].text[len("Error: "):])
+        assert payload_gw["code"] == "tool_profile_blocked"
+
+    mock_call.assert_not_called()
+
+
+def test_rhino8_target_refused_before_http_dispatch(monkeypatch):
+    monkeypatch.setenv("ROOK_MCP_TOOL_PROFILE", "full")
+    inst8 = _rhino8_instance()
+    monkeypatch.setattr(targeting, "discover_instances", lambda: [inst8])
+    monkeypatch.setattr(bridge, "discover_instances", lambda: [inst8])
+    mock_call = AsyncMock(return_value={"success": True, "data": {}})
+    monkeypatch.setattr(server, "call_rhino", mock_call)
+
+    res = asyncio.run(server.call_tool("gh2_status", {}))
+    assert res[0].text.startswith("Error: ")
+    payload = json.loads(res[0].text[len("Error: "):])
+    assert payload["error"] == "gh2_requires_rhino_9"
+    mock_call.assert_not_called()
+
+
+def test_all_9_tools_dispatch_to_rhino9_and_lean_gateway(monkeypatch):
+    monkeypatch.setenv("ROOK_MCP_TOOL_PROFILE", "full")
+    inst9 = _rhino9_instance()
+    monkeypatch.setattr(targeting, "discover_instances", lambda: [inst9])
+    monkeypatch.setattr(bridge, "discover_instances", lambda: [inst9])
+
+    calls: list[tuple] = []
+
+    async def fake_call_rhino(endpoint, method="GET", data=None, port=None, timeout=None, **_kwargs):
+        calls.append((endpoint, method, data, port, timeout))
+        return {"success": True, "data": {"endpoint": endpoint, "ok": True}}
+
+    monkeypatch.setattr(server, "call_rhino", fake_call_rhino)
+
+    for tool_name, (expected_ep, expected_method) in LIVE_GH2_ROUTES.items():
+        calls.clear()
+        res = asyncio.run(server.call_tool(tool_name, dict(SAMPLE_ARGS[tool_name])))
+        body = json.loads(res[0].text)
+        assert body["endpoint"] == expected_ep
+        assert len(calls) == 1
+        ep, meth, payload, _port, timeout = calls[0]
+        assert (ep, meth) == (expected_ep, expected_method)
+        assert payload["host_generation_id"] == "gen-r9-test"
+        if tool_name == "gh2_edit":
+            assert timeout == pytest.approx(60.0)
+
+    # Also verify lean profile gateway discovery & call works
+    monkeypatch.setenv("ROOK_MCP_TOOL_PROFILE", "lean")
+    server._reset_capability_index_cache()
+    search_res = asyncio.run(server.call_tool("rook_tools_search", {"query": "gh2_inspect_output"}))
+    search_data = json.loads(search_res[0].text)
+    assert any(item["name"] == "gh2_inspect_output" for item in search_data)
+
+    calls.clear()
+    gw_res = asyncio.run(server.call_tool("rook_tools_call", {"name": "gh2_library", "arguments": {"query": "line"}}))
+    gw_data = json.loads(gw_res[0].text)
+    assert gw_data["endpoint"] == "/gh2/library"
+    assert calls[0][2]["query"] == "line"

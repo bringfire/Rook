@@ -16,6 +16,7 @@
 #include "Threading/MainThreadDispatcher.h"
 
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -207,6 +208,61 @@ struct ProxyDiagnosticContext
 
 std::mutex g_ghBridgeMutex;
 GhBridgeRegistration g_ghBridgeRegistration;
+
+constexpr uint32_t kGh2BridgeAbiVersion = 1;
+constexpr size_t kGh2MaxRequestBytes = 2u * 1024u * 1024u;
+
+// Exact x64 ABI layout: offset 0 = struct_size (4B), offset 4 = version (4B),
+// offset 8 = gh2_dispatch (8B), total = 16B.
+struct Gh2BridgeRegistration
+{
+    uint32_t struct_size = sizeof(Gh2BridgeRegistration);
+    uint32_t version = kGh2BridgeAbiVersion;
+    GhBridgeCallbackFn gh2_dispatch = nullptr;
+};
+static_assert(sizeof(Gh2BridgeRegistration) == 16, "x64 Gh2BridgeRegistration size mismatch");
+
+std::mutex g_gh2BridgeMutex;
+std::condition_variable g_gh2BridgeDrainCv;
+Gh2BridgeRegistration g_gh2BridgeRegistration;
+int g_gh2InFlight = 0;
+
+class Gh2InFlightScope
+{
+public:
+    Gh2InFlightScope()
+    {
+        std::lock_guard<std::mutex> lock(g_gh2BridgeMutex);
+        if (g_gh2BridgeRegistration.version == kGh2BridgeAbiVersion
+            && g_gh2BridgeRegistration.gh2_dispatch != nullptr)
+        {
+            m_callback = g_gh2BridgeRegistration.gh2_dispatch;
+            ++g_gh2InFlight;
+        }
+    }
+
+    ~Gh2InFlightScope()
+    {
+        if (m_callback != nullptr)
+        {
+            std::lock_guard<std::mutex> lock(g_gh2BridgeMutex);
+            --g_gh2InFlight;
+            if (g_gh2InFlight <= 0)
+            {
+                g_gh2InFlight = 0;
+                g_gh2BridgeDrainCv.notify_all();
+            }
+        }
+    }
+
+    Gh2InFlightScope(const Gh2InFlightScope&) = delete;
+    Gh2InFlightScope& operator=(const Gh2InFlightScope&) = delete;
+
+    GhBridgeCallbackFn Callback() const noexcept { return m_callback; }
+
+private:
+    GhBridgeCallbackFn m_callback = nullptr;
+};
 
 void ProxyManagedRequest(
     const httplib::Request& req,
@@ -925,9 +981,58 @@ extern "C" __declspec(dllexport) void __stdcall RookClearGhBridge()
     CRookServer::Instance().RefreshDiscoveryFile();
 }
 
+extern "C" __declspec(dllexport) int __stdcall RookRegisterGh2Bridge(const Gh2BridgeRegistration* registration)
+{
+    const bool registrationIsNull = registration == nullptr;
+    const int validation = Rook::Handlers::Detail::ValidateGhBridgeRegistration(
+        registrationIsNull,
+        registrationIsNull ? 0 : registration->version,
+        registrationIsNull ? 0 : registration->struct_size,
+        kGh2BridgeAbiVersion,
+        static_cast<uint32_t>(sizeof(Gh2BridgeRegistration)));
+    if (validation != 0)
+        return validation;
+
+    if (registration->gh2_dispatch == nullptr)
+        return 4;
+
+    {
+        std::lock_guard<std::mutex> lock(g_gh2BridgeMutex);
+        g_gh2BridgeRegistration = *registration;
+    }
+    CRookServer::Instance().RefreshDiscoveryFile();
+    return 0;
+}
+
+extern "C" __declspec(dllexport) void __stdcall RookClearGh2Bridge()
+{
+    {
+        std::unique_lock<std::mutex> lock(g_gh2BridgeMutex);
+        g_gh2BridgeRegistration = Gh2BridgeRegistration{};
+        g_gh2BridgeDrainCv.wait_for(
+            lock,
+            std::chrono::seconds(5),
+            []() { return g_gh2InFlight == 0; });
+    }
+    CRookServer::Instance().RefreshDiscoveryFile();
+}
+
+void ClearGh2BridgeRegistration()
+{
+    RookClearGh2Bridge();
+}
+
+bool IsGh2BridgeRegistered()
+{
+    std::lock_guard<std::mutex> lock(g_gh2BridgeMutex);
+    return g_gh2BridgeRegistration.version == kGh2BridgeAbiVersion
+        && g_gh2BridgeRegistration.gh2_dispatch != nullptr;
+}
+
 void ClearGrasshopperBridgeRegistration()
 {
     RookClearGhBridge();
+    RookClearGh2Bridge();
 }
 
 bool HasGrasshopperBridgeRegistration()
@@ -2333,6 +2438,236 @@ void HandleManagedBlockTransformObject(const httplib::Request& req, httplib::Res
         registration.block_transform_object,
         true,
         &diagnosticContext);
+}
+
+namespace {
+
+void SendGh2DispatchError(
+    httplib::Response& res,
+    const std::string& op,
+    int status,
+    const std::string& errorCode,
+    const std::string& message,
+    const std::string& nextAction)
+{
+    nlohmann::json data;
+    data["error"] = errorCode;
+    data["message"] = message;
+    data["changed"] = false;
+    data["nextAction"] = nextAction;
+
+    nlohmann::json envelope;
+    envelope["success"] = false;
+    envelope["data"] = data;
+
+    res.status = status;
+    res.set_content(envelope.dump(), "application/json");
+    res.set_header("X-Rook-Gh2-Op", op);
+}
+
+bool ParseGh2PostBody(
+    const httplib::Request& req,
+    httplib::Response& res,
+    const std::string& op,
+    nlohmann::json& body)
+{
+    if (req.body.size() > kGh2MaxRequestBytes)
+    {
+        SendGh2DispatchError(
+            res,
+            op,
+            413,
+            "request_body_too_large",
+            "GH2 request body exceeds 2 MiB limit.",
+            "Reduce request payload or split batch operations.");
+        return false;
+    }
+
+    if (req.body.empty())
+    {
+        body = nlohmann::json::object();
+        res.set_header("X-Rook-Gh2-Op", op);
+        return true;
+    }
+
+    try
+    {
+        body = nlohmann::json::parse(req.body);
+    }
+    catch (const std::exception& ex)
+    {
+        SendGh2DispatchError(
+            res,
+            op,
+            400,
+            "invalid_request_json",
+            std::string("Invalid JSON body for /gh2/") + op + ": " + ex.what(),
+            "Send a valid JSON object matching the route schema.");
+        return false;
+    }
+
+    if (!body.is_object())
+    {
+        SendGh2DispatchError(
+            res,
+            op,
+            400,
+            "invalid_request_json",
+            std::string("Invalid JSON body for /gh2/") + op + ": expected a JSON object.",
+            "Wrap request arguments in a JSON object.");
+        return false;
+    }
+
+    res.set_header("X-Rook-Gh2-Op", op);
+    return true;
+}
+
+void ForwardGh2Dispatch(
+    httplib::Response& res,
+    const std::string& op,
+    nlohmann::json body)
+{
+    const int rhinoMajor = RhinoApp().ExeVersion();
+    if (rhinoMajor > 0 && rhinoMajor < 9)
+    {
+        SendGh2DispatchError(
+            res,
+            op,
+            400,
+            "requires_rhino_9",
+            "Grasshopper 2 routes require Rhino 9 or newer.",
+            "Call rhino_sessions to select a Rhino 9 session.");
+        return;
+    }
+
+    body["op"] = op;
+    const std::string requestPayload = body.dump();
+    if (requestPayload.size() > kGh2MaxRequestBytes)
+    {
+        SendGh2DispatchError(
+            res,
+            op,
+            413,
+            "request_body_too_large",
+            "GH2 serialized request payload exceeds 2 MiB limit.",
+            "Reduce request payload or split batch operations.");
+        return;
+    }
+
+    Gh2InFlightScope scope;
+    if (scope.Callback() == nullptr)
+    {
+        SendGh2DispatchError(
+            res,
+            op,
+            503,
+            "gh2_bridge_not_registered",
+            "GH2 managed bridge callback is not registered.",
+            "Call GET /capabilities or check that Rook.Gh2.dll loaded on Rhino 9 net8.0.");
+        return;
+    }
+
+    std::string responseJson;
+    int statusCode = 0;
+    std::string error;
+    const auto invokeResult = TryInvokeRegisteredCallbackWithBody(
+        scope.Callback(),
+        requestPayload,
+        responseJson,
+        statusCode,
+        error);
+
+    if (invokeResult == BridgeInvokeResult::Completed)
+    {
+        res.status = statusCode;
+        res.set_content(responseJson, "application/json");
+        res.set_header("X-Rook-Gh2-Op", op);
+        return;
+    }
+
+    SendGh2DispatchError(
+        res,
+        op,
+        500,
+        "internal_error",
+        error.empty() ? "GH2 bridge callback failed." : error,
+        "Call gh2_status to inspect bridge and runtime state.");
+}
+
+} // namespace
+
+void HandleGh2Status(const httplib::Request& req, httplib::Response& res)
+{
+    nlohmann::json body = nlohmann::json::object();
+    if (req.method == "POST")
+    {
+        if (!ParseGh2PostBody(req, res, "status", body))
+            return;
+    }
+    else
+    {
+        if (req.has_param("operation_id"))
+            body["operation_id"] = req.get_param_value("operation_id");
+        if (req.has_param("doc_identity"))
+            body["doc_identity"] = req.get_param_value("doc_identity");
+    }
+    ForwardGh2Dispatch(res, "status", body);
+}
+
+void HandleGh2Document(const httplib::Request& req, httplib::Response& res)
+{
+    nlohmann::json body;
+    if (ParseGh2PostBody(req, res, "document", body))
+        ForwardGh2Dispatch(res, "document", body);
+}
+
+void HandleGh2Library(const httplib::Request& req, httplib::Response& res)
+{
+    nlohmann::json body;
+    if (ParseGh2PostBody(req, res, "library", body))
+        ForwardGh2Dispatch(res, "library", body);
+}
+
+void HandleGh2Snapshot(const httplib::Request& req, httplib::Response& res)
+{
+    nlohmann::json body;
+    if (ParseGh2PostBody(req, res, "snapshot", body))
+        ForwardGh2Dispatch(res, "snapshot", body);
+}
+
+void HandleGh2InspectOutput(const httplib::Request& req, httplib::Response& res)
+{
+    nlohmann::json body;
+    if (ParseGh2PostBody(req, res, "inspect_output", body))
+        ForwardGh2Dispatch(res, "inspect_output", body);
+}
+
+void HandleGh2Errors(const httplib::Request& req, httplib::Response& res)
+{
+    nlohmann::json body;
+    if (ParseGh2PostBody(req, res, "errors", body))
+        ForwardGh2Dispatch(res, "errors", body);
+}
+
+void HandleGh2Edit(const httplib::Request& req, httplib::Response& res)
+{
+    nlohmann::json body;
+    if (ParseGh2PostBody(req, res, "edit", body))
+        ForwardGh2Dispatch(res, "edit", body);
+}
+
+void HandleGh2Undo(const httplib::Request& req, httplib::Response& res)
+{
+    nlohmann::json body;
+    if (ParseGh2PostBody(req, res, "undo", body))
+        ForwardGh2Dispatch(res, "undo", body);
+}
+
+void HandleGh2CreateScript(const httplib::Request& req, httplib::Response& res)
+{
+    nlohmann::json body;
+    if (ParseGh2PostBody(req, res, "create_script", body))
+        ForwardGh2Dispatch(res, "create_script", body);
 }
 
 } // namespace Handlers

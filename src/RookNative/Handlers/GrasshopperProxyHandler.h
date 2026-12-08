@@ -15,6 +15,8 @@ bool HasVisionDispatchRegistration();
 bool HasCanvasDirectorDispatchRegistration();
 bool HasBimDispatchRegistration();
 bool HasReconstructionDispatchRegistration();
+bool IsGh2BridgeRegistered();
+void ClearGh2BridgeRegistration();
 bool HasViewportCaptureTier3Registration();
 bool HasBlockDefinitionMutationRegistration();
 bool HasCanvasGraphProtocol();
@@ -107,6 +109,17 @@ void HandleBimExportElements(const httplib::Request& req, httplib::Response& res
 void HandleBimExportPreset(const httplib::Request& req, httplib::Response& res);
 void HandleBimRunTransaction(const httplib::Request& req, httplib::Response& res);
 void HandleBimTransactionReceipt(const httplib::Request& req, httplib::Response& res);
+
+// GH2 bridge routes (Rhino 9+ isolated net8.0 dispatch, ABI v1)
+void HandleGh2Status(const httplib::Request& req, httplib::Response& res);
+void HandleGh2Document(const httplib::Request& req, httplib::Response& res);
+void HandleGh2Library(const httplib::Request& req, httplib::Response& res);
+void HandleGh2Snapshot(const httplib::Request& req, httplib::Response& res);
+void HandleGh2InspectOutput(const httplib::Request& req, httplib::Response& res);
+void HandleGh2Errors(const httplib::Request& req, httplib::Response& res);
+void HandleGh2Edit(const httplib::Request& req, httplib::Response& res);
+void HandleGh2Undo(const httplib::Request& req, httplib::Response& res);
+void HandleGh2CreateScript(const httplib::Request& req, httplib::Response& res);
 void HandleManagedUvPlanar(const httplib::Request& req, httplib::Response& res);
 void HandleManagedGameExportPrepare(const httplib::Request& req, httplib::Response& res);
 void ProxyManagedCompanionRequest(

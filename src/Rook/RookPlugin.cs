@@ -453,6 +453,10 @@ namespace Rook
 
             var nativeBridgeRegistered = NativeGhBridgeRegistrar.TryRegister();
             _bridgeRegistered = nativeBridgeRegistered;
+            if (nativeBridgeRegistered)
+            {
+                NativeGh2BridgeLoader.TryRegister();
+            }
             TraceStartup($"Deferred startup bridgeRegistered={nativeBridgeRegistered} bridgeRetryCount={_bridgeRetryCount}");
             if (!nativeBridgeRegistered)
             {
@@ -550,6 +554,15 @@ namespace Rook
             // (e.g., ABI-bridge cleanup throws) MUST NOT skip chat
             // shutdown, video dispose, or base.OnShutdown — those are
             // independent contracts that all need to fire.
+            try
+            {
+                NativeGh2BridgeLoader.ClearRegistration();
+            }
+            catch (Exception ex)
+            {
+                TraceStartup($"Native GH2 bridge clear failed: {ex.GetType().Name}: {ex.Message}");
+            }
+
             try
             {
                 NativeGhBridgeRegistrar.ClearRegistration();

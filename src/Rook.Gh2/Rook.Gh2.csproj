@@ -1,0 +1,54 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <Rhino9SystemDir Condition="'$(Rhino9SystemDir)' == ''">C:\Program Files\Rhino 9\System\netcore</Rhino9SystemDir>
+    <Rhino9RootDir Condition="'$(Rhino9RootDir)' == ''">C:\Program Files\Rhino 9\System</Rhino9RootDir>
+    <Rhino9Gh2Dir Condition="'$(Rhino9Gh2Dir)' == ''">C:\Program Files\Rhino 9\Plug-ins\Grasshopper2\net8.0</Rhino9Gh2Dir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\gh2\reader-cs\Rook.Gh2.Reader\Rook.Gh2.Reader.csproj" />
+    <ProjectReference Include="..\..\gh2\support-cs\Rook.Gh2.Support\Rook.Gh2.Support.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="RhinoCommon">
+      <HintPath>$(Rhino9SystemDir)\RhinoCommon.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Rhino.UI">
+      <HintPath>$(Rhino9SystemDir)\Rhino.UI.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Eto">
+      <HintPath>$(Rhino9RootDir)\Eto.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Grasshopper2">
+      <HintPath>$(Rhino9Gh2Dir)\Grasshopper2.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="GrasshopperIO">
+      <HintPath>$(Rhino9Gh2Dir)\GrasshopperIO.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="..\..\gh2\contracts\examined-types-table.json"
+          Link="gh2-contracts\examined-types-table.json"
+          CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\gh2\contracts\limits.json"
+          Link="gh2-contracts\limits.json"
+          CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\gh2\contracts\refusal-codes.json"
+          Link="gh2-contracts\refusal-codes.json"
+          CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

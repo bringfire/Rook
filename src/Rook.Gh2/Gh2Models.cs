@@ -1,0 +1,262 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Rook.Gh2
+{
+    public static class Gh2Json
+    {
+        public static readonly JsonSerializerOptions Options = new()
+        {
+            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+            DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+            WriteIndented = false,
+        };
+
+        public static string Serialize<T>(T value) => JsonSerializer.Serialize(value, Options);
+
+        public static int Utf8ByteCount(string value) => Encoding.UTF8.GetByteCount(value);
+
+        public static string ComputeSha256Hex(string value)
+        {
+            var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(value));
+            return Convert.ToHexString(bytes).ToLowerInvariant();
+        }
+    }
+
+    public sealed record Gh2Result(int StatusCode, string ResponseJson);
+
+    public sealed record Gh2ErrorPayload(
+        string Error,
+        string Message,
+        bool Changed,
+        string NextAction,
+        string? OperationId = null,
+        object? Details = null);
+
+    public static class Gh2Responses
+    {
+        public const int DefaultMaxBytes = 262_144;
+        public const int MinMaxBytes = 4_096;
+        public const int MaxAllowedBytes = 900_000;
+        public const int DefaultTimeoutMs = 30_000;
+        public const int MinTimeoutMs = 100;
+        public const int MaxTimeoutMs = 105_000;
+
+        public static int NormalizeMaxBytes(int? requested, int nativeCapacityBytes)
+        {
+            var cap = Math.Min(MaxAllowedBytes, nativeCapacityBytes > 0 ? nativeCapacityBytes : MaxAllowedBytes);
+            var target = requested ?? DefaultMaxBytes;
+            if (target < MinMaxBytes) target = MinMaxBytes;
+            if (target > cap) target = cap;
+            return target;
+        }
+
+        public static int NormalizeTimeoutMs(int? requested)
+        {
+            var target = requested ?? DefaultTimeoutMs;
+            if (target < MinTimeoutMs) target = MinTimeoutMs;
+            if (target > MaxTimeoutMs) target = MaxTimeoutMs;
+            return target;
+        }
+
+        public static Gh2Result Ok(object data, int statusCode = 200)
+        {
+            var envelope = new { success = true, data };
+            return new Gh2Result(statusCode, Gh2Json.Serialize(envelope));
+        }
+
+        public static Gh2Result Error(
+            int statusCode,
+            string errorCode,
+            string message,
+            string nextAction,
+            bool changed = false,
+            string? operationId = null,
+            object? details = null)
+        {
+            var payload = new Gh2ErrorPayload(errorCode, message, changed, nextAction, operationId, details);
+            var envelope = new { success = false, data = payload };
+            return new Gh2Result(statusCode, Gh2Json.Serialize(envelope));
+        }
+
+        /// <summary>
+        /// Builds a cursor-paged JSON response where every serialized envelope (including
+        /// counts, nextCursor, and serializedUtf8Bytes) is strictly &lt;= maxBytes.
+        /// Returns 413 response_item_exceeds_byte_budget if the first item alone cannot fit.
+        /// </summary>
+        public static Gh2Result BuildPagedEnvelope<TItem>(
+            int maxBytes,
+            IReadOnlyList<TItem> items,
+            int startOffset,
+            string hostGenerationId,
+            string cursorKind,
+            string versionKey,
+            string filterHash,
+            Func<IReadOnlyList<TItem>, int, int, string?, int, Dictionary<string, object?>> buildData)
+        {
+            if (startOffset < 0 || startOffset > items.Count)
+            {
+                return Error(
+                    409,
+                    "stale_cursor",
+                    $"Cursor offset {startOffset} is out of range for {items.Count} item(s).",
+                    "Re-run the query without a cursor to start from offset 0.");
+            }
+
+            var included = new List<TItem>();
+            for (var i = startOffset; i < items.Count; i++)
+            {
+                var candidate = items[i];
+                included.Add(candidate);
+
+                var nextOffset = i + 1;
+                var nextCursor = nextOffset < items.Count
+                    ? Gh2Cursor.Encode(new Gh2CursorToken(hostGenerationId, cursorKind, versionKey, filterHash, nextOffset))
+                    : null;
+                var remaining = items.Count - nextOffset;
+
+                var candidateJson = MeasureEnvelope(buildData(included, remaining, included.Count, nextCursor, 0), buildData, included, remaining, nextCursor);
+                if (Gh2Json.Utf8ByteCount(candidateJson) > maxBytes)
+                {
+                    included.RemoveAt(included.Count - 1);
+                    if (included.Count == 0)
+                    {
+                        return Error(
+                            413,
+                            "response_item_exceeds_byte_budget",
+                            $"Single item at offset {i} exceeds max_bytes={maxBytes}.",
+                            $"Raise max_bytes up to {MaxAllowedBytes}, lower max_items_per_twig, or narrow filters/selectors.");
+                    }
+
+                    var finalNextOffset = startOffset + included.Count;
+                    var finalCursor = finalNextOffset < items.Count
+                        ? Gh2Cursor.Encode(new Gh2CursorToken(hostGenerationId, cursorKind, versionKey, filterHash, finalNextOffset))
+                        : null;
+                    var finalRemaining = items.Count - finalNextOffset;
+                    var finalJson = MeasureEnvelope(buildData(included, finalRemaining, included.Count, finalCursor, 0), buildData, included, finalRemaining, finalCursor);
+                    return new Gh2Result(200, finalJson);
+                }
+            }
+
+            var completeJson = MeasureEnvelope(buildData(included, 0, included.Count, null, 0), buildData, included, 0, null);
+            return new Gh2Result(200, completeJson);
+        }
+
+        private static string MeasureEnvelope<TItem>(
+            Dictionary<string, object?> _,
+            Func<IReadOnlyList<TItem>, int, int, string?, int, Dictionary<string, object?>> buildData,
+            IReadOnlyList<TItem> included,
+            int remaining,
+            string? nextCursor)
+        {
+            var pass1 = Gh2Json.Serialize(new { success = true, data = buildData(included, remaining, included.Count, nextCursor, 0) });
+            var len1 = Gh2Json.Utf8ByteCount(pass1);
+            var pass2 = Gh2Json.Serialize(new { success = true, data = buildData(included, remaining, included.Count, nextCursor, len1) });
+            var len2 = Gh2Json.Utf8ByteCount(pass2);
+            if (len2 == len1)
+            {
+                return pass2;
+            }
+            return Gh2Json.Serialize(new { success = true, data = buildData(included, remaining, included.Count, nextCursor, len2) });
+        }
+    }
+
+    public sealed record Gh2CursorToken(
+        string HostGenerationId,
+        string Kind,
+        string VersionKey,
+        string FilterHash,
+        int Offset);
+
+    public static class Gh2Cursor
+    {
+        public static string Encode(Gh2CursorToken token)
+        {
+            var json = Gh2Json.Serialize(token);
+            var bytes = Encoding.UTF8.GetBytes(json);
+            return Convert.ToBase64String(bytes)
+                .TrimEnd('=')
+                .Replace('+', '-')
+                .Replace('/', '_');
+        }
+
+        public static bool TryDecodeAndValidate(
+            string? cursor,
+            string expectedHostGenerationId,
+            string expectedKind,
+            string expectedVersionKey,
+            string expectedFilterHash,
+            out Gh2CursorToken? token,
+            out string? refusalReason)
+        {
+            token = null;
+            refusalReason = null;
+
+            if (string.IsNullOrWhiteSpace(cursor))
+            {
+                token = new Gh2CursorToken(expectedHostGenerationId, expectedKind, expectedVersionKey, expectedFilterHash, 0);
+                return true;
+            }
+
+            try
+            {
+                var padded = cursor.Replace('-', '+').Replace('_', '/');
+                switch (padded.Length % 4)
+                {
+                    case 2: padded += "=="; break;
+                    case 3: padded += "="; break;
+                }
+                var bytes = Convert.FromBase64String(padded);
+                var parsed = JsonSerializer.Deserialize<Gh2CursorToken>(bytes, Gh2Json.Options);
+                if (parsed == null)
+                {
+                    refusalReason = "Malformed cursor payload.";
+                    return false;
+                }
+
+                if (!string.Equals(parsed.HostGenerationId, expectedHostGenerationId, StringComparison.Ordinal))
+                {
+                    refusalReason = "Cursor was created on a different Rhino host generation.";
+                    return false;
+                }
+
+                if (!string.Equals(parsed.Kind, expectedKind, StringComparison.Ordinal))
+                {
+                    refusalReason = $"Cursor kind '{parsed.Kind}' does not match '{expectedKind}'.";
+                    return false;
+                }
+
+                if (!string.Equals(parsed.VersionKey, expectedVersionKey, StringComparison.Ordinal))
+                {
+                    refusalReason = "Document or catalogue state has changed since the cursor was issued.";
+                    return false;
+                }
+
+                if (!string.Equals(parsed.FilterHash, expectedFilterHash, StringComparison.Ordinal))
+                {
+                    refusalReason = "Query selectors or filters differ from the cursor's original query.";
+                    return false;
+                }
+
+                if (parsed.Offset < 0)
+                {
+                    refusalReason = "Cursor offset is negative.";
+                    return false;
+                }
+
+                token = parsed;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                refusalReason = $"Invalid cursor encoding: {ex.Message}";
+                return false;
+            }
+        }
+    }
+}

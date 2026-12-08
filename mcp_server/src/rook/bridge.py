@@ -1314,3 +1314,64 @@ async def call_rhino(
             # decode / body shape). NOT a bridge transport failure — preserve the
             # existing non-P2 behavior.
             return {"success": False, "data": str(e)}
+
+
+def check_gh2_host_preflight(
+    port: int | None = None,
+    process_id: int | None = None,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Validate that a discovered target instance supports Rhino 9+ GH2 before dispatching.
+
+    Returns ``(error_result, host_generation_id)``. When no discovered instance
+    matches (e.g., hermetic unit tests mocking ``call_rhino``), returns
+    ``(None, None)`` so the HTTP transport/mock test can run unimpeded.
+    """
+    resolved_port = port if port is not None else _RHINO_CONTEXT_PORT.get()
+    resolved_process_id = (
+        process_id if process_id is not None else _RHINO_CONTEXT_PROCESS_ID.get()
+    )
+    instances = discover_instances()
+    if not instances:
+        return None, None
+
+    selected = select_rhino_instance(
+        endpoint="/gh2/status",
+        port=resolved_port,
+        process_id=resolved_process_id,
+        instances=instances,
+    )
+    if selected is None:
+        return None, None
+
+    major, version = _normalize_rhino_version_fields(selected)
+    caps = selected.get("capabilities")
+    domains = caps.get("domains") if isinstance(caps, dict) else None
+    has_gh2_domain = isinstance(domains, list) and any(
+        isinstance(d, dict) and d.get("domainId") == "gh2.bridge" for d in domains
+    )
+    if (major is not None and major < 9) or (major is None and not has_gh2_domain):
+        return (
+            {
+                "success": False,
+                "data": {
+                    "error": "gh2_requires_rhino_9",
+                    "message": (
+                        f"Grasshopper 2 tools require Rhino 9 or newer "
+                        f"(targeted session reports Rhino {version})."
+                    ),
+                    "changed": False,
+                    "rhinoMajorVersion": major,
+                    "rhinoVersion": version,
+                    "nextAction": "Call rhino_sessions to target a Rhino 9 session.",
+                },
+            },
+            None,
+        )
+
+    host_gen = None
+    if isinstance(caps, dict):
+        host_gen = caps.get("hostGenerationId")
+    if not host_gen:
+        host_gen = selected.get("hostGenerationId")
+    return None, (str(host_gen) if host_gen else None)
+
