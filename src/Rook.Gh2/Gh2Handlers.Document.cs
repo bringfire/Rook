@@ -111,6 +111,72 @@ namespace Rook.Gh2
             });
         }
 
+        private Action<Gh2Result?, Exception?> MakeDocumentLateCompleteHandler(
+            Gh2OperationRecord opRecord,
+            string action,
+            Func<(bool Committed, Guid? DocId, long? Epoch)> stateReader)
+        {
+            return (lateRes, lateEx) =>
+            {
+                var (committed, lateDocId, lateEpoch) = stateReader();
+                if (lateDocId.HasValue)
+                {
+                    _ops.SetDocIdentity(opRecord.OperationId, lateDocId.Value);
+                }
+
+                if (lateEx != null || lateRes == null)
+                {
+                    _ops.Complete(opRecord.OperationId, "failed", committed, message: lateEx?.Message ?? $"Late UI document({action}) dispatch failed.",
+                        extra: new { action, docIdentity = lateDocId?.ToString("D"), epoch = lateEpoch });
+                }
+                else if (lateRes.StatusCode != 200)
+                {
+                    _ops.Complete(opRecord.OperationId, "failed", committed, message: $"Late UI document({action}) returned HTTP {lateRes.StatusCode}.",
+                        extra: new { action, docIdentity = lateDocId?.ToString("D"), epoch = lateEpoch });
+                }
+                else
+                {
+                    _ops.Complete(opRecord.OperationId, "completed", committed, "late_ui_settled",
+                        $"Late UI document({action}) finished after HTTP timeout; poll gh2_snapshot.",
+                        extra: new { action, docIdentity = lateDocId?.ToString("D"), epoch = lateEpoch });
+                }
+            };
+        }
+
+        private Gh2Result CompleteDocumentOp(
+            Gh2OperationRecord opRecord,
+            Gh2Result result,
+            bool committed,
+            string action,
+            Guid? docId,
+            long? epoch)
+        {
+            if (docId.HasValue)
+            {
+                _ops.SetDocIdentity(opRecord.OperationId, docId.Value);
+            }
+
+            if (result.StatusCode == 200)
+            {
+                _ops.Complete(
+                    opRecord.OperationId,
+                    "completed",
+                    committed,
+                    "settled",
+                    extra: new { action, docIdentity = docId?.ToString("D"), epoch });
+            }
+            else
+            {
+                _ops.Complete(
+                    opRecord.OperationId,
+                    "failed",
+                    committed,
+                    message: $"document({action}) failed with status {result.StatusCode}.",
+                    extra: new { action, docIdentity = docId?.ToString("D"), epoch });
+            }
+            return result;
+        }
+
         private Gh2Result HandleDocument(JsonElement req, string hostGen, int maxCapacityBytes, uint? expectedRhinoSerial)
         {
             var action = (GetString(req, "action") ?? "").Trim().ToLowerInvariant();
@@ -120,40 +186,67 @@ namespace Rook.Gh2
             {
                 case "new":
                 {
+                    if (!_ops.TryReserve("document:new", null, out var opRecord))
+                    {
+                        return Gh2Responses.Error(429, "too_many_active_operations", "Maximum concurrent GH2 operations reached.", "Poll gh2_status and retry shortly.");
+                    }
+
+                    int committedFlag = 0;
+                    Guid? createdDocGuid = null;
+                    long? createdEpoch = null;
                     try
                     {
-                        return _runtime.RunOnUiThreadTracked(() =>
+                        var res = _runtime.RunOnUiThreadTracked(() =>
                         {
                             var serErr = VerifyRhinoSerialOnUiThread(expectedRhinoSerial);
                             if (serErr != null) return serErr;
 
                             var doc = Document.NewInertDocument();
                             var rec = _runtime.EnsureTrackedOnUiThread(doc, rookCreatedUnsaved: true);
+                            createdDocGuid = doc.Identity;
+                            createdEpoch = rec.Epoch;
+                            Interlocked.Exchange(ref committedFlag, 1);
+
                             var serial = _runtime.GetActiveRhinoDocSerialOnUiThread();
                             var docIdStr = doc.Identity.ToString("D");
-                            return Gh2Responses.Ok(new
-                            {
-                                action = "new",
-                                docIdentity = docIdStr,
-                                epoch = rec.Epoch,
-                                changed = true,
-                                custodyMode = rec.LastKnownCustodyMode,
-                                filePath = (string?)null,
-                                trustedRootsStatus = roots.Status,
-                                k1SchemaVersion = 1,
-                                liveKey = BuildLiveKey(hostGen, serial, docIdStr, rec.Epoch),
-                                documentLocator = BuildDocumentLocator(null, null, rec.LastKnownCustodyMode),
-                            });
-                        }, onLateComplete: null);
+                            return BuildBudgetedCommittedReceipt(
+                                maxCapacityBytes,
+                                fullData: new
+                                {
+                                    action = "new",
+                                    docIdentity = docIdStr,
+                                    epoch = rec.Epoch,
+                                    operationId = opRecord!.OperationId,
+                                    changed = true,
+                                    custodyMode = rec.LastKnownCustodyMode,
+                                    filePath = (string?)null,
+                                    trustedRootsStatus = roots.Status,
+                                    k1SchemaVersion = 1,
+                                    liveKey = BuildLiveKey(hostGen, serial, docIdStr, rec.Epoch),
+                                    documentLocator = BuildDocumentLocator(null, null, rec.LastKnownCustodyMode),
+                                },
+                                compactDataFactory: () => new
+                                {
+                                    action = "new",
+                                    docIdentity = docIdStr,
+                                    epoch = rec.Epoch,
+                                    operationId = opRecord!.OperationId,
+                                    changed = true,
+                                    custodyMode = rec.LastKnownCustodyMode,
+                                    receiptTruncated = true,
+                                });
+                        }, onLateComplete: MakeDocumentLateCompleteHandler(opRecord!, action, () => (Volatile.Read(ref committedFlag) == 1, createdDocGuid, createdEpoch)));
+                        return CompleteDocumentOp(opRecord!, res, Volatile.Read(ref committedFlag) == 1, action, createdDocGuid, createdEpoch);
                     }
                     catch (UiDispatchInProgressException uiEx)
                     {
-                        return Gh2Responses.ErrorIndeterminateChange(
-                            504,
-                            "ui_dispatch_in_progress",
-                            uiEx.Message,
-                            "Call gh2_status before retrying gh2_document(new).",
-                            details: new { action, uiDispatchInProgress = true, timedOut = true });
+                        return HandleUiDispatchTimeout(opRecord!.OperationId, Volatile.Read(ref committedFlag) == 1, uiEx);
+                    }
+                    catch (Exception ex)
+                    {
+                        var committed = Volatile.Read(ref committedFlag) == 1;
+                        _ops.Complete(opRecord!.OperationId, "failed", committed, message: ex.Message);
+                        return Gh2Responses.Error(500, "document_new_failed", ex.Message, "Call gh2_status before retrying.", changed: committed, operationId: opRecord.OperationId);
                     }
                 }
 
@@ -177,9 +270,17 @@ namespace Rook.Gh2
                             check.NextAction ?? "Verify file path, format (.ghz), and required plugins.");
                     }
 
+                    if (!_ops.TryReserve("document:open", null, out var opRecord))
+                    {
+                        return Gh2Responses.Error(429, "too_many_active_operations", "Maximum concurrent GH2 operations reached.", "Poll gh2_status and retry shortly.");
+                    }
+
+                    int committedFlag = 0;
+                    Guid? openedDocGuid = null;
+                    long? openedEpoch = null;
                     try
                     {
-                        return _runtime.RunOnUiThreadTracked(() =>
+                        var res = _runtime.RunOnUiThreadTracked(() =>
                         {
                             var serErr = VerifyRhinoSerialOnUiThread(expectedRhinoSerial);
                             if (serErr != null) return serErr;
@@ -197,12 +298,14 @@ namespace Rook.Gh2
                             {
                                 var (failClosedCnt, openFailCloseErrs) = CloseOpenedDocs(newlyAdded, _runtime);
                                 var openFailRemained = failClosedCnt < newlyAdded.Count || openFailCloseErrs.Count > 0;
+                                if (openFailRemained) Interlocked.Exchange(ref committedFlag, 1);
                                 return Gh2Responses.Error(
                                     422,
                                     "gh2_open_failed",
                                     $"Grasshopper 2 DocumentIO.Open failed for '{check.CanonicalPath}'.",
                                     "Inspect the file in Grasshopper 2 UI to see load errors.",
                                     changed: openFailRemained,
+                                    operationId: opRecord!.OperationId,
                                     details: openFailCloseErrs.Count > 0 ? new { closedCount = failClosedCnt, closeErrors = openFailCloseErrs } : null);
                             }
 
@@ -222,12 +325,14 @@ namespace Rook.Gh2
                             {
                                 var (closedCnt, closeErrors) = CloseOpenedDocs(newlyAdded, _runtime);
                                 var docsRemained = closeErrors.Count > 0 || closedCnt < newlyAdded.Count;
+                                if (docsRemained) Interlocked.Exchange(ref committedFlag, 1);
                                 return Gh2Responses.Error(
                                     422,
                                     "late_placeholder_detected",
                                     $"Opened archive produced {placeholders.Count} placeholder object(s): {string.Join(", ", placeholders)}.",
                                     "Replace missing/obsolete components before opening via Rook.",
                                     changed: docsRemained,
+                                    operationId: opRecord!.OperationId,
                                     details: new
                                     {
                                         openedAndClosed = closeErrors.Count == 0 && closedCnt == newlyAdded.Count && newlyAdded.Count > 0,
@@ -238,6 +343,10 @@ namespace Rook.Gh2
                             }
 
                             var rec = _runtime.EnsureTrackedOnUiThread(openedDoc, rookCreatedUnsaved: false);
+                            openedDocGuid = openedDoc.Identity;
+                            openedEpoch = rec.Epoch;
+                            Interlocked.Exchange(ref committedFlag, 1);
+
                             var undoDepth = openedDoc.Undo.CentralUndoSequence.Count();
                             var serial = _runtime.GetActiveRhinoDocSerialOnUiThread();
                             var docIdStr = openedDoc.Identity.ToString("D");
@@ -257,6 +366,7 @@ namespace Rook.Gh2
                                 action = "open",
                                 docIdentity = docIdStr,
                                 epoch = rec.Epoch,
+                                operationId = opRecord!.OperationId,
                                 changed = true,
                                 filePath = livePath,
                                 contentSha256 = check.ContentSha256,
@@ -305,21 +415,23 @@ namespace Rook.Gh2
                                 action = "open",
                                 docIdentity = docIdStr,
                                 epoch = rec.Epoch,
+                                operationId = opRecord!.OperationId,
                                 changed = true,
-                                filePath = livePath,
                                 custodyMode = check.CustodyMode,
                                 receiptTruncated = true,
                             });
-                        }, onLateComplete: null);
+                        }, onLateComplete: MakeDocumentLateCompleteHandler(opRecord!, action, () => (Volatile.Read(ref committedFlag) == 1, openedDocGuid, openedEpoch)));
+                        return CompleteDocumentOp(opRecord!, res, Volatile.Read(ref committedFlag) == 1, action, openedDocGuid, openedEpoch);
                     }
                     catch (UiDispatchInProgressException uiEx)
                     {
-                        return Gh2Responses.ErrorIndeterminateChange(
-                            504,
-                            "ui_dispatch_in_progress",
-                            uiEx.Message,
-                            "Call gh2_status and gh2_snapshot before retrying.",
-                            details: new { action, uiDispatchInProgress = true, timedOut = true });
+                        return HandleUiDispatchTimeout(opRecord!.OperationId, Volatile.Read(ref committedFlag) == 1, uiEx);
+                    }
+                    catch (Exception ex)
+                    {
+                        var committed = Volatile.Read(ref committedFlag) == 1;
+                        _ops.Complete(opRecord!.OperationId, "failed", committed, message: ex.Message);
+                        return Gh2Responses.Error(500, "document_open_failed", ex.Message, "Call gh2_status before retrying.", changed: committed, operationId: opRecord.OperationId);
                     }
                 }
 
@@ -327,7 +439,7 @@ namespace Rook.Gh2
                 case "save_copy":
                 {
                     var docIdStr = GetString(req, "doc_identity");
-                    if (string.IsNullOrWhiteSpace(docIdStr) || !Guid.TryParse(docIdStr, out _))
+                    if (string.IsNullOrWhiteSpace(docIdStr) || !Guid.TryParse(docIdStr, out var parsedSaveDocGuid))
                     {
                         return Gh2Responses.Error(400, "doc_identity_required", $"gh2_document({action}) requires an explicit valid 'doc_identity'.", "Get docIdentity from gh2_status or gh2_document(new/open).");
                     }
@@ -339,9 +451,16 @@ namespace Rook.Gh2
                     var targetPath = GetString(req, "path");
                     var overwrite = GetBool(req, "overwrite") ?? false;
 
+                    if (!_ops.TryReserve($"document:{action}", parsedSaveDocGuid, out var opRecord))
+                    {
+                        return Gh2Responses.Error(429, "too_many_active_operations", "Maximum concurrent GH2 operations reached.", "Poll gh2_status and retry shortly.");
+                    }
+
+                    int committedFlag = 0;
+                    long? savedEpoch = null;
                     try
                     {
-                        return _runtime.RunOnUiThreadTracked(() =>
+                        var res = _runtime.RunOnUiThreadTracked(() =>
                         {
                             var serErr = VerifyRhinoSerialOnUiThread(expectedRhinoSerial);
                             if (serErr != null) return serErr;
@@ -349,7 +468,7 @@ namespace Rook.Gh2
                             var doc = _runtime.ResolveDocumentOnUiThread(docIdStr, out var errCode, out var errMsg);
                             if (doc == null)
                             {
-                                return Gh2Responses.Error(404, errCode!, errMsg!, "Call gh2_status to inspect open documents.");
+                                return Gh2Responses.Error(404, errCode!, errMsg!, "Call gh2_status to inspect open documents.", operationId: opRecord!.OperationId);
                             }
 
                             var currentEpoch = _runtime.GetCurrentEpoch(doc);
@@ -368,7 +487,8 @@ namespace Rook.Gh2
                                     400,
                                     "missing_save_path",
                                     $"'{action}' requires a target 'path' because the document has no existing file path.",
-                                    "Pass a .ghz file path.");
+                                    "Pass a .ghz file path.",
+                                    operationId: opRecord!.OperationId);
                             }
 
                             if (!string.Equals(IoPath.GetExtension(effectivePath), ".ghz", StringComparison.OrdinalIgnoreCase))
@@ -377,7 +497,8 @@ namespace Rook.Gh2
                                     400,
                                     "invalid_save_extension",
                                     $"Target path '{effectivePath}' must end with .ghz.",
-                                    "Specify a path ending with .ghz.");
+                                    "Specify a path ending with .ghz.",
+                                    operationId: opRecord!.OperationId);
                             }
 
                             var writePolicy = _policy.CheckPathAgainstPolicy(effectivePath, forWrite: true, roots);
@@ -387,7 +508,8 @@ namespace Rook.Gh2
                                     403,
                                     writePolicy.ErrorCode!,
                                     writePolicy.Message!,
-                                    "Choose a writable .ghz path outside Rook's internal store and inside configured trusted roots.");
+                                    "Choose a writable .ghz path outside Rook's internal store and inside configured trusted roots.",
+                                    operationId: opRecord!.OperationId);
                             }
 
                             if (IoFile.Exists(effectivePath) && !overwrite)
@@ -396,7 +518,8 @@ namespace Rook.Gh2
                                     409,
                                     "destination_exists",
                                     $"Destination '{effectivePath}' already exists and overwrite=false.",
-                                    "Pass overwrite=true if you intend to replace the existing file.");
+                                    "Pass overwrite=true if you intend to replace the existing file.",
+                                    operationId: opRecord!.OperationId);
                             }
 
                             var dir = IoPath.GetDirectoryName(IoPath.GetFullPath(effectivePath));
@@ -430,7 +553,8 @@ namespace Rook.Gh2
                                     500,
                                     "gh2_save_failed",
                                     $"Grasshopper 2 {action} failed for '{effectivePath}'.",
-                                    "Check disk permissions and destination path validity.");
+                                    "Check disk permissions and destination path validity.",
+                                    operationId: opRecord!.OperationId);
                             }
 
                             var rec = _runtime.EnsureTrackedOnUiThread(doc);
@@ -439,42 +563,60 @@ namespace Rook.Gh2
                                 var markLease = _runtime.EnterRookMutationScope(doc);
                                 _runtime.ExitRookMutationScope(doc, markLease, mutated: true);
                             }
+                            if (action == "save") Interlocked.Exchange(ref committedFlag, 1);
+                            savedEpoch = rec.Epoch;
                             var fullSaved = IoPath.GetFullPath(effectivePath);
                             var liveDocFilePath = doc.File.HasPath ? doc.File.Path : null;
                             var serial = _runtime.GetActiveRhinoDocSerialOnUiThread();
                             var docGuidStr = doc.Identity.ToString("D");
                             var locatorPath = action == "save" ? fullSaved : liveDocFilePath;
-                            return Gh2Responses.Ok(new
-                            {
-                                action,
-                                docIdentity = docGuidStr,
-                                epoch = rec.Epoch,
-                                changed = action == "save",
-                                savedPath = fullSaved,
-                                liveDocFilePath,
-                                modified = doc.Modified,
-                                custodyMode = rec.LastKnownCustodyMode,
-                                k1SchemaVersion = 1,
-                                liveKey = BuildLiveKey(hostGen, serial, docGuidStr, rec.Epoch),
-                                documentLocator = BuildDocumentLocator(locatorPath, null, rec.LastKnownCustodyMode),
-                            });
-                        }, onLateComplete: null);
+                            return BuildBudgetedCommittedReceipt(
+                                maxCapacityBytes,
+                                fullData: new
+                                {
+                                    action,
+                                    docIdentity = docGuidStr,
+                                    epoch = rec.Epoch,
+                                    operationId = opRecord!.OperationId,
+                                    changed = action == "save",
+                                    savedPath = fullSaved,
+                                    liveDocFilePath,
+                                    modified = doc.Modified,
+                                    custodyMode = rec.LastKnownCustodyMode,
+                                    k1SchemaVersion = 1,
+                                    liveKey = BuildLiveKey(hostGen, serial, docGuidStr, rec.Epoch),
+                                    documentLocator = BuildDocumentLocator(locatorPath, null, rec.LastKnownCustodyMode),
+                                },
+                                compactDataFactory: () => new
+                                {
+                                    action,
+                                    docIdentity = docGuidStr,
+                                    epoch = rec.Epoch,
+                                    operationId = opRecord!.OperationId,
+                                    changed = action == "save",
+                                    modified = doc.Modified,
+                                    custodyMode = rec.LastKnownCustodyMode,
+                                    receiptTruncated = true,
+                                });
+                        }, onLateComplete: MakeDocumentLateCompleteHandler(opRecord!, action, () => (Volatile.Read(ref committedFlag) == 1, parsedSaveDocGuid, savedEpoch)));
+                        return CompleteDocumentOp(opRecord!, res, Volatile.Read(ref committedFlag) == 1, action, parsedSaveDocGuid, savedEpoch);
                     }
                     catch (UiDispatchInProgressException uiEx)
                     {
-                        return Gh2Responses.ErrorIndeterminateChange(
-                            504,
-                            "ui_dispatch_in_progress",
-                            uiEx.Message,
-                            "Call gh2_status and gh2_snapshot before retrying.",
-                            details: new { action, uiDispatchInProgress = true, timedOut = true });
+                        return HandleUiDispatchTimeout(opRecord!.OperationId, Volatile.Read(ref committedFlag) == 1, uiEx);
+                    }
+                    catch (Exception ex)
+                    {
+                        var committed = Volatile.Read(ref committedFlag) == 1;
+                        _ops.Complete(opRecord!.OperationId, "failed", committed, message: ex.Message);
+                        return Gh2Responses.Error(500, "document_save_failed", ex.Message, "Call gh2_status and gh2_snapshot before retrying.", changed: committed, operationId: opRecord.OperationId);
                     }
                 }
 
                 case "close":
                 {
                     var docIdStr = GetString(req, "doc_identity");
-                    if (string.IsNullOrWhiteSpace(docIdStr) || !Guid.TryParse(docIdStr, out _))
+                    if (string.IsNullOrWhiteSpace(docIdStr) || !Guid.TryParse(docIdStr, out var parsedCloseDocGuid))
                     {
                         return Gh2Responses.Error(400, "doc_identity_required", "gh2_document(close) requires an explicit valid 'doc_identity'.", "Get docIdentity from gh2_status or gh2_document(new/open).");
                     }
@@ -496,9 +638,16 @@ namespace Rook.Gh2
                     var targetPath = GetString(req, "path");
                     var overwrite = GetBool(req, "overwrite") ?? false;
 
+                    if (!_ops.TryReserve("document:close", parsedCloseDocGuid, out var opRecord))
+                    {
+                        return Gh2Responses.Error(429, "too_many_active_operations", "Maximum concurrent GH2 operations reached.", "Poll gh2_status and retry shortly.");
+                    }
+
+                    int committedFlag = 0;
+                    long? closedEpoch = expectedEpoch;
                     try
                     {
-                        return _runtime.RunOnUiThreadTracked(() =>
+                        var res = _runtime.RunOnUiThreadTracked(() =>
                         {
                             var serErr = VerifyRhinoSerialOnUiThread(expectedRhinoSerial);
                             if (serErr != null) return serErr;
@@ -506,10 +655,11 @@ namespace Rook.Gh2
                             var doc = _runtime.ResolveDocumentOnUiThread(docIdStr, out var errCode, out var errMsg);
                             if (doc == null)
                             {
-                                return Gh2Responses.Error(404, errCode!, errMsg!, "Call gh2_status to inspect open documents.");
+                                return Gh2Responses.Error(404, errCode!, errMsg!, "Call gh2_status to inspect open documents.", operationId: opRecord!.OperationId);
                             }
 
                             var currentEpoch = _runtime.GetCurrentEpoch(doc);
+                            closedEpoch = currentEpoch;
                             if (currentEpoch != expectedEpoch)
                             {
                                 return EpochMismatch(doc.Identity, expectedEpoch, currentEpoch);
@@ -532,7 +682,8 @@ namespace Rook.Gh2
                                         409,
                                         "document_dirty_close_refused",
                                         "Document has unsaved modifications and save_if_dirty=false.",
-                                        "Pass save_if_dirty=true to save before closing, or discard_unsaved=true to discard changes.");
+                                        "Pass save_if_dirty=true to save before closing, or discard_unsaved=true to discard changes.",
+                                        operationId: opRecord!.OperationId);
                                 }
                                 else
                                 {
@@ -545,7 +696,8 @@ namespace Rook.Gh2
                                             400,
                                             "missing_save_path",
                                             "Cannot save dirty unsaved document on close without a destination 'path'.",
-                                            "Pass a '.ghz' path with save_if_dirty=true, or set discard_unsaved=true.");
+                                            "Pass a '.ghz' path with save_if_dirty=true, or set discard_unsaved=true.",
+                                            operationId: opRecord!.OperationId);
                                     }
 
                                     if (!string.Equals(IoPath.GetExtension(effectivePath), ".ghz", StringComparison.OrdinalIgnoreCase))
@@ -554,7 +706,8 @@ namespace Rook.Gh2
                                             400,
                                             "invalid_save_extension",
                                             $"Target path '{effectivePath}' must end with .ghz.",
-                                            "Specify a path ending with .ghz.");
+                                            "Specify a path ending with .ghz.",
+                                            operationId: opRecord!.OperationId);
                                     }
 
                                     var writePolicy = _policy.CheckPathAgainstPolicy(effectivePath, forWrite: true, roots);
@@ -564,7 +717,8 @@ namespace Rook.Gh2
                                             403,
                                             writePolicy.ErrorCode!,
                                             writePolicy.Message!,
-                                            "Choose a writable .ghz path outside Rook's internal store and inside configured trusted roots.");
+                                            "Choose a writable .ghz path outside Rook's internal store and inside configured trusted roots.",
+                                            operationId: opRecord!.OperationId);
                                     }
 
                                     var fullSaveTarget = IoPath.GetFullPath(effectivePath);
@@ -576,7 +730,8 @@ namespace Rook.Gh2
                                             409,
                                             "destination_exists",
                                             $"Destination '{fullSaveTarget}' already exists and overwrite=false.",
-                                            "Pass overwrite=true if you intend to replace the existing file.");
+                                            "Pass overwrite=true if you intend to replace the existing file.",
+                                            operationId: opRecord!.OperationId);
                                     }
 
                                     var dir = IoPath.GetDirectoryName(fullSaveTarget);
@@ -603,7 +758,8 @@ namespace Rook.Gh2
                                             500,
                                             "gh2_save_failed",
                                             $"Grasshopper 2 save before close failed for '{fullSaveTarget}'. Document remains open.",
-                                            "Check disk permissions and destination path validity.");
+                                            "Check disk permissions and destination path validity.",
+                                            operationId: opRecord!.OperationId);
                                     }
 
                                     savedBeforeClose = true;
@@ -614,26 +770,45 @@ namespace Rook.Gh2
                             var closedId = doc.Identity;
                             doc.Close();
                             _runtime.UntrackDocument(closedId);
+                            _bakeLedger.ClearForGh2Doc(closedId);
+                            Interlocked.Exchange(ref committedFlag, 1);
 
-                            return Gh2Responses.Ok(new
-                            {
-                                action = "close",
-                                docIdentity = closedId.ToString("D"),
-                                closed = true,
-                                savedBeforeClose,
-                                savedPath = savedPathOut,
-                                discardedUnsavedChanges = discardedChanges,
-                            });
-                        }, onLateComplete: null);
+                            return BuildBudgetedCommittedReceipt(
+                                maxCapacityBytes,
+                                fullData: new
+                                {
+                                    action = "close",
+                                    docIdentity = closedId.ToString("D"),
+                                    operationId = opRecord!.OperationId,
+                                    changed = true,
+                                    closed = true,
+                                    savedBeforeClose,
+                                    savedPath = savedPathOut,
+                                    discardedUnsavedChanges = discardedChanges,
+                                },
+                                compactDataFactory: () => new
+                                {
+                                    action = "close",
+                                    docIdentity = closedId.ToString("D"),
+                                    operationId = opRecord!.OperationId,
+                                    changed = true,
+                                    closed = true,
+                                    savedBeforeClose,
+                                    discardedUnsavedChanges = discardedChanges,
+                                    receiptTruncated = true,
+                                });
+                        }, onLateComplete: MakeDocumentLateCompleteHandler(opRecord!, action, () => (Volatile.Read(ref committedFlag) == 1, parsedCloseDocGuid, closedEpoch)));
+                        return CompleteDocumentOp(opRecord!, res, Volatile.Read(ref committedFlag) == 1, action, parsedCloseDocGuid, closedEpoch);
                     }
                     catch (UiDispatchInProgressException uiEx)
                     {
-                        return Gh2Responses.ErrorIndeterminateChange(
-                            504,
-                            "ui_dispatch_in_progress",
-                            uiEx.Message,
-                            "Call gh2_status and gh2_snapshot before retrying.",
-                            details: new { action = "close", uiDispatchInProgress = true, timedOut = true });
+                        return HandleUiDispatchTimeout(opRecord!.OperationId, Volatile.Read(ref committedFlag) == 1, uiEx);
+                    }
+                    catch (Exception ex)
+                    {
+                        var committed = Volatile.Read(ref committedFlag) == 1;
+                        _ops.Complete(opRecord!.OperationId, "failed", committed, message: ex.Message);
+                        return Gh2Responses.Error(500, "document_close_failed", ex.Message, "Call gh2_status before retrying.", changed: committed, operationId: opRecord.OperationId);
                     }
                 }
 

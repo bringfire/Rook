@@ -31,6 +31,7 @@ namespace Rook.Gh2
         private readonly Gh2PolicyGuard _policy;
         private readonly Gh2RuntimeService _runtime;
         private readonly Gh2OperationRegistry _ops;
+        private readonly Gh2BakeLedger _bakeLedger = new();
 
         public Gh2Handlers(Gh2PolicyGuard policy, Gh2RuntimeService runtime, Gh2OperationRegistry ops)
         {
@@ -86,11 +87,13 @@ namespace Rook.Gh2
                 "edit" => HandleEdit(req, maxCapacityBytes, expectedRhinoSerial),
                 "undo" => HandleUndo(req, expectedRhinoSerial),
                 "create_script" => HandleCreateScript(req, maxCapacityBytes, expectedRhinoSerial),
+                "bake" => HandleBake(req, maxCapacityBytes, expectedRhinoSerial),
+                "reference" => HandleReference(req, maxCapacityBytes, expectedRhinoSerial),
                 _ => Gh2Responses.Error(
                     400,
                     "unknown_gh2_op",
                     $"Unsupported GH2 operation '{op}'.",
-                    "Use one of: status, document, library, snapshot, inspect_output, errors, edit, undo, create_script."),
+                    "Use one of: status, document, library, snapshot, inspect_output, errors, edit, undo, create_script, bake, reference."),
             };
         }
 

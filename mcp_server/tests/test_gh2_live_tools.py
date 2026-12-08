@@ -1,4 +1,4 @@
-"""MCP-layer tests for the 9 live Grasshopper 2 (Rhino 9+) tools."""
+"""MCP-layer tests for the live Grasshopper 2 (Rhino 9+) tools."""
 
 from __future__ import annotations
 
@@ -20,6 +20,8 @@ LIVE_GH2_ROUTES = {
     "gh2_edit": ("/gh2/edit", "POST"),
     "gh2_undo": ("/gh2/undo", "POST"),
     "gh2_create_script": ("/gh2/create-script", "POST"),
+    "gh2_bake": ("/gh2/bake", "POST"),
+    "gh2_reference": ("/gh2/reference", "POST"),
 }
 
 LIVE_GH2_READ_TOOLS = {
@@ -35,6 +37,8 @@ LIVE_GH2_MUTATE_TOOLS = {
     "gh2_edit",
     "gh2_undo",
     "gh2_create_script",
+    "gh2_bake",
+    "gh2_reference",
 }
 
 SAMPLE_ARGS = {
@@ -62,6 +66,19 @@ SAMPLE_ARGS = {
         "body": "Sum = Convert.ToDouble(A) + Convert.ToDouble(B);",
         "inputs": [{"name": "A", "access": "item"}, {"name": "B", "access": "item"}],
         "outputs": [{"name": "Sum", "access": "item"}],
+    },
+    "gh2_bake": {
+        "doc_identity": "11111111-1111-1111-1111-111111111111",
+        "expected_epoch": 2,
+        "object_ids": ["22222222-2222-2222-2222-222222222222"],
+        "bake_key": "k1",
+    },
+    "gh2_reference": {
+        "doc_identity": "11111111-1111-1111-1111-111111111111",
+        "expected_epoch": 2,
+        "action": "set",
+        "object_id": "22222222-2222-2222-2222-222222222222",
+        "rhino_object_ids": ["33333333-3333-3333-3333-333333333333"],
     },
 }
 

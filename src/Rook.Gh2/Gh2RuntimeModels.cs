@@ -56,7 +56,8 @@ namespace Rook.Gh2
         string? ErrorMessage,
         int BlockedStatus = 0,
         string? BlockedCode = null,
-        string? BlockedNextAction = null);
+        string? BlockedNextAction = null,
+        long? PostSolveGeneration = null);
 
     public sealed class UiDispatchInProgressException : TimeoutException
     {

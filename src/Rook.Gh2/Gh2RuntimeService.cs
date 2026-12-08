@@ -1223,7 +1223,7 @@ namespace Rook.Gh2
             }
         }
 
-        public void UpdateLastSolveState(Guid docId, string solveState, long solveSeq = 0)
+        public long? UpdateLastSolveState(Guid docId, string solveState, long solveSeq = 0)
         {
             lock (_sync)
             {
@@ -1231,7 +1231,7 @@ namespace Rook.Gh2
                 {
                     if (solveSeq > 0 && solveSeq < rec.LastSettledSolveSeq)
                     {
-                        return;
+                        return rec.SolveGeneration;
                     }
                     if (solveSeq > rec.LastSettledSolveSeq)
                     {
@@ -1239,7 +1239,9 @@ namespace Rook.Gh2
                     }
                     rec.LastSolveState = solveState;
                     rec.SolveGeneration++;
+                    return rec.SolveGeneration;
                 }
+                return null;
             }
         }
 

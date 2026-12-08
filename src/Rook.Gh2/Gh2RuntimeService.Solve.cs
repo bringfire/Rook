@@ -446,7 +446,7 @@ namespace Rook.Gh2
                     : (!solutionsEnabled ? "disabled" : (laterStartedId.HasValue ? "superseded" : "cancelled"));
                 var detachErr = detached ? null : "UI solve-handler detachment failed or timed out.";
                 var (disabledConcurrent, postEpochDisabled) = TryReadPostEpoch(preEpoch);
-                UpdateLastSolveState(doc.Identity, canceledState, solveSeq);
+                var postGenDisabled = UpdateLastSolveState(doc.Identity, canceledState, solveSeq);
                 return new SolveSettlementResult(
                     SolveState: canceledState,
                     SolutionId: matchedId?.ToString(),
@@ -455,7 +455,8 @@ namespace Rook.Gh2
                     ConcurrentEditDuringSolve: disabledConcurrent,
                     PostEpoch: postEpochDisabled,
                     TimedOut: false,
-                    ErrorMessage: detachErr);
+                    ErrorMessage: detachErr,
+                    PostSolveGeneration: postGenDisabled);
             }
             catch (Exception ex)
             {
@@ -463,7 +464,7 @@ namespace Rook.Gh2
                 var faultState = detached ? "task_faulted" : "indeterminate";
                 var faultMessage = detached ? ex.Message : $"{ex.Message} (UI solve-handler detachment failed or timed out.)";
                 var (faultConcurrent, postEpochFault) = TryReadPostEpoch(preEpoch);
-                UpdateLastSolveState(doc.Identity, faultState, solveSeq);
+                var postGenFault = UpdateLastSolveState(doc.Identity, faultState, solveSeq);
                 return new SolveSettlementResult(
                     SolveState: faultState,
                     SolutionId: matchedId?.ToString(),
@@ -472,7 +473,8 @@ namespace Rook.Gh2
                     ConcurrentEditDuringSolve: faultConcurrent,
                     PostEpoch: postEpochFault,
                     TimedOut: false,
-                    ErrorMessage: faultMessage);
+                    ErrorMessage: faultMessage,
+                    PostSolveGeneration: postGenFault);
             }
 
             if (timedOut)
@@ -500,7 +502,7 @@ namespace Rook.Gh2
                     : $"{classifiedErr} (UI solve-handler detachment failed or timed out.)";
             }
             var (postConcurrent, postEpoch) = TryReadPostEpoch(preEpoch);
-            UpdateLastSolveState(doc.Identity, solveState, solveSeq);
+            var postGenSettled = UpdateLastSolveState(doc.Identity, solveState, solveSeq);
 
             return new SolveSettlementResult(
                 SolveState: solveState,
@@ -510,7 +512,8 @@ namespace Rook.Gh2
                 ConcurrentEditDuringSolve: postConcurrent,
                 PostEpoch: postEpoch,
                 TimedOut: false,
-                ErrorMessage: classifiedErr);
+                ErrorMessage: classifiedErr,
+                PostSolveGeneration: postGenSettled);
         }
     }
 }

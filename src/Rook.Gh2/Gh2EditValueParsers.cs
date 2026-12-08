@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 
 namespace Rook.Gh2
@@ -778,6 +780,107 @@ namespace Rook.Gh2
             }
 
             return firstAttempt;
+        }
+
+        private static readonly char[] IllegalRhinoLayerChars = { '<', '>', '"', '|', '?', '*' };
+
+        public static bool ValidateRhinoLayerPath(string? layer, out string errorMsg)
+        {
+            errorMsg = "";
+            if (layer == null)
+            {
+                return true;
+            }
+
+            if (string.IsNullOrWhiteSpace(layer))
+            {
+                errorMsg = "Layer path cannot be empty or whitespace.";
+                return false;
+            }
+
+            if (layer.Any(c => char.IsControl(c) || IllegalRhinoLayerChars.Contains(c)))
+            {
+                errorMsg = $"Layer path '{layer}' contains illegal Rhino layer characters.";
+                return false;
+            }
+
+            var parts = layer.Split("::", StringSplitOptions.None);
+            foreach (var part in parts)
+            {
+                if (string.IsNullOrWhiteSpace(part))
+                {
+                    errorMsg = $"Layer path '{layer}' contains an empty hierarchy segment.";
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        public static Guid DeriveDeterministicBakeProcessGuid(Guid gh2DocIdentity, Guid sourceParamId, string bakeKey)
+        {
+            var canonical = $"{gh2DocIdentity:D}|{sourceParamId:D}|{bakeKey}";
+            var hash = SHA256.HashData(Encoding.UTF8.GetBytes(canonical));
+            Span<byte> guidBytes = stackalloc byte[16];
+            hash.AsSpan(0, 16).CopyTo(guidBytes);
+            return new Guid(guidBytes);
+        }
+    }
+
+    /// <summary>
+    /// Thread-safe replacement ledger tracking baked Rhino object GUIDs per (RhinoDoc, GH2 Doc, Param, BakeKey).
+    /// Enables deterministic cleanup of surplus objects when a GH2 output tree shrinks under update_mode="replace".
+    /// </summary>
+    public sealed class Gh2BakeLedger
+    {
+        private readonly object _sync = new();
+        private readonly Dictionary<(uint RhinoDocSerial, Guid Gh2DocIdentity, Guid SourceParamId, string BakeKey), List<Guid>> _entries = new();
+
+        public IReadOnlyList<Guid> GetOwnedGuids(uint rhinoDocSerial, Guid gh2DocIdentity, Guid sourceParamId, string bakeKey)
+        {
+            lock (_sync)
+            {
+                return _entries.TryGetValue((rhinoDocSerial, gh2DocIdentity, sourceParamId, bakeKey), out var list)
+                    ? list.ToArray()
+                    : Array.Empty<Guid>();
+            }
+        }
+
+        public void UpdateOwnedGuids(uint rhinoDocSerial, Guid gh2DocIdentity, Guid sourceParamId, string bakeKey, IReadOnlyList<Guid> newGuids)
+        {
+            lock (_sync)
+            {
+                var key = (rhinoDocSerial, gh2DocIdentity, sourceParamId, bakeKey);
+                if (newGuids.Count == 0)
+                {
+                    _entries.Remove(key);
+                }
+                else
+                {
+                    _entries[key] = newGuids.Where(g => g != Guid.Empty).Distinct().ToList();
+                }
+            }
+        }
+
+        public void ClearForGh2Doc(Guid gh2DocIdentity)
+        {
+            lock (_sync)
+            {
+                var keys = _entries.Keys.Where(k => k.Gh2DocIdentity == gh2DocIdentity).ToList();
+                foreach (var k in keys)
+                {
+                    _entries.Remove(k);
+                }
+            }
+        }
+
+        public static IReadOnlyList<Guid> ComputeSurplusIds(IEnumerable<Guid> priorIds, IEnumerable<Guid> newlyBakedIds)
+        {
+            var newSet = new HashSet<Guid>(newlyBakedIds.Where(g => g != Guid.Empty));
+            return priorIds
+                .Where(g => g != Guid.Empty && !newSet.Contains(g))
+                .Distinct()
+                .ToList();
         }
     }
 }

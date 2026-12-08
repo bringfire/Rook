@@ -88,6 +88,17 @@ namespace Rook.Gh2
             }
         }
 
+        public void SetDocIdentity(string operationId, Guid docIdentity)
+        {
+            lock (_sync)
+            {
+                if (_active.TryGetValue(operationId, out var rec))
+                {
+                    rec.DocIdentity = docIdentity;
+                }
+            }
+        }
+
         public void MarkTimedOutCancelling(string operationId, bool editCommitted, string message, string state = "timed_out_cancelling")
         {
             lock (_sync)

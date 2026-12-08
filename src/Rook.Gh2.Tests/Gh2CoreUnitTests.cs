@@ -1265,5 +1265,59 @@ namespace Rook.Gh2.Tests
                 });
             Assert.Equal(413, tooBig.StatusCode);
         }
+
+        [Fact]
+        public void BakeHelpers_LayerValidationDeterministicGuidAndLedger_WorkCleanly()
+        {
+            Assert.True(Gh2EditValueParsers.ValidateRhinoLayerPath(null, out _));
+            Assert.True(Gh2EditValueParsers.ValidateRhinoLayerPath("Facade::Panels", out _));
+            Assert.False(Gh2EditValueParsers.ValidateRhinoLayerPath("", out _));
+            Assert.False(Gh2EditValueParsers.ValidateRhinoLayerPath("::Panels", out _));
+            Assert.False(Gh2EditValueParsers.ValidateRhinoLayerPath("Facade::", out _));
+            Assert.False(Gh2EditValueParsers.ValidateRhinoLayerPath("Facade:: ::Panels", out _));
+            Assert.False(Gh2EditValueParsers.ValidateRhinoLayerPath("Facade|Panels", out _));
+
+            var docId = Guid.Parse("11111111-1111-1111-1111-111111111111");
+            var paramA = Guid.Parse("22222222-2222-2222-2222-222222222222");
+            var paramB = Guid.Parse("33333333-3333-3333-3333-333333333333");
+            var gA1 = Gh2EditValueParsers.DeriveDeterministicBakeProcessGuid(docId, paramA, "panels");
+            var gA2 = Gh2EditValueParsers.DeriveDeterministicBakeProcessGuid(docId, paramA, "panels");
+            var gB = Gh2EditValueParsers.DeriveDeterministicBakeProcessGuid(docId, paramB, "panels");
+            Assert.Equal(gA1, gA2);
+            Assert.NotEqual(gA1, gB);
+
+            var ledger = new Gh2BakeLedger();
+            var o1 = Guid.NewGuid();
+            var o2 = Guid.NewGuid();
+            var o3 = Guid.NewGuid();
+            ledger.UpdateOwnedGuids(1u, docId, paramA, "panels", new[] { o1, o2, o3 });
+            Assert.Equal(3, ledger.GetOwnedGuids(1u, docId, paramA, "panels").Count);
+            Assert.Empty(ledger.GetOwnedGuids(2u, docId, paramA, "panels"));
+            Assert.Empty(ledger.GetOwnedGuids(1u, docId, paramB, "panels"));
+
+            var surplus = Gh2BakeLedger.ComputeSurplusIds(ledger.GetOwnedGuids(1u, docId, paramA, "panels"), new[] { o1 });
+            Assert.Equal(2, surplus.Count);
+            Assert.Contains(o2, surplus);
+            Assert.Contains(o3, surplus);
+
+            ledger.ClearForGh2Doc(docId);
+            Assert.Empty(ledger.GetOwnedGuids(1u, docId, paramA, "panels"));
+        }
+
+        [Fact]
+        public void OperationRegistry_SetDocIdentity_BindsPendingDocumentOpCleanly()
+        {
+            var reg = new Gh2OperationRegistry();
+            Assert.True(reg.TryReserve("document:new", null, out var rec));
+            Assert.Null(rec!.DocIdentity);
+
+            var boundDoc = Guid.Parse("44444444-4444-4444-4444-444444444444");
+            reg.SetDocIdentity(rec.OperationId, boundDoc);
+            Assert.Equal(boundDoc.ToString(), reg.TryGet(rec.OperationId)?.DocIdentity);
+
+            reg.Complete(rec.OperationId, "completed", editCommitted: true, solveState: "settled");
+            Assert.Equal(boundDoc.ToString(), reg.TryGet(rec.OperationId)?.DocIdentity);
+            Assert.Equal(0, reg.ActiveCount);
+        }
     }
 }

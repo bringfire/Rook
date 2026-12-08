@@ -14317,6 +14317,149 @@ Exclusions: requires Rhino 9+, explicit doc_identity, and matching expected_epoc
             },
         ),
         Tool(
+            name="gh2_bake",
+            description="""Bake Grasshopper 2 geometry/parameter outputs into the active Rhino document in a single Rhino undo record without adding GH2 undo entries.
+
+Supports idempotent replacement keyed by bake_key + source output parameter (deleting surplus Rhino objects when output trees shrink), GH2 MetaData attributes (Rhino.Layer, Rhino.Name, Rhino.Colour), and explicit layer/name overrides. Solves expired targets first if solve_if_expired=true and revalidates both documents before writing.
+
+Exclusions: requires Rhino 9+, explicit doc_identity, and matching expected_epoch; refuses update_mode='replace' without bake_key or sharing one bake_key across multiple outputs in a single request.""",
+            inputSchema={
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "doc_identity": {
+                        "type": "string",
+                        "description": "GH2 Document.Identity GUID.",
+                    },
+                    "expected_epoch": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Current monotonic epoch from gh2_snapshot or prior mutation.",
+                    },
+                    "rhino_doc_serial": {
+                        "type": "integer",
+                        "description": "Optional active RhinoDoc RuntimeSerialNumber binding verified before solve and bake commit.",
+                    },
+                    "object_ids": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "minItems": 1,
+                        "description": "One or more GH2 component or parameter instanceId GUIDs to bake.",
+                    },
+                    "param_selectors": {
+                        "type": "object",
+                        "description": "Optional map {<object_guid>: param_name_or_index} to disambiguate multi-output components.",
+                    },
+                    "bake_key": {
+                        "type": "string",
+                        "description": "Stable replacement key scoped per (RhinoDoc, GH2 doc, output param, bake_key).",
+                    },
+                    "update_mode": {
+                        "type": "string",
+                        "enum": ["replace", "append"],
+                        "description": "Defaults to 'replace' when bake_key is provided, otherwise 'append'.",
+                    },
+                    "layer": {
+                        "type": "string",
+                        "description": "Explicit Rhino layer path (e.g. 'Facade::Panels'); overrides item MetaData Rhino.Layer.",
+                    },
+                    "name": {
+                        "type": "string",
+                        "description": "Explicit Rhino object name override; overrides item MetaData Rhino.Name.",
+                    },
+                    "honor_metadata": {
+                        "type": "boolean",
+                        "description": "Apply GH2 item/twig MetaData (Rhino.Layer, Rhino.Name, Rhino.Colour, etc.) when baking (default true).",
+                    },
+                    "solve_if_expired": {
+                        "type": "boolean",
+                        "description": "Run bounded headless solve first if any targeted output is expired/unsolved (default true).",
+                    },
+                    "timeout_ms": {
+                        "type": "integer",
+                        "minimum": 100,
+                        "maximum": 105000,
+                        "description": "Pre-bake solve timeout in milliseconds (default 30000).",
+                    },
+                    "max_bytes": {
+                        "type": "integer",
+                        "minimum": 4096,
+                        "maximum": 900000,
+                        "description": "Serialized UTF-8 response budget in bytes (default 262144).",
+                    },
+                    "host_generation_id": {
+                        "type": "string",
+                        "description": "Optional host generation binding verified against live Rhino 9 host.",
+                    },
+                },
+                "required": ["doc_identity", "expected_epoch", "object_ids"],
+            },
+        ),
+        Tool(
+            name="gh2_reference",
+            description="""Bind or clear active Rhino document object references on a Grasshopper 2 geometry parameter with Undo support and wire safety.
+
+Action 'set' resolves each Rhino object GUID from RhinoDoc.ActiveDoc, verifies geometry compatibility against the target GH2 parameter, attaches StandardNames.Rhino.Id metadata, and solves downstream unless solve=false. Action 'clear' clears persistent geometry cleanly and expires cached parameter state.
+
+Exclusions: requires Rhino 9+, explicit doc_identity, matching expected_epoch, and unwired input parameter unless disconnect_wires=true.""",
+            inputSchema={
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "doc_identity": {
+                        "type": "string",
+                        "description": "GH2 Document.Identity GUID.",
+                    },
+                    "expected_epoch": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Current monotonic epoch from gh2_snapshot or prior mutation.",
+                    },
+                    "action": {
+                        "type": "string",
+                        "enum": ["set", "clear"],
+                        "description": "Set Rhino object references or clear existing references.",
+                    },
+                    "object_id": {
+                        "type": "string",
+                        "description": "Target GH2 geometry parameter or component instanceId GUID.",
+                    },
+                    "param_name_or_index": {
+                        "type": ["string", "integer"],
+                        "description": "Optional input parameter name, GUID, or 0-based index when targeting a component.",
+                    },
+                    "rhino_doc_serial": {
+                        "type": "integer",
+                        "description": "Optional active RhinoDoc RuntimeSerialNumber binding.",
+                    },
+                    "rhino_object_ids": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Rhino object GUIDs to reference (required and non-empty when action='set').",
+                    },
+                    "disconnect_wires": {
+                        "type": "boolean",
+                        "description": "Allow disconnecting existing incoming wires before binding/clearing references (default false).",
+                    },
+                    "solve": {
+                        "type": "boolean",
+                        "description": "Run headless async solve and wait for settlement after committing (default true).",
+                    },
+                    "timeout_ms": {
+                        "type": "integer",
+                        "minimum": 100,
+                        "maximum": 105000,
+                        "description": "Solve timeout in milliseconds (default 30000).",
+                    },
+                    "host_generation_id": {
+                        "type": "string",
+                        "description": "Optional host generation binding verified against live Rhino 9 host.",
+                    },
+                },
+                "required": ["doc_identity", "expected_epoch", "action", "object_id"],
+            },
+        ),
+        Tool(
             name="gh2_project_scan",
             description="""Scan a local folder of Grasshopper 2 (.ghz) files into Rook's offline SQLite project index (no Rhino required).
 
@@ -17775,6 +17918,12 @@ async def _call_tool_dispatch(name: str, arguments: dict[str, Any]) -> dict[str,
 
         case "gh2_create_script":
             result = await _dispatch_gh2_live("/gh2/create-script", "POST", arguments, port=port)
+
+        case "gh2_bake":
+            result = await _dispatch_gh2_live("/gh2/bake", "POST", arguments, port=port)
+
+        case "gh2_reference":
+            result = await _dispatch_gh2_live("/gh2/reference", "POST", arguments, port=port)
 
         case "gh2_project_scan":
             from rook.gh2_index import scan_project
