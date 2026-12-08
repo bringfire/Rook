@@ -125,7 +125,7 @@ namespace Rook.Tests.Handlers
             Assert.Equal(GhScheduleAcceptance.Accepted, staleResult.ScheduleAcceptance);
             Assert.Equal(1, document.ScheduleCalls);
 
-            var routeSource = ReadSource("src", "Rook", "Handlers", "GrasshopperHandler.cs");
+            var routeSource = GrasshopperHandlerSource.ReadAllHandlerSources();
             Assert.DoesNotContain("solverStateOverride: solveSuspension.OriginalSolverState", routeSource);
             Assert.Contains("standaloneRestore: standaloneRestore", routeSource);
         }

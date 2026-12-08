@@ -64,15 +64,34 @@ def _server_py_source() -> str:
     return server_py.read_text(encoding="utf-8")
 
 
-def _executor_case_labels(source: str) -> set[str]:
-    """All `case "<name>":` labels inside the call_tool match statement.
+def _companion_executor_sources() -> list[str]:
+    """Read extracted executor modules (`mcp_bridge_routes.py`, `handlers/*.py`) if present."""
+    rook_root = Path(__file__).resolve().parents[1] / "src" / "rook"
+    sources: list[str] = []
+    routes_py = rook_root / "mcp_bridge_routes.py"
+    if routes_py.is_file():
+        sources.append(routes_py.read_text(encoding="utf-8"))
+    handlers_dir = rook_root / "handlers"
+    if handlers_dir.is_dir():
+        for path in sorted(handlers_dir.glob("*.py")):
+            sources.append(path.read_text(encoding="utf-8"))
+    return sources
 
-    Implementation: regex over the full file. The match block is the only
-    place in server.py that uses `case "...":` syntax, so this is unambiguous
-    without AST parsing. If that ever changes, narrow this to the call_tool
-    function body.
-    """
-    return set(re.findall(r'^\s+case "([^"]+)":', source, flags=re.MULTILINE))
+
+def _executor_case_labels(source: str) -> set[str]:
+    """All `case "<name>":` labels in server.py plus extracted dispatch declarations."""
+    labels = set(re.findall(r'^\s+case "([^"]+)":', source, flags=re.MULTILINE))
+    for extra in _companion_executor_sources():
+        labels.update(re.findall(r'^\s*["\'](rhino_[A-Za-z0-9_]+)["\']\s*:\s*McpBridgeRoute\(', extra, flags=re.MULTILINE))
+        labels.update(re.findall(r'@register_handler\(([^)]+)\)', extra))
+    # Unpack any multi-arg @register_handler(...) strings if matched above
+    cleaned: set[str] = set()
+    for item in labels:
+        if '"' in item or "'" in item:
+            cleaned.update(re.findall(r'["\']([^"\']+)["\']', item))
+        else:
+            cleaned.add(item)
+    return cleaned
 
 
 def _executor_simple_case_endpoints(source: str) -> dict[str, str]:
@@ -99,7 +118,15 @@ def _executor_simple_case_endpoints(source: str) -> dict[str, str]:
         r'\s*result\s*=\s*await\s+call_rhino\(\s*"([^"]+)"',
         flags=re.MULTILINE,
     )
-    return {tool_name: endpoint for tool_name, endpoint in pattern.findall(source)}
+    endpoints = {tool_name: endpoint for tool_name, endpoint in pattern.findall(source)}
+    route_pattern = re.compile(
+        r'^\s*["\'](rhino_[A-Za-z0-9_]+)["\']\s*:\s*McpBridgeRoute\(\s*(?:endpoint=)?["\']([^"\']+)["\']',
+        flags=re.MULTILINE,
+    )
+    for extra in _companion_executor_sources():
+        for tool_name, endpoint in route_pattern.findall(extra):
+            endpoints.setdefault(tool_name, endpoint)
+    return endpoints
 
 
 def _server_py_typed_endpoints(source: str) -> set[str]:
@@ -109,7 +136,12 @@ def _server_py_typed_endpoints(source: str) -> set[str]:
     given a RouteSpec.
     """
     pattern = re.compile(r'call_rhino\(\s*"(/(?:surface|array)/[^"]+)"')
-    return set(pattern.findall(source))
+    found = set(pattern.findall(source))
+    route_ep_pattern = re.compile(r'McpBridgeRoute\(\s*(?:endpoint=)?["\'](/(?:surface|array)/[^"\']+)["\']')
+    for extra in _companion_executor_sources():
+        found.update(pattern.findall(extra))
+        found.update(route_ep_pattern.findall(extra))
+    return found
 
 
 async def _list_tools_names() -> set[str]:

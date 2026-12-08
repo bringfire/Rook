@@ -25,7 +25,11 @@ from ..gh_authoring_contract import model_facing_script_handoff
 from ..gh_edit_contract import admit_gh_edit_request, apply_gh_edit_contract
 from ..grasshopper_component_contract import project_gh_library_result
 from ..gh_status_contract import normalize_gh_status_result
-from ..tool_lifecycle import resolve_contained_tool
+from ..tool_lifecycle import (
+    DEPRECATED_INTERACTIVE_COMMAND_TOOLS as _DEPRECATED_INTERACTIVE_COMMAND_TOOLS,
+    RHINOSCRIPTSYNTAX_INTERACTIVE_CALLS as _RHINOSCRIPTSYNTAX_INTERACTIVE_CALLS,
+    resolve_contained_tool,
+)
 from ..tool_lifecycle_runtime import DispatchOrigin, deny_if_contained
 from .chat.execution_policy import annotate_result, needs_verification
 
@@ -61,17 +65,6 @@ STRICT_NO_ARGUMENT_BRIDGE_TOOLS: frozenset[str] = frozenset({
 })
 
 
-_DEPRECATED_INTERACTIVE_COMMAND_TOOLS: frozenset[str] = frozenset({
-    "rhino_command_experiment",
-    "rhino_command_interactive_start",
-    "rhino_command_interactive_send",
-    "rhino_learn_interactive",
-    "rhino_learn_next",
-    "rhino_learn_variations_interactive",
-    "rhino_prepare_geometry",
-})
-
-
 def _interactive_command_deprecated_result(tool_name: str) -> dict[str, Any]:
     return {
         "success": False,
@@ -88,25 +81,6 @@ def _interactive_command_deprecated_result(tool_name: str) -> dict[str, Any]:
         },
         "_pre_dispatch_failure": True,
     }
-
-
-_RHINOSCRIPTSYNTAX_INTERACTIVE_CALLS: frozenset[str] = frozenset({
-    "GetBoolean",
-    "GetBox",
-    "GetColor",
-    "GetCurveObject",
-    "GetInteger",
-    "GetLayer",
-    "GetMeshObject",
-    "GetObject",
-    "GetObjects",
-    "GetPoint",
-    "GetPoints",
-    "GetReal",
-    "GetRectangle",
-    "GetString",
-    "GetSurfaceObject",
-})
 
 
 def _find_blocking_rhinoscriptsyntax_call(code: str) -> Optional[tuple[str, int]]:

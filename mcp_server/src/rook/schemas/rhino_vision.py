@@ -1,0 +1,649 @@
+"""Rhino render capture, vision artifacts, 2D-to-3D, image, and video tool schemas."""
+
+from __future__ import annotations
+
+from mcp.types import Tool
+
+
+VISION_CAPTURE_AND_3D_TOOLS: tuple[Tool, ...] = (
+    Tool(
+        name="rhino_render_view",
+        description=(
+            "Generate a styled image of the current Rhino view via "
+            "Gemini / Nano Banana. Takes a prompt and an input image "
+            "file path (typically a prior capture from rhino_viewport "
+            "or rhino_capture_depth). Returns an artifact_id handle "
+            "plus file_path to the generated PNG — the agent fetches "
+            "full detail via rhino_vision_get_artifact when needed. "
+            "Requires a Gemini API key persisted via the Vision "
+            "settings; fails cleanly otherwise. Prompt limit 16 KB, "
+            "per-image limit 10 MB, aggregate limit 15 MB raw."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "prompt": {"type": "string", "description": "Generation prompt (max 16 KB)."},
+                "input_image_path": {"type": "string", "description": "Absolute path to the primary input image (PNG/JPEG/WebP, <= 10 MB)."},
+                "reference_image_paths": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional reference images (max 8, each <= 10 MB, aggregate with primary <= 15 MB).",
+                },
+                "model": {"type": "string", "description": "Gemini model override (default: the service's current default)."},
+                "resolution": {"type": "string", "description": "Output resolution: '1K', '2K', or '4K' (default '1K')."},
+                "aspect_ratio": {"type": "string", "description": "Output aspect ratio, e.g. '1:1', '16:9' (default '1:1')."},
+                "port": {"type": "integer", "description": "Specific Rhino port to target (multi-instance support)."},
+            },
+            "required": ["prompt", "input_image_path"],
+        },
+    ),
+    Tool(
+        name="rhino_enhance_prompt",
+        description=(
+            "Expand a short user prompt into a richer structured prompt "
+            "via a text-only Gemini call. Stores the result as an "
+            "enhanced_prompt artifact. Useful as a preprocessing step "
+            "before rhino_render_view when the user's prompt is terse. "
+            "Requires the same Gemini API key configuration as "
+            "rhino_render_view. Prompt limit 16 KB; optional context "
+            "limit 4 KB."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "prompt": {"type": "string", "description": "Original prompt to enhance (max 16 KB)."},
+                "context": {"type": "string", "description": "Optional context about the Rhino scene, style target, etc. (max 4 KB)."},
+                "port": {"type": "integer", "description": "Specific Rhino port to target."},
+            },
+            "required": ["prompt"],
+        },
+    ),
+    Tool(
+        name="rhino_capture_depth",
+        description=(
+            "Capture a depth map of the active Rhino view using the "
+            "Arctic display mode. Stores the result as a depth_map "
+            "artifact and returns artifact_id + file_path. Use this "
+            "as a conditioning input for ControlNet-style depth-guided "
+            "generation or as a standalone analysis output. No Gemini "
+            "API key required — the capture is entirely local."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "max_edge": {"type": "integer", "description": "Maximum edge length of the captured bitmap in pixels (100 <= n <= 4096, default 1024)."},
+                "port": {"type": "integer", "description": "Specific Rhino port to target."},
+            },
+            "required": [],
+        },
+    ),
+    Tool(
+        name="rhino_vision_artifacts",
+        description=(
+            "List stored vision artifacts. Returns compact summaries "
+            "(artifact_id, kind, created_at, files, parent_ids, flags) "
+            "— metadata and absolute file_path are omitted to keep "
+            "responses under the bridge buffer. Call "
+            "rhino_vision_get_artifact with an id for full detail. "
+            "Filters: kind (exact match), approved (bool), limit "
+            "(default 100, max 500). Response includes applied_limit "
+            "for truncation detection."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "kind": {"type": "string", "description": "Exact-match artifact kind filter (e.g. 'generated_image', 'depth_map', 'enhanced_prompt')."},
+                "approved": {"type": "boolean", "description": "Filter by approval state (flags.approved)."},
+                "limit": {"type": "integer", "description": "Max results to return (default 100, max 500)."},
+                "port": {"type": "integer", "description": "Specific Rhino port to target."},
+            },
+            "required": [],
+        },
+    ),
+    Tool(
+        name="rhino_vision_get_artifact",
+        description=(
+            "Fetch the full envelope for one vision artifact. Returns "
+            "artifact_id, kind, created_at, file_path (absolute), "
+            "files, parent_ids, metadata, and flags. No inline image "
+            "bytes — callers read the file at file_path directly. "
+            "Missing id returns an error envelope with "
+            "'Artifact ... not found.'"
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "artifact_id": {"type": "string", "description": "Canonical GUID of the artifact."},
+                "port": {"type": "integer", "description": "Specific Rhino port to target."},
+            },
+            "required": ["artifact_id"],
+        },
+    ),
+    Tool(
+        name="rhino_vision_approve",
+        description=(
+            "Mark a vision artifact as approved by flipping "
+            "flags.approved = true. Idempotent — re-approving is a "
+            "no-op-shaped success. Closes the human-approval step "
+            "of the human <-> agent handoff: a user approves an "
+            "artifact here, and the agent's subsequent "
+            "rhino_vision_consume_approved call picks it up. No "
+            "disapprove/unset affordance in v1; delete the artifact "
+            "if approval needs to be withdrawn."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "artifact_id": {"type": "string", "description": "Canonical GUID of the artifact to approve."},
+                "port": {"type": "integer", "description": "Specific Rhino port to target."},
+            },
+            "required": ["artifact_id"],
+        },
+    ),
+    Tool(
+        name="rhino_vision_delete_artifact",
+        description=(
+            "Hard-delete a vision artifact (directory + blobs + "
+            "manifest). Orphaned parent_ids on other artifacts are "
+            "tolerated — lineage is best-effort history, not "
+            "referential integrity. Missing id returns an error "
+            "envelope; double-delete fails the same way."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "artifact_id": {"type": "string", "description": "Canonical GUID of the artifact to delete."},
+                "port": {"type": "integer", "description": "Specific Rhino port to target."},
+            },
+            "required": ["artifact_id"],
+        },
+    ),
+    Tool(
+        name="rhino_vision_consume_approved",
+        description=(
+            "Return the most recently-created approved artifact, or "
+            "{artifact: null} if none match. Default filter: "
+            "kind='generated_image' and flags.approved=true — the "
+            "2D->3D handoff consumes a concept image, not a depth "
+            "map or prompt. Overridable via 'kind'. Optional 'since' "
+            "is an ISO 8601 datetime with explicit offset (Z or "
+            "+/-HH:MM) — offset-less strings are rejected, matching "
+            "the store's manifest invariant. Scope is GLOBAL in v1 "
+            "(the manifest schema does not yet carry "
+            "document/session context)."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "kind": {"type": "string", "description": "Override the default kind filter (default 'generated_image')."},
+                "since": {"type": "string", "description": "ISO 8601 datetime with explicit offset; only artifacts created at or after this point are considered."},
+                "port": {"type": "integer", "description": "Specific Rhino port to target."},
+            },
+            "required": [],
+        },
+    ),
+    Tool(
+        name="rhino_vision_presentation",
+        description=(
+            "Dump or schedule-repair WebView panel presentation state "
+            "(dark-panel diagnostics); repair returns scheduled:<n> — "
+            "dump again to see outcomes."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["dump", "repair"], "description": "'dump' returns per-surface presentation diagnostics; 'repair' schedules an async forced repair on every live web surface."},
+                "port": {"type": "integer", "description": "Specific Rhino port to target."},
+            },
+            "required": ["action"],
+        },
+    ),
+    Tool(
+        name="rhino_2d_to_3d_models",
+        description=(
+            "List curated Rook Reconstruction 2D-to-3D models. "
+            "Returns shipped/enabled models by default; pass "
+            "include_experimental or include_hidden only when explicitly "
+            "debugging catalog entries."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "include_experimental": {"type": "boolean", "description": "Include experimental catalog entries."},
+                "include_hidden": {"type": "boolean", "description": "Include hidden catalog entries for debug/dev use."},
+                "port": {"type": "integer", "description": "Specific Rhino port to target."},
+            },
+            "required": [],
+        },
+    ),
+    Tool(
+        name="rhino_2d_to_3d_submit",
+        description=(
+            "Submit a Rook Reconstruction single-image 2D-to-3D job "
+            "from an existing image artifact. The v1 contract is "
+            "artifact-only: provide source_artifact_id, not a local path."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "source_artifact_id": {"type": "string", "description": "Source image artifact id."},
+                "source_role": {"type": "string", "description": "Source artifact file role (default image)."},
+                "model_id": {"type": "string", "description": "Full fal model id returned by rhino_2d_to_3d_models. Required; no implicit default."},
+                "preprocessing_chain": {
+                    "type": "array",
+                    "items": {"type": "object"},
+                    "description": "Optional manual preprocessing stages; v1 supports at most one explicit stage.",
+                },
+                "options": {"type": "object", "description": "Model options such as enable_pbr and enable_geometry."},
+                "estimate_requested": {"type": "boolean", "description": "Request advisory pricing metadata when available."},
+                "allow_experimental_model": {"type": "boolean", "description": "Dev/test override: allow submitting an experimental catalog model. Honored only with an explicit model_id; never affects default model resolution. Omit for normal use."},
+                "port": {"type": "integer", "description": "Specific Rhino port to target."},
+            },
+            "required": ["source_artifact_id", "model_id"],
+        },
+    ),
+    Tool(
+        name="rhino_2d_to_3d_remove_background",
+        description=(
+            "Submit an explicit Rook Reconstruction background-removal job "
+            "from an existing image artifact. Produces a derived "
+            "preprocessed_image artifact linked to its source; the source is "
+            "never modified. The contract is artifact-only: provide "
+            "source_artifact_id, not a local path."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "source_artifact_id": {"type": "string", "description": "Source image artifact id."},
+                "source_role": {"type": "string", "description": "Source artifact file role (default image)."},
+                "model_id": {"type": "string", "description": "Optional background-removal model id; defaults to the first enabled remove_background model when omitted."},
+                "port": {"type": "integer", "description": "Specific Rhino port to target."},
+            },
+            "required": ["source_artifact_id"],
+        },
+    ),
+    Tool(
+        name="rhino_2d_to_3d_assemble_view_set",
+        description=(
+            "Assemble a reconstruction_view_set artifact from existing image "
+            "artifacts (captured viewports, imported/generated images, or "
+            "background-removed images). Synchronous artifact transform: no "
+            "provider job, no polling. Copies each view into a view_<slot> file "
+            "role, links parent_ids to the sources (never modified), and records "
+            "slots_expected/slots_present/complete. Slots: front, left, right, "
+            "back, top, three_quarter."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "views": {
+                    "type": "array",
+                    "description": "Slot bindings. Each: {slot, artifact_id, role?, provenance?}.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "slot": {"type": "string", "description": "One of front,left,right,back,top,three_quarter."},
+                            "artifact_id": {"type": "string", "description": "Source image artifact id."},
+                            "role": {"type": "string", "description": "Source file role (default image)."},
+                            "provenance": {"type": "object", "description": "Optional free-form provenance object stored verbatim."},
+                        },
+                        "required": ["slot", "artifact_id"],
+                    },
+                },
+                "slots_expected": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional expected slots for completeness. Omitted defaults to front,left,right,back. Must not be empty.",
+                },
+                "method": {"type": "string", "description": "Optional assembly method label (default manual_assembly)."},
+                "note": {"type": "string", "description": "Optional free-form note."},
+                "port": {"type": "integer", "description": "Specific Rhino port to target."},
+            },
+            "required": ["views"],
+        },
+    ),
+    Tool(
+        name="rhino_2d_to_3d_jobs",
+        description="List durable Rook Reconstruction 2D-to-3D jobs. Default limit is managed server-defined.",
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "limit": {"type": "integer", "description": "Optional max jobs to return."},
+                "port": {"type": "integer", "description": "Specific Rhino port to target."},
+            },
+            "required": [],
+        },
+    ),
+    Tool(
+        name="rhino_2d_to_3d_status",
+        description="Get status for one Rook Reconstruction 2D-to-3D job.",
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "job_id": {"type": "string", "description": "Reconstruction job id."},
+                "port": {"type": "integer", "description": "Specific Rhino port to target."},
+            },
+            "required": ["job_id"],
+        },
+    ),
+    Tool(
+        name="rhino_2d_to_3d_cancel",
+        description="Best-effort cancel for a queued or active Rook Reconstruction 2D-to-3D job.",
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "job_id": {"type": "string", "description": "Reconstruction job id."},
+                "port": {"type": "integer", "description": "Specific Rhino port to target."},
+            },
+            "required": ["job_id"],
+        },
+    ),
+    Tool(
+        name="rhino_2d_to_3d_result",
+        description="Get the terminal result/package summary for one Rook Reconstruction 2D-to-3D job.",
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "job_id": {"type": "string", "description": "Reconstruction job id."},
+                "port": {"type": "integer", "description": "Specific Rhino port to target."},
+            },
+            "required": ["job_id"],
+        },
+    ),
+    Tool(
+        name="rhino_2d_to_3d_import",
+        description=(
+            "Import a reconstruction_package through the reconstruction-owned "
+            "native route. Wraps package asset selection, Rhino import, "
+            "object user-text association, and import-history recording."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "package_id": {"type": "string", "description": "Reconstruction package artifact id."},
+                "targetLayer": {"type": "string", "description": "Optional target layer for imported objects."},
+                "assetRole": {"type": "string", "description": "Optional asset role override for debugging/agent use."},
+                "port": {"type": "integer", "description": "Specific Rhino port to target."},
+            },
+            "required": ["package_id"],
+        },
+    ),
+)
+
+
+VISION_GENERATION_TOOLS: tuple[Tool, ...] = (
+    Tool(
+        name="rhino_image_models",
+        description="List registered image models and operation descriptors, including typed fields, options, media roles, pricing availability and catalog_diagnostics. Configured models use the image-job contract.",
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "port": {"type": "integer", "description": "Specific Rhino port to target."},
+            },
+            "required": [],
+        },
+    ),
+    Tool(
+        name="rhino_image_estimate",
+        description="Estimate an image job without submitting to a provider. Select fields and options from rhino_image_models. Configured quotes return quote_fingerprint and max_estimated_cost_usd for confirmation.",
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "model": {"type": "string", "description": "Registered model id from rhino_image_models."},
+                "operation": {"type": "string", "description": "Operation id from the model descriptor; omit only if unambiguous."},
+                "prompt": {"type": "string", "description": "Prompt when declared by the selected operation."},
+                "resolution": {"type": "string", "description": "Resolution declared by the operation."},
+                "aspect_ratio": {"type": "string", "description": "Aspect ratio declared by the operation."},
+                "duration_seconds": {"type": "number", "minimum": -1000000000, "maximum": 1000000000, "description": "Duration only when declared by the operation."},
+                "seed": {"type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991, "description": "Seed when declared by the operation."},
+                "options": {"type": "object", "description": "Typed scalar options from the operation descriptor. Defaults and requiredness are validated by managed code."},
+                "media": {"type": "array", "items": {"type": "object"}, "description": "Ordered artifact references: {semantic_role, artifact_id, artifact_role}. No paths, URLs or inline bytes."},
+                "quote_fingerprint": {"type": "string", "description": "Configured quote fingerprint from rhino_image_estimate; required for configured submission."},
+                "max_estimated_cost_usd": {"type": "number", "minimum": 0, "maximum": 1000000000, "description": "Authorized USD ceiling from the confirmed quote; managed validates exact precision."},
+                "port": {"type": "integer", "description": "Specific Rhino port to target."},
+            },
+            "required": ["model"],
+        },
+    ),
+    Tool(
+        name="rhino_generate_image",
+        description="Submit an asynchronous image job. Configured models require quote_fingerprint and max_estimated_cost_usd from a confirmed rhino_image_estimate. Returns job_id and state; poll rhino_image_status then rhino_image_result. Legacy rhino_render_view remains available.",
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "model": {"type": "string", "description": "Registered model id from rhino_image_models."},
+                "operation": {"type": "string", "description": "Operation id from the model descriptor; omit only if unambiguous."},
+                "prompt": {"type": "string", "description": "Prompt when declared by the selected operation."},
+                "resolution": {"type": "string", "description": "Resolution declared by the operation."},
+                "aspect_ratio": {"type": "string", "description": "Aspect ratio declared by the operation."},
+                "duration_seconds": {"type": "number", "minimum": -1000000000, "maximum": 1000000000, "description": "Duration only when declared by the operation."},
+                "seed": {"type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991, "description": "Seed when declared by the operation."},
+                "options": {"type": "object", "description": "Typed scalar options from the operation descriptor. Defaults and requiredness are validated by managed code."},
+                "media": {"type": "array", "items": {"type": "object"}, "description": "Ordered artifact references: {semantic_role, artifact_id, artifact_role}. No paths, URLs or inline bytes."},
+                "quote_fingerprint": {"type": "string", "description": "Configured quote fingerprint from rhino_image_estimate; required for configured submission."},
+                "max_estimated_cost_usd": {"type": "number", "minimum": 0, "maximum": 1000000000, "description": "Authorized USD ceiling from the confirmed quote; managed validates exact precision."},
+                "port": {"type": "integer", "description": "Specific Rhino port to target."},
+            },
+            "required": ["model"],
+        },
+    ),
+    Tool(
+        name="rhino_image_status",
+        description="Read image job status and execution evidence.",
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "job_id": {"type": "string", "description": "Canonical image job GUID."},
+                "port": {"type": "integer", "description": "Specific Rhino port to target."},
+            },
+            "required": ["job_id"],
+        },
+    ),
+    Tool(
+        name="rhino_image_result",
+        description="Read image job result artifact and file roles. No inline image bytes.",
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "job_id": {"type": "string", "description": "Canonical image job GUID."},
+                "port": {"type": "integer", "description": "Specific Rhino port to target."},
+            },
+            "required": ["job_id"],
+        },
+    ),
+    Tool(
+        name="rhino_image_cancel",
+        description="Stop an image job locally and request remote cancellation. Inspect cancellation metadata: local stop does not imply remote confirmation.",
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "job_id": {"type": "string", "description": "Canonical image job GUID."},
+                "port": {"type": "integer", "description": "Specific Rhino port to target."},
+            },
+            "required": ["job_id"],
+        },
+    ),
+    Tool(
+        name="rhino_image_jobs",
+        description="List recent image jobs with execution evidence and request summaries. Default limit is managed by the runtime.",
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "limit": {"type": "integer", "description": "Maximum number of jobs to return."},
+                "port": {"type": "integer", "description": "Specific Rhino port to target."},
+            },
+            "required": [],
+        },
+    ),
+    Tool(
+        name="rhino_render_video",
+        description=(
+            "Submit a video generation job to a registered video provider. "
+            "Takes a model id (see rhino_video_models for the catalog), "
+            "mode (t2v/i2v/interp), duration, resolution, aspect ratio, "
+            "prompt, and descriptor-driven options. Configured defaults and required fields come from operation descriptors. Optional start_frame / "
+            "end_frame / reference_frames reference uploaded media by "
+            "artifact_id only — inline base64 and local paths are rejected "
+            "at the boundary. Returns {job_id, state} immediately; the job "
+            "runs in the background. Poll rhino_video_status for progress, "
+            "then rhino_video_result once state == 'complete'. Use "
+            "rhino_video_estimate to dry-run cost before submitting. "
+            "Configured models use operation descriptors and require quote_fingerprint plus max_estimated_cost_usd from a confirmed estimate. Google 3.1 uses Google first with compatible fal fallback for missing or definitively rejected Google credentials, subject to endpoint availability. Direct fal is intentional. Estimate first; pass its estimate_fingerprint and maximum_estimated_cost_usd as max_estimated_cost_usd to bind confirmation to the quoted request, media, routes, and prices. Unknown submissions are never replayed automatically."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "model": {"type": "string", "description": "Model id from rhino_video_models (e.g. 'veo-3.0-fast-generate-001'). Use rhino_video_models to enumerate valid ids — short forms like 'veo-3.0-fast' are NOT registered."},
+                "operation": {"type": "string", "description": "Operation id from the configured model descriptor; optional if unambiguous."},
+                "media": {"type": "array", "items": {"type": "object"}, "description": "Ordered artifact references: {semantic_role, artifact_id, artifact_role}. Cannot combine with legacy frame fields."},
+                "mode": {"type": "string", "description": "Generation mode: 't2v' (text-to-video), 'i2v' (image-to-video), or 'interp' (frame interpolation between start_frame and end_frame)."},
+                "duration_seconds": {"type": "number", "minimum": -1000000000, "maximum": 1000000000, "description": "Clip length in seconds (model-dependent — see capability.durations)."},
+                "resolution": {"type": "string", "description": "Output resolution (model-dependent — see capability.resolutions)."},
+                "aspect_ratio": {"type": "string", "description": "Output aspect ratio (model-dependent — see capability.aspect_ratios)."},
+                "source_framing": {"type": "string", "enum": ["fit", "fill"], "description": "Optional automatic source preparation for Veo 3.1 i2v/interp. fit preserves the whole image with black padding; fill center-crops to the output shape. Explicit framing requires the estimate fingerprint and numeric cost cap at submit; originals stay unchanged."},
+                "options": {"type": "object", "description": "Provider-specific options. Configured models use typed operation options. Google 3.1 options {} uses mode defaults; explicit person_generation preserves that policy and can prevent fal fallback. Other Google models require person_generation. Direct fal Veo options {} uses its fixed profile."},
+                "prompt": {"type": "string", "description": "Optional generation prompt."},
+                "start_frame": {"type": "object", "description": "Optional input frame for i2v / interp. Shape: {kind: 'artifact_id', artifact_id: '<uuid>', role?: '<role>'}."},
+                "end_frame": {"type": "object", "description": "Optional terminal frame for interp mode. Same shape as start_frame."},
+                "reference_frames": {"type": "array", "items": {"type": "object"}, "description": "Optional style/identity reference frames. Each entry shares the start_frame shape."},
+                "seed": {"type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991, "description": "Optional deterministic seed."},
+                "number_of_videos": {"type": "integer", "description": "Omit or set to 1; v1 policy rejects any other value (CapabilityValidator). Multi-variant generation is not yet supported."},
+                "quote_fingerprint": {"type": "string", "description": "Configured fal quote fingerprint from rhino_video_estimate; requires max_estimated_cost_usd."},
+                "estimate_fingerprint": {"type": "string", "description": "Optional versioned fingerprint from rhino_video_estimate; requires max_estimated_cost_usd. A stale quote requires fresh human confirmation."},
+                "max_estimated_cost_usd": {"type": "number", "minimum": 0, "maximum": 1000000000, "description": "Maximum authorized estimate in USD for a single route. Cap-only legacy clients authorize any compatible route within the cap."},
+                "port": {"type": "integer", "description": "Specific Rhino port to target."},
+            },
+            "required": ["model"],
+        },
+    ),
+    Tool(
+        name="rhino_video_status",
+        description=(
+            "Read status of a submitted video job. Returns "
+            "{job_id, state, progress?, result_artifact_id?, error?}. "
+            "Terminal states (complete / error / cancelled / interrupted) "
+            "are returned in a successful response — only InvalidRequest "
+            "(e.g. unknown job_id) surfaces as an error envelope. Poll "
+            "on a 1-2 s interval for active jobs."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "job_id": {"type": "string", "description": "Canonical GUID returned by rhino_render_video."},
+                "port": {"type": "integer", "description": "Specific Rhino port to target."},
+            },
+            "required": ["job_id"],
+        },
+    ),
+    Tool(
+        name="rhino_video_cancel",
+        description=(
+            "Request cancellation of a submitted video job. Configured jobs also return cancellation metadata distinguishing local stop from remote confirmation. Returns "
+            "{job_id, state} reflecting the post-cancel terminal state — "
+            "typically 'cancelled', but may be 'complete' if the job "
+            "finished between intent and provider acknowledgement."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "job_id": {"type": "string", "description": "Canonical GUID of the job to cancel."},
+                "port": {"type": "integer", "description": "Specific Rhino port to target."},
+            },
+            "required": ["job_id"],
+        },
+    ),
+    Tool(
+        name="rhino_video_result",
+        description=(
+            "Read terminal result for a complete video job. Returns "
+            "{job_id, state, result_artifact_id, files: [{role, path}]}. "
+            "Fails with InvalidRequest if the job is not yet 'complete' "
+            "or the result artifact is missing. The MP4 + poster frames "
+            "are accessible via the returned file paths; no inline bytes."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "job_id": {"type": "string", "description": "Canonical GUID of the complete job."},
+                "port": {"type": "integer", "description": "Specific Rhino port to target."},
+            },
+            "required": ["job_id"],
+        },
+    ),
+    Tool(
+        name="rhino_video_estimate",
+        description=(
+            "Dry-run cost estimation for a video job. Same body shape as "
+            "rhino_render_video (model, mode, duration, resolution, "
+            "aspect_ratio, options, optional number_of_videos). Returns "
+            "{dollars_usd, model, resolution, duration_seconds, "
+            "number_of_videos, breakdown[], pricing}. Configured quotes return quote_fingerprint and max_estimated_cost_usd; confirmed configured submission requires both. No provider submission, "
+            "no job created. Google 3.1 estimates inspect local source media and return conditional route prices, maximum_estimated_cost_usd, and estimate_fingerprint. Confirm that fingerprint and bound at submission; prices are estimates, not final billing."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "model": {"type": "string", "description": "Model id from rhino_video_models (use the full registered id, e.g. 'veo-3.0-fast-generate-001')."},
+                "operation": {"type": "string", "description": "Operation id from the configured model descriptor; optional if unambiguous."},
+                "media": {"type": "array", "items": {"type": "object"}, "description": "Ordered artifact references: {semantic_role, artifact_id, artifact_role}. Cannot combine with legacy frame fields."},
+                "mode": {"type": "string", "description": "Generation mode: 't2v', 'i2v', or 'interp'."},
+                "duration_seconds": {"type": "number", "minimum": -1000000000, "maximum": 1000000000, "description": "Clip length in seconds."},
+                "resolution": {"type": "string", "description": "Output resolution."},
+                "aspect_ratio": {"type": "string", "description": "Output aspect ratio."},
+                "source_framing": {"type": "string", "enum": ["fit", "fill"], "description": "Optional automatic source preparation for Veo 3.1 i2v/interp. fit adds black padding; fill center-crops. Estimate returns source_preparation evidence bound into the confirmation fingerprint. Omit for legacy requests."},
+                "options": {"type": "object", "description": "Provider-specific typed options (same shape as rhino_render_video)."},
+                "prompt": {"type": "string", "description": "Optional prompt; included in the confirmed request fingerprint."},
+                "start_frame": {"type": "object", "description": "Optional media ref (same shape as rhino_render_video)."},
+                "end_frame": {"type": "object", "description": "Optional media ref."},
+                "reference_frames": {"type": "array", "items": {"type": "object"}, "description": "Optional reference media refs."},
+                "seed": {"type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991, "description": "Optional seed; included in the confirmed request fingerprint."},
+                "number_of_videos": {"type": "integer", "description": "Omit or set to 1; v1 policy rejects any other value (CapabilityValidator)."},
+                "quote_fingerprint": {"type": "string", "description": "Configured fal quote fingerprint."},
+                "max_estimated_cost_usd": {"type": "number", "minimum": 0, "maximum": 1000000000, "description": "Configured confirmation ceiling in USD."},
+                "port": {"type": "integer", "description": "Specific Rhino port to target."},
+            },
+            "required": ["model"],
+        },
+    ),
+    Tool(
+        name="rhino_video_jobs",
+        description=(
+            "List recent video jobs from the durable ledger. Returns "
+            "{jobs: [...], warnings: [...], applied_limit}. Each job "
+            "entry: {job_id, state, updated_at, request_summary, "
+            "result_artifact_id?, error?}. Default limit 50. Pass "
+            "'limit' (positive integer) to override; non-integer or "
+            "non-positive values return an InvalidRequest envelope "
+            "with field='limit'. 'warnings' describes any malformed "
+            "ledger lines surfaced during the read."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "limit": {"type": "integer", "description": "Max jobs to return (positive integer; default 50)."},
+                "port": {"type": "integer", "description": "Specific Rhino port to target."},
+            },
+            "required": [],
+        },
+    ),
+    Tool(
+        name="rhino_video_models",
+        description=(
+            "List all video models registered with the runtime. Returns "
+            "{models: [...]} where each entry: {model_id, provider_name, "
+            "pricing_kind, pricing_source, capability: {id, name, status, "
+            "resolutions, durations, aspect_ratios, modes, "
+            "supports_reference_images, max_reference_images, "
+            "must_8s_with}}. Use this to discover supported models, valid "
+            "mode/resolution/aspect_ratio/duration combinations, and "
+            "reference-image limits before calling rhino_render_video. Configured rows expose operations with request_fields, options, media, constraints and pricing availability. catalog_diagnostics reports catalog errors."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "port": {"type": "integer", "description": "Specific Rhino port to target."},
+            },
+            "required": [],
+        },
+    ),
+)

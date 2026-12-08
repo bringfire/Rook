@@ -118,6 +118,132 @@ def _harvest_case(
     findings.append(_unextractable(pat, "non-constant case pattern"))
 
 
+def _has_meta_tool_dispatch_branch(tree: ast.AST) -> bool:
+    """Return True if `call_tool` dispatches `name in META_TOOL_NAMES` to `_handle_meta_tool`."""
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or node.name != "call_tool":
+            continue
+        for sub in ast.walk(node):
+            if not isinstance(sub, ast.If):
+                continue
+            test = sub.test
+            if (
+                isinstance(test, ast.Compare)
+                and isinstance(test.left, ast.Name)
+                and test.left.id == "name"
+                and len(test.ops) == 1
+                and isinstance(test.ops[0], ast.In)
+                and len(test.comparators) == 1
+                and isinstance(test.comparators[0], ast.Name)
+                and test.comparators[0].id in {"META_TOOL_NAMES", "MCP_CAPABILITY_GATEWAY_NAMES"}
+            ):
+                for call in ast.walk(ast.Module(body=sub.body, type_ignores=[])):
+                    if (
+                        isinstance(call, ast.Call)
+                        and isinstance(call.func, ast.Name)
+                        and call.func.id == "_handle_meta_tool"
+                    ):
+                        return True
+    return False
+
+
+def _extract_literal_strings(expr: ast.expr) -> set[str]:
+    """Extract constant string elements from a list/tuple/set/dict-keys/frozenset AST."""
+    if isinstance(expr, ast.Call):
+        if isinstance(expr.func, ast.Name) and expr.func.id in {"frozenset", "set", "tuple", "list"}:
+            if expr.args:
+                return _extract_literal_strings(expr.args[0])
+        return set()
+    if isinstance(expr, (ast.Set, ast.Tuple, ast.List)):
+        return {
+            elt.value
+            for elt in expr.elts
+            if isinstance(elt, ast.Constant) and isinstance(elt.value, str)
+        }
+    if isinstance(expr, ast.Dict):
+        return {
+            key.value
+            for key in expr.keys
+            if isinstance(key, ast.Constant) and isinstance(key.value, str)
+        }
+    return set()
+
+
+def _extract_module_var_strings(path: str, var_name: str) -> set[str]:
+    """Parse a Python source file statically and return literal strings for `var_name`."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            tree = ast.parse(handle.read())
+    except (OSError, SyntaxError):
+        return set()
+
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            if any(isinstance(t, ast.Name) and t.id == var_name for t in node.targets):
+                return _extract_literal_strings(node.value)
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == var_name:
+            if node.value is not None:
+                return _extract_literal_strings(node.value)
+    return set()
+
+
+def _extract_registered_handler_names_from_file(path: str) -> set[str]:
+    """Statically harvest registered tool names from an extracted handler module."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            tree = ast.parse(handle.read())
+    except (OSError, SyntaxError):
+        return set()
+
+    names: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for dec in node.decorator_list:
+                if isinstance(dec, ast.Call):
+                    fn = dec.func
+                    fn_name = fn.id if isinstance(fn, ast.Name) else (fn.attr if isinstance(fn, ast.Attribute) else None)
+                    if fn_name == "register_handler":
+                        names.update(
+                            arg.value
+                            for arg in dec.args
+                            if isinstance(arg, ast.Constant) and isinstance(arg.value, str)
+                        )
+        elif isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
+            call = node.value
+            fn = call.func
+            fn_name = fn.id if isinstance(fn, ast.Name) else (fn.attr if isinstance(fn, ast.Attribute) else None)
+            if fn_name == "register_handlers" and call.args:
+                names.update(_extract_literal_strings(call.args[0]))
+        elif isinstance(node, ast.Assign):
+            if any(isinstance(t, ast.Name) and t.id == "TOOL_HANDLERS" for t in node.targets):
+                names.update(_extract_literal_strings(node.value))
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == "TOOL_HANDLERS":
+            if node.value is not None:
+                names.update(_extract_literal_strings(node.value))
+    return names
+
+
+def _harvest_companion_dispatch_names(pkg_dir: str, server_tree: ast.AST) -> set[str]:
+    """Harvest static dispatch declarations anchored strictly to `pkg_dir`."""
+    names: set[str] = set()
+
+    routes_path = os.path.join(pkg_dir, "mcp_bridge_routes.py")
+    if os.path.isfile(routes_path):
+        names.update(_extract_module_var_strings(routes_path, "MCP_BRIDGE_ROUTES"))
+
+    handlers_dir = os.path.join(pkg_dir, "handlers")
+    if os.path.isdir(handlers_dir):
+        for entry in sorted(os.listdir(handlers_dir)):
+            if entry.endswith(".py"):
+                names.update(_extract_registered_handler_names_from_file(os.path.join(handlers_dir, entry)))
+
+    gateway_path = os.path.join(pkg_dir, "mcp_capability_gateway_contract.py")
+    if _has_meta_tool_dispatch_branch(server_tree) and os.path.isfile(gateway_path):
+        names.update(_extract_module_var_strings(gateway_path, "MCP_CAPABILITY_GATEWAY_NAMES"))
+
+    return names
+
+
 def extract_wire_dispatch_evidence_from_source(source: str) -> WireDispatchEvidence:
     """Pure AST extraction of wire-handler names from a source string.
 
@@ -222,7 +348,16 @@ def collect_wire_dispatch_evidence(
             ),
         )
 
-    return extract_wire_dispatch_evidence_from_source(source)
+    evidence = extract_wire_dispatch_evidence_from_source(source)
+    if any(f.code == "dispatch_function_missing" for f in evidence.findings):
+        return evidence
+
+    pkg_dir = os.path.dirname(os.path.abspath(origin))
+    companion_names = _harvest_companion_dispatch_names(pkg_dir, ast.parse(source))
+    if not companion_names:
+        return evidence
+    merged_names = tuple(sorted(set(evidence.names) | companion_names))
+    return WireDispatchEvidence(names=merged_names, findings=evidence.findings)
 
 
 def reconcile_external_mcp(

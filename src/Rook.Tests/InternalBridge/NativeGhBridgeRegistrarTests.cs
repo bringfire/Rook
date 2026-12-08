@@ -99,31 +99,23 @@ namespace Rook.Tests.InternalBridge
         [Fact]
         public void GrasshopperHandler_OnlyLifecycleRoutesPermitMissingDocument()
         {
-            var sourcePath = Path.GetFullPath(Path.Combine(
-                AppContext.BaseDirectory,
-                "..",
-                "..",
-                "..",
-                "..",
-                "Rook",
-                "Handlers",
-                "GrasshopperHandler.cs"));
-            var source = File.ReadAllText(sourcePath);
-            Assert.DoesNotContain("createDocumentIfMissing", source);
-            var permissiveCalls = Regex.Matches(source, @"GetGrasshopper\(requireDocument:\s*false\)")
-                .Cast<Match>()
-                .Select(match => new
+            var permissiveCalls = new System.Collections.Generic.List<(string Method, string Location)>();
+            foreach (var sourcePath in Rook.Tests.Handlers.GrasshopperHandlerSource.GetHandlerFiles())
+            {
+                var fileSource = File.ReadAllText(sourcePath);
+                Assert.DoesNotContain("createDocumentIfMissing", fileSource);
+                var fileName = Path.GetFileName(sourcePath);
+                foreach (Match match in Regex.Matches(fileSource, @"GetGrasshopper\(requireDocument:\s*false\)"))
                 {
-                    Method = FindContainingMethodName(source, match.Index),
-                    Line = source.Take(match.Index).Count(ch => ch == '\n') + 1,
-                })
-                .ToArray();
+                    var method = FindContainingMethodName(fileSource, match.Index);
+                    var line = fileSource.Take(match.Index).Count(ch => ch == '\n') + 1;
+                    permissiveCalls.Add((method, $"{method} ({fileName}:L{line})"));
+                }
+            }
 
             var actualMethods = permissiveCalls.Select(call => call.Method).ToHashSet();
             var expectedMethods = new[] { "OpenDocument", "NewDocument" }.ToHashSet();
-            var callSummary = string.Join(
-                ", ",
-                permissiveCalls.Select(call => $"{call.Method}:L{call.Line}"));
+            var callSummary = string.Join(", ", permissiveCalls.Select(call => call.Location));
 
             Assert.True(
                 expectedMethods.SetEquals(actualMethods),
