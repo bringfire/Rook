@@ -14156,6 +14156,111 @@ Returns the full profile JSON including features, surfaces, and elements.""",
             },
         ),
         *build_mcp_capability_gateway_tools(),
+        Tool(
+            name="gh2_project_scan",
+            description="""Scan a local folder of Grasshopper 2 (.ghz) files into Rook's offline SQLite project index (no Rhino required).
+
+Stores cached R2 inspections, declared Shouts/Listens/slots, and recomputed predicted cross-file dependencies under %LOCALAPPDATA%\\Rook\\gh2\\ (writes nothing inside the project folder). Keeps declared facts, predicted links, and observed links strictly separated (observed links remain unavailable offline). Refused .ghz files and filesystem OSErrors are always recorded with their code/cause.
+
+Exclusions: indexes only .ghz files within project_root up to max_files; does not inspect outside folders, does not open files in Rhino 9, and treats trusted-roots.json as read-only.""",
+            inputSchema={
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "project_root": {
+                        "type": "string",
+                        "description": "Absolute path to the project folder containing .ghz files.",
+                    },
+                    "project_id": {
+                        "type": "string",
+                        "description": "Optional explicit persistent project_id; must match any prior root binding.",
+                    },
+                    "force_reindex": {
+                        "type": "boolean",
+                        "description": "When true, bypass content_sha256 inspection cache and re-run R2 on every file.",
+                    },
+                    "max_files": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Maximum number of .ghz files to index in one scan (default 5000).",
+                    },
+                    "storage_root": {
+                        "type": "string",
+                        "description": "Optional override for Rook's GH2 data root (defaults to %LOCALAPPDATA%\\Rook\\gh2).",
+                    },
+                },
+                "required": ["project_root"],
+            },
+        ),
+        Tool(
+            name="gh2_project_query",
+            description="""Query Rook's offline GH2 project index for published Shout names, declared Listen slots, forward/reverse predicted dependencies, move/delete impact previews, and project health (no Rhino required).
+
+Every answer includes explicit scope, scan freshness ('changes_since_scan: unknown unless re-checked'), and unlistedCount/unlistedByReason. Refuses unscanned projects with next_call='gh2_project_scan'.
+
+Exclusions: operates only on the latest committed scan of the scanned folder; cannot know external consumers outside project_root; predicted links are P-3/P-10 offline predictions, never observed live solves.""",
+            inputSchema={
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "enum": [
+                            "summary",
+                            "files",
+                            "published_names",
+                            "declared_reads",
+                            "dependencies",
+                            "reverse_dependencies",
+                            "impact_preview",
+                            "health",
+                        ],
+                        "description": "Query mode to run against the project's latest committed scan.",
+                    },
+                    "project_root": {
+                        "type": "string",
+                        "description": "Registered project folder path (required unless project_id is provided).",
+                    },
+                    "project_id": {
+                        "type": "string",
+                        "description": "Persistent project_id from gh2_project_scan (required unless project_root is provided).",
+                    },
+                    "file": {
+                        "type": "string",
+                        "description": "Relative path (or unique basename) inside the scan for file-scoped queries, reverse_dependencies, or impact_preview.",
+                    },
+                    "name": {
+                        "type": "string",
+                        "description": "Published Shout user_name or instance_id filter for published_names or reverse_dependencies.",
+                    },
+                    "new_path": {
+                        "type": "string",
+                        "description": "Target relative or absolute path for impact_preview move simulation; omit to simulate removal.",
+                    },
+                    "status": {
+                        "type": "string",
+                        "enum": ["read", "refused", "error"],
+                        "description": "Optional file status filter for query='files'.",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 1000,
+                        "description": "Page size (1..1000, default 100).",
+                    },
+                    "offset": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Zero-based pagination offset (default 0).",
+                    },
+                    "storage_root": {
+                        "type": "string",
+                        "description": "Optional override for Rook's GH2 data root (defaults to %LOCALAPPDATA%\\Rook\\gh2).",
+                    },
+                },
+                "required": ["query"],
+            },
+        ),
     ]
 
     return all_tools
@@ -17449,6 +17554,72 @@ async def _call_tool_dispatch(name: str, arguments: dict[str, Any]) -> dict[str,
                 }
             except Exception as e:
                 result = {"success": False, "data": f"Knowledge reload failed: {str(e)}"}
+
+        case "gh2_project_scan":
+            from rook.gh2_index import scan_project
+            allowed_keys = {"project_root", "project_id", "force_reindex", "max_files", "storage_root"}
+            unknown_keys = sorted(set(arguments) - allowed_keys)
+            if unknown_keys:
+                result = {
+                    "success": False,
+                    "data": {
+                        "error": "unknown_arguments",
+                        "message": f"Unsupported argument(s): {', '.join(unknown_keys)}.",
+                        "accepted_arguments": sorted(allowed_keys),
+                    },
+                }
+            else:
+                try:
+                    scan_res = scan_project(
+                        project_root=arguments.get("project_root", ""),
+                        project_id=arguments.get("project_id"),
+                        storage_root=arguments.get("storage_root"),
+                        force_reindex=bool(arguments.get("force_reindex", False)),
+                        max_files=arguments.get("max_files", 5000),
+                    )
+                    result = {"success": True, "data": scan_res}
+                except Exception as exc:
+                    result = {
+                        "success": False,
+                        "data": {"error": type(exc).__name__, "message": str(exc)},
+                    }
+
+        case "gh2_project_query":
+            from rook.gh2_index import query_project
+            allowed_keys = {
+                "query", "project_root", "project_id", "storage_root",
+                "file", "name", "new_path", "status", "limit", "offset",
+            }
+            unknown_keys = sorted(set(arguments) - allowed_keys)
+            if unknown_keys:
+                result = {
+                    "success": False,
+                    "data": {
+                        "error": "unknown_arguments",
+                        "message": f"Unsupported argument(s): {', '.join(unknown_keys)}.",
+                        "accepted_arguments": sorted(allowed_keys),
+                    },
+                }
+            else:
+                try:
+                    q_res = query_project(
+                        query=arguments.get("query", ""),
+                        project_root=arguments.get("project_root"),
+                        project_id=arguments.get("project_id"),
+                        storage_root=arguments.get("storage_root"),
+                        file=arguments.get("file"),
+                        name=arguments.get("name"),
+                        new_path=arguments.get("new_path"),
+                        status=arguments.get("status"),
+                        limit=arguments.get("limit", 100),
+                        offset=arguments.get("offset", 0),
+                    )
+                    result = {"success": bool(q_res.get("success")), "data": q_res}
+                except Exception as exc:
+                    result = {
+                        "success": False,
+                        "data": {"error": type(exc).__name__, "message": str(exc)},
+                    }
 
         case "gh_query_observations":
             from rook.learning.gh_knowledge import gh_query_observations

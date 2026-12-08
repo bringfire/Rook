@@ -49,3 +49,11 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/rook"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"../gh2/reader-py/rook_gh2_reader" = "rook_gh2_reader"
+"../gh2/support-py/rook_gh2_support" = "rook_gh2_support"
+"../gh2/contracts/examined-types-table.json" = "rook/gh2_index/_contracts/examined-types-table.json"
+"../gh2/contracts/limits.json" = "rook/gh2_index/_contracts/limits.json"
+"../gh2/contracts/refusal-codes.json" = "rook/gh2_index/_contracts/refusal-codes.json"
+"../gh2/contracts/inspection-result.schema.json" = "rook/gh2_index/_contracts/inspection-result.schema.json"

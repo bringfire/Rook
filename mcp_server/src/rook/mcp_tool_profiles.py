@@ -118,6 +118,8 @@ PUBLIC_READONLY_TOOL_NAMES = frozenset({
     "gh_validate_latency",
     "gh_validate_regression",
     "gh_validate_scenarios",
+    "gh2_project_query",
+    "gh2_project_scan",
     "knowledge_query",
     "metrics_summary",
     "parse_command",
