@@ -85,3 +85,40 @@ def test_exists_is_only_asked_about_candidates_never_called_on_the_file_system()
     import rook_gh2_support.resolve as r
     src = open(r.__file__, encoding="utf-8").read()
     assert "os.path.exists" not in src and "open(" not in src and "import os" not in src
+
+
+def test_unc_share_root_preserved_and_clamped_across_parent_segments():
+    from rook_gh2_support.resolve import materialize_slot
+    slot = {
+        "relative": {"folders": ["..", "..", "..", "shared"], "file": "p", "extension": ".ghz"},
+        "absolute": {"folders": ["\\\\server", "share", "dir", "..", "..", "..", "abs"], "file": "q", "extension": ".ghz"},
+    }
+    got = materialize_slot(slot, {"kind": "file", "directory": "\\\\server\\share\\proj\\models"})
+    assert got == {
+        "relative": "\\\\server\\share\\shared\\p.ghz",
+        "absolute": "\\\\server\\share\\abs\\q.ghz",
+        "context": "file",
+    }
+
+    for unc_folders in (
+        ["\\\\server\\share\\sub", "..", ".."],
+        ["", "", "server", "share", "sub", "..", ".."],
+        ["\\", "server", "share", "sub", "..", ".."],
+    ):
+        g2 = materialize_slot({"relative": None, "absolute": {"folders": unc_folders, "file": "x", "extension": ".ghz"}},
+                              {"kind": "no-path"})
+        assert g2["absolute"] == "\\\\server\\share\\x.ghz"
+
+
+def test_drive_root_clamped_on_parent_traversal():
+    from rook_gh2_support.resolve import materialize_slot
+    slot = {
+        "relative": {"folders": ["..", "..", "..", "lib"], "file": "r", "extension": ".ghz"},
+        "absolute": {"folders": ["C:", "a", "..", "..", "..", "b"], "file": "s", "extension": ".ghz"},
+    }
+    got = materialize_slot(slot, {"kind": "file", "directory": "C:\\proj"})
+    assert got == {
+        "relative": "C:\\lib\\r.ghz",
+        "absolute": "C:\\b\\s.ghz",
+        "context": "file",
+    }

@@ -25,16 +25,19 @@ Both readers honour exactly this. `<reader>` is `Rook.Gh2.Reader.Cli.exe` (R1) o
   `corpus_maximum`, `headroom`, `tight`, `note`) are ignored. Not valid (exit 2): a missing name, a name that is not one
   of the eighteen, a `value` that is not such an integer, a member name that occurs twice in one object.
 - **A table file** is valid when it is a JSON object with a string `revision` and an array `types`, each type having
-  `type_id` (lower-case 8-4-4-4-12), `kind` (one of the six of the result schema), `fields`, `children` and
+  `type_id` (lower-case 8-4-4-4-12), `kind` (one of the seven of the result schema: `listen`, `shout`,
+  `data_to_file`, `data_from_file`, `image`, `cluster`, `emap_shader`), `fields`, `children` and
   `traversed_children`; each field `name`, `indexed`, `channel` (`store` or `keyed-bag`), `value_types` (type names of
   the description's §3.4, with `[]` for an array) and `presence`, plus `path` (`blob` or `obj`) for a type's own field
-  and `typ` for a keyed-bag field; each child `path` (beginning `obj/`), `multiplicity` and `fields`. Not valid
-  (exit 2): anything missing or of another shape, an unknown kind or value type, a type, child path or field listed
+  and `typ` for a keyed-bag field; each child `path` (`obj/<seg>/...`), `multiplicity` and `fields`; and each traversed
+  child a path `obj/<seg>/...`. A child or traversed-child path begins with `obj/`, has one or more non-empty `/`
+  segments, and each segment is either `<name>` or `<name>[*]` where `<name>` contains no `[*]` (so `obj/Label[*]suffix`
+  is not valid). Not valid (exit 2): anything missing or of another shape, an unknown kind or value type, a type, child path or field listed
   twice, a member name that occurs twice in one object (any object of the file, also inside members a reader does
   not use; the same holds for a limits file), a child whose path ends in `[*]` without `multiplicity` `indexed` (or
   `indexed` without such a path), a keyed-bag field with `indexed` true, an empty `value_types`, an empty `typ` of a
   keyed-bag field, a value type listed twice in one `value_types`, a number listed twice in one `typ`, a path listed
-  twice in `traversed_children`, a path that is both a child and a traversed child, a child path that lies below a
+  twice in `traversed_children`, a path that is both a child and a traversed child, a child or traversed path that lies below a
   traversed child (it begins with a traversed path followed by `/`). A `typ` member on a `store` field is ignored. Members a reader does not use (`rules`, `locations`, `left_out`, `variation`,
   `witness`, …) are ignored. (The programmatic entry points take a parsed table and parsed limits; what only the text
   of a file shows — a member name twice, the form of a number literal — is checked by the command line.)

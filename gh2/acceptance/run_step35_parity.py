@@ -1,0 +1,503 @@
+"""Strict zero-skip Step 3.5 parity acceptance runner for R1 (C#) and R2 (Python).
+
+Verifies:
+1. Contract revisions & schema/table/limits invariants (never skips on missing files).
+2. Exact byte-for-byte parity on `inspect` and `tree` across all 231 shipped Rhino 9.1 examples,
+   schema validation against `rook.gh2.inspection/2`, and non-vacuous coverage assertions.
+3. Exact byte-for-byte parity on synthetic Step 3.5 cases (Listen/Shout/EmapShader/PersistentData
+   with UTF-16 sorting and mixed twigs, V5-11 zero shared_references, V5-10 refusal wording,
+   V5-9 long unlisted child name UTF-8 truncation).
+4. Job-bounded execution via `gh2/acceptance/bounded_run.ps1` in batch mode across synthetic cases
+   and shipped Emap examples.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import jsonschema
+
+HERE = Path(__file__).resolve().parent
+GH2 = HERE.parent
+REPO = GH2.parent
+CONTRACTS = GH2 / "contracts"
+TABLE_PATH = CONTRACTS / "examined-types-table.json"
+LIMITS_PATH = CONTRACTS / "limits.json"
+REFUSALS_PATH = CONTRACTS / "refusal-codes.json"
+SCHEMA_PATH = CONTRACTS / "inspection-result.schema.json"
+BOUNDED_PS1 = HERE / "bounded_run.ps1"
+
+R1_EXE = GH2 / "reader-cs" / "Rook.Gh2.Reader.Cli" / "bin" / "Release" / "net8.0" / "Rook.Gh2.Reader.Cli.exe"
+R2_CWD = GH2 / "reader-py"
+EXAMPLES_DIR = Path(r"C:\Program Files\Rhino 9\Plug-ins\Grasshopper2\Documentation\English\Example Files")
+
+sys.path.insert(0, str(GH2 / "reader-py" / "tests"))
+import helpers as h  # noqa: E402
+
+I32 = struct.Struct("<i").pack
+F32 = struct.Struct("<f").pack
+F64 = struct.Struct("<d").pack
+
+LISTEN_ID = "00000000-0400-48a6-95da-69f309009e06"
+SHOUT_ID = "00000000-0f71-4e41-9379-bbc5c94e3bfb"
+EMAP_ID = "00000000-4297-45b6-a1b8-e52854f8797c"
+PLAIN_ID = "00000000-7c09-46f9-aa88-8c49817f7173"
+
+
+def _varint(n: int) -> bytes:
+    out = bytearray()
+    while n >= 0x80:
+        out.append((n & 0x7F) | 0x80)
+        n >>= 7
+    out.append(n)
+    return bytes(out)
+
+
+def _utf8_text(s: str) -> bytes:
+    raw = s.encode("utf-8")
+    return _varint(len(raw)) + raw
+
+
+def _path_form(form) -> bytes:
+    if form is None:
+        return b"\x00"
+    folders, file_name, ext = form
+    return b"\x01" + I32(len(folders)) + b"".join(_utf8_text(f) for f in folders) + _utf8_text(file_name) + _utf8_text(ext)
+
+
+def _filepath_bytes(abs_form, rel_form) -> bytes:
+    return _path_form(abs_form) + _path_form(rel_form)
+
+
+def _default_item_for_type(name: str, vtype: str, index: int = -1):
+    if vtype == "Boolean":
+        return h.boolean(name, False, index=index)
+    if vtype == "Integer32":
+        return h.int32(name, 0, index=index)
+    if vtype == "Float32":
+        return h.item(name, h.FLOAT32, F32(0.0), index=index)
+    if vtype == "Float64":
+        return h.item(name, h.FLOAT64, F64(0.0), index=index)
+    if vtype == "Float32[]":
+        return h.item(name, -h.FLOAT32, I32(2) + bytes(8), index=index)
+    if vtype == "Guid128":
+        return h.guid_item(name, h.instance(100), index=index)
+    if vtype == "Guid128[]":
+        return h.item(name, -h.GUID, I32(0), index=index)
+    if vtype == "String":
+        return h.string(name, "", index=index)
+    raise AssertionError(f"Unsupported required default value_type: {vtype} for {name}")
+
+
+def _build_examined_blob(
+    table: dict,
+    type_id: str,
+    blob_index: int,
+    instance_n: int,
+    *,
+    obj_overrides: dict | None = None,
+    obj_indexed: list | None = None,
+    bag_extra: list[tuple[str, int, int, bytes]] | None = None,
+    extra_obj_children: list | None = None,
+) -> bytes:
+    """Build a valid GH2 blob satisfying every `presence == 'always'` requirement in `table`."""
+    row = next(r for r in table["types"] if r["type_id"] == type_id)
+
+    # Collect required store fields grouped by path -> dict[name, item_bytes]
+    node_items: dict[str, dict[str, bytes]] = {"blob": {}, "obj": {}}
+    child_multiplicity: dict[str, str] = {"blob": "one", "obj": "one"}
+    for f in row["fields"]:
+        if f["presence"] == "always":
+            node_items.setdefault(f["path"], {})[f["name"]] = _default_item_for_type(f["name"], f["value_types"][0])
+
+    # Keyed-bag defaults for CustomValues paths (non-indexed ancestor paths only when n=0)
+    bag_entries_by_path: dict[str, dict[str, tuple[int, int, bytes]]] = {}
+    for c in row["children"]:
+        p = c["path"]
+        child_multiplicity[p] = c["multiplicity"]
+        if c["multiplicity"] != "one" or "[*]" in p:
+            continue
+        node_items.setdefault(p, {})
+        for f in c["fields"]:
+            if f["presence"] != "always":
+                continue
+            if f["channel"] == "keyed-bag":
+                vtype = f["value_types"][0]
+                if vtype == "Float32[]":
+                    code, raw = -h.FLOAT32, I32(2) + bytes(8)
+                elif vtype == "Boolean":
+                    code, raw = h.BOOLEAN, b"\x00"
+                elif vtype == "String":
+                    code, raw = h.STRING, h.text("")
+                elif vtype == "Integer32":
+                    code, raw = h.INT32, I32(0)
+                elif vtype == "Guid128":
+                    code, raw = h.GUID, bytes(16)
+                else:
+                    raise AssertionError(f"Unsupported required bag type {vtype} on {p}.{f['name']}")
+                bag_entries_by_path.setdefault(p, {})[f["name"]] = (f["typ"][0], code, raw)
+            else:
+                node_items[p][f["name"]] = _default_item_for_type(f["name"], f["value_types"][0])
+
+    # Standard object identity overrides
+    node_items["obj"]["__ioid"] = h.guid_item("__ioid", type_id)
+    node_items["obj"]["id"] = h.guid_item("id", h.instance(instance_n))
+    if obj_overrides:
+        node_items["obj"].update(obj_overrides)
+
+    if bag_extra:
+        target = bag_entries_by_path.setdefault("obj/CustomValues", {})
+        for k, typ, code, raw in bag_extra:
+            target[k] = (typ, code, raw)
+
+    def build_node_tree(path: str, seg_name: str, index: int = -1, extra_items=(), extra_children=()):
+        items_map = dict(node_items.get(path, {}))
+        children_nodes = list(extra_children)
+        if path in bag_entries_by_path:
+            entries = sorted(bag_entries_by_path[path].items())
+            items_map["Count"] = h.int32("Count", len(entries))
+            bag_items = list(items_map.values())
+            for i, (k, (typ, code, raw)) in enumerate(entries):
+                bag_items.append(h.string("Key", k, index=i))
+                bag_items.append(h.int32("Typ", typ, index=i))
+                bag_items.append(h.item("Val", code, raw, index=i))
+            item_list = bag_items + list(extra_items)
+        else:
+            item_list = list(items_map.values()) + list(extra_items)
+
+        prefix = path + "/"
+        direct_child_paths = [
+            cp for cp, mult in child_multiplicity.items()
+            if mult == "one" and cp.startswith(prefix) and "/" not in cp[len(prefix):]
+        ]
+        for cp in direct_child_paths:
+            children_nodes.append(build_node_tree(cp, cp.rsplit("/", 1)[1]))
+        return h.node(seg_name, sorted(item_list, key=h._item_key), sorted(children_nodes, key=h._node_key), index=index)
+
+    obj_node = build_node_tree(
+        "obj", "obj", index=-1,
+        extra_items=obj_indexed or (),
+        extra_children=extra_obj_children or (),
+    )
+    blob_items = list(node_items["blob"].values())
+    return h.node("blob", sorted(blob_items, key=h._item_key), [obj_node], index=blob_index)
+
+
+def _run_reader(reader: str, args: list[str]) -> tuple[int, bytes, bytes]:
+    if reader == "r1":
+        cmd = [str(R1_EXE)] + args
+        cwd = str(GH2)
+    else:
+        cmd = [sys.executable, "-E", "-s", "-m", "rook_gh2_reader"] + args
+        cwd = str(R2_CWD)
+    p = subprocess.run(cmd, cwd=cwd, capture_output=True, timeout=60)
+    return p.returncode, p.stdout, p.stderr
+
+
+def _check_prereqs() -> tuple[dict, dict, dict, dict, list[Path], str]:
+    assert R1_EXE.is_file(), f"Missing Release R1 CLI binary: {R1_EXE}"
+    assert BOUNDED_PS1.is_file(), f"Missing bounded_run.ps1: {BOUNDED_PS1}"
+    for p in (TABLE_PATH, LIMITS_PATH, REFUSALS_PATH, SCHEMA_PATH):
+        assert p.is_file(), f"Missing contract file: {p}"
+
+    table = json.loads(TABLE_PATH.read_text(encoding="utf-8"))
+    limits = json.loads(LIMITS_PATH.read_text(encoding="utf-8"))
+    refusals = json.loads(REFUSALS_PATH.read_text(encoding="utf-8"))
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+
+    assert table.get("revision") == "4", f"Expected table revision '4', got {table.get('revision')!r}"
+    assert refusals.get("revision") == "4", f"Expected refusal-codes revision '4', got {refusals.get('revision')!r}"
+    assert schema.get("$id") == "rook.gh2.inspection/2", f"Unexpected schema $id: {schema.get('$id')!r}"
+    assert schema["$defs"]["result"]["properties"]["schema"]["const"] == "rook.gh2.inspection/2"
+
+    assert EXAMPLES_DIR.is_dir(), f"Missing Rhino 9.1 example directory: {EXAMPLES_DIR}"
+    ghz_files = sorted(EXAMPLES_DIR.glob("*.ghz"), key=lambda p: p.name.lower())
+    assert len(ghz_files) == 231, f"Expected 231 shipped .ghz files, found {len(ghz_files)}"
+
+    shell = shutil.which("pwsh") or shutil.which("powershell")
+    assert shell, "Neither pwsh nor powershell found on PATH for bounded_run.ps1"
+    return table, limits, refusals, schema, ghz_files, shell
+
+
+def _verify_shipped_examples(ghz_files: list[Path], validator) -> list[str]:
+    table_arg = str(TABLE_PATH)
+    limits_arg = str(LIMITS_PATH)
+
+    def check_one(path: Path):
+        p_str = str(path)
+        r1_in = _run_reader("r1", ["inspect", p_str, "--table", table_arg, "--limits", limits_arg])
+        r2_in = _run_reader("r2", ["inspect", p_str, "--table", table_arg, "--limits", limits_arg])
+        r1_tr = _run_reader("r1", ["tree", p_str, "--limits", limits_arg])
+        r2_tr = _run_reader("r2", ["tree", p_str, "--limits", limits_arg])
+        return path.name, r1_in, r2_in, r1_tr, r2_tr
+
+    workers = max(2, min(8, (os.cpu_count() or 4)))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        results = list(pool.map(check_one, ghz_files))
+
+    diffs = []
+    read_count = 0
+    refused_files = []
+    listen_count = 0
+    shout_count = 0
+    emap_count = 0
+    emap_with_map = 0
+    pd_count = 0
+
+    for name, (c1, o1, e1), (c2, o2, e2), (tc1, to1, te1), (tc2, to2, te2) in results:
+        if c1 != c2:
+            diffs.append(f"{name}: inspect exit code mismatch R1={c1} R2={c2}")
+            continue
+        if o1 != o2:
+            diffs.append(f"{name}: inspect stdout bytes differ (len R1={len(o1)}, R2={len(o2)})")
+            continue
+        if c1 == 0:
+            read_count += 1
+            if tc1 != 0 or tc2 != 0:
+                diffs.append(f"{name}: tree exit mismatch R1={tc1} R2={tc2}")
+            elif not to1 or to1 != to2:
+                diffs.append(f"{name}: tree output empty or differs")
+            doc = json.loads(o1.decode("utf-8"))
+            validator.validate(doc)
+            if doc["schema"] != "rook.gh2.inspection/2":
+                diffs.append(f"{name}: wrong schema {doc['schema']!r}")
+            for d in doc["declared"]:
+                if d["kind"] == "listen":
+                    listen_count += 1
+                elif d["kind"] == "shout":
+                    shout_count += 1
+                elif d["kind"] == "emap_shader":
+                    emap_count += 1
+                    if d.get("environment_map") is not None:
+                        emap_with_map += 1
+            pd_count += len(doc["persistent_data"])
+        elif c1 == 3:
+            doc = json.loads(o1.decode("utf-8"))
+            refused_files.append((name, doc.get("refused", {}).get("code")))
+            if tc1 != tc2 or to1 != to2:
+                diffs.append(f"{name}: refused tree mismatch R1=({tc1}, {len(to1)}) R2=({tc2}, {len(to2)})")
+        else:
+            diffs.append(f"{name}: unexpected exit {c1} stderr={e1!r} / {e2!r}")
+
+    assert not diffs, f"{len(diffs)} shipped parity failures; first 5: {diffs[:5]}"
+    assert read_count == 230, f"Expected 230 read shipped files, got {read_count}"
+    assert refused_files == [("Group.ghz", "format_version_unsupported")], f"Unexpected refusals: {refused_files}"
+    assert listen_count == 22, f"Expected 22 shipped listen declarations, got {listen_count}"
+    assert shout_count == 16, f"Expected 16 shipped shout declarations, got {shout_count}"
+    assert emap_count >= 2 and emap_with_map >= 2, f"Expected >=2 emap_shader with environment_map, got {emap_count}/{emap_with_map}"
+    assert pd_count == 1415, f"Expected 1415 persistent_data entries across shipped files, got {pd_count}"
+
+    return [
+        f"shipped=231 (read={read_count}, refused={len(refused_files)} Group.ghz format_version_unsupported)",
+        f"coverage listen={listen_count}, shout={shout_count}, emap_shader={emap_count} (with_map={emap_with_map}), persistent_data={pd_count}",
+    ]
+
+
+def _verify_synthetic_and_bounded(table: dict, limits: dict, validator, shell: str) -> list[str]:
+    with tempfile.TemporaryDirectory(prefix="rook-step35-") as tmp:
+        td = Path(tmp)
+        table_arg = str(TABLE_PATH)
+        limits_arg = str(LIMITS_PATH)
+
+        # 1. Combined Listen / Shout / EmapShader / PersistentData synthetic archive
+        pd_listen = h.node("PersistentData", [h.string("τ", "System.Double")],
+                           [h.node("Branch", [h.string("τ", "System.Int32")], [], index=0)])
+        listen_blob = _build_examined_blob(
+            table, LISTEN_ID, 0, 10,
+            obj_overrides={
+                "ClusterBoundary": h.int32("ClusterBoundary", 1),
+                "FallbackName": h.string("FallbackName", "fb-alpha"),
+                "UserName": h.string("UserName", "  00000000-1111-2222-3333-444444444444 *αβγ*  "),
+            },
+            obj_indexed=[
+                h.item("Dependency", h.FILEPATH, _filepath_bytes((["C:", "proj"], "p", ".ghz"), (["."], "p", ".ghz")), index=0),
+            ],
+            extra_obj_children=[pd_listen],
+        )
+        shout_blob = _build_examined_blob(
+            table, SHOUT_ID, 1, 11,
+            obj_overrides={
+                "ClusterBoundary": h.int32("ClusterBoundary", 2),
+                "FallbackName": h.string("FallbackName", "fb-shout"),
+                "UserName": h.string("UserName", "GridSpacing"),
+            },
+            bag_extra=[
+                ("StreamBackup", 1, h.BOOLEAN, b"\x00"),
+                ("StreamData", 1, h.BOOLEAN, b"\x01"),
+                ("StreamPath", 10, h.STRING, h.text(r"C:\out\data.csv")),
+            ],
+        )
+        emap_blob = _build_examined_blob(
+            table, EMAP_ID, 2, 12,
+            obj_overrides={"EnvironmentMap": h.string("EnvironmentMap", r"C:\maps\studio.exr")},
+        )
+        unexamined_pd = h.node(
+            "PersistentData",
+            [h.string("τ", "Z.Last"), h.string("τ", "\uE000.Tree", index=0), h.string("τ", "\U00010000.Tree", index=1)],
+            [
+                h.node("b", [h.string("τ", "\uE000.Twig")], [], index=0),
+                h.node("b", [h.string("τ", "\U00010000.Twig")], [], index=1),
+            ],
+        )
+        unexamined_blob = h.blob(3, h.obj(PLAIN_ID, h.instance(13), [], [
+            h.node("Parameters", [], [h.node("in", [], [h.node("i", [], [unexamined_pd], index=1)])]),
+        ]))
+        synth_good = td / "listen_shout_emap_persistent.ghz"
+        synth_good.write_bytes(h.ghz(h.document([listen_blob, shout_blob, emap_blob, unexamined_blob])))
+
+        # 2. V5-11 zero shared_references carrier archive
+        zero_limits_path = td / "limits_zero_refs.json"
+        zero_limits = json.loads(json.dumps(limits))
+        zero_limits["limits"]["shared_references"]["value"] = 0
+        zero_limits_path.write_text(json.dumps(zero_limits), encoding="utf-8")
+
+        cluster_id = next(r["type_id"] for r in table["types"] if r["kind"] == "cluster")
+        carrier_blob = _build_examined_blob(
+            table, cluster_id, 0, 20,
+            obj_overrides={"InnerDocumentHash": h.guid_item("InnerDocumentHash", "0a0a0a0a-0b0b-0c0c-0d0d-0e0e0e0e0e0e")},
+            extra_obj_children=[h.document([h.blob(0, h.obj(PLAIN_ID, h.instance(21)))], name="InnerDocument")],
+        )
+        synth_v5_11 = td / "v5_11_zero_shared_refs.ghz"
+        synth_v5_11.write_bytes(h.ghz(h.document([carrier_blob])))
+
+        # 3. V5-10 unresolved reference archive
+        unresolved_blob = _build_examined_blob(
+            table, cluster_id, 0, 30,
+            obj_overrides={"InnerDocumentHash": h.guid_item("InnerDocumentHash", "0b0b0b0b-0b0b-0c0c-0d0d-0e0e0e0e0e0e")},
+        )
+        synth_v5_10 = td / "v5_10_unresolved_ref.ghz"
+        synth_v5_10.write_bytes(h.ghz(h.document([unresolved_blob])))
+
+        # 4. V5-9 long unlisted child name UTF-8 truncation
+        long_child = h.node(("a" * 505) + ("€" * 35), [], [])
+        long_shout_blob = _build_examined_blob(
+            table, SHOUT_ID, 0, 40,
+            extra_obj_children=[long_child],
+        )
+        synth_v5_9 = td / "v5_9_long_unlisted_child.ghz"
+        synth_v5_9.write_bytes(h.ghz(h.document([long_shout_blob])))
+
+        cases = [
+            ("synthetic_schema_v2", synth_good, limits_arg, 0, None),
+            ("synthetic_v5_11", synth_v5_11, str(zero_limits_path), 3, "too_many_shared_references"),
+            ("synthetic_v5_10", synth_v5_10, limits_arg, 3, "shared_reference_unresolved"),
+            ("synthetic_v5_9", synth_v5_9, limits_arg, 3, "examined_field_unexpected"),
+        ]
+
+        # Run direct inspect & tree parity + validate synthetic outputs
+        for label, ghz_path, lim_path, want_exit, want_code in cases:
+            c1, o1, e1 = _run_reader("r1", ["inspect", str(ghz_path), "--table", table_arg, "--limits", lim_path])
+            c2, o2, e2 = _run_reader("r2", ["inspect", str(ghz_path), "--table", table_arg, "--limits", lim_path])
+            assert c1 == want_exit and c2 == want_exit, f"{label}: exits R1={c1} R2={c2} err={e1!r}/{e2!r}"
+            assert o1 == o2, f"{label}: R1 vs R2 inspect byte mismatch"
+
+            tc1, to1, _ = _run_reader("r1", ["tree", str(ghz_path), "--limits", lim_path])
+            tc2, to2, _ = _run_reader("r2", ["tree", str(ghz_path), "--limits", lim_path])
+            assert tc1 == tc2 and to1 == to2, f"{label}: R1 vs R2 tree parity mismatch"
+
+            parsed = json.loads(o1.decode("utf-8"))
+            if want_exit == 0:
+                validator.validate(parsed)
+                assert parsed["schema"] == "rook.gh2.inspection/2"
+                dec = parsed["declared"]
+                assert [d["kind"] for d in dec] == ["listen", "shout", "emap_shader"]
+                assert dec[0]["cluster_boundary"] == 1
+                assert dec[0]["fallback_name"] == "fb-alpha"
+                assert dec[0]["user_name"] == "  00000000-1111-2222-3333-444444444444 *αβγ*  "
+                assert len(dec[0]["slots"]) == 1
+                assert dec[1]["cluster_boundary"] == 2
+                assert dec[1]["fallback_name"] == "fb-shout"
+                assert dec[1]["user_name"] == "GridSpacing"
+                assert dec[1]["stream_path"] == r"C:\out\data.csv"
+                assert dec[2]["environment_map"] == r"C:\maps\studio.exr"
+                pd = parsed["persistent_data"]
+                assert len(pd) == 2
+                assert pd[1]["tree_types"] == ["Z.Last", "\U00010000.Tree", "\uE000.Tree"]
+                assert pd[1]["twig_types"] == ["\U00010000.Twig", "\uE000.Twig"]
+            else:
+                ref = parsed["refused"]
+                assert ref["code"] == want_code, f"{label}: got code {ref['code']!r}"
+                if want_code == "shared_reference_unresolved":
+                    assert "no carrier in scope stores" in ref["cause"]
+                elif want_code == "examined_field_unexpected":
+                    total_bytes = len(("obj/" + ("a" * 505) + ("€" * 35) + " (child)").encode("utf-8"))
+                    assert ref["cause"].endswith(f"…({total_bytes} bytes)")
+
+        # 5. Run bounded_run.ps1 in batch mode across synthetic cases + shipped Emap.ghz and MeshTorus.ghz
+        bounded_targets = list(cases) + [
+            ("shipped_Emap", EXAMPLES_DIR / "Emap.ghz", limits_arg, 0, None),
+            ("shipped_MeshTorus", EXAMPLES_DIR / "MeshTorus.ghz", limits_arg, 0, None),
+        ]
+        batch = []
+        out_dir = td / "bounded"
+        out_dir.mkdir()
+        for label, ghz_path, lim_path, want_exit, _ in bounded_targets:
+            for rname in ("r1", "r2"):
+                if rname == "r1":
+                    cmd = [str(R1_EXE), "inspect", str(ghz_path), "--table", table_arg, "--limits", lim_path]
+                else:
+                    cmd = [sys.executable, "-E", "-s", "-m", "rook_gh2_reader",
+                           "inspect", str(ghz_path), "--table", table_arg, "--limits", lim_path]
+                batch.append({
+                    "id": f"{label}__{rname}",
+                    "command": cmd,
+                    "out_file": str(out_dir / f"{label}__{rname}.out"),
+                    "err_file": str(out_dir / f"{label}__{rname}.err"),
+                })
+
+        batch_file = td / "batch.json"
+        result_file = td / "results.jsonl"
+        batch_file.write_text(json.dumps(batch), encoding="utf-8")
+
+        ps_cmd = [
+            shell, "-NoProfile", "-File", str(BOUNDED_PS1),
+            "-MemoryBytes", "268435456",
+            "-Seconds", "20",
+            "-OutputBytes", "33554432",
+            "-BatchFile", str(batch_file),
+            "-ResultFile", str(result_file),
+        ]
+        ps_res = subprocess.run(ps_cmd, cwd=str(R2_CWD), capture_output=True, text=True, timeout=180)
+        assert ps_res.returncode == 0, f"bounded_run.ps1 failed ({ps_res.returncode}): {ps_res.stdout}\n{ps_res.stderr}"
+
+        lines = [json.loads(line) for line in result_file.read_text(encoding="utf-8-sig").splitlines() if line.strip()]
+        by_id = {row["id"]: row for row in lines}
+        assert len(by_id) == len(bounded_targets) * 2
+        for label, _, _, want_exit, _ in bounded_targets:
+            row1 = by_id[f"{label}__r1"]
+            row2 = by_id[f"{label}__r2"]
+            assert row1["ended_by"] == "exit" and row1["exit_code"] == want_exit, f"bounded r1 {label}: {row1}"
+            assert row2["ended_by"] == "exit" and row2["exit_code"] == want_exit, f"bounded r2 {label}: {row2}"
+            b1 = (out_dir / f"{label}__r1.out").read_bytes()
+            b2 = (out_dir / f"{label}__r2.out").read_bytes()
+            assert b1 == b2 and len(b1) > 0, f"bounded parity mismatch on {label}"
+
+    return [
+        f"synthetic=4 parity cases OK",
+        f"bounded_run.ps1 batch={len(bounded_targets) * 2} runs OK (256 MiB / 20s / 32 MiB ceiling)",
+    ]
+
+
+def main() -> int:
+    table, limits, refusals, schema, ghz_files, shell = _check_prereqs()
+    validator_cls = jsonschema.validators.validator_for(schema)
+    validator_cls.check_schema(schema)
+    validator = validator_cls(schema)
+
+    lines = _verify_shipped_examples(ghz_files, validator)
+    lines.extend(_verify_synthetic_and_bounded(table, limits, validator, shell))
+    for line in lines:
+        print("PASS:", line)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

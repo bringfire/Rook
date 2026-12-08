@@ -1,6 +1,6 @@
 # Canonical form of a reader's output
 
-Revision 4. (Revision 4 restores an escape that revision 3's text had lost in §1 and says in §5 how long a cause can be; no rule of the form changed. Revision 2 added `result_bytes` and counted a stored path's folders as elements; two sentences of §4 and §6 were then corrected without a change of rule and without a new number. Revision 3 says what `archive.sha256` is the hash of, what `expanded` is and is not, and that a digest must not be made by holding the texts it covers.) Two readers given the same file, table and limits must print **the same bytes**. This file fixes every
+Revision 5. (Revision 5 introduces `rook.gh2.inspection/2` for Step 3.5: adds `user_name`, `fallback_name`, and `cluster_boundary` to `listen`/`shout`, adds the `emap_shader` kind, adds the top-level `persistent_data` summary across all objects, and states the `shared_reference_unresolved` wording by scope. Revision 4 restored an escape in §1 and bounded `{field}` in §5.) Two readers given the same file, table and limits must print **the same bytes**. This file fixes every
 choice two implementers would otherwise make differently. Literal vectors are in `canonical-vectors.json`.
 
 ## 1. Serialisation
@@ -69,7 +69,7 @@ Every successful result has exactly these members.
 
 ```
 {"archive": A, "declared": [ d, … ], "documents": [ D, … ], "limits_revision": "…", "manifests": M,
- "objects": [ o, … ], "schema": "rook.gh2.inspection/1", "table_revision": "…", "unexamined": [ u, … ], "work": W}
+ "objects": [ o, … ], "persistent_data": [ p_d, … ], "schema": "rook.gh2.inspection/2", "table_revision": "…", "unexamined": [ u, … ], "work": W}
 ```
 
 - `table_revision`, `limits_revision`: the `revision` strings of the table and limits files given.
@@ -90,14 +90,16 @@ Every successful result has exactly these members.
 
   | `kind` | Further members |
   |---|---|
-  | `listen` | `"active_slot"`: the stored `DependencyIndex`; `"slots"`: `[{"absolute": form|null, "relative": form|null, "slot": k}, …]`, one per stored `Dependency[k]`, by `k` (0 to 3 in every file seen; the index is reported as stored) |
-  | `shout` | `"stream_backup"`, `"stream_data"`: the stored Boolean or `null` when the key is absent; `"stream_path"`: the stored string or `null` |
+  | `listen` | `"active_slot"`: the stored `DependencyIndex`; `"cluster_boundary"`: the stored `ClusterBoundary` Integer32 or `null`; `"fallback_name"`: the stored `FallbackName` string or `null`; `"slots"`: `[{"absolute": form\|null, "relative": form\|null, "slot": k}, …]`, one per stored `Dependency[k]`, by `k` (0 to 3 in every file seen; the index is reported as stored); `"user_name"`: the stored `UserName` string or `null` |
+  | `shout` | `"cluster_boundary"`: the stored `ClusterBoundary` Integer32 or `null`; `"fallback_name"`: the stored `FallbackName` string or `null`; `"stream_backup"`, `"stream_data"`: the stored Boolean or `null` when the key is absent; `"stream_path"`: the stored string or `null`; `"user_name"`: the stored `UserName` string or `null` |
   | `data_to_file` | `"file_path"`: string or `null`; `"overwrite"`: Boolean or `null` |
   | `data_from_file` | `"active_slot"`: the stored `ActiveSlot` or `null`; `"slots"`: `[{"path": "…", "slot": 0–2}, …]` for the stored `SlotA` (0), `SlotB` (1), `SlotC` (2), in that order |
   | `image` | `"image_uri"`: string or `null` |
   | `cluster` | none |
+  | `emap_shader` | `"environment_map"`: the stored `EnvironmentMap` String on `obj`, or `null` when absent |
 
   A string here is the stored text, unchanged: no separator is normalised, nothing is resolved.
+- **p_d** — `{"doc", "index", "path", "tree_types": [ "…", … ], "twig_types": [ "…", … ]}` — one per `PersistentData` descendant node below `obj` (for **every** object, examined or unexamined, skipping any `InnerDocument` subtree), in the order of `objects` and pre-order within an object. `path` starts at `obj/` with segments `<name>` (un-indexed) or `<name>[<index>]` (indexed). `tree_types` holds the distinct non-array `String` values of item `τ` directly on that `PersistentData` node; `twig_types` holds the distinct non-array `String` values of item `τ` on any descendant node strictly below that `PersistentData` node. Both arrays are deduplicated and sorted by UTF-16 code units (§1). Once inside a `PersistentData` node, nested `PersistentData` nodes are not emitted separately.
 - **u** = `{"count": <stored objects of that type, in all stored documents>, "type_id": "…"}`, one per type id that is not
   in the table, sorted by `type_id` (as text; all are lower-case).
 - **M** = `{"agree": null|true|false, "both_present": true|false, "plugins_txt": null | [ p, … ], "requirements": null |
@@ -130,7 +132,7 @@ Every successful result has exactly these members.
 
 `{"refused":{"cause":"…","code":"…"}}` — serialised by §1. `code` is one of `refusal-codes.json`; `cause` is that
 code's template with its parameters filled: a number in decimal, a name taken from the file, the table or the limits.
-Only `{field}` holds text from the file, and at most 512 bytes of it (the format description's §5), so a refusal is
+Only `{field}` holds text from the file (as the whole `{field}` parameter text, whatever its source), and at most 512 bytes of it (the format description's §5), so a refusal is
 short whatever the file holds.
 Never a path of the machine, never a platform's message. Acceptance compares the code between readers and checks each
 cause against its template; a parameter named `offset` is not compared.

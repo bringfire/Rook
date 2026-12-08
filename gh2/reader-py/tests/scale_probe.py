@@ -321,6 +321,21 @@ def worst_bytes():
                        Member("Requirements.root", reqs, method=0)])
 
 
+def distributed_references(docs=600, targets=64):
+    """V5-12 scale probe: one shared carrier referenced across many documents and targets."""
+    carrier_id = h.instance(999_999)
+    carrier = h.blob(0, h.obj(h.PANEL, h.instance(1), [h.guid_item("InnerDocumentHash", carrier_id)],
+                              [h.document([h.panel(0, 5)], name="InnerDocument")]))
+    blobs = [carrier]
+    ref = h.guid_item("InnerDocumentHash", carrier_id)
+    for k in range(1, docs):
+        inner = h.document([h.blob(t, h.obj(h.PANEL, h.instance(k * 1000 + t), [ref])) for t in range(targets)],
+                           name="InnerDocument")
+        own = h.guid_item("InnerDocumentHash", h.instance(1_000_000 + k))
+        blobs.append(h.blob(k, h.obj(h.PANEL, h.instance(k), [own], [inner])))
+    return h.ghz(h.node("Document", [], [h.node("Objects", [h.int32("No", docs)], [b"".join(blobs)], n_children=docs)]))
+
+
 CASES = {
     "many_nodes": many_nodes, "many_items": many_items, "nodes_and_items": nodes_and_items,
     "big_arrays": big_arrays, "path_bomb": path_bomb, "requirements_big": requirements_big,
@@ -335,6 +350,7 @@ CASES = {
     "long_requirement_names": long_requirement_names, "long_declared_strings": long_declared_strings,
     "long_bag_keys": long_bag_keys, "many_types": many_types, "many_examined": many_examined,
     "most_examined": most_examined, "worst_bytes": worst_bytes, "composite": composite,
+    "distributed_references": distributed_references,
 }
 
 

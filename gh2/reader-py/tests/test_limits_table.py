@@ -149,6 +149,12 @@ def test_what_is_always_stored_is_kept_in_the_tables_order():
         "blob | kind", "obj | DependencyIndex", "obj/CustomValues (child)", "obj/CustomValues | key:Attr.Pivot"]
 
 
+def test_emap_shader_kind_is_valid():
+    t = small_table()
+    t["types"][0]["kind"] = "emap_shader"
+    assert _table.Table(t).rows[TYPE].kind == "emap_shader"
+
+
 def test_path_text_and_labels():
     path = _table.P_OBJ + ((b"Parameters", False), (b"in", False), (b"i", True))
     assert _table.path_text(path) == "obj/Parameters/in/i[*]"
@@ -201,6 +207,7 @@ def _broken_tables():
         change(lambda t: t["types"][0]["children"][0]["fields"][0].update(indexed=True)),
         change(lambda t: t["types"][0]["children"][0]["fields"][0].update(value_types=[])),
         change(lambda t: t["types"][0]["children"][0]["fields"][0].update(typ=[])),
+        change(lambda t: t["types"][0]["fields"][0].update(path="obj/Label[*]suffix")),
         change(lambda t: t["types"][0]["children"][1]["fields"].append(
             {"name": "x", "indexed": False, "channel": "store", "value_types": [], "presence": "optional"})),
         change(lambda t: t["types"][0]["fields"].append(

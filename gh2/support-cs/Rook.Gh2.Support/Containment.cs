@@ -23,6 +23,9 @@ namespace Rook.Gh2.Support
     /// operating system names it through an open handle; ResolvedPath is that plus the segments that do not exist yet.</summary>
     public sealed record ContainmentResult(bool Contained, string Reason, string? ResolvedPath, string? ResolvedRoot, string? ResolvedAncestor);
 
+    /// <summary>Containment result across every materialized candidate form of a Listen slot.</summary>
+    public sealed record SlotContainmentResult(bool Contained, string Reason, MaterializedSlot Materialized, ContainmentResult? Relative, ContainmentResult? Absolute);
+
     public static class Containment
     {
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
@@ -160,6 +163,50 @@ namespace Rook.Gh2.Support
             if (a.SequenceEqual(b)) return new ContainmentResult(true, "is-root", resolved, resolvedRoot, ancestor);
             if (a.Count > b.Count && a.Take(b.Count).SequenceEqual(b)) return new ContainmentResult(true, "inside", resolved, resolvedRoot, ancestor);
             return new ContainmentResult(false, "outside", resolved, resolvedRoot, ancestor);
+        }
+
+        static ContainmentResult CheckAgainstRoots(string path, IReadOnlyList<string> roots)
+        {
+            ContainmentResult? lastFailure = null;
+            foreach (string root in roots)
+            {
+                ContainmentResult res = IsContained(path, root);
+                if (res.Contained) return res;
+                if (lastFailure == null || lastFailure.Reason == "outside" || lastFailure.Reason == "root-unresolved")
+                    lastFailure = res;
+            }
+            return lastFailure!;
+        }
+
+        /// <summary>Evaluate containment for every materialized candidate form of a Listen slot against trusted roots.
+        /// Missing N1 relative paths are checked via <see cref="IsContained"/> (deepest existing ancestor). If <paramref name="slot"/>
+        /// has a relative form and <paramref name="context"/> is inner-document or no-path, fails closed with
+        /// <c>relative-unmaterializable</c>. Every non-null materialized form must be contained.</summary>
+        public static SlotContainmentResult CheckSlot(ListenSlot slot, PredictionContext context, IReadOnlyList<string> roots)
+        {
+            if (slot == null) throw new ArgumentNullException(nameof(slot));
+            if (context == null) throw new ArgumentNullException(nameof(context));
+            if (roots == null) throw new ArgumentNullException(nameof(roots));
+            MaterializedSlot materialized = ProviderPrediction.Materialize(slot, context);
+            if (slot.Relative != null && (materialized.Context == "inner-document" || materialized.Context == "no-path"))
+            {
+                ContainmentResult? absPartial = materialized.Absolute != null && roots.Count > 0
+                    ? CheckAgainstRoots(materialized.Absolute, roots)
+                    : null;
+                return new SlotContainmentResult(false, "relative-unmaterializable", materialized, null, absPartial);
+            }
+            if (materialized.Relative == null && materialized.Absolute == null)
+                return new SlotContainmentResult(true, "no-paths", materialized, null, null);
+            if (roots.Count == 0)
+                return new SlotContainmentResult(false, "no-trusted-roots", materialized, null, null);
+
+            ContainmentResult? relRes = materialized.Relative != null ? CheckAgainstRoots(materialized.Relative, roots) : null;
+            ContainmentResult? absRes = materialized.Absolute != null ? CheckAgainstRoots(materialized.Absolute, roots) : null;
+            if (relRes != null && !relRes.Contained)
+                return new SlotContainmentResult(false, relRes.Reason, materialized, relRes, absRes);
+            if (absRes != null && !absRes.Contained)
+                return new SlotContainmentResult(false, absRes.Reason, materialized, relRes, absRes);
+            return new SlotContainmentResult(true, "contained", materialized, relRes, absRes);
         }
     }
 }

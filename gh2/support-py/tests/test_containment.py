@@ -202,3 +202,44 @@ def test_two_folders_that_differ_only_by_case_are_two_folders(base):
     assert (other["contained"], other["reason"]) == (False, "outside"), "a folder that differs only by case was taken for the trusted one"
     assert (other_new["contained"], other_new["reason"]) == (False, "outside")
     assert other["resolved_path"].split("\\")[-2] == "trusted"
+
+
+def test_check_slot_containment_n1_and_fail_closed_rules(base):
+    from rook_gh2_support.containment import check_slot_containment
+    trusted = os.path.join(base, "trusted")
+    untrusted = os.path.join(base, "untrusted")
+    doc_dir = os.path.join(trusted, "models")
+    os.makedirs(doc_dir)
+    os.makedirs(untrusted)
+
+    # N1 missing relative file inside trusted root is admitted via deepest existing ancestor.
+    rel_inside = {"folders": [".", "missing_sub"], "file": "p", "extension": ".ghz"}
+    got = check_slot_containment({"relative": rel_inside, "absolute": None},
+                                 {"kind": "file", "directory": doc_dir}, [trusted])
+    assert got["contained"] is True
+    assert got["reason"] == "contained"
+    assert got["materialized"]["relative"] == os.path.join(doc_dir, "missing_sub", "p.ghz")
+    assert got["forms"]["relative"]["contained"] is True
+
+    # Missing relative path escaping outside trusted root is refused even when absolute is inside trusted root.
+    rel_escape = {"folders": ["..", "..", "untrusted"], "file": "evil", "extension": ".ghz"}
+    abs_inside = {"folders": trusted.split("\\"), "file": "good", "extension": ".ghz"}
+    got_escape = check_slot_containment({"relative": rel_escape, "absolute": abs_inside},
+                                        {"kind": "file", "directory": doc_dir}, [trusted])
+    assert got_escape["contained"] is False
+    assert got_escape["reason"] == "outside"
+    assert got_escape["forms"]["relative"]["contained"] is False
+    assert got_escape["forms"]["absolute"]["contained"] is True
+
+    # Relative form in inner-document / no-path context fails closed.
+    for kind in ("inner-document", "no-path"):
+        got_inner = check_slot_containment({"relative": rel_inside, "absolute": abs_inside},
+                                           {"kind": kind}, [trusted])
+        assert got_inner["contained"] is False
+        assert got_inner["reason"] == "relative-unmaterializable"
+
+    # Empty slot and empty roots handling.
+    empty = check_slot_containment({"relative": None, "absolute": None}, {"kind": "file", "directory": doc_dir}, [trusted])
+    assert (empty["contained"], empty["reason"]) == (True, "no-paths")
+    no_roots = check_slot_containment({"relative": rel_inside, "absolute": None}, {"kind": "file", "directory": doc_dir}, [])
+    assert (no_roots["contained"], no_roots["reason"]) == (False, "no-trusted-roots")

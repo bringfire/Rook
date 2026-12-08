@@ -1,5 +1,5 @@
 {
- "revision": "3",
+ "revision": "4",
  "gh2_build": "9.1.26315.13001",
  "rule": "A type listed here is examined. In an object of a listed type, every stored item and keyed-bag key must be listed at its exact path with one of its value types (otherwise examined_field_unexpected or examined_field_wrong_type), every child node must be a listed child or a traversed child (otherwise examined_field_unexpected), and every field and child marked always/one must be present in each occurrence of its parent (otherwise examined_field_missing). The keyed bag's own Count, Key, Typ and Val items and a document stored under a traversed child are rules of the format, not of a row. left_out names subtrees GH2 can store that this revision does not allow.",
  "rules": [
@@ -10,6 +10,10 @@
   {
    "id": "E-2",
    "rule": "On the keyed bag of a parameter of an examined type (obj/Parameters/in/i[*]/CustomValues, obj/Parameters/out/i[*]/CustomValues) the layout keys Attr.Bounds and Attr.Pivot and the editor's stamp keys ModifiedBy and ModifiedAt are allowed, optional, with the Typ and value types that parameter bags of any type show for them in the corpus, whether or not a file shows the key at that position. Where no file made through the interface has such a bag (the output parameter of Data From File) the bag itself is optional. A key or bag that revision 2 listed keeps the presence revision 2 gave it. Shown at these positions by hand-saved files: Attr.Bounds on all four, Attr.Pivot on a cluster's inputs and outputs. Shown on parameters of other types only (McNeel's shipped examples): ModifiedBy, ModifiedAt. Not allowed, because what they do is not known: __hiddenWires, DefaultOutput and every other key. Written by the author on 2026-11-24 after the owner asked that the parameter bags be settled in one revision; the table lists the keys at each position, so a reader needs no special case."
+  },
+  {
+   "id": "E-3",
+   "rule": "PersistentData subtrees (obj/PersistentData and parameter PersistentData) are listed in traversed_children on examined types; readers always extract PersistentData tree and twig .tau type names for every object into top-level persistent_data."
   }
  ],
  "types": [
@@ -663,7 +667,9 @@
      ]
     }
    ],
-   "traversed_children": [],
+   "traversed_children": [
+    "obj/PersistentData"
+   ],
    "locations": [
     {
      "field": "obj | Dependency[*]",
@@ -689,11 +695,6 @@
      "path": "obj/HardMetaData",
      "reason": "typed name-value pairs (type code t[*], value v[*]); witnessed on Listen only, for a string and an integer value; the other value kinds were not witnessed",
      "witness": "pair:var-listen-object-HardMetaData-int-s/b.ghz"
-    },
-    {
-     "path": "obj/PersistentData",
-     "reason": "stores an assembly-qualified .NET type name (item τ) for the tree and for each twig, and values of any data type; what GH2 does with that name when reading was not observed, and a table of path, name and value type cannot bound it",
-     "witness": "pair:var-listen-object-PersistentData-int-s/b.ghz"
     },
     {
      "path": "obj/SoftMetaData",
@@ -1375,20 +1376,15 @@
      ]
     }
    ],
-   "traversed_children": [],
+   "traversed_children": [
+    "obj/PersistentData"
+   ],
    "locations": [
     {
      "field": "obj/CustomValues | key:StreamPath",
      "direction": "write",
      "form": "string",
      "derived": "a backup folder named 'GH2 Data Backup' beside the stream file (not stored; step 1a claim F13)"
-    }
-   ],
-   "left_out": [
-    {
-     "path": "obj/PersistentData",
-     "reason": "stores an assembly-qualified .NET type name (item τ) for the tree and for each twig, and values of any data type; what GH2 does with that name when reading was not observed, and a table of path, name and value type cannot bound it",
-     "witness": "pair:var-shout-object-PersistentData-int-s/b.ghz"
     }
    ],
    "variation": {
@@ -2341,20 +2337,15 @@
      ]
     }
    ],
-   "traversed_children": [],
+   "traversed_children": [
+    "obj/Parameters/in/i[*]/PersistentData"
+   ],
    "locations": [
     {
      "field": "obj/CustomValues | key:FilePath",
      "direction": "write",
      "form": "string",
      "derived": null
-    }
-   ],
-   "left_out": [
-    {
-     "path": "obj/Parameters/in/i[*]/PersistentData",
-     "reason": "stores an assembly-qualified .NET type name (item τ) for the tree and for each twig, and values of any data type; what GH2 does with that name when reading was not observed, and a table of path, name and value type cannot bound it",
-     "witness": "pair:var-dtf-param_in_0-PersistentData-bool-s/b.ghz"
     }
    ],
    "variation": {
@@ -3349,7 +3340,9 @@
      ]
     }
    ],
-   "traversed_children": [],
+   "traversed_children": [
+    "obj/Parameters/out/i[*]/PersistentData"
+   ],
    "locations": [
     {
      "field": "obj/CustomValues | key:SlotA, key:SlotB, key:SlotC",
@@ -3358,7 +3351,6 @@
      "derived": null
     }
    ],
-   "left_out": [],
    "variation": {
     "pairs": 86,
     "settings_varied_alone": 40,
@@ -4129,7 +4121,9 @@
      ]
     }
    ],
-   "traversed_children": [],
+   "traversed_children": [
+    "obj/PersistentData"
+   ],
    "locations": [
     {
      "field": "obj/CustomValues | key:ImageUri",
@@ -4138,7 +4132,6 @@
      "derived": null
     }
    ],
-   "left_out": [],
    "variation": {
     "pairs": 66,
     "settings_varied_alone": 36,
@@ -5731,16 +5724,11 @@
     }
    ],
    "traversed_children": [
-    "obj/InnerDocument"
+    "obj/InnerDocument",
+    "obj/Parameters/in/i[*]/PersistentData",
+    "obj/Parameters/out/i[*]/PersistentData"
    ],
    "locations": [],
-   "left_out": [
-    {
-     "path": "obj/Parameters/in/i[*]/PersistentData",
-     "reason": "stores an assembly-qualified .NET type name (item τ) for the tree and for each twig, and values of any data type; what GH2 does with that name when reading was not observed, and a table of path, name and value type cannot bound it",
-     "witness": "pair:var-cluster-param_in_0-PersistentData-int-s/b.ghz"
-    }
-   ],
    "variation": {
     "pairs": 103,
     "settings_varied_alone": 68,
@@ -5750,6 +5738,984 @@
      "attributes|ComponentAttributes.ShowTentativeOutputs"
     ]
    }
+  },
+  {
+   "type_id": "00000000-4297-45b6-a1b8-e52854f8797c",
+   "type_name": "DisplayComponents.Analysis.EmapShader",
+   "kind": "emap_shader",
+   "effect_class": 2,
+   "fields": [
+    {
+     "path": "blob",
+     "name": "kind",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "shipped:Emap.ghz"
+    },
+    {
+     "path": "blob",
+     "name": "name",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "shipped:Emap.ghz"
+    },
+    {
+     "path": "blob",
+     "name": "pId",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "shipped:Emap.ghz"
+    },
+    {
+     "path": "blob",
+     "name": "pName",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "always",
+     "witness": "shipped:Emap.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "Activity",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "shipped:Emap.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "Display",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "shipped:Emap.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "DisplayStyle",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "shipped:Emap.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "EnvironmentMap",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "shipped:Emap.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "IconMode",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "shipped:Emap.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "Relevance",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "shipped:Emap.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "Selection",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "optional",
+     "witness": "shipped:Emap.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "Threading",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Integer32"
+     ],
+     "presence": "always",
+     "witness": "shipped:Emap.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "UserName",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "String"
+     ],
+     "presence": "optional",
+     "witness": "shipped:Emap.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "__ioid",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "shipped:Emap.ghz"
+    },
+    {
+     "path": "obj",
+     "name": "id",
+     "indexed": false,
+     "channel": "store",
+     "value_types": [
+      "Guid128"
+     ],
+     "presence": "always",
+     "witness": "shipped:Emap.ghz"
+    }
+   ],
+   "children": [
+    {
+     "path": "obj/CustomValues",
+     "multiplicity": "one",
+     "witness": "shipped:Emap.ghz",
+     "fields": [
+      {
+       "name": "Attr.Bounds",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        106
+       ],
+       "value_types": [
+        "Float32[]"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+      },
+      {
+       "name": "Attr.Pivot",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        102
+       ],
+       "value_types": [
+        "Float32[]"
+       ],
+       "presence": "always",
+       "witness": "census:Grasshopper2/00000000-f321-47fa-97f7-7889aa3f4334.ghz"
+      },
+      {
+       "name": "CreatedAt",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        12
+       ],
+       "value_types": [
+        "DateTime64"
+       ],
+       "presence": "optional",
+       "witness": "rule E-1 (not shown on this type; shown on cluster, listen, shout, first by shipped:BlurNumbers.ghz/BlurNumbers.ghz)"
+      },
+      {
+       "name": "CreatedBy",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        10
+       ],
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "rule E-1 (not shown on this type; shown on cluster, listen, shout, first by shipped:BlurNumbers.ghz/BlurNumbers.ghz)"
+      },
+      {
+       "name": "ModifiedAt",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        12
+       ],
+       "value_types": [
+        "DateTime64"
+       ],
+       "presence": "optional",
+       "witness": "rule E-1 (not shown on this type; shown on cluster, listen, first by shipped:IsovistDirection.ghz/IsovistDirection.ghz)"
+      },
+      {
+       "name": "ModifiedBy",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        10
+       ],
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "rule E-1 (not shown on this type; shown on cluster, listen, first by shipped:IsovistDirection.ghz/IsovistDirection.ghz)"
+      }
+     ]
+    },
+    {
+     "path": "obj/Nomen",
+     "multiplicity": "one",
+     "witness": "shipped:Emap.ghz",
+     "fields": [
+      {
+       "name": "Chapter",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "Info",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "Name",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "Rank",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "Section",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "Slot",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "shipped:Emap.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters",
+     "multiplicity": "one",
+     "witness": "shipped:Emap.ghz",
+     "fields": [
+      {
+       "name": "MetaMixingBehaviour",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "shipped:Emap.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters/in",
+     "multiplicity": "one",
+     "witness": "shipped:Emap.ghz",
+     "fields": [
+      {
+       "name": "n",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "shipped:Emap.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters/in/i[*]",
+     "multiplicity": "indexed",
+     "witness": "shipped:Emap.ghz",
+     "fields": [
+      {
+       "name": "AcceptMeshes",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "always",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "Access",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "AccessVariability",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "Activity",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "optional",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "Display",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "optional",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "DisplayStyle",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "optional",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "ExpressionEnabled",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "always",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "ExpressionText",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "FallbackName",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "FlipSurfaces",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "always",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "NormaliseDomains",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "Relevance",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "optional",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "Requirement",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "Selection",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "optional",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "UserName",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "id",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "shipped:Emap.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/ColourOverride",
+     "multiplicity": "optional",
+     "witness": "shipped:Emap.ghz",
+     "fields": [
+      {
+       "name": "Alpha",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Float32"
+       ],
+       "presence": "always",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "Channel",
+       "indexed": true,
+       "channel": "store",
+       "value_types": [
+        "Float64"
+       ],
+       "presence": "always",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "Space",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "shipped:Emap.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/CustomValues",
+     "multiplicity": "one",
+     "witness": "shipped:Emap.ghz",
+     "fields": [
+      {
+       "name": "Attr.Bounds",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        106
+       ],
+       "value_types": [
+        "Float32[]"
+       ],
+       "presence": "optional",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "Attr.Pivot",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        102
+       ],
+       "value_types": [
+        "Float32[]"
+       ],
+       "presence": "optional",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "ModifiedAt",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        12
+       ],
+       "value_types": [
+        "DateTime64"
+       ],
+       "presence": "optional",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "ModifiedBy",
+       "indexed": false,
+       "channel": "keyed-bag",
+       "typ": [
+        10
+       ],
+       "value_types": [
+        "String"
+       ],
+       "presence": "optional",
+       "witness": "shipped:Emap.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Inputs",
+     "multiplicity": "one",
+     "witness": "shipped:Emap.ghz",
+     "fields": [
+      {
+       "name": "Ids",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128[]"
+       ],
+       "presence": "always",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "shipped:Emap.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Modifiers",
+     "multiplicity": "one",
+     "witness": "shipped:Emap.ghz",
+     "fields": [
+      {
+       "name": "Flatten",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "Graft",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "Increment",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "Randomise",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "RemoveEmptyTwigs",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "RemoveInvalidItems",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "RemoveMetaData",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "RemoveNullItems",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "Renumber",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "Reverse",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "Simplify",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "Sort",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Boolean"
+       ],
+       "presence": "optional",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "Trim",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "optional",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "shipped:Emap.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Nomen",
+     "multiplicity": "one",
+     "witness": "shipped:Emap.ghz",
+     "fields": [
+      {
+       "name": "Chapter",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "Info",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "Name",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "Rank",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "Section",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "String"
+       ],
+       "presence": "always",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "Slot",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "shipped:Emap.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters/in/i[*]/Outputs",
+     "multiplicity": "one",
+     "witness": "shipped:Emap.ghz",
+     "fields": [
+      {
+       "name": "Ids",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128[]"
+       ],
+       "presence": "always",
+       "witness": "shipped:Emap.ghz"
+      },
+      {
+       "name": "__ioid",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Guid128"
+       ],
+       "presence": "always",
+       "witness": "shipped:Emap.ghz"
+      }
+     ]
+    },
+    {
+     "path": "obj/Parameters/out",
+     "multiplicity": "one",
+     "witness": "shipped:Emap.ghz",
+     "fields": [
+      {
+       "name": "n",
+       "indexed": false,
+       "channel": "store",
+       "value_types": [
+        "Integer32"
+       ],
+       "presence": "always",
+       "witness": "shipped:Emap.ghz"
+      }
+     ]
+    }
+   ],
+   "traversed_children": [
+    "obj/Parameters/in/i[*]/PersistentData"
+   ],
+   "variation": {
+    "pairs": 69,
+    "settings_varied_alone": 45,
+    "took_but_nothing_stored": [
+     "attributes|ComponentAttributes.ShowTentativeInputs",
+     "attributes|ComponentAttributes.ShowTentativeOutputs"
+    ],
+    "did_not_take": []
+   },
+   "locations": [
+    {
+     "role": "read",
+     "where": "obj | EnvironmentMap",
+     "witness": "shipped:Emap.ghz"
+    }
+   ]
   }
  ]
 }

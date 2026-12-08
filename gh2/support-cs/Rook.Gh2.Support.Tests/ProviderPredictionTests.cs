@@ -114,5 +114,29 @@ namespace Rook.Gh2.Support.Tests
                 Assert.Equal("none", got.Basis);
             }
         }
+
+        [Fact]
+        public void Unc_share_and_drive_roots_are_preserved_and_clamped_across_parent_segments()
+        {
+            var uncSlot = new ListenSlot(
+                new StoredPath(new[] { @"\\server", "share", "dir", "..", "..", "..", "abs" }, "q", ".ghz"),
+                new StoredPath(new[] { "..", "..", "..", "shared" }, "p", ".ghz"));
+            var uncGot = ProviderPrediction.Materialize(uncSlot, PredictionContext.File(@"\\server\share\proj\models"));
+            Assert.Equal(@"\\server\share\shared\p.ghz", uncGot.Relative);
+            Assert.Equal(@"\\server\share\abs\q.ghz", uncGot.Absolute);
+            Assert.Equal("file", uncGot.Context);
+
+            var uncCombined = new ListenSlot(
+                new StoredPath(new[] { @"\\server\share\sub", "..", ".." }, "x", ".ghz"),
+                null);
+            Assert.Equal(@"\\server\share\x.ghz", ProviderPrediction.Materialize(uncCombined, PredictionContext.NoPath).Absolute);
+
+            var driveSlot = new ListenSlot(
+                new StoredPath(new[] { "C:", "a", "..", "..", "..", "b" }, "s", ".ghz"),
+                new StoredPath(new[] { "..", "..", "..", "lib" }, "r", ".ghz"));
+            var driveGot = ProviderPrediction.Materialize(driveSlot, PredictionContext.File(@"C:\proj"));
+            Assert.Equal(@"C:\lib\r.ghz", driveGot.Relative);
+            Assert.Equal(@"C:\b\s.ghz", driveGot.Absolute);
+        }
     }
 }

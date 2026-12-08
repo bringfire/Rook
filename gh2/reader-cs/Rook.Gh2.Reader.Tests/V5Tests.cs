@@ -32,7 +32,7 @@ namespace Rook.Gh2.Reader.Tests
         private static InspectionOutcome Inspect(params N[] objs) => Inspect(null, objs);
 
         private static string Unresolved(int index, string doc) =>
-            "object " + index + " of document " + doc + " refers to an inner document that no earlier object of its list or of an enclosing list stores";
+            "object " + index + " of document " + doc + " refers to an inner document that no carrier in scope stores";
 
         private static string Ambiguous(int index, string doc) =>
             "object " + index + " of document " + doc + " stores an inner document under a hash that an earlier object of its list or of an enclosing list already stores one under";

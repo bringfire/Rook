@@ -68,7 +68,7 @@ namespace Rook.Gh2.Reader.Tests
             N ex = Ex(1);
             ex.Children[0] = Bag(("StreamData", 1, 1, W.Bool(true)), ("StreamPath", 10, 16384, W.Str("C:\\out\\s.txt")));
             string json = Ghz.AssertRead(Inspect(Doc(Ghz.PlainObj(7), ex, Ghz.PlainObj(8))));
-            Assert.Contains("\"declared\":[{\"doc\":\"\",\"index\":1,\"kind\":\"shout\",\"stream_backup\":null,\"stream_data\":true,\"stream_path\":\"C:\\\\out\\\\s.txt\",\"type_id\":\"11111111-2222-3333-4444-555555555555\"}]", json);
+            Assert.Contains("\"declared\":[{\"cluster_boundary\":null,\"doc\":\"\",\"fallback_name\":null,\"index\":1,\"kind\":\"shout\",\"stream_backup\":null,\"stream_data\":true,\"stream_path\":\"C:\\\\out\\\\s.txt\",\"type_id\":\"11111111-2222-3333-4444-555555555555\",\"user_name\":null}]", json);
             Assert.Contains("\"documents\":[{\"doc\":\"\",\"objects\":3,\"references\":1}]", json);
             Assert.Contains("\"objects\":[{\"doc\":\"\",\"examined\":false,\"index\":0,\"inner\":null,\"instance_id\":\"00000007-0000-0000-0000-000000000000\",\"type_id\":\"99999999-2222-3333-4444-555555555555\"},{\"doc\":\"\",\"examined\":true,\"index\":1,\"inner\":null,\"instance_id\":\"00000001-0000-0000-0000-000000000000\",\"type_id\":\"11111111-2222-3333-4444-555555555555\"},", json);
             Assert.Contains("\"unexamined\":[{\"count\":2,\"type_id\":\"99999999-2222-3333-4444-555555555555\"}]", json);
@@ -346,7 +346,7 @@ namespace Rook.Gh2.Reader.Tests
             N inner() => Doc("InnerDocument", Ghz.PlainObj(10));
 
             AssertCause(Inspect(Doc(Ghz.PlainObj(1), Ghz.ClusterObj(2, HashA))), "shared_reference_unresolved",
-                "object 1 of document  refers to an inner document that no earlier object of its list or of an enclosing list stores");
+                "object 1 of document  refers to an inner document that no carrier in scope stores");
             AssertCause(Inspect(Doc(Ghz.ClusterObj(1, HashA), Ghz.ClusterObj(2, HashA, inner()))), "shared_reference_form_unsupported",
                 "object 0 of document  refers to an inner document in an arrangement no known file shows");
             AssertCause(Inspect(Doc(Ghz.ClusterObj(1, HashA, inner()), Ghz.ClusterObj(2, HashA, inner()))), "shared_reference_ambiguous",

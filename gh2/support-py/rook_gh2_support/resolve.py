@@ -18,26 +18,74 @@ _UNKNOWN = ("p03_paths.relative-only inside-cluster and constructor-built-no-pat
 _NO_FORM = "a slot that stores neither form names no file"
 
 
+def _is_root(part: str) -> bool:
+    return (len(part) == 2 and part[1] == ":" and part[0].isalpha()) or part.startswith("\\\\")
+
+
 def _join(parts):
-    """Windows path text from parts, resolving `.` and `..` lexically (nothing is looked up)."""
+    """Windows path text from parts, resolving `.` and `..` lexically and preserving drive/UNC roots."""
     out = []
     for p in parts:
         if p == "." or p == "":
             continue
-        if p == ".." and out and out[-1] != ".." and not out[-1].endswith(":"):
-            out.pop()
-            continue
+        if p == "..":
+            if out and _is_root(out[-1]):
+                continue
+            if out and out[-1] != "..":
+                out.pop()
+                continue
         out.append(p)
     return "\\".join(out)
 
 
+def _normalize_abs_folders(folders):
+    raw = [p.replace("/", "\\") for p in folders]
+    if not raw:
+        return raw
+    if (raw[0] == "" and len(raw) >= 4 and raw[1] == "") or raw[0] in ("\\", "\\\\"):
+        rest = [p for p in raw[1:] if p not in ("", "\\")]
+        if len(rest) >= 2:
+            return ["\\\\" + rest[0] + "\\" + rest[1]] + rest[2:]
+        return rest
+    if raw[0].startswith("\\\\"):
+        head = [s for s in raw[0][2:].split("\\") if s]
+        if len(head) >= 2:
+            return ["\\\\" + head[0] + "\\" + head[1]] + head[2:] + raw[1:]
+        if len(head) == 1 and len(raw) >= 2 and raw[1]:
+            share_parts = [s for s in raw[1].split("\\") if s]
+            if share_parts:
+                return ["\\\\" + head[0] + "\\" + share_parts[0]] + share_parts[1:] + raw[2:]
+    return raw
+
+
 def _absolute(form) -> str:
-    return _join(list(form["folders"]) + [form["file"] + form["extension"]])
+    return _join(_normalize_abs_folders(form["folders"]) + [form["file"] + form["extension"]])
 
 
 def _relative(form, directory: str) -> str:
-    base = [s for s in directory.replace("/", "\\").split("\\") if s != ""]
-    return _join(base + list(form["folders"]) + [form["file"] + form["extension"]])
+    norm = directory.replace("/", "\\")
+    if norm.startswith("\\\\"):
+        parts = [s for s in norm[2:].split("\\") if s]
+        base = (["\\\\" + parts[0] + "\\" + parts[1]] + parts[2:]) if len(parts) >= 2 else parts
+    else:
+        base = [s for s in norm.split("\\") if s]
+    return _join(base + [p.replace("/", "\\") for p in form["folders"]] + [form["file"] + form["extension"]])
+
+
+def materialize_slot(slot: dict, context: dict) -> dict:
+    """Materialize every stored form (`relative`, `absolute`) independently without requiring existence."""
+    kind = context.get("kind")
+    if kind not in ("file", "inner-document", "no-path"):
+        raise ValueError("unknown context kind: %r" % (kind,))
+    if kind == "file":
+        directory = context.get("directory")
+        if not isinstance(directory, str) or not directory:
+            raise ValueError("file context requires a directory")
+        rel_path = _relative(slot["relative"], directory) if slot.get("relative") is not None else None
+    else:
+        rel_path = None
+    abs_path = _absolute(slot["absolute"]) if slot.get("absolute") is not None else None
+    return {"relative": rel_path, "absolute": abs_path, "context": kind}
 
 
 def predict_provider(slot: dict, context: dict, exists: Callable[[str], bool]) -> dict:

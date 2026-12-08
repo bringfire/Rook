@@ -8,7 +8,7 @@ and exactly the ``[*]`` segments carry an index.
 
 import re
 
-KINDS = ("listen", "shout", "data_to_file", "data_from_file", "image", "cluster")
+KINDS = ("listen", "shout", "data_to_file", "data_from_file", "image", "cluster", "emap_shader")
 
 TYPE_CODES = {
     "Boolean": 1,

@@ -23,7 +23,7 @@ from ._nodes import (
 from ._refusal import refusal
 from ._table import P_BLOB, P_OBJ, child_label, field_label
 
-SCHEMA = "rook.gh2.inspection/1"
+SCHEMA = "rook.gh2.inspection/2"
 _BATCH = 2048
 _CHUNK = 1 << 16          # characters of output gathered before a piece is handed on
 _SHORT = 1 << 14          # a stored text of more bytes than this is written a slice at a time
@@ -361,6 +361,19 @@ def _file_slots(data, bag):
     yield "]"
 
 
+def _item_pieces(tree, obj, target_name, expected_code):
+    """Canonical JSON pieces for the first un-indexed item of `obj` matching name & code, or 'null'."""
+    data = tree.data
+    for name, item_index, code, pos in iter_items(tree, obj):
+        if item_index == -1 and code == expected_code and name == target_name:
+            if code == INTEGER32:
+                yield "%d" % read_int32(data, pos)
+            else:
+                yield from value_pieces(data, pos, code)
+            return
+    yield "null"
+
+
 def _declared_pieces(tree, doc, index, obj, row):
     """One member of `declared`, as pieces of text; its members in sorted order. A member's
     value is its text, or what yields the pieces of its text."""
@@ -372,13 +385,28 @@ def _declared_pieces(tree, doc, index, obj, row):
     if kind == "listen":
         active = None
         slots = []
+        cluster_boundary = None
+        fallback_pos = None
+        user_pos = None
         for name, item_index, code, pos in iter_items(tree, obj):
-            if name == b"DependencyIndex" and item_index == -1 and code == INTEGER32:
-                active = read_int32(data, pos)
-            elif name == b"Dependency" and item_index != -1 and code == FILEPATH:
+            if item_index == -1:
+                if name == b"DependencyIndex" and code == INTEGER32:
+                    active = read_int32(data, pos)
+                elif name == b"ClusterBoundary" and code == INTEGER32:
+                    cluster_boundary = read_int32(data, pos)
+                elif name == b"FallbackName" and code == STRING and fallback_pos is None:
+                    fallback_pos = pos
+                elif name == b"UserName" and code == STRING and user_pos is None:
+                    user_pos = pos
+            elif name == b"Dependency" and code == FILEPATH:
                 slots.append((item_index, pos))
         members.append(("active_slot", "null" if active is None else "%d" % active))
+        members.append(("cluster_boundary", "null" if cluster_boundary is None else "%d" % cluster_boundary))
+        members.append(("fallback_name", "null" if fallback_pos is None else value_pieces(data, fallback_pos, STRING)))
         members.append(("slots", _listen_slots(data, slots)))
+        members.append(("user_name", "null" if user_pos is None else value_pieces(data, user_pos, STRING)))
+    elif kind == "emap_shader":
+        members.append(("environment_map", _item_pieces(tree, obj, b"EnvironmentMap", STRING)))
     else:
         # the other kinds read the object's keyed bag: its child `CustomValues`, without an
         # index, where the table lists that child for the type (it was judged in step 1 then)
@@ -393,6 +421,10 @@ def _declared_pieces(tree, doc, index, obj, row):
         else:
             for member, key, code in _MEMBERS[kind]:
                 members.append((member, _key_pieces(data, bag, key, code)))
+            if kind == "shout":
+                members.append(("cluster_boundary", _item_pieces(tree, obj, b"ClusterBoundary", INTEGER32)))
+                members.append(("fallback_name", _item_pieces(tree, obj, b"FallbackName", STRING)))
+                members.append(("user_name", _item_pieces(tree, obj, b"UserName", STRING)))
     members.sort(key=lambda pair: pair[0])        # ASCII names: the order of their UTF-16 units
     lead = "{"
     for name, value in members:
@@ -403,6 +435,51 @@ def _declared_pieces(tree, doc, index, obj, row):
         else:
             yield from value
     yield "}"
+
+
+_TAU = "τ".encode("utf-8")
+
+
+def _collect_tau_strings(tree, node, target):
+    data = tree.data
+    for name, _item_index, code, pos in iter_items(tree, node):
+        if code == STRING and name == _TAU:
+            target.add(read_string(data, pos).decode("utf-8"))
+
+
+def _walk_persistent_data(tree, doc_path, obj_index, node, path, jstr):
+    nxt = tree.next
+    idx_of = tree.index
+    for child in iter_children(tree, node):
+        cname = node_name(tree, child)
+        if cname == b"InnerDocument":
+            continue
+        cidx = idx_of[child]
+        seg = cname.decode("utf-8") + ("[%d]" % cidx if cidx >= 0 else "")
+        child_path = "%s/%s" % (path, seg)
+        if cname == b"PersistentData":
+            tree_set = set()
+            _collect_tau_strings(tree, child, tree_set)
+            twig_set = set()
+            pd_end = nxt[child]
+            desc = child + 1
+            while desc < pd_end:
+                if node_name(tree, desc) == b"InnerDocument":
+                    desc = nxt[desc]
+                    continue
+                _collect_tau_strings(tree, desc, twig_set)
+                desc += 1
+            tree_list = sorted(tree_set, key=lambda s: s.encode("utf-16-be"))
+            twig_list = sorted(twig_set, key=lambda s: s.encode("utf-16-be"))
+            yield '{"doc":%s,"index":%d,"path":%s,"tree_types":[%s],"twig_types":[%s]}' % (
+                jstr(doc_path),
+                obj_index,
+                jstr(child_path),
+                ",".join(jstr(s) for s in tree_list),
+                ",".join(jstr(s) for s in twig_list),
+            )
+        else:
+            yield from _walk_persistent_data(tree, doc_path, obj_index, child, child_path, jstr)
 
 
 # --- one object (D-4, D-5, then section 5's steps, then the cluster rules) ----------------
@@ -945,6 +1022,22 @@ def result_pieces(result, archive, file_sha256, table, limits):
                 batch = []
     if batch:
         yield "".join(batch).encode("utf-8")
+
+    yield b'],"persistent_data":['
+
+    def persistent_data():
+        obj_node = walk.obj_node
+        first_pd = True
+        for doc in docs:
+            base = doc.base
+            for index in range(doc.no):
+                for entry in _walk_persistent_data(tree, doc.path, index, obj_node[base + index], "obj", jstr):
+                    if not first_pd:
+                        yield ","
+                    first_pd = False
+                    yield entry
+
+    yield from _batched(persistent_data())
 
     yield ('],"schema":%s,"table_revision":%s,"unexamined":[' % (
         jstr(SCHEMA), jstr(table.revision))).encode("utf-8")

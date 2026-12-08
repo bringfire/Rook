@@ -261,7 +261,7 @@ namespace Rook.Gh2.Reader
 
     internal sealed class ExaminedType
     {
-        public static readonly string[] Kinds = { "listen", "shout", "data_to_file", "data_from_file", "image", "cluster" };
+        public static readonly string[] Kinds = { "listen", "shout", "data_to_file", "data_from_file", "image", "cluster", "emap_shader" };
 
         private int _nextId;
 
@@ -297,7 +297,7 @@ namespace Rook.Gh2.Reader
                 string segment = segments[i];
                 bool indexed = segment.EndsWith("[*]", StringComparison.Ordinal);
                 string name = indexed ? segment.Substring(0, segment.Length - 3) : segment;
-                if (name.Length == 0) return null;
+                if (name.Length == 0 || name.Contains("[*]", StringComparison.Ordinal)) return null;
                 if (!node.Children.TryGetValue((name, indexed), out PathNode? child))
                 {
                     child = new PathNode(node.Text + "/" + segment, _nextId++, node)

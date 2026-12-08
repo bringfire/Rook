@@ -98,7 +98,7 @@ namespace Rook.Gh2.Reader
             new RefusalCode("examined_field_missing", 8, "object {index} of document {doc} lacks a field its type always stores: {field}", new[] { "index", "doc", "field" }),
             new RefusalCode("cluster_nesting_too_deep", 8, "clusters are nested deeper than {limit}", new[] { "limit" }),
             new RefusalCode("shared_reference_form_unsupported", 8, "object {index} of document {doc} refers to an inner document in an arrangement no known file shows", new[] { "index", "doc" }),
-            new RefusalCode("shared_reference_unresolved", 8, "object {index} of document {doc} refers to an inner document that no earlier object of its list or of an enclosing list stores", new[] { "index", "doc" }),
+            new RefusalCode("shared_reference_unresolved", 8, "object {index} of document {doc} refers to an inner document that no carrier in scope stores", new[] { "index", "doc" }),
             new RefusalCode("shared_reference_ambiguous", 8, "object {index} of document {doc} stores an inner document under a hash that an earlier object of its list or of an enclosing list already stores one under", new[] { "index", "doc" }),
             new RefusalCode("too_many_shared_references", 8, "an inner document is referred to more than {limit} times", new[] { "limit" }),
             new RefusalCode("manifest_malformed", 9, "the plug-in manifest {entry} is not laid out as a manifest", new[] { "entry" }),
@@ -205,6 +205,41 @@ namespace Rook.Gh2.Reader
         /// run of whole characters from the start that is at most 512 bytes, then "…(", the byte length of the whole
         /// text in decimal, and " bytes)". It is the only parameter that holds text from the file.
         /// </summary>
+        public static RefusalException ExaminedFieldUnexpectedParts(long index, string doc, string prefix, ReadOnlySpan<byte> nameUtf8, string suffix) =>
+            Make("examined_field_unexpected", N(index), doc, FieldParts(prefix, nameUtf8, suffix));
+
+        public static string FieldParts(string prefix, ReadOnlySpan<byte> nameUtf8, string suffix)
+        {
+            byte[] p1 = Encoding.UTF8.GetBytes(prefix);
+            byte[] p3 = Encoding.UTF8.GetBytes(suffix);
+            long whole = (long)p1.Length + nameUtf8.Length + p3.Length;
+            if (whole <= FieldBytes)
+            {
+                byte[] all = new byte[(int)whole];
+                p1.CopyTo(all, 0);
+                nameUtf8.CopyTo(all.AsSpan(p1.Length));
+                p3.CopyTo(all.AsSpan(p1.Length + nameUtf8.Length));
+                return Encoding.UTF8.GetString(all);
+            }
+
+            Span<byte> head = stackalloc byte[FieldBytes + 1];
+            int copied = 0;
+            CopyInto(p1, head, ref copied);
+            CopyInto(nameUtf8, head, ref copied);
+            CopyInto(p3, head, ref copied);
+            int end = FieldBytes;
+            while (end > 0 && (head[end] & 0xC0) == 0x80) end--;
+            return string.Concat(Encoding.UTF8.GetString(head.Slice(0, end)), "\u2026(", N(whole), " bytes)");
+
+            static void CopyInto(ReadOnlySpan<byte> part, Span<byte> dest, ref int offset)
+            {
+                if (offset >= dest.Length) return;
+                int take = Math.Min(part.Length, dest.Length - offset);
+                part.Slice(0, take).CopyTo(dest.Slice(offset));
+                offset += take;
+            }
+        }
+
         public static string Field(string text)
         {
             // A character of UTF-16 is at most three bytes of UTF-8: a text this short needs no count.

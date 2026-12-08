@@ -48,7 +48,7 @@ def test_inspect_prints_the_result(files):
     assert (code, err) == (0, b"")
     assert out == reader.inspect(files["good_bytes"], ti.TABLE, h.limits())
     assert not out.endswith(b"\n") and b"\r" not in out
-    assert json.loads(out)["schema"] == "rook.gh2.inspection/1"
+    assert json.loads(out)["schema"] == "rook.gh2.inspection/2"
 
 
 def test_tree_prints_the_tree(files):

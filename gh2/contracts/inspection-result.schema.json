@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "rook.gh2.inspection/1",
+  "$id": "rook.gh2.inspection/2",
   "title": "Output of a Rook GH2 reader: an inspection result, or a refusal",
   "description": "The shape only. Order of arrays, text forms and serialisation are fixed by canonical-form.md; a value that passes this schema can still be wrong.",
   "oneOf": [{"$ref": "#/$defs/result"}, {"$ref": "#/$defs/refusal"}],
@@ -26,16 +26,19 @@
     "declared": {
       "type": "object", "required": ["doc", "index", "kind", "type_id"],
       "properties": {"doc": {"$ref": "#/$defs/doc"}, "index": {"$ref": "#/$defs/count"}, "type_id": {"$ref": "#/$defs/guid"},
-                     "kind": {"enum": ["listen", "shout", "data_to_file", "data_from_file", "image", "cluster"]}},
+                     "kind": {"enum": ["listen", "shout", "data_to_file", "data_from_file", "image", "cluster", "emap_shader"]}},
       "oneOf": [
         {"properties": {"kind": {"const": "listen"},
                         "active_slot": {"type": "integer", "minimum": -2147483648, "maximum": 2147483647},
+                        "cluster_boundary": {"type": ["integer", "null"]},
+                        "fallback_name": {"type": ["string", "null"]},
                         "slots": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["absolute", "relative", "slot"],
                                   "properties": {"absolute": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/form"}]}, "relative": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/form"}]},
-                                                 "slot": {"type": "integer", "minimum": 0}}}}},
-         "required": ["active_slot", "slots"], "maxProperties": 6},
-        {"properties": {"kind": {"const": "shout"}, "stream_backup": {"type": ["boolean", "null"]}, "stream_data": {"type": ["boolean", "null"]}, "stream_path": {"type": ["string", "null"]}},
-         "required": ["stream_backup", "stream_data", "stream_path"], "maxProperties": 7},
+                                                 "slot": {"type": "integer", "minimum": 0}}}},
+                        "user_name": {"type": ["string", "null"]}},
+         "required": ["active_slot", "cluster_boundary", "fallback_name", "slots", "user_name"], "maxProperties": 9},
+        {"properties": {"kind": {"const": "shout"}, "cluster_boundary": {"type": ["integer", "null"]}, "fallback_name": {"type": ["string", "null"]}, "stream_backup": {"type": ["boolean", "null"]}, "stream_data": {"type": ["boolean", "null"]}, "stream_path": {"type": ["string", "null"]}, "user_name": {"type": ["string", "null"]}},
+         "required": ["cluster_boundary", "fallback_name", "stream_backup", "stream_data", "stream_path", "user_name"], "maxProperties": 10},
         {"properties": {"kind": {"const": "data_to_file"}, "file_path": {"type": ["string", "null"]}, "overwrite": {"type": ["boolean", "null"]}},
          "required": ["file_path", "overwrite"], "maxProperties": 6},
         {"properties": {"kind": {"const": "data_from_file"}, "active_slot": {"type": ["integer", "null"]},
@@ -43,14 +46,26 @@
                                   "properties": {"path": {"type": "string"}, "slot": {"type": "integer", "minimum": 0, "maximum": 2}}}}},
          "required": ["active_slot", "slots"], "maxProperties": 6},
         {"properties": {"kind": {"const": "image"}, "image_uri": {"type": ["string", "null"]}}, "required": ["image_uri"], "maxProperties": 5},
-        {"properties": {"kind": {"const": "cluster"}}, "maxProperties": 4}
+        {"properties": {"kind": {"const": "cluster"}}, "maxProperties": 4},
+        {"properties": {"kind": {"const": "emap_shader"}, "environment_map": {"type": ["string", "null"]}}, "required": ["environment_map"], "maxProperties": 5}
       ]
+    },
+    "persistent_data_entry": {
+      "type": "object", "additionalProperties": false,
+      "required": ["doc", "index", "path", "tree_types", "twig_types"],
+      "properties": {
+        "doc": {"$ref": "#/$defs/doc"},
+        "index": {"$ref": "#/$defs/count"},
+        "path": {"type": "string", "pattern": "^obj(/|$)"},
+        "tree_types": {"type": "array", "items": {"type": "string"}},
+        "twig_types": {"type": "array", "items": {"type": "string"}}
+      }
     },
     "result": {
       "type": "object", "additionalProperties": false,
-      "required": ["archive", "declared", "documents", "limits_revision", "manifests", "objects", "schema", "table_revision", "unexamined", "work"],
+      "required": ["archive", "declared", "documents", "limits_revision", "manifests", "objects", "persistent_data", "schema", "table_revision", "unexamined", "work"],
       "properties": {
-        "schema": {"const": "rook.gh2.inspection/1"},
+        "schema": {"const": "rook.gh2.inspection/2"},
         "table_revision": {"type": "string"},
         "limits_revision": {"type": "string"},
         "archive": {
@@ -71,6 +86,7 @@
                          "inner": {"oneOf": [{"type": "null"}, {"type": "object", "additionalProperties": false, "required": ["doc", "stored"],
                                    "properties": {"doc": {"$ref": "#/$defs/doc"}, "stored": {"type": "boolean"}}}]},
                          "instance_id": {"$ref": "#/$defs/guid"}, "type_id": {"$ref": "#/$defs/guid"}}}},
+        "persistent_data": {"type": "array", "items": {"$ref": "#/$defs/persistent_data_entry"}},
         "declared": {"type": "array", "items": {"$ref": "#/$defs/declared"}},
         "unexamined": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["count", "type_id"],
           "properties": {"count": {"type": "integer", "minimum": 1}, "type_id": {"$ref": "#/$defs/guid"}}}},

@@ -40,8 +40,8 @@ TEMPLATES = {
     "examined_field_missing": "object {index} of document {doc} lacks a field its type always stores: {field}",
     "cluster_nesting_too_deep": "clusters are nested deeper than {limit}",
     "shared_reference_form_unsupported": "object {index} of document {doc} refers to an inner document in an arrangement no known file shows",
-    "shared_reference_unresolved": ("object {index} of document {doc} refers to an inner document that no earlier "
-                                    "object of its list or of an enclosing list stores"),
+    "shared_reference_unresolved": ("object {index} of document {doc} refers to an inner document that no carrier "
+                                    "in scope stores"),
     "shared_reference_ambiguous": ("object {index} of document {doc} stores an inner document under a hash that an "
                                    "earlier object of its list or of an enclosing list already stores one under"),
     "too_many_shared_references": "an inner document is referred to more than {limit} times",

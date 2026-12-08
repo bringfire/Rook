@@ -232,5 +232,50 @@ namespace Rook.Gh2.Support.Tests
             Assert.Equal("inside", absent.Reason);
             Assert.True(Same(absent.ResolvedAncestor, @"C:\"));
         }
+
+        [Fact]
+        public void CheckSlot_handles_n1_missing_relative_escaping_relative_and_unmaterializable_contexts()
+        {
+            string b = NewBase();
+            try
+            {
+                string trusted = Path.Combine(b, "trusted");
+                string untrusted = Path.Combine(b, "untrusted");
+                string docDir = Path.Combine(trusted, "models");
+                Directory.CreateDirectory(docDir);
+                Directory.CreateDirectory(untrusted);
+
+                var relInside = new StoredPath(new[] { ".", "missing_sub" }, "p", ".ghz");
+                var got = Containment.CheckSlot(new ListenSlot(null, relInside), PredictionContext.File(docDir), new[] { trusted });
+                Assert.True(got.Contained);
+                Assert.Equal("contained", got.Reason);
+                Assert.Equal(Path.Combine(docDir, "missing_sub", "p.ghz"), got.Materialized.Relative);
+                Assert.True(got.Relative!.Contained);
+
+                var relEscape = new StoredPath(new[] { "..", "..", "untrusted" }, "evil", ".ghz");
+                var absInside = new StoredPath(trusted.Split('\\'), "good", ".ghz");
+                var gotEscape = Containment.CheckSlot(new ListenSlot(absInside, relEscape), PredictionContext.File(docDir), new[] { trusted });
+                Assert.False(gotEscape.Contained);
+                Assert.Equal("outside", gotEscape.Reason);
+                Assert.False(gotEscape.Relative!.Contained);
+                Assert.True(gotEscape.Absolute!.Contained);
+
+                foreach (var ctx in new[] { PredictionContext.InnerDocument, PredictionContext.NoPath })
+                {
+                    var failClosed = Containment.CheckSlot(new ListenSlot(absInside, relInside), ctx, new[] { trusted });
+                    Assert.False(failClosed.Contained);
+                    Assert.Equal("relative-unmaterializable", failClosed.Reason);
+                }
+
+                var empty = Containment.CheckSlot(new ListenSlot(null, null), PredictionContext.File(docDir), new[] { trusted });
+                Assert.True(empty.Contained);
+                Assert.Equal("no-paths", empty.Reason);
+
+                var noRoots = Containment.CheckSlot(new ListenSlot(null, relInside), PredictionContext.File(docDir), Array.Empty<string>());
+                Assert.False(noRoots.Contained);
+                Assert.Equal("no-trusted-roots", noRoots.Reason);
+            }
+            finally { Cleanup(b); }
+        }
     }
 }

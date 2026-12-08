@@ -472,10 +472,10 @@ namespace Rook.Gh2.Reader
                 PathNode? path = visit.Path;
                 if (path == null || !path.Listed)
                 {
-                    // An unlisted child is named once and not descended into.
+                    // An unlisted child is named once and not descended into; bounded without full string allocation (V5-9).
                     string parent = visit.ParentPath == null ? string.Empty : visit.ParentPath.Text;
-                    string field = parent + "/" + Text(_t.Name(visit.Node)) + (_t.Index(visit.Node) >= 0 ? "[*]" : string.Empty) + " (child)";
-                    throw Refuse.ExaminedFieldUnexpected(k, doc.Path, field);
+                    string suffix = _t.Index(visit.Node) >= 0 ? "[*] (child)" : " (child)";
+                    throw Refuse.ExaminedFieldUnexpectedParts(k, doc.Path, parent + "/", _t.Name(visit.Node), suffix);
                 }
                 occurrences[path.Id].Add(visit.Node);
 
@@ -486,9 +486,10 @@ namespace Rook.Gh2.Reader
                     {
                         BagKey key = _bag.Keys[i];
                         if (key.ValueNode >= 0) continue;   // reported below, as the child node Val[i]
-                        string text = Text(_t.Data.AsSpan(key.KeyOff, key.KeyLen));
-                        if (!path.BagFields.ContainsKey(text))
-                            throw Refuse.ExaminedFieldUnexpected(k, doc.Path, path.Text + " | key:" + text);
+                        ReadOnlySpan<byte> keySpan = _t.Data.AsSpan(key.KeyOff, key.KeyLen);
+                        string? text = keySpan.Length <= 512 ? Text(keySpan) : null;
+                        if (text == null || !path.BagFields.ContainsKey(text))
+                            throw Refuse.ExaminedFieldUnexpectedParts(k, doc.Path, path.Text + " | key:", keySpan, string.Empty);
                     }
                 }
                 else
@@ -496,10 +497,11 @@ namespace Rook.Gh2.Reader
                     ItemReader items = _t.Items(visit.Node);
                     while (items.MoveNext())
                     {
-                        string name = Text(items.Name);
+                        ReadOnlySpan<byte> itemSpan = items.Name;
                         bool indexed = items.Index >= 0;
-                        if (!path.StoreFields.ContainsKey((name, indexed)))
-                            throw Refuse.ExaminedFieldUnexpected(k, doc.Path, path.Text + " | " + name + (indexed ? "[*]" : string.Empty));
+                        string? name = itemSpan.Length <= 512 ? Text(itemSpan) : null;
+                        if (name == null || !path.StoreFields.ContainsKey((name, indexed)))
+                            throw Refuse.ExaminedFieldUnexpectedParts(k, doc.Path, path.Text + " | ", itemSpan, indexed ? "[*]" : string.Empty);
                     }
                 }
             }
@@ -879,7 +881,16 @@ namespace Rook.Gh2.Reader
                 }
             }
 
-            w.Raw("],\"schema\":\"rook.gh2.inspection/1\",\"table_revision\":"u8);
+            // "persistent_data": every PersistentData node below obj, for all objects, in object order then pre-order.
+            w.Raw("],\"persistent_data\":["u8);
+            bool firstPd = true;
+            foreach (StoredDocument doc in _documents)
+            {
+                for (int k = 0; k < doc.Objects.Length; k++)
+                    WriteObjectPersistentData(w, doc.Path, k, doc.Objects[k].Obj, "obj", ref firstPd);
+            }
+
+            w.Raw("],\"schema\":\"rook.gh2.inspection/2\",\"table_revision\":"u8);
             w.String(_table.Revision);
 
             // "unexamined": sorted by type_id as text.
@@ -946,8 +957,24 @@ namespace Rook.Gh2.Reader
                 else WriteKey(w, obj, "ActiveSlot"u8, Wire.Integer32);
                 w.Raw((byte)',');
             }
+            if (kind == "listen" || kind == "shout")
+            {
+                w.Raw("\"cluster_boundary\":"u8);
+                WriteItemInt32(w, obj, "ClusterBoundary"u8);
+                w.Raw((byte)',');
+            }
             w.Raw("\"doc\":"u8);
             w.String(doc.Path);
+            if (kind == "emap_shader")
+            {
+                w.Raw(",\"environment_map\":"u8);
+                WriteItemString(w, obj, "EnvironmentMap"u8);
+            }
+            if (kind == "listen" || kind == "shout")
+            {
+                w.Raw(",\"fallback_name\":"u8);
+                WriteItemString(w, obj, "FallbackName"u8);
+            }
             if (kind == "data_to_file")
             {
                 w.Raw(",\"file_path\":"u8);
@@ -1007,7 +1034,96 @@ namespace Rook.Gh2.Reader
             }
             w.Raw(",\"type_id\":"u8);
             WriteGuid(w, o.TypeId);
+            if (kind == "listen" || kind == "shout")
+            {
+                w.Raw(",\"user_name\":"u8);
+                WriteItemString(w, obj, "UserName"u8);
+            }
             w.Raw((byte)'}');
+        }
+
+        /// <summary>The un-indexed String item of the obj with this name, or null when it is not stored so.</summary>
+        private void WriteItemString(CanonWriter w, int obj, ReadOnlySpan<byte> name)
+        {
+            ItemReader items = _t.Items(obj);
+            while (items.MoveNext())
+            {
+                if (items.Index != -1 || items.Code != Wire.String || !items.NameIs(name)) continue;
+                int pos = items.ValueOff;
+                TreeValue.WriteSingle(w, Wire.String, _t.Data, ref pos);
+                return;
+            }
+            w.Null();
+        }
+
+        private void WriteObjectPersistentData(CanonWriter w, string docPath, int objIndex, int node, string path, ref bool first)
+        {
+            int end = _t.Next(node);
+            for (int child = node + 1; child < end; child = _t.Next(child))
+            {
+                if (_t.NameIs(child, "InnerDocument"u8)) continue;
+                int idx = _t.Index(child);
+                string seg = Text(_t.Name(child)) + (idx >= 0 ? "[" + idx.ToString(System.Globalization.CultureInfo.InvariantCulture) + "]" : string.Empty);
+                string childPath = path + "/" + seg;
+                if (_t.NameIs(child, "PersistentData"u8))
+                {
+                    var treeSet = new HashSet<string>(StringComparer.Ordinal);
+                    CollectTauStrings(child, treeSet);
+                    var twigSet = new HashSet<string>(StringComparer.Ordinal);
+                    int pdEnd = _t.Next(child);
+                    for (int desc = child + 1; desc < pdEnd; desc++)
+                    {
+                        if (_t.NameIs(desc, "InnerDocument"u8))
+                        {
+                            desc = _t.Next(desc) - 1;
+                            continue;
+                        }
+                        CollectTauStrings(desc, twigSet);
+                    }
+                    var treeList = new List<string>(treeSet);
+                    treeList.Sort(StringComparer.Ordinal);
+                    var twigList = new List<string>(twigSet);
+                    twigList.Sort(StringComparer.Ordinal);
+
+                    if (!first) w.Raw((byte)',');
+                    first = false;
+                    w.Raw("{\"doc\":"u8);
+                    w.String(docPath);
+                    w.Raw(",\"index\":"u8);
+                    w.Number(objIndex);
+                    w.Raw(",\"path\":"u8);
+                    w.String(childPath);
+                    w.Raw(",\"tree_types\":["u8);
+                    for (int i = 0; i < treeList.Count; i++)
+                    {
+                        if (i > 0) w.Raw((byte)',');
+                        w.String(treeList[i]);
+                    }
+                    w.Raw("],\"twig_types\":["u8);
+                    for (int i = 0; i < twigList.Count; i++)
+                    {
+                        if (i > 0) w.Raw((byte)',');
+                        w.String(twigList[i]);
+                    }
+                    w.Raw("]}"u8);
+                }
+                else
+                {
+                    WriteObjectPersistentData(w, docPath, objIndex, child, childPath, ref first);
+                }
+            }
+        }
+
+        private void CollectTauStrings(int node, HashSet<string> target)
+        {
+            ItemReader items = _t.Items(node);
+            while (items.MoveNext())
+            {
+                if (items.Code != Wire.String || !items.NameIs("τ"u8)) continue;
+                int pos = items.ValueOff;
+                int len = Wire.ReadLength(_t.Data, ref pos);
+                target.Add(Text(_t.Data.AsSpan(pos, len)));
+            }
         }
 
         /// <summary>The un-indexed Integer32 item of the obj with this name, or null when it is not stored so.</summary>

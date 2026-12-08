@@ -14,6 +14,8 @@ import ctypes
 import ctypes.wintypes as wt
 import re
 
+from .resolve import materialize_slot
+
 _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
 _k32.CreateFileW.restype = wt.HANDLE
 _k32.CreateFileW.argtypes = [wt.LPCWSTR, wt.DWORD, wt.DWORD, ctypes.c_void_p, wt.DWORD, wt.DWORD, wt.HANDLE]
@@ -147,3 +149,69 @@ def is_contained(path: str, root: str) -> dict:
     if len(a) > len(b) and a[:len(b)] == b:
         return _result(True, "inside", resolved, resolved_root, ancestor)
     return _result(False, "outside", resolved, resolved_root, ancestor)
+
+
+def _check_against_roots(path: str, roots) -> dict:
+    last_failure = None
+    for root in roots:
+        res = is_contained(path, root)
+        if res["contained"]:
+            return res
+        if last_failure is None or last_failure["reason"] in ("outside", "root-unresolved"):
+            last_failure = res
+    assert last_failure is not None
+    return last_failure
+
+
+def check_slot_containment(slot: dict, context: dict, roots) -> dict:
+    """Evaluate containment for every materialized candidate form of a listen slot against trusted roots.
+
+    Missing N1 relative paths are checked via `is_contained` (deepest existing ancestor). If `slot` carries a
+    relative form and the consumer context has no directory (`inner-document` or `no-path`), fails closed with
+    `relative-unmaterializable`. Every non-null materialized form must be contained in at least one trusted root.
+    """
+    materialized = materialize_slot(slot, context)
+    has_rel = slot.get("relative") is not None
+    forms = {"relative": None, "absolute": None}
+    if has_rel and materialized["context"] in ("inner-document", "no-path"):
+        if materialized["absolute"] is not None and roots:
+            forms["absolute"] = _check_against_roots(materialized["absolute"], roots)
+        return {
+            "contained": False,
+            "reason": "relative-unmaterializable",
+            "forms": forms,
+            "materialized": materialized,
+        }
+    if materialized["relative"] is None and materialized["absolute"] is None:
+        return {
+            "contained": True,
+            "reason": "no-paths",
+            "forms": forms,
+            "materialized": materialized,
+        }
+    if not roots:
+        return {
+            "contained": False,
+            "reason": "no-trusted-roots",
+            "forms": forms,
+            "materialized": materialized,
+        }
+    for key in ("relative", "absolute"):
+        p = materialized[key]
+        if p is not None:
+            forms[key] = _check_against_roots(p, roots)
+    for key in ("relative", "absolute"):
+        res = forms[key]
+        if res is not None and not res["contained"]:
+            return {
+                "contained": False,
+                "reason": res["reason"],
+                "forms": forms,
+                "materialized": materialized,
+            }
+    return {
+        "contained": True,
+        "reason": "contained",
+        "forms": forms,
+        "materialized": materialized,
+    }

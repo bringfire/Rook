@@ -290,6 +290,8 @@ namespace Rook.Gh2.Reader.Tests
         [InlineData("\"typ\":[10]", "\"typ\":[10,10]")]
         [InlineData("\"traversed_children\":[]", "\"traversed_children\":[\"obj/InnerDocument\",\"obj/InnerDocument\"]")]
         [InlineData("\"traversed_children\":[]", "\"traversed_children\":[\"obj/CustomValues\"]")]
+        [InlineData("\"traversed_children\":[]", "\"traversed_children\":[\"obj/InnerDocument\",\"obj/InnerDocument/Sub\"]")]
+        [InlineData("\"path\":\"obj/CustomValues\"", "\"path\":\"obj/Label[*]suffix\"")]
         public void Table_field_that_cli_md_names_as_not_valid(string find, string replace)
         {
             string good = TableWith(GoodStore, GoodKey);

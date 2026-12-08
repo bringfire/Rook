@@ -1,5 +1,5 @@
 {
-  "revision": "3",
+  "revision": "4",
   "rule": "The first check that fails is the refusal. THE ORDER OF CHECKS IS THE FORMAT DESCRIPTION'S (its section 1 for the archive, 3.6 for a tree, 5 and 7 for objects); the phases below group the codes for reading and follow that order between groups, with one stated exception: `zip_unsupported_feature` for the end record (disk numbers, a zip64 locator) is checked before the directory's shape (`not_a_zip` for A-6). Within a phase the order is by entry, by byte and by object as the description says, not the order of this list. A cause is its template with each {parameter} replaced by a decimal number or by a name taken from the file. Only {field} holds text from the file, and it is at most 512 bytes of it followed by a mark and the whole length (the format description's section 5). A cause never contains a path of the machine or a platform's error text.",
   "phases": [
     {"phase": 1, "name": "size", "scope": "the whole input"},
@@ -48,7 +48,7 @@
     {"code": "examined_field_missing", "phase": 8, "cause_template": "object {index} of document {doc} lacks a field its type always stores: {field}", "parameters": ["index", "doc", "field"]},
     {"code": "cluster_nesting_too_deep", "phase": 8, "cause_template": "clusters are nested deeper than {limit}", "parameters": ["limit"]},
     {"code": "shared_reference_form_unsupported", "phase": 8, "cause_template": "object {index} of document {doc} refers to an inner document in an arrangement no known file shows", "parameters": ["index", "doc"]},
-    {"code": "shared_reference_unresolved", "phase": 8, "cause_template": "object {index} of document {doc} refers to an inner document that no earlier object of its list or of an enclosing list stores", "parameters": ["index", "doc"]},
+    {"code": "shared_reference_unresolved", "phase": 8, "cause_template": "object {index} of document {doc} refers to an inner document that no carrier in scope stores", "parameters": ["index", "doc"]},
     {"code": "shared_reference_ambiguous", "phase": 8, "cause_template": "object {index} of document {doc} stores an inner document under a hash that an earlier object of its list or of an enclosing list already stores one under", "parameters": ["index", "doc"]},
     {"code": "too_many_shared_references", "phase": 8, "cause_template": "an inner document is referred to more than {limit} times", "parameters": ["limit"]},
     {"code": "manifest_malformed", "phase": 9, "cause_template": "the plug-in manifest {entry} is not laid out as a manifest", "parameters": ["entry"]},

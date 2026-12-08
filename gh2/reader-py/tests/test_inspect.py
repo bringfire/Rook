@@ -180,7 +180,8 @@ def test_result_of_an_empty_document_is_exact():
         "limits_revision": "test",
         "manifests": {"agree": None, "both_present": False, "plugins_txt": None, "requirements": None},
         "objects": [],
-        "schema": "rook.gh2.inspection/1",
+        "persistent_data": [],
+        "schema": "rook.gh2.inspection/2",
         "table_revision": "tt",
         "unexamined": [],
         "work": {"expanded": counts, "stored": counts},
@@ -289,7 +290,8 @@ def test_listen_is_declared():
     form_rel = {"extension": ".ghz", "file": "p1", "folders": ["."]}
     form_abs = {"extension": ".ghz", "file": "p1", "folders": ["C:", "a"]}
     assert r["declared"] == [{
-        "active_slot": 3, "doc": "", "index": 1, "kind": "listen", "type_id": LISTEN,
+        "active_slot": 3, "cluster_boundary": None, "doc": "", "fallback_name": None,
+        "index": 1, "kind": "listen", "type_id": LISTEN, "user_name": "u",
         "slots": [{"absolute": form_abs, "relative": form_rel, "slot": 1},
                   {"absolute": None, "relative": form_rel, "slot": 3}],
     }]
@@ -319,8 +321,8 @@ def test_the_other_kinds_are_declared():
         return dict({"doc": "", "index": index, "kind": kind, "type_id": type_id}, **more)
 
     assert r["declared"] == [
-        d(0, "shout", SHOUT, stream_backup=None, stream_data=None, stream_path=None),
-        d(1, "shout", SHOUT, stream_backup=True, stream_data=False, stream_path="C:\\x/y\\z.gh"),
+        d(0, "shout", SHOUT, cluster_boundary=None, fallback_name=None, stream_backup=None, stream_data=None, stream_path=None, user_name=None),
+        d(1, "shout", SHOUT, cluster_boundary=None, fallback_name=None, stream_backup=True, stream_data=False, stream_path="C:\\x/y\\z.gh", user_name=None),
         d(2, "data_to_file", DTF, file_path=None, overwrite=None),
         d(3, "data_to_file", DTF, file_path="", overwrite=True),
         d(4, "data_from_file", DFF, active_slot=None, slots=[]),
@@ -622,8 +624,7 @@ def test_reference_rules():
         "shared_reference_unresolved", UNRESOLVED % (1, ""))
 
 
-UNRESOLVED = ("object %d of document %s refers to an inner document that no earlier object of its list "
-              "or of an enclosing list stores")
+UNRESOLVED = "object %d of document %s refers to an inner document that no carrier in scope stores"
 AMBIGUOUS = ("object %d of document %s stores an inner document under a hash that an earlier object of "
              "its list or of an enclosing list already stores one under")
 
@@ -1304,12 +1305,12 @@ def test_long_texts_in_the_result_are_the_same_texts():
     r = inspect(data)
     common = {"doc": ""}
     assert r["declared"] == [
-        dict(common, index=0, kind="shout", stream_backup=None, stream_data=None, stream_path=LONG, type_id=SHOUT),
+        dict(common, cluster_boundary=None, fallback_name=None, index=0, kind="shout", stream_backup=None, stream_data=None, stream_path=LONG, type_id=SHOUT, user_name=None),
         dict(common, index=1, kind="data_to_file", file_path=LONG, overwrite=True, type_id=DTF),
         dict(common, index=2, kind="data_from_file", active_slot=1, type_id=DFF,
              slots=[{"path": LONG, "slot": 1}, {"path": "c", "slot": 2}]),
         dict(common, index=3, kind="image", image_uri=LONG, type_id=IMAGE),
-        dict(common, index=4, kind="listen", active_slot=0, type_id=LISTEN, slots=[{
+        dict(common, active_slot=0, cluster_boundary=None, fallback_name=None, index=4, kind="listen", type_id=LISTEN, user_name=None, slots=[{
             "absolute": {"extension": LONG, "file": LONG, "folders": [LONG, "a"]},
             "relative": {"extension": "", "file": "p", "folders": ["."]}, "slot": 0}]),
         dict(common, index=5, kind="cluster", type_id=CLUSTER),
@@ -1332,8 +1333,8 @@ def test_a_bag_the_table_does_not_list_declares_nothing():
     walked = {"revision": "x", "types": [{
         "type_id": SHOUT, "kind": "shout", "fields": COMMON, "children": [],
         "traversed_children": ["obj/CustomValues"]}]}
-    nothing = [{"doc": "", "index": 0, "kind": "shout", "stream_backup": None, "stream_data": None,
-                "stream_path": None, "type_id": SHOUT}]
+    nothing = [{"cluster_boundary": None, "doc": "", "fallback_name": None, "index": 0, "kind": "shout",
+                "stream_backup": None, "stream_data": None, "stream_path": None, "type_id": SHOUT, "user_name": None}]
     good = examined(0, SHOUT, entries=(PIVOT, ("StreamPath", 10, sval("p"))))
     assert inspect(archive([good]), walked)["declared"] == nothing
     broken = examined(0, SHOUT, obj_children=[bag(count=5)])
