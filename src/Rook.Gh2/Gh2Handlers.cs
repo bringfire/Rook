@@ -3243,6 +3243,7 @@ namespace Rook.Gh2
             Document doc,
             IReadOnlyList<Grasshopper2.Undo.Record> traversedRecords,
             IReadOnlyList<Guid>? targetRefOrder,
+            bool isExactDestinationOrder,
             IReadOnlyDictionary<Guid, int> lastKnownIndices)
         {
             if (traversedRecords.Count == 0)
@@ -3276,23 +3277,37 @@ namespace Rook.Gh2
             Dictionary<Guid, int> targetIndices;
             if (targetRefOrder != null)
             {
-                targetIndices = Gh2CanvasOrderPlanner.ComputeTargetsFromReferenceOrder(
-                    currentOrder,
-                    targetRefOrder,
-                    replacedIds,
-                    fullOrderWhenReferencePresent: true);
+                if (isExactDestinationOrder || new HashSet<Guid>(currentOrder).SetEquals(targetRefOrder))
+                {
+                    targetIndices = Gh2CanvasOrderPlanner.ComputeTargetsFromReferenceOrder(
+                        currentOrder,
+                        targetRefOrder,
+                        replacedIds,
+                        fullOrderWhenReferencePresent: true);
+                }
+                else
+                {
+                    targetIndices = Gh2CanvasOrderPlanner.ComputeAnchorRelativeTargets(
+                        currentOrder,
+                        targetRefOrder,
+                        replacedIds);
+                }
             }
             else
             {
+                if (Gh2CanvasOrderPlanner.ShouldSkipUntrackedDepartureFallback(currentOrder, lastKnownIndices))
+                {
+                    return;
+                }
+
                 var fallbackOrder = lastKnownIndices
                     .OrderBy(kv => kv.Value)
                     .Select(kv => kv.Key)
                     .ToList();
-                targetIndices = Gh2CanvasOrderPlanner.ComputeTargetsFromReferenceOrder(
+                targetIndices = Gh2CanvasOrderPlanner.ComputeAnchorRelativeTargets(
                     currentOrder,
                     fallbackOrder,
-                    replacedIds,
-                    fullOrderWhenReferencePresent: false);
+                    replacedIds);
             }
 
             if (targetIndices.Count > 0)
@@ -3944,6 +3959,104 @@ namespace Rook.Gh2
                 }
             }
 
+            return targets;
+        }
+
+        public static bool ShouldSkipUntrackedDepartureFallback(
+            IReadOnlyList<Guid> currentCanvasOrder,
+            IReadOnlyDictionary<Guid, int> lastKnownIndices)
+        {
+            foreach (var id in currentCanvasOrder)
+            {
+                if (!lastKnownIndices.ContainsKey(id))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public static Dictionary<Guid, int> ComputeAnchorRelativeTargets(
+            IReadOnlyList<Guid> currentCanvasOrder,
+            IReadOnlyList<Guid> referenceOrder,
+            IReadOnlySet<Guid> replacedIds)
+        {
+            var survivingSet = new HashSet<Guid>(currentCanvasOrder);
+            var baseOrder = currentCanvasOrder.Where(id => !replacedIds.Contains(id)).ToList();
+
+            var replacedInRefOrder = new List<Guid>();
+            var seenReplaced = new HashSet<Guid>();
+            for (var i = 0; i < referenceOrder.Count; i++)
+            {
+                var id = referenceOrder[i];
+                if (replacedIds.Contains(id) && survivingSet.Contains(id) && seenReplaced.Add(id))
+                {
+                    replacedInRefOrder.Add(id);
+                }
+            }
+            foreach (var id in currentCanvasOrder)
+            {
+                if (replacedIds.Contains(id) && seenReplaced.Add(id))
+                {
+                    replacedInRefOrder.Add(id);
+                }
+            }
+
+            var refIndexById = new Dictionary<Guid, int>(referenceOrder.Count);
+            for (var i = 0; i < referenceOrder.Count; i++)
+            {
+                if (!refIndexById.ContainsKey(referenceOrder[i]))
+                {
+                    refIndexById[referenceOrder[i]] = i;
+                }
+            }
+
+            foreach (var rid in replacedInRefOrder)
+            {
+                var insertIdx = baseOrder.Count;
+                if (refIndexById.TryGetValue(rid, out var rIdx))
+                {
+                    var basePosById = new Dictionary<Guid, int>(baseOrder.Count);
+                    for (var i = 0; i < baseOrder.Count; i++)
+                    {
+                        basePosById[baseOrder[i]] = i;
+                    }
+
+                    var placedAfter = false;
+                    for (var j = rIdx - 1; j >= 0; j--)
+                    {
+                        if (basePosById.TryGetValue(referenceOrder[j], out var prevPos))
+                        {
+                            insertIdx = prevPos + 1;
+                            placedAfter = true;
+                            break;
+                        }
+                    }
+
+                    if (!placedAfter)
+                    {
+                        for (var j = rIdx + 1; j < referenceOrder.Count; j++)
+                        {
+                            if (basePosById.TryGetValue(referenceOrder[j], out var nextPos))
+                            {
+                                insertIdx = nextPos;
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                baseOrder.Insert(insertIdx, rid);
+            }
+
+            var targets = new Dictionary<Guid, int>();
+            for (var i = 0; i < baseOrder.Count; i++)
+            {
+                if (replacedIds.Contains(baseOrder[i]))
+                {
+                    targets[baseOrder[i]] = i;
+                }
+            }
             return targets;
         }
 

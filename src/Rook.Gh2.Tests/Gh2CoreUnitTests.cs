@@ -777,5 +777,135 @@ namespace Rook.Gh2.Tests
             Assert.Equal(expectedTicks, Gh2RuntimeService.NormalizeCreatedUtcTicks(unspecified));
             Assert.Equal(expectedTicks, Gh2RuntimeService.NormalizeCreatedUtcTicks(local));
         }
+
+        [Fact]
+        public void RuntimeService_DetachAllIndependent_RunsAllRemainingStepsAndReportsFailure()
+        {
+            var calls = new int[6];
+            var failSecond = true;
+            Action?[] steps =
+            {
+                () => { calls[0]++; },
+                () =>
+                {
+                    calls[1]++;
+                    if (failSecond) throw new InvalidOperationException("solve handler fault");
+                },
+                () => { calls[2]++; },
+                () => { calls[3]++; },
+                () => { calls[4]++; },
+                () => { calls[5]++; },
+            };
+
+            var ok1 = Gh2RuntimeService.DetachAllIndependent(steps, out var err1);
+            Assert.False(ok1);
+            Assert.Equal("solve handler fault", err1);
+            Assert.Equal(new[] { 1, 1, 1, 1, 1, 1 }, calls);
+            Assert.Null(steps[0]);
+            Assert.NotNull(steps[1]);
+            Assert.Null(steps[2]);
+            Assert.Null(steps[5]);
+
+            failSecond = false;
+            var ok2 = Gh2RuntimeService.DetachAllIndependent(steps, out var err2);
+            Assert.True(ok2);
+            Assert.Null(err2);
+            Assert.Equal(new[] { 1, 2, 1, 1, 1, 1 }, calls);
+            Assert.All(steps, Assert.Null);
+        }
+
+        [Fact]
+        public void PersistedUndoOrderStore_ConcurrentInstances_MergeWithoutDroppingAndReloadOnMiss()
+        {
+            var storePath = Path.Combine(Path.GetTempPath(), $"rook-undo-store-{Guid.NewGuid():N}", "undo-canvas-orders.json");
+            try
+            {
+                var g0 = Guid.Parse("00000000-0000-0000-0000-000000000001");
+                var g1 = Guid.Parse("00000000-0000-0000-0000-000000000002");
+                var g2 = Guid.Parse("00000000-0000-0000-0000-000000000003");
+
+                var seed = new PersistedUndoOrderStore(storePath);
+                seed.SaveEntry("k0", new List<Guid> { g0 }, new List<Guid> { g0, g1 });
+
+                var sessionA = new PersistedUndoOrderStore(storePath);
+                var sessionB = new PersistedUndoOrderStore(storePath);
+
+                // Both load the starting K0 snapshot, then save distinct records sequentially.
+                Assert.True(sessionA.TryGet("k0", out _));
+                Assert.True(sessionB.TryGet("k0", out _));
+
+                sessionA.SaveEntry("k1", new List<Guid> { g0, g1 }, new List<Guid> { g1, g0 });
+                sessionB.SaveEntry("k2", new List<Guid> { g1, g0 }, new List<Guid> { g1, g0, g2 });
+
+                // Session A must see K2 on miss via reload, Session B must keep K1, and a fresh instance must see all three.
+                Assert.True(sessionA.TryGet("k2", out var ordK2FromA));
+                Assert.Equal(new[] { g1, g0, g2 }, ordK2FromA.PostOrder);
+                Assert.True(sessionB.TryGet("k1", out var ordK1FromB));
+                Assert.Equal(new[] { g1, g0 }, ordK1FromB.PostOrder);
+
+                var fresh = new PersistedUndoOrderStore(storePath);
+                Assert.True(fresh.TryGet("k0", out _));
+                Assert.True(fresh.TryGet("k1", out _));
+                Assert.True(fresh.TryGet("k2", out _));
+            }
+            finally
+            {
+                var dir = Path.GetDirectoryName(storePath);
+                if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+                {
+                    Directory.Delete(dir, recursive: true);
+                }
+            }
+        }
+
+        [Fact]
+        public void CanvasOrderPlanner_CrossBranchUiFallback_RestoresListenToExactIndex()
+        {
+            var idA = Guid.Parse("10000000-0000-0000-0000-000000000001");
+            var idListen = Guid.Parse("10000000-0000-0000-0000-000000000002");
+            var idT = Guid.Parse("10000000-0000-0000-0000-000000000003");
+            var idX = Guid.Parse("10000000-0000-0000-0000-000000000004");
+
+            var preBranch = new List<Guid> { idA, idListen, idT };
+            var postRook = new List<Guid> { idListen, idT };
+
+            // Astra's counterexample: switching off Rook mixed batch onto ordinary UI rename branch N_ui_rename
+            var resolved = Gh2RuntimeService.ResolveExternalTargetReferenceOrder(
+                undoneNodes: new[] { "N_rook" },
+                redoneNodes: new[] { "N_ui_rename" },
+                n => n == "N_rook"
+                    ? (true, preBranch, postRook)
+                    : (false, new List<Guid>(), new List<Guid>()));
+            Assert.False(resolved.IsExactDestination);
+            Assert.Equal(preBranch, resolved.RefOrder);
+
+            var replacedSet = new HashSet<Guid> { idListen };
+
+            // Case 1: Sibling branch renamed T only -> [A, T, Listen] -> [A, Listen, T] (index 1)
+            var t1 = Gh2CanvasOrderPlanner.ComputeAnchorRelativeTargets(
+                new[] { idA, idT, idListen }, resolved.RefOrder!, replacedSet);
+            Assert.Equal(
+                new[] { idA, idListen, idT },
+                Gh2CanvasOrderPlanner.SimulateAscendingReplaceRepair(new[] { idA, idT, idListen }, t1));
+
+            // Case 2: Sibling branch also added X at front -> [X, A, T, Listen] -> [X, A, Listen, T] (index 2)
+            var t2 = Gh2CanvasOrderPlanner.ComputeAnchorRelativeTargets(
+                new[] { idX, idA, idT, idListen }, resolved.RefOrder!, replacedSet);
+            Assert.Equal(
+                new[] { idX, idA, idListen, idT },
+                Gh2CanvasOrderPlanner.SimulateAscendingReplaceRepair(new[] { idX, idA, idT, idListen }, t2));
+
+            // Case 3: Sibling branch deleted A -> [T, Listen] -> [Listen, T] (index 0)
+            var t3 = Gh2CanvasOrderPlanner.ComputeAnchorRelativeTargets(
+                new[] { idT, idListen }, resolved.RefOrder!, replacedSet);
+            Assert.Equal(
+                new[] { idListen, idT },
+                Gh2CanvasOrderPlanner.SimulateAscendingReplaceRepair(new[] { idT, idListen }, t3));
+
+            // Departure fallback guard rejects stale indices that omit newly restored idA
+            Assert.True(Gh2CanvasOrderPlanner.ShouldSkipUntrackedDepartureFallback(
+                new[] { idA, idT, idListen },
+                new Dictionary<Guid, int> { [idListen] = 0, [idT] = 1 }));
+        }
     }
 }

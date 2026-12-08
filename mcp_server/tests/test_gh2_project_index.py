@@ -763,3 +763,137 @@ def test_v3_two_populated_table_recovery_and_v3_provenance_preserved(tmp_path: P
         assert check_c.execute("SELECT user_name FROM declared_listens__migr").fetchone()[0] == "MigrName"
     finally:
         check_c.close()
+
+
+def _build_legacy_dff_ghz_bytes() -> bytes:
+    dff_type = "00000000-304f-4153-94ac-221a9195c40e"
+    entries = (
+        ("ActiveSlot", 2, (h.INT32, h.i32(1))),
+        ("Attr.Bounds", 106, (-h.FLOAT32, h.i32(4) + bytes(16))),
+        ("Attr.Pivot", 102, (-h.FLOAT32, h.i32(2) + bytes(8))),
+        ("SourceA", 10, (h.STRING, h.text(r"C:\legacy\a.ghdata"))),
+        ("SourceB", 10, (h.STRING, h.text("relative_b.ghdata"))),
+    )
+    bag_items = (
+        [h.int32("Count", len(entries))]
+        + [h.string("Key", k, index=i) for i, (k, _, _) in enumerate(entries)]
+        + [h.int32("Typ", t, index=i) for i, (_, t, _) in enumerate(entries)]
+        + [h.item("Val", v[0], v[1], index=i) for i, (_, _, v) in enumerate(entries)]
+    )
+    custom_values = h.node("CustomValues", sorted(bag_items, key=h._item_key), [])
+    nomen = h.node(
+        "Nomen",
+        sorted(
+            [
+                h.string("Chapter", "Params"),
+                h.string("Info", "Load the contents of a Grasshopper data file."),
+                h.string("Name", "Data From File"),
+                h.int32("Rank", 0),
+                h.string("Section", "Util"),
+                h.int32("Slot", 0),
+                h.guid_item("__ioid", "00000000-0000-0000-0000-000000000000"),
+            ],
+            key=h._item_key,
+        ),
+        [],
+    )
+    parameters = h.node(
+        "Parameters",
+        sorted([h.int32("MetaMixingBehaviour", 0), h.guid_item("__ioid", "00000000-0000-0000-0000-000000000000")], key=h._item_key),
+        [h.node("in", [h.int32("n", 0)], []), h.node("out", [h.int32("n", 0)], [])],
+    )
+    dff_obj = h.obj(dff_type, h.instance(7), [h.int32("Threading", 0)], [custom_values, nomen, parameters])
+    dff_blob = h.blob(
+        0,
+        dff_obj,
+        [
+            h.string("kind", "Grasshopper2.Components.Standard.DataFromFile"),
+            h.string("name", "Data From File"),
+            h.guid_item("pId", "00000000-390c-4df5-8778-eca7227dc7cb"),
+            h.string("pName", "Grasshopper"),
+        ],
+    )
+    return h.ghz(h.document([dff_blob]))
+
+
+def test_legacy_dff_parity_and_stale_refusal_cache_invalidation(tmp_path: Path):
+    import hashlib
+    import subprocess
+    from rook.gh2_index.contracts import ensure_gh2_imports, load_contracts
+    from rook.gh2_index.storage import project_db_path
+
+    reader, _ = ensure_gh2_imports()
+    table, limits, rev_key = load_contracts()
+    assert table["revision"] == "5"
+    assert rev_key.startswith("table:5:")
+
+    raw = _build_legacy_dff_ghz_bytes()
+    py_bytes = reader.inspect(raw, table, limits)
+    parsed = json.loads(py_bytes.decode("utf-8"))
+    assert parsed["declared"][0]["active_slot"] == 1
+    assert parsed["declared"][0]["slots"] == [
+        {"path": r"C:\legacy\a.ghdata", "slot": 0},
+        {"path": "relative_b.ghdata", "slot": 1},
+    ]
+
+    cli_exe = _GH2_DIR / "reader-cs" / "Rook.Gh2.Reader.Cli" / "bin" / "Release" / "net8.0" / "Rook.Gh2.Reader.Cli.exe"
+    if cli_exe.is_file():
+        probe = tmp_path / "legacy_probe.ghz"
+        probe.write_bytes(raw)
+        cs_out = subprocess.check_output(
+            [
+                str(cli_exe),
+                "inspect",
+                str(probe),
+                "--table",
+                str(_GH2_DIR / "contracts" / "examined-types-table.json"),
+                "--limits",
+                str(_GH2_DIR / "contracts" / "limits.json"),
+            ]
+        )
+        assert cs_out == py_bytes
+
+    # Pre-seed old unhashed revision refusal cache row (as from v6 table:4) and verify ordinary rescan misses cache
+    proj = tmp_path / "legacy_proj"
+    proj.mkdir()
+    (proj / "legacy.ghz").write_bytes(raw)
+    data = tmp_path / "storage"
+    db_path = project_db_path(data, "legacy_proj_id")
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    c = open_db(db_path)
+    try:
+        c.execute(
+            """
+            INSERT INTO inspection_cache (
+                content_sha256, contract_revision, status, inspection_json,
+                refusal_code, refusal_cause, cached_at
+            ) VALUES (?, ?, 'refused', NULL, 'examined_field_unexpected', 'old table:4 refusal', '2026-01-01T00:00:00Z')
+            """,
+            (hashlib.sha256(raw).hexdigest(), "table:4|limits:2|schema:rook.gh2.inspection/2"),
+        )
+        c.commit()
+    finally:
+        c.close()
+
+    res = scan_project(str(proj), project_id="legacy_proj_id", storage_root=data, force_reindex=False)
+    assert res["counts"]["cache_hits"] == 0
+    assert res["counts"]["read"] == 1
+    assert res["counts"]["refused"] == 0
+    assert res["counts"]["other_io"] == 1
+    assert res["contract_revision"] == rev_key
+    c_verify = open_db(db_path)
+    try:
+        rows = c_verify.execute(
+            "SELECT kind, payload_json FROM declared_other_io WHERE scan_id = ?",
+            (res["scan_id"],),
+        ).fetchall()
+        assert len(rows) == 1
+        assert rows[0]["kind"] == "data_from_file"
+        payload = json.loads(rows[0]["payload_json"])
+        assert payload["active_slot"] == 1
+        assert payload["slots"] == [
+            {"path": r"C:\legacy\a.ghdata", "slot": 0},
+            {"path": "relative_b.ghdata", "slot": 1},
+        ]
+    finally:
+        c_verify.close()

@@ -1,6 +1,7 @@
 """Contract & GH2 support/reader import loader (supports both wheel install and repo checkout)."""
 from __future__ import annotations
 
+import hashlib
 import importlib.resources as resources
 import json
 import sys
@@ -70,11 +71,18 @@ def load_contract_json(filename: str) -> dict[str, Any]:
     )
 
 
+def _canonical_json_sha256(obj: dict[str, Any]) -> str:
+    payload = json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()[:16]
+
+
 def load_contracts() -> tuple[dict[str, Any], dict[str, Any], str]:
     """Return `(examined_types_table, limits, contract_revision_key)`."""
     table = load_contract_json("examined-types-table.json")
     limits = load_contract_json("limits.json")
     schema = load_contract_json("inspection-result.schema.json")
     schema_id = schema.get("$id", "rook.gh2.inspection/2")
-    rev_key = f"table:{table['revision']}|limits:{limits['revision']}|schema:{schema_id}"
+    table_hash = _canonical_json_sha256(table)
+    limits_hash = _canonical_json_sha256(limits)
+    rev_key = f"table:{table['revision']}:{table_hash}|limits:{limits['revision']}:{limits_hash}|schema:{schema_id}"
     return table, limits, rev_key

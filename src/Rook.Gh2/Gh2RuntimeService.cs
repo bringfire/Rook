@@ -316,6 +316,252 @@ namespace Rook.Gh2
         }
     }
 
+    public sealed class PersistedUndoOrderStore
+    {
+        private readonly string _filePath;
+        private readonly int _maxEntries;
+        private readonly string _mutexName;
+        private readonly object _lock = new();
+        private readonly Dictionary<string, (List<Guid> PreOrder, List<Guid> PostOrder)> _cache = new(StringComparer.Ordinal);
+        private long _lastWriteUtcTicks;
+        private long _lastLength = -1;
+        private bool _loadedOnce;
+
+        public PersistedUndoOrderStore(string filePath, int maxEntries = 2048)
+        {
+            _filePath = filePath ?? throw new ArgumentNullException(nameof(filePath));
+            _maxEntries = Math.Max(1, maxEntries);
+            var norm = Path.GetFullPath(filePath).ToUpperInvariant();
+            var hashHex = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(norm)));
+            _mutexName = @"Local\RookGh2UndoOrders_" + hashHex[..16];
+        }
+
+        private void WithCrossProcessMutex(Action action)
+        {
+            using var mutex = new Mutex(initiallyOwned: false, _mutexName);
+            var acquired = false;
+            try
+            {
+                try
+                {
+                    acquired = mutex.WaitOne(5000);
+                }
+                catch (AbandonedMutexException)
+                {
+                    acquired = true;
+                }
+
+                if (acquired)
+                {
+                    action();
+                }
+            }
+            finally
+            {
+                if (acquired)
+                {
+                    try { mutex.ReleaseMutex(); } catch { }
+                }
+            }
+        }
+
+        private (bool Exists, long WriteTicks, long Length) ProbeFileMetadataNoThrow()
+        {
+            try
+            {
+                var info = new FileInfo(_filePath);
+                if (!info.Exists)
+                {
+                    return (false, 0L, -1L);
+                }
+                return (true, info.LastWriteTimeUtc.Ticks, info.Length);
+            }
+            catch
+            {
+                return (false, 0L, -1L);
+            }
+        }
+
+        private (List<string> OrderedKeys, Dictionary<string, (List<Guid> PreOrder, List<Guid> PostOrder)> Map) ReadDiskEntriesNoThrow()
+        {
+            var orderedKeys = new List<string>();
+            var map = new Dictionary<string, (List<Guid> PreOrder, List<Guid> PostOrder)>(StringComparer.Ordinal);
+            try
+            {
+                if (!File.Exists(_filePath))
+                {
+                    return (orderedKeys, map);
+                }
+
+                using var jdoc = JsonDocument.Parse(File.ReadAllBytes(_filePath));
+                if (jdoc.RootElement.ValueKind != JsonValueKind.Array)
+                {
+                    return (orderedKeys, map);
+                }
+
+                foreach (var item in jdoc.RootElement.EnumerateArray())
+                {
+                    var key = item.TryGetProperty("key", out var kEl) ? kEl.GetString() : null;
+                    if (string.IsNullOrWhiteSpace(key) ||
+                        !item.TryGetProperty("pre", out var preEl) || preEl.ValueKind != JsonValueKind.Array ||
+                        !item.TryGetProperty("post", out var postEl) || postEl.ValueKind != JsonValueKind.Array)
+                    {
+                        continue;
+                    }
+
+                    var pre = new List<Guid>();
+                    foreach (var g in preEl.EnumerateArray())
+                    {
+                        if (g.ValueKind == JsonValueKind.String && Guid.TryParse(g.GetString(), out var gid))
+                        {
+                            pre.Add(gid);
+                        }
+                    }
+
+                    var post = new List<Guid>();
+                    foreach (var g in postEl.EnumerateArray())
+                    {
+                        if (g.ValueKind == JsonValueKind.String && Guid.TryParse(g.GetString(), out var gid))
+                        {
+                            post.Add(gid);
+                        }
+                    }
+
+                    if (!map.ContainsKey(key))
+                    {
+                        orderedKeys.Add(key);
+                    }
+                    map[key] = (pre, post);
+                }
+            }
+            catch
+            {
+            }
+
+            return (orderedKeys, map);
+        }
+
+        private void ReloadFromDiskLocked()
+        {
+            var (_, map) = ReadDiskEntriesNoThrow();
+            _cache.Clear();
+            foreach (var kv in map)
+            {
+                _cache[kv.Key] = kv.Value;
+            }
+            var (_, wt, ln) = ProbeFileMetadataNoThrow();
+            _lastWriteUtcTicks = wt;
+            _lastLength = ln;
+            _loadedOnce = true;
+        }
+
+        public bool TryGet(string key, out (List<Guid> PreOrder, List<Guid> PostOrder) orders)
+        {
+            lock (_lock)
+            {
+                if (_cache.TryGetValue(key, out orders))
+                {
+                    return true;
+                }
+
+                var (exists, writeTicks, len) = ProbeFileMetadataNoThrow();
+                if (exists && (!_loadedOnce || writeTicks != _lastWriteUtcTicks || len != _lastLength))
+                {
+                    WithCrossProcessMutex(ReloadFromDiskLocked);
+                    if (_cache.TryGetValue(key, out orders))
+                    {
+                        return true;
+                    }
+                }
+
+                orders = default;
+                return false;
+            }
+        }
+
+        public void SaveEntry(string key, List<Guid> preOrder, List<Guid> postOrder)
+        {
+            var preCopy = new List<Guid>(preOrder);
+            var postCopy = new List<Guid>(postOrder);
+
+            lock (_lock)
+            {
+                _cache[key] = (preCopy, postCopy);
+                WithCrossProcessMutex(() =>
+                {
+                    var (orderedKeys, map) = ReadDiskEntriesNoThrow();
+                    orderedKeys.Remove(key);
+                    orderedKeys.Add(key);
+                    map[key] = (preCopy, postCopy);
+
+                    while (orderedKeys.Count > _maxEntries)
+                    {
+                        var oldest = orderedKeys[0];
+                        orderedKeys.RemoveAt(0);
+                        map.Remove(oldest);
+                    }
+
+                    try
+                    {
+                        var dir = Path.GetDirectoryName(_filePath);
+                        if (!string.IsNullOrWhiteSpace(dir))
+                        {
+                            Directory.CreateDirectory(dir);
+                        }
+
+                        var rows = new List<object>(orderedKeys.Count);
+                        foreach (var k in orderedKeys)
+                        {
+                            if (map.TryGetValue(k, out var ord))
+                            {
+                                rows.Add(new
+                                {
+                                    key = k,
+                                    pre = ord.PreOrder.Select(g => g.ToString("D")).ToArray(),
+                                    post = ord.PostOrder.Select(g => g.ToString("D")).ToArray(),
+                                });
+                            }
+                        }
+
+                        var tmp = _filePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                        try
+                        {
+                            File.WriteAllBytes(tmp, JsonSerializer.SerializeToUtf8Bytes(rows));
+                            File.Move(tmp, _filePath, overwrite: true);
+                        }
+                        finally
+                        {
+                            try
+                            {
+                                if (File.Exists(tmp))
+                                {
+                                    File.Delete(tmp);
+                                }
+                            }
+                            catch
+                            {
+                            }
+                        }
+                    }
+                    catch
+                    {
+                    }
+
+                    _cache.Clear();
+                    foreach (var kv in map)
+                    {
+                        _cache[kv.Key] = kv.Value;
+                    }
+                    _cache[key] = (preCopy, postCopy);
+                    var (_, wt, ln) = ProbeFileMetadataNoThrow();
+                    _lastWriteUtcTicks = wt;
+                    _lastLength = ln;
+                    _loadedOnce = true;
+                });
+            }
+        }
+    }
+
     /// <summary>
     /// Owns GH2 runtime bootstrap, Rhino UI-thread marshaling, K1 catalogue caching,
     /// Step 1b.2-grounded document epoch tracking, and Step 1b.3 async solve correlation.
@@ -330,11 +576,11 @@ namespace Rook.Gh2
         private static readonly PropertyInfo? NodeIdProperty =
             typeof(Grasshopper2.Undo.Node).GetProperty("Id", BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance);
 
+        private static readonly List<Guid> EmptyGuidList = new();
         private readonly object _sync = new();
         private readonly Dictionary<Guid, TrackedDocRecord> _docs = new();
         private readonly Gh2PolicyGuard _policyGuard;
-        private Dictionary<string, (List<Guid> PreOrder, List<Guid> PostOrder)>? _persistedRecordOrders;
-        private Queue<string>? _persistedRecordOrderKeys;
+        private PersistedUndoOrderStore? _persistedOrderStore;
 
         private bool _initialized;
         private string _k1State = "uninitialized";
@@ -354,7 +600,7 @@ namespace Rook.Gh2
         private readonly GlobalMutationScopeGate _mutationGate = new();
         private readonly PendingUnsubscribeCoordinator _pendingUnsub = new();
 
-        public Action<Document, IReadOnlyList<Grasshopper2.Undo.Record>, IReadOnlyList<Guid>?, IReadOnlyDictionary<Guid, int>>? OnExternalUndoRepair { get; set; }
+        public Action<Document, IReadOnlyList<Grasshopper2.Undo.Record>, IReadOnlyList<Guid>?, bool, IReadOnlyDictionary<Guid, int>>? OnExternalUndoRepair { get; set; }
 
         public Gh2RuntimeService(Gh2PolicyGuard policyGuard)
         {
@@ -971,6 +1217,7 @@ namespace Rook.Gh2
                 Dictionary<Guid, int>? savedIndices = null;
                 Grasshopper2.Undo.Node? prevCursor;
                 IReadOnlyList<Guid>? targetRefOrder = null;
+                var isExactDestinationOrder = false;
                 var repairCallback = OnExternalUndoRepair;
                 lock (_sync)
                 {
@@ -1007,19 +1254,15 @@ namespace Rook.Gh2
 
                         lock (_sync)
                         {
-                            if (redoneNodes.Count > 0 &&
-                                TryGetRecordCanvasOrdersLocked(rec, redoneNodes[^1], out var rOrd))
-                            {
-                                targetRefOrder = rOrd.PostOrder;
-                            }
-                            else if (undoneNodes.Count > 0 && redoneNodes.Count == 0 &&
-                                     TryGetRecordCanvasOrdersLocked(rec, undoneNodes[^1], out var uOrd))
-                            {
-                                targetRefOrder = uOrd.PreOrder;
-                            }
+                            (targetRefOrder, isExactDestinationOrder) = ResolveExternalTargetReferenceOrder(
+                                undoneNodes,
+                                redoneNodes,
+                                n => TryGetRecordCanvasOrdersLocked(rec, n, out var ord)
+                                    ? (true, ord.PreOrder, ord.PostOrder)
+                                    : (false, EmptyGuidList, EmptyGuidList));
                         }
 
-                        repairCallback(doc, traversedRecords, targetRefOrder, savedIndices);
+                        repairCallback(doc, traversedRecords, targetRefOrder, isExactDestinationOrder, savedIndices);
                     }
                 }
                 finally
@@ -1131,6 +1374,28 @@ namespace Rook.Gh2
             }
         }
 
+        public static bool DetachAllIndependent(Action?[] remainingSteps, out string? firstError)
+        {
+            firstError = null;
+            var allOk = true;
+            for (var i = 0; i < remainingSteps.Length; i++)
+            {
+                var step = remainingSteps[i];
+                if (step == null) continue;
+                try
+                {
+                    step();
+                    remainingSteps[i] = null;
+                }
+                catch (Exception ex)
+                {
+                    allOk = false;
+                    firstError ??= ex.Message;
+                }
+            }
+            return allOk;
+        }
+
         public static long NormalizeCreatedUtcTicks(DateTime dt) =>
             dt.Kind == DateTimeKind.Local ? dt.ToUniversalTime().Ticks : dt.Ticks;
 
@@ -1186,109 +1451,59 @@ namespace Rook.Gh2
             return Convert.ToHexString(bytes);
         }
 
+        public static (IReadOnlyList<Guid>? RefOrder, bool IsExactDestination) ResolveExternalTargetReferenceOrder<TNode>(
+            IReadOnlyList<TNode> undoneNodes,
+            IReadOnlyList<TNode> redoneNodes,
+            Func<TNode, (bool Found, List<Guid> PreOrder, List<Guid> PostOrder)> tryGetOrders)
+        {
+            if (redoneNodes.Count > 0)
+            {
+                var dest = tryGetOrders(redoneNodes[^1]);
+                if (dest.Found)
+                {
+                    return (dest.PostOrder, true);
+                }
+
+                for (var i = redoneNodes.Count - 2; i >= 0; i--)
+                {
+                    var ancestor = tryGetOrders(redoneNodes[i]);
+                    if (ancestor.Found)
+                    {
+                        return (ancestor.PostOrder, false);
+                    }
+                }
+            }
+
+            if (undoneNodes.Count > 0)
+            {
+                var exactIdx = undoneNodes.Count - 1;
+                if (redoneNodes.Count == 0)
+                {
+                    var exact = tryGetOrders(undoneNodes[exactIdx]);
+                    if (exact.Found)
+                    {
+                        return (exact.PreOrder, true);
+                    }
+                    exactIdx--;
+                }
+
+                for (var i = exactIdx; i >= 0; i--)
+                {
+                    var branch = tryGetOrders(undoneNodes[i]);
+                    if (branch.Found)
+                    {
+                        return (branch.PreOrder, false);
+                    }
+                }
+            }
+
+            return (null, false);
+        }
+
         private string GetOrderCacheFilePath() => Path.Combine(_policyGuard.ResolveDataDirectory(), "undo-canvas-orders.json");
 
-        private void EnsurePersistedOrdersLoadedLocked()
-        {
-            if (_persistedRecordOrders != null && _persistedRecordOrderKeys != null)
-            {
-                return;
-            }
-
-            _persistedRecordOrders = new Dictionary<string, (List<Guid> PreOrder, List<Guid> PostOrder)>(StringComparer.Ordinal);
-            _persistedRecordOrderKeys = new Queue<string>();
-            try
-            {
-                var path = GetOrderCacheFilePath();
-                if (!File.Exists(path))
-                {
-                    return;
-                }
-
-                using var jdoc = JsonDocument.Parse(File.ReadAllBytes(path));
-                if (jdoc.RootElement.ValueKind != JsonValueKind.Array)
-                {
-                    return;
-                }
-
-                foreach (var item in jdoc.RootElement.EnumerateArray())
-                {
-                    var key = item.TryGetProperty("key", out var kEl) ? kEl.GetString() : null;
-                    if (string.IsNullOrWhiteSpace(key) ||
-                        !item.TryGetProperty("pre", out var preEl) || preEl.ValueKind != JsonValueKind.Array ||
-                        !item.TryGetProperty("post", out var postEl) || postEl.ValueKind != JsonValueKind.Array)
-                    {
-                        continue;
-                    }
-
-                    var pre = new List<Guid>();
-                    foreach (var g in preEl.EnumerateArray())
-                    {
-                        if (g.ValueKind == JsonValueKind.String && Guid.TryParse(g.GetString(), out var gid))
-                        {
-                            pre.Add(gid);
-                        }
-                    }
-
-                    var post = new List<Guid>();
-                    foreach (var g in postEl.EnumerateArray())
-                    {
-                        if (g.ValueKind == JsonValueKind.String && Guid.TryParse(g.GetString(), out var gid))
-                        {
-                            post.Add(gid);
-                        }
-                    }
-
-                    if (!_persistedRecordOrders.ContainsKey(key))
-                    {
-                        _persistedRecordOrderKeys.Enqueue(key);
-                    }
-                    _persistedRecordOrders[key] = (pre, post);
-                }
-            }
-            catch
-            {
-            }
-        }
-
-        private void SavePersistedOrdersLocked()
-        {
-            if (_persistedRecordOrders == null || _persistedRecordOrderKeys == null)
-            {
-                return;
-            }
-
-            try
-            {
-                var path = GetOrderCacheFilePath();
-                var dir = Path.GetDirectoryName(path);
-                if (!string.IsNullOrWhiteSpace(dir))
-                {
-                    Directory.CreateDirectory(dir);
-                }
-
-                var rows = new List<object>();
-                foreach (var k in _persistedRecordOrderKeys)
-                {
-                    if (_persistedRecordOrders.TryGetValue(k, out var ord))
-                    {
-                        rows.Add(new
-                        {
-                            key = k,
-                            pre = ord.PreOrder.Select(g => g.ToString("D")).ToArray(),
-                            post = ord.PostOrder.Select(g => g.ToString("D")).ToArray(),
-                        });
-                    }
-                }
-
-                var tmp = path + ".tmp";
-                File.WriteAllBytes(tmp, JsonSerializer.SerializeToUtf8Bytes(rows));
-                File.Move(tmp, path, overwrite: true);
-            }
-            catch
-            {
-            }
-        }
+        private PersistedUndoOrderStore GetPersistedOrderStoreLocked() =>
+            _persistedOrderStore ??= new PersistedUndoOrderStore(GetOrderCacheFilePath(), maxEntries: 2048);
 
         private bool TryGetRecordCanvasOrdersLocked(
             TrackedDocRecord rec,
@@ -1307,13 +1522,13 @@ namespace Rook.Gh2
                 return true;
             }
 
-            EnsurePersistedOrdersLoadedLocked();
+            var store = GetPersistedOrderStoreLocked();
             var found = TryGetNodeId(node, out var nodeId) &&
-                        _persistedRecordOrders!.TryGetValue("node:" + nodeId.ToString("N"), out orders);
+                        store.TryGet("node:" + nodeId.ToString("N"), out orders);
             if (!found)
             {
                 var key = ComputeRecordOrderKey(record);
-                found = _persistedRecordOrders!.TryGetValue(key, out orders);
+                found = store.TryGet(key, out orders);
             }
 
             if (found)
@@ -1373,19 +1588,7 @@ namespace Rook.Gh2
                 }
                 rec.RecordCanvasOrders[record] = (preOrder, postOrder);
 
-                EnsurePersistedOrdersLoadedLocked();
-                var key = ComputeNodeOrderKey(node);
-                if (!_persistedRecordOrders!.ContainsKey(key))
-                {
-                    _persistedRecordOrderKeys!.Enqueue(key);
-                    while (_persistedRecordOrderKeys.Count > 2048)
-                    {
-                        var oldKey = _persistedRecordOrderKeys.Dequeue();
-                        _persistedRecordOrders.Remove(oldKey);
-                    }
-                }
-                _persistedRecordOrders[key] = (preOrder, postOrder);
-                SavePersistedOrdersLocked();
+                GetPersistedOrderStoreLocked().SaveEntry(ComputeNodeOrderKey(node), preOrder, postOrder);
             }
         }
 
@@ -1691,49 +1894,55 @@ namespace Rook.Gh2
             };
 
             var detachTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-
-            void DetachHandlersDirect()
+            var solveDetachQueued = 0;
+            Action?[] solveDetachSteps =
             {
+                () => doc.Solution.SolutionAboutToStart -= onAboutToStart,
+                () => doc.Solution.SolutionStarted -= onStarted,
+                () => doc.Solution.SolutionCompleted -= onCompleted,
+                () => doc.Solution.SolutionCancelled -= onCancelled,
+                () => doc.Solution.SolutionStopped -= onStopped,
+                () => doc.Solution.SolutionFaulted -= onFaulted,
+            };
+
+            bool DetachHandlersDirect()
+            {
+                var allDetached = false;
                 try
                 {
-                    try
+                    allDetached = DetachAllIndependent(solveDetachSteps, out _);
+                    if (!allDetached && Interlocked.Exchange(ref solveDetachQueued, 1) == 0)
                     {
-                        doc.Solution.SolutionAboutToStart -= onAboutToStart;
-                        doc.Solution.SolutionStarted -= onStarted;
-                        doc.Solution.SolutionCompleted -= onCompleted;
-                        doc.Solution.SolutionCancelled -= onCancelled;
-                        doc.Solution.SolutionStopped -= onStopped;
-                        doc.Solution.SolutionFaulted -= onFaulted;
-                    }
-                    catch
-                    {
-                    }
-                    if (Interlocked.Exchange(ref solveScopeReleased, 1) == 0)
-                    {
-                        ExitRookSolveScope(doc);
+                        _pendingUnsub.EnqueueRange(new Func<bool>[] { () => DetachAllIndependent(solveDetachSteps, out _) });
                     }
                 }
                 finally
                 {
-                    detachTcs.TrySetResult(true);
+                    try
+                    {
+                        if (Interlocked.Exchange(ref solveScopeReleased, 1) == 0)
+                        {
+                            ExitRookSolveScope(doc);
+                        }
+                    }
+                    finally
+                    {
+                        detachTcs.TrySetResult(allDetached);
+                    }
                 }
+                return allDetached;
             }
 
             bool DetachHandlersOnUiThread()
             {
                 try
                 {
-                    RunOnUiThreadTracked(() =>
-                    {
-                        DetachHandlersDirect();
-                        return true;
-                    }, onLateComplete: null, timeoutMs: 5000);
-                    return true;
+                    return RunOnUiThreadTracked(DetachHandlersDirect, onLateComplete: null, timeoutMs: 5000);
                 }
                 catch (UiDispatchInProgressException)
                 {
                     // Wait for the already-running UI delegate to finish detaching and exit solve scope.
-                    return detachTcs.Task.Wait(5000);
+                    return detachTcs.Task.Wait(5000) && detachTcs.Task.Result;
                 }
                 catch
                 {
@@ -1751,7 +1960,7 @@ namespace Rook.Gh2
                                 ExitQuiescenceWork(isUi: true);
                             }
                         }));
-                        return detachTcs.Task.Wait(5000);
+                        return detachTcs.Task.Wait(5000) && detachTcs.Task.Result;
                     }
                     catch
                     {
@@ -1840,8 +2049,8 @@ namespace Rook.Gh2
                         {
                             lateState = "indeterminate";
                             lateErr = string.IsNullOrWhiteSpace(lateErr)
-                                ? "UI solve-handler detachment timed out after 5000 ms."
-                                : $"{lateErr} (UI solve-handler detachment timed out after 5000 ms.)";
+                                ? "UI solve-handler detachment failed or timed out."
+                                : $"{lateErr} (UI solve-handler detachment failed or timed out.)";
                         }
 
                         var (lateConcurrent, latePostEpoch) = TryReadPostEpoch(startEpoch);
@@ -1977,7 +2186,7 @@ namespace Rook.Gh2
                 var canceledState = !detached
                     ? "indeterminate"
                     : (!solutionsEnabled ? "disabled" : (laterStartedId.HasValue ? "superseded" : "cancelled"));
-                var detachErr = detached ? null : "UI solve-handler detachment timed out after 5000 ms.";
+                var detachErr = detached ? null : "UI solve-handler detachment failed or timed out.";
                 var (disabledConcurrent, postEpochDisabled) = TryReadPostEpoch(preEpoch);
                 UpdateLastSolveState(doc.Identity, canceledState, solveSeq);
                 return new SolveSettlementResult(
@@ -1994,7 +2203,7 @@ namespace Rook.Gh2
             {
                 var detached = DetachHandlersOnUiThread();
                 var faultState = detached ? "task_faulted" : "indeterminate";
-                var faultMessage = detached ? ex.Message : $"{ex.Message} (UI solve-handler detachment timed out after 5000 ms.)";
+                var faultMessage = detached ? ex.Message : $"{ex.Message} (UI solve-handler detachment failed or timed out.)";
                 var (faultConcurrent, postEpochFault) = TryReadPostEpoch(preEpoch);
                 UpdateLastSolveState(doc.Identity, faultState, solveSeq);
                 return new SolveSettlementResult(
@@ -2029,8 +2238,8 @@ namespace Rook.Gh2
             {
                 solveState = "indeterminate";
                 classifiedErr = string.IsNullOrWhiteSpace(classifiedErr)
-                    ? "UI solve-handler detachment timed out after 5000 ms."
-                    : $"{classifiedErr} (UI solve-handler detachment timed out after 5000 ms.)";
+                    ? "UI solve-handler detachment failed or timed out."
+                    : $"{classifiedErr} (UI solve-handler detachment failed or timed out.)";
             }
             var (postConcurrent, postEpoch) = TryReadPostEpoch(preEpoch);
             UpdateLastSolveState(doc.Identity, solveState, solveSeq);

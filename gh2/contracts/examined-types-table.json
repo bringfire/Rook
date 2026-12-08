@@ -1,5 +1,5 @@
 {
- "revision": "4",
+ "revision": "5",
  "gh2_build": "9.1.26315.13001",
  "rule": "A type listed here is examined. In an object of a listed type, every stored item and keyed-bag key must be listed at its exact path with one of its value types (otherwise examined_field_unexpected or examined_field_wrong_type), every child node must be a listed child or a traversed child (otherwise examined_field_unexpected), and every field and child marked always/one must be present in each occurrence of its parent (otherwise examined_field_missing). The keyed bag's own Count, Key, Typ and Val items and a document stored under a traversed child are rules of the format, not of a row. left_out names subtrees GH2 can store that this revision does not allow.",
  "rules": [
