@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
@@ -287,5 +288,40 @@ namespace Rook.Gh2
                 return false;
             }
         }
+    }
+
+    /// <summary>
+    /// Single shared wall-clock deadline threaded across UI-thread acquisition,
+    /// solve execution, and post-solve checks so timeouts never stack.
+    /// </summary>
+    public sealed class Gh2Deadline
+    {
+        private readonly Stopwatch _stopwatch;
+
+        private Gh2Deadline(int totalTimeoutMs, Stopwatch stopwatch)
+        {
+            TotalTimeoutMs = Math.Max(1, totalTimeoutMs);
+            _stopwatch = stopwatch;
+        }
+
+        public int TotalTimeoutMs { get; }
+
+        public int ElapsedMs => (int)Math.Min(int.MaxValue, _stopwatch.ElapsedMilliseconds);
+
+        public int RemainingMs => Math.Max(0, TotalTimeoutMs - ElapsedMs);
+
+        public bool IsExpired => RemainingMs <= 0;
+
+        public int CapMs(int maxCapMs)
+        {
+            if (maxCapMs <= 0)
+            {
+                return 0;
+            }
+            return Math.Min(maxCapMs, RemainingMs);
+        }
+
+        public static Gh2Deadline Start(int totalTimeoutMs)
+            => new(totalTimeoutMs, Stopwatch.StartNew());
     }
 }

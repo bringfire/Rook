@@ -2722,6 +2722,13 @@ void HandleGh2CreateScript(const httplib::Request& req, httplib::Response& res)
         ForwardGh2Dispatch(res, "create_script", body);
 }
 
+void HandleGh2UpdateScript(const httplib::Request& req, httplib::Response& res)
+{
+    nlohmann::json body;
+    if (ParseGh2PostBody(req, res, "update_script", body))
+        ForwardGh2Dispatch(res, "update_script", body);
+}
+
 void HandleGh2Bake(const httplib::Request& req, httplib::Response& res)
 {
     nlohmann::json body;

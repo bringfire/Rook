@@ -825,13 +825,16 @@ namespace Rook.Gh2
         private static object SerializeSnapshotParam(IParameter p, int idx, bool includeRefs)
         {
             var ap = p as AbstractParameter;
+            var isScriptPin = string.Equals(p.GetType().FullName, "ScriptComponents.Parameters.ScriptVariableParameter", StringComparison.Ordinal);
             return new
             {
                 index = idx,
                 paramId = p.InstanceId.ToString("D"),
                 userName = p.UserName,
                 name = p.Nomen.Name,
+                variableName = isScriptPin ? GetVariableName(p) : null,
                 access = p.Access.ToString(),
+                typeHint = isScriptPin ? ReadPinTypeHint(p) : null,
                 phase = p.Phase.ToString(),
                 modifiers = ap != null ? SerializeParameterModifiers(ap) : null,
                 persistentDataSummary = ap != null ? SerializePersistentDataSummary(ap.PersistentDataWeak) : null,
@@ -1009,10 +1012,13 @@ namespace Rook.Gh2
 
             var body = iscType.GetProperty("Text")?.GetValue(obj) as string ?? "";
             var langSpec = iscType.GetProperty("LanguageSpec")?.GetValue(obj)?.ToString() ?? "";
+            var language = NormalizeLanguageSpecToContract(langSpec, obj);
             var bodyCap = Math.Clamp(maxBytes / 2, 2048, 65_536);
             var bounded = TruncateUtf8String(body, bodyCap, out var truncated, out var totalUtf8Bytes);
             return new
             {
+                language,
+                title = obj.UserName ?? obj.Nomen.Name,
                 languageSpec = langSpec,
                 body = bounded,
                 bodyTruncated = truncated,

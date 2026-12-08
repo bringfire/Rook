@@ -20,6 +20,7 @@ LIVE_GH2_ROUTES = {
     "gh2_edit": ("/gh2/edit", "POST"),
     "gh2_undo": ("/gh2/undo", "POST"),
     "gh2_create_script": ("/gh2/create-script", "POST"),
+    "gh2_update_script": ("/gh2/update-script", "POST"),
     "gh2_bake": ("/gh2/bake", "POST"),
     "gh2_reference": ("/gh2/reference", "POST"),
 }
@@ -37,6 +38,7 @@ LIVE_GH2_MUTATE_TOOLS = {
     "gh2_edit",
     "gh2_undo",
     "gh2_create_script",
+    "gh2_update_script",
     "gh2_bake",
     "gh2_reference",
 }
@@ -62,10 +64,17 @@ SAMPLE_ARGS = {
     "gh2_create_script": {
         "doc_identity": "11111111-1111-1111-1111-111111111111",
         "expected_epoch": 2,
+        "language": "python3",
         "title": "Adder",
-        "body": "Sum = Convert.ToDouble(A) + Convert.ToDouble(B);",
-        "inputs": [{"name": "A", "access": "item"}, {"name": "B", "access": "item"}],
+        "body": "Sum = float(A) + float(B)",
+        "inputs": [{"name": "A", "access": "item", "type_hint": "double"}, {"name": "B", "access": "item"}],
         "outputs": [{"name": "Sum", "access": "item"}],
+    },
+    "gh2_update_script": {
+        "doc_identity": "11111111-1111-1111-1111-111111111111",
+        "expected_epoch": 3,
+        "object_id": "22222222-2222-2222-2222-222222222222",
+        "body": "Sum = float(A) * 2.0",
     },
     "gh2_bake": {
         "doc_identity": "11111111-1111-1111-1111-111111111111",
@@ -141,7 +150,19 @@ def test_create_script_description_states_body_inside_runscript(monkeypatch):
     tools = {t.name: t for t in asyncio.run(server.list_tools())}
     desc = tools["gh2_create_script"].description
     assert "RunScript" in desc
-    assert "access='item'" in desc
+    assert "python3" in desc
+    assert "'list'" in desc and "'tree'" in desc
+
+    props = tools["gh2_create_script"].inputSchema["properties"]
+    assert props["language"]["enum"] == ["csharp", "python3"]
+    in_props = props["inputs"]["items"]["properties"]
+    assert in_props["access"]["enum"] == ["item", "list", "tree"]
+    assert "Point3d" in in_props["type_hint"]["enum"]
+    assert len(in_props["type_hint"]["enum"]) == 19
+
+    upd_props = tools["gh2_update_script"].inputSchema["properties"]
+    assert upd_props["disconnect_removed_pins"]["type"] == "boolean"
+    assert upd_props["pin_ops"]["items"]["properties"]["action"]["enum"] == ["add", "remove", "rename", "update"]
 
 
 def test_readonly_blocks_all_4_mutators_direct_and_gateway(monkeypatch):

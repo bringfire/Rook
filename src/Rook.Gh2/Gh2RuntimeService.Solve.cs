@@ -62,8 +62,21 @@ namespace Rook.Gh2
             Action<SolveSettlementResult>? onLateCompletion = null,
             long? expectedPreSolveEpoch = null,
             uint? expectedRhinoSerial = null,
-            Func<Document, (int Status, string Code, string Message, string NextAction)?>? validateTargetsOnUiThread = null)
+            Func<Document, (int Status, string Code, string Message, string NextAction)?>? validateTargetsOnUiThread = null,
+            Gh2Deadline? deadline = null)
         {
+            if (deadline != null && deadline.IsExpired)
+            {
+                return new SolveSettlementResult(
+                    SolveState: "unsolved_deadline_exhausted",
+                    SolutionId: null,
+                    Phase: null,
+                    SupersededBySolutionId: null,
+                    ConcurrentEditDuringSolve: null,
+                    PostEpoch: null,
+                    TimedOut: true,
+                    ErrorMessage: $"Request deadline ({deadline.TotalTimeoutMs} ms) exhausted before solve dispatch.");
+            }
             long preEpoch = expectedPreSolveEpoch ?? 0;
             long solveSeq = 0;
             bool callingStart = false;
@@ -174,16 +187,20 @@ namespace Rook.Gh2
                 return allDetached;
             }
 
+            int GetCleanupBudgetMs()
+                => deadline != null ? Math.Max(250, Math.Min(5000, deadline.RemainingMs)) : 5000;
+
             bool DetachHandlersOnUiThread()
             {
+                var cleanupBudgetMs = GetCleanupBudgetMs();
                 try
                 {
-                    return RunOnUiThreadTracked(DetachHandlersDirect, onLateComplete: null, timeoutMs: 5000);
+                    return RunOnUiThreadTracked(DetachHandlersDirect, onLateComplete: null, timeoutMs: cleanupBudgetMs);
                 }
                 catch (UiDispatchInProgressException)
                 {
                     // Wait for the already-running UI delegate to finish detaching and exit solve scope.
-                    return detachTcs.Task.Wait(5000) && detachTcs.Task.Result;
+                    return detachTcs.Task.Wait(cleanupBudgetMs) && detachTcs.Task.Result;
                 }
                 catch
                 {
@@ -201,7 +218,7 @@ namespace Rook.Gh2
                                 ExitQuiescenceWork(isUi: true);
                             }
                         }));
-                        return detachTcs.Task.Wait(5000) && detachTcs.Task.Result;
+                        return detachTcs.Task.Wait(cleanupBudgetMs) && detachTcs.Task.Result;
                     }
                     catch
                     {
@@ -215,7 +232,7 @@ namespace Rook.Gh2
             {
                 try
                 {
-                    var observed = RunOnUiThreadTracked(() => GetCurrentEpoch(doc), onLateComplete: null, timeoutMs: 5000);
+                    var observed = RunOnUiThreadTracked(() => GetCurrentEpoch(doc), onLateComplete: null, timeoutMs: GetCleanupBudgetMs());
                     return (observed != baselineEpoch, observed);
                 }
                 catch
@@ -307,7 +324,21 @@ namespace Rook.Gh2
                 }, TaskScheduler.Default);
             }
 
-            var uiStartTimeout = Math.Clamp(timeoutMs, 1000, 30_000);
+            var uiStartTimeout = deadline != null
+                ? Math.Min(deadline.RemainingMs, 30_000)
+                : Math.Clamp(timeoutMs, 1000, 30_000);
+            if (deadline != null && uiStartTimeout <= 0)
+            {
+                return new SolveSettlementResult(
+                    SolveState: "unsolved_deadline_exhausted",
+                    SolutionId: null,
+                    Phase: null,
+                    SupersededBySolutionId: null,
+                    ConcurrentEditDuringSolve: null,
+                    PostEpoch: null,
+                    TimedOut: true,
+                    ErrorMessage: $"Request deadline ({deadline.TotalTimeoutMs} ms) exhausted before UI solve dispatch.");
+            }
             var startOutcome = RunOnUiThreadTracked<(bool Started, SolveSettlementResult? Blocked, Task<Solution>? Task, long Epoch, long Seq)>(
                 () =>
                 {
@@ -428,16 +459,31 @@ namespace Rook.Gh2
             solveSeq = startOutcome.Seq;
 
             bool timedOut;
-            try
+            var solveWaitBudgetMs = deadline != null ? deadline.RemainingMs : Math.Max(1, timeoutMs);
+            if (deadline != null && solveWaitBudgetMs <= 0 && !solveTask.IsCompleted)
             {
-                var timeoutTask = Task.Delay(Math.Max(1, timeoutMs));
-                var winner = Task.WhenAny(solveTask, timeoutTask).GetAwaiter().GetResult();
-                timedOut = winner != solveTask;
-                if (!timedOut)
-                {
-                    solveTask.GetAwaiter().GetResult();
-                }
+                timedOut = true;
             }
+            else
+            {
+                try
+                {
+                    if (solveTask.IsCompleted)
+                    {
+                        timedOut = false;
+                        solveTask.GetAwaiter().GetResult();
+                    }
+                    else
+                    {
+                        var timeoutTask = Task.Delay(Math.Max(1, solveWaitBudgetMs));
+                        var winner = Task.WhenAny(solveTask, timeoutTask).GetAwaiter().GetResult();
+                        timedOut = winner != solveTask;
+                        if (!timedOut)
+                        {
+                            solveTask.GetAwaiter().GetResult();
+                        }
+                    }
+                }
             catch (TaskCanceledException)
             {
                 var detached = DetachHandlersOnUiThread();
@@ -475,6 +521,7 @@ namespace Rook.Gh2
                     TimedOut: false,
                     ErrorMessage: faultMessage,
                     PostSolveGeneration: postGenFault);
+                }
             }
 
             if (timedOut)
@@ -489,7 +536,9 @@ namespace Rook.Gh2
                     ConcurrentEditDuringSolve: null,
                     PostEpoch: null,
                     TimedOut: true,
-                    ErrorMessage: $"Solve timed out after {timeoutMs} ms.");
+                    ErrorMessage: deadline != null
+                        ? $"Request deadline ({deadline.TotalTimeoutMs} ms) timed out after {deadline.ElapsedMs} ms."
+                        : $"Solve timed out after {timeoutMs} ms.");
             }
 
             var (solveState, resultSolId, resultPhase, classifiedErr) = ClassifyOutcome(solveTask);

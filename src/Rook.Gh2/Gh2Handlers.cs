@@ -87,13 +87,14 @@ namespace Rook.Gh2
                 "edit" => HandleEdit(req, maxCapacityBytes, expectedRhinoSerial),
                 "undo" => HandleUndo(req, expectedRhinoSerial),
                 "create_script" => HandleCreateScript(req, maxCapacityBytes, expectedRhinoSerial),
+                "update_script" => HandleUpdateScript(req, maxCapacityBytes, expectedRhinoSerial),
                 "bake" => HandleBake(req, maxCapacityBytes, expectedRhinoSerial),
                 "reference" => HandleReference(req, maxCapacityBytes, expectedRhinoSerial),
                 _ => Gh2Responses.Error(
                     400,
                     "unknown_gh2_op",
                     $"Unsupported GH2 operation '{op}'.",
-                    "Use one of: status, document, library, snapshot, inspect_output, errors, edit, undo, create_script, bake, reference."),
+                    "Use one of: status, document, library, snapshot, inspect_output, errors, edit, undo, create_script, update_script, bake, reference."),
             };
         }
 
@@ -125,7 +126,7 @@ namespace Rook.Gh2
 
         private sealed record CreateScriptUiResult(
             int Status, string ErrCode, string ErrMsg, string Next,
-            string ObjectId, string ConsoleOutId, long Epoch,
+            string ObjectId, string ConsoleOutId, string Language, long Epoch,
             bool Changed, List<object> InPins, List<object> OutPins);
 
         private static object BuildLiveKey(string hostGen, uint rhinoDocSerial, string docId, long epoch) => new

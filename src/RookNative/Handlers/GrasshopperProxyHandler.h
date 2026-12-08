@@ -120,6 +120,7 @@ void HandleGh2Errors(const httplib::Request& req, httplib::Response& res);
 void HandleGh2Edit(const httplib::Request& req, httplib::Response& res);
 void HandleGh2Undo(const httplib::Request& req, httplib::Response& res);
 void HandleGh2CreateScript(const httplib::Request& req, httplib::Response& res);
+void HandleGh2UpdateScript(const httplib::Request& req, httplib::Response& res);
 void HandleGh2Bake(const httplib::Request& req, httplib::Response& res);
 void HandleGh2Reference(const httplib::Request& req, httplib::Response& res);
 void HandleManagedUvPlanar(const httplib::Request& req, httplib::Response& res);

@@ -48,6 +48,10 @@ namespace Rook.Gh2
             new Dictionary<Guid, CatalogueTypeMetadata>();
         private IReadOnlyList<CatalogueEntryDto> _catalogue = Array.Empty<CatalogueEntryDto>();
         private Type? _csharpComponentType;
+        private Type? _python3ComponentType;
+        private Type? _baseScriptComponentType;
+        private Type? _scriptVariableParameterType;
+        private Type? _scriptParamType;
         private string? _hostGenerationId;
         private readonly object _quiescenceSync = new();
         private int _activeUiDelegates;
@@ -410,7 +414,11 @@ namespace Rook.Gh2
                             metaDict[proxy.Id] = new CatalogueTypeMetadata(name, pluginName, isAi, isScript, isMcNeelType);
                         }
 
-                        _csharpComponentType = ResolveCSharpComponentType();
+                        _csharpComponentType = ResolveRuntimeType("ScriptComponents.Components.CSharpComponent");
+                        _python3ComponentType = ResolveRuntimeType("ScriptComponents.Components.Python3Component");
+                        _baseScriptComponentType = ResolveRuntimeType("ScriptComponents.Components.BaseScriptComponent");
+                        _scriptVariableParameterType = ResolveRuntimeType("ScriptComponents.Parameters.ScriptVariableParameter");
+                        _scriptParamType = ResolveRuntimeType("RhinoCodePlatform.Rhino3D.Languages.GH2.Params.ScriptParam");
                         _loadedPlugins = pluginsDict;
                         _typeMetaById = metaDict;
                         _catalogue = entries;
@@ -433,11 +441,11 @@ namespace Rook.Gh2
             }
         }
 
-        private static Type? ResolveCSharpComponentType()
+        private static Type? ResolveRuntimeType(string fullTypeName)
         {
             foreach (var plugin in PluginServer.State.LoadedPlugins)
             {
-                var t = plugin.Assembly?.GetType("ScriptComponents.Components.CSharpComponent", throwOnError: false);
+                var t = plugin.Assembly?.GetType(fullTypeName, throwOnError: false);
                 if (t != null)
                 {
                     return t;
@@ -446,7 +454,7 @@ namespace Rook.Gh2
 
             foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
             {
-                var t = asm.GetType("ScriptComponents.Components.CSharpComponent", throwOnError: false);
+                var t = asm.GetType(fullTypeName, throwOnError: false);
                 if (t != null)
                 {
                     return t;
@@ -459,6 +467,26 @@ namespace Rook.Gh2
         public Type? CSharpComponentType
         {
             get { lock (_sync) return _csharpComponentType; }
+        }
+
+        public Type? Python3ComponentType
+        {
+            get { lock (_sync) return _python3ComponentType; }
+        }
+
+        public Type? BaseScriptComponentType
+        {
+            get { lock (_sync) return _baseScriptComponentType; }
+        }
+
+        public Type? ScriptVariableParameterType
+        {
+            get { lock (_sync) return _scriptVariableParameterType; }
+        }
+
+        public Type? ScriptParamType
+        {
+            get { lock (_sync) return _scriptParamType; }
         }
 
         public IReadOnlyDictionary<Guid, LoadedPluginDescriptor> GetLoadedPluginsSnapshot()

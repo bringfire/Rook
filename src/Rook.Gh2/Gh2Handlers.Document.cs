@@ -83,6 +83,8 @@ namespace Rook.Gh2
                 hostGenerationId = hostGen,
                 rhinoDocSerial = rhinoSerial,
                 gh2BridgeReady = ok,
+                csharpScriptReady = ok && _runtime.CSharpComponentType != null,
+                python3ScriptReady = ok && _runtime.Python3ComponentType != null,
                 k1State = _runtime.K1State,
                 k1SchemaVersion = 1,
                 initError,

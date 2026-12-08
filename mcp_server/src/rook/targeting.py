@@ -289,6 +289,7 @@ _ALL_KNOWN_TOOLS = {
     "gh2_snapshot",
     "gh2_status",
     "gh2_undo",
+    "gh2_update_script",
     "knowledge_query",
     "knowledge_record",
     "metrics_dashboard",

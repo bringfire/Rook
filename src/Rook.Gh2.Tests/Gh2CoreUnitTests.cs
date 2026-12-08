@@ -226,8 +226,10 @@ namespace Rook.Gh2.Tests
                 Gh2ScriptValidator.ValidatePinsAndBody("T", "a=1;", new[] { new ScriptPinSpec("1bad") }, Array.Empty<ScriptPinSpec>()).ErrorCode);
             Assert.Equal("duplicate_pin_identifier",
                 Gh2ScriptValidator.ValidatePinsAndBody("T", "a=1;", new[] { new ScriptPinSpec("x") }, new[] { new ScriptPinSpec("x") }).ErrorCode);
+            Assert.True(
+                Gh2ScriptValidator.ValidatePinsAndBody("T", "a=1;", new[] { new ScriptPinSpec("x", "list"), new ScriptPinSpec("y", "tree") }, Array.Empty<ScriptPinSpec>()).Valid);
             Assert.Equal("unsupported_pin_access",
-                Gh2ScriptValidator.ValidatePinsAndBody("T", "a=1;", new[] { new ScriptPinSpec("x", "list") }, Array.Empty<ScriptPinSpec>()).ErrorCode);
+                Gh2ScriptValidator.ValidatePinsAndBody("T", "a=1;", new[] { new ScriptPinSpec("x", "bogus") }, Array.Empty<ScriptPinSpec>()).ErrorCode);
         }
 
         [Fact]
@@ -1318,6 +1320,163 @@ namespace Rook.Gh2.Tests
             reg.Complete(rec.OperationId, "completed", editCommitted: true, solveState: "settled");
             Assert.Equal(boundDoc.ToString(), reg.TryGet(rec.OperationId)?.DocIdentity);
             Assert.Equal(0, reg.ActiveCount);
+        }
+
+        [Fact]
+        public void ScriptValidator_SupportsPython3And19TypeHintAllowlist()
+        {
+            Assert.Equal("unsupported_script_language",
+                Gh2ScriptValidator.ValidatePinsAndBody("T", "x = 1", Array.Empty<ScriptPinSpec>(), Array.Empty<ScriptPinSpec>(), "lua").ErrorCode);
+
+            // Python 3 keywords & GH2 bindings rejected
+            foreach (var bad in new[] { "def", "lambda", "None", "True", "import", "Console", "RhinoDocument", "GrasshopperDocument" })
+            {
+                var err = Gh2ScriptValidator.ValidatePinsAndBody(
+                    "Py", "out_val = 1", new[] { new ScriptPinSpec(bad) }, Array.Empty<ScriptPinSpec>(), "python3");
+                Assert.False(err.Valid);
+                Assert.Equal("reserved_pin_identifier", err.ErrorCode);
+            }
+
+            // C# keyword allowed as Python 3 pin name, e.g. out_sum, and valid Python names pass
+            var pyOk = Gh2ScriptValidator.ValidatePinsAndBody(
+                "PyPts",
+                "out_pts = pts",
+                new[] { new ScriptPinSpec("pts", "list", "Point3d"), new ScriptPinSpec("scale", "item", "double") },
+                new[] { new ScriptPinSpec("out_pts", "tree", "Curve") },
+                "python3");
+            Assert.True(pyOk.Valid);
+
+            // All 19 allowlisted type hints normalize case-insensitively; unknown fails closed
+            Assert.Equal(19, Gh2ScriptValidator.AllowedTypeHints.Count);
+            foreach (var hint in Gh2ScriptValidator.AllowedTypeHints)
+            {
+                Assert.True(Gh2ScriptValidator.TryNormalizeTypeHint(hint.ToUpperInvariant(), out var norm));
+                Assert.Equal(hint, norm);
+            }
+            Assert.False(Gh2ScriptValidator.TryNormalizeTypeHint("BrepFace", out _));
+            Assert.Equal("unsupported_type_hint",
+                Gh2ScriptValidator.ValidatePinsAndBody("Py", "a = 1", new[] { new ScriptPinSpec("x", "item", "BrepFace") }, Array.Empty<ScriptPinSpec>(), "python3").ErrorCode);
+        }
+
+        [Fact]
+        public void PlanScriptPinUpdate_DeclarativeAndPinOpsInvariantsWork()
+        {
+            var p1 = Guid.NewGuid();
+            var p2 = Guid.NewGuid();
+            var o1 = Guid.NewGuid();
+            var exIn = new[]
+            {
+                new ExistingScriptPin(p1, "pts", "list", "Point3d", HasWires: true),
+                new ExistingScriptPin(p2, "scale", "item", "double", HasWires: false),
+            };
+            var exOut = new[]
+            {
+                new ExistingScriptPin(o1, "curves", "tree", "Curve", HasWires: true),
+            };
+
+            // Mixed mode rejected
+            var mixed = Gh2ScriptValidator.PlanScriptPinUpdate(
+                "python3", exIn, exOut,
+                declarativeInputs: new[] { new ScriptPinSpec("pts") },
+                declarativeOutputs: null,
+                pinOps: new[] { new ScriptPinOpSpec("add", "output", Name: "extra") },
+                disconnectRemovedPins: false);
+            Assert.False(mixed.Valid);
+            Assert.Equal("ambiguous_pin_update_mode", mixed.ErrorCode);
+
+            // Declarative reorder retains ExistingParamId + omitted access/type_hint + untouched outputs
+            var reordered = Gh2ScriptValidator.PlanScriptPinUpdate(
+                "python3", exIn, exOut,
+                declarativeInputs: new[] { new ScriptPinSpec("scale"), new ScriptPinSpec("pts") },
+                declarativeOutputs: null,
+                pinOps: null,
+                disconnectRemovedPins: false);
+            Assert.True(reordered.Valid);
+            Assert.Equal(p2, reordered.FinalInputs[0].ExistingParamId);
+            Assert.Equal(p1, reordered.FinalInputs[1].ExistingParamId);
+            Assert.Equal("list", reordered.FinalInputs[1].Access);
+            Assert.Equal("Point3d", reordered.FinalInputs[1].TypeHint);
+            Assert.Single(reordered.FinalOutputs);
+            Assert.Equal(o1, reordered.FinalOutputs[0].ExistingParamId);
+
+            // Declarative rename via param_id with different name refused
+            var badRename = Gh2ScriptValidator.PlanScriptPinUpdate(
+                "python3", exIn, exOut,
+                declarativeInputs: new[] { new ScriptPinSpec("points", ParamId: p1.ToString("D")), new ScriptPinSpec("scale") },
+                declarativeOutputs: null,
+                pinOps: null,
+                disconnectRemovedPins: false);
+            Assert.False(badRename.Valid);
+            Assert.Equal("rename_requires_pin_ops", badRename.ErrorCode);
+
+            // Removing wired pin without disconnect_removed_pins returns 409 with blockedWiredPins
+            var blocked = Gh2ScriptValidator.PlanScriptPinUpdate(
+                "python3", exIn, exOut,
+                declarativeInputs: new[] { new ScriptPinSpec("scale") },
+                declarativeOutputs: null,
+                pinOps: null,
+                disconnectRemovedPins: false);
+            Assert.False(blocked.Valid);
+            Assert.Equal(409, blocked.StatusCode);
+            Assert.Equal("pin_has_active_wires", blocked.ErrorCode);
+            Assert.Single(blocked.BlockedWiredPins);
+            Assert.Equal(p1, blocked.BlockedWiredPins[0].ParamId);
+
+            // disconnect_removed_pins=true succeeds cleanly
+            var unblocked = Gh2ScriptValidator.PlanScriptPinUpdate(
+                "python3", exIn, exOut,
+                declarativeInputs: new[] { new ScriptPinSpec("scale") },
+                declarativeOutputs: null,
+                pinOps: null,
+                disconnectRemovedPins: true);
+            Assert.True(unblocked.Valid);
+            Assert.Equal(new[] { p1 }, unblocked.RemovedInputIds);
+
+            // Imperative pin_ops: rename retains ExistingParamId, update access/hint/index, add at index 0
+            var opsPlan = Gh2ScriptValidator.PlanScriptPinUpdate(
+                "python3", exIn, exOut,
+                declarativeInputs: null,
+                declarativeOutputs: null,
+                pinOps: new[]
+                {
+                    new ScriptPinOpSpec("rename", "input", Name: "pts", NewName: "points"),
+                    new ScriptPinOpSpec("update", "input", ParamId: p2.ToString("D"), Access: "list", TypeHint: "int", Index: 0),
+                    new ScriptPinOpSpec("add", "output", Name: "report", Access: "item", TypeHint: "string", Index: 0),
+                },
+                disconnectRemovedPins: false);
+            Assert.True(opsPlan.Valid);
+            Assert.Equal(p2, opsPlan.FinalInputs[0].ExistingParamId);
+            Assert.Equal("list", opsPlan.FinalInputs[0].Access);
+            Assert.Equal("int", opsPlan.FinalInputs[0].TypeHint);
+            Assert.Equal(p1, opsPlan.FinalInputs[1].ExistingParamId);
+            Assert.Equal("points", opsPlan.FinalInputs[1].Name);
+            Assert.Null(opsPlan.FinalOutputs[0].ExistingParamId);
+            Assert.Equal("report", opsPlan.FinalOutputs[0].Name);
+            Assert.Equal(o1, opsPlan.FinalOutputs[1].ExistingParamId);
+
+            // Console removal blocked & post-op duplicate rejected
+            var consoleErr = Gh2ScriptValidator.PlanScriptPinUpdate(
+                "python3", exIn, exOut, null, null,
+                new[] { new ScriptPinOpSpec("remove", "output", Name: "Console") }, false);
+            Assert.Equal("reserved_pin_identifier", consoleErr.ErrorCode);
+
+            var dupErr = Gh2ScriptValidator.PlanScriptPinUpdate(
+                "python3", exIn, exOut, null, null,
+                new[] { new ScriptPinOpSpec("add", "output", Name: "pts") }, false);
+            Assert.Equal("duplicate_pin_identifier", dupErr.ErrorCode);
+        }
+
+        [Fact]
+        public void Gh2Deadline_TracksRemainingAndExpirationMonotonically()
+        {
+            var dl = Gh2Deadline.Start(60);
+            Assert.Equal(60, dl.TotalTimeoutMs);
+            Assert.InRange(dl.RemainingMs, 0, 60);
+            Assert.True(dl.CapMs(500) <= 60);
+            System.Threading.Thread.Sleep(85);
+            Assert.Equal(0, dl.RemainingMs);
+            Assert.True(dl.IsExpired);
+            Assert.Equal(0, dl.CapMs(5000));
         }
     }
 }

@@ -14236,11 +14236,14 @@ Exclusions: requires Rhino 9+, explicit doc_identity, and matching expected_epoc
         ),
         Tool(
             name="gh2_create_script",
-            description="""Create a Grasshopper 2 C# script component with explicit validated input/output pins, preserving Console output at physical output index 0 and mapping user outputs to physical indices 1..m.
+            description="""Create a Grasshopper 2 C# or Python 3 script component with explicit validated input/output pins, preserving Console output at physical output index 0 and mapping user outputs to physical indices 1..m.
 
-IMPORTANT: body must contain ONLY the statements executed inside RunScript(...), NOT the enclosing method signature or class wrapper (e.g., 'Sum = Convert.ToDouble(A) + Convert.ToDouble(B);'). Supports item-access pins with valid unique non-keyword C# identifiers.
+IMPORTANT:
+- For language='csharp' (default), body must contain ONLY the statements executed inside RunScript(...), NOT the enclosing method signature or class wrapper (e.g., 'Sum = Convert.ToDouble(A) + Convert.ToDouble(B);').
+- For language='python3', body is a top-level Python 3 script reading input pin variables and assigning output pin variables directly (first Python 3 compile in a session can have cold-start overhead; pass timeout_ms=60000 if needed).
+- Supports per-pin access ('item', 'list' -> GH2 Access.Twig, 'tree' -> Access.Tree) and allowlisted type_hint values.
 
-Exclusions: requires Rhino 9+, explicit doc_identity, and matching expected_epoch; Slice 1 supports access='item' only.""",
+Exclusions: requires Rhino 9+, explicit doc_identity, and matching expected_epoch.""",
             inputSchema={
                 "type": "object",
                 "additionalProperties": False,
@@ -14254,13 +14257,18 @@ Exclusions: requires Rhino 9+, explicit doc_identity, and matching expected_epoc
                         "minimum": 1,
                         "description": "Current monotonic epoch.",
                     },
+                    "language": {
+                        "type": "string",
+                        "enum": ["csharp", "python3"],
+                        "description": "Script language ('csharp' default, or 'python3').",
+                    },
                     "title": {
                         "type": "string",
-                        "description": "Display name/title for the CSharpComponent.",
+                        "description": "Display name/title for the script component.",
                     },
                     "body": {
                         "type": "string",
-                        "description": "Statements inside RunScript(...) (do NOT include method signature or braces).",
+                        "description": "C#: statements inside RunScript(...). Python 3: top-level script body reading input variables and assigning output variables.",
                     },
                     "inputs": {
                         "type": "array",
@@ -14268,7 +14276,15 @@ Exclusions: requires Rhino 9+, explicit doc_identity, and matching expected_epoc
                             "type": "object",
                             "properties": {
                                 "name": {"type": "string"},
-                                "access": {"type": "string", "enum": ["item"]},
+                                "access": {"type": "string", "enum": ["item", "list", "tree"]},
+                                "type_hint": {
+                                    "type": "string",
+                                    "enum": [
+                                        "auto", "object", "double", "int", "bool", "string",
+                                        "Point3d", "Vector3d", "Plane", "Interval", "Line", "Circle",
+                                        "Curve", "Surface", "Brep", "Mesh", "Box", "GeometryBase", "Color",
+                                    ],
+                                },
                             },
                             "required": ["name"],
                         },
@@ -14280,7 +14296,15 @@ Exclusions: requires Rhino 9+, explicit doc_identity, and matching expected_epoc
                             "type": "object",
                             "properties": {
                                 "name": {"type": "string"},
-                                "access": {"type": "string", "enum": ["item"]},
+                                "access": {"type": "string", "enum": ["item", "list", "tree"]},
+                                "type_hint": {
+                                    "type": "string",
+                                    "enum": [
+                                        "auto", "object", "double", "int", "bool", "string",
+                                        "Point3d", "Vector3d", "Plane", "Interval", "Line", "Circle",
+                                        "Curve", "Surface", "Brep", "Mesh", "Box", "GeometryBase", "Color",
+                                    ],
+                                },
                             },
                             "required": ["name"],
                         },
@@ -14302,7 +14326,7 @@ Exclusions: requires Rhino 9+, explicit doc_identity, and matching expected_epoc
                         "type": "integer",
                         "minimum": 100,
                         "maximum": 105000,
-                        "description": "Solve timeout in milliseconds (default 30000).",
+                        "description": "Single shared end-to-end deadline in milliseconds (default 30000; recommend 60000 on first Python 3 compile).",
                     },
                     "host_generation_id": {
                         "type": "string",
@@ -14314,6 +14338,132 @@ Exclusions: requires Rhino 9+, explicit doc_identity, and matching expected_epoc
                     },
                 },
                 "required": ["doc_identity", "expected_epoch", "title", "body"],
+            },
+        ),
+        Tool(
+            name="gh2_update_script",
+            description="""Update an existing Grasshopper 2 C# or Python 3 script component in place while preserving upstream and downstream wires.
+
+Supports updating title, body, or pin definitions without breaking connections:
+- Pass declarative inputs[]/outputs[] (matched by param_id or exact existing name, never positionally; omitted side stays untouched), OR
+- Pass imperative pin_ops[] (add, remove, rename, update) — never mix declarative inputs/outputs with pin_ops in one call.
+- Removing a wired pin fails with 409 pin_has_active_wires unless disconnect_removed_pins=true.
+
+Exclusions: requires Rhino 9+, explicit doc_identity, matching expected_epoch, and a target script object_id.""",
+            inputSchema={
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "doc_identity": {
+                        "type": "string",
+                        "description": "GH2 Document.Identity GUID.",
+                    },
+                    "expected_epoch": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Current monotonic epoch.",
+                    },
+                    "object_id": {
+                        "type": "string",
+                        "description": "Target script component InstanceId GUID.",
+                    },
+                    "title": {
+                        "type": "string",
+                        "description": "Optional new display title/UserName.",
+                    },
+                    "body": {
+                        "type": "string",
+                        "description": "Optional replacement script source body.",
+                    },
+                    "inputs": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "param_id": {"type": "string"},
+                                "name": {"type": "string"},
+                                "access": {"type": "string", "enum": ["item", "list", "tree"]},
+                                "type_hint": {
+                                    "type": "string",
+                                    "enum": [
+                                        "auto", "object", "double", "int", "bool", "string",
+                                        "Point3d", "Vector3d", "Plane", "Interval", "Line", "Circle",
+                                        "Curve", "Surface", "Brep", "Mesh", "Box", "GeometryBase", "Color",
+                                    ],
+                                },
+                            },
+                        },
+                        "description": "Declarative input pin list (matched by param_id or unique existing name).",
+                    },
+                    "outputs": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "param_id": {"type": "string"},
+                                "name": {"type": "string"},
+                                "access": {"type": "string", "enum": ["item", "list", "tree"]},
+                                "type_hint": {
+                                    "type": "string",
+                                    "enum": [
+                                        "auto", "object", "double", "int", "bool", "string",
+                                        "Point3d", "Vector3d", "Plane", "Interval", "Line", "Circle",
+                                        "Curve", "Surface", "Brep", "Mesh", "Box", "GeometryBase", "Color",
+                                    ],
+                                },
+                            },
+                        },
+                        "description": "Declarative logical output pin list (excluding Console output at index 0).",
+                    },
+                    "pin_ops": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "action": {"type": "string", "enum": ["add", "remove", "rename", "update"]},
+                                "side": {"type": "string", "enum": ["input", "output"]},
+                                "param_id": {"type": "string"},
+                                "name": {"type": "string"},
+                                "new_name": {"type": "string"},
+                                "access": {"type": "string", "enum": ["item", "list", "tree"]},
+                                "type_hint": {
+                                    "type": "string",
+                                    "enum": [
+                                        "auto", "object", "double", "int", "bool", "string",
+                                        "Point3d", "Vector3d", "Plane", "Interval", "Line", "Circle",
+                                        "Curve", "Surface", "Brep", "Mesh", "Box", "GeometryBase", "Color",
+                                    ],
+                                },
+                                "index": {"type": "integer", "minimum": 0},
+                            },
+                            "required": ["action", "side"],
+                        },
+                        "description": "Imperative pin operations (mutually exclusive with declarative inputs/outputs).",
+                    },
+                    "disconnect_removed_pins": {
+                        "type": "boolean",
+                        "description": "If true, explicitly disconnect active wires when removing a wired pin (default false).",
+                    },
+                    "solve": {
+                        "type": "boolean",
+                        "description": "Recompile and solve immediately after update (default true).",
+                    },
+                    "timeout_ms": {
+                        "type": "integer",
+                        "minimum": 100,
+                        "maximum": 105000,
+                        "description": "Single shared end-to-end deadline in milliseconds (default 30000).",
+                    },
+                    "host_generation_id": {
+                        "type": "string",
+                        "description": "Optional host generation binding verified against live Rhino 9 host.",
+                    },
+                    "rhino_doc_serial": {
+                        "type": "integer",
+                        "description": "Optional active Rhino document serial binding verified before mutation.",
+                    },
+                },
+                "required": ["doc_identity", "expected_epoch", "object_id"],
             },
         ),
         Tool(
@@ -17918,6 +18068,9 @@ async def _call_tool_dispatch(name: str, arguments: dict[str, Any]) -> dict[str,
 
         case "gh2_create_script":
             result = await _dispatch_gh2_live("/gh2/create-script", "POST", arguments, port=port)
+
+        case "gh2_update_script":
+            result = await _dispatch_gh2_live("/gh2/update-script", "POST", arguments, port=port)
 
         case "gh2_bake":
             result = await _dispatch_gh2_live("/gh2/bake", "POST", arguments, port=port)
