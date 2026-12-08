@@ -74,3 +74,8 @@
 - Do not invent new architectural patterns when an existing handler pattern already fits
 - Prefer small, local changes over broad refactors unless explicitly requested
 - If native code depends on managed/C# behavior, state that dependency explicitly
+
+## Review Cadence
+- Adversarial / external reviews (e.g., Astra) may run **up to 3 rounds** automatically (fixing valid findings between rounds) without asking the user for approval.
+- **Any round beyond 3 (Round 4+) requires explicit user approval** before launching.
+- Triage review findings strictly by real user likelihood × blast radius and prioritize long-term code maintainability; do not chase contrived theoretical edge cases that bloat the codebase.
