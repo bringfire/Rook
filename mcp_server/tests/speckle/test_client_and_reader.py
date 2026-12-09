@@ -121,7 +121,7 @@ async def test_graphql_schema_documents_and_coded_auth_recovery(tmp_path: Path) 
         if "projects(" in q:
             assert "UserProjectsFilter" in q
             assert "query:" not in q
-            return httpx.Response(200, json={"data": {"activeUser": {"projects": {"items": [{"id": "p1", "name": "Tower"}]}}}})
+            return httpx.Response(200, json={"data": {"activeUser": {"id": "uid-1", "projects": {"items": [{"id": "p1", "name": "Tower"}]}}}})
         if "models(" in q:
             if deny_project:
                 return httpx.Response(
@@ -507,16 +507,37 @@ async def test_identity_checked_before_clearing_tombstone_httpcore_trace_and_bad
         from rook.speckle.principals import record_revocation
 
         record_revocation(storage, project_id=None, reason="principal_identity_mismatch", status_code=401)
-        # Wrong token user in list_projects() MUST NOT clear bound principal tombstone!
+        # Wrong OR blank token user in list_projects() / get_active_user() MUST fail 401 & write principal tombstone!
         with pytest.raises(SpeckleClientError) as exc_wrong:
             await client.list_projects()
         assert exc_wrong.value.status_code == 401
         assert get_revocation(storage) is not None
 
+        for blank_uid in ("", "   "):
+            active_uid = blank_uid
+            with pytest.raises(SpeckleClientError) as exc_blank_proj:
+                await client.list_projects()
+            assert exc_blank_proj.value.status_code == 401
+            assert get_revocation(storage) is not None
+
+            with pytest.raises(SpeckleClientError) as exc_blank_user:
+                await client.get_active_user()
+            assert exc_blank_user.value.status_code == 401
+            assert get_revocation(storage) is not None
+
         # Only matching activeUser.id clears the principal tombstone
         active_uid = "uid-bound"
         await client.list_projects()
         assert get_revocation(storage) is None
+
+        # Deferred `%s` header logging must format cleanly (no TypeError) AND redact secret value
+        httpcore_logger = logging.getLogger("httpcore.http11")
+        httpcore_logger.debug("Cookie: %s", "sid=deferredCookie999")
+        httpcore_logger.debug("Set-Cookie: %s", "session=deferredSetCookie888; HttpOnly")
+        assert "deferredCookie999" not in caplog.text
+        assert "deferredSetCookie888" not in caplog.text
+        assert "Cookie: <redacted>" in caplog.text
+        assert "Set-Cookie: <redacted>" in caplog.text
 
         # Real httpcore Trace preformats headers into record.msg at DEBUG
         trace = httpcore._trace.Trace("http11", logging.getLogger("httpcore.http11"))

@@ -240,7 +240,7 @@ async def test_online_model_mismatch_status_revocation_filter_and_env_probe(tmp_
         if "activeUser { id" in q:
             return httpx.Response(200, json={"data": {"activeUser": {"id": "uid-env", "email": "e@x.com", "name": "Env"}}})
         if "projects(" in q:
-            return httpx.Response(200, json={"data": {"activeUser": {"projects": {"items": [{"id": "p1", "name": "Tower"}]}}}})
+            return httpx.Response(200, json={"data": {"activeUser": {"id": "uid-1", "projects": {"items": [{"id": "p1", "name": "Tower"}]}}}})
         if "models(" in q:
             return httpx.Response(200, json={"data": {"project": {"id": "p1", "models": {"items": [{"id": "m1", "name": "rook/main"}]}}}})
         if "versions(" in q:
