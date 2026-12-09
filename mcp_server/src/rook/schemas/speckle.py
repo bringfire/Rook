@@ -143,7 +143,7 @@ SPECKLE_TOOLS: tuple[Tool, ...] = (
         name="speckle_query",
         description=(
             "Query objects, EAV properties, typed relations, or envelope nodes in a Speckle version "
-            "using bounded structured filters (no arbitrary SQL)."
+            "using bounded structured filters (supports IN_COLLECTION `layer`, `layerPath`, `container` filtering on objects; no arbitrary SQL)."
         ),
         inputSchema={
             "type": "object",
@@ -262,8 +262,8 @@ SPECKLE_TOOLS: tuple[Tool, ...] = (
         name="speckle_pull_context",
         description=(
             "Pull a bounded, validated Speckle reference slice into a pinned Rhino document "
-            "(Phase 2A supports mode='rhino_ref', detail='lightweight' with atomic create-with-tags "
-            "and two-generation crash recovery)."
+            "(supports mode='rhino_ref' with detail='lightweight' and detail='full' native .3dm / SGEO MESH materialization, "
+            "atomic create-with-tags, IN_COLLECTION layer/layerPath filtering, and two-generation crash recovery)."
         ),
         inputSchema={
             "type": "object",

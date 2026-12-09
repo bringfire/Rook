@@ -32,6 +32,7 @@ from .query import (
     DEFAULT_MAX_RESPONSE_BYTES,
     DEFAULT_QUERY_LIMIT,
     SUPPORTED_OPERATORS,
+    TrustedFullGeometry,
     _import_duckdb,
     enrich_parquet_pull_rows,
     query_legacy_objects,
@@ -338,7 +339,9 @@ async def _fetch_version_elements_for_query(
     offline_only: bool = False,
     require_online_auth: bool = False,
     for_pull: bool = False,
+    detail: str = "lightweight",
 ) -> dict[str, Any]:
+    detail_norm = str(detail).strip().lower()
     if offline_only or client is None:
         if require_online_auth:
             raise SpeckleClientError(
@@ -368,14 +371,27 @@ async def _fetch_version_elements_for_query(
             max_response_bytes=max_response_bytes,
             envelope_overhead_bytes=envelope_overhead_bytes,
         )
-        if for_pull and result.get("rows"):
-            result["rows"] = await asyncio.to_thread(
-                enrich_parquet_pull_rows,
-                cached,
-                bundle_dir=bundle_dir,
-                rows=result["rows"],
-                max_rows=max(1, min(int(limit), 500)),
-            )
+        if for_pull and (detail_norm == "full" or result.get("rows")):
+            if detail_norm == "full":
+                enriched_rows, trusted_full = await asyncio.to_thread(
+                    enrich_parquet_pull_rows,
+                    cached,
+                    bundle_dir=bundle_dir,
+                    rows=result["rows"],
+                    max_rows=max(1, min(int(limit), 500)),
+                    detail="full",
+                    return_trusted_full=True,
+                )
+                result["rows"] = enriched_rows
+                result["_trustedFullGeometries"] = trusted_full
+            else:
+                result["rows"] = await asyncio.to_thread(
+                    enrich_parquet_pull_rows,
+                    cached,
+                    bundle_dir=bundle_dir,
+                    rows=result["rows"],
+                    max_rows=max(1, min(int(limit), 500)),
+                )
         result["authorizationState"] = "unverified_offline"
         result["stale"] = "unknown"
         result["staleReason"] = "unverified_offline"
@@ -419,18 +435,36 @@ async def _fetch_version_elements_for_query(
             max_response_bytes=max_response_bytes,
             envelope_overhead_bytes=envelope_overhead_bytes,
         )
-        if for_pull and result.get("rows"):
-            result["rows"] = await asyncio.to_thread(
-                enrich_parquet_pull_rows,
-                manifest,
-                bundle_dir=bundle_dir,
-                rows=result["rows"],
-                max_rows=max(1, min(int(limit), 500)),
-            )
+        if for_pull and (detail_norm == "full" or result.get("rows")):
+            if detail_norm == "full":
+                enriched_rows, trusted_full = await asyncio.to_thread(
+                    enrich_parquet_pull_rows,
+                    manifest,
+                    bundle_dir=bundle_dir,
+                    rows=result["rows"],
+                    max_rows=max(1, min(int(limit), 500)),
+                    detail="full",
+                    return_trusted_full=True,
+                )
+                result["rows"] = enriched_rows
+                result["_trustedFullGeometries"] = trusted_full
+            else:
+                result["rows"] = await asyncio.to_thread(
+                    enrich_parquet_pull_rows,
+                    manifest,
+                    bundle_dir=bundle_dir,
+                    rows=result["rows"],
+                    max_rows=max(1, min(int(limit), 500)),
+                )
         result["authorizationState"] = "verified_online"
         return result
 
     if fmt == "graphql_legacy":
+        if for_pull and detail_norm == "full":
+            raise SpeckleClientError(
+                "unsupported_mode",
+                "detail='full' requires a Speckle Parquet v4 bundle; use detail='lightweight' for legacy GraphQL versions",
+            )
         root_id = str(version_meta["referencedObject"])
         root_obj = await client.get_legacy_object(project_id=project_id, object_id=root_id)
         result = query_legacy_objects(
@@ -823,7 +857,14 @@ def _resolve_call_rhino(
     if port is None:
         return fn
 
-    async def _with_port(endpoint: str, method: str = "GET", data: dict[str, Any] | None = None):
+    async def _with_port(
+        endpoint: str,
+        method: str = "GET",
+        data: dict[str, Any] | None = None,
+        timeout: Any = None,
+    ):
+        if timeout is not None:
+            return await fn(endpoint, method=method, data=data, port=port, timeout=timeout)
         return await fn(endpoint, method=method, data=data, port=port)
 
     return _with_port
@@ -947,7 +988,8 @@ async def handle_speckle_session_inspect(
         SpecklePathError,
         OriginError,
     ) as exc:
-        return _err(getattr(exc, "code", "invalid_arguments"), str(exc))
+        extra = exc.extra if isinstance(exc, SpeckleClientError) and exc.extra else {}
+        return _err(getattr(exc, "code", "invalid_arguments"), str(exc), **extra)
     finally:
         if client is not None:
             await client.aclose()
@@ -973,13 +1015,13 @@ async def handle_speckle_pull_context(
                 "speckle_pull_context is denied under ROOK_MCP_TOOL_PROFILE=readonly",
             )
 
-        mode = str(arguments.get("mode", "rhino_ref"))
-        detail = str(arguments.get("detail", "lightweight"))
-        if mode != "rhino_ref" or detail != "lightweight":
+        mode = str(arguments.get("mode", "rhino_ref")).strip()
+        detail = str(arguments.get("detail", "lightweight")).strip()
+        if mode != "rhino_ref" or detail not in {"lightweight", "full"}:
             return _err(
                 "unsupported_mode",
-                "Phase 2A admits only mode='rhino_ref' and detail='lightweight'; "
-                "full connector / gh_node modes require Phase 2B qualification.",
+                "Supported modes: mode='rhino_ref' with detail='lightweight' or detail='full'; "
+                "gh_node mode requires Phase 2B-2.",
             )
 
         project_id = str(arguments["project_id"])
@@ -1047,6 +1089,10 @@ async def handle_speckle_pull_context(
             offline_only=offline_only,
             require_online_auth=require_online,
             for_pull=True,
+            detail=detail,
+        )
+        trusted_full_geoms: dict[int, TrustedFullGeometry] | None = fetched.pop(
+            "_trustedFullGeometries", None
         )
         result = await pull_rhino_ref_context(
             storage=storage,
@@ -1064,6 +1110,9 @@ async def handle_speckle_pull_context(
             use_axis_boxes=bool(arguments.get("use_axis_boxes", False)),
             pre_recovered_report=pre_recovered,
             pre_recovered_journal=pre_recovered_journal or None,
+            detail=detail,
+            reader_format=str(fetched.get("readerFormat") or ""),
+            trusted_full_geometries=trusted_full_geoms,
         )
         return _ok(result)
     except (
@@ -1075,7 +1124,8 @@ async def handle_speckle_pull_context(
         SpecklePathError,
         OriginError,
     ) as exc:
-        return _err(getattr(exc, "code", "invalid_arguments"), str(exc))
+        extra = exc.extra if isinstance(exc, SpeckleClientError) and exc.extra else {}
+        return _err(getattr(exc, "code", "invalid_arguments"), str(exc), **extra)
     finally:
         if client is not None:
             await client.aclose()

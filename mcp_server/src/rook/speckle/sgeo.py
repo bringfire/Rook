@@ -18,6 +18,10 @@ MAX_SGEO_VERTICES = 2_000_000
 MAX_SGEO_SEGMENTS = 10_000
 MAX_SGEO_DEPTH = 4
 
+MAX_FULL_MESH_VERTICES = 500_000
+MAX_FULL_MESH_FACES = 1_000_000
+MAX_FULL_MESH_FACE_WORDS = 5_000_000
+
 _UNIT_BY_CODE: dict[int, str] = {
     1: "mm",
     2: "cm",
@@ -42,6 +46,10 @@ _UNIT_METERS: dict[str, float] = {
 
 class SgeoDecodeError(ValueError):
     """Raised when an SGEO binary blob is malformed, truncated, or unsafe."""
+
+    def __init__(self, message: str, *, code: str = "sgeo_decode_error") -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class PrimitiveType(IntEnum):
@@ -122,6 +130,11 @@ def decode_sgeo_header(blob: bytes | bytearray | memoryview) -> SgeoHeader:
     if version != VERSION_1:
         raise SgeoDecodeError(f"Unsupported SGEO version {version}, expected {VERSION_1}")
     flags_raw, units_code, _reserved, crc = struct.unpack_from("<HHHI", view, 6)
+    if units_code != 0 and units_code not in _UNIT_BY_CODE:
+        raise SgeoDecodeError(
+            f"Unsupported SGEO unit code {units_code}",
+            code="unsupported_units",
+        )
     return SgeoHeader(
         version=version,
         primitive_type=view[5],
@@ -226,6 +239,14 @@ class _BodyReader:
             return ()
         at = self._take(count * 8, f"{count} float64s")
         return struct.unpack_from(f"<{count}d", self._body, at)
+
+    def i32s(self, count: int, *, cap: int = MAX_FULL_MESH_FACE_WORDS) -> tuple[int, ...]:
+        if count < 0 or count > cap:
+            raise SgeoDecodeError(f"SGEO int32 count {count} exceeds bound {cap}")
+        if count == 0:
+            return ()
+        at = self._take(count * 4, f"{count} int32s")
+        return struct.unpack_from(f"<{count}i", self._body, at)
 
     def blob(self, size: int) -> memoryview:
         if size < 0 or size > MAX_SGEO_BLOB_BYTES:
@@ -592,6 +613,133 @@ def _decode_points(header: SgeoHeader, r: _BodyReader) -> dict[str, Any] | None:
     if count < 2:
         return None
     return _bbox_from_coords(coords, header.units)
+
+
+def _decode_full_mesh(header: SgeoHeader, r: _BodyReader) -> dict[str, Any]:
+    vertex_count = r.u32()
+    face_word_count = r.u32()
+    if vertex_count < 3 or vertex_count > MAX_FULL_MESH_VERTICES:
+        raise SgeoDecodeError(
+            f"Full SGEO mesh vertex count {vertex_count} outside [3, {MAX_FULL_MESH_VERTICES}]"
+        )
+    if face_word_count < 4 or face_word_count > MAX_FULL_MESH_FACE_WORDS:
+        raise SgeoDecodeError(
+            f"Full SGEO mesh face word count {face_word_count} outside [4, {MAX_FULL_MESH_FACE_WORDS}]"
+        )
+
+    coords = r.f64s(vertex_count * 3, cap=MAX_FULL_MESH_VERTICES * 3)
+    vertices = _flat_to_points(coords)
+
+    face_words = r.i32s(face_word_count, cap=MAX_FULL_MESH_FACE_WORDS)
+    faces: list[list[int]] = []
+    wi = 0
+    word_len = len(face_words)
+    while wi < word_len:
+        marker = face_words[wi]
+        wi += 1
+        if marker in (3, 0):
+            arity = 3
+        elif marker in (4, 1):
+            arity = 4
+        elif marker == 2 or marker >= 5:
+            raise SgeoDecodeError(
+                f"Unsupported SGEO mesh face marker {marker} (n-gon faces are rejected)",
+                code="unsupported_mesh_ngon",
+            )
+        else:
+            raise SgeoDecodeError(f"Invalid negative SGEO mesh face marker {marker}")
+
+        if wi + arity > word_len:
+            raise SgeoDecodeError("SGEO mesh face words truncated mid-face")
+        tri_or_quad = [int(face_words[wi + k]) for k in range(arity)]
+        wi += arity
+
+        for idx in tri_or_quad:
+            if idx < 0 or idx >= vertex_count:
+                raise SgeoDecodeError(
+                    f"SGEO mesh face vertex index {idx} out of range [0, {vertex_count})"
+                )
+        if len(set(tri_or_quad)) != arity:
+            raise SgeoDecodeError(
+                f"SGEO mesh face contains duplicate vertex indices: {tri_or_quad!r}"
+            )
+        faces.append(tri_or_quad)
+        if len(faces) > MAX_FULL_MESH_FACES:
+            raise SgeoDecodeError(
+                f"Full SGEO mesh face count exceeds {MAX_FULL_MESH_FACES} limit"
+            )
+
+    if not faces:
+        raise SgeoDecodeError("Full SGEO mesh produced zero faces")
+
+    normals: list[list[float]] | None = None
+    if header.flags & Flags.HAS_NORMALS:
+        r.align8()
+        n_vals = r.f64s(vertex_count * 3, cap=MAX_FULL_MESH_VERTICES * 3)
+        normals = []
+        for i in range(0, len(n_vals), 3):
+            nx, ny, nz = float(n_vals[i]), float(n_vals[i + 1]), float(n_vals[i + 2])
+            if not (math.isfinite(nx) and math.isfinite(ny) and math.isfinite(nz)):
+                raise SgeoDecodeError("SGEO mesh normal contains non-finite value")
+            len_sq = nx * nx + ny * ny + nz * nz
+            if not math.isfinite(len_sq) or len_sq <= 1e-24:
+                raise SgeoDecodeError("SGEO mesh normal cannot be zero or non-finite")
+            inv_len = 1.0 / math.sqrt(len_sq)
+            normals.append([nx * inv_len, ny * inv_len, nz * inv_len])
+
+    uvs: list[list[float]] | None = None
+    if header.flags & Flags.HAS_UVS:
+        r.align8()
+        uv_vals = r.f64s(vertex_count * 2, cap=MAX_FULL_MESH_VERTICES * 2)
+        uvs = []
+        for i in range(0, len(uv_vals), 2):
+            u, v = float(uv_vals[i]), float(uv_vals[i + 1])
+            if not (math.isfinite(u) and math.isfinite(v)):
+                raise SgeoDecodeError("SGEO mesh UV contains non-finite value")
+            try:
+                packed = struct.pack("<ff", u, v)
+            except OverflowError as exc:
+                raise SgeoDecodeError("SGEO mesh UV overflows float32 finiteness") from exc
+            fu, fv = struct.unpack("<ff", packed)
+            if not (math.isfinite(fu) and math.isfinite(fv)):
+                raise SgeoDecodeError("SGEO mesh UV overflows float32 finiteness")
+            uvs.append([u, v])
+
+    colors: list[int] | None = None
+    if header.flags & Flags.HAS_COLORS:
+        # Colors are unpadded int32 ARGB words immediately following previous sections.
+        c_vals = r.i32s(vertex_count, cap=MAX_FULL_MESH_VERTICES)
+        colors = [int(c) for c in c_vals]
+
+    return {
+        "kind": "mesh",
+        "vertices": vertices,
+        "faces": faces,
+        "normals": normals,
+        "uvs": uvs,
+        "colors": colors,
+        "units": header.units,
+        "unitsCode": header.units_code,
+    }
+
+
+def decode_sgeo_to_full(
+    blob: bytes | bytearray | memoryview,
+    *,
+    verify_crc: bool = True,
+) -> dict[str, Any] | None:
+    """Decode one SGEO v1 blob into full mesh geometry (`kind='mesh'`) or lightweight geometry."""
+    view = memoryview(blob)
+    if not is_sgeo_blob(view):
+        return None
+    header = verify_sgeo_crc(view) if verify_crc else decode_sgeo_header(view)
+    prim = header.primitive
+    if prim is None:
+        raise SgeoDecodeError(f"Unknown SGEO primitive code {header.primitive_type}")
+    if prim is PrimitiveType.MESH:
+        r = _BodyReader(view[HEADER_SIZE:])
+        return _decode_full_mesh(header, r)
+    return decode_sgeo_to_lightweight(view, verify_crc=False)
 
 
 def decode_sgeo_to_lightweight(

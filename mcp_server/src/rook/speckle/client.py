@@ -134,6 +134,7 @@ class SpeckleClientError(RuntimeError):
         status_code: int | None = None,
         retryable: bool = False,
         reason: str | None = None,
+        extra: Mapping[str, Any] | None = None,
     ) -> None:
         super().__init__(message)
         self.code = code
@@ -141,6 +142,7 @@ class SpeckleClientError(RuntimeError):
         self.status_code = status_code
         self.retryable = retryable
         self.reason = reason
+        self.extra: dict[str, Any] = dict(extra) if extra else {}
 
 
 class SpeckleClient:

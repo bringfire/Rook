@@ -50,6 +50,7 @@ _EXACT_BUNDLE_SUFFIXES: tuple[tuple[str, str], ...] = (
 REQUIRED_CORE_BUNDLE_TABLES = frozenset(
     {"objects", "paths", "eav", "nodes", "relations", "rel_types", "node_kinds", "meta"}
 )
+MULTI_SHARD_BUNDLE_TABLES = frozenset({"geometries"})
 
 
 _BUNDLE_SCHEMA_VERSION_RE = re.compile(r"^1\.\d+(?:\.\d+)?$")
@@ -214,6 +215,11 @@ def load_cached_bundle_manifest(
 
         table = str(shard.get("table") or "")
         if table:
+            if table not in MULTI_SHARD_BUNDLE_TABLES and table in seen_tables:
+                raise SpeckleClientError(
+                    "incomplete_bundle",
+                    f"Cached bundle manifest contains duplicate shards for singleton table {table!r}",
+                )
             seen_tables.add(table)
             if table == "meta":
                 meta_canon_path = canon
@@ -267,7 +273,7 @@ async def ensure_bundle_cached(
                 storage, project_id=project_id, model_id=model_id, version_id=version_id
             )
             if cached is not None:
-                has_geom = bool(cached.get("includesGeometry")) or any(
+                has_geom = any(
                     isinstance(s, Mapping) and s.get("table") == "geometries"
                     for s in (cached.get("shards") or [])
                 )
@@ -287,10 +293,17 @@ async def ensure_bundle_cached(
         project_id=project_id, model_id=model_id, version_id=version_id
     )
     wanted: list[tuple[str, str, dict[str, Any]]] = []
+    seen_remote_tables: set[str] = set()
     for entry in files:
         name = str(entry.get("name") or "")
         table = classify_bundle_file(name, include_geometry=include_geometry)
         if table is not None:
+            if table not in MULTI_SHARD_BUNDLE_TABLES and table in seen_remote_tables:
+                raise SpeckleClientError(
+                    "incomplete_bundle",
+                    f"Remote bundle {version_id!r} contains duplicate artifacts for singleton table {table!r}",
+                )
+            seen_remote_tables.add(table)
             wanted.append((name, table, entry))
 
     available_tables = {t for _, t, _ in wanted}
@@ -382,7 +395,9 @@ async def ensure_bundle_cached(
         "versionId": version_id,
         "referencedObject": meta.get("referencedObject"),
         "bundleSchemaVersion": bundle_schema_version,
-        "includesGeometry": bool(include_geometry),
+        "includesGeometry": bool(
+            include_geometry and any(s.get("table") == "geometries" for s in shards)
+        ),
         "cachedAtUtc": datetime.now(timezone.utc).isoformat(),
         "shards": shards,
     }

@@ -2,7 +2,9 @@
 
 #include "stdafx.h"
 #include "RookServer.h"
+#include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include "Handlers/DocumentHandler.h"
 #include "Handlers/LayersHandler.h"
 #include "Handlers/ObjectsHandler.h"
@@ -953,8 +955,132 @@ void CRookServer::RegisterRoutes()
     m_server->Post("/execute", [this](const httplib::Request& req, httplib::Response& res) {
         HandleExecute(req, res);
     });
-    m_server->Post("/create", [this](const httplib::Request& req, httplib::Response& res) {
-        HandleCreate(req, res);
+    m_server->Post("/create", [this](const httplib::Request& req, httplib::Response& res,
+                                     const httplib::ContentReader& content_reader) {
+        constexpr size_t kMaxCreateBodyBytes = 48u * 1024u * 1024u;
+        auto isMultipartContentType = [](const httplib::Request& r) -> bool {
+            if (r.is_multipart_form_data())
+                return true;
+            if (!r.has_header("Content-Type"))
+                return false;
+            std::string ct = r.get_header_value("Content-Type");
+            const auto semi = ct.find(';');
+            if (semi != std::string::npos)
+                ct.resize(semi);
+            while (!ct.empty() && (ct.front() == ' ' || ct.front() == '\t'))
+                ct.erase(ct.begin());
+            while (!ct.empty() && (ct.back() == ' ' || ct.back() == '\t'))
+                ct.pop_back();
+            for (char& ch : ct)
+                ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            return ct.rfind("multipart/", 0) == 0;
+        };
+
+        if (isMultipartContentType(req))
+        {
+            SendErrorData(res, {
+                {"errorCode", "invalid_input"},
+                {"error", "POST /create expects a JSON body, not multipart/form-data"},
+            });
+            res.status = 400;
+            res.set_header("Connection", "close");
+            return;
+        }
+
+        std::string bodyStr;
+        bool overflow = false;
+
+        if (req.has_header("Content-Length"))
+        {
+            auto trimOws = [](std::string s) -> std::string {
+                while (!s.empty() && (s.front() == ' ' || s.front() == '\t'))
+                    s.erase(s.begin());
+                while (!s.empty() && (s.back() == ' ' || s.back() == '\t'))
+                    s.pop_back();
+                return s;
+            };
+            const size_t lenCount = req.get_header_value_count("Content-Length");
+            std::string lenStr = trimOws(req.get_header_value("Content-Length", "", 0));
+            for (size_t i = 1; i < lenCount; ++i)
+            {
+                if (trimOws(req.get_header_value("Content-Length", "", i)) != lenStr)
+                {
+                    SendErrorData(res, {
+                        {"errorCode", "invalid_input"},
+                        {"error", "Conflicting Content-Length headers on POST /create"},
+                    });
+                    res.status = 400;
+                    res.set_header("Connection", "close");
+                    return;
+                }
+            }
+            const bool allDigits = !lenStr.empty() &&
+                std::all_of(lenStr.begin(), lenStr.end(), [](unsigned char ch) {
+                    return std::isdigit(ch) != 0;
+                });
+            if (!allDigits)
+            {
+                SendErrorData(res, {
+                    {"errorCode", "invalid_input"},
+                    {"error", "Malformed Content-Length header on POST /create"},
+                });
+                res.status = 400;
+                res.set_header("Connection", "close");
+                return;
+            }
+            errno = 0;
+            char* endPtr = nullptr;
+            const unsigned long long declaredLen = std::strtoull(lenStr.c_str(), &endPtr, 10);
+            if (errno == ERANGE || endPtr != lenStr.c_str() + lenStr.size() ||
+                declaredLen > kMaxCreateBodyBytes)
+            {
+                SendErrorData(res, {
+                    {"errorCode", "payload_limit_exceeded"},
+                    {"error", "POST /create body exceeds 48 MiB limit"},
+                });
+                res.status = 413;
+                res.set_header("Connection", "close");
+                return;
+            }
+            if (declaredLen > 0)
+            {
+                bodyStr.reserve(static_cast<size_t>(declaredLen));
+            }
+        }
+
+        const bool readOk = content_reader([&](const char* data, size_t data_length) {
+            if (data_length > kMaxCreateBodyBytes - bodyStr.size())
+            {
+                overflow = true;
+                std::string().swap(bodyStr);
+                return false;
+            }
+            if (data_length > 0)
+            {
+                bodyStr.append(data, data_length);
+            }
+            return true;
+        });
+
+        if (overflow)
+        {
+            SendErrorData(res, {
+                {"errorCode", "payload_limit_exceeded"},
+                {"error", "POST /create body exceeds 48 MiB limit"},
+            });
+            res.status = 413;
+            res.set_header("Connection", "close");
+            return;
+        }
+        if (!readOk)
+        {
+            SendErrorData(res, {
+                {"errorCode", "invalid_input"},
+                {"error", "Failed to read POST /create request body"},
+            });
+            return;
+        }
+        HandleCreateWithBody(req, bodyStr, res);
     });
     m_server->Post("/delete", [this](const httplib::Request& req, httplib::Response& res) {
         HandleDelete(req, res);
@@ -3008,7 +3134,13 @@ void CRookServer::HandleExecute(const httplib::Request& req, httplib::Response& 
 void CRookServer::HandleCreate(const httplib::Request& req, httplib::Response& res)
 {
     Rook::McpRequestGuard guard;  // C10: Tag commands as MCP source
-    Rook::Handlers::HandleCreate(req, res);
+    Rook::Handlers::HandleCreateWithBody(req, req.body, res);
+}
+
+void CRookServer::HandleCreateWithBody(const httplib::Request& req, const std::string& rawBody, httplib::Response& res)
+{
+    Rook::McpRequestGuard guard;  // C10: Tag commands as MCP source
+    Rook::Handlers::HandleCreateWithBody(req, rawBody, res);
 }
 
 void CRookServer::HandleDelete(const httplib::Request& req, httplib::Response& res)

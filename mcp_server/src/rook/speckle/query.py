@@ -12,7 +12,15 @@ from typing import Any, Callable, Mapping, Sequence
 
 from .client import SpeckleClientError
 from .paths import assert_contained_regular_file
-from .sgeo import decode_sgeo_to_lightweight, is_sgeo_blob, merge_lightweight_geometries
+from .sgeo import (
+    MAX_FULL_MESH_FACES,
+    MAX_FULL_MESH_VERTICES,
+    SgeoDecodeError,
+    decode_sgeo_to_full,
+    decode_sgeo_to_lightweight,
+    is_sgeo_blob,
+    merge_lightweight_geometries,
+)
 
 SUPPORTED_DATASETS = frozenset({"objects", "properties", "relations", "nodes"})
 SUPPORTED_OPERATORS = frozenset(
@@ -22,6 +30,29 @@ DEFAULT_QUERY_LIMIT = 100
 MAX_QUERY_LIMIT = 500
 DEFAULT_MAX_RESPONSE_BYTES = 262_144
 DEFAULT_DUCKDB_TIMEOUT_SECONDS = 10.0
+
+MAX_3DM_BLOB_BYTES = 16 * 1024 * 1024
+MAX_FULL_PULL_BYTES = 64 * 1024 * 1024
+_MAX_CONTAINER_DEPTH = 16
+_MAX_CONTAINER_NODES = 50_000
+_VIRTUAL_LAYER_FIELDS = frozenset({"layer", "layerPath", "container"})
+_NUMERIC_FILTER_OPS = frozenset({"lt", "lte", "gt", "gte", "between"})
+
+
+@dataclass(frozen=True, slots=True)
+class TrustedFullGeometry:
+    """Trusted side-channel geometry bound to one 0-based enriched row index."""
+
+    kind: str  # "opennurbs_3dm" | "mesh" | "lightweight"
+    object_index: int
+    dm_bytes: bytes | None = None
+    mesh: dict[str, Any] | None = None
+    lightweight: dict[str, Any] | None = None
+    fallback_display_mesh: dict[str, Any] | None = None
+    source_units: str | None = None
+    eav_units: str | None = None
+    fallback_units: str | None = None
+
 
 _PROPERTIES_COLUMNS = frozenset(
     {
@@ -324,7 +355,13 @@ def _table_map(manifest: Mapping[str, Any]) -> dict[str, str]:
     out: dict[str, str] = {}
     for shard in manifest.get("shards") or []:
         if isinstance(shard, Mapping) and shard.get("table") and shard.get("path"):
-            out[str(shard["table"])] = str(shard["path"])
+            tbl = str(shard["table"])
+            if tbl != "geometries" and tbl in out:
+                raise SpeckleClientError(
+                    "incomplete_bundle",
+                    f"Bundle manifest contains duplicate shards for singleton table {tbl!r}",
+                )
+            out[tbl] = str(shard["path"])
     return out
 
 
@@ -354,6 +391,207 @@ def _execute_sql(
     return cur
 
 
+def _escape_layer_segment(seg: str) -> str:
+    return seg.replace("\\", "\\\\").replace(":", "\\:")
+
+
+def _build_container_hierarchy(
+    conn: Any,
+    shard_by_table: Mapping[str, str],
+    *,
+    has_layer_filter: bool,
+    deadline: float,
+    timeout_seconds: float,
+) -> tuple[int | None, bool]:
+    """Build `_rook_containers(node_id, layer, layer_path)` temp table; return `(rel_id, has_envelope)`."""
+    cur_rel = _execute_sql(
+        conn,
+        "SELECT rel FROM read_parquet(?) WHERE name = 'IN_COLLECTION' ORDER BY rel ASC LIMIT 2",
+        [shard_by_table["rel_types"]],
+        deadline=deadline,
+        timeout_seconds=timeout_seconds,
+    )
+    rel_rows = cur_rel.fetchall()
+    if not rel_rows:
+        if has_layer_filter:
+            raise SpeckleClientError(
+                "invalid_container_hierarchy",
+                "Bundle rel_types missing IN_COLLECTION relation type",
+            )
+        return None, False
+    if len(rel_rows) > 1:
+        if has_layer_filter:
+            raise SpeckleClientError(
+                "invalid_container_hierarchy",
+                "Bundle rel_types defines ambiguous duplicate IN_COLLECTION relation IDs",
+            )
+        return None, True
+    in_collection_rel_id = int(rel_rows[0][0])
+
+    cur_ndesc = _execute_sql(
+        conn,
+        "DESCRIBE SELECT * FROM read_parquet(?)",
+        [shard_by_table["nodes"]],
+        deadline=deadline,
+        timeout_seconds=timeout_seconds,
+    )
+    node_cols = {str(r[0]).lower() for r in cur_ndesc.fetchall() if r}
+    has_kind = "kind" in node_cols
+    has_def_ref = "def_ref" in node_cols
+    if "name" not in node_cols or "id" not in node_cols:
+        raise SpeckleClientError(
+            "invalid_container_hierarchy",
+            "Bundle nodes shard missing required id/name columns",
+        )
+    if not has_kind or not has_def_ref:
+        if has_layer_filter:
+            raise SpeckleClientError(
+                "invalid_container_hierarchy",
+                "Bundle nodes shard missing required kind/def_ref columns for container hierarchy",
+            )
+        return None, True
+
+    if "node_kinds" in shard_by_table:
+        nodes_sql = (
+            "SELECT n.id, n.name, n.def_ref "
+            "FROM read_parquet(?) n LEFT JOIN read_parquet(?) nk ON nk.kind = n.kind "
+            "WHERE n.kind = 7 OR UPPER(TRIM(CAST(nk.name AS VARCHAR))) = 'CONTAINER' "
+            "LIMIT ?"
+        )
+        nodes_params: list[Any] = [
+            shard_by_table["nodes"],
+            shard_by_table["node_kinds"],
+            _MAX_CONTAINER_NODES + 1,
+        ]
+    else:
+        nodes_sql = (
+            "SELECT n.id, n.name, n.def_ref "
+            "FROM read_parquet(?) n "
+            "WHERE n.kind = 7 "
+            "LIMIT ?"
+        )
+        nodes_params = [shard_by_table["nodes"], _MAX_CONTAINER_NODES + 1]
+
+    raw_nodes = _execute_sql(
+        conn, nodes_sql, nodes_params, deadline=deadline, timeout_seconds=timeout_seconds
+    ).fetchall()
+    if len(raw_nodes) > _MAX_CONTAINER_NODES:
+        if has_layer_filter:
+            raise SpeckleClientError(
+                "invalid_container_hierarchy",
+                f"Container node count exceeds limit ({_MAX_CONTAINER_NODES})",
+            )
+        return None, True
+
+    first_hierarchy_error: str | None = None
+
+    def _record_error(msg: str) -> None:
+        nonlocal first_hierarchy_error
+        if has_layer_filter:
+            raise SpeckleClientError("invalid_container_hierarchy", msg)
+        if first_hierarchy_error is None:
+            first_hierarchy_error = msg
+
+    container_nodes: dict[int, tuple[Any, Any]] = {}
+    duplicate_nids: set[int] = set()
+    for raw_id, raw_name, raw_def_ref in raw_nodes:
+        nid = int(raw_id)
+        if nid in container_nodes:
+            duplicate_nids.add(nid)
+            _record_error(f"Duplicate container node id {nid} in bundle nodes shard")
+        else:
+            container_nodes[nid] = (raw_name, raw_def_ref)
+
+    resolved: dict[int, tuple[str, str]] = {}
+
+    for nid in container_nodes:
+        if nid in duplicate_nids:
+            continue
+        _check_deadline(deadline, timeout_seconds)
+        chain: list[int] = []
+        visiting: set[int] = set()
+        cur: int | None = nid
+        broken = False
+        while cur is not None:
+            if cur in visiting:
+                _record_error(f"Cycle detected in container hierarchy at node {cur}")
+                broken = True
+                break
+            if cur in duplicate_nids:
+                _record_error(f"Container {nid} references duplicate/ambiguous parent {cur}")
+                broken = True
+                break
+            if cur not in container_nodes:
+                _record_error(f"Container {nid} references missing or non-container parent {cur}")
+                broken = True
+                break
+            visiting.add(cur)
+            raw_name, raw_parent = container_nodes[cur]
+            if not isinstance(raw_name, str) or not raw_name.strip():
+                _record_error(f"Container node {cur} has missing or empty name")
+                broken = True
+                break
+            chain.append(cur)
+            if len(chain) > _MAX_CONTAINER_DEPTH:
+                _record_error(f"Container hierarchy depth exceeded {_MAX_CONTAINER_DEPTH} at node {cur}")
+                broken = True
+                break
+            cur = int(raw_parent) if raw_parent is not None else None
+        if broken:
+            continue
+
+        # Build path top-down from root to leaf `nid` preserving exact non-empty whitespace.
+        ordered_ids = list(reversed(chain))
+        segments: list[str] = []
+        for cid in ordered_ids:
+            segments.append(_escape_layer_segment(str(container_nodes[cid][0])))
+        leaf_name = str(container_nodes[nid][0])
+        resolved[nid] = (leaf_name, "::".join(segments))
+
+    conn.execute(
+        "CREATE TEMP TABLE _rook_containers (node_id BIGINT, layer VARCHAR, layer_path VARCHAR)"
+    )
+    if resolved:
+        conn.executemany(
+            "INSERT INTO _rook_containers (node_id, layer, layer_path) VALUES (?, ?, ?)",
+            [(cid, layer, lpath) for cid, (layer, lpath) in resolved.items()],
+        )
+
+    # Validate every IN_COLLECTION edge target exists as a valid resolved container via SQL anti-join.
+    bad_dst_row = _execute_sql(
+        conn,
+        "SELECT r.dst FROM read_parquet(?) r "
+        "LEFT JOIN _rook_containers c ON c.node_id = r.dst "
+        "WHERE r.rel = ? AND (r.dst IS NULL OR c.node_id IS NULL) "
+        "LIMIT 1",
+        [shard_by_table["relations"], in_collection_rel_id],
+        deadline=deadline,
+        timeout_seconds=timeout_seconds,
+    ).fetchone()
+    if bad_dst_row is not None:
+        _record_error(
+            f"IN_COLLECTION edge references missing or invalid container node {bad_dst_row[0]!r}"
+        )
+
+    if "objects" in shard_by_table:
+        bad_src_row = _execute_sql(
+            conn,
+            "SELECT r.src FROM read_parquet(?) r "
+            "LEFT JOIN read_parquet(?) o ON o.object_index = r.src "
+            "WHERE r.rel = ? AND (r.src IS NULL OR o.object_index IS NULL) "
+            "LIMIT 1",
+            [shard_by_table["relations"], shard_by_table["objects"], in_collection_rel_id],
+            deadline=deadline,
+            timeout_seconds=timeout_seconds,
+        ).fetchone()
+        if bad_src_row is not None:
+            _record_error(
+                f"IN_COLLECTION edge references missing object index {bad_src_row[0]!r}"
+            )
+
+    return in_collection_rel_id, True
+
+
 def query_parquet_bundle(
     manifest: Mapping[str, Any],
     *,
@@ -381,6 +619,16 @@ def query_parquet_bundle(
             "bbox_intersects requires decoded SGEO geometry bounds (not yet decoded in Phase 1)",
         )
 
+    has_layer_filter = False
+    for f in parsed_filters:
+        if f.field in _VIRTUAL_LAYER_FIELDS:
+            has_layer_filter = True
+            if f.op in _NUMERIC_FILTER_OPS:
+                raise SpeckleClientError(
+                    "invalid_query",
+                    f"Operator {f.op!r} is not supported on container layer field {f.field!r}",
+                )
+
     tmap = _table_map(manifest)
     required_for_dataset = {
         "objects": ["objects", "paths", "eav"],
@@ -395,13 +643,30 @@ def query_parquet_bundle(
             f"Bundle manifest missing tables {missing} for dataset {dataset!r}",
         )
 
-    optional_type_tables = [t for t in ("object_type", "type_eav") if t in tmap]
-    shard_paths = [Path(tmap[t]) for t in (*required_for_dataset, *optional_type_tables)]
+    if dataset == "objects" and has_layer_filter:
+        missing_container = [t for t in ("nodes", "relations", "rel_types") if t not in tmap]
+        if missing_container:
+            raise SpeckleClientError(
+                "incomplete_bundle",
+                f"Bundle manifest missing {missing_container} required for layer/layerPath filtering",
+            )
+
+    extra_tables: list[str] = [t for t in ("object_type", "type_eav") if t in tmap]
+    has_container_shards = dataset == "objects" and all(
+        t in tmap for t in ("nodes", "relations", "rel_types")
+    )
+    if has_container_shards:
+        for t in ("nodes", "relations", "rel_types", "node_kinds"):
+            if t in tmap and t not in extra_tables and t not in required_for_dataset:
+                extra_tables.append(t)
+
+    all_tables = [*required_for_dataset, *extra_tables]
+    shard_paths = [Path(tmap[t]) for t in all_tables]
 
     conn, canonical_shards, effective_limits = open_locked_duckdb(
         shard_paths, cache_root=bundle_dir
     )
-    shard_by_table = dict(zip((*required_for_dataset, *optional_type_tables), canonical_shards))
+    shard_by_table = dict(zip(all_tables, canonical_shards))
 
     deadline = time.monotonic() + max(0.05, float(timeout_seconds))
     deadline_timer = threading.Timer(max(0.05, float(timeout_seconds)), conn.interrupt)
@@ -501,7 +766,18 @@ def query_parquet_bundle(
                     "truncatedReason": truncated_reason,
                 }
 
-            # dataset == "objects": query eav.objects and match filters on identity or EAV paths
+            # dataset == "objects": query eav.objects and match filters on identity, container hierarchy, or EAV paths
+            in_collection_rel_id: int | None = None
+            has_in_collection_envelope = False
+            if has_container_shards:
+                in_collection_rel_id, has_in_collection_envelope = _build_container_hierarchy(
+                    conn,
+                    shard_by_table,
+                    has_layer_filter=has_layer_filter,
+                    deadline=deadline,
+                    timeout_seconds=timeout_seconds,
+                )
+
             where_parts = []
             where_params = []
             for f in parsed_filters:
@@ -514,6 +790,15 @@ def query_parquet_bundle(
                     pred_sql, pvals = _compile_scalar_predicate("o.application_id", f.op, f.value)
                     where_parts.append(pred_sql)
                     where_params.extend(pvals)
+                elif in_collection_rel_id is not None and f.field in _VIRTUAL_LAYER_FIELDS:
+                    col_name = "c.layer_path" if f.field == "layerPath" else "c.layer"
+                    pred_sql, pvals = _compile_scalar_predicate(col_name, f.op, f.value)
+                    where_parts.append(
+                        "EXISTS (SELECT 1 FROM coll_rels cr "
+                        "JOIN _rook_containers c ON c.node_id = cr.dst "
+                        f"WHERE cr.src = o.object_index AND {pred_sql})"
+                    )
+                    where_params.extend(pvals)
                 else:
                     val_expr = _eav_value_expr_for_filter(f)
                     pred_sql, pvals = _compile_scalar_predicate(val_expr, f.op, f.value)
@@ -525,24 +810,74 @@ def query_parquet_bundle(
                     where_params.extend(pvals)
 
             where_sql = (" WHERE " + " AND ".join(where_parts)) if where_parts else ""
-            obj_sql = (
-                "WITH objs AS (SELECT object_index, application_id FROM read_parquet(?)), "
-                "paths AS (SELECT path_index, path FROM read_parquet(?)), "
-                f"all_eav AS ({eav_cte}) "
-                "SELECT o.object_index AS bundleRowId, o.application_id AS applicationId "
-                f"FROM objs o{where_sql} ORDER BY o.object_index LIMIT ?"
-            )
-            obj_params = [shard_by_table["objects"], shard_by_table["paths"], *eav_params, *where_params, clamped_limit + 1]
+            if in_collection_rel_id is not None:
+                obj_sql = (
+                    "WITH objs AS (SELECT object_index, application_id FROM read_parquet(?)), "
+                    "paths AS (SELECT path_index, path FROM read_parquet(?)), "
+                    f"all_eav AS ({eav_cte}), "
+                    "coll_rels AS (SELECT src, dst, ord FROM read_parquet(?) WHERE rel = ?), "
+                    "primary_coll AS ("
+                    "  SELECT cr.src, c.layer, c.layer_path "
+                    "  FROM ("
+                    "    SELECT src, dst, ROW_NUMBER() OVER (PARTITION BY src ORDER BY ord ASC, dst ASC) AS rn "
+                    "    FROM coll_rels"
+                    "  ) cr "
+                    "  JOIN _rook_containers c ON c.node_id = cr.dst "
+                    "  WHERE cr.rn = 1"
+                    ") "
+                    "SELECT o.object_index AS bundleRowId, o.application_id AS applicationId, "
+                    "pc.layer AS layer, pc.layer_path AS layerPath "
+                    f"FROM objs o LEFT JOIN primary_coll pc ON pc.src = o.object_index{where_sql} "
+                    "ORDER BY o.object_index LIMIT ?"
+                )
+                obj_params = [
+                    shard_by_table["objects"],
+                    shard_by_table["paths"],
+                    *eav_params,
+                    shard_by_table["relations"],
+                    in_collection_rel_id,
+                    *where_params,
+                    clamped_limit + 1,
+                ]
+            else:
+                obj_sql = (
+                    "WITH objs AS (SELECT object_index, application_id FROM read_parquet(?)), "
+                    "paths AS (SELECT path_index, path FROM read_parquet(?)), "
+                    f"all_eav AS ({eav_cte}) "
+                    "SELECT o.object_index AS bundleRowId, o.application_id AS applicationId "
+                    f"FROM objs o{where_sql} ORDER BY o.object_index LIMIT ?"
+                )
+                obj_params = [
+                    shard_by_table["objects"],
+                    shard_by_table["paths"],
+                    *eav_params,
+                    *where_params,
+                    clamped_limit + 1,
+                ]
+
             cur = _execute_sql(conn, obj_sql, obj_params, deadline=deadline, timeout_seconds=timeout_seconds)
 
             col_projection = list(columns) if columns else None
+            base_cols = {"bundleRowId", "applicationId"}
+            if has_in_collection_envelope:
+                base_cols |= {"layer", "layerPath", "container"}
             extra_prop_cols = (
-                [c for c in col_projection if c not in {"bundleRowId", "applicationId"}]
+                [c for c in col_projection if c not in base_cols]
                 if col_projection is not None
                 else None
             )
 
-            # Identity-only projection needs zero EAV property enrichment
+            def _project_obj_row(r: Mapping[str, Any]) -> dict[str, Any]:
+                assert col_projection is not None
+                out: dict[str, Any] = {}
+                for c in col_projection:
+                    if c == "container" and has_in_collection_envelope:
+                        out[c] = r.get("layer")
+                    else:
+                        out[c] = r.get(c)
+                return out
+
+            # Identity/virtual-only projection needs zero EAV property enrichment
             if extra_prop_cols is not None and not extra_prop_cols:
                 obj_rows, obj_truncated, obj_trunc_reason = _fetch_bounded_rows(
                     cur,
@@ -551,7 +886,7 @@ def query_parquet_bundle(
                     envelope_overhead_bytes=envelope_overhead_bytes,
                     deadline=deadline,
                     timeout_seconds=timeout_seconds,
-                    project_row=lambda r: {c: r.get(c) for c in col_projection},
+                    project_row=_project_obj_row,
                 )
             else:
                 # Fetch bounded identity candidates, then stream sorted EAV enrichment under the single budget/deadline
@@ -569,7 +904,14 @@ def query_parquet_bundle(
                             obj_truncated = True
                             obj_trunc_reason = "row_limit"
                             break
-                        cand_rows.append({"bundleRowId": raw_row[0], "applicationId": raw_row[1]})
+                        cand_item: dict[str, Any] = {
+                            "bundleRowId": raw_row[0],
+                            "applicationId": raw_row[1],
+                        }
+                        if in_collection_rel_id is not None:
+                            cand_item["layer"] = raw_row[2]
+                            cand_item["layerPath"] = raw_row[3]
+                        cand_rows.append(cand_item)
                     if obj_truncated:
                         break
 
@@ -603,11 +945,20 @@ def query_parquet_bundle(
                     prop_count_for_cur = 0
                     budget_exhausted = False
 
+                    def _merge_cand(cand: dict[str, Any], props: dict[str, Any]) -> dict[str, Any]:
+                        clean_props = (
+                            {k: v for k, v in props.items() if k not in _VIRTUAL_LAYER_FIELDS}
+                            if has_in_collection_envelope
+                            else props
+                        )
+                        merged = {**clean_props, **cand}
+                        if col_projection is not None:
+                            return _project_obj_row(merged)
+                        return merged
+
                     def _emit_object(cand: dict[str, Any], props: dict[str, Any]) -> bool:
                         nonlocal used_bytes, obj_truncated, obj_trunc_reason
-                        merged = {**props, **cand}
-                        if col_projection is not None:
-                            merged = {c: merged.get(c) for c in col_projection}
+                        merged = _merge_cand(cand, props)
                         item_bytes = _rendered_mcp_row_bytes(merged)
                         if used_bytes + item_bytes > max_response_bytes:
                             obj_truncated = True
@@ -646,9 +997,7 @@ def query_parquet_bundle(
                                 cur_props["units"] = v_unit
                             prop_count_for_cur += 1
                             if prop_count_for_cur % 25 == 0:
-                                preview = {**cur_props, **cand_rows[pos]}
-                                if col_projection is not None:
-                                    preview = {c: preview.get(c) for c in col_projection}
+                                preview = _merge_cand(cand_rows[pos], cur_props)
                                 if used_bytes + _rendered_mcp_row_bytes(preview) > max_response_bytes:
                                     obj_truncated = True
                                     obj_trunc_reason = (
@@ -1042,6 +1391,48 @@ _UNIT_ALIASES_TO_METERS = {
 }
 
 
+_CANONICAL_UNIT_NAMES: dict[str, str] = {
+    "m": "meters",
+    "meter": "meters",
+    "meters": "meters",
+    "metre": "meters",
+    "metres": "meters",
+    "cm": "centimeters",
+    "centimeter": "centimeters",
+    "centimeters": "centimeters",
+    "centimetre": "centimeters",
+    "centimetres": "centimeters",
+    "mm": "millimeters",
+    "millimeter": "millimeters",
+    "millimeters": "millimeters",
+    "millimetre": "millimeters",
+    "millimetres": "millimeters",
+    "km": "kilometers",
+    "kilometer": "kilometers",
+    "kilometers": "kilometers",
+    "kilometre": "kilometers",
+    "kilometres": "kilometers",
+    "ft": "feet",
+    "foot": "feet",
+    "feet": "feet",
+    "in": "inches",
+    "inch": "inches",
+    "inches": "inches",
+    "yd": "yards",
+    "yard": "yards",
+    "yards": "yards",
+    "mi": "miles",
+    "mile": "miles",
+    "miles": "miles",
+}
+
+
+def canonical_unit_name(unit: str | None) -> str:
+    """Return canonical Rhino/JSON unit spelling, failing closed if missing or unsupported."""
+    unit_to_meters(unit)
+    return _CANONICAL_UNIT_NAMES[str(unit).strip().lower()]
+
+
 def unit_to_meters(unit: str | None) -> float:
     """Resolve a required Rhino/Speckle unit name to meters; fail closed if unknown."""
     if not unit or not str(unit).strip():
@@ -1319,6 +1710,111 @@ def query_legacy_objects(
     }
 
 
+def _reconcile_sgeo_vs_eav_units(
+    sgeo_units: str | None,
+    eav_units: str | None,
+    *,
+    fallback_units: str | None = None,
+) -> str:
+    """Resolve authoritative unit for SGEO MESH: concrete SGEO header must match concrete EAV."""
+    sgeo_clean = str(sgeo_units).strip() if sgeo_units and str(sgeo_units).strip() else None
+    eav_clean = str(eav_units).strip() if eav_units and str(eav_units).strip() else None
+    if sgeo_clean and eav_clean:
+        if abs(unit_to_meters(sgeo_clean) - unit_to_meters(eav_clean)) > 1e-12:
+            raise SpeckleClientError(
+                "unit_mismatch",
+                f"SGEO mesh header units {sgeo_clean!r} conflict with EAV object units {eav_clean!r}",
+            )
+        return sgeo_clean
+    if sgeo_clean:
+        return sgeo_clean
+    if eav_clean:
+        return eav_clean
+    fb_clean = str(fallback_units).strip() if fallback_units and str(fallback_units).strip() else None
+    if fb_clean:
+        unit_to_meters(fb_clean)
+        return fb_clean
+    raise SpeckleClientError(
+        "missing_element_units",
+        "Mesh geometry has neither concrete SGEO header units nor EAV object units",
+    )
+
+
+def _merge_full_meshes(
+    meshes: Sequence[Mapping[str, Any]],
+    *,
+    eav_units: str | None,
+    fallback_units: str | None = None,
+) -> dict[str, Any]:
+    """Merge >= 1 decoded SGEO full meshes on one object into a single normalized mesh."""
+    if not meshes:
+        raise SpeckleClientError("unsupported_slice_geometry", "No SGEO meshes to merge")
+
+    resolved_units = [
+        _reconcile_sgeo_vs_eav_units(m.get("units"), eav_units, fallback_units=fallback_units)
+        for m in meshes
+    ]
+    target_unit = resolved_units[0]
+    target_m = unit_to_meters(target_unit)
+
+    has_normals = meshes[0].get("normals") is not None
+    has_uvs = meshes[0].get("uvs") is not None
+    has_colors = meshes[0].get("colors") is not None
+
+    merged_verts: list[list[float]] = []
+    merged_faces: list[list[int]] = []
+    merged_normals: list[list[float]] | None = [] if has_normals else None
+    merged_uvs: list[list[float]] | None = [] if has_uvs else None
+    merged_colors: list[int] | None = [] if has_colors else None
+
+    for idx, m in enumerate(meshes):
+        if (
+            (m.get("normals") is not None) != has_normals
+            or (m.get("uvs") is not None) != has_uvs
+            or (m.get("colors") is not None) != has_colors
+        ):
+            raise SpeckleClientError(
+                "unsupported_multi_display_object",
+                "Multi-DISPLAY meshes on a single object have mismatched attribute channels (normals/uvs/colors)",
+            )
+        v_offset = len(merged_verts)
+        verts = m.get("vertices") or []
+        faces = m.get("faces") or []
+        if v_offset + len(verts) > MAX_FULL_MESH_VERTICES:
+            raise SpeckleClientError(
+                "payload_limit_exceeded",
+                f"Merged multi-DISPLAY mesh vertex count exceeds {MAX_FULL_MESH_VERTICES}",
+            )
+        if len(merged_faces) + len(faces) > MAX_FULL_MESH_FACES:
+            raise SpeckleClientError(
+                "payload_limit_exceeded",
+                f"Merged multi-DISPLAY mesh face count exceeds {MAX_FULL_MESH_FACES}",
+            )
+        scale = unit_to_meters(resolved_units[idx]) / target_m
+        if abs(scale - 1.0) <= 1e-12:
+            merged_verts.extend([list(pt) for pt in verts])
+        else:
+            merged_verts.extend([[pt[0] * scale, pt[1] * scale, pt[2] * scale] for pt in verts])
+        for f in faces:
+            merged_faces.append([int(vi) + v_offset for vi in f])
+        if merged_normals is not None and m.get("normals") is not None:
+            merged_normals.extend([list(n) for n in m["normals"]])
+        if merged_uvs is not None and m.get("uvs") is not None:
+            merged_uvs.extend([list(uv) for uv in m["uvs"]])
+        if merged_colors is not None and m.get("colors") is not None:
+            merged_colors.extend([int(c) for c in m["colors"]])
+
+    return {
+        "kind": "mesh",
+        "vertices": merged_verts,
+        "faces": merged_faces,
+        "normals": merged_normals,
+        "uvs": merged_uvs,
+        "colors": merged_colors,
+        "units": target_unit,
+    }
+
+
 def enrich_parquet_pull_rows(
     bundle_manifest: Mapping[str, Any],
     *,
@@ -1326,10 +1822,11 @@ def enrich_parquet_pull_rows(
     rows: list[dict[str, Any]],
     timeout_seconds: float = DEFAULT_DUCKDB_TIMEOUT_SECONDS,
     max_rows: int | None = MAX_QUERY_LIMIT,
-) -> list[dict[str, Any]]:
-    """Enrich Parquet v4 `objects` rows with `nodes` + `DISPLAY_INSTANCE` relations (transform, units, elevation)."""
-    if not rows:
-        return rows
+    detail: str = "lightweight",
+    return_trusted_full: bool = False,
+) -> list[dict[str, Any]] | tuple[list[dict[str, Any]], dict[int, TrustedFullGeometry]]:
+    """Enrich Parquet v4 `objects` rows with `nodes` + `DISPLAY_INSTANCE` and geometry blobs."""
+    is_full = str(detail).strip().lower() == "full"
     shards_map: dict[str, str] = {}
     geom_shard_rel_paths: list[str] = []
     for entry in bundle_manifest.get("shards") or []:
@@ -1339,6 +1836,11 @@ def enrich_parquet_pull_rows(
             if tbl == "geometries":
                 geom_shard_rel_paths.append(path_str)
             else:
+                if tbl in shards_map:
+                    raise SpeckleClientError(
+                        "incomplete_bundle",
+                        f"Bundle manifest contains duplicate shards for singleton table {tbl!r}",
+                    )
                 shards_map[tbl] = path_str
     if not shards_map and isinstance(bundle_manifest.get("files"), Mapping):
         for k, v in bundle_manifest["files"].items():
@@ -1347,8 +1849,27 @@ def enrich_parquet_pull_rows(
                 geom_shard_rel_paths.append(str(v))
             else:
                 shards_map[tbl] = str(v)
+
+    if is_full and not geom_shard_rel_paths:
+        raise SpeckleClientError(
+            "incomplete_bundle",
+            "Bundle manifest missing geometries shard required for detail='full'",
+        )
+
+    if not rows:
+        return ([], {}) if return_trusted_full else rows
     if "nodes" not in shards_map or "relations" not in shards_map:
-        return rows
+        if is_full:
+            raise SpeckleClientError(
+                "incomplete_bundle",
+                "Bundle manifest missing nodes/relations shards required for detail='full'",
+            )
+        return (list(rows), {}) if return_trusted_full else rows
+    if is_full and "rel_types" not in shards_map:
+        raise SpeckleClientError(
+            "incomplete_bundle",
+            "Bundle manifest missing rel_types shard required for detail='full'",
+        )
 
     required_tables = ["nodes", "relations"]
     optional_tables = [t for t in ("rel_types", "node_kinds", "meta") if t in shards_map]
@@ -1425,7 +1946,12 @@ def enrich_parquet_pull_rows(
             )
         row_ids = [int(r["bundleRowId"]) for r in rows if r.get("bundleRowId") is not None]
         if not row_ids:
-            return rows
+            if is_full:
+                raise SpeckleClientError(
+                    "unsupported_slice_geometry",
+                    "Requested detail='full' rows lack bundleRowId geometry bindings",
+                )
+            return (list(rows), {}) if return_trusted_full else rows
         placeholders = ", ".join("?" for _ in row_ids)
         limit_clause = " LIMIT ?" if max_rows is not None else ""
         if "rel_types" in shard_by_table:
@@ -1433,11 +1959,12 @@ def enrich_parquet_pull_rows(
                 "WITH rels AS (SELECT rel, src, dst FROM read_parquet(?)), "
                 "rtypes AS (SELECT rel, name FROM read_parquet(?)), "
                 "nds AS (SELECT id, name, transform, units, elevation FROM read_parquet(?)) "
-                "SELECT r.src AS object_index, n.name, n.transform, n.units, n.elevation "
+                "SELECT r.src AS object_index, r.dst AS rel_dst, n.id AS dst_node_id, "
+                "n.name, n.transform, n.units, n.elevation "
                 "FROM rels r JOIN rtypes rt ON rt.rel = r.rel "
-                "JOIN nds n ON n.id = r.dst "
+                "LEFT JOIN nds n ON n.id = r.dst "
                 f"WHERE rt.name = 'DISPLAY_INSTANCE' AND r.src IN ({placeholders}) "
-                f"ORDER BY r.src, n.id{limit_clause}"
+                f"ORDER BY r.src, r.dst{limit_clause}"
             )
             params: list[Any] = [
                 shard_by_table["relations"],
@@ -1449,9 +1976,10 @@ def enrich_parquet_pull_rows(
             sql = (
                 "WITH rels AS (SELECT src, dst FROM read_parquet(?)), "
                 "nds AS (SELECT id, name, transform, units, elevation FROM read_parquet(?)) "
-                "SELECT r.src AS object_index, n.name, n.transform, n.units, n.elevation "
-                f"FROM rels r JOIN nds n ON n.id = r.dst WHERE r.src IN ({placeholders}) "
-                f"ORDER BY r.src, n.id{limit_clause}"
+                "SELECT r.src AS object_index, r.dst AS rel_dst, n.id AS dst_node_id, "
+                "n.name, n.transform, n.units, n.elevation "
+                f"FROM rels r LEFT JOIN nds n ON n.id = r.dst WHERE r.src IN ({placeholders}) "
+                f"ORDER BY r.src, r.dst{limit_clause}"
             )
             params = [shard_by_table["relations"], shard_by_table["nodes"], *row_ids]
         if max_rows is not None:
@@ -1471,10 +1999,27 @@ def enrich_parquet_pull_rows(
                 f"Parquet placement expansion exceeded max_rows limit ({int(max_rows)}); narrow filters before pulling.",
             )
         by_oid: dict[int, list[tuple[Any, Any, Any, Any]]] = {}
-        for oid, nname, ntransform, nunits, nelev in fetched_rels:
+        for oid, rel_dst, dst_node_id, nname, ntransform, nunits, nelev in fetched_rels:
+            if dst_node_id is None:
+                raise SpeckleClientError(
+                    "incomplete_bundle",
+                    f"Object {int(oid)} references dangling DISPLAY_INSTANCE placement node {rel_dst}",
+                )
             by_oid.setdefault(int(oid), []).append((nname, ntransform, nunits, nelev))
 
+        # Count total expanded instances referencing each bundleRowId for accurate pull byte budget.
+        inst_counts_by_oid: dict[int, int] = {}
+        for row in rows:
+            bid_val = row.get("bundleRowId")
+            if bid_val is None:
+                continue
+            oid_int = int(bid_val)
+            p_count = len(by_oid.get(oid_int) or [])
+            inst_counts_by_oid[oid_int] = inst_counts_by_oid.get(oid_int, 0) + max(1, p_count)
+
         geom_by_oid: dict[int, dict[str, Any]] = {}
+        full_raw_by_oid: dict[int, dict[str, Any]] = {}
+
         if geom_shard_canonical and "rel_types" in shard_by_table:
             cur_gdesc = _execute_sql(
                 conn,
@@ -1486,71 +2031,363 @@ def enrich_parquet_pull_rows(
             gcols = {str(r[0]).lower(): str(r[0]) for r in cur_gdesc.fetchall() if r}
             idx_col = gcols.get("geometryindex") or gcols.get("geometry_index")
             content_col = gcols.get("content")
+            if is_full and (not idx_col or not content_col):
+                raise SpeckleClientError(
+                    "incomplete_bundle",
+                    "Geometries shard missing geometry_index/content columns required for detail='full'",
+                )
             if idx_col and content_col:
                 q_idx = _quote_ident(idx_col)
                 q_content = _quote_ident(content_col)
+                type_col = gcols.get("type")
+                type_select_sql = (
+                    f"LOWER(TRIM(CAST({_quote_ident(type_col)} AS VARCHAR))) AS geom_type"
+                    if type_col
+                    else "NULL AS geom_type"
+                )
                 union_sql = " UNION ALL ".join(
                     f"SELECT {q_idx} AS geom_idx, {q_content} AS content FROM read_parquet(?)"
                     for _ in geom_shard_canonical
                 )
+                union_preflight_sql = " UNION ALL ".join(
+                    f"SELECT {q_idx} AS geom_idx, {q_content} AS content, {type_select_sql} FROM read_parquet(?)"
+                    for _ in geom_shard_canonical
+                )
                 geom_fetch_cap = max(len(row_ids) * 16, 2000)
-                geom_sql = (
-                    f"WITH g_all AS ({union_sql}), "
-                    "rels AS (SELECT rel, src, dst, ord FROM read_parquet(?)), "
-                    "rtypes AS (SELECT rel, name FROM read_parquet(?)) "
-                    "SELECT r.src AS object_index, rt.name AS rel_name, g_all.content "
-                    "FROM rels r "
-                    "JOIN rtypes rt ON rt.rel = r.rel "
-                    "JOIN g_all ON g_all.geom_idx = r.dst "
-                    f"WHERE rt.name IN ('DISPLAY', 'SOLID', 'CENTERLINE') AND r.src IN ({placeholders}) "
-                    "ORDER BY r.src ASC, "
-                    "CASE rt.name WHEN 'DISPLAY' THEN 0 WHEN 'CENTERLINE' THEN 1 ELSE 2 END ASC, "
-                    "r.ord ASC LIMIT ?"
-                )
-                geom_params: list[Any] = [
-                    *geom_shard_canonical,
-                    shard_by_table["relations"],
-                    shard_by_table["rel_types"],
-                    *row_ids,
-                    geom_fetch_cap + 1,
-                ]
-                cur_geom = _execute_sql(
-                    conn,
-                    geom_sql,
-                    geom_params,
-                    deadline=deadline,
-                    timeout_seconds=timeout_seconds,
-                )
-                fetched_geoms = cur_geom.fetchall()
+
+                if is_full:
+                    # Preflight SOLID, DISPLAY, and CENTERLINE edges BEFORE transferring any BLOB content!
+                    preflight_sql = (
+                        f"WITH g_all AS ({union_preflight_sql}), "
+                        "rels AS (SELECT rel, src, dst, ord FROM read_parquet(?)), "
+                        "rtypes AS (SELECT rel, name FROM read_parquet(?)) "
+                        "SELECT r.src AS object_index, rt.name AS rel_name, r.dst AS dst, "
+                        "g_all.content IS NULL AS is_missing, "
+                        "CAST(COALESCE(octet_length(g_all.content), 0) AS BIGINT) AS byte_len, "
+                        "g_all.geom_type AS geom_type "
+                        "FROM rels r "
+                        "JOIN rtypes rt ON rt.rel = r.rel "
+                        "LEFT JOIN g_all ON g_all.geom_idx = r.dst "
+                        f"WHERE rt.name IN ('DISPLAY', 'SOLID', 'CENTERLINE') AND r.src IN ({placeholders}) "
+                        "ORDER BY r.src ASC, r.ord ASC LIMIT ?"
+                    )
+                    preflight_params: list[Any] = [
+                        *geom_shard_canonical,
+                        shard_by_table["relations"],
+                        shard_by_table["rel_types"],
+                        *row_ids,
+                        geom_fetch_cap + 1,
+                    ]
+                    preflight_rows = _execute_sql(
+                        conn,
+                        preflight_sql,
+                        preflight_params,
+                        deadline=deadline,
+                        timeout_seconds=timeout_seconds,
+                    ).fetchall()
+                    if len(preflight_rows) > geom_fetch_cap:
+                        raise SpeckleClientError(
+                            "incomplete_slice_manifest",
+                            f"Parquet geometry relation count exceeded limit ({geom_fetch_cap}); narrow filters.",
+                        )
+                    by_oid_edges: dict[int, dict[str, list[tuple[Any, bool, int, str]]]] = {}
+                    for raw_oid, rel_name, raw_dst, is_missing, raw_byte_len, raw_gtype in preflight_rows:
+                        oid_int = int(raw_oid)
+                        rel_str = str(rel_name)
+                        gtype_str = str(raw_gtype).strip().lower() if raw_gtype is not None else ""
+                        by_oid_edges.setdefault(oid_int, {}).setdefault(rel_str, []).append(
+                            (raw_dst, bool(is_missing), int(raw_byte_len or 0), gtype_str)
+                        )
+
+                    total_preflight_bytes = 0
+                    wanted_geom_triples: list[tuple[int, str, int]] = []
+                    for oid_int in sorted(by_oid_edges):
+                        edges = by_oid_edges[oid_int]
+                        solids = edges.get("SOLID", [])
+                        displays = edges.get("DISPLAY", [])
+                        centerlines = edges.get("CENTERLINE", [])
+                        inst_mult = inst_counts_by_oid.get(oid_int, 1)
+
+                        if solids:
+                            for s_dst, s_miss, _, _ in solids:
+                                if s_miss:
+                                    raise SpeckleClientError(
+                                        "incomplete_bundle",
+                                        f"Object {oid_int} references dangling SOLID geometry row {s_dst}",
+                                    )
+                            if len(solids) > 1:
+                                raise SpeckleClientError(
+                                    "unsupported_multi_solid_object",
+                                    f"Object {oid_int} has multiple SOLID geometry relations",
+                                )
+                            solid_dst, _, solid_len, _ = solids[0]
+                            if solid_len > MAX_3DM_BLOB_BYTES:
+                                raise SpeckleClientError(
+                                    "payload_limit_exceeded",
+                                    f"Object {oid_int} SOLID .3dm blob ({solid_len}B) exceeds 16 MiB limit",
+                                )
+                            for d_dst, d_miss, _, _ in displays:
+                                if d_miss:
+                                    raise SpeckleClientError(
+                                        "incomplete_bundle",
+                                        f"Object {oid_int} references dangling DISPLAY geometry row {d_dst}",
+                                    )
+                            total_preflight_bytes += inst_mult * (((solid_len + 2) // 3) * 4 + 1024)
+                            if total_preflight_bytes > MAX_FULL_PULL_BYTES:
+                                raise SpeckleClientError(
+                                    "payload_limit_exceeded",
+                                    f"Estimated full pull payload bytes exceed {MAX_FULL_PULL_BYTES} byte limit before fetch",
+                                )
+                            wanted_geom_triples.append((oid_int, "SOLID", int(solid_dst)))
+                            if len(displays) == 1:
+                                d_dst, _, d_len, d_type = displays[0]
+                                if d_type in ("", "mesh"):
+                                    total_preflight_bytes += inst_mult * (d_len * 4 + 1024)
+                                    if total_preflight_bytes > MAX_FULL_PULL_BYTES:
+                                        raise SpeckleClientError(
+                                            "payload_limit_exceeded",
+                                            f"Estimated full pull payload bytes exceed {MAX_FULL_PULL_BYTES} byte limit before fetch",
+                                        )
+                                    wanted_geom_triples.append((oid_int, "DISPLAY", int(d_dst)))
+                        elif displays:
+                            for d_dst, d_miss, d_len, _ in displays:
+                                if d_miss:
+                                    raise SpeckleClientError(
+                                        "incomplete_bundle",
+                                        f"Object {oid_int} references dangling DISPLAY geometry row {d_dst}",
+                                    )
+                                total_preflight_bytes += inst_mult * (d_len * 4 + 1024)
+                                if total_preflight_bytes > MAX_FULL_PULL_BYTES:
+                                    raise SpeckleClientError(
+                                        "payload_limit_exceeded",
+                                        f"Estimated full pull payload bytes exceed {MAX_FULL_PULL_BYTES} byte limit before fetch",
+                                    )
+                                wanted_geom_triples.append((oid_int, "DISPLAY", int(d_dst)))
+                        elif centerlines:
+                            for c_dst, c_miss, _, _ in centerlines:
+                                if c_miss:
+                                    raise SpeckleClientError(
+                                        "incomplete_bundle",
+                                        f"Object {oid_int} references dangling CENTERLINE geometry row {c_dst}",
+                                    )
+                            if len(centerlines) > 1:
+                                raise SpeckleClientError(
+                                    "unsupported_multi_display_object",
+                                    f"Object {oid_int} has multiple CENTERLINE geometry relations",
+                                )
+                            c_dst, _, c_len, _ = centerlines[0]
+                            total_preflight_bytes += inst_mult * (c_len * 4 + 1024)
+                            if total_preflight_bytes > MAX_FULL_PULL_BYTES:
+                                raise SpeckleClientError(
+                                    "payload_limit_exceeded",
+                                    f"Estimated full pull payload bytes exceed {MAX_FULL_PULL_BYTES} byte limit before fetch",
+                                )
+                            wanted_geom_triples.append((oid_int, "CENTERLINE", int(c_dst)))
+
+                    if wanted_geom_triples:
+                        conn.execute(
+                            "CREATE TEMP TABLE _rook_wanted_geoms (object_index BIGINT, rel_name VARCHAR, geom_idx BIGINT)"
+                        )
+                        conn.executemany(
+                            "INSERT INTO _rook_wanted_geoms (object_index, rel_name, geom_idx) VALUES (?, ?, ?)",
+                            list(dict.fromkeys(wanted_geom_triples)),
+                        )
+                        geom_sql = (
+                            f"WITH g_all AS ({union_sql}), "
+                            "rels AS (SELECT rel, src, dst, ord FROM read_parquet(?)), "
+                            "rtypes AS (SELECT rel, name FROM read_parquet(?)) "
+                            "SELECT r.src AS object_index, rt.name AS rel_name, g_all.content "
+                            "FROM rels r "
+                            "JOIN rtypes rt ON rt.rel = r.rel "
+                            "JOIN _rook_wanted_geoms w ON w.object_index = r.src AND w.rel_name = rt.name AND w.geom_idx = r.dst "
+                            "JOIN g_all ON g_all.geom_idx = r.dst "
+                            "ORDER BY r.src ASC, "
+                            "CASE rt.name WHEN 'DISPLAY' THEN 0 WHEN 'CENTERLINE' THEN 1 ELSE 2 END ASC, "
+                            "r.ord ASC LIMIT ?"
+                        )
+                        geom_params: list[Any] = [
+                            *geom_shard_canonical,
+                            shard_by_table["relations"],
+                            shard_by_table["rel_types"],
+                            geom_fetch_cap + 1,
+                        ]
+                        cur_geom = _execute_sql(
+                            conn,
+                            geom_sql,
+                            geom_params,
+                            deadline=deadline,
+                            timeout_seconds=timeout_seconds,
+                        )
+                        fetched_geoms = cur_geom.fetchall()
+                    else:
+                        fetched_geoms = []
+                else:
+                    geom_sql = (
+                        f"WITH g_all AS ({union_sql}), "
+                        "rels AS (SELECT rel, src, dst, ord FROM read_parquet(?)), "
+                        "rtypes AS (SELECT rel, name FROM read_parquet(?)) "
+                        "SELECT r.src AS object_index, rt.name AS rel_name, g_all.content "
+                        "FROM rels r "
+                        "JOIN rtypes rt ON rt.rel = r.rel "
+                        "JOIN g_all ON g_all.geom_idx = r.dst "
+                        f"WHERE rt.name IN ('DISPLAY', 'SOLID', 'CENTERLINE') AND r.src IN ({placeholders}) "
+                        "ORDER BY r.src ASC, "
+                        "CASE rt.name WHEN 'DISPLAY' THEN 0 WHEN 'CENTERLINE' THEN 1 ELSE 2 END ASC, "
+                        "r.ord ASC LIMIT ?"
+                    )
+                    geom_params = [
+                        *geom_shard_canonical,
+                        shard_by_table["relations"],
+                        shard_by_table["rel_types"],
+                        *row_ids,
+                        geom_fetch_cap + 1,
+                    ]
+                    cur_geom = _execute_sql(
+                        conn,
+                        geom_sql,
+                        geom_params,
+                        deadline=deadline,
+                        timeout_seconds=timeout_seconds,
+                    )
+                    fetched_geoms = cur_geom.fetchall()
                 if len(fetched_geoms) > geom_fetch_cap:
                     raise SpeckleClientError(
                         "incomplete_slice_manifest",
                         f"Parquet geometry expansion exceeded limit ({geom_fetch_cap}); narrow filters before pulling.",
                     )
-                buckets_by_oid: dict[int, tuple[str, list[dict[str, Any]]]] = {}
-                for oid, rel_name, raw_content in fetched_geoms:
-                    if raw_content is None:
-                        continue
-                    oid_int = int(oid)
-                    rel_str = str(rel_name)
-                    existing_bucket = buckets_by_oid.get(oid_int)
-                    # Keep highest-priority relation kind that yields valid SGEO (`DISPLAY` > `CENTERLINE` > `SOLID`).
-                    if existing_bucket is not None and existing_bucket[0] != rel_str:
-                        continue
-                    raw_view = memoryview(raw_content)
-                    if not is_sgeo_blob(raw_view):
-                        continue
-                    decoded = decode_sgeo_to_lightweight(raw_view, verify_crc=True)
-                    if decoded is None:
-                        continue
-                    if existing_bucket is None:
-                        buckets_by_oid[oid_int] = (rel_str, [decoded])
-                    else:
-                        existing_bucket[1].append(decoded)
-                for oid_int, (_rel_str, decoded_list) in buckets_by_oid.items():
-                    merged = merge_lightweight_geometries(decoded_list)
-                    if merged is not None:
-                        geom_by_oid[oid_int] = merged
+
+                if is_full:
+                    solid_blobs: dict[int, bytes] = {}
+                    display_blobs_by_oid: dict[int, list[bytes]] = {}
+                    centerline_blobs_by_oid: dict[int, list[bytes]] = {}
+                    for oid, rel_name, raw_content in fetched_geoms:
+                        if raw_content is None:
+                            continue
+                        oid_int = int(oid)
+                        rel_str = str(rel_name)
+                        blob_bytes = bytes(raw_content)
+                        if rel_str == "SOLID":
+                            solid_blobs[oid_int] = blob_bytes
+                        elif rel_str == "DISPLAY":
+                            display_blobs_by_oid.setdefault(oid_int, []).append(blob_bytes)
+                        elif rel_str == "CENTERLINE":
+                            centerline_blobs_by_oid.setdefault(oid_int, []).append(blob_bytes)
+
+                    all_geom_oids = set(solid_blobs) | set(display_blobs_by_oid) | set(centerline_blobs_by_oid)
+                    for oid_int in all_geom_oids:
+                        if oid_int in solid_blobs:
+                            raw_dm = solid_blobs[oid_int]
+                            if len(raw_dm) > MAX_3DM_BLOB_BYTES:
+                                raise SpeckleClientError(
+                                    "payload_limit_exceeded",
+                                    f"Object {oid_int} SOLID .3dm blob exceeds 16 MiB limit",
+                                )
+                            if len(raw_dm) < 32 or not raw_dm.startswith(b"3D Geometry File Format"):
+                                raise SpeckleClientError(
+                                    "invalid_3dm_blob",
+                                    f"Object {oid_int} SOLID geometry lacks valid OpenNURBS .3dm header",
+                                )
+                            raw_displays = display_blobs_by_oid.get(oid_int, [])
+                            fb_meshes: list[dict[str, Any]] = []
+                            if len(raw_displays) == 1 and is_sgeo_blob(raw_displays[0]):
+                                try:
+                                    dec = decode_sgeo_to_full(raw_displays[0], verify_crc=True)
+                                except SgeoDecodeError as exc:
+                                    raise SpeckleClientError(exc.code, str(exc)) from exc
+                                if dec is not None and dec.get("kind") == "mesh":
+                                    fb_meshes = [dec]
+                            full_raw_by_oid[oid_int] = {
+                                "kind": "opennurbs_3dm",
+                                "dm_bytes": raw_dm,
+                                "fallback_meshes": fb_meshes,
+                            }
+                        elif oid_int in display_blobs_by_oid:
+                            raw_displays = display_blobs_by_oid[oid_int]
+                            d_items: list[dict[str, Any]] = []
+                            for dblob in raw_displays:
+                                if not is_sgeo_blob(dblob):
+                                    raise SpeckleClientError(
+                                        "unsupported_multi_display_object"
+                                        if len(raw_displays) > 1
+                                        else "unsupported_slice_geometry",
+                                        f"Object {oid_int} DISPLAY payload is not valid SGEO",
+                                    )
+                                try:
+                                    dec = decode_sgeo_to_full(dblob, verify_crc=True)
+                                except SgeoDecodeError as exc:
+                                    raise SpeckleClientError(exc.code, str(exc)) from exc
+                                if dec is None:
+                                    raise SpeckleClientError(
+                                        "unsupported_multi_display_object"
+                                        if len(raw_displays) > 1
+                                        else "unsupported_slice_geometry",
+                                        f"Object {oid_int} contains unsupported DISPLAY SGEO primitive",
+                                    )
+                                d_items.append(dec)
+                            if d_items:
+                                mesh_items = [d for d in d_items if d.get("kind") == "mesh"]
+                                if len(mesh_items) == len(d_items):
+                                    full_raw_by_oid[oid_int] = {
+                                        "kind": "mesh",
+                                        "meshes": mesh_items,
+                                    }
+                                elif len(d_items) == 1 and d_items[0].get("kind") in ("line", "polyline", "bbox"):
+                                    full_raw_by_oid[oid_int] = {
+                                        "kind": "lightweight",
+                                        "lightweight": d_items[0],
+                                    }
+                                else:
+                                    raise SpeckleClientError(
+                                        "unsupported_multi_display_object",
+                                        f"Object {oid_int} has unsupported multi-DISPLAY primitive combination",
+                                    )
+                        elif oid_int in centerline_blobs_by_oid:
+                            raw_cls = centerline_blobs_by_oid[oid_int]
+                            if len(raw_cls) != 1 or not is_sgeo_blob(raw_cls[0]):
+                                raise SpeckleClientError(
+                                    "unsupported_multi_display_object"
+                                    if len(raw_cls) > 1
+                                    else "unsupported_slice_geometry",
+                                    f"Object {oid_int} CENTERLINE payload is unsupported for detail='full'",
+                                )
+                            try:
+                                dec_cl = decode_sgeo_to_lightweight(raw_cls[0], verify_crc=True)
+                            except SgeoDecodeError as exc:
+                                raise SpeckleClientError(exc.code, str(exc)) from exc
+                            if dec_cl is None:
+                                raise SpeckleClientError(
+                                    "unsupported_slice_geometry",
+                                    f"Object {oid_int} CENTERLINE payload decoded to unsupported primitive",
+                                )
+                            full_raw_by_oid[oid_int] = {
+                                "kind": "lightweight",
+                                "lightweight": dec_cl,
+                            }
+                else:
+                    buckets_by_oid: dict[int, tuple[str, list[dict[str, Any]]]] = {}
+                    for oid, rel_name, raw_content in fetched_geoms:
+                        if raw_content is None:
+                            continue
+                        oid_int = int(oid)
+                        rel_str = str(rel_name)
+                        existing_bucket = buckets_by_oid.get(oid_int)
+                        # Keep highest-priority relation kind that yields valid SGEO (`DISPLAY` > `CENTERLINE` > `SOLID`).
+                        if existing_bucket is not None and existing_bucket[0] != rel_str:
+                            continue
+                        raw_view = memoryview(raw_content)
+                        if not is_sgeo_blob(raw_view):
+                            continue
+                        decoded = decode_sgeo_to_lightweight(raw_view, verify_crc=True)
+                        if decoded is None:
+                            continue
+                        if existing_bucket is None:
+                            buckets_by_oid[oid_int] = (rel_str, [decoded])
+                        else:
+                            existing_bucket[1].append(decoded)
+                    for oid_int, (_rel_str, decoded_list) in buckets_by_oid.items():
+                        merged = merge_lightweight_geometries(decoded_list)
+                        if merged is not None:
+                            geom_by_oid[oid_int] = merged
 
         def _row_has_explicit_geom(target: Mapping[str, Any]) -> bool:
             if {"minX", "minY", "maxX", "maxY"} <= set(target):
@@ -1563,7 +2400,7 @@ def enrich_parquet_pull_rows(
             return False
 
         def _attach_decoded_geom(target: dict[str, Any], oid_value: Any) -> None:
-            if oid_value is None or _row_has_explicit_geom(target):
+            if is_full or oid_value is None or _row_has_explicit_geom(target):
                 return
             decoded_geom = geom_by_oid.get(int(oid_value))
             if not decoded_geom:
@@ -1584,21 +2421,101 @@ def enrich_parquet_pull_rows(
             if decoded_geom.get("units"):
                 target["units"] = str(decoded_geom["units"])
 
+        def _build_trusted_entry(
+            oid_int: int,
+            *,
+            eav_units: str | None,
+            fallback_units: str | None,
+        ) -> TrustedFullGeometry | None:
+            raw_entry = full_raw_by_oid.get(oid_int)
+            if raw_entry is None:
+                return None
+            r_kind = raw_entry["kind"]
+            if r_kind == "opennurbs_3dm":
+                fb_raw = raw_entry.get("fallback_meshes") or []
+                fb_merged: dict[str, Any] | None = None
+                if fb_raw:
+                    fb_merged = _merge_full_meshes(
+                        fb_raw, eav_units=eav_units, fallback_units=fallback_units
+                    )
+                return TrustedFullGeometry(
+                    kind="opennurbs_3dm",
+                    object_index=oid_int,
+                    dm_bytes=raw_entry["dm_bytes"],
+                    fallback_display_mesh=fb_merged,
+                    source_units=eav_units,
+                    eav_units=eav_units,
+                    fallback_units=fallback_units,
+                )
+            if r_kind == "mesh":
+                merged_mesh = _merge_full_meshes(
+                    raw_entry["meshes"], eav_units=eav_units, fallback_units=fallback_units
+                )
+                return TrustedFullGeometry(
+                    kind="mesh",
+                    object_index=oid_int,
+                    mesh=merged_mesh,
+                    source_units=str(merged_mesh["units"]),
+                    eav_units=eav_units,
+                    fallback_units=fallback_units,
+                )
+            if r_kind == "lightweight":
+                lw = dict(raw_entry["lightweight"])
+                lw_units = lw.get("units")
+                if not lw_units and (eav_units or fallback_units):
+                    lw["units"] = eav_units or fallback_units
+                return TrustedFullGeometry(
+                    kind="lightweight",
+                    object_index=oid_int,
+                    lightweight=lw,
+                    source_units=str(lw.get("units") or eav_units or fallback_units or ""),
+                    eav_units=eav_units,
+                    fallback_units=fallback_units,
+                )
+            return None
+
         enriched: list[dict[str, Any]] = []
+        trusted_full_by_idx: dict[int, TrustedFullGeometry] = {}
+
+        def _append_enriched_row(
+            copy_row: dict[str, Any],
+            oid_int: int | None,
+            *,
+            eav_units: str | None,
+            fallback_units: str | None,
+        ) -> None:
+            if max_rows is not None and len(enriched) + 1 > int(max_rows):
+                raise SpeckleClientError(
+                    "incomplete_slice_manifest",
+                    f"Parquet placement expansion exceeded max_rows limit ({int(max_rows)}); narrow filters before pulling.",
+                )
+            idx_out = len(enriched)
+            enriched.append(copy_row)
+            if is_full and oid_int is not None:
+                trusted = _build_trusted_entry(
+                    oid_int, eav_units=eav_units, fallback_units=fallback_units
+                )
+                if trusted is not None:
+                    trusted_full_by_idx[idx_out] = trusted
+
         for row in rows:
             bid = row.get("bundleRowId")
-            placements = by_oid.get(int(bid)) if bid is not None else None
+            oid_int = int(bid) if bid is not None else None
+            orig_eav_units = (
+                str(row["units"]).strip() if row.get("units") and str(row["units"]).strip() else None
+            )
+            placements = by_oid.get(oid_int) if oid_int is not None else None
             if not placements:
                 copy_row = dict(row)
                 _attach_decoded_geom(copy_row, bid)
                 if default_units and not copy_row.get("units"):
                     copy_row["units"] = default_units
-                enriched.append(copy_row)
-                if max_rows is not None and len(enriched) > int(max_rows):
-                    raise SpeckleClientError(
-                        "incomplete_slice_manifest",
-                        f"Parquet placement expansion exceeded max_rows limit ({int(max_rows)}); narrow filters before pulling.",
-                    )
+                _append_enriched_row(
+                    copy_row,
+                    oid_int,
+                    eav_units=orig_eav_units,
+                    fallback_units=default_units,
+                )
                 continue
 
             total_p = len(placements)
@@ -1632,13 +2549,14 @@ def enrich_parquet_pull_rows(
                         copy_row["elevationUnits"] = placement_units
                 if default_units and not copy_row.get("units"):
                     copy_row["units"] = default_units
-                enriched.append(copy_row)
-                if max_rows is not None and len(enriched) > int(max_rows):
-                    raise SpeckleClientError(
-                        "incomplete_slice_manifest",
-                        f"Parquet placement expansion exceeded max_rows limit ({int(max_rows)}); narrow filters before pulling.",
-                    )
-        return enriched
+                _append_enriched_row(
+                    copy_row,
+                    oid_int,
+                    eav_units=orig_eav_units,
+                    fallback_units=placement_units,
+                )
+
+        return (enriched, trusted_full_by_idx) if return_trusted_full else enriched
     finally:
         deadline_timer.cancel()
         conn.close()

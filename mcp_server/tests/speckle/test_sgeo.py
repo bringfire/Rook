@@ -602,3 +602,203 @@ def test_wireframe_box_points_handles_planar_and_degenerate_boxes() -> None:
     assert len(_wireframe_box_points(_corners(0, 0, 0, 0, 5, 0))) == 2
     assert len(_wireframe_box_points(_corners(0, 0, 0, 0, 0, 5))) == 2
     assert _wireframe_box_points(_corners(1, 2, 3, 1, 2, 3)) == []
+
+
+def test_decode_sgeo_to_full_mesh_variants_and_limits() -> None:
+    from rook.speckle.sgeo import decode_sgeo_to_full
+
+    def _build_full_mesh_blob(
+        vertices: list[tuple[float, float, float]],
+        face_words: list[int],
+        *,
+        normals: list[tuple[float, float, float]] | None = None,
+        uvs: list[tuple[float, float]] | None = None,
+        colors: list[int] | None = None,
+        unit_code: int = 3,
+    ) -> bytes:
+        flags = 0
+        body = bytearray(struct.pack("<II", len(vertices), len(face_words)))
+        for x, y, z in vertices:
+            body += struct.pack("<3d", x, y, z)
+        if face_words:
+            body += struct.pack(f"<{len(face_words)}i", *face_words)
+        if normals is not None:
+            flags |= int(Flags.HAS_NORMALS)
+            _pad8(body)
+            for nx, ny, nz in normals:
+                body += struct.pack("<3d", nx, ny, nz)
+        if uvs is not None:
+            flags |= int(Flags.HAS_UVS)
+            _pad8(body)
+            for u, v in uvs:
+                body += struct.pack("<2d", u, v)
+        if colors is not None:
+            flags |= int(Flags.HAS_COLORS)
+            # Colors are unpadded int32 ARGB words immediately following preceding section.
+            body += struct.pack(f"<{len(colors)}i", *colors)
+        return _pack_sgeo(PrimitiveType.MESH, body, flags=flags, unit_code=unit_code)
+
+    # Tris (marker 3 & legacy 0) + Quads (marker 4 & legacy 1) + odd vertex count + unpadded colors
+    verts5 = [
+        (0.0, 0.0, 0.0),
+        (1.0, 0.0, 0.0),
+        (1.0, 1.0, 0.0),
+        (0.0, 1.0, 0.0),
+        (0.5, 0.5, 1.0),
+    ]
+    n5 = [(0.0, 0.0, 2.0)] * 5  # intentionally non-unit -> normalized
+    uv5 = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.5, 0.5)]
+    c5 = [-16776961, -65536, 0x7F00FF00, 0x00112233, -1]
+    blob_all = _build_full_mesh_blob(
+        verts5,
+        [3, 0, 1, 2, 0, 0, 2, 3, 4, 0, 1, 2, 3, 1, 0, 3, 4, 1],
+        normals=n5,
+        uvs=uv5,
+        colors=c5,
+        unit_code=1,
+    )
+    dec_all = decode_sgeo_to_full(blob_all)
+    assert dec_all is not None and dec_all["kind"] == "mesh"
+    assert dec_all["units"] == "mm"
+    assert dec_all["faces"] == [[0, 1, 2], [0, 2, 3], [0, 1, 2, 3], [0, 3, 4, 1]]
+    assert dec_all["normals"] == [[0.0, 0.0, 1.0]] * 5
+    assert dec_all["uvs"] == [[float(u), float(v)] for u, v in uv5]
+    assert dec_all["colors"] == c5
+
+    # Colors-only (odd 5 face_words for single quad so colors sit at 4-mod-8 unpadded offset)
+    dec_col = decode_sgeo_to_full(
+        _build_full_mesh_blob(verts5[:4], [4, 0, 1, 2, 3], colors=[10, 20, -30, 40])
+    )
+    assert dec_col is not None and dec_col["colors"] == [10, 20, -30, 40]
+    assert dec_col["faces"] == [[0, 1, 2, 3]]
+
+    # Unknown non-zero SGEO unit code 99 must fail closed with unsupported_units (whereas 0 = unspecified -> None)
+    assert decode_sgeo_header(_pack_sgeo(PrimitiveType.LINE, b"\x00" * 64, unit_code=0)).units is None
+    with pytest.raises(SgeoDecodeError, match="Unsupported SGEO unit code") as exc_unit:
+        decode_sgeo_header(_pack_sgeo(PrimitiveType.LINE, b"\x00" * 64, unit_code=99))
+    assert exc_unit.value.code == "unsupported_units"
+
+    # UV + colors without normals (odd face_word_count tests align8 before UV + unpadded colors after UV)
+    dec_uv_col = decode_sgeo_to_full(
+        _build_full_mesh_blob(
+            verts5[:3],
+            [3, 0, 1, 2],
+            uvs=[(0.1, 0.2), (0.3, 0.4), (0.5, 0.6)],
+            colors=[-1, -2, -3],
+        )
+    )
+    assert dec_uv_col is not None
+    assert dec_uv_col["uvs"] == [[0.1, 0.2], [0.3, 0.4], [0.5, 0.6]]
+    assert dec_uv_col["colors"] == [-1, -2, -3]
+
+    # Reject float32-overflowing UV
+    bad_uv = _build_full_mesh_blob(verts5[:3], [3, 0, 1, 2], uvs=[(1e40, 0.0), (0.0, 0.0), (1.0, 1.0)])
+    with pytest.raises(SgeoDecodeError, match="float32 finiteness"):
+        decode_sgeo_to_full(bad_uv)
+
+    # Reject marker 2 and >=5 n-gon faces
+    for bad_marker in (2, 5, 6):
+        ngon_words = [*([bad_marker] + list(range(bad_marker))), 3, 0, 1, 2]
+        with pytest.raises(SgeoDecodeError, match="n-gon") as exc_info:
+            decode_sgeo_to_full(_build_full_mesh_blob(verts5, ngon_words))
+        assert exc_info.value.code == "unsupported_mesh_ngon"
+
+    # Reject degenerate quad [0, 1, 2, 2]
+    with pytest.raises(SgeoDecodeError, match="duplicate vertex indices"):
+        decode_sgeo_to_full(_build_full_mesh_blob(verts5[:3], [4, 0, 1, 2, 2]))
+
+    # Live emitted face limit > 1,000,000 even while face_word_count <= 5,000,000 (1,000,001 tris = 4,000,004 words)
+    tri_pattern = [3, 0, 1, 2] * 1_000_001
+    huge_faces_blob = _build_full_mesh_blob(verts5[:3], tri_pattern)
+    with pytest.raises(SgeoDecodeError, match="1000000"):
+        decode_sgeo_to_full(huge_faces_blob)
+
+
+def test_mesh_transform_units_and_reflection_normals() -> None:
+    from rook.speckle.ref_sync import _compose_row_transform_in_units, _transform_mesh_for_doc
+
+    def _tri_normal(verts: list[list[float]], f: list[int]) -> tuple[float, float, float]:
+        ax, ay, az = (verts[f[1]][i] - verts[f[0]][i] for i in range(3))
+        bx, by, bz = (verts[f[2]][i] - verts[f[0]][i] for i in range(3))
+        nx, ny, nz = ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx
+        ln = math.sqrt(nx * nx + ny * ny + nz * nz)
+        return (nx / ln, ny / ln, nz / ln)
+
+    # Unit + composed object translation (m) + placement translation (mm) -> destination mm
+    m_comp = _compose_row_transform_in_units(
+        source_units="m",
+        obj_tf=[1, 0, 0, 0, 0, 1, 0, 2.0, 0, 0, 1, 0, 0, 0, 0, 1],
+        obj_tf_units="m",
+        place_tf=[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1000.0, 0, 0, 0, 1],
+        place_tf_units="mm",
+    )
+    mesh_base = {
+        "vertices": [[1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [1.0, 1.0, 0.0]],
+        "faces": [[0, 1, 2]],
+        "normals": [[0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0, 0.0, 1.0]],
+    }
+    t_mm = _transform_mesh_for_doc(mesh_base, source_units="m", doc_units="mm", m_geom=m_comp)
+    assert pytest.approx(t_mm["vertices"][0]) == [1000.0, 2000.0, 1000.0]
+
+    # Positive-determinant anisotropic non-uniform scale [2, 1, 0.5] + rotation:
+    # vertex normals use M^-T n (unit length) matching rotated/sheared face normal!
+    m_aniso = [
+        0.0, -1.0, 0.0, 0.0,
+        2.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.5, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ]
+    slanted = {
+        "vertices": [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 1.0]],
+        "faces": [[0, 1, 2]],
+        "normals": [[0.0, -math.sqrt(0.5), math.sqrt(0.5)]] * 3,
+    }
+    t_aniso = _transform_mesh_for_doc(slanted, source_units="m", doc_units="m", m_geom=m_aniso)
+    fn_aniso = _tri_normal(t_aniso["vertices"], t_aniso["faces"][0])
+    vn_aniso = t_aniso["normals"][0]
+    assert pytest.approx(math.sqrt(sum(c * c for c in vn_aniso)), rel=1e-9) == 1.0
+    assert sum(fn_aniso[i] * vn_aniso[i] for i in range(3)) > 0.9999
+
+    # Reflected mesh (det < 0): flips face winding AND transforms normals by M^-T -> positive alignment!
+    m_reflect = [
+        -1.0, 0.0, 0.0, 0.0,
+        0.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ]
+    side_tri = {
+        "vertices": [[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [1.0, 0.0, 1.0]],
+        "faces": [[0, 1, 2]],
+        "normals": [[1.0, 0.0, 0.0]] * 3,
+    }
+    t_ref = _transform_mesh_for_doc(side_tri, source_units="m", doc_units="m", m_geom=m_reflect)
+    assert t_ref["faces"][0] == [0, 2, 1]
+    fn_ref = _tri_normal(t_ref["vertices"], t_ref["faces"][0])
+    vn_ref = t_ref["normals"][0]
+    assert sum(fn_ref[i] * vn_ref[i] for i in range(3)) > 0.9999
+
+
+def test_cached_casa_rhino_all_meshes_audit() -> None:
+    from rook.speckle.sgeo import decode_sgeo_to_full
+
+    root = Path(r"C:\repos\Rook-speckle\knowledge\speckle\principals\2c71735bcd6409472cb0442240d18c26\cache")
+    if not root.exists():
+        pytest.skip("Cached live casa_rhino bundle not present on this machine")
+    matches = list(root.rglob("*.geometries.parquet"))
+    if not matches:
+        pytest.skip("Cached casa_rhino geometries shard not present")
+    conn = duckdb.connect(":memory:")
+    try:
+        rows = conn.execute(
+            "SELECT content FROM read_parquet(?) WHERE type = 'mesh'", [str(matches[0])]
+        ).fetchall()
+    finally:
+        conn.close()
+    assert len(rows) > 0
+    total_faces = 0
+    for (raw,) in rows:
+        dec = decode_sgeo_to_full(bytes(raw), verify_crc=True)
+        assert dec is not None and dec["kind"] == "mesh"
+        total_faces += len(dec["faces"])
+    assert len(rows) == 6469
+    assert total_faces == 330184
