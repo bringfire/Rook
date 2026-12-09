@@ -396,3 +396,36 @@ def test_numeric_between_identity_projection_unicode_cap_and_box_diff(tmp_path: 
     assert no_geom_diff["incomplete"] is True
     assert no_geom_diff["definitive"] is False
     assert "geometry_not_compared" in no_geom_diff["incompletenessReasons"]
+
+
+def test_array_legacy_bbox_rejected_and_fetchmany_errors_translated() -> None:
+    from rook.speckle.query import _fetch_bounded_rows
+
+    array_bbox_root = {
+        "id": "wall-arr",
+        "speckleType": "Objects.BuiltElements.Wall",
+        "data": {"applicationId": "w-arr", "bbox": [0, 0, 0, 1, 1, 1]},
+    }
+    with pytest.raises(SpeckleClientError) as exc_arr:
+        query_legacy_objects(
+            array_bbox_root,
+            filters=[{"op": "bbox_intersects", "min": [0, 0, 0], "max": [1, 1, 1]}],
+        )
+    assert exc_arr.value.code == "unsupported_query"
+
+    class _FailingCursor:
+        description = [("id",)]
+
+        def __init__(self, exc: Exception) -> None:
+            self._exc = exc
+
+        def fetchmany(self, _size: int):
+            raise self._exc
+
+    with pytest.raises(SpeckleClientError) as exc_sql:
+        _fetch_bounded_rows(_FailingCursor(RuntimeError("boom")), limit=10, max_bytes=1024)
+    assert exc_sql.value.code == "invalid_query"
+
+    with pytest.raises(SpeckleClientError) as exc_int:
+        _fetch_bounded_rows(_FailingCursor(RuntimeError("Interrupted!")), limit=10, max_bytes=1024)
+    assert exc_int.value.code == "query_timeout"

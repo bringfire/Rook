@@ -339,3 +339,38 @@ def test_migration_dedup_retains_new_token_regardless_of_order(tmp_path: Path) -
         assert acct.canonical_origin == "https://app.speckle.systems"
         assert acct.token == "tok-fresh-new"
         assert acct.migrated_from_origin == "https://legacy.speckle.systems"
+
+
+def test_migration_dedup_merges_movedto_origin_and_default_symmetrically(tmp_path: Path) -> None:
+    old_rec = _account_json(
+        url="https://legacy.speckle.systems",
+        user_id="uid-sym",
+        email="sym@example.com",
+        token="tok-obsolete",
+        is_default=True,
+        migration={"movedTo": "https://app.speckle.systems"},
+    )
+    new_rec = _account_json(
+        url="https://app.speckle.systems",
+        user_id="uid-sym",
+        email="sym@example.com",
+        token="tok-live",
+        is_default=False,
+        migration=None,
+    )
+
+    snapshots = []
+    for order_name, rows in (
+        ("old_then_new", [("h_old", old_rec), ("h_new", new_rec)]),
+        ("new_then_old", [("h_new", new_rec), ("h_old", old_rec)]),
+    ):
+        ud = tmp_path / order_name
+        _write_accounts_db(ud / "Speckle" / "Accounts.db", rows)
+        res = resolve_accounts(env={"SPECKLE_USERDATA_PATH": str(ud)})
+        assert len(res["accounts"]) == 1
+        snapshots.append(res["accounts"][0])
+
+    assert snapshots[0] == snapshots[1]
+    assert snapshots[0].token == "tok-live"
+    assert snapshots[0].is_default is True
+    assert snapshots[0].migrated_from_origin == "https://legacy.speckle.systems"

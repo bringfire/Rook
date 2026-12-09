@@ -184,3 +184,26 @@ def test_ancestor_junction_rejected_by_manifest_and_clear_revocation(tmp_path: P
         with pytest.raises(SpecklePathError):
             clear_revocation(storage)
         assert (outside / "secret.json").exists()
+
+
+def test_get_revocation_fails_closed_on_lstat_permission_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    storage = PrincipalStorage.for_principal(
+        canonical_origin="https://app.speckle.systems",
+        user_id="uid-perm",
+        data_root=tmp_path,
+    )
+    record_revocation(storage, project_id="p1", reason="revoked", status_code=403)
+
+    real_lstat = __import__("os").lstat
+
+    def _deny_revoked_lstat(p, *args, **kwargs):
+        if "revoked" in str(p):
+            raise PermissionError("Access denied")
+        return real_lstat(p, *args, **kwargs)
+
+    monkeypatch.setattr("rook.speckle.paths.os.lstat", _deny_revoked_lstat)
+    tomb = get_revocation(storage, project_id="p1")
+    assert tomb is not None
+    assert tomb["reason"] == "unreadable_revocation_tombstone"

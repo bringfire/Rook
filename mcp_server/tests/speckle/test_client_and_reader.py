@@ -472,3 +472,79 @@ async def test_unsupported_meta_schema_version_rejected(tmp_path: Path) -> None:
         assert exc.value.code == "unsupported_format"
     finally:
         await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_identity_checked_before_clearing_tombstone_httpcore_trace_and_bad_meta_semver(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    import httpcore._trace
+
+    caplog.set_level(logging.DEBUG)
+    storage = PrincipalStorage.for_principal(
+        canonical_origin="https://app.speckle.systems",
+        user_id="uid-bound",
+        data_root=tmp_path,
+    )
+    active_uid = "uid-wrong"
+
+    def api_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        q = body["query"]
+        if "projects(" in q:
+            return httpx.Response(200, json={"data": {"activeUser": {"id": active_uid, "projects": {"items": []}}}})
+        if "activeUser" in q:
+            return httpx.Response(200, json={"data": {"activeUser": {"id": active_uid, "email": "x@y", "name": "X"}}})
+        return httpx.Response(404)
+
+    client = SpeckleClient(
+        canonical_origin="https://app.speckle.systems",
+        token="tok-1",
+        storage=storage,
+        api_transport=httpx.MockTransport(api_handler),
+    )
+    try:
+        from rook.speckle.principals import record_revocation
+
+        record_revocation(storage, project_id=None, reason="principal_identity_mismatch", status_code=401)
+        # Wrong token user in list_projects() MUST NOT clear bound principal tombstone!
+        with pytest.raises(SpeckleClientError) as exc_wrong:
+            await client.list_projects()
+        assert exc_wrong.value.status_code == 401
+        assert get_revocation(storage) is not None
+
+        # Only matching activeUser.id clears the principal tombstone
+        active_uid = "uid-bound"
+        await client.list_projects()
+        assert get_revocation(storage) is None
+
+        # Real httpcore Trace preformats headers into record.msg at DEBUG
+        trace = httpcore._trace.Trace("http11", logging.getLogger("httpcore.http11"))
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(trace, "should_trace", True)
+            trace.return_value = (
+                200,
+                b"OK",
+                [(b"set-cookie", b"session=secretCookie456; HttpOnly"), (b"location", b"/dl.parquet?X-Amz-Signature=relSig888")],
+            )
+            trace.__exit__(None, None, None)
+        assert "secretCookie456" not in caplog.text
+        assert "relSig888" not in caplog.text
+
+        # Non-numeric meta.schema_version strings ('1.', '1.invalid') must fail with unsupported_format
+        from rook.speckle.reader import _verify_bundle_meta_schema_version
+
+        for bad_ver in ("1.", "1.invalid"):
+            bdir = storage.bundle_cache_dir("p-bad", "m1", bad_ver)
+            bdir.mkdir(parents=True, exist_ok=True)
+            meta_p = bdir / "v1.envelope.meta.parquet"
+            meta_p.write_bytes(
+                _parquet_bytes(
+                    f"CREATE TABLE t (schema_version VARCHAR, produced_by VARCHAR); INSERT INTO t VALUES ('{bad_ver}', 't')"
+                )
+            )
+            with pytest.raises(SpeckleClientError) as exc_ver:
+                _verify_bundle_meta_schema_version(meta_p, bdir)
+            assert exc_ver.value.code == "unsupported_format"
+    finally:
+        await client.aclose()

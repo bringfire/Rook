@@ -178,25 +178,30 @@ def _merge_desktop_account(
     if existing is None:
         accounts_by_key[key] = acct
         return
-    if existing.is_migrated_source and not acct.is_migrated_source:
-        # Always prefer the live migrated target record over the obsolete movedTo record.
-        merged_from = acct.migrated_from_origin or existing.migrated_from_origin
-        if merged_from != acct.migrated_from_origin:
-            acct = SpeckleAccount(
-                canonical_origin=acct.canonical_origin,
-                user_id=acct.user_id,
-                email=acct.email,
-                name=acct.name,
-                is_default=acct.is_default or existing.is_default,
-                source=acct.source,
-                token=acct.token,
-                principal_key=acct.principal_key,
+    if existing.is_migrated_source != acct.is_migrated_source:
+        # Prefer live credentials while merging migration origin & default flag symmetrically.
+        live, obsolete = (
+            (acct, existing) if existing.is_migrated_source else (existing, acct)
+        )
+        merged_from = live.migrated_from_origin or obsolete.migrated_from_origin
+        merged_default = live.is_default or obsolete.is_default
+        if (
+            merged_from != live.migrated_from_origin
+            or merged_default != live.is_default
+        ):
+            live = SpeckleAccount(
+                canonical_origin=live.canonical_origin,
+                user_id=live.user_id,
+                email=live.email,
+                name=live.name,
+                is_default=merged_default,
+                source=live.source,
+                token=live.token,
+                principal_key=live.principal_key,
                 migrated_from_origin=merged_from,
                 is_migrated_source=False,
             )
-        accounts_by_key[key] = acct
-        return
-    if not existing.is_migrated_source and acct.is_migrated_source:
+        accounts_by_key[key] = live
         return
     warnings.append(f"duplicate_account:{acct.canonical_origin}:{acct.user_id}")
 
