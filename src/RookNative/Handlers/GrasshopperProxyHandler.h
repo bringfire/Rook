@@ -130,6 +130,8 @@ void HandleCadDwgHealth(const httplib::Request& req, httplib::Response& res);
 void HandleCadOperationReceipt(const httplib::Request& req, httplib::Response& res);
 void HandleCadRecoverDwg(const httplib::Request& req, httplib::Response& res);
 void HandleCadManageXref(const httplib::Request& req, httplib::Response& res);
+void HandleCadWriteDwg(const httplib::Request& req, httplib::Response& res);
+void HandleCadEditDwg(const httplib::Request& req, httplib::Response& res);
 void HandleManagedUvPlanar(const httplib::Request& req, httplib::Response& res);
 void HandleManagedGameExportPrepare(const httplib::Request& req, httplib::Response& res);
 void ProxyManagedCompanionRequest(

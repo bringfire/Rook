@@ -77,8 +77,8 @@ def test_profile_surface_counts_are_authoritative(monkeypatch):
         "readonly": len(readonly),
         "lean": len(lean),
     } == {
-        "full": 406,
-        "full_with_deprecated": 409,
+        "full": 408,
+        "full_with_deprecated": 411,
         "readonly": 136,
         "lean": 20,
     }

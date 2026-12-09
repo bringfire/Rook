@@ -36,6 +36,12 @@ ROOKCAD_UI_SYNC_ROUTES = {
 ROOKCAD_HOST_MUTATE_ROUTES = {
     "rookcad_recover_dwg": ("/cad/recover-dwg", "POST", {"filePath": r"C:\proj\A-101.dwg", "inPlace": True}),
     "rookcad_manage_xref": ("/cad/manage-xref", "POST", {"action": "reload", "all": True}),
+    "rookcad_write_dwg": ("/cad/write-dwg", "POST", {"outputPath": r"C:\proj\out.dwg"}),
+    "rookcad_edit_dwg": (
+        "/cad/edit-dwg",
+        "POST",
+        {"filePath": r"C:\proj\A-101.dwg", "operations": [{"op": "erase", "handle": "1A4F"}]},
+    ),
 }
 
 ROOKCAD_ALL_ROUTES = {**ROOKCAD_READONLY_ROUTES, **ROOKCAD_UI_SYNC_ROUTES, **ROOKCAD_HOST_MUTATE_ROUTES}
@@ -107,10 +113,20 @@ async def test_rookcad_direct_meta_and_agent_dispatch(name, spec):
 
     with patch.object(server, "call_rhino", new_callable=AsyncMock) as mock:
         mock.return_value = {"success": True, "data": {"ok": True}}
+        await server.call_tool(name, {**call_args, "port": 9950})
+        assert _normalize_call_rhino_args(mock.call_args) == (endpoint, method, payload_arg, 9950)
+
+    with patch.object(server, "call_rhino", new_callable=AsyncMock) as mock:
+        mock.return_value = {"success": True, "data": {"ok": True}}
         res = await server.call_tool("rook_tools_call", {"name": name, "arguments": call_args})
         payload = json.loads(res[0].text)
         assert payload == {"ok": True}
         assert _normalize_call_rhino_args(mock.call_args) == (endpoint, method, payload_arg, None)
+
+    with patch.object(server, "call_rhino", new_callable=AsyncMock) as mock:
+        mock.return_value = {"success": True, "data": {"ok": True}}
+        await server.call_tool("rook_tools_call", {"name": name, "arguments": {**call_args, "port": 9950}})
+        assert _normalize_call_rhino_args(mock.call_args) == (endpoint, method, payload_arg, 9950)
 
     with patch.object(tool_dispatcher, "call_rhino", new_callable=AsyncMock) as mock:
         mock.return_value = {"success": True, "data": {"ok": True}}
@@ -283,7 +299,7 @@ def test_readonly_cad_timeout_remains_retryable_request_timeout(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("endpoint", ["/cad/recover-dwg", "/cad/manage-xref"])
+@pytest.mark.parametrize("endpoint", ["/cad/recover-dwg", "/cad/manage-xref", "/cad/write-dwg", "/cad/edit-dwg"])
 @pytest.mark.parametrize(
     "response_kwargs",
     [
@@ -329,4 +345,117 @@ async def test_mutating_cad_decode_or_json_errors_return_indeterminate_not_retry
     assert data["code"] == "rook_native_mutation_timeout_indeterminate"
     assert data["retryable"] is False
     assert data["outcome"] == "indeterminate"
+    assert data["operationId"] == "op-decode-1"
     assert "rookcad_operation_receipt" in data["next_action"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["/cad/recover-dwg", "/cad/manage-xref", "/cad/write-dwg", "/cad/edit-dwg"])
+async def test_mutating_cad_injects_operation_id_and_enforces_envelope_and_id_guards(monkeypatch, endpoint):
+    import httpx
+    from rook import bridge
+
+    sent_payloads = []
+    next_response_factory = {"fn": None}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        sent_payloads.append(body)
+        return httpx.Response(status_code=200, json=next_response_factory["fn"](body))
+
+    real_native_client = bridge.native_client
+    monkeypatch.setattr(
+        bridge,
+        "native_client",
+        lambda **kwargs: real_native_client(transport=httpx.MockTransport(handler), **kwargs),
+    )
+    monkeypatch.setattr(
+        bridge,
+        "select_rhino_instance",
+        lambda **kwargs: {
+            "host": "127.0.0.1",
+            "port": 9950,
+            "processId": 7101,
+            "pluginType": "native",
+            "session": "s1",
+        },
+    )
+    monkeypatch.setattr(bridge, "discover_instances", lambda: [
+        {"host": "127.0.0.1", "port": 9950, "processId": 7101, "pluginType": "native", "session": "s1"},
+    ])
+    monkeypatch.setattr(bridge, "_is_pid_alive", lambda pid: True)
+
+    # 1. Valid committed response receives injected rook-cad-* operationId.
+    next_response_factory["fn"] = lambda body: {
+        "success": True,
+        "data": {"operationId": body["operationId"], "commitState": "committed"},
+    }
+    res_ok = await bridge.call_rhino(endpoint, method="POST", data={"x": 1})
+    assert res_ok["success"] is True
+    injected_id = sent_payloads[-1]["operationId"]
+    assert injected_id.startswith("rook-cad-")
+
+    # 2. Allowlisted pre-dispatch ID-less error stays determinate.
+    next_response_factory["fn"] = lambda _body: {
+        "success": False,
+        "data": {"errorCode": "host_read_only", "outcome": "not_started"},
+    }
+    res_pre = await bridge.call_rhino(endpoint, method="POST", data={})
+    assert res_pre["success"] is False
+    assert res_pre["data"]["errorCode"] == "host_read_only"
+
+    # 3. Malformed, null-data, ID-mismatch, ID-less internal_error, and ID-less response_too_large -> indeterminate!
+    bad_bodies = [
+        {"success": True, "data": None},
+        {},
+        {"success": True, "data": {"operationId": "wrong-id", "commitState": "committed"}},
+        {"success": False, "data": {"errorCode": "internal_error"}},
+        {"success": False, "data": {"errorCode": "response_too_large"}},
+    ]
+    for bad in bad_bodies:
+        next_response_factory["fn"] = lambda _body, b=bad: b
+        res_bad = await bridge.call_rhino(endpoint, method="POST", data={"operationId": "op-guard-test"})
+        assert res_bad["success"] is False
+        assert res_bad["data"]["code"] == "rook_native_mutation_timeout_indeterminate"
+        assert res_bad["data"]["outcome"] == "indeterminate"
+        assert res_bad["data"]["retryable"] is False
+        assert res_bad["data"]["operationId"] == "op-guard-test"
+
+    # 4. Native rookcad_unavailable and managed not_rhino_inside_autocad pre-dispatch ID-less errors stay determinate.
+    for pre_code in ("rookcad_unavailable", "not_rhino_inside_autocad"):
+        next_response_factory["fn"] = lambda _body, code=pre_code: {
+            "success": False,
+            "data": {"errorCode": code, "outcome": "not_started"},
+        }
+        res_unavail = await bridge.call_rhino(endpoint, method="POST", data={})
+        assert res_unavail["success"] is False
+        assert res_unavail["data"]["errorCode"] == pre_code
+
+    # 5. Explicit JSON null for operationId in an error response is rejected as indeterminate.
+    next_response_factory["fn"] = lambda _body: {
+        "success": False,
+        "data": {"errorCode": "invalid_request", "outcome": "not_started", "operationId": None},
+    }
+    res_null_opid = await bridge.call_rhino(endpoint, method="POST", data={"operationId": "op-null-test"})
+    assert res_null_opid["success"] is False
+    assert res_null_opid["data"]["code"] == "rook_native_mutation_timeout_indeterminate"
+
+    # 6. Explicit malformed operationIds (None, "", whitespace-padded, invalid chars, 123) are forwarded verbatim
+    #    and only accept determinate pre-dispatch rejections (forged success=True becomes indeterminate).
+    for malformed in (None, "", " bad ", "op/1", "a b", 123):
+        next_response_factory["fn"] = lambda _body: {
+            "success": False,
+            "data": {"errorCode": "invalid_request", "outcome": "not_started"},
+        }
+        res_mal = await bridge.call_rhino(endpoint, method="POST", data={"operationId": malformed})
+        assert sent_payloads[-1]["operationId"] == malformed
+        assert res_mal["success"] is False
+        assert res_mal["data"]["errorCode"] == "invalid_request"
+
+        next_response_factory["fn"] = lambda _body: {
+            "success": True,
+            "data": {"commitState": "committed"},
+        }
+        res_forged = await bridge.call_rhino(endpoint, method="POST", data={"operationId": malformed})
+        assert res_forged["success"] is False
+        assert res_forged["data"]["code"] == "rook_native_mutation_timeout_indeterminate"

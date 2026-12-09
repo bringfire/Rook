@@ -452,6 +452,8 @@ BRIDGE_ROUTES: Dict[str, Tuple[str, str]] = {
     "rookcad_operation_receipt":  ("/cad/operation-receipt", "POST"),
     "rookcad_recover_dwg":        ("/cad/recover-dwg", "POST"),
     "rookcad_manage_xref":        ("/cad/manage-xref", "POST"),
+    "rookcad_write_dwg":          ("/cad/write-dwg", "POST"),
+    "rookcad_edit_dwg":           ("/cad/edit-dwg", "POST"),
 
     # --- Vision Video (PR-V4) ---
     # Body-only / no-param tools live here. Path-param tools

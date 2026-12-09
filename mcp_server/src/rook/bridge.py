@@ -14,6 +14,8 @@ import ctypes
 import json
 import logging
 import os
+import re
+import secrets
 import socket
 import tempfile
 from contextlib import contextmanager
@@ -863,7 +865,50 @@ _BRIDGE_ERROR_POLICY: dict[str, tuple[bool, str]] = {
     ),
 }
 
-_MUTATING_CAD_ROUTES = frozenset({"/cad/recover-dwg", "/cad/manage-xref"})
+_MUTATING_CAD_ROUTES = frozenset({
+    "/cad/recover-dwg",
+    "/cad/manage-xref",
+    "/cad/write-dwg",
+    "/cad/edit-dwg",
+})
+
+_VALID_CAD_OPERATION_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+_MUTATING_CAD_PRE_DISPATCH_ERROR_CODES = frozenset({
+    "invalid_request",
+    "invalid_path_policy",
+    "host_read_only",
+    "same_file_requires_in_place",
+    "cad_unavailable",
+    "rookcad_unavailable",
+    "not_rhino_inside_autocad",
+    "autocad_not_connected",
+    "autocad_operation_timeout",
+})
+
+
+def _validate_mutating_cad_response(result: Any, sent_operation_id: str) -> bool:
+    if not isinstance(result, dict):
+        return False
+    success = result.get("success")
+    data = result.get("data")
+    if not isinstance(success, bool) or not isinstance(data, dict):
+        return False
+    if success:
+        return (
+            data.get("operationId") == sent_operation_id
+            and data.get("commitState") == "committed"
+        )
+    err_code = data.get("errorCode")
+    if not isinstance(err_code, str) or not err_code:
+        return False
+    if "operationId" in data:
+        resp_op_id = data["operationId"]
+        return isinstance(resp_op_id, str) and bool(resp_op_id) and resp_op_id == sent_operation_id
+    return (
+        err_code in _MUTATING_CAD_PRE_DISPATCH_ERROR_CODES
+        and data.get("outcome") in (None, "not_started")
+    )
 
 
 def _assemble_bridge_error(
@@ -889,6 +934,8 @@ def _assemble_bridge_error(
     }
     if code == "rook_native_mutation_timeout_indeterminate":
         data["outcome"] = "indeterminate"
+        if target.get("operationId"):
+            data["operationId"] = target["operationId"]
     if liveness is not None:
         data["liveness"] = liveness
     if reason:
@@ -1293,6 +1340,29 @@ async def call_rhino(
         "endpoint": endpoint,
         "method": method,
     }
+    sent_operation_id: str | None = None
+    malformed_explicit_op_id = False
+    outbound_data = data
+    if _normalize_endpoint(endpoint) in _MUTATING_CAD_ROUTES:
+        outbound_payload = dict(data) if isinstance(data, Mapping) else {}
+        if "operationId" not in outbound_payload:
+            sent_operation_id = f"rook-cad-{secrets.token_hex(8)}"
+            outbound_payload["operationId"] = sent_operation_id
+        else:
+            raw_op_id = outbound_payload.get("operationId")
+            if (
+                isinstance(raw_op_id, str)
+                and bool(_VALID_CAD_OPERATION_ID_RE.match(raw_op_id))
+            ):
+                sent_operation_id = raw_op_id
+            else:
+                # Preserve malformed explicit operationId (null, blank, padded, overlength, non-string)
+                # verbatim so repeats never mint fresh random IDs and only pre-dispatch rejections pass.
+                sent_operation_id = None
+                malformed_explicit_op_id = True
+        outbound_data = outbound_payload
+        target["operationId"] = sent_operation_id
+
     url = f"http://{target['host']}:{target['port']}{endpoint}"
 
     async with native_client(timeout=timeout or TIMEOUT) as client:
@@ -1340,9 +1410,33 @@ async def call_rhino(
                     headers={"Content-Type": "application/json"} if data else None,
                 )
             else:
-                response = await client.post(url, json=data)
+                response = await client.post(url, json=outbound_data)
 
             result = response.json()
+            if malformed_explicit_op_id:
+                is_valid_pre_dispatch_rejection = (
+                    isinstance(result, dict)
+                    and result.get("success") is False
+                    and isinstance(result.get("data"), dict)
+                    and result["data"].get("errorCode") in _MUTATING_CAD_PRE_DISPATCH_ERROR_CODES
+                    and result["data"].get("outcome") in (None, "not_started")
+                )
+                if not is_valid_pre_dispatch_rejection:
+                    liveness = _resolve_target_liveness(target)
+                    return _assemble_bridge_error(
+                        "rook_native_mutation_timeout_indeterminate",
+                        target,
+                        liveness=liveness if liveness.get("state") in ("dead", "unreachable") else None,
+                        reason="tool_call",
+                    )
+            elif sent_operation_id is not None and not _validate_mutating_cad_response(result, sent_operation_id):
+                liveness = _resolve_target_liveness(target)
+                return _assemble_bridge_error(
+                    "rook_native_mutation_timeout_indeterminate",
+                    target,
+                    liveness=liveness if liveness.get("state") in ("dead", "unreachable") else None,
+                    reason="tool_call",
+                )
             return result
         except httpx.RequestError as exc:
             # Transport-level failure (connect / timeout / network) — diagnose it.

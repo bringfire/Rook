@@ -284,11 +284,12 @@ namespace RookCad.AutoCad
 
                 var policy = response.ErrorCode.GetErrorPolicy();
                 var boundedMessage = TruncateReceiptText(response.Message, 1024) ?? string.Empty;
+                var boundedDetails = BoundReceiptDetails(response.Data);
                 var boundedResponse = CadApiResponse.Fail(
                     response.ErrorCode,
                     boundedMessage,
                     response.HttpStatus,
-                    details: null,
+                    details: boundedDetails,
                     retryable: response.Retryable ?? policy.Retryable,
                     outcome: outcome,
                     operationId: response.OperationId ?? entry.OperationId,
@@ -408,10 +409,54 @@ namespace RookCad.AutoCad
                         ? (found.CachedResponse.RecommendedNextStep ?? policy.RecommendedNextStep)
                         : found.CachedResponse?.RecommendedNextStep,
                     AutocadErrorStatus = found.CachedResponse?.AutocadErrorStatus,
+                    Details = found.CachedResponse?.Success == false
+                        ? found.CachedResponse.Data
+                        : null,
                     SurvivingPaths = found.CachedResponse?.SurvivingPaths,
                     ResultData = found.CachedResponse?.Data,
                 });
             }
+        }
+
+        private static object? BoundReceiptDetails(object? details)
+        {
+            if (details == null)
+            {
+                return null;
+            }
+
+            try
+            {
+                var json = JsonSerializer.Serialize(details, FingerprintJsonOptions);
+                if (Encoding.UTF8.GetByteCount(json) <= 2048)
+                {
+                    return details;
+                }
+
+                using var doc = JsonDocument.Parse(json);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                {
+                    var trimmed = new Dictionary<string, object?>();
+                    foreach (var key in new[] { "operationIndex", "op", "handle", "targetErrorCode" })
+                    {
+                        if (doc.RootElement.TryGetProperty(key, out var val))
+                        {
+                            trimmed[key] = JsonSerializer.Deserialize<object>(val.GetRawText(), FingerprintJsonOptions);
+                        }
+                    }
+
+                    if (trimmed.Count > 0)
+                    {
+                        return trimmed;
+                    }
+                }
+            }
+            catch
+            {
+                // Best-effort details bounding.
+            }
+
+            return new Dictionary<string, object?> { ["truncated"] = true };
         }
 
         private void TouchCompletedLocked(Entry entry)

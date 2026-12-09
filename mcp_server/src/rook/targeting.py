@@ -552,6 +552,7 @@ _ALL_KNOWN_TOOLS = {
     "rookcad_capture",
     "rookcad_clear_selection",
     "rookcad_dwg_health",
+    "rookcad_edit_dwg",
     "rookcad_entity_info",
     "rookcad_manage_xref",
     "rookcad_operation_receipt",
@@ -559,6 +560,7 @@ _ALL_KNOWN_TOOLS = {
     "rookcad_recover_dwg",
     "rookcad_select_entities",
     "rookcad_status",
+    "rookcad_write_dwg",
     "rookcad_xrefs",
     "rookcad_zoom",
     "road_intersection_candidates",
@@ -782,6 +784,8 @@ _ROOKCAD_UI_SYNC_MUTATE_TOOLS = {
 _ROOKCAD_HOST_MUTATE_TOOLS = {
     "rookcad_recover_dwg",
     "rookcad_manage_xref",
+    "rookcad_write_dwg",
+    "rookcad_edit_dwg",
 }
 
 _RHINO_MUTATE_TOOLS = (

@@ -1,4 +1,6 @@
+using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json;
 using Rook.Cad;
 using Rook.Handlers;
@@ -193,6 +195,42 @@ namespace Rook.Tests.Handlers
                     AffectedCount = 1,
                     ReturnedCount = 1,
                 });
+
+            public CadWriteDwgRequest? LastWriteDwgRequest { get; private set; }
+            public CadEditDwgRequest? LastEditDwgRequest { get; private set; }
+
+            public CadApiResponse WriteDwg(CadDiagnosticContext diagnostics, CadWriteDwgRequest request)
+            {
+                LastWriteDwgRequest = request;
+                return CadApiResponse.Ok(new CadWriteDwgResponse
+                {
+                    HostSessionId = "fake-session",
+                    OperationId = request.OperationId ?? "fake-op",
+                    CommitState = "committed",
+                    Mode = string.IsNullOrEmpty(request.OutputPath) ? "multi_file_by_layer" : "single_file",
+                    RhinoDocumentSerialNumber = request.DocumentSerialNumber ?? 1,
+                    TargetVersion = request.TargetVersion,
+                    TargetUnits = request.TargetUnits ?? "millimeters",
+                    TotalExportedFiles = 1,
+                    FilesReturnedCount = 1,
+                });
+            }
+
+            public CadApiResponse EditDwg(CadDiagnosticContext diagnostics, CadEditDwgRequest request)
+            {
+                LastEditDwgRequest = request;
+                return CadApiResponse.Ok(new CadEditDwgResponse
+                {
+                    HostSessionId = "fake-session",
+                    OperationId = request.OperationId ?? "fake-op",
+                    CommitState = "committed",
+                    Mode = request.EffectiveInPlace ? "in_place" : "copy",
+                    FilePath = request.FilePath,
+                    OutputPath = request.OutputPath ?? request.FilePath,
+                    AppliedCount = request.Operations.Count,
+                    ReturnedCount = request.Operations.Count,
+                });
+            }
         }
 
         [Fact]
@@ -501,6 +539,8 @@ namespace Rook.Tests.Handlers
         [Theory]
         [InlineData("{\"op\":\"recover_dwg\",\"filePath\":\"C:\\\\proj\\\\a.dwg\",\"inPlace\":true}", "POST /cad/recover-dwg", "recover_dwg")]
         [InlineData("{\"op\":\"manage_xref\",\"action\":\"reload\",\"all\":true}", "POST /cad/manage-xref", "manage_xref")]
+        [InlineData("{\"op\":\"write_dwg\",\"outputPath\":\"C:\\\\proj\\\\out.dwg\"}", "POST /cad/write-dwg", "write_dwg")]
+        [InlineData("{\"op\":\"edit_dwg\",\"filePath\":\"C:\\\\proj\\\\a.dwg\",\"operations\":[{\"op\":\"erase\",\"handle\":\"1A\"}]}", "POST /cad/edit-dwg", "edit_dwg")]
         public void Slice3MutatingOps_BlockedInReadOnlyMode_EmitDiagnosticAndProjectDataFields(
             string payload,
             string expectedRoute,
@@ -598,6 +638,8 @@ namespace Rook.Tests.Handlers
                     $"Destination '{request.OutputPath}' resolves to source '{request.FilePath}'.",
                     400);
             public CadApiResponse ManageXref(CadDiagnosticContext diagnostics, CadManageXrefRequest request) => inner.ManageXref(diagnostics, request);
+            public CadApiResponse WriteDwg(CadDiagnosticContext diagnostics, CadWriteDwgRequest request) => inner.WriteDwg(diagnostics, request);
+            public CadApiResponse EditDwg(CadDiagnosticContext diagnostics, CadEditDwgRequest request) => inner.EditDwg(diagnostics, request);
 
             public CadApiResponse OperationReceipt(CadDiagnosticContext diagnostics, CadOperationReceiptRequest request)
             {
@@ -687,6 +729,8 @@ namespace Rook.Tests.Handlers
             public CadApiResponse OperationReceipt(CadDiagnosticContext diagnostics, CadOperationReceiptRequest request) => inner.OperationReceipt(diagnostics, request);
             public CadApiResponse RecoverDwg(CadDiagnosticContext diagnostics, CadRecoverDwgRequest request) => inner.RecoverDwg(diagnostics, request);
             public CadApiResponse ManageXref(CadDiagnosticContext diagnostics, CadManageXrefRequest request) => inner.ManageXref(diagnostics, request);
+            public CadApiResponse WriteDwg(CadDiagnosticContext diagnostics, CadWriteDwgRequest request) => inner.WriteDwg(diagnostics, request);
+            public CadApiResponse EditDwg(CadDiagnosticContext diagnostics, CadEditDwgRequest request) => inner.EditDwg(diagnostics, request);
 
             public CadApiResponse DwgHealth(CadDiagnosticContext diagnostics, CadDwgHealthRequest request)
             {
@@ -786,21 +830,83 @@ namespace Rook.Tests.Handlers
 
             public CadApiResponse OperationReceipt(CadDiagnosticContext diagnostics, CadOperationReceiptRequest request)
             {
+                if (string.Equals(request.OperationId, "op-huge-committed-receipt", StringComparison.Ordinal))
+                {
+                    var huge = new string('W', 4096);
+                    var bigWarn = Enumerable.Range(0, 250).Select(_ => huge).ToList();
+                    return CadApiResponse.Ok(new CadOperationReceiptResponse
+                    {
+                        HostSessionId = "sess-1",
+                        OperationId = "op-huge-committed-receipt",
+                        Op = "write_dwg",
+                        State = "committed",
+                        Outcome = "committed",
+                        Retryable = false,
+                        HttpStatus = 200,
+                        Message = "Done",
+                        ResultData = new CadWriteDwgResponse
+                        {
+                            HostSessionId = "sess-1",
+                            OperationId = "op-huge-committed-receipt",
+                            CommitState = "committed",
+                            Mode = "multi_file_by_layer",
+                            TargetVersion = new string('V', 900 * 1024),
+                            TotalExportedFiles = 12,
+                            TotalExportedEntities = 345,
+                            Warnings = bigWarn,
+                        },
+                    });
+                }
+
                 return CadApiResponse.Ok(new CadOperationReceiptResponse
                 {
                     HostSessionId = "sess-1",
                     OperationId = request.OperationId ?? "op-huge-receipt",
-                    Op = "recover_dwg",
+                    Op = "edit_dwg",
                     State = "failed",
-                    Outcome = "indeterminate",
+                    Outcome = "not_committed",
                     Retryable = false,
-                    HttpStatus = 500,
-                    ErrorCode = "partial_publication",
+                    HttpStatus = 422,
+                    ErrorCode = "edit_operation_failed",
                     Message = new string('R', 900 * 1024),
-                    RecommendedNextStep = "Inspect survivingPaths immediately.",
+                    Details = new { operationIndex = 2, op = "set_layer", handle = "2B", targetErrorCode = "layer_locked" },
+                    RecommendedNextStep = "Fix failing operation and retry.",
                     SurvivingPaths = new { dest = "present" },
                 });
             }
+
+            public CadApiResponse WriteDwg(CadDiagnosticContext diagnostics, CadWriteDwgRequest request)
+            {
+                var huge = new string('E', 4096);
+                var files = Enumerable.Range(0, 300).Select(i => new CadWriteDwgFileResult
+                {
+                    ParentLayer = $"L{i}",
+                    OutputPath = $@"C:\p\L{i}_{new string('F', 3000)}.dwg",
+                    ExportedEntityCount = 1,
+                }).ToList();
+                return CadApiResponse.Ok(new CadWriteDwgResponse
+                {
+                    HostSessionId = "sess-1",
+                    OperationId = request.OperationId ?? "op-huge-write",
+                    CommitState = "committed",
+                    Mode = "multi_file_by_layer",
+                    TotalExportedFiles = 300,
+                    FilesReturnedCount = 300,
+                    Files = files,
+                    Warnings = new[] { huge },
+                });
+            }
+
+            public CadApiResponse EditDwg(CadDiagnosticContext diagnostics, CadEditDwgRequest request) =>
+                CadApiResponse.Fail(
+                    CadErrorCode.EditOperationFailed,
+                    new string('Q', 900 * 1024),
+                    422,
+                    details: new { operationIndex = 2, op = "move_vertex", handle = "3F", targetErrorCode = "hatch_association_broken" },
+                    retryable: false,
+                    outcome: "not_committed",
+                    operationId: request.OperationId ?? "op-huge-edit",
+                    hostSessionId: "sess-1");
         }
 
         [Fact]
@@ -842,18 +948,109 @@ namespace Rook.Tests.Handlers
             Assert.Equal("present", failDoc.RootElement.GetProperty("survivingPaths").GetProperty("dest").GetString());
             Assert.True(failDoc.RootElement.GetProperty("envelopeTruncated").GetBoolean());
 
-            // 2. Receipt response with 900 KiB scalar message remains Success=true & readable under 768 KiB.
+            // 2. Receipt response with 900 KiB scalar message preserves Details and survivingPaths under 768 KiB.
             var receiptResp = handler.Dispatch("{\"op\":\"operation_receipt\",\"operationId\":\"op-huge-receipt\"}");
             Assert.True(receiptResp.Success);
             Assert.Equal(200, receiptResp.HttpStatus);
             var receiptBytes = System.Text.Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(new { success = receiptResp.Success, data = receiptResp.Data }));
             Assert.True(receiptBytes <= CadHandler.MaxBridgeEnvelopeBytes);
             using var receiptDoc = JsonDocument.Parse(JsonSerializer.Serialize(receiptResp.Data));
-            Assert.Equal("partial_publication", receiptDoc.RootElement.GetProperty("errorCode").GetString());
-            Assert.Equal("indeterminate", receiptDoc.RootElement.GetProperty("outcome").GetString());
+            Assert.Equal("edit_operation_failed", receiptDoc.RootElement.GetProperty("errorCode").GetString());
+            Assert.Equal("not_committed", receiptDoc.RootElement.GetProperty("outcome").GetString());
             Assert.Equal("op-huge-receipt", receiptDoc.RootElement.GetProperty("operationId").GetString());
             Assert.Equal("present", receiptDoc.RootElement.GetProperty("survivingPaths").GetProperty("dest").GetString());
+            Assert.Equal(2, receiptDoc.RootElement.GetProperty("details").GetProperty("operationIndex").GetInt32());
             Assert.True(receiptDoc.RootElement.GetProperty("envelopeTruncated").GetBoolean());
+        }
+
+        [Fact]
+        public void Slice4aOps_EnforceDocumentBindingVerifyGateAndEditTruthTable()
+        {
+            var fake = new FakeCadRuntime();
+            var handler = new CadHandler(
+                rhinoInsideProvider: () => true,
+                hostWriteAllowedProvider: () => true,
+                runtimeProvider: () => fake,
+                moduleActivator: _ => { });
+
+            // 1. documentSerialNumber forwarded for write_dwg; valid serial stripped (panel-lock safe) & invalid serial rejected on edit_dwg
+            var wDoc = handler.Dispatch("{\"op\":\"write_dwg\",\"outputPath\":\"C:\\\\p\\\\a.dwg\",\"documentSerialNumber\":42}");
+            Assert.Equal(200, wDoc.HttpStatus);
+            Assert.Equal((uint)42, fake.LastWriteDwgRequest!.DocumentSerialNumber);
+            Assert.Equal(200, handler.Dispatch("{\"op\":\"edit_dwg\",\"filePath\":\"C:\\\\p\\\\a.dwg\",\"documentSerialNumber\":42,\"operations\":[{\"op\":\"erase\",\"handle\":\"1A\"}]}").HttpStatus);
+            Assert.Equal(400, handler.Dispatch("{\"op\":\"edit_dwg\",\"filePath\":\"C:\\\\p\\\\a.dwg\",\"documentSerialNumber\":0,\"operations\":[{\"op\":\"erase\",\"handle\":\"1A\"}]}").HttpStatus);
+
+            // 2. verifyAfterWrite=false strictly rejected on BOTH write_dwg and edit_dwg
+            Assert.Equal(400, handler.Dispatch("{\"op\":\"write_dwg\",\"outputPath\":\"C:\\\\p\\\\a.dwg\",\"verifyAfterWrite\":false}").HttpStatus);
+            Assert.Equal(400, handler.Dispatch("{\"op\":\"edit_dwg\",\"filePath\":\"C:\\\\p\\\\a.dwg\",\"verifyAfterWrite\":false,\"operations\":[{\"op\":\"erase\",\"handle\":\"1A\"}]}").HttpStatus);
+
+            // 3. edit_dwg 6-row inPlace x outputPath truth table
+            Assert.Equal(200, handler.Dispatch("{\"op\":\"edit_dwg\",\"filePath\":\"C:\\\\p\\\\a.dwg\",\"operations\":[{\"op\":\"erase\",\"handle\":\"1A\"}]}").HttpStatus);
+            Assert.True(fake.LastEditDwgRequest!.EffectiveInPlace);
+            Assert.True(fake.LastEditDwgRequest.ReloadReferencingXrefs);
+
+            Assert.Equal(200, handler.Dispatch("{\"op\":\"edit_dwg\",\"filePath\":\"C:\\\\p\\\\a.dwg\",\"inPlace\":true,\"operations\":[{\"op\":\"erase\",\"handle\":\"1A\"}]}").HttpStatus);
+            Assert.True(fake.LastEditDwgRequest.EffectiveInPlace);
+            Assert.True(fake.LastEditDwgRequest.ReloadReferencingXrefs);
+
+            Assert.Equal(400, handler.Dispatch("{\"op\":\"edit_dwg\",\"filePath\":\"C:\\\\p\\\\a.dwg\",\"inPlace\":true,\"outputPath\":\"C:\\\\p\\\\b.dwg\",\"operations\":[{\"op\":\"erase\",\"handle\":\"1A\"}]}").HttpStatus);
+            Assert.Equal(400, handler.Dispatch("{\"op\":\"edit_dwg\",\"filePath\":\"C:\\\\p\\\\a.dwg\",\"inPlace\":false,\"operations\":[{\"op\":\"erase\",\"handle\":\"1A\"}]}").HttpStatus);
+
+            Assert.Equal(200, handler.Dispatch("{\"op\":\"edit_dwg\",\"filePath\":\"C:\\\\p\\\\a.dwg\",\"outputPath\":\"C:\\\\p\\\\b.dwg\",\"operations\":[{\"op\":\"erase\",\"handle\":\"1A\"}]}").HttpStatus);
+            Assert.False(fake.LastEditDwgRequest.EffectiveInPlace);
+            Assert.False(fake.LastEditDwgRequest.ReloadReferencingXrefs);
+
+            Assert.Equal(200, handler.Dispatch("{\"op\":\"edit_dwg\",\"filePath\":\"C:\\\\p\\\\a.dwg\",\"inPlace\":false,\"outputPath\":\"C:\\\\p\\\\b.dwg\",\"operations\":[{\"op\":\"erase\",\"handle\":\"1A\"}]}").HttpStatus);
+            Assert.False(fake.LastEditDwgRequest.EffectiveInPlace);
+            Assert.False(fake.LastEditDwgRequest.ReloadReferencingXrefs);
+        }
+
+        [Fact]
+        public void Slice4aOversizedCommittedAndEditErrors_PreserveTotalsAndDetailsUnder768KiB()
+        {
+            var handler = new CadHandler(
+                rhinoInsideProvider: () => true,
+                hostWriteAllowedProvider: () => true,
+                runtimeProvider: () => new LargeSlice2AndScalarReceiptRuntime(),
+                moduleActivator: _ => { });
+
+            // 1. Oversized edit_dwg failure retains details across direct failure
+            var editFail = handler.Dispatch("{\"op\":\"edit_dwg\",\"filePath\":\"C:\\\\p\\\\a.dwg\",\"operations\":[{\"op\":\"erase\",\"handle\":\"3F\"}],\"operationId\":\"op-huge-edit\"}");
+            Assert.False(editFail.Success);
+            Assert.Equal(422, editFail.HttpStatus);
+            using (var doc = JsonDocument.Parse(JsonSerializer.Serialize(editFail.Data)))
+            {
+                Assert.Equal("edit_operation_failed", doc.RootElement.GetProperty("errorCode").GetString());
+                Assert.Equal(2, doc.RootElement.GetProperty("details").GetProperty("operationIndex").GetInt32());
+                Assert.Equal("hatch_association_broken", doc.RootElement.GetProperty("details").GetProperty("targetErrorCode").GetString());
+                Assert.True(doc.RootElement.GetProperty("envelopeTruncated").GetBoolean());
+            }
+
+            // 2. Oversized committed write_dwg response preserves committed 200 + true totals + envelopeTruncated
+            var writeOk = handler.Dispatch("{\"op\":\"write_dwg\",\"outputDir\":\"C:\\\\p\",\"operationId\":\"op-huge-write\"}");
+            Assert.True(writeOk.Success);
+            Assert.Equal(200, writeOk.HttpStatus);
+            var writeBytes = System.Text.Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(new { success = writeOk.Success, data = writeOk.Data }));
+            Assert.True(writeBytes <= CadHandler.MaxBridgeEnvelopeBytes);
+            using (var doc = JsonDocument.Parse(JsonSerializer.Serialize(writeOk.Data)))
+            {
+                Assert.Equal("committed", doc.RootElement.GetProperty("commitState").GetString());
+                Assert.Equal(300, doc.RootElement.GetProperty("totalExportedFiles").GetInt32());
+            }
+
+            // 3. Oversized committed operation_receipt preserves compact committed summary totals
+            var committedReceipt = handler.Dispatch("{\"op\":\"operation_receipt\",\"operationId\":\"op-huge-committed-receipt\"}");
+            Assert.True(committedReceipt.Success);
+            var recBytes = System.Text.Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(new { success = committedReceipt.Success, data = committedReceipt.Data }));
+            Assert.True(recBytes <= CadHandler.MaxBridgeEnvelopeBytes);
+            using (var doc = JsonDocument.Parse(JsonSerializer.Serialize(committedReceipt.Data)))
+            {
+                var rd = doc.RootElement.GetProperty("resultData");
+                Assert.Equal("committed", rd.GetProperty("commitState").GetString());
+                Assert.Equal(12, rd.GetProperty("totalExportedFiles").GetInt32());
+                Assert.True(rd.GetProperty("truncated").GetBoolean());
+                Assert.True(doc.RootElement.GetProperty("envelopeTruncated").GetBoolean());
+            }
         }
 
         [Fact]
@@ -906,6 +1103,22 @@ namespace Rook.Tests.Handlers
 
             using var diagDoc = JsonDocument.Parse(JsonSerializer.Serialize(resp.Diagnostic));
             Assert.Equal(expectedNext, diagDoc.RootElement.GetProperty("recommendedNextStep").GetString());
+        }
+
+        [Fact]
+        public void EditDwg_ExplicitNullInPlace_IsRejectedWith400InvalidRequest()
+        {
+            var handler = new CadHandler(
+                rhinoInsideProvider: () => true,
+                hostWriteAllowedProvider: () => true,
+                runtimeProvider: () => new FakeCadRuntime(),
+                moduleActivator: _ => { });
+
+            var resp = handler.Dispatch("{\"op\":\"edit_dwg\",\"filePath\":\"C:\\\\p\\\\a.dwg\",\"inPlace\":null,\"operations\":[{\"op\":\"erase\",\"handle\":\"1A\"}]}");
+            Assert.False(resp.Success);
+            Assert.Equal(400, resp.HttpStatus);
+            using var doc = JsonDocument.Parse(JsonSerializer.Serialize(resp.Data));
+            Assert.Equal("invalid_request", doc.RootElement.GetProperty("errorCode").GetString());
         }
     }
 }

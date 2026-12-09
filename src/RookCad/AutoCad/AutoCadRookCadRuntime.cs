@@ -14,6 +14,8 @@ namespace RookCad.AutoCad
         private readonly AutoCadDwgHealthService dwgHealthService;
         private readonly AutoCadDwgRecoveryService dwgRecoveryService;
         private readonly AutoCadXrefMutationService xrefMutationService;
+        private readonly AutoCadDwgWriterService dwgWriterService;
+        private readonly AutoCadDwgEditService dwgEditService;
 
         public AutoCadRookCadRuntime()
         {
@@ -27,6 +29,8 @@ namespace RookCad.AutoCad
             dwgHealthService = new AutoCadDwgHealthService(dispatcher);
             dwgRecoveryService = new AutoCadDwgRecoveryService(dispatcher, receiptStore);
             xrefMutationService = new AutoCadXrefMutationService(dispatcher, receiptStore);
+            dwgWriterService = new AutoCadDwgWriterService(dispatcher, receiptStore);
+            dwgEditService = new AutoCadDwgEditService(dispatcher, receiptStore);
         }
 
         public CadStatusResponse Status(CadDiagnosticContext diagnostics) =>
@@ -67,5 +71,11 @@ namespace RookCad.AutoCad
 
         public CadApiResponse ManageXref(CadDiagnosticContext diagnostics, CadManageXrefRequest request) =>
             xrefMutationService.ManageXref(request);
+
+        public CadApiResponse WriteDwg(CadDiagnosticContext diagnostics, CadWriteDwgRequest request) =>
+            dwgWriterService.WriteDwg(request);
+
+        public CadApiResponse EditDwg(CadDiagnosticContext diagnostics, CadEditDwgRequest request) =>
+            dwgEditService.EditDwg(request);
     }
 }
