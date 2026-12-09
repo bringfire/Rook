@@ -366,6 +366,7 @@ namespace Rook.Gh2
                     var createdIds = new Dictionary<string, string>(StringComparer.Ordinal);
                     var rollbacks = new List<SysAction>();
                     var al = new ActionList();
+                    var preservedBindingDeltas = new List<PreservedNullBindingUndoDelta>();
 
                     var scopeExited = false;
                     var scopeMutated = false;
@@ -674,7 +675,7 @@ namespace Rook.Gh2
                                 }
 
                                 default:
-                                    ExecuteSlice2EditOp(doc, opItem, kind, createdByTemp, createdIds, rollbacks, al);
+                                    ExecuteSlice2EditOp(doc, opItem, kind, createdByTemp, createdIds, rollbacks, al, preservedBindingDeltas);
                                     break;
                             }
                         }
@@ -729,6 +730,15 @@ namespace Rook.Gh2
                     {
                         var postBatchOrder = doc.Objects.Forwards.Select(o => o.InstanceId).ToList();
                         _runtime.RecordBatchCanvasOrders(doc, lastNode, preBatchOrder, postBatchOrder);
+                        if (preservedBindingDeltas.Count > 0)
+                        {
+                            _runtime.RecordPreservedNullBindingDeltas(doc, lastNode, preservedBindingDeltas);
+                        }
+                    }
+                    if (opElements.Count > 0)
+                    {
+                        SyncPreservedNullBindingsToDocumentCustomValuesOnUiThread(doc);
+                        RebuildBoundRhinoGuidIndexOnUiThread(doc);
                     }
                     var undoMerged = opElements.Count > 0 && _runtime.WasRecordMerged(doc, lastRecord);
                     scopeExited = true;

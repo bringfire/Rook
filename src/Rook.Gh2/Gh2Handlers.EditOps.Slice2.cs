@@ -409,7 +409,8 @@ namespace Rook.Gh2
             Dictionary<string, IDocumentObject> createdByTemp,
             Dictionary<string, string> createdIds,
             List<SysAction> rollbacks,
-            ActionList al)
+            ActionList al,
+            List<PreservedNullBindingUndoDelta> preservedBindingDeltas)
         {
             if (kind is "create_group" or "update_group" or "remove_group")
             {
@@ -583,14 +584,10 @@ namespace Rook.Gh2
                         targetParam.Expire();
                     });
                     al.Add(new PersistentDataAction(targetParam, Guid.NewGuid()));
-                    if (priorPreserved.Count > 0)
-                    {
-                        al.Add(new PreservedNullBindingUndoAction(
-                            doc.Identity,
-                            targetParam.InstanceId,
-                            priorPreserved,
-                            new Dictionary<(string PathStr, int LeafIndex), (object Meta, Guid RhinoId)>()));
-                    }
+                    preservedBindingDeltas.Add(new PreservedNullBindingUndoDelta(
+                        targetParam.InstanceId,
+                        priorPreserved,
+                        new Dictionary<(string PathStr, int LeafIndex), (object Meta, Guid RhinoId)>()));
 
                     if (mode == "clear")
                     {

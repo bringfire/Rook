@@ -524,7 +524,7 @@ namespace Rook.Gh2
             }
         }
 
-        public static List<PersistedNullRhinoBinding> ExportForDocument(Guid rootDocId)
+        public static List<PersistedNullRhinoBinding> ExportForDocument(Guid rootDocId, IReadOnlySet<Guid>? activeParamIds = null)
         {
             if (rootDocId == Guid.Empty)
             {
@@ -535,7 +535,8 @@ namespace Rook.Gh2
                 var result = new List<PersistedNullRhinoBinding>();
                 foreach (var kv in ByDocParam)
                 {
-                    if (kv.Key.RootDocId != rootDocId)
+                    if (kv.Key.RootDocId != rootDocId ||
+                        (activeParamIds != null && !activeParamIds.Contains(kv.Key.ParamId)))
                     {
                         continue;
                     }
@@ -559,9 +560,9 @@ namespace Rook.Gh2
             }
         }
 
-        public static string? SerializeDocumentBindings(Guid rootDocId)
+        public static string? SerializeDocumentBindings(Guid rootDocId, IReadOnlySet<Guid>? activeParamIds = null)
         {
-            var list = ExportForDocument(rootDocId);
+            var list = ExportForDocument(rootDocId, activeParamIds);
             return list.Count == 0 ? null : Gh2Json.Serialize(list);
         }
 

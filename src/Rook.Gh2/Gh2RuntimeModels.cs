@@ -66,6 +66,23 @@ namespace Rook.Gh2
         }
     }
 
+    public sealed class PreservedNullBindingUndoDelta
+    {
+        public Guid ParamId { get; }
+        public Dictionary<(string PathStr, int LeafIndex), (object Meta, Guid RhinoId)> BeforeEntries { get; set; }
+        public Dictionary<(string PathStr, int LeafIndex), (object Meta, Guid RhinoId)> AfterEntries { get; set; }
+
+        public PreservedNullBindingUndoDelta(
+            Guid paramId,
+            Dictionary<(string PathStr, int LeafIndex), (object Meta, Guid RhinoId)> beforeEntries,
+            Dictionary<(string PathStr, int LeafIndex), (object Meta, Guid RhinoId)> afterEntries)
+        {
+            ParamId = paramId;
+            BeforeEntries = beforeEntries;
+            AfterEntries = afterEntries;
+        }
+    }
+
     public sealed class TrackedDocRecord
     {
         public Guid Identity { get; }
@@ -88,6 +105,8 @@ namespace Rook.Gh2
         public Dictionary<Guid, int> LastKnownCanvasIndices { get; } = new();
         public Dictionary<Grasshopper2.Undo.Record, (List<Guid> PreOrder, List<Guid> PostOrder)> RecordCanvasOrders { get; } = new();
         public Queue<Grasshopper2.Undo.Record> RecordCanvasOrderKeys { get; } = new();
+        public Dictionary<Grasshopper2.Undo.Record, List<PreservedNullBindingUndoDelta>> RecordPreservedNullBindingDeltas { get; } = new(ReferenceEqualityComparer.Instance);
+        public Queue<Grasshopper2.Undo.Record> RecordPreservedNullBindingDeltaKeys { get; } = new();
         public Grasshopper2.Undo.Node? LastUndoCursor { get; set; }
         public bool RepairingReplaceOrder { get; set; }
         public bool ReferencesReconciled { get; set; }

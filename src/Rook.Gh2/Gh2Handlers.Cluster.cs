@@ -198,6 +198,8 @@ namespace Rook.Gh2
                                 .ToList();
                             var memberCount = cluster.InnerDocument?.Objects.Count ?? 0;
 
+                            SyncPreservedNullBindingsToDocumentCustomValuesOnUiThread(doc);
+                            RebuildBoundRhinoGuidIndexOnUiThread(doc);
                             scopeExited = true;
                             var nextEpoch = _runtime.ExitRookMutationScope(doc, lease, mutated: true);
                             return new ClusterOpUiResult(
@@ -312,6 +314,8 @@ namespace Rook.Gh2
                                 .Select(o => o.InstanceId.ToString("D"))
                                 .ToList();
 
+                            SyncPreservedNullBindingsToDocumentCustomValuesOnUiThread(doc);
+                            RebuildBoundRhinoGuidIndexOnUiThread(doc);
                             scopeExited = true;
                             var nextEpoch = _runtime.ExitRookMutationScope(doc, lease, mutated: true);
                             return new ClusterOpUiResult(

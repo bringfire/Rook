@@ -1811,6 +1811,11 @@ namespace Rook.Gh2.Tests
                 var jsonA = Gh2PreservedNullBindingStore.SerializeDocumentBindings(docA);
                 Assert.NotNull(jsonA);
                 Assert.Contains(rhinoA.ToString("D"), jsonA, StringComparison.OrdinalIgnoreCase);
+
+                var filteredJsonA = Gh2PreservedNullBindingStore.SerializeDocumentBindings(docA, activeIds);
+                Assert.NotNull(filteredJsonA);
+                Assert.Contains(rhinoA.ToString("D"), filteredJsonA, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain(rhinoInactive.ToString("D"), filteredJsonA, StringComparison.OrdinalIgnoreCase);
             }
             finally
             {

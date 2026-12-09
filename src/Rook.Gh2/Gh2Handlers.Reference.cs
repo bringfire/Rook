@@ -201,6 +201,7 @@ namespace Rook.Gh2
                     // Phase 2: Atomic ActionList + compensating rollback + Undo commit
                     var preFingerprint = CaptureGraphFingerprint(doc);
                     var preBatchOrder = doc.Objects.Forwards.Select(o => o.InstanceId).ToList();
+                    var priorPreserved = Gh2PreservedNullBindingStore.GetEntriesSnapshot(doc.Identity, targetParam.InstanceId);
                     var rollbacks = new List<SysAction>();
                     var al = new ActionList();
                     var scopeExited = false;
@@ -238,7 +239,6 @@ namespace Rook.Gh2
                             }
 
                             var priorData = targetParam.PersistentDataWeak;
-                            var priorPreserved = Gh2PreservedNullBindingStore.GetEntriesSnapshot(doc.Identity, targetParam.InstanceId);
                             rollbacks.Add(() =>
                             {
                                 targetParam.PersistentDataWeak = priorData;
@@ -249,14 +249,6 @@ namespace Rook.Gh2
                             });
 
                             al.Add(new PersistentDataAction(targetParam, Guid.NewGuid()));
-                            if (priorPreserved.Count > 0)
-                            {
-                                al.Add(new PreservedNullBindingUndoAction(
-                                    doc.Identity,
-                                    targetParam.InstanceId,
-                                    priorPreserved,
-                                    new Dictionary<(string PathStr, int LeafIndex), (object Meta, Guid RhinoId)>()));
-                            }
                             if (action == "clear")
                             {
                                 targetParam.PersistentDataWeak = null;
@@ -300,6 +292,16 @@ namespace Rook.Gh2
                         {
                             var postBatchOrder = doc.Objects.Forwards.Select(o => o.InstanceId).ToList();
                             _runtime.RecordBatchCanvasOrders(doc, lastNode, preBatchOrder, postBatchOrder);
+                            _runtime.RecordPreservedNullBindingDeltas(
+                                doc,
+                                lastNode,
+                                new[]
+                                {
+                                    new PreservedNullBindingUndoDelta(
+                                        targetParam.InstanceId,
+                                        priorPreserved,
+                                        new Dictionary<(string PathStr, int LeafIndex), (object Meta, Guid RhinoId)>()),
+                                });
                         }
 
                         scopeExited = true;
@@ -739,7 +741,10 @@ namespace Rook.Gh2
         internal static void SyncPreservedNullBindingsToDocumentCustomValuesOnUiThread(Document rootDoc)
         {
             var key = Gh2PreservedNullBindingStore.PreservedNullBindingsCustomValueKey;
-            var json = Gh2PreservedNullBindingStore.SerializeDocumentBindings(rootDoc.Identity);
+            var paramMap = new Dictionary<Guid, AbstractParameter>();
+            CollectDocParameters(rootDoc, paramMap);
+            var activeParamIds = new HashSet<Guid>(paramMap.Keys);
+            var json = Gh2PreservedNullBindingStore.SerializeDocumentBindings(rootDoc.Identity, activeParamIds);
             if (json == null)
             {
                 if (rootDoc.CustomValues.IsDefined(key))
@@ -850,6 +855,16 @@ namespace Rook.Gh2
         internal static int ReconcileAllReferencedParametersOnUiThread(Document doc, RhinoDoc? rdoc)
         {
             RestorePreservedNullBindingsFromDocumentCustomValuesOnUiThread(doc);
+            var refreshed = rdoc != null
+                ? RefreshReferencedParametersInternal(doc, doc, rdoc, replacedRhinoGuid: null, replacementRhinoObj: null)
+                : 0;
+            SyncPreservedNullBindingsToDocumentCustomValuesOnUiThread(doc);
+            RebuildBoundRhinoGuidIndexOnUiThread(doc);
+            return refreshed;
+        }
+
+        internal static int ReconcileAfterUndoRedoOnUiThread(Document doc, RhinoDoc? rdoc)
+        {
             var refreshed = rdoc != null
                 ? RefreshReferencedParametersInternal(doc, doc, rdoc, replacedRhinoGuid: null, replacementRhinoObj: null)
                 : 0;
@@ -1138,7 +1153,10 @@ namespace Rook.Gh2
                         freshGeom != null)
                     {
                         leaves.Add((freshGeom, md));
-                        anyLeafUpdated = true;
+                        if (!ReferencedGeometryEquals(existingVal, freshGeom))
+                        {
+                            anyLeafUpdated = true;
+                        }
                     }
                     else
                     {
@@ -1181,6 +1199,23 @@ namespace Rook.Gh2
             SyncPreservedNullBindingsToDocumentCustomValuesOnUiThread(rootDoc);
             param.Expire();
             return true;
+        }
+
+        private static bool ReferencedGeometryEquals(object? existingVal, object? freshGeom)
+        {
+            if (existingVal == null || freshGeom == null)
+            {
+                return existingVal == null && freshGeom == null;
+            }
+            if (ReferenceEquals(existingVal, freshGeom))
+            {
+                return true;
+            }
+            if (existingVal is GeometryBase eg && freshGeom is GeometryBase fg)
+            {
+                return GeometryBase.GeometryEquals(eg, fg);
+            }
+            return existingVal.Equals(freshGeom);
         }
 
         private static bool TreeContainsRhinoGuid(ITree tree, Guid rhinoGuid)
@@ -1260,47 +1295,6 @@ namespace Rook.Gh2
             else
             {
                 param.PersistentDataWeak = tree;
-            }
-        }
-
-        private sealed class PreservedNullBindingUndoAction : Grasshopper2.Undo.Action
-        {
-            private readonly Guid _rootDocId;
-            private readonly Guid _paramId;
-            private readonly Dictionary<(string PathStr, int LeafIndex), (object Meta, Guid RhinoId)> _beforeEntries;
-            private readonly Dictionary<(string PathStr, int LeafIndex), (object Meta, Guid RhinoId)> _afterEntries;
-
-            public PreservedNullBindingUndoAction(
-                Guid rootDocId,
-                Guid paramId,
-                Dictionary<(string PathStr, int LeafIndex), (object Meta, Guid RhinoId)> beforeEntries,
-                Dictionary<(string PathStr, int LeafIndex), (object Meta, Guid RhinoId)> afterEntries)
-                : base(Grasshopper2.Undo.Effects.None)
-            {
-                _rootDocId = rootDocId;
-                _paramId = paramId;
-                _beforeEntries = new Dictionary<(string PathStr, int LeafIndex), (object Meta, Guid RhinoId)>(beforeEntries);
-                _afterEntries = new Dictionary<(string PathStr, int LeafIndex), (object Meta, Guid RhinoId)>(afterEntries);
-            }
-
-            protected override void PerformUndoInternal(Document doc)
-            {
-                var targetDocId = doc?.Identity ?? _rootDocId;
-                Gh2PreservedNullBindingStore.Set(targetDocId, _paramId, _beforeEntries);
-                if (doc != null)
-                {
-                    SyncPreservedNullBindingsToDocumentCustomValuesOnUiThread(doc);
-                }
-            }
-
-            protected override void PerformRedoInternal(Document doc)
-            {
-                var targetDocId = doc?.Identity ?? _rootDocId;
-                Gh2PreservedNullBindingStore.Set(targetDocId, _paramId, _afterEntries);
-                if (doc != null)
-                {
-                    SyncPreservedNullBindingsToDocumentCustomValuesOnUiThread(doc);
-                }
             }
         }
     }

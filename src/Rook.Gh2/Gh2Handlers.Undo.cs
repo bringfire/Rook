@@ -161,7 +161,11 @@ namespace Rook.Gh2
                             }
                         }
                         var postDepth = doc.Undo.CentralUndoSequence.Count();
-                        RebuildBoundRhinoGuidIndexOnUiThread(doc);
+                        if (targetNode.Record != null)
+                        {
+                            _runtime.ApplyPreservedNullBindingDeltas(doc, new[] { targetNode.Record }, isUndo: direction == "undo");
+                        }
+                        ReconcileAfterUndoRedoOnUiThread(doc, RhinoDoc.ActiveDoc);
                         scopeExited = true;
                         var newEpoch = _runtime.ExitRookMutationScope(doc, undoLease, mutated: true);
                         if (unknownMixedOrder)
