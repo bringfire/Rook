@@ -177,6 +177,7 @@ async def call_rhino(
     port: int | None = None,
     process_id: int | None = None,
     timeout: httpx.Timeout | float | None = None,
+    verified_instance: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Project service-owned GH custody into bridge requests."""
     context = current_gh_dispatch_context()
@@ -191,6 +192,7 @@ async def call_rhino(
         port=port,
         process_id=process_id,
         timeout=timeout,
+        verified_instance=verified_instance,
     )
     if context is not None and endpoint.startswith("/gh/"):
         result = observe_gh_document_id(result)
@@ -4210,6 +4212,41 @@ async def _execute_chirp_create(
         )
 
 
+async def _dispatch_gh2_live(
+    endpoint: str,
+    method: str,
+    arguments: dict[str, Any],
+    *,
+    port: int | None = None,
+) -> dict[str, Any]:
+    """Host-gate and forward live Grasshopper 2 requests to Rhino 9+ /gh2/* endpoints."""
+    from .bridge import preflight_gh2_target
+
+    err_result, host_gen, selected_port, selected_instance = preflight_gh2_target(endpoint=endpoint, port=port)
+    if err_result is not None:
+        return err_result
+
+    payload = dict(arguments) if arguments else {}
+    if host_gen and "host_generation_id" not in payload:
+        payload["host_generation_id"] = host_gen
+
+    timeout_ms = payload.get("timeout_ms")
+    if isinstance(timeout_ms, (int, float)) and not isinstance(timeout_ms, bool):
+        clamped_ms = min(105_000.0, max(100.0, float(timeout_ms)))
+        http_timeout: float = max(30.0, clamped_ms / 1000.0 + 15.0)
+    else:
+        http_timeout = 45.0
+
+    return await call_rhino(
+        endpoint,
+        method,
+        payload,
+        port=selected_port,
+        timeout=http_timeout,
+        verified_instance=selected_instance,
+    )
+
+
 async def _call_tool_dispatch_with_gh_context(
     name: str,
     arguments: dict[str, Any],
@@ -6058,6 +6095,45 @@ async def _call_tool_dispatch(name: str, arguments: dict[str, Any]) -> dict[str,
             except Exception as e:
                 result = {"success": False, "data": f"Knowledge reload failed: {str(e)}"}
 
+        case "gh2_status":
+            result = await _dispatch_gh2_live("/gh2/status", "POST", arguments, port=port)
+
+        case "gh2_document":
+            result = await _dispatch_gh2_live("/gh2/document", "POST", arguments, port=port)
+
+        case "gh2_library":
+            result = await _dispatch_gh2_live("/gh2/library", "POST", arguments, port=port)
+
+        case "gh2_snapshot":
+            result = await _dispatch_gh2_live("/gh2/snapshot", "POST", arguments, port=port)
+
+        case "gh2_inspect_output":
+            result = await _dispatch_gh2_live("/gh2/inspect-output", "POST", arguments, port=port)
+
+        case "gh2_errors":
+            result = await _dispatch_gh2_live("/gh2/errors", "POST", arguments, port=port)
+
+        case "gh2_edit":
+            result = await _dispatch_gh2_live("/gh2/edit", "POST", arguments, port=port)
+
+        case "gh2_undo":
+            result = await _dispatch_gh2_live("/gh2/undo", "POST", arguments, port=port)
+
+        case "gh2_create_script":
+            result = await _dispatch_gh2_live("/gh2/create-script", "POST", arguments, port=port)
+
+        case "gh2_update_script":
+            result = await _dispatch_gh2_live("/gh2/update-script", "POST", arguments, port=port)
+
+        case "gh2_bake":
+            result = await _dispatch_gh2_live("/gh2/bake", "POST", arguments, port=port)
+
+        case "gh2_reference":
+            result = await _dispatch_gh2_live("/gh2/reference", "POST", arguments, port=port)
+
+        case "gh2_cluster":
+            result = await _dispatch_gh2_live("/gh2/cluster", "POST", arguments, port=port)
+
         case "gh2_project_scan":
             from rook.gh2_index import scan_project
             allowed_keys = {"project_root", "project_id", "force_reindex", "max_files", "storage_root"}
@@ -6073,7 +6149,8 @@ async def _call_tool_dispatch(name: str, arguments: dict[str, Any]) -> dict[str,
                 }
             else:
                 try:
-                    scan_res = scan_project(
+                    scan_res = await asyncio.to_thread(
+                        scan_project,
                         project_root=arguments.get("project_root", ""),
                         project_id=arguments.get("project_id"),
                         storage_root=arguments.get("storage_root"),
@@ -6105,7 +6182,8 @@ async def _call_tool_dispatch(name: str, arguments: dict[str, Any]) -> dict[str,
                 }
             else:
                 try:
-                    q_res = query_project(
+                    q_res = await asyncio.to_thread(
+                        query_project,
                         query=arguments.get("query", ""),
                         project_root=arguments.get("project_root"),
                         project_id=arguments.get("project_id"),

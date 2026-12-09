@@ -30,6 +30,7 @@ namespace Rook
         private bool _isRhinoInside = false;
         private int _startupRunInProgress = 0;
         private int _bridgeRetryCount = 0;
+        private int _gh2RetryCount = 0;
         private DateTime _nextBridgeRetryUtc = DateTime.MinValue;
         private bool _documentOpening = false;
         private bool _documentOpenInitialViewReady = false;
@@ -38,6 +39,7 @@ namespace Rook
         private bool _deferredLocalStartupComplete = false;
         private bool _startupComplete = false;
         private bool _bridgeRegistered = false;
+        private bool _gh2BridgeRegistered = false;
         private bool _panelsRegistered = false;
         private bool _statusNeedsRefresh = false;
         private DateTimeOffset _onLoadUtc = DateTimeOffset.MinValue;
@@ -475,15 +477,30 @@ namespace Rook
                 return false;
             }
 
-            var nativeBridgeRegistered = NativeGhBridgeRegistrar.TryRegister();
+            var nativeBridgeRegistered = _bridgeRegistered || NativeGhBridgeRegistrar.TryRegister();
             lock (_statusWriteLock)
             {
                 _bridgeRegistered = nativeBridgeRegistered;
             }
-            TraceStartup($"Deferred startup bridgeRegistered={nativeBridgeRegistered} bridgeRetryCount={_bridgeRetryCount}");
-            if (!nativeBridgeRegistered)
+            if (nativeBridgeRegistered && NativeGh2BridgeLoader.IsHostSupported() && !_gh2BridgeRegistered)
             {
-                _bridgeRetryCount++;
+                _gh2BridgeRegistered = NativeGh2BridgeLoader.TryRegister();
+                if (!_gh2BridgeRegistered)
+                {
+                    _gh2RetryCount++;
+                }
+            }
+            var gh2Pending = nativeBridgeRegistered &&
+                NativeGh2BridgeLoader.IsHostSupported() &&
+                !_gh2BridgeRegistered &&
+                _gh2RetryCount < BridgeRetryLimit;
+            TraceStartup($"Deferred startup bridgeRegistered={nativeBridgeRegistered} gh2Registered={_gh2BridgeRegistered} bridgeRetryCount={_bridgeRetryCount} gh2RetryCount={_gh2RetryCount}");
+            if (!nativeBridgeRegistered || gh2Pending)
+            {
+                if (!nativeBridgeRegistered)
+                {
+                    _bridgeRetryCount++;
+                }
                 _nextBridgeRetryUtc = nowUtc + BridgeRetryInterval;
                 if (_bridgeRetryCount >= BridgeRetryLimit)
                 {
@@ -600,6 +617,15 @@ namespace Rook
             // (e.g., ABI-bridge cleanup throws) MUST NOT skip chat
             // shutdown, video dispose, or base.OnShutdown — those are
             // independent contracts that all need to fire.
+            try
+            {
+                NativeGh2BridgeLoader.ClearRegistration();
+            }
+            catch (Exception ex)
+            {
+                TraceStartup($"Native GH2 bridge clear failed: {ex.GetType().Name}: {ex.Message}");
+            }
+
             try
             {
                 if (_bridgeRegistered)

@@ -417,6 +417,12 @@ namespace Rook.Gh2.Reader.Tests
                 "work_limit_exceeded", "the file exceeds the limit expanded_objects of 5");
             AssertCause(Ghz.Inspect(file, TestLimits.With("expanded_bytes", bytes + innerBytes - 1)),
                 "work_limit_exceeded", "the file exceeds the limit expanded_bytes of " + (bytes + innerBytes - 1));
+            // M1: combined expanded_work overload caps nodes + elements + items + objects inside the reader.
+            long expWork = Count(json, "\"expanded\":{", "nodes") + Count(json, "\"expanded\":{", "elements") +
+                           Count(json, "\"expanded\":{", "items") + Count(json, "\"expanded\":{", "objects");
+            Ghz.AssertRead(Rook.Gh2.Reader.GhzReader.Inspect(new System.IO.MemoryStream(file), Ghz.Table, TestLimits.Default, expWork));
+            AssertCause(Rook.Gh2.Reader.GhzReader.Inspect(new System.IO.MemoryStream(file), Ghz.Table, TestLimits.Default, expWork - 1),
+                "work_limit_exceeded", "the file exceeds the limit expanded_work of " + (expWork - 1));
             // The tree form does not judge work.
             Ghz.AssertRead(Ghz.Tree(file, TestLimits.With("total_work", 0)));
         }
@@ -572,6 +578,81 @@ namespace Rook.Gh2.Reader.Tests
             var entries3 = Ghz.Entries(Sort(Doc(new N("obj"))));
             entries3.Add(new ZipEntrySpec("Requirements.root", new byte[] { 1 }, 8));
             Ghz.AssertRefused(Ghz.Inspect(ZipBuilder.Build(entries3)), "tree_malformed");
+        }
+
+        [Fact]
+        public void Data_from_file_falls_back_to_legacy_source_keys_when_slot_keys_absent()
+        {
+            const string dffType = "00000000-304f-4153-94ac-221a9195c40e";
+            var curDir = new System.IO.DirectoryInfo(AppContext.BaseDirectory);
+            string? shippedTablePath = null;
+            while (curDir != null)
+            {
+                var cand = System.IO.Path.Combine(curDir.FullName, "gh2", "contracts", "examined-types-table.json");
+                if (System.IO.File.Exists(cand))
+                {
+                    shippedTablePath = cand;
+                    break;
+                }
+                curDir = curDir.Parent;
+            }
+            Assert.NotNull(shippedTablePath);
+            var table = ExaminedTypesTable.Parse(System.IO.File.ReadAllBytes(shippedTablePath!));
+
+            N customValues = new N("CustomValues")
+                .Item("Count", 4, W.Int(5))
+                .Item("Key", 16384, W.Str("ActiveSlot"), 0)
+                .Item("Key", 16384, W.Str("Attr.Bounds"), 1)
+                .Item("Key", 16384, W.Str("Attr.Pivot"), 2)
+                .Item("Key", 16384, W.Str("SourceA"), 3)
+                .Item("Key", 16384, W.Str("SourceB"), 4)
+                .Item("Typ", 4, W.Int(2), 0)
+                .Item("Typ", 4, W.Int(106), 1)
+                .Item("Typ", 4, W.Int(102), 2)
+                .Item("Typ", 4, W.Int(10), 3)
+                .Item("Typ", 4, W.Int(10), 4)
+                .Item("Val", 4, W.Int(1), 0)
+                .Item("Val", -512, W.Array(4, new byte[4], new byte[4], new byte[4], new byte[4]), 1)
+                .Item("Val", -512, W.Array(2, new byte[4], new byte[4]), 2)
+                .Item("Val", 16384, W.Str(@"C:\legacy\a.ghdata"), 3)
+                .Item("Val", 16384, W.Str("relative_b.ghdata"), 4);
+
+            N nomen = Sort(new N("Nomen")
+                .Item("Chapter", 16384, W.Str("Params"))
+                .Item("Info", 16384, W.Str("Load the contents of a Grasshopper data file."))
+                .Item("Name", 16384, W.Str("Data From File"))
+                .Item("Rank", 4, W.Int(0))
+                .Item("Section", 16384, W.Str("Util"))
+                .Item("Slot", 4, W.Int(0))
+                .Item("__ioid", 128, W.Guid(Guid.Empty)));
+
+            N parameters = Sort(new N("Parameters")
+                .Item("MetaMixingBehaviour", 4, W.Int(0))
+                .Item("__ioid", 128, W.Guid(Guid.Empty))
+                .Child(new N("in").Item("n", 4, W.Int(0)))
+                .Child(new N("out").Item("n", 4, W.Int(0))));
+
+            N dffObj = Sort(new N("obj")
+                .Item("Threading", 4, W.Int(0))
+                .Item("__ioid", 128, W.Guid(dffType))
+                .Item("id", 128, W.Guid(new Guid(7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)))
+                .Child(customValues)
+                .Child(nomen)
+                .Child(parameters));
+            N doc = new N("Document").Child(
+                new N("Objects").Item("No", 4, W.Int(1)).Child(
+                    new N("blob", 0)
+                        .Item("kind", 16384, W.Str("Grasshopper2.Components.Standard.DataFromFile"))
+                        .Item("name", 16384, W.Str("Data From File"))
+                        .Item("pId", 128, W.Guid("00000000-390c-4df5-8778-eca7227dc7cb"))
+                        .Item("pName", 16384, W.Str("Grasshopper"))
+                        .Child(dffObj)));
+            byte[] file = Ghz.File(doc);
+            string json = Ghz.AssertRead(Ghz.Inspect(file, table: table));
+            Assert.Contains("\"kind\":\"data_from_file\"", json);
+            Assert.Contains("\"active_slot\":1", json);
+            Assert.Contains("\"path\":\"C:\\\\legacy\\\\a.ghdata\",\"slot\":0", json);
+            Assert.Contains("\"path\":\"relative_b.ghdata\",\"slot\":1", json);
         }
     }
 

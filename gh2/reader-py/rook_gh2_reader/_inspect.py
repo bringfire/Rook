@@ -320,7 +320,7 @@ _MEMBERS = {
     "image": (("image_uri", b"ImageUri", STRING),),
     "cluster": (),
 }
-_SLOT_KEYS = (b"SlotA", b"SlotB", b"SlotC")
+_SLOT_KEYS = ((b"SlotA", b"SourceA"), (b"SlotB", b"SourceB"), (b"SlotC", b"SourceC"))
 
 
 def _key_pieces(data, bag, key, code):
@@ -350,8 +350,10 @@ def _listen_slots(data, slots):
 def _file_slots(data, bag):
     yield "["
     lead = '{"path":'
-    for slot, key in enumerate(_SLOT_KEYS):
-        held = bag.get(key) if bag is not None else None
+    for slot, (primary_key, legacy_key) in enumerate(_SLOT_KEYS):
+        held = bag.get(primary_key) if bag is not None else None
+        if held is None or held[1] != STRING:
+            held = bag.get(legacy_key) if bag is not None else None
         if held is None or held[1] != STRING:
             continue
         yield lead
