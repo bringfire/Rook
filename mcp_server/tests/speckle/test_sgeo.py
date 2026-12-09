@@ -16,7 +16,7 @@ import httpx
 import pytest
 
 from rook.speckle.client import SpeckleClient
-from rook.speckle.impl import handle_speckle_pull_context
+from rook.speckle.impl import handle_speckle_pull_context, handle_speckle_session_inspect
 from rook.speckle.principals import PrincipalStorage
 from rook.speckle.query import enrich_parquet_pull_rows
 from rook.speckle.reader import classify_bundle_file, ensure_bundle_cached
@@ -494,3 +494,85 @@ async def test_bundle_geometry_upgrade_sharded_parquet_and_live_pull(tmp_path: P
     assert pull_res["data"]["createdCount"] == 2
     assert created[0]["type"] == "LINE" and created[0]["end"] == [4000.0, 0.0, 0.0]
     assert created[1]["type"] == "POLYLINE"
+
+
+@pytest.mark.asyncio
+async def test_session_inspect_env_token_resolves_user_id_by_default_and_respects_offline_only(
+    tmp_path: Path,
+) -> None:
+    """Default `speckle_session_inspect` resolves env-token `userId` via activeUser without staleness queries."""
+    gql_queries: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/graphql":
+            q = json.loads(request.content.decode("utf-8")).get("query", "")
+            gql_queries.append(q)
+            if "activeUser" in q:
+                return httpx.Response(
+                    200,
+                    json={"data": {"activeUser": {"id": "env-u1", "email": "e@x.com", "name": "Env User"}}},
+                )
+        return httpx.Response(500)
+
+    def _factory(acct: Any, st: PrincipalStorage | None) -> SpeckleClient:
+        return SpeckleClient(
+            canonical_origin=acct.canonical_origin,
+            token=acct.token,
+            storage=st,
+            api_transport=httpx.MockTransport(handler),
+        )
+
+    async def fake_rhino(endpoint: str, method: str = "GET", data: dict[str, Any] | None = None, **kw: Any) -> dict[str, Any]:
+        del method, data, kw
+        if endpoint == "/document":
+            return {"success": True, "data": {"hostGenerationId": "hg-env", "documentSerialNumber": 11, "units": "millimeters", "documentId": "doc-env"}}
+        if endpoint == "/layers":
+            return {"success": True, "data": {"layers": []}}
+        if endpoint == "/objects":
+            return {"success": True, "data": {"objects": [], "totalCount": 0}}
+        return {"success": True, "data": {}}
+
+    env = {
+        "SPECKLE_USERDATA_PATH": str(tmp_path / "empty_ud"),
+        "ROOK_SPECKLE_SERVER": "https://app.speckle.systems",
+        "ROOK_SPECKLE_TOKEN": "tok-env-123",
+    }
+
+    ok_res = await handle_speckle_session_inspect(
+        {"include_gh": False},
+        env=env,
+        data_root=tmp_path / "data",
+        client_factory=_factory,
+        call_rhino_fn=fake_rhino,
+    )
+    assert ok_res["success"] is True, ok_res
+    assert ok_res["data"]["readOnly"] is True
+    assert len(gql_queries) == 1 and "activeUser" in gql_queries[0]
+
+    offline_res = await handle_speckle_session_inspect(
+        {"include_gh": False, "offline_only": True},
+        env=env,
+        data_root=tmp_path / "data",
+        client_factory=_factory,
+        call_rhino_fn=fake_rhino,
+    )
+    assert offline_res["success"] is False
+    assert offline_res["data"]["errorCode"] == "no_principal_binding"
+
+    bad_online_flag = await handle_speckle_session_inspect(
+        {"offline_only": True, "require_online_auth": True},
+        env=env,
+        data_root=tmp_path / "data",
+        call_rhino_fn=fake_rhino,
+    )
+    assert bad_online_flag["success"] is False
+    assert bad_online_flag["data"]["errorCode"] == "unauthorized"
+
+    bad_stale_flag = await handle_speckle_session_inspect(
+        {"offline_only": True, "check_staleness": True},
+        env=env,
+        data_root=tmp_path / "data",
+        call_rhino_fn=fake_rhino,
+    )
+    assert bad_stale_flag["success"] is False
+    assert bad_stale_flag["data"]["errorCode"] == "invalid_arguments"

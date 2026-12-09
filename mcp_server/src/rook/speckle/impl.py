@@ -864,7 +864,16 @@ async def handle_speckle_session_inspect(
     client: SpeckleClient | None = None
     try:
         check_staleness = bool(arguments.get("check_staleness", False))
+        offline_only = bool(arguments.get("offline_only", False))
         require_online = bool(arguments.get("require_online_auth", False))
+        if offline_only and require_online:
+            raise SpeckleClientError(
+                "unauthorized",
+                "require_online_auth=true requires live online authorization",
+                status_code=401,
+            )
+        if offline_only and check_staleness:
+            raise ValueError("check_staleness=true cannot be combined with offline_only=true")
         allow_online = check_staleness or require_online
         expected_gen, expected_sn = _resolve_effective_custody_args(arguments)
 
@@ -877,15 +886,30 @@ async def handle_speckle_session_inspect(
 
         # Bind storage=None / persist_revocations=False so readonly inspect verifies expected_user_id
         # cleanly without writing or clearing revocation tombstones on disk.
-        account, storage, client = await _bind_account_and_storage(
-            arguments,
-            env=env,
-            userdata_dir=userdata_dir,
-            data_root=data_root,
-            client_factory=client_factory,
-            allow_online_user_lookup=allow_online,
-            bind_client_storage=False,
-        )
+        try:
+            account, storage, client = await _bind_account_and_storage(
+                arguments,
+                env=env,
+                userdata_dir=userdata_dir,
+                data_root=data_root,
+                client_factory=client_factory,
+                allow_online_user_lookup=allow_online,
+                bind_client_storage=False,
+            )
+        except AccountResolutionError as bind_exc:
+            if bind_exc.code != "no_principal_binding" or offline_only or allow_online:
+                raise
+            # Env-token accounts carry no cached userId on disk; resolve identity once online
+            # without triggering staleness queries or revocation writes.
+            account, storage, client = await _bind_account_and_storage(
+                arguments,
+                env=env,
+                userdata_dir=userdata_dir,
+                data_root=data_root,
+                client_factory=client_factory,
+                allow_online_user_lookup=True,
+                bind_client_storage=False,
+            )
         auth_verified = False
         auth_precheck_error: str | None = None
         if allow_online:

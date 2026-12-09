@@ -252,6 +252,7 @@ SPECKLE_TOOLS: tuple[Tool, ...] = (
                 "expected_gh_document_id": {"type": "string", "minLength": 1},
                 "include_gh": {"type": "boolean", "default": True},
                 "check_staleness": {"type": "boolean", "default": False},
+                "offline_only": {"type": "boolean", "default": False},
                 "require_online_auth": {"type": "boolean", "default": False},
             },
             "additionalProperties": False,
