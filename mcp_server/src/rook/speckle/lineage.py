@@ -2,19 +2,25 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from .client import SpeckleClient, SpeckleClientError
 from .paths import (
-    SpecklePathError,
     atomic_write_json,
-    opaque_key,
     read_json_file,
     validate_operation_id,
 )
 from .principals import PrincipalStorage, get_revocation
+
+
+def _exact_marker_present(message: Any, operation_id: str) -> bool:
+    if not isinstance(message, str) or not message:
+        return False
+    pattern = re.compile(rf"(?:^|\s)rook-op:{re.escape(operation_id)}(?:$|\s)")
+    return pattern.search(message) is not None
 
 
 def build_graphroots_computational_record(
@@ -40,7 +46,7 @@ def build_graphroots_computational_record(
     - Nodes: `nodeInstanceId` distinct from `componentTypeGuid`
     - Ports: `(versionId, portId)`
     - Edges: `(versionId, sourcePortId, targetPortId)`
-    - Libraries: `(origin, libraryId, version, assemblyVersion)`
+    - Libraries: `(origin, libraryId, version, assemblyVersion)` (nullable `assemblyVersion`)
     """
     if graphroots_document_id and graphroots_version_id:
         doc_version: dict[str, Any] = {
@@ -87,7 +93,11 @@ def build_graphroots_computational_record(
             "origin": str(lib["origin"]),
             "libraryId": str(lib["libraryId"]),
             "version": str(lib["version"]),
-            "assemblyVersion": str(lib["assemblyVersion"]),
+            "assemblyVersion": (
+                None
+                if lib.get("assemblyVersion") is None
+                else str(lib["assemblyVersion"])
+            ),
         }
         for lib in libraries
     ]
@@ -185,12 +195,20 @@ async def inspect_lineage(
 ) -> dict[str, Any]:
     """Strictly read-only inspection of local sidecar, operation ledger, and optional remote marker."""
     valid_op = validate_operation_id(operation_id)
-    if get_revocation(storage, project_id=project_id) is not None:
-        raise SpeckleClientError(
-            "unauthorized",
-            f"Access to project {project_id!r} was revoked for this principal",
-            status_code=403,
-        )
+
+    if client is None:
+        if require_online_auth:
+            raise SpeckleClientError(
+                "unauthorized",
+                "require_online_auth=true cannot inspect derived local state while offline",
+                status_code=401,
+            )
+        if get_revocation(storage, project_id=project_id) is not None:
+            raise SpeckleClientError(
+                "unauthorized",
+                f"Access to project {project_id!r} was revoked for this principal",
+                status_code=403,
+            )
 
     sidecar_path = storage.lineage_sidecar_path(project_id, model_id, valid_op)
     ledger_path = storage.op_ledger_path(valid_op)
@@ -203,18 +221,18 @@ async def inspect_lineage(
         if sidecar.get("principalKey") != storage.principal_key:
             raise SpeckleClientError("unauthorized", "Sidecar belongs to a different principal", status_code=403)
     if ledger_path.exists():
-        ledger = read_json_file(ledger_path, storage.speckle_root)
-        if ledger.get("principalKey") != storage.principal_key:
+        candidate_ledger = read_json_file(ledger_path, storage.speckle_root)
+        if candidate_ledger.get("principalKey") != storage.principal_key:
             raise SpeckleClientError("unauthorized", "Operation ledger belongs to a different principal", status_code=403)
+        # Only expose ledger records matching the requested project_id and model_id
+        if (
+            candidate_ledger.get("projectId") == project_id
+            and candidate_ledger.get("modelId") == model_id
+        ):
+            ledger = candidate_ledger
 
     if client is None:
-        if require_online_auth:
-            raise SpeckleClientError(
-                "unauthorized",
-                "require_online_auth=true cannot inspect derived local state while offline",
-                status_code=401,
-            )
-        state = "verified" if sidecar is not None else (
+        state = "verified_offline_cache" if sidecar is not None else (
             str(ledger.get("state", "pending_reconciliation")) if ledger is not None else "not_found"
         )
         return {
@@ -228,27 +246,59 @@ async def inspect_lineage(
             "ledgerSummary": {"state": ledger.get("state")} if ledger else None,
         }
 
-    # Online read-only check against remote versions on the model (never writes to disk)
-    versions = await client.list_versions(project_id=project_id, model_id=model_id, limit=25)
-    marker = f"rook-op:{valid_op}"
-    remote_match = next(
-        (v for v in versions if marker in str(v.get("message") or "")),
-        None,
+    # Online read-only check against paginated remote versions on the model (never writes to disk)
+    page = await client.list_versions_paginated(
+        project_id=project_id, model_id=model_id, limit=50, max_pages=4
     )
+    versions = page["items"]
+    scan_truncated = bool(page["truncated"])
+
+    marker_matches = [
+        v for v in versions if _exact_marker_present(v.get("message"), valid_op)
+    ]
+    remote_match = marker_matches[0] if len(marker_matches) == 1 else None
 
     if sidecar is not None:
         recorded_ver = (sidecar.get("speckle") or {}).get("versionId")
         head_ver = versions[0].get("id") if versions else None
-        is_stale: bool | str = False
-        stale_reason: str | None = None
-        if head_ver and recorded_ver and head_ver != recorded_ver:
-            is_stale = True
-            stale_reason = "upstream_version_advanced"
+        recorded_found = bool(
+            recorded_ver and any(v.get("id") == recorded_ver for v in versions)
+        )
+        marker_found = len(marker_matches) > 0
+
+        if not recorded_ver or (not recorded_found and not marker_found):
+            return {
+                "operationId": valid_op,
+                "principalKey": storage.principal_key,
+                "authorizationState": "verified_online",
+                "reconciliationState": (
+                    "unverified_remote_truncated" if scan_truncated else "remote_version_not_found"
+                ),
+                "scanTruncated": scan_truncated,
+                "stale": "unknown",
+                "staleReason": (
+                    "remote_scan_truncated" if scan_truncated else "remote_version_not_found"
+                ),
+                "remoteMatchedVersion": remote_match,
+                "sidecar": sidecar,
+            }
+
+        is_stale: bool | str = "unknown"
+        stale_reason: str | None = "head_version_unavailable"
+        if head_ver and recorded_ver:
+            if head_ver != recorded_ver:
+                is_stale = True
+                stale_reason = "upstream_version_advanced"
+            else:
+                is_stale = False
+                stale_reason = None
+
         return {
             "operationId": valid_op,
             "principalKey": storage.principal_key,
             "authorizationState": "verified_online",
             "reconciliationState": "verified",
+            "scanTruncated": scan_truncated,
             "stale": is_stale,
             "staleReason": stale_reason,
             "remoteMatchedVersion": remote_match,
@@ -261,6 +311,7 @@ async def inspect_lineage(
             "principalKey": storage.principal_key,
             "authorizationState": "verified_online",
             "reconciliationState": "committed_remote_sidecar_pending",
+            "scanTruncated": scan_truncated,
             "stale": "unknown",
             "staleReason": "sidecar_pending_repair",
             "remoteMatchedVersion": remote_match,
@@ -268,12 +319,30 @@ async def inspect_lineage(
             "ledgerSummary": {"state": ledger.get("state")} if ledger else None,
         }
 
+    if len(marker_matches) > 1:
+        return {
+            "operationId": valid_op,
+            "principalKey": storage.principal_key,
+            "authorizationState": "verified_online",
+            "reconciliationState": "ambiguous_remote_markers",
+            "scanTruncated": scan_truncated,
+            "stale": "unknown",
+            "staleReason": "ambiguous_remote_markers",
+            "remoteMatchedVersion": None,
+            "sidecar": None,
+        }
+
     if ledger is not None:
         return {
             "operationId": valid_op,
             "principalKey": storage.principal_key,
             "authorizationState": "verified_online",
-            "reconciliationState": str(ledger.get("state") or "pending_reconciliation"),
+            "reconciliationState": (
+                "unverified_remote_truncated"
+                if scan_truncated
+                else str(ledger.get("state") or "pending_reconciliation")
+            ),
+            "scanTruncated": scan_truncated,
             "stale": "unknown",
             "staleReason": "remote_commit_not_observed",
             "remoteMatchedVersion": None,
@@ -285,7 +354,8 @@ async def inspect_lineage(
         "operationId": valid_op,
         "principalKey": storage.principal_key,
         "authorizationState": "verified_online",
-        "reconciliationState": "not_found",
+        "reconciliationState": "unverified_remote_truncated" if scan_truncated else "not_found",
+        "scanTruncated": scan_truncated,
         "stale": "unknown",
         "staleReason": "no_sidecar_or_ledger",
         "remoteMatchedVersion": None,

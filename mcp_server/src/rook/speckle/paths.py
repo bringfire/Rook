@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import stat
 import tempfile
-import hashlib
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -43,6 +43,19 @@ def canonical_path(path: Path) -> Path:
     return path.expanduser().resolve(strict=False)
 
 
+def _abs_unresolved(path: Path) -> Path:
+    """Return an absolute path collapsing `.` / `..` WITHOUT resolving symlinks/junctions."""
+    return Path(os.path.abspath(os.path.expanduser(str(path))))
+
+
+def _lstat_exists(path: Path) -> bool:
+    try:
+        os.lstat(path)
+        return True
+    except OSError:
+        return False
+
+
 def is_under(path: Path, root: Path) -> bool:
     """Return True if `path` resolves inside `root`."""
     try:
@@ -66,30 +79,34 @@ def is_symlink_or_reparse(path: Path) -> bool:
     return bool(attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
-def _assert_no_reparse_between(target: Path, root: Path) -> None:
-    """Ensure neither `root` nor any existing path segment up to `target` is a reparse point."""
-    canon_root = canonical_path(root)
-    if root.exists() and is_symlink_or_reparse(root):
-        raise SpecklePathError(f"Storage root is a symlink or reparse point: {root}")
+def _assert_no_reparse_between_unresolved(abs_target: Path, abs_root: Path) -> None:
+    """Inspect unresolved `abs_root` and every segment to `abs_target` for reparse points."""
+    if _lstat_exists(abs_root) and is_symlink_or_reparse(abs_root):
+        raise SpecklePathError(f"Storage root is a symlink or reparse point: {abs_root}")
     try:
-        rel = canonical_path(target).relative_to(canon_root)
+        rel = abs_target.relative_to(abs_root)
     except ValueError as exc:
-        raise SpecklePathError(f"Path escapes storage root: {target}") from exc
+        raise SpecklePathError(f"Path escapes storage root: {abs_target}") from exc
 
-    cur = canon_root
+    cur = abs_root
     for part in rel.parts:
         cur = cur / part
-        if cur.exists() and is_symlink_or_reparse(cur):
+        if _lstat_exists(cur) and is_symlink_or_reparse(cur):
             raise SpecklePathError(f"Path segment is a symlink or reparse point: {cur}")
 
 
 def assert_contained_path(path: Path, root: Path) -> Path:
-    """Validate that `path` is contained inside `root` without symlinks/reparse points."""
-    canon_root = canonical_path(root)
-    canon_target = canonical_path(path)
-    if not is_under(canon_target, canon_root):
-        raise SpecklePathError(f"Path escapes storage root: {path}")
-    _assert_no_reparse_between(canon_target, canon_root)
+    """Validate that `path` is contained inside `root` without symlinks/junctions/reparse points."""
+    abs_root = _abs_unresolved(root)
+    abs_target = _abs_unresolved(path)
+    _assert_no_reparse_between_unresolved(abs_target, abs_root)
+
+    canon_root = canonical_path(abs_root)
+    canon_target = canonical_path(abs_target)
+    try:
+        canon_target.relative_to(canon_root)
+    except ValueError as exc:
+        raise SpecklePathError(f"Resolved path escapes storage root: {path}") from exc
     return canon_target
 
 
@@ -105,34 +122,61 @@ def assert_contained_regular_file(path: Path, root: Path) -> Path:
     return canon_target
 
 
+def assert_not_existing_reparse_leaf(path: Path) -> None:
+    """Refuse overwriting an existing symlink/junction/non-regular file at `path`."""
+    abs_target = _abs_unresolved(path)
+    if _lstat_exists(abs_target):
+        if is_symlink_or_reparse(abs_target):
+            raise SpecklePathError(f"Destination leaf is a symlink or reparse point: {path}")
+        mode = os.lstat(abs_target).st_mode
+        if not stat.S_ISREG(mode):
+            raise SpecklePathError(f"Destination leaf is not a regular file: {path}")
+
+
 def get_speckle_data_root(data_root: Path | None = None) -> Path:
     """Return the Rook Speckle data root directory."""
     base = data_root if data_root is not None else resolve_runtime_paths().data_root
-    return canonical_path(base) / "speckle"
+    return _abs_unresolved(base) / "speckle"
 
 
 def ensure_contained_dir(path: Path, root: Path) -> Path:
     """Create `path` inside `root` after verifying containment and absence of reparse points."""
-    root.mkdir(parents=True, exist_ok=True)
+    abs_root = _abs_unresolved(root)
+    if _lstat_exists(abs_root) and is_symlink_or_reparse(abs_root):
+        raise SpecklePathError(f"Storage root is a symlink or reparse point: {abs_root}")
+    abs_root.mkdir(parents=True, exist_ok=True)
     canon_target = assert_contained_path(path, root)
     canon_target.mkdir(parents=True, exist_ok=True)
-    _assert_no_reparse_between(canon_target, root)
+    _assert_no_reparse_between_unresolved(_abs_unresolved(path), abs_root)
     return canon_target
 
 
+def make_exclusive_temp_file(
+    parent: Path,
+    root: Path,
+    *,
+    prefix: str = ".tmp-",
+    suffix: str = ".part",
+) -> tuple[int, Path]:
+    """Create an exclusive temporary file inside a verified contained directory."""
+    canon_parent = ensure_contained_dir(parent, root)
+    fd, tmp_name = tempfile.mkstemp(prefix=prefix, suffix=suffix, dir=str(canon_parent))
+    return fd, Path(tmp_name)
+
+
 def atomic_write_json(path: Path, payload: Mapping[str, Any], root: Path) -> None:
-    """Atomically write JSON to `path` inside `root` via temp file + fsync + os.replace."""
-    ensure_contained_dir(path.parent, root)
+    """Atomically write JSON to `path` inside `root` via exclusive temp file + fsync + os.replace."""
     canon_target = assert_contained_path(path, root)
+    assert_not_existing_reparse_leaf(path)
     encoded = json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False).encode("utf-8")
 
-    fd, tmp_name = tempfile.mkstemp(prefix=".tmp-", suffix=".json", dir=str(canon_target.parent))
-    tmp_path = Path(tmp_name)
+    fd, tmp_path = make_exclusive_temp_file(path.parent, root, prefix=".tmp-", suffix=".json")
     try:
         with os.fdopen(fd, "wb") as handle:
             handle.write(encoded)
             handle.flush()
             os.fsync(handle.fileno())
+        assert_not_existing_reparse_leaf(path)
         os.replace(tmp_path, canon_target)
     except BaseException:
         try:
