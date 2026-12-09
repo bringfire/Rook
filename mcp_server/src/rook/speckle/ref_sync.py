@@ -330,6 +330,14 @@ class RhinoCustodyBridge:
                 f"Expected documentSerialNumber {expected_document_serial_number}, got {sn}",
             )
 
+        raw_units = str(doc_data.get("units") or "").strip()
+        if not raw_units:
+            raise SpeckleClientError(
+                "missing_document_units",
+                "Active Rhino document did not report length units on GET /document",
+            )
+        unit_to_meters(raw_units)
+
         path_str = str(doc_data.get("path") or "")
         self.custody = PinnedDocumentCustody(
             host_generation_id=live_gen,
@@ -337,7 +345,7 @@ class RhinoCustodyBridge:
             local_doc_id=_local_doc_id(live_gen, sn, path_str),
             name=str(doc_data.get("name") or "Untitled"),
             path=path_str,
-            units=str(doc_data.get("units") or "Meters"),
+            units=raw_units,
         )
         return self.custody
 
@@ -372,18 +380,24 @@ class RhinoCustodyBridge:
         offset = 0
         limit = 500
         while True:
-            data = await self.call_pinned(
-                "/objects",
-                method="GET",
-                data={
-                    "layerId": layer_id,
-                    "includeUnlisted": True,
-                    "includeUserStrings": True,
-                    "userStringPrefix": SPECKLE_TAG_PREFIX,
-                    "limit": limit,
-                    "offset": offset,
-                },
-            )
+            try:
+                data = await self.call_pinned(
+                    "/objects",
+                    method="GET",
+                    data={
+                        "layerId": layer_id,
+                        "includeUnlisted": True,
+                        "includeUserStrings": True,
+                        "userStringPrefix": SPECKLE_TAG_PREFIX,
+                        "limit": limit,
+                        "offset": offset,
+                    },
+                )
+            except SpeckleClientError as exc:
+                if exc.code == "user_strings_budget_exceeded" and limit > 1:
+                    limit = max(1, limit // 2)
+                    continue
+                raise
             batch = [dict(o) for o in (data.get("objects") or []) if isinstance(o, Mapping)]
             collected.extend(batch)
             total = int(data.get("totalCount") or len(collected))
@@ -422,10 +436,22 @@ class RhinoCustodyBridge:
                     )
         return created
 
-    async def delete_objects(self, ids: Sequence[str], *, include_hidden: bool = True) -> dict[str, Any]:
+    async def delete_objects(
+        self,
+        ids: Sequence[str],
+        *,
+        include_hidden: bool = True,
+        expected_layer_id: str | None = None,
+        expected_user_strings: Mapping[str, str] | None = None,
+    ) -> dict[str, Any]:
         if not ids:
             return {"deletedCount": 0, "failedIds": []}
-        payload = self._pinned_payload({"ids": list(ids), "includeHidden": bool(include_hidden)})
+        body: dict[str, Any] = {"ids": list(ids), "includeHidden": bool(include_hidden)}
+        if expected_layer_id:
+            body["expectedLayerId"] = str(expected_layer_id)
+        if expected_user_strings:
+            body["expectedUserStrings"] = {str(k): str(v) for k, v in expected_user_strings.items()}
+        payload = self._pinned_payload(body)
         resp = await self._call_rhino("/delete", method="POST", data=payload)
         raw_data = resp.get("data")
         if (
@@ -476,6 +502,7 @@ def _matches_slice_provenance(
         and str(tags.get(TAG_SLICE_ID) or "") == slice_id
         and bool(str(tags.get(TAG_GENERATION_ID) or "").strip())
         and bool(str(tags.get(TAG_APPLICATION_ID) or "").strip())
+        and bool(str(tags.get(TAG_OBJECT_ID) or "").strip())
     )
 
 
@@ -484,6 +511,7 @@ async def inspect_rhino_session(
     storage: PrincipalStorage,
     client: SpeckleClient | None = None,
     call_rhino_fn: CallRhinoFn | None = None,
+    bridge: RhinoCustodyBridge | None = None,
     expected_host_generation_id: str | None = None,
     expected_document_serial_number: int | None = None,
     expected_gh_document_id: str | None = None,
@@ -492,10 +520,15 @@ async def inspect_rhino_session(
     auth_verified_online: bool = False,
 ) -> dict[str, Any]:
     """Strictly read-only live inspection of pinned Rhino/GH custody, `_SpeckleRef` slices, and journals."""
-    bridge = RhinoCustodyBridge(call_rhino_fn)
-    custody = await bridge.pin_document(
-        expected_host_generation_id=expected_host_generation_id,
-        expected_document_serial_number=expected_document_serial_number,
+    if bridge is None:
+        bridge = RhinoCustodyBridge(call_rhino_fn)
+    custody = (
+        bridge.custody
+        if bridge.custody is not None
+        else await bridge.pin_document(
+            expected_host_generation_id=expected_host_generation_id,
+            expected_document_serial_number=expected_document_serial_number,
+        )
     )
 
     all_journals = _read_unfinished_journals(storage)
@@ -511,7 +544,7 @@ async def inspect_rhino_session(
     ]
 
     slices: list[dict[str, Any]] = []
-    seen_model_heads: dict[tuple[str, str], tuple[str | None, str | None]] = {}
+    seen_model_heads: dict[tuple[str, str, str], tuple[str | None, str | None]] = {}
     any_online_head_ok = bool(auth_verified_online)
     any_online_auth_failed = False
 
@@ -533,6 +566,7 @@ async def inspect_rhino_session(
             gid = str(tags.get(TAG_GENERATION_ID) or "")
             pkey = str(tags.get(TAG_PRINCIPAL_KEY) or "")
             orig = str(tags.get(TAG_ORIGIN) or "")
+            tag_matches = pkey == storage.principal_key and orig == storage.canonical_origin
             bucket_key = (pkey, orig, pid, mid, sid)
             bucket = by_slice.setdefault(
                 bucket_key,
@@ -543,9 +577,8 @@ async def inspect_rhino_session(
                     "layerId": lid,
                     "layerPath": full_path,
                     "layerLocked": bool(layer.get("locked", False)),
-                    "principalMatch": (
-                        pkey == storage.principal_key and orig == storage.canonical_origin
-                    ),
+                    "principalMatch": tag_matches,
+                    "storedTagMatchesPrincipal": tag_matches,
                     "versionIds": set(),
                     "generationIds": set(),
                     "objectCount": 0,
@@ -556,8 +589,9 @@ async def inspect_rhino_session(
                 bucket["versionIds"].add(vid)
             if gid:
                 bucket["generationIds"].add(gid)
-            if pkey != storage.principal_key or orig != storage.canonical_origin:
+            if not tag_matches:
                 bucket["principalMatch"] = False
+                bucket["storedTagMatchesPrincipal"] = False
 
         for (_pkey, _orig, _pid, _mid, _sid), summary in by_slice.items():
             versions = sorted(summary.pop("versionIds"))
@@ -565,8 +599,11 @@ async def inspect_rhino_session(
             stale_val: bool | str = "unknown"
             stale_reason: str | None = "unverified_offline"
             head_ver_id: str | None = None
-            if check_staleness and client is not None and summary["projectId"] and summary["modelId"]:
-                cache_k = (summary["projectId"], summary["modelId"])
+            if check_staleness and not summary["storedTagMatchesPrincipal"]:
+                stale_val = "unknown"
+                stale_reason = "different_principal"
+            elif check_staleness and client is not None and summary["projectId"] and summary["modelId"]:
+                cache_k = (storage.canonical_origin, summary["projectId"], summary["modelId"])
                 if cache_k not in seen_model_heads:
                     try:
                         vers = await client.list_versions(
@@ -630,34 +667,43 @@ async def inspect_rhino_session(
 
     gh_info: dict[str, Any] = {"ghAvailable": False}
     if include_gh or expected_gh_document_id:
-        gh_params = {"expectedGhDocumentId": expected_gh_document_id} if expected_gh_document_id else None
+        gh_params: dict[str, Any] = {"_rookGhDispatchScope": "observation"}
+        if expected_gh_document_id:
+            gh_params["_rookExpectedGhDocumentId"] = expected_gh_document_id
         gh_resp = await bridge.call_pinned("/gh/document", method="GET", data=gh_params)
         if gh_resp.get("success") is True and isinstance(gh_resp.get("data"), Mapping):
             gh_data = gh_resp["data"]
             gh_doc_id = str(
-                gh_data.get("documentId")
-                or gh_data.get("ghDocumentId")
+                gh_data.get("ghDocumentId")
+                or gh_data.get("documentId")
                 or gh_data.get("id")
                 or ""
             ).strip()
             gh_info = {
                 "ghAvailable": True,
                 "ghDocumentId": gh_doc_id or None,
-                "name": gh_data.get("name"),
+                "name": gh_data.get("name") or gh_data.get("displayName"),
             }
-            if expected_gh_document_id and gh_doc_id != str(expected_gh_document_id):
+            if expected_gh_document_id and gh_doc_id.lower() != str(expected_gh_document_id).strip().lower():
                 raise SpeckleClientError(
                     "gh_document_mismatch",
                     f"Expected ghDocumentId {expected_gh_document_id!r}, got {gh_doc_id!r}",
                 )
         elif expected_gh_document_id:
+            err_msg = (
+                str(gh_resp["data"].get("error") or gh_resp["data"].get("message") or "")
+                if isinstance(gh_resp.get("data"), Mapping)
+                else str(gh_resp.get("data") or "")
+            )
             raise SpeckleClientError(
-                "gh_document_unavailable",
-                "expected_gh_document_id was supplied but Grasshopper document custody could not be verified",
+                "gh_document_mismatch" if "mismatch" in err_msg.lower() else "gh_document_unavailable",
+                err_msg or "expected_gh_document_id was supplied but Grasshopper document custody could not be verified",
             )
 
     if any_online_auth_failed and not any_online_head_ok:
         auth_state = "auth_failed"
+    elif any_online_auth_failed and any_online_head_ok:
+        auth_state = "partial_auth_failed"
     elif any_online_head_ok:
         auth_state = "verified_online"
     else:
@@ -783,12 +829,19 @@ def _oriented_corners_from_box_row(elem: Mapping[str, Any], scale: float) -> lis
             (x0, y1, z1),
         ]
         raw_tf = elem.get("transform")
-        if isinstance(raw_tf, str) and raw_tf.strip().startswith("["):
-            try:
-                import json as _json
-                raw_tf = _json.loads(raw_tf)
-            except Exception:
-                raw_tf = None
+        if isinstance(raw_tf, str):
+            stripped_tf = raw_tf.strip()
+            if stripped_tf.startswith("["):
+                try:
+                    import json as _json
+                    raw_tf = _json.loads(stripped_tf)
+                except Exception:
+                    raw_tf = None
+            elif "," in stripped_tf:
+                try:
+                    raw_tf = [float(p.strip()) for p in stripped_tf.split(",") if p.strip()]
+                except ValueError:
+                    raw_tf = None
         if isinstance(raw_tf, Sequence) and not isinstance(raw_tf, (str, bytes)) and len(raw_tf) == 16:
             corners = [_apply_matrix4(pt, raw_tf) for pt in corners]
         return [(pt[0] * scale, pt[1] * scale, pt[2] * scale) for pt in corners]
@@ -831,7 +884,7 @@ def build_lightweight_create_specs(
         )
 
     seen_app_ids: set[str] = set()
-    doc_m = unit_to_meters(doc_units or "Meters")
+    doc_m = unit_to_meters(doc_units)
     specs: list[dict[str, Any]] = []
 
     for row in rows:
@@ -1083,15 +1136,30 @@ async def _delete_with_retry(
     bridge: RhinoCustodyBridge,
     ids: Sequence[str],
     *,
+    expected_layer_id: str | None = None,
+    expected_user_strings: Mapping[str, str] | None = None,
     max_attempts: int = 3,
 ) -> None:
     pending = list(dict.fromkeys(i for i in ids if i))
     for _ in range(max_attempts):
         if not pending:
             return
-        res = await bridge.delete_objects(pending, include_hidden=True)
+        res = await bridge.delete_objects(
+            pending,
+            include_hidden=True,
+            expected_layer_id=expected_layer_id,
+            expected_user_strings=expected_user_strings,
+        )
         failed = [str(x) for x in (res.get("failedIds") or []) if x]
         failure_reasons = res.get("failureReasons") if isinstance(res.get("failureReasons"), Mapping) else {}
+        ownership_mismatches = [
+            fid for fid in failed if str(failure_reasons.get(fid) or "") == "ownership_mismatch"
+        ]
+        if ownership_mismatches:
+            raise SpeckleClientError(
+                "cutover_delete_ownership_mismatch",
+                f"Refused to delete {len(ownership_mismatches)} object(s) whose layer or provenance tags changed",
+            )
         retryable = [fid for fid in failed if str(failure_reasons.get(fid) or "") != "not_found"]
         if not retryable:
             if not failed and int(res.get("deletedCount") or 0) >= len(pending):
@@ -1104,6 +1172,26 @@ async def _delete_with_retry(
             "cutover_delete_incomplete",
             f"Failed to delete {len(pending)} superseded reference object(s) on owned layer",
         )
+
+
+def _provenance_filter_map(
+    *,
+    principal_key: str,
+    canonical_origin: str,
+    project_id: str,
+    model_id: str,
+    slice_id: str,
+    generation_id: str,
+) -> dict[str, str]:
+    return {
+        TAG_ROLE: "reference",
+        TAG_PRINCIPAL_KEY: principal_key,
+        TAG_ORIGIN: canonical_origin,
+        TAG_PROJECT_ID: project_id,
+        TAG_MODEL_ID: model_id,
+        TAG_SLICE_ID: slice_id,
+        TAG_GENERATION_ID: generation_id,
+    }
 
 
 async def _recover_unfinished_journal(
@@ -1121,6 +1209,7 @@ async def _recover_unfinished_journal(
     slice_id = str(journal.get("sliceId") or DEFAULT_SLICE_ID)
     project_id = str(journal.get("projectId") or "")
     model_id = str(journal.get("modelId") or "")
+    j_version = str(journal.get("versionId") or "").strip()
     new_gen = str(journal.get("newGenerationId") or "")
     old_gen = str(journal.get("oldGenerationId") or "")
     j_principal = str(journal.get("principalKey") or storage.principal_key)
@@ -1128,7 +1217,7 @@ async def _recover_unfinished_journal(
     prior_locked = bool(journal.get("priorLockState", True))
     target_locked = bool(journal.get("targetLockState", prior_locked))
     expected_app_ids = {
-        str(x) for x in (journal.get("expectedNewApplicationIds") or []) if str(x).strip()
+        str(x).strip() for x in (journal.get("expectedNewApplicationIds") or []) if str(x).strip()
     }
     expected_count = int(journal.get("expectedCount") or len(expected_app_ids))
 
@@ -1143,60 +1232,123 @@ async def _recover_unfinished_journal(
         atomic_write_json(j_path, updated, storage.speckle_root)
         return {"action": "aborted_missing_layer", "priorPhase": phase}
 
+    # Verify layer ownership on existing objects BEFORE touching layer lock!
+    objs = await bridge.get_objects_on_layer(layer_id)
+    for o in objs:
+        if not _matches_slice_provenance(
+            o.get("userStrings"),
+            principal_key=j_principal,
+            canonical_origin=j_origin,
+            project_id=project_id,
+            model_id=model_id,
+            slice_id=slice_id,
+        ):
+            raise SpeckleClientError(
+                "layer_ownership_conflict",
+                f"Cannot recover layer {layer_id!r} containing foreign or untagged objects",
+            )
+
+    layer_name = str(live_layer.get("name") or "")
+    did_unlock = False
     if bool(live_layer.get("locked", False)):
-        await bridge.set_layer_lock(layer_id=layer_id, locked=False, name=str(live_layer.get("name") or ""))
+        await bridge.set_layer_lock(layer_id=layer_id, locked=False, name=layer_name)
+        did_unlock = True
 
     try:
-        objs = await bridge.get_objects_on_layer(layer_id)
-        for o in objs:
-            if not _matches_slice_provenance(
-                o.get("userStrings"),
-                principal_key=j_principal,
-                canonical_origin=j_origin,
-                project_id=project_id,
-                model_id=model_id,
-                slice_id=slice_id,
-            ):
-                raise SpeckleClientError(
-                    "layer_ownership_conflict",
-                    f"Cannot recover layer {layer_id!r} containing foreign or untagged objects",
-                )
-
         if phase == "staging_new":
             to_delete = [
                 str(o["id"])
                 for o in objs
                 if str(o["userStrings"].get(TAG_GENERATION_ID) or "") == new_gen and o.get("id")
             ]
-            await _delete_with_retry(bridge, to_delete)
-            await bridge.set_layer_lock(
-                layer_id=layer_id, locked=prior_locked, name=str(live_layer.get("name") or "")
-            )
+            if to_delete:
+                await _delete_with_retry(
+                    bridge,
+                    to_delete,
+                    expected_layer_id=layer_id,
+                    expected_user_strings=_provenance_filter_map(
+                        principal_key=j_principal,
+                        canonical_origin=j_origin,
+                        project_id=project_id,
+                        model_id=model_id,
+                        slice_id=slice_id,
+                        generation_id=new_gen,
+                    ),
+                )
+            await bridge.set_layer_lock(layer_id=layer_id, locked=prior_locked, name=layer_name)
+            did_unlock = False
             updated = dict(journal)
             updated["phase"] = "rolled_back"
             updated["recoveredAtUtc"] = datetime.now(timezone.utc).isoformat()
             atomic_write_json(j_path, updated, storage.speckle_root)
             return {"action": "rolled_back_staging_new", "deletedCount": len(to_delete), "priorPhase": phase}
 
-        # phase == "cutover_started": verify COMPLETE replacement generation exists BEFORE deleting old_gen!
+        # phase == "cutover_started": verify COMPLETE replacement generation (including versionId + object_id + app_ids) BEFORE deleting old_gen!
         new_objs = [
-            o for o in objs if str(o["userStrings"].get(TAG_GENERATION_ID) or "") == new_gen
+            o
+            for o in objs
+            if str(o["userStrings"].get(TAG_GENERATION_ID) or "") == new_gen
+            and (not j_version or str(o["userStrings"].get(TAG_VERSION_ID) or "") == j_version)
         ]
         found_new_app_ids = {
-            str(o["userStrings"].get(TAG_APPLICATION_ID) or "") for o in new_objs
+            str(o["userStrings"].get(TAG_APPLICATION_ID) or "").strip() for o in new_objs
         }
         new_complete = (
-            len(new_objs) > 0
+            bool(j_version)
+            and bool(expected_app_ids)
             and len(new_objs) == expected_count
-            and (not expected_app_ids or found_new_app_ids == expected_app_ids)
+            and len(new_objs) == len(expected_app_ids)
+            and found_new_app_ids == expected_app_ids
         )
         if not new_complete:
-            # Unsaved .3dm reopened with only old_gen (or partial new_gen) -> preserve old_gen!
-            partial_new_ids = [str(o["id"]) for o in new_objs if o.get("id")]
-            await _delete_with_retry(bridge, partial_new_ids)
-            await bridge.set_layer_lock(
-                layer_id=layer_id, locked=prior_locked, name=str(live_layer.get("name") or "")
-            )
+            # Verify whether old_gen is 100% intact before rolling back any partial new_gen!
+            raw_old_expected = journal.get("expectedOldApplicationIds")
+            old_objs = [
+                o
+                for o in objs
+                if old_gen and str(o["userStrings"].get(TAG_GENERATION_ID) or "") == old_gen
+            ]
+            if isinstance(raw_old_expected, list):
+                expected_old_set = {str(x).strip() for x in raw_old_expected if str(x).strip()}
+                found_old_set = {
+                    str(o["userStrings"].get(TAG_APPLICATION_ID) or "").strip() for o in old_objs
+                }
+                old_intact = (
+                    (not old_gen and not expected_old_set)
+                    or (len(old_objs) == len(expected_old_set) and found_old_set == expected_old_set)
+                )
+            else:
+                old_intact = not old_gen and not old_objs
+
+            if not old_intact:
+                raise SpeckleClientError(
+                    "partial_cutover_recovery_conflict",
+                    f"Interrupted cutover on slice {slice_id!r} has neither a complete new generation nor a verified intact old generation; "
+                    "leaving existing Rhino objects untouched to prevent data loss.",
+                )
+
+            # Old generation is 100% intact (e.g. unsaved .3dm reopened before save) -> safely roll back partial new_gen
+            partial_new_ids = [
+                str(o["id"])
+                for o in objs
+                if str(o["userStrings"].get(TAG_GENERATION_ID) or "") == new_gen and o.get("id")
+            ]
+            if partial_new_ids:
+                await _delete_with_retry(
+                    bridge,
+                    partial_new_ids,
+                    expected_layer_id=layer_id,
+                    expected_user_strings=_provenance_filter_map(
+                        principal_key=j_principal,
+                        canonical_origin=j_origin,
+                        project_id=project_id,
+                        model_id=model_id,
+                        slice_id=slice_id,
+                        generation_id=new_gen,
+                    ),
+                )
+            await bridge.set_layer_lock(layer_id=layer_id, locked=prior_locked, name=layer_name)
+            did_unlock = False
             updated = dict(journal)
             updated["phase"] = "rolled_back_missing_new_gen"
             updated["recoveredAtUtc"] = datetime.now(timezone.utc).isoformat()
@@ -1212,30 +1364,41 @@ async def _recover_unfinished_journal(
             for o in objs
             if old_gen and str(o["userStrings"].get(TAG_GENERATION_ID) or "") == old_gen and o.get("id")
         ]
-        await _delete_with_retry(bridge, to_delete)
-        await bridge.set_layer_lock(
-            layer_id=layer_id, locked=target_locked, name=str(live_layer.get("name") or "")
-        )
+        if to_delete:
+            await _delete_with_retry(
+                bridge,
+                to_delete,
+                expected_layer_id=layer_id,
+                expected_user_strings=_provenance_filter_map(
+                    principal_key=j_principal,
+                    canonical_origin=j_origin,
+                    project_id=project_id,
+                    model_id=model_id,
+                    slice_id=slice_id,
+                    generation_id=old_gen,
+                ),
+            )
+        await bridge.set_layer_lock(layer_id=layer_id, locked=target_locked, name=layer_name)
+        did_unlock = False
         updated = dict(journal)
         updated["phase"] = "committed"
         updated["recoveredAtUtc"] = datetime.now(timezone.utc).isoformat()
         atomic_write_json(j_path, updated, storage.speckle_root)
         return {"action": "completed_cutover_started", "deletedCount": len(to_delete), "priorPhase": phase}
     except Exception:
-        if bool(live_layer.get("locked", False)):
+        if did_unlock:
             try:
-                await bridge.set_layer_lock(
-                    layer_id=layer_id, locked=prior_locked, name=str(live_layer.get("name") or "")
-                )
+                await bridge.set_layer_lock(layer_id=layer_id, locked=prior_locked, name=layer_name)
             except Exception:
                 pass
         raise
 
 
-def _find_matching_journal(
+def _scan_matching_unfinished_journal(
     storage: PrincipalStorage,
     *,
     j_path: Path,
+    custody: PinnedDocumentCustody,
     project_id: str,
     model_id: str,
     slice_id: str,
@@ -1250,6 +1413,9 @@ def _find_matching_journal(
     journals_dir = _sync_journals_dir(storage)
     if not journals_dir.is_dir():
         return (None, None)
+    # Only migrate an unfinished journal from the SAME live Rhino listener's prior unsaved doc
+    # (Save / Save As continuity), never from a copied .3dm or another Rhino session!
+    same_session_unsaved_id = f"unsaved:{opaque_key(custody.host_generation_id)[:12]}:{custody.document_serial_number}"
     for item in sorted(journals_dir.glob("*.json")):
         try:
             canon = assert_contained_regular_file(item, storage.speckle_root)
@@ -1258,6 +1424,7 @@ def _find_matching_journal(
             continue
         if (
             str(jdata.get("phase") or "") in {"staging_new", "cutover_started"}
+            and str(jdata.get("localDocId") or "") == same_session_unsaved_id
             and str(jdata.get("projectId") or "") == project_id
             and str(jdata.get("modelId") or "") == model_id
             and str(jdata.get("sliceId") or "") == slice_id
@@ -1265,6 +1432,95 @@ def _find_matching_journal(
         ):
             return (canon, jdata)
     return (None, None)
+
+
+def _acquire_journal_locks_with_saveas_continuity(
+    storage: PrincipalStorage,
+    *,
+    custody: PinnedDocumentCustody,
+    project_id: str,
+    model_id: str,
+    slice_id: str,
+    live_layer_ids: set[str],
+) -> tuple[list[SliceLock], Path, dict[str, Any] | None]:
+    """Acquire OS slice lock for current doc AND (if Save As migrated) deterministically lock the prior journal key."""
+    s_key = slice_journal_key(
+        storage,
+        project_id=project_id,
+        model_id=model_id,
+        local_doc_id=custody.local_doc_id,
+        slice_id=slice_id,
+    )
+    ensure_contained_dir(_sync_journals_dir(storage), storage.speckle_root)
+    primary_j_path = _journal_path(storage, s_key)
+
+    held: list[SliceLock] = []
+    primary_lock = acquire_slice_lock(storage, s_key, slice_id=slice_id)
+    held.append(primary_lock)
+    try:
+        found_jpath, prior_journal = _scan_matching_unfinished_journal(
+            storage,
+            j_path=primary_j_path,
+            custody=custody,
+            project_id=project_id,
+            model_id=model_id,
+            slice_id=slice_id,
+            live_layer_ids=live_layer_ids,
+        )
+        if found_jpath is not None and found_jpath.stem != s_key:
+            # Release primary lock, acquire BOTH locks in sorted order, and re-read under lock
+            found_key = found_jpath.stem
+            release_slice_lock(storage, primary_lock)
+            held.clear()
+            for lock_k in sorted({s_key, found_key}):
+                held.append(acquire_slice_lock(storage, lock_k, slice_id=slice_id))
+            found_jpath, prior_journal = _scan_matching_unfinished_journal(
+                storage,
+                j_path=found_jpath,
+                custody=custody,
+                project_id=project_id,
+                model_id=model_id,
+                slice_id=slice_id,
+                live_layer_ids=live_layer_ids,
+            )
+            return held, (found_jpath or primary_j_path), prior_journal
+        return held, (found_jpath or primary_j_path), prior_journal
+    except Exception:
+        for lk in held:
+            release_slice_lock(storage, lk)
+        raise
+
+
+async def recover_local_slice_journal_if_pending(
+    *,
+    storage: PrincipalStorage,
+    bridge: RhinoCustodyBridge,
+    project_id: str,
+    model_id: str,
+    slice_id: str,
+) -> dict[str, Any] | None:
+    """Execute deterministic local recovery for an unfinished slice journal before upstream fetch."""
+    custody = bridge.custody
+    if custody is None:
+        raise RuntimeError("recover_local_slice_journal_if_pending called before pin_document")
+    valid_slice_id = validate_operation_id(slice_id)
+    doc_layers = await bridge.get_layers()
+    live_layer_ids = {str(l.get("id") or "") for l in doc_layers if l.get("id")}
+    held_locks, j_path, prior_journal = _acquire_journal_locks_with_saveas_continuity(
+        storage,
+        custody=custody,
+        project_id=project_id,
+        model_id=model_id,
+        slice_id=valid_slice_id,
+        live_layer_ids=live_layer_ids,
+    )
+    try:
+        if prior_journal is not None and prior_journal.get("phase") in {"staging_new", "cutover_started"}:
+            return await _recover_unfinished_journal(storage, bridge, custody, prior_journal, j_path)
+        return None
+    finally:
+        for lk in held_locks:
+            release_slice_lock(storage, lk)
 
 
 async def pull_rhino_ref_context(
@@ -1283,6 +1539,7 @@ async def pull_rhino_ref_context(
     expected_document_serial_number: int | None = None,
     lock_layer: bool = True,
     use_axis_boxes: bool = False,
+    pre_recovered_report: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Execute crash-recoverable two-generation sync of validated lightweight elements onto owned Rhino layer."""
     valid_slice_id = validate_operation_id(slice_id)
@@ -1310,45 +1567,58 @@ async def pull_rhino_ref_context(
         doc_units=custody.units,
         truncated=truncated,
         use_axis_boxes=use_axis_boxes,
+        allow_empty=True,
     )
     expected_app_ids = [str(s["userStrings"][TAG_APPLICATION_ID]) for s in create_specs]
     expected_app_id_set = set(expected_app_ids)
 
-    s_key = slice_journal_key(
+    doc_layers = await bridge.get_layers()
+    live_layer_ids = {str(l.get("id") or "") for l in doc_layers if l.get("id")}
+    held_locks, j_path, prior_journal = _acquire_journal_locks_with_saveas_continuity(
         storage,
+        custody=custody,
         project_id=project_id,
         model_id=model_id,
-        local_doc_id=custody.local_doc_id,
         slice_id=valid_slice_id,
+        live_layer_ids=live_layer_ids,
     )
-    ensure_contained_dir(_sync_journals_dir(storage), storage.speckle_root)
-    j_path = _journal_path(storage, s_key)
-
-    lock_handle: SliceLock | None = None
     unlocked_for_sync = False
     owned_layer_id = ""
     owned_layer_name = ""
     prior_locked = False
     try:
-        lock_handle = acquire_slice_lock(storage, s_key, slice_id=valid_slice_id)
-        doc_layers = await bridge.get_layers()
-        live_layer_ids = {str(l.get("id") or "") for l in doc_layers if l.get("id")}
-        found_jpath, prior_journal = _find_matching_journal(
-            storage,
-            j_path=j_path,
-            project_id=project_id,
-            model_id=model_id,
-            slice_id=valid_slice_id,
-            live_layer_ids=live_layer_ids,
-        )
-        if found_jpath is not None:
-            j_path = found_jpath
-
-        recovery_report: dict[str, Any] | None = None
+        recovery_report: dict[str, Any] | None = pre_recovered_report
         if prior_journal is not None and prior_journal.get("phase") in {"staging_new", "cutover_started"}:
             recovery_report = await _recover_unfinished_journal(storage, bridge, custody, prior_journal, j_path)
 
         preferred_layer_id = str(prior_journal.get("ownedLayerId") or "") if prior_journal else ""
+        # If upstream returned a verified empty set, only proceed if an owned layer already has elements to clear!
+        if not create_specs:
+            leaf_path = (
+                f"{SPECKLE_REF_ROOT_LAYER}::"
+                f"{_owned_layer_leaf_name(storage, project_id=project_id, model_id=model_id, slice_id=valid_slice_id)}"
+            )
+            candidate_layer = next(
+                (
+                    l
+                    for l in doc_layers
+                    if (preferred_layer_id and str(l.get("id") or "") == preferred_layer_id)
+                    or str(l.get("fullPath") or "") == leaf_path
+                ),
+                None,
+            )
+            if candidate_layer is None:
+                raise SpeckleClientError(
+                    "no_pullable_geometry",
+                    "No pullable bounding boxes, level outlines, or curves matched the requested slice",
+                )
+            existing_empty_check = await bridge.get_objects_on_layer(str(candidate_layer["id"]))
+            if not existing_empty_check:
+                raise SpeckleClientError(
+                    "no_pullable_geometry",
+                    "No pullable bounding boxes, level outlines, or curves matched the requested slice",
+                )
+
         owned_layer = await _ensure_owned_layer(
             bridge,
             storage=storage,
@@ -1390,6 +1660,9 @@ async def pull_rhino_ref_context(
                 "refusing automatic cutover",
             )
         old_gen_id = old_gens[0] if old_gens else ""
+        expected_old_app_ids = sorted(
+            str(o["userStrings"][TAG_APPLICATION_ID]) for o in old_objs
+        )
         target_lock = bool(lock_layer)
 
         journal_doc: dict[str, Any] = {
@@ -1404,6 +1677,7 @@ async def pull_rhino_ref_context(
             "priorLockState": prior_locked,
             "targetLockState": target_lock,
             "oldGenerationId": old_gen_id,
+            "expectedOldApplicationIds": expected_old_app_ids,
             "newGenerationId": new_gen_id,
             "expectedCount": len(create_specs),
             "expectedNewApplicationIds": expected_app_ids,
@@ -1425,27 +1699,28 @@ async def pull_rhino_ref_context(
 
         # Verify created objects & full provenance tags on owned layer before cutover
         post_create_objs = await bridge.get_objects_on_layer(owned_layer_id)
-        verified_new_objs = [
-            o
-            for o in post_create_objs
-            if _matches_slice_provenance(
-                o.get("userStrings"),
-                principal_key=storage.principal_key,
-                canonical_origin=storage.canonical_origin,
-                project_id=project_id,
-                model_id=model_id,
-                slice_id=valid_slice_id,
-            )
-            and str(o["userStrings"].get(TAG_VERSION_ID) or "") == version_id
-            and str(o["userStrings"].get(TAG_GENERATION_ID) or "") == new_gen_id
-        ]
-        found_app_ids = {str(o["userStrings"].get(TAG_APPLICATION_ID) or "") for o in verified_new_objs}
-        if len(verified_new_objs) != len(create_specs) or found_app_ids != expected_app_id_set:
-            raise SpeckleClientError(
-                "staging_verification_failed",
-                f"Expected {len(create_specs)} verified staged objects with exact provenance on layer "
-                f"{owned_layer_id!r}, verified {len(verified_new_objs)}",
-            )
+        if create_specs:
+            verified_new_objs = [
+                o
+                for o in post_create_objs
+                if _matches_slice_provenance(
+                    o.get("userStrings"),
+                    principal_key=storage.principal_key,
+                    canonical_origin=storage.canonical_origin,
+                    project_id=project_id,
+                    model_id=model_id,
+                    slice_id=valid_slice_id,
+                )
+                and str(o["userStrings"].get(TAG_VERSION_ID) or "") == version_id
+                and str(o["userStrings"].get(TAG_GENERATION_ID) or "") == new_gen_id
+            ]
+            found_app_ids = {str(o["userStrings"].get(TAG_APPLICATION_ID) or "") for o in verified_new_objs}
+            if len(verified_new_objs) != len(create_specs) or found_app_ids != expected_app_id_set:
+                raise SpeckleClientError(
+                    "staging_verification_failed",
+                    f"Expected {len(create_specs)} verified staged objects with exact provenance on layer "
+                    f"{owned_layer_id!r}, verified {len(verified_new_objs)}",
+                )
 
         # Persist cutover_started BEFORE deleting the first old-generation object!
         journal_doc["phase"] = "cutover_started"
@@ -1471,7 +1746,19 @@ async def pull_rhino_ref_context(
                 and o.get("id")
             ]
             if old_obj_ids:
-                await _delete_with_retry(bridge, old_obj_ids)
+                await _delete_with_retry(
+                    bridge,
+                    old_obj_ids,
+                    expected_layer_id=owned_layer_id,
+                    expected_user_strings=_provenance_filter_map(
+                        principal_key=storage.principal_key,
+                        canonical_origin=storage.canonical_origin,
+                        project_id=project_id,
+                        model_id=model_id,
+                        slice_id=valid_slice_id,
+                        generation_id=old_gen_id,
+                    ),
+                )
 
         await bridge.set_layer_lock(layer_id=owned_layer_id, locked=target_lock, name=owned_layer_name)
         unlocked_for_sync = False
@@ -1516,4 +1803,5 @@ async def pull_rhino_ref_context(
                 pass
         raise
     finally:
-        release_slice_lock(storage, lock_handle)
+        for lk in held_locks:
+            release_slice_lock(storage, lk)

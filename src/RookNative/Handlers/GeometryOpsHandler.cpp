@@ -66,14 +66,58 @@ void HandleDelete(const httplib::Request& req, httplib::Response& res)
         includeHidden = body["includeHidden"].get<bool>();
     }
 
+    std::string expectedLayerId;
+    if (body.contains("expectedLayerId"))
+    {
+        if (!body["expectedLayerId"].is_string() || body["expectedLayerId"].get<std::string>().empty())
+        {
+            CRookServer::SendErrorData(res, {
+                {"errorCode", "invalid_input"},
+                {"errorMessage", "'expectedLayerId' must be a non-empty UUID string"},
+            });
+            return;
+        }
+        expectedLayerId = body["expectedLayerId"].get<std::string>();
+    }
+
+    std::vector<std::pair<std::string, std::string>> expectedUserStrings;
+    if (body.contains("expectedUserStrings"))
+    {
+        if (!body["expectedUserStrings"].is_object())
+        {
+            CRookServer::SendErrorData(res, {
+                {"errorCode", "invalid_input"},
+                {"errorMessage", "'expectedUserStrings' must be a JSON object of non-empty strings"},
+            });
+            return;
+        }
+        for (auto it = body["expectedUserStrings"].begin(); it != body["expectedUserStrings"].end(); ++it)
+        {
+            if (it.key().empty() || !it.value().is_string() || it.value().get<std::string>().empty())
+            {
+                CRookServer::SendErrorData(res, {
+                    {"errorCode", "invalid_input"},
+                    {"errorMessage", "'expectedUserStrings' keys and values must be non-empty strings"},
+                });
+                return;
+            }
+            expectedUserStrings.emplace_back(it.key(), it.value().get<std::string>());
+        }
+    }
+
     const StrictDocRequest strictReq = ParseStrictDocRequest(req, &body);
     const std::string liveGenId = CRookServer::Instance().HostGenerationId();
 
     auto future = CMainThreadDispatcher::Instance().Dispatch(
-        [strictReq, liveGenId, includeHidden, ids = std::move(ids)]() -> WriteResult
+        [strictReq, liveGenId, includeHidden, expectedLayerId, expectedUserStrings = std::move(expectedUserStrings), ids = std::move(ids)]() -> WriteResult
     {
         CRhinoDoc* pDoc = ResolveDocStrict(strictReq, liveGenId);
         UndoScope undo(pDoc, L"Delete Objects");
+
+        int expectedLayerIdx = -1;
+        bool hasExpectedLayer = !expectedLayerId.empty();
+        if (hasExpectedLayer)
+            expectedLayerIdx = FindLayerIndexByUuid(pDoc, expectedLayerId);
 
         int deletedCount = 0;
         int hiddenDeletedCount = 0;
@@ -91,9 +135,28 @@ void HandleDelete(const httplib::Request& req, httplib::Response& res)
                 pDoc->m_layer_table[layerIdx].IsLocked();
         };
 
+        auto matchesOwnership = [&](const CRhinoObject* obj) -> bool
+        {
+            if (hasExpectedLayer)
+            {
+                if (expectedLayerIdx < 0 || obj->Attributes().m_layer_index != expectedLayerIdx)
+                    return false;
+            }
+            for (const auto& kv : expectedUserStrings)
+            {
+                ON_wString actualVal;
+                if (!obj->Attributes().GetUserString(Utf8ToWide(kv.first), actualVal) ||
+                    WideToUtf8(actualVal) != kv.second)
+                {
+                    return false;
+                }
+            }
+            return true;
+        };
+
         for (const auto& uuid : ids)
         {
-            // Why this id was not deleted: "not_found", "hidden", "locked"
+            // Why this id was not deleted: "not_found", "ownership_mismatch", "hidden", "locked"
             // or "not_deletable".
             std::string reason;
 
@@ -101,6 +164,10 @@ void HandleDelete(const httplib::Request& req, httplib::Response& res)
             if (!obj || obj->IsDeleted())
             {
                 reason = "not_found";
+            }
+            else if ((hasExpectedLayer || !expectedUserStrings.empty()) && !matchesOwnership(obj))
+            {
+                reason = "ownership_mismatch";
             }
             else if (obj->Attributes().Mode() == ON::hidden_object)
             {

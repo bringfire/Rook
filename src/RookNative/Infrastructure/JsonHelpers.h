@@ -227,8 +227,12 @@ inline std::pair<unsigned int, nlohmann::json> ParseBodyAndDocSn(const httplib::
             body = nlohmann::json::object();
     }
 
-    if (body.contains("documentSerialNumber"))
-        docSn = body.value("documentSerialNumber", 0u);
+    if (body.contains("documentSerialNumber") && body["documentSerialNumber"].is_number_unsigned())
+    {
+        const auto val = body["documentSerialNumber"].get<unsigned long long>();
+        if (val <= (std::numeric_limits<unsigned int>::max)())
+            docSn = static_cast<unsigned int>(val);
+    }
 
     return { docSn, std::move(body) };
 }

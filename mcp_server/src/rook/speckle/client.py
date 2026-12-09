@@ -150,6 +150,8 @@ class SpeckleClient:
         canonical_origin: str,
         token: str,
         storage: PrincipalStorage | None = None,
+        persist_revocations: bool = True,
+        expected_user_id: str | None = None,
         timeout_seconds: float = 30.0,
         max_artifact_bytes: int = DEFAULT_MAX_ARTIFACT_BYTES,
         api_transport: httpx.AsyncBaseTransport | None = None,
@@ -161,6 +163,12 @@ class SpeckleClient:
             raise SpeckleClientError("unauthorized", "Bearer token is required")
         self._token = token.strip()
         self.storage = storage
+        self.persist_revocations = bool(persist_revocations)
+        self._expected_user_id = (
+            expected_user_id.strip()
+            if isinstance(expected_user_id, str) and expected_user_id.strip()
+            else (storage.user_id if storage is not None else None)
+        )
         self.max_artifact_bytes = max_artifact_bytes
 
         self._api_client = httpx.AsyncClient(
@@ -186,7 +194,7 @@ class SpeckleClient:
         await self.aclose()
 
     def _record_auth_failure(self, *, project_id: str | None, status_code: int, reason: str) -> None:
-        if self.storage is not None and status_code in (401, 403):
+        if self.storage is not None and self.persist_revocations and status_code in (401, 403):
             record_revocation(
                 self.storage,
                 project_id=None if status_code == 401 else project_id,
@@ -200,7 +208,7 @@ class SpeckleClient:
         project_id: str | None = None,
         verified_user_id: str | None = None,
     ) -> None:
-        if self.storage is not None:
+        if self.storage is not None and self.persist_revocations:
             if verified_user_id is not None and verified_user_id.strip() == self.storage.user_id:
                 clear_revocation(self.storage, project_id=None)
             if project_id:
@@ -329,8 +337,8 @@ class SpeckleClient:
 
     def _verify_active_user_identity(self, user: Any) -> str:
         uid = str(user.get("id") or "").strip() if isinstance(user, Mapping) else ""
-        if self.storage is not None:
-            if not isinstance(user, Mapping) or not uid or uid != self.storage.user_id:
+        if self._expected_user_id is not None:
+            if not isinstance(user, Mapping) or not uid or uid != self._expected_user_id:
                 self._record_auth_failure(
                     project_id=None,
                     status_code=401,

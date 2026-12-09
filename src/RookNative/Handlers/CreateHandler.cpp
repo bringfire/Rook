@@ -85,6 +85,8 @@ static void ValidateCreateUserStrings(const nlohmann::json& body)
         return;
     if (!body["userStrings"].is_object())
         throw std::invalid_argument("'userStrings' must be a JSON object of non-empty strings");
+    size_t totalBytes = 0;
+    constexpr size_t kMaxCreateUserStringsBytes = 65536;
     for (auto it = body["userStrings"].begin(); it != body["userStrings"].end(); ++it)
     {
         if (it.key().empty() || it.key().find('\0') != std::string::npos)
@@ -99,6 +101,12 @@ static void ValidateCreateUserStrings(const nlohmann::json& body)
         {
             throw std::invalid_argument(
                 "userStrings['" + it.key() + "'] must be a non-empty string without NUL bytes");
+        }
+        totalBytes += it.key().size() + val.size();
+        if (totalBytes > kMaxCreateUserStringsBytes)
+        {
+            throw std::invalid_argument(
+                "userStrings exceed maximum 64 KiB budget");
         }
     }
 }
@@ -490,13 +498,26 @@ static CreateResult CreateExtrude(const nlohmann::json& body, CRhinoDoc* pDoc,
     if (!newObj)
         throw std::runtime_error("Could not find extruded object");
 
-    if (body.contains("userStrings") || body.contains("layerId") || body.contains("layer") || body.contains("name"))
+    const bool hasExplicitLayer =
+        (body.contains("layerId") && body["layerId"].is_string() && !body["layerId"].get<std::string>().empty()) ||
+        (body.contains("layer") && body["layer"].is_string() && !body["layer"].get<std::string>().empty());
+    const bool hasExplicitName = body.contains("name") && body["name"].is_string();
+    const bool hasExplicitColor = attrs.ColorSource() == ON::color_from_object;
+    const bool hasUserStringsAttr = body.contains("userStrings") && body["userStrings"].is_object();
+
+    if (hasUserStringsAttr || hasExplicitLayer || hasExplicitName || hasExplicitColor)
     {
         ON_3dmObjectAttributes updated = newObj->Attributes();
-        updated.m_layer_index = attrs.m_layer_index;
-        if (!attrs.m_name.IsEmpty())
+        if (hasExplicitLayer)
+            updated.m_layer_index = attrs.m_layer_index;
+        if (hasExplicitName)
             updated.m_name = attrs.m_name;
-        if (body.contains("userStrings") && body["userStrings"].is_object())
+        if (hasExplicitColor)
+        {
+            updated.m_color = attrs.m_color;
+            updated.SetColorSource(ON::color_from_object);
+        }
+        if (hasUserStringsAttr)
         {
             for (auto it = body["userStrings"].begin(); it != body["userStrings"].end(); ++it)
             {
@@ -687,7 +708,6 @@ void HandleCreate(const httplib::Request& req, httplib::Response& res)
 {
     // Parse body on worker thread
     nlohmann::json body;
-    unsigned int docSn = 0;
 
     if (!req.body.empty())
     {
@@ -703,9 +723,6 @@ void HandleCreate(const httplib::Request& req, httplib::Response& res)
         CRookServer::SendError(res, "Request body is required");
         return;
     }
-
-    if (body.contains("documentSerialNumber"))
-        docSn = body.value("documentSerialNumber", 0u);
 
     if (!body.contains("type") || !body["type"].is_string())
     {
@@ -785,18 +802,25 @@ void HandleCreate(const httplib::Request& req, httplib::Response& res)
             const CRhinoObject* createdObj = pDoc->LookupObject(createdId);
             if (!createdObj)
                 throw std::runtime_error("Created object disappeared before userStrings readback verification");
-            cr.snapshot.userStrings = CaptureObjectUserStrings(createdObj);
-            const auto& expectedMap = body["userStrings"];
-            for (auto it = expectedMap.begin(); it != expectedMap.end(); ++it)
+            try
             {
-                auto found = cr.snapshot.userStrings->find(it.key());
-                if (found == cr.snapshot.userStrings->end() ||
-                    found->second != it.value().get<std::string>())
+                cr.snapshot.userStrings = CaptureObjectUserStrings(createdObj);
+                const auto& expectedMap = body["userStrings"];
+                for (auto it = expectedMap.begin(); it != expectedMap.end(); ++it)
                 {
-                    pDoc->DeleteObject(CRhinoObjRef(createdObj), true, true);
-                    throw std::runtime_error(
-                        "Atomic userStrings readback mismatch for key '" + it.key() + "'");
+                    auto found = cr.snapshot.userStrings->find(it.key());
+                    if (found == cr.snapshot.userStrings->end() ||
+                        found->second != it.value().get<std::string>())
+                    {
+                        throw std::runtime_error(
+                            "Atomic userStrings readback mismatch for key '" + it.key() + "'");
+                    }
                 }
+            }
+            catch (...)
+            {
+                pDoc->DeleteObject(CRhinoObjRef(createdObj), true, true);
+                throw;
             }
         }
 

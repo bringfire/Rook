@@ -44,6 +44,7 @@ from .ref_sync import (
     RhinoCustodyBridge,
     inspect_rhino_session,
     pull_rhino_ref_context,
+    recover_local_slice_journal_if_pending,
 )
 
 ClientFactory = Callable[[SpeckleAccount, PrincipalStorage | None], SpeckleClient]
@@ -142,6 +143,9 @@ async def _bind_account_and_storage(
         if allow_online_user_lookup
         else None
     )
+    if client is not None:
+        client.persist_revocations = bool(bind_client_storage)
+        client._expected_user_id = storage.user_id
     return account, storage, client
 
 
@@ -861,7 +865,15 @@ async def handle_speckle_session_inspect(
         allow_online = check_staleness or require_online
         expected_gen, expected_sn = _resolve_effective_custody_args(arguments)
 
-        # Bind storage=None on client so read-only inspect never writes/clears revocation tombstones
+        # Pin Rhino custody FIRST before any network account probing or upstream staleness checks
+        bridge = RhinoCustodyBridge(_resolve_call_rhino(ctx, call_rhino_fn))
+        await bridge.pin_document(
+            expected_host_generation_id=expected_gen,
+            expected_document_serial_number=expected_sn,
+        )
+
+        # Bind storage=None / persist_revocations=False so readonly inspect verifies expected_user_id
+        # cleanly without writing or clearing revocation tombstones on disk.
         account, storage, client = await _bind_account_and_storage(
             arguments,
             env=env,
@@ -880,7 +892,7 @@ async def handle_speckle_session_inspect(
         result = await inspect_rhino_session(
             storage=storage,
             client=client if check_staleness else None,
-            call_rhino_fn=_resolve_call_rhino(ctx, call_rhino_fn),
+            bridge=bridge,
             expected_host_generation_id=expected_gen,
             expected_document_serial_number=expected_sn,
             expected_gh_document_id=arguments.get("expected_gh_document_id"),
@@ -918,10 +930,10 @@ async def handle_speckle_pull_context(
     try:
         eff_env = env if env is not None else os.environ
         active_profile = resolve_profile(eff_env)
-        if active_profile is not Profile.FULL:
+        if active_profile is Profile.READONLY:
             return _err(
-                "profile_restricted",
-                f"speckle_pull_context requires ROOK_MCP_TOOL_PROFILE=full, not {active_profile.value!r}",
+                "tool_profile_blocked",
+                "speckle_pull_context is denied under ROOK_MCP_TOOL_PROFILE=readonly",
             )
 
         mode = str(arguments.get("mode", "rhino_ref"))
@@ -956,6 +968,17 @@ async def handle_speckle_pull_context(
             client_factory=client_factory,
             allow_online_user_lookup=not offline_only,
         )
+
+        # Recover any local pending slice journal BEFORE upstream fetch so missing/empty remote
+        # cannot strand an already-started local transaction.
+        pre_recovered = await recover_local_slice_journal_if_pending(
+            storage=storage,
+            bridge=bridge,
+            project_id=project_id,
+            model_id=model_id,
+            slice_id=slice_id,
+        )
+
         fetched = await _fetch_version_elements_for_query(
             client=client,
             storage=storage,
@@ -983,6 +1006,7 @@ async def handle_speckle_pull_context(
             expected_document_serial_number=expected_sn,
             lock_layer=bool(arguments.get("lock_layer", True)),
             use_axis_boxes=bool(arguments.get("use_axis_boxes", False)),
+            pre_recovered_report=pre_recovered,
         )
         return _ok(result)
     except (

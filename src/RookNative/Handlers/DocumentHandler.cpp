@@ -21,7 +21,7 @@ void HandleDocument(const httplib::Request& req, httplib::Response& res)
 
     auto future = CMainThreadDispatcher::Instance().Dispatch([strictReq, liveGenId]() -> DocumentSnapshot
     {
-        CRhinoDoc* pDoc = ResolveDocStrict(strictReq, liveGenId);
+        CRhinoDoc* pDoc = ResolveDocStrict(strictReq, liveGenId, false, true);
 
         DocumentSnapshot snap;
         snap.documentSerialNumber = pDoc->RuntimeSerialNumber();

@@ -971,8 +971,10 @@ def flatten_legacy_object_tree(root_object: Mapping[str, Any]) -> list[dict[str,
         if curve_pts is not None:
             row["_pullCurvePoints"] = curve_pts
         children = node.get("children")
-        has_children = isinstance(children, Mapping) and bool(children.get("objects"))
-        if _is_structural_container_type(speckle_type) and has_children:
+        has_geom = any(
+            k in data for k in ("bbox", "start", "end", "baseLine", "line", "elevation")
+        ) or curve_pts is not None
+        if _is_structural_container_type(speckle_type) and not has_geom:
             row["_isContainer"] = True
         bbox = data.get("bbox")
         if bbox is not None:
@@ -1107,18 +1109,22 @@ def enrich_parquet_pull_rows(
     rows: list[dict[str, Any]],
     timeout_seconds: float = DEFAULT_DUCKDB_TIMEOUT_SECONDS,
 ) -> list[dict[str, Any]]:
-    """Enrich Parquet v4 `objects` rows with `nodes`/`relations`/`meta` transform, units, and elevation for Phase 2A pulls."""
+    """Enrich Parquet v4 `objects` rows with `nodes` + `DISPLAY_INSTANCE` relations (transform, units, elevation)."""
     if not rows:
         return rows
-    files = bundle_manifest.get("files") if isinstance(bundle_manifest.get("files"), Mapping) else {}
-    has_nodes = "nodes" in files and "relations" in files
-    if not has_nodes:
+    shards_map: dict[str, str] = {}
+    for entry in bundle_manifest.get("shards") or []:
+        if isinstance(entry, Mapping) and entry.get("table") and entry.get("path"):
+            shards_map[str(entry["table"])] = str(entry["path"])
+    if not shards_map and isinstance(bundle_manifest.get("files"), Mapping):
+        shards_map = {str(k): str(v) for k, v in bundle_manifest["files"].items()}
+    if "nodes" not in shards_map or "relations" not in shards_map:
         return rows
 
     required_tables = ["nodes", "relations"]
-    optional_tables = [t for t in ("meta",) if t in files]
+    optional_tables = [t for t in ("rel_types", "meta") if t in shards_map]
     shard_paths = [
-        assert_contained_regular_file(bundle_dir / str(files[t]), bundle_dir)
+        assert_contained_regular_file(bundle_dir / str(shards_map[t]), bundle_dir)
         for t in (*required_tables, *optional_tables)
     ]
     conn, canonical_shards, _ = open_locked_duckdb(shard_paths, cache_root=bundle_dir)
@@ -1129,39 +1135,57 @@ def enrich_parquet_pull_rows(
     deadline_timer.start()
     try:
         default_units: str | None = None
-        if "meta" in shard_by_table:
-            try:
-                cur_meta = _execute_sql(
-                    conn,
-                    "SELECT * FROM read_parquet(?) LIMIT 5",
-                    [shard_by_table["meta"]],
-                    deadline=deadline,
-                    timeout_seconds=timeout_seconds,
-                )
-                meta_cols = [d[0] for d in (cur_meta.description or [])]
-                for mrow in cur_meta.fetchall():
-                    md = dict(zip(meta_cols, mrow))
-                    if md.get("units"):
-                        default_units = str(md["units"])
-                        break
-            except Exception:
-                default_units = None
+        try:
+            cur_u = _execute_sql(
+                conn,
+                "SELECT units FROM read_parquet(?) "
+                "WHERE units IS NOT NULL AND TRIM(CAST(units AS VARCHAR)) <> '' "
+                "ORDER BY id ASC LIMIT 1",
+                [shard_by_table["nodes"]],
+                deadline=deadline,
+                timeout_seconds=timeout_seconds,
+            )
+            urow = cur_u.fetchone()
+            if urow and urow[0]:
+                default_units = str(urow[0])
+        except Exception:
+            default_units = None
 
         row_ids = [int(r["bundleRowId"]) for r in rows if r.get("bundleRowId") is not None]
         if not row_ids:
             return rows
         placeholders = ", ".join("?" for _ in row_ids)
-        sql = (
-            "WITH rels AS (SELECT src, dst FROM read_parquet(?)), "
-            "nds AS (SELECT id, name, transform, units, elevation FROM read_parquet(?)) "
-            "SELECT r.dst AS object_index, n.name, n.transform, n.units, n.elevation "
-            f"FROM rels r JOIN nds n ON n.id = r.src WHERE r.dst IN ({placeholders}) "
-            "ORDER BY r.dst, n.id"
-        )
+        if "rel_types" in shard_by_table:
+            sql = (
+                "WITH rels AS (SELECT rel, src, dst FROM read_parquet(?)), "
+                "rtypes AS (SELECT rel, name FROM read_parquet(?)), "
+                "nds AS (SELECT id, name, transform, units, elevation FROM read_parquet(?)) "
+                "SELECT r.src AS object_index, n.name, n.transform, n.units, n.elevation "
+                "FROM rels r JOIN rtypes rt ON rt.rel = r.rel "
+                "JOIN nds n ON n.id = r.dst "
+                f"WHERE rt.name = 'DISPLAY_INSTANCE' AND r.src IN ({placeholders}) "
+                "ORDER BY r.src, n.id"
+            )
+            params: list[Any] = [
+                shard_by_table["relations"],
+                shard_by_table["rel_types"],
+                shard_by_table["nodes"],
+                *row_ids,
+            ]
+        else:
+            sql = (
+                "WITH rels AS (SELECT src, dst FROM read_parquet(?)), "
+                "nds AS (SELECT id, name, transform, units, elevation FROM read_parquet(?)) "
+                "SELECT r.src AS object_index, n.name, n.transform, n.units, n.elevation "
+                f"FROM rels r JOIN nds n ON n.id = r.dst WHERE r.src IN ({placeholders}) "
+                "ORDER BY r.src, n.id"
+            )
+            params = [shard_by_table["relations"], shard_by_table["nodes"], *row_ids]
+
         cur = _execute_sql(
             conn,
             sql,
-            [shard_by_table["relations"], shard_by_table["nodes"], *row_ids],
+            params,
             deadline=deadline,
             timeout_seconds=timeout_seconds,
         )

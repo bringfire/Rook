@@ -113,7 +113,6 @@ SPECKLE_TOOLS: tuple[Tool, ...] = (
             "type": "object",
             "properties": {
                 **_ACCOUNT_SELECTOR_PROPS,
-                "session": {"type": "string", "minLength": 1},
                 "project_id": {"type": "string", "minLength": 1},
                 "prefix": {"type": "string", "description": "Optional model name prefix (e.g. 'rook/')."},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 50},
@@ -132,7 +131,6 @@ SPECKLE_TOOLS: tuple[Tool, ...] = (
             "type": "object",
             "properties": {
                 **_ACCOUNT_SELECTOR_PROPS,
-                "session": {"type": "string", "minLength": 1},
                 "project_id": {"type": "string", "minLength": 1},
                 "model_id": {"type": "string", "minLength": 1},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 25},
@@ -151,7 +149,6 @@ SPECKLE_TOOLS: tuple[Tool, ...] = (
             "type": "object",
             "properties": {
                 **_ACCOUNT_SELECTOR_PROPS,
-                "session": {"type": "string", "minLength": 1},
                 "project_id": {"type": "string", "minLength": 1},
                 "model_id": {"type": "string", "minLength": 1},
                 "version_id": {"type": "string", "minLength": 1},
@@ -188,7 +185,6 @@ SPECKLE_TOOLS: tuple[Tool, ...] = (
             "type": "object",
             "properties": {
                 **_ACCOUNT_SELECTOR_PROPS,
-                "session": {"type": "string", "minLength": 1},
                 "project_id": {"type": "string", "minLength": 1},
                 "base_model_id": {"type": "string", "minLength": 1},
                 "base_version_id": {"type": "string", "minLength": 1},
@@ -230,7 +226,6 @@ SPECKLE_TOOLS: tuple[Tool, ...] = (
             "type": "object",
             "properties": {
                 **_ACCOUNT_SELECTOR_PROPS,
-                "session": {"type": "string", "minLength": 1},
                 "project_id": {"type": "string", "minLength": 1},
                 "model_id": {"type": "string", "minLength": 1},
                 "operation_id": {"type": "string", "minLength": 1},

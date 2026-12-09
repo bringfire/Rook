@@ -135,7 +135,8 @@ struct StrictDocRequest
 inline CRhinoDoc* ResolveDocStrict(
     const StrictDocRequest& spec,
     const std::string& liveHostGenerationId,
-    bool requireExistingPositiveSerial = false)
+    bool requireExistingPositiveSerial = false,
+    bool allowActiveDiscoveryWithoutSerial = false)
 {
     if (!spec.parseErrorCode.empty())
     {
@@ -151,7 +152,8 @@ inline CRhinoDoc* ResolveDocStrict(
                 "' does not match live RookNative listener");
     }
 
-    if (spec.strictDocumentSerial || !spec.expectedHostGenerationId.empty())
+    if (spec.strictDocumentSerial || (!spec.expectedHostGenerationId.empty() &&
+        !(allowActiveDiscoveryWithoutSerial && spec.docSn == 0)))
     {
         if (spec.docSn == 0)
         {
