@@ -15,11 +15,11 @@ native→companion route to simulate direct-HTTP callers.
 
 Invariant probe is `GET /gh/connections?guid=...` per Codex review. Critical
 response-shape facts observed in `GrasshopperHandler.GetConnections`
-(src/Rook/Handlers/GrasshopperHandler.cs:2011):
+(src/Rook/Handlers/GrasshopperHandler.Objects.cs :: GetConnections):
   - Envelope keys are PascalCase: `Inputs`, `Outputs`, `ParamName`, `Sources`,
     `Recipients`, `ParamIndex`, `ParamNickName`.
   - A pin appears in `Inputs`/`Outputs` ONLY if `sourceList.Count > 0` /
-    `recipientList.Count > 0` (GrasshopperHandler.cs:2105 / 2140). An
+    `recipientList.Count > 0` (GrasshopperHandler.Objects.cs :: GetConnections). An
     unconnected pin produces no entry. So tests MUST establish an upstream
     wire during setup for the invariant to be meaningful — otherwise before
     and after would both be empty for trivially wrong reasons.
