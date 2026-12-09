@@ -223,18 +223,131 @@ def _extract_registered_handler_names_from_file(path: str) -> set[str]:
     return names
 
 
+def _find_dispatch_function(tree: ast.AST) -> ast.AST | None:
+    """Return the `_call_tool_dispatch` function node from `tree`, if present."""
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == _DISPATCH_FUNCTION:
+            return node
+    return None
+
+
+def _dispatch_references_symbol(func: ast.AST, symbol_name: str) -> bool:
+    """Return True if `func` references `symbol_name` as a variable or attribute."""
+    for sub in ast.walk(func):
+        if isinstance(sub, ast.Name) and sub.id == symbol_name:
+            return True
+        if isinstance(sub, ast.Attribute) and sub.attr == symbol_name:
+            return True
+    return False
+
+
+def _has_bridge_route_dispatch(server_tree: ast.AST) -> bool:
+    """Return True if `_call_tool_dispatch` reads `MCP_BRIDGE_ROUTES` and calls `dispatch_mcp_bridge_route`."""
+    func = _find_dispatch_function(server_tree)
+    if func is None or not _dispatch_references_symbol(func, "MCP_BRIDGE_ROUTES"):
+        return False
+    for sub in ast.walk(func):
+        if isinstance(sub, ast.Call):
+            callee = sub.func
+            callee_name = (
+                callee.id
+                if isinstance(callee, ast.Name)
+                else (callee.attr if isinstance(callee, ast.Attribute) else None)
+            )
+            if callee_name == "dispatch_mcp_bridge_route":
+                return True
+    return False
+
+
+def _has_tool_handlers_dispatch(server_tree: ast.AST) -> bool:
+    """Return True if `_call_tool_dispatch` dispatches through `TOOL_HANDLERS`."""
+    func = _find_dispatch_function(server_tree)
+    if func is None:
+        return False
+    return _dispatch_references_symbol(func, "TOOL_HANDLERS")
+
+
+def _extract_handler_stems_from_tree(tree: ast.AST, *, in_handlers_pkg: bool) -> tuple[set[str], bool]:
+    """Return `(imported_handler_stems, package_imported)` from imports in `tree`."""
+    stems: set[str] = set()
+    package_imported = False
+
+    def _stem_after_handlers(mod: str) -> str | None:
+        if mod.startswith("handlers."):
+            return mod[len("handlers.") :].split(".", 1)[0]
+        if ".handlers." in mod:
+            return mod.split(".handlers.", 1)[1].split(".", 1)[0]
+        return None
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            if in_handlers_pkg and node.level >= 1:
+                if mod == "":
+                    for alias in node.names:
+                        if alias.name != "*":
+                            stems.add(alias.name.split(".", 1)[0])
+                else:
+                    stems.add(mod.split(".", 1)[0])
+                continue
+            if mod == "handlers" or mod.endswith(".handlers"):
+                package_imported = True
+                for alias in node.names:
+                    if alias.name != "*":
+                        stems.add(alias.name.split(".", 1)[0])
+            else:
+                stem = _stem_after_handlers(mod)
+                if stem:
+                    package_imported = True
+                    stems.add(stem)
+                elif mod == "" and any(alias.name == "handlers" for alias in node.names):
+                    package_imported = True
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                name = alias.name
+                if name == "handlers" or name.endswith(".handlers"):
+                    package_imported = True
+                else:
+                    stem = _stem_after_handlers(name)
+                    if stem:
+                        package_imported = True
+                        stems.add(stem)
+
+    return stems, package_imported
+
+
+def _collect_imported_handler_modules(server_tree: ast.AST, pkg_dir: str) -> set[str]:
+    """Collect `<pkg>/handlers/*.py` module stems statically imported by `server_tree`."""
+    stems, package_imported = _extract_handler_stems_from_tree(server_tree, in_handlers_pkg=False)
+    init_path = os.path.join(pkg_dir, "handlers", "__init__.py")
+    if package_imported and os.path.isfile(init_path):
+        stems.add("__init__")
+        try:
+            with open(init_path, encoding="utf-8") as handle:
+                init_tree = ast.parse(handle.read())
+            init_stems, _ = _extract_handler_stems_from_tree(init_tree, in_handlers_pkg=True)
+            stems.update(init_stems)
+        except (OSError, SyntaxError):
+            pass
+    return stems
+
+
 def _harvest_companion_dispatch_names(pkg_dir: str, server_tree: ast.AST) -> set[str]:
     """Harvest static dispatch declarations anchored strictly to `pkg_dir`."""
     names: set[str] = set()
 
     routes_path = os.path.join(pkg_dir, "mcp_bridge_routes.py")
-    if os.path.isfile(routes_path):
+    if _has_bridge_route_dispatch(server_tree) and os.path.isfile(routes_path):
         names.update(_extract_module_var_strings(routes_path, "MCP_BRIDGE_ROUTES"))
 
     handlers_dir = os.path.join(pkg_dir, "handlers")
-    if os.path.isdir(handlers_dir):
+    if _has_tool_handlers_dispatch(server_tree) and os.path.isdir(handlers_dir):
+        imported_stems = _collect_imported_handler_modules(server_tree, pkg_dir)
         for entry in sorted(os.listdir(handlers_dir)):
-            if entry.endswith(".py"):
+            if not entry.endswith(".py"):
+                continue
+            stem = entry[:-3]
+            if stem in imported_stems:
                 names.update(_extract_registered_handler_names_from_file(os.path.join(handlers_dir, entry)))
 
     gateway_path = os.path.join(pkg_dir, "mcp_capability_gateway_contract.py")

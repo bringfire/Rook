@@ -169,11 +169,21 @@ def test_external_mcp_harvests_companion_files_relative_to_origin(
 ):
     server_file = tmp_path / "server.py"
     server_file.write_text(
+        "from .handlers import sample\n"
+        "from .mcp_bridge_routes import MCP_BRIDGE_ROUTES, dispatch_mcp_bridge_route\n"
+        "from .dispatch_registry import TOOL_HANDLERS\n"
+        "\n"
         "async def call_tool(name, arguments):\n"
         "    if name in META_TOOL_NAMES:\n"
         "        return await _handle_meta_tool(name, arguments)\n"
         "\n"
         "async def _call_tool_dispatch(name, arguments):\n"
+        "    h = TOOL_HANDLERS.get(name)\n"
+        "    if h is not None:\n"
+        "        return await h(arguments, None)\n"
+        "    r = MCP_BRIDGE_ROUTES.get(name)\n"
+        "    if r is not None:\n"
+        "        return await dispatch_mcp_bridge_route(r, arguments, None, None)\n"
         "    match name:\n"
         "        case 'inline_tool':\n"
         "            return 1\n",
@@ -214,3 +224,90 @@ def test_external_mcp_harvests_companion_files_relative_to_origin(
         "route_x",
         "gw_one",
     }
+
+
+def test_external_mcp_ignores_unwired_bridge_routes_and_unimported_handlers(
+    tmp_path, monkeypatch
+):
+    server_file = tmp_path / "server.py"
+    server_file.write_text(
+        "from .handlers import wired\n"
+        "\n"
+        "async def _call_tool_dispatch(name, arguments):\n"
+        "    h = TOOL_HANDLERS.get(name)\n"
+        "    if h is not None:\n"
+        "        return await h(arguments, None)\n"
+        "    match name:\n"
+        "        case 'inline_only':\n"
+        "            return 1\n",
+        encoding="utf-8",
+    )
+    handlers_dir = tmp_path / "handlers"
+    handlers_dir.mkdir()
+    (handlers_dir / "wired.py").write_text(
+        "@register_handler('wired_tool')\n"
+        "async def h(args, ctx): return {}\n",
+        encoding="utf-8",
+    )
+    (handlers_dir / "orphan.py").write_text(
+        "@register_handler('orphan_tool')\n"
+        "async def h(args, ctx): return {}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "mcp_bridge_routes.py").write_text(
+        "MCP_BRIDGE_ROUTES = {'disconnected_route': object()}\n",
+        encoding="utf-8",
+    )
+
+    class _Spec:
+        origin = str(server_file)
+
+    monkeypatch.setattr(
+        "rook.agent.external_mcp.importlib.util.find_spec",
+        lambda name: _Spec(),
+    )
+    ev = collect_wire_dispatch_evidence("synthetic.server.unwired")
+    assert ev.findings == ()
+    assert set(ev.names) == {"inline_only", "wired_tool"}
+
+    # Even with handler files present, if TOOL_HANDLERS isn't wired in _call_tool_dispatch, ignore them.
+    server_file.write_text(
+        "from .handlers import wired\n"
+        "async def _call_tool_dispatch(name, arguments):\n"
+        "    match name:\n"
+        "        case 'inline_only':\n"
+        "            return 1\n",
+        encoding="utf-8",
+    )
+    ev2 = collect_wire_dispatch_evidence("synthetic.server.nohandlers")
+    assert set(ev2.names) == {"inline_only"}
+
+
+@pytest.mark.asyncio
+async def test_late_registration_refreshes_capability_index(isolated_registry):
+    server._reset_capability_index_cache()
+    try:
+        idx_before = await server._get_capability_index()
+        assert idx_before.read("p0_late_tool") is None
+
+        @isolated_registry.register_handler("p0_late_tool")
+        async def handle_late(arguments, ctx):
+            return {"success": True, "data": {"late": True}}
+
+        @isolated_registry.register_schema_provider
+        def provide_late():
+            return (
+                Tool(
+                    name="p0_late_tool",
+                    description="Late-registered tool.",
+                    inputSchema={"type": "object", "properties": {}},
+                ),
+            )
+
+        idx_after = await server._get_capability_index()
+        record = idx_after.read("p0_late_tool")
+        assert record is not None
+        assert record["name"] == "p0_late_tool"
+        assert record["mcp_dispatchable"] is True
+    finally:
+        server._reset_capability_index_cache()

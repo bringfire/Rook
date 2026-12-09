@@ -142,6 +142,32 @@ namespace Rook.Tests.Handlers
             }
         }
 
+        [Fact]
+        public void ExtractMethodSourceFromText_IncludesContiguousLeadingAttributes()
+        {
+            const string sample = @"
+namespace Sample
+{
+    class Handler
+    {
+        [Obsolete(""ignored above blank line"")]
+
+        [System.Diagnostics.CodeAnalysis.SuppressMessage(""A"", ""B"")]
+        [System.Runtime.CompilerServices.MethodImpl(0)]
+        public ApiResponse Target(string arg)
+        {
+            return null!;
+        }
+    }
+}";
+            var extracted = GrasshopperHandlerSource.ExtractMethodSourceFromText(sample, "public ApiResponse Target");
+
+            Assert.StartsWith("[System.Diagnostics.CodeAnalysis.SuppressMessage", extracted.TrimStart());
+            Assert.Contains("[System.Runtime.CompilerServices.MethodImpl(0)]", extracted);
+            Assert.DoesNotContain("ignored above blank line", extracted);
+            Assert.EndsWith("}", extracted.TrimEnd());
+        }
+
         private static string RepoRoot()
         {
             var dir = new DirectoryInfo(Directory.GetCurrentDirectory());

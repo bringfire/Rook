@@ -73,9 +73,48 @@ namespace Rook.Tests.Handlers
             var start = source.IndexOf(methodSignaturePrefix, StringComparison.Ordinal);
             Assert.True(start >= 0, $"Missing method signature prefix: {methodSignaturePrefix}");
 
+            var headerStart = IncludeLeadingAttributes(source, start);
             var openBrace = FindMethodBodyOpenBrace(source, start, methodSignaturePrefix);
             var closeBrace = FindMatchingCloseBrace(source, openBrace, methodSignaturePrefix);
-            return source.Substring(start, closeBrace - start + 1);
+            return source.Substring(headerStart, closeBrace - headerStart + 1);
+        }
+
+        private static int IncludeLeadingAttributes(string source, int signatureStart)
+        {
+            var lineStart = FindLineStart(source, signatureStart);
+            var headerStart = lineStart == 0 || string.IsNullOrWhiteSpace(source.Substring(lineStart, signatureStart - lineStart))
+                ? lineStart
+                : signatureStart;
+
+            var cursor = headerStart;
+            while (cursor > 0)
+            {
+                var prevLineEnd = cursor - 1;
+                if (prevLineEnd >= 0 && source[prevLineEnd] == '\n')
+                    prevLineEnd--;
+                if (prevLineEnd >= 0 && source[prevLineEnd] == '\r')
+                    prevLineEnd--;
+                if (prevLineEnd < 0 || source[prevLineEnd] == '\n' || source[prevLineEnd] == '\r')
+                    break;
+
+                var prevLineStart = FindLineStart(source, prevLineEnd);
+                var lineText = source.Substring(prevLineStart, prevLineEnd - prevLineStart + 1).Trim();
+                if (!lineText.StartsWith("[", StringComparison.Ordinal))
+                    break;
+
+                headerStart = prevLineStart;
+                cursor = prevLineStart;
+            }
+
+            return headerStart;
+        }
+
+        private static int FindLineStart(string source, int index)
+        {
+            if (index <= 0)
+                return 0;
+            var prevNewline = source.LastIndexOf('\n', index - 1);
+            return prevNewline < 0 ? 0 : prevNewline + 1;
         }
 
         private static int FindMethodBodyOpenBrace(string source, int start, string label)

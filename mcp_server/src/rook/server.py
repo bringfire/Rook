@@ -93,11 +93,13 @@ from .bridge import (
     rhino_request_context,
 )
 from .dispatch_registry import (
+    EXTRACTED_SCHEMA_PROVIDERS,
     DispatchContext,
     SKIP_POST_TAIL_KEY,
     TAIL_EFFECTIVE_NAME_KEY,
     TOOL_HANDLERS,
     collect_extracted_schemas,
+    registry_revision,
 )
 from .gh_document_custody import (
     GhDispatchContext,
@@ -10563,11 +10565,13 @@ def _with_rhino_launch_canonical_tool(result: dict[str, Any]) -> dict[str, Any]:
 
 META_TOOL_NAMES = MCP_CAPABILITY_GATEWAY_NAMES
 _CAPABILITY_INDEX = None
+_CAPABILITY_INDEX_STATE: tuple[int, frozenset[str], int] | None = None
 
 
 def _reset_capability_index_cache() -> None:  # test hook
-    global _CAPABILITY_INDEX
+    global _CAPABILITY_INDEX, _CAPABILITY_INDEX_STATE
     _CAPABILITY_INDEX = None
+    _CAPABILITY_INDEX_STATE = None
 
 
 def _scan_dispatch_case_labels() -> frozenset[str]:
@@ -10626,10 +10630,16 @@ def _collect_agent_records(tools) -> dict:
 
 
 async def _get_capability_index():
-    global _CAPABILITY_INDEX
-    if _CAPABILITY_INDEX is None:
+    global _CAPABILITY_INDEX, _CAPABILITY_INDEX_STATE
+    state = (
+        registry_revision(),
+        frozenset(TOOL_HANDLERS.keys()),
+        len(EXTRACTED_SCHEMA_PROVIDERS),
+    )
+    if _CAPABILITY_INDEX is None or _CAPABILITY_INDEX_STATE != state:
         tools = await _all_live_tools()
         _CAPABILITY_INDEX = build_index(tools, _collect_agent_records(tools), _dispatchable_tool_names())
+        _CAPABILITY_INDEX_STATE = state
     return _CAPABILITY_INDEX
 
 

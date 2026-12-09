@@ -26,31 +26,34 @@ from .session_agent_meta import (
 )
 
 
+_BUILTIN_TOOL_SCHEMAS: tuple[Tool, ...] = (
+    *RHINO_INSTANCES_TOOLS,
+    *OPENROUTER_TOOLS,
+    *RHINO_SESSION_CORE_TOOLS,
+    *SCRIPT_LIBRARY_TOOLS,
+    *RHINO_GEOMETRY_CORE_TOOLS,
+    *RHINO_BLOCKS_AND_OPS_TOOLS,
+    *KNOWLEDGE_PARSE_TOOLS,
+    *RHINO_LEARNING_TOOLS,
+    *SESSION_TOOLS,
+    *RHINO_GUMBALL_TOOLS,
+    *GH_CORE_TOOLS,
+    *METRICS_TOOLS,
+    *GH_DISCOVERY_TOOLS,
+    *RHINO_UV_AND_EXPORT_TOOLS,
+    *AGENT_TOOLS,
+    *SCENE_TOOLS,
+    *RC_TOOLS_PART1,
+    *ROAD_INTERSECTION_TOOLS,
+    *RC_TOOLS_PART2,
+    *VISION_CAPTURE_AND_3D_TOOLS,
+    *ROOKBIM_TOOLS,
+    *ROOKCAD_TOOLS,
+    *VISION_GENERATION_TOOLS,
+    *GH2_TOOLS,
+)
+
+
 def build_builtin_tool_schemas() -> list[Tool]:
-    """Return the built-in MCP Tool catalog in canonical order."""
-    return [
-        *RHINO_INSTANCES_TOOLS,
-        *OPENROUTER_TOOLS,
-        *RHINO_SESSION_CORE_TOOLS,
-        *SCRIPT_LIBRARY_TOOLS,
-        *RHINO_GEOMETRY_CORE_TOOLS,
-        *RHINO_BLOCKS_AND_OPS_TOOLS,
-        *KNOWLEDGE_PARSE_TOOLS,
-        *RHINO_LEARNING_TOOLS,
-        *SESSION_TOOLS,
-        *RHINO_GUMBALL_TOOLS,
-        *GH_CORE_TOOLS,
-        *METRICS_TOOLS,
-        *GH_DISCOVERY_TOOLS,
-        *RHINO_UV_AND_EXPORT_TOOLS,
-        *AGENT_TOOLS,
-        *SCENE_TOOLS,
-        *RC_TOOLS_PART1,
-        *ROAD_INTERSECTION_TOOLS,
-        *RC_TOOLS_PART2,
-        *VISION_CAPTURE_AND_3D_TOOLS,
-        *ROOKBIM_TOOLS,
-        *ROOKCAD_TOOLS,
-        *VISION_GENERATION_TOOLS,
-        *GH2_TOOLS,
-    ]
+    """Return independent copies of the built-in MCP Tool catalog in canonical order."""
+    return [tool.model_copy(deep=True) for tool in _BUILTIN_TOOL_SCHEMAS]
