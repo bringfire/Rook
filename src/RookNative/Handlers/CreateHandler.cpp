@@ -32,7 +32,7 @@ static CRhinoDoc* ResolveCreateDocOrThrow(
     const std::string& typeStr)
 {
     (void)typeStr;
-    return ResolveDocStrict(strictReq, liveHostGenerationId);
+    return ResolveDocStrict(strictReq, liveHostGenerationId, true);
 }
 
 // Snapshot a newly created CRhinoObject into an ObjectSnapshot.
@@ -87,12 +87,18 @@ static void ValidateCreateUserStrings(const nlohmann::json& body)
         throw std::invalid_argument("'userStrings' must be a JSON object of non-empty strings");
     for (auto it = body["userStrings"].begin(); it != body["userStrings"].end(); ++it)
     {
-        if (it.key().empty())
-            throw std::invalid_argument("userStrings keys must be non-empty strings");
-        if (!it.value().is_string() || it.value().get<std::string>().empty())
+        if (it.key().empty() || it.key().find('\0') != std::string::npos)
+            throw std::invalid_argument("userStrings keys must be non-empty strings without NUL bytes");
+        if (!it.value().is_string())
         {
             throw std::invalid_argument(
                 "userStrings['" + it.key() + "'] must be a non-empty string");
+        }
+        const std::string val = it.value().get<std::string>();
+        if (val.empty() || val.find('\0') != std::string::npos)
+        {
+            throw std::invalid_argument(
+                "userStrings['" + it.key() + "'] must be a non-empty string without NUL bytes");
         }
     }
 }
@@ -138,9 +144,12 @@ static void ApplyCommonAttributes(ON_3dmObjectAttributes& attrs,
     {
         for (auto it = body["userStrings"].begin(); it != body["userStrings"].end(); ++it)
         {
-            attrs.SetUserString(
-                Utf8ToWide(it.key()),
-                Utf8ToWide(it.value().get<std::string>()));
+            if (!attrs.SetUserString(
+                    Utf8ToWide(it.key()),
+                    Utf8ToWide(it.value().get<std::string>())))
+            {
+                throw std::runtime_error("Failed to attach userString '" + it.key() + "'");
+            }
         }
     }
 }
@@ -481,6 +490,35 @@ static CreateResult CreateExtrude(const nlohmann::json& body, CRhinoDoc* pDoc,
     if (!newObj)
         throw std::runtime_error("Could not find extruded object");
 
+    if (body.contains("userStrings") || body.contains("layerId") || body.contains("layer") || body.contains("name"))
+    {
+        ON_3dmObjectAttributes updated = newObj->Attributes();
+        updated.m_layer_index = attrs.m_layer_index;
+        if (!attrs.m_name.IsEmpty())
+            updated.m_name = attrs.m_name;
+        if (body.contains("userStrings") && body["userStrings"].is_object())
+        {
+            for (auto it = body["userStrings"].begin(); it != body["userStrings"].end(); ++it)
+            {
+                if (!updated.SetUserString(
+                        Utf8ToWide(it.key()),
+                        Utf8ToWide(it.value().get<std::string>())))
+                {
+                    pDoc->DeleteObject(CRhinoObjRef(newObj), true, true);
+                    throw std::runtime_error("Failed to apply userString '" + it.key() + "' on extrusion");
+                }
+            }
+        }
+        if (!pDoc->ModifyObjectAttributes(CRhinoObjRef(newObj), updated, true))
+        {
+            pDoc->DeleteObject(CRhinoObjRef(newObj), true, true);
+            throw std::runtime_error("Failed to modify extruded object attributes");
+        }
+        newObj = pDoc->LookupObject(newObjects[0]);
+        if (!newObj)
+            throw std::runtime_error("Extruded object disappeared after attribute update");
+    }
+
     return { CaptureCreatedObject(newObj, pDoc) };
 }
 
@@ -744,8 +782,22 @@ void HandleCreate(const httplib::Request& req, httplib::Response& res)
         if (hasUserStrings)
         {
             ON_UUID createdId = ON_UuidFromString(cr.snapshot.id.c_str());
-            if (const CRhinoObject* createdObj = pDoc->LookupObject(createdId))
-                cr.snapshot.userStrings = CaptureObjectUserStrings(createdObj);
+            const CRhinoObject* createdObj = pDoc->LookupObject(createdId);
+            if (!createdObj)
+                throw std::runtime_error("Created object disappeared before userStrings readback verification");
+            cr.snapshot.userStrings = CaptureObjectUserStrings(createdObj);
+            const auto& expectedMap = body["userStrings"];
+            for (auto it = expectedMap.begin(); it != expectedMap.end(); ++it)
+            {
+                auto found = cr.snapshot.userStrings->find(it.key());
+                if (found == cr.snapshot.userStrings->end() ||
+                    found->second != it.value().get<std::string>())
+                {
+                    pDoc->DeleteObject(CRhinoObjRef(createdObj), true, true);
+                    throw std::runtime_error(
+                        "Atomic userStrings readback mismatch for key '" + it.key() + "'");
+                }
+            }
         }
 
         WriteResult wr;

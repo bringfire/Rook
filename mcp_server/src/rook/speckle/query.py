@@ -868,17 +868,25 @@ def _decode_legacy_bbox(bbox: Mapping[str, Any]) -> dict[str, float] | None:
             uy = _norm_vec3(ydir)
             uz = _norm_vec3(normal)
             if ux is not None and uy is not None and uz is not None:
-                corners: list[tuple[float, float, float]] = []
-                for dx in xs:
-                    for dy in ys:
-                        for dz in zs:
-                            corners.append(
-                                (
-                                    origin[0] + dx * ux[0] + dy * uy[0] + dz * uz[0],
-                                    origin[1] + dx * ux[1] + dy * uy[1] + dz * uz[1],
-                                    origin[2] + dx * ux[2] + dy * uy[2] + dz * uz[2],
-                                )
-                            )
+                # Bottom face z0: (00),(10),(11),(01); Top face z1: (00),(10),(11),(01)
+                corner_offsets = [
+                    (xs[0], ys[0], zs[0]),
+                    (xs[1], ys[0], zs[0]),
+                    (xs[1], ys[1], zs[0]),
+                    (xs[0], ys[1], zs[0]),
+                    (xs[0], ys[0], zs[1]),
+                    (xs[1], ys[0], zs[1]),
+                    (xs[1], ys[1], zs[1]),
+                    (xs[0], ys[1], zs[1]),
+                ]
+                corners = [
+                    (
+                        origin[0] + dx * ux[0] + dy * uy[0] + dz * uz[0],
+                        origin[1] + dx * ux[1] + dy * uy[1] + dz * uz[1],
+                        origin[2] + dx * ux[2] + dy * uy[2] + dz * uz[2],
+                    )
+                    for dx, dy, dz in corner_offsets
+                ]
                 return {
                     "minX": min(c[0] for c in corners),
                     "minY": min(c[1] for c in corners),
@@ -886,18 +894,62 @@ def _decode_legacy_bbox(bbox: Mapping[str, Any]) -> dict[str, float] | None:
                     "maxX": max(c[0] for c in corners),
                     "maxY": max(c[1] for c in corners),
                     "maxZ": max(c[2] for c in corners),
+                    "_orientedCorners": [[c[0], c[1], c[2]] for c in corners],
                 }
     return None
+
+
+def _extract_legacy_curve_points(data: Mapping[str, Any]) -> list[list[float]] | None:
+    for key in ("points", "vertices", "controlPoints"):
+        seq = data.get(key)
+        if not isinstance(seq, Sequence) or isinstance(seq, (str, bytes)):
+            continue
+        pts: list[list[float]] = []
+        valid = True
+        for item in seq:
+            v = _vec3(item)
+            if v is not None:
+                pts.append([v[0], v[1], v[2]])
+            elif isinstance(item, Sequence) and not isinstance(item, (str, bytes)) and len(item) >= 3:
+                try:
+                    pts.append([float(item[0]), float(item[1]), float(item[2])])
+                except (TypeError, ValueError):
+                    valid = False
+                    break
+            else:
+                valid = False
+                break
+        if valid and len(pts) >= 2:
+            return pts
+    raw_val = data.get("value")
+    if isinstance(raw_val, Sequence) and not isinstance(raw_val, (str, bytes)) and len(raw_val) >= 6 and len(raw_val) % 3 == 0:
+        if all(isinstance(n, (int, float)) and not isinstance(n, bool) for n in raw_val):
+            return [[float(raw_val[i]), float(raw_val[i + 1]), float(raw_val[i + 2])] for i in range(0, len(raw_val), 3)]
+    return None
+
+
+def _is_structural_container_type(speckle_type: str) -> bool:
+    st = speckle_type.strip().lower()
+    if not st:
+        return False
+    return (
+        st == "collection"
+        or st.endswith(".collection")
+        or st == "commit"
+        or st.endswith(".commit")
+        or st.endswith(".datanode")
+        or "speckle.core.models.collection" in st
+    )
 
 
 def flatten_legacy_object_tree(root_object: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Flatten a GraphQL legacy object + paginated children response into queryable element dicts."""
     rows: list[dict[str, Any]] = []
-    queue: list[Mapping[str, Any]] = [root_object]
+    queue: list[tuple[Mapping[str, Any], str | None]] = [(root_object, None)]
     seen_ids: set[str] = set()
 
     while queue:
-        node = queue.pop(0)
+        node, inherited_units = queue.pop(0)
         obj_id = str(node.get("id") or "")
         if obj_id and obj_id in seen_ids:
             continue
@@ -905,26 +957,38 @@ def flatten_legacy_object_tree(root_object: Mapping[str, Any]) -> list[dict[str,
             seen_ids.add(obj_id)
 
         data = node.get("data") if isinstance(node.get("data"), Mapping) else {}
+        speckle_type = str(node.get("speckleType") or data.get("speckle_type") or "")
+        node_units = data.get("units") or inherited_units
         row: dict[str, Any] = {
             "legacyObjectId": obj_id or str(data.get("id") or ""),
-            "speckleType": node.get("speckleType") or data.get("speckle_type") or "",
+            "speckleType": speckle_type,
             "applicationId": data.get("applicationId") or node.get("applicationId"),
         }
         _flatten_legacy_props(data, out=row)
+        if node_units is not None and not row.get("units"):
+            row["units"] = str(node_units)
+        curve_pts = _extract_legacy_curve_points(data)
+        if curve_pts is not None:
+            row["_pullCurvePoints"] = curve_pts
+        children = node.get("children")
+        has_children = isinstance(children, Mapping) and bool(children.get("objects"))
+        if _is_structural_container_type(speckle_type) and has_children:
+            row["_isContainer"] = True
         bbox = data.get("bbox")
         if bbox is not None:
             decoded = _decode_legacy_bbox(bbox) if isinstance(bbox, Mapping) else None
             if decoded is not None:
+                if "_orientedCorners" in decoded:
+                    row["_orientedCorners"] = decoded.pop("_orientedCorners")
                 row.update(decoded)
             else:
                 row["_unsupportedBbox"] = True
         rows.append(row)
 
-        children = node.get("children")
         if isinstance(children, Mapping):
             for child in children.get("objects") or []:
                 if isinstance(child, Mapping):
-                    queue.append(child)
+                    queue.append((child, str(node_units) if node_units else None))
     return rows
 
 
@@ -976,6 +1040,7 @@ def query_legacy_objects(
     limit: int = DEFAULT_QUERY_LIMIT,
     max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
     envelope_overhead_bytes: int = 0,
+    include_pull_geometry: bool = False,
 ) -> dict[str, Any]:
     """Run structured filters over a legacy GraphQL object tree."""
     if dataset != "objects":
@@ -992,9 +1057,20 @@ def query_legacy_objects(
             "unsupported_query",
             "Legacy payload contains unsupported bbox structure for bbox_intersects",
         )
+    _pull_meta_keys = {"_orientedCorners", "_pullCurvePoints", "_isContainer"}
     matched: list[dict[str, Any]] = []
     for item in flattened:
-        clean_item = {k: v for k, v in item.items() if k != "_unsupportedBbox"}
+        if item.get("_isContainer") and include_pull_geometry:
+            continue
+        clean_item = {
+            k: v
+            for k, v in item.items()
+            if k != "_unsupportedBbox" and (include_pull_geometry or k not in _pull_meta_keys)
+        }
+        if "_orientedCorners" in clean_item and include_pull_geometry:
+            clean_item["corners"] = clean_item.pop("_orientedCorners")
+        if "_pullCurvePoints" in clean_item and include_pull_geometry:
+            clean_item["curvePoints"] = clean_item.pop("_pullCurvePoints")
         if all(_matches_legacy_filter(clean_item, filt) for filt in parsed_filters):
             if columns:
                 matched.append({c: clean_item.get(c) for c in columns})
@@ -1022,3 +1098,96 @@ def query_legacy_objects(
         "truncated": truncated,
         "truncatedReason": trunc_reason,
     }
+
+
+def enrich_parquet_pull_rows(
+    bundle_manifest: Mapping[str, Any],
+    *,
+    bundle_dir: Path,
+    rows: list[dict[str, Any]],
+    timeout_seconds: float = DEFAULT_DUCKDB_TIMEOUT_SECONDS,
+) -> list[dict[str, Any]]:
+    """Enrich Parquet v4 `objects` rows with `nodes`/`relations`/`meta` transform, units, and elevation for Phase 2A pulls."""
+    if not rows:
+        return rows
+    files = bundle_manifest.get("files") if isinstance(bundle_manifest.get("files"), Mapping) else {}
+    has_nodes = "nodes" in files and "relations" in files
+    if not has_nodes:
+        return rows
+
+    required_tables = ["nodes", "relations"]
+    optional_tables = [t for t in ("meta",) if t in files]
+    shard_paths = [
+        assert_contained_regular_file(bundle_dir / str(files[t]), bundle_dir)
+        for t in (*required_tables, *optional_tables)
+    ]
+    conn, canonical_shards, _ = open_locked_duckdb(shard_paths, cache_root=bundle_dir)
+    shard_by_table = dict(zip((*required_tables, *optional_tables), canonical_shards))
+    deadline = time.monotonic() + max(0.05, float(timeout_seconds))
+    deadline_timer = threading.Timer(max(0.05, float(timeout_seconds)), conn.interrupt)
+    deadline_timer.daemon = True
+    deadline_timer.start()
+    try:
+        default_units: str | None = None
+        if "meta" in shard_by_table:
+            try:
+                cur_meta = _execute_sql(
+                    conn,
+                    "SELECT * FROM read_parquet(?) LIMIT 5",
+                    [shard_by_table["meta"]],
+                    deadline=deadline,
+                    timeout_seconds=timeout_seconds,
+                )
+                meta_cols = [d[0] for d in (cur_meta.description or [])]
+                for mrow in cur_meta.fetchall():
+                    md = dict(zip(meta_cols, mrow))
+                    if md.get("units"):
+                        default_units = str(md["units"])
+                        break
+            except Exception:
+                default_units = None
+
+        row_ids = [int(r["bundleRowId"]) for r in rows if r.get("bundleRowId") is not None]
+        if not row_ids:
+            return rows
+        placeholders = ", ".join("?" for _ in row_ids)
+        sql = (
+            "WITH rels AS (SELECT src, dst FROM read_parquet(?)), "
+            "nds AS (SELECT id, name, transform, units, elevation FROM read_parquet(?)) "
+            "SELECT r.dst AS object_index, n.name, n.transform, n.units, n.elevation "
+            f"FROM rels r JOIN nds n ON n.id = r.src WHERE r.dst IN ({placeholders}) "
+            "ORDER BY r.dst, n.id"
+        )
+        cur = _execute_sql(
+            conn,
+            sql,
+            [shard_by_table["relations"], shard_by_table["nodes"], *row_ids],
+            deadline=deadline,
+            timeout_seconds=timeout_seconds,
+        )
+        by_oid: dict[int, tuple[Any, Any, Any, Any]] = {}
+        for oid, nname, ntransform, nunits, nelev in cur.fetchall():
+            by_oid.setdefault(int(oid), (nname, ntransform, nunits, nelev))
+
+        enriched: list[dict[str, Any]] = []
+        for row in rows:
+            copy_row = dict(row)
+            bid = copy_row.get("bundleRowId")
+            info = by_oid.get(int(bid)) if bid is not None else None
+            if info is not None:
+                nname, ntransform, nunits, nelev = info
+                if nname and not copy_row.get("name"):
+                    copy_row["name"] = nname
+                if ntransform and not copy_row.get("transform"):
+                    copy_row["transform"] = ntransform
+                if nunits and not copy_row.get("units"):
+                    copy_row["units"] = str(nunits)
+                if nelev is not None and copy_row.get("elevation") is None:
+                    copy_row["elevation"] = float(nelev)
+            if default_units and not copy_row.get("units"):
+                copy_row["units"] = default_units
+            enriched.append(copy_row)
+        return enriched
+    finally:
+        deadline_timer.cancel()
+        conn.close()

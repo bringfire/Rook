@@ -451,6 +451,8 @@ void HandleObjects(const httplib::Request& req, httplib::Response& res)
     bool includeUnlisted = false;
     bool includeUnlistedValid = true;
     bool includeUserStrings = false;
+    std::string userStringPrefix;
+    bool userStringPrefixValid = true;
     bool sentIncludeHidden = req.has_param("includeHidden");
 
     // httplib provides parsed query params in req.params
@@ -483,6 +485,8 @@ void HandleObjects(const httplib::Request& req, httplib::Response& res)
         if (IEquals(raw, "true") || raw == "1")
             includeUserStrings = true;
     }
+    if (req.has_param("userStringPrefix"))
+        userStringPrefix = req.get_param_value("userStringPrefix");
 
     StrictDocRequest strictReq = ParseStrictDocRequest(req);
     const std::string liveGenId = CRookServer::Instance().HostGenerationId();
@@ -508,6 +512,18 @@ void HandleObjects(const httplib::Request& req, httplib::Response& res)
             }
             if (body.contains("includeUserStrings") && body["includeUserStrings"].is_boolean())
                 includeUserStrings = body["includeUserStrings"].get<bool>();
+            if (body.contains("userStringPrefix"))
+            {
+                if (body["userStringPrefix"].is_string())
+                {
+                    if (userStringPrefix.empty())
+                        userStringPrefix = body["userStringPrefix"].get<std::string>();
+                }
+                else
+                {
+                    userStringPrefixValid = false;
+                }
+            }
             if (body.contains("includeHidden"))
                 sentIncludeHidden = true;
         }
@@ -515,6 +531,16 @@ void HandleObjects(const httplib::Request& req, httplib::Response& res)
 
     limit = (std::max)(1, (std::min)(limit, 500));
     offset = (std::max)(offset, 0);
+
+    if (!userStringPrefixValid)
+    {
+        nlohmann::json err = {
+            {"errorCode", "invalid_input"},
+            {"errorMessage", "'userStringPrefix' must be a string"},
+        };
+        CRookServer::SendErrorData(res, err);
+        return;
+    }
 
     // A malformed opt-in is rejected, not read as false: the caller asked for
     // the wider set and must not get the narrower one without being told.
@@ -564,7 +590,7 @@ void HandleObjects(const httplib::Request& req, httplib::Response& res)
 
     // Capture by value into the dispatch lambda
     auto future = CMainThreadDispatcher::Instance().Dispatch(
-        [layerFilter, layerIdFilter, typeFilter, nameFilter, limit, offset, strictReq, liveGenId, includeUnlisted, includeUserStrings]() -> ObjectsResult
+        [layerFilter, layerIdFilter, typeFilter, nameFilter, limit, offset, strictReq, liveGenId, includeUnlisted, includeUserStrings, userStringPrefix]() -> ObjectsResult
     {
         CRhinoDoc* pDoc = ResolveDocStrict(strictReq, liveGenId);
 
@@ -693,11 +719,25 @@ void HandleObjects(const httplib::Request& req, httplib::Response& res)
         int end = (std::min)(start + limit, result.totalCount);
         result.objects.reserve(end - start);
 
+        size_t totalUserStringsBytes = 0;
+        constexpr size_t kMaxPageUserStringsBytes = 2 * 1024 * 1024;
         for (int i = start; i < end; ++i)
         {
             ObjectSnapshot snap = CaptureObjectSnapshot(matches[i], pDoc);
             if (includeUserStrings)
-                snap.userStrings = CaptureObjectUserStrings(matches[i]);
+            {
+                const size_t remaining = (totalUserStringsBytes < kMaxPageUserStringsBytes)
+                    ? (kMaxPageUserStringsBytes - totalUserStringsBytes)
+                    : 0;
+                if (remaining == 0)
+                    throw StrictDocError("user_strings_budget_exceeded", "Page userStrings exceed 2 MiB budget");
+                snap.userStrings = CaptureObjectUserStrings(
+                    matches[i],
+                    userStringPrefix,
+                    (std::min)(static_cast<size_t>(65536), remaining));
+                for (const auto& kv : *snap.userStrings)
+                    totalUserStringsBytes += kv.first.size() + kv.second.size();
+            }
             result.objects.push_back(std::move(snap));
         }
 

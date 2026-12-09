@@ -6,6 +6,10 @@
 
 #pragma once
 
+#include <cctype>
+#include <cerrno>
+#include <cstdlib>
+#include <limits>
 #include <string>
 #include <vector>
 #include <stdexcept>
@@ -231,48 +235,156 @@ inline std::pair<unsigned int, nlohmann::json> ParseBodyAndDocSn(const httplib::
 
 // Parse optional documentSerialNumber, strictDocumentSerial, and expectedHostGenerationId
 // from query params, X-Rook-Expected-Host-Generation header, and/or JSON body.
+// Rejects malformed serials and conflicting cross-channel values.
 inline StrictDocRequest ParseStrictDocRequest(
     const httplib::Request& req,
     const nlohmann::json* body = nullptr)
 {
     StrictDocRequest spec;
 
+    auto setParseErr = [&](const std::string& code, const std::string& msg) {
+        if (spec.parseErrorCode.empty())
+        {
+            spec.parseErrorCode = code;
+            spec.parseErrorMessage = msg;
+        }
+    };
+
+    auto parseStrictUintString = [&](const std::string& raw, unsigned int& out) -> bool {
+        if (raw.empty())
+            return false;
+        for (unsigned char ch : raw)
+        {
+            if (!std::isdigit(ch))
+                return false;
+        }
+        errno = 0;
+        char* endPtr = nullptr;
+        unsigned long long val = std::strtoull(raw.c_str(), &endPtr, 10);
+        if (errno != 0 || endPtr != raw.c_str() + raw.size() ||
+            val == 0 || val > (std::numeric_limits<unsigned int>::max)())
+        {
+            return false;
+        }
+        out = static_cast<unsigned int>(val);
+        return true;
+    };
+
+    bool hasQuerySn = false;
+    unsigned int querySn = 0;
     if (req.has_param("documentSerialNumber"))
     {
-        try { spec.docSn = static_cast<unsigned int>(std::stoul(req.get_param_value("documentSerialNumber"))); }
-        catch (...) {}
+        hasQuerySn = true;
+        if (!parseStrictUintString(req.get_param_value("documentSerialNumber"), querySn))
+            setParseErr("invalid_input", "Query 'documentSerialNumber' must be a valid positive integer");
+        else
+            spec.docSn = querySn;
     }
+
+    bool hasQueryStrict = false;
+    bool queryStrict = false;
     if (req.has_param("strictDocumentSerial"))
     {
+        hasQueryStrict = true;
         const std::string raw = req.get_param_value("strictDocumentSerial");
         if (IEquals(raw, "true") || raw == "1")
-            spec.strictDocumentSerial = true;
+            queryStrict = true;
+        else if (IEquals(raw, "false") || raw == "0")
+            queryStrict = false;
+        else
+            setParseErr("invalid_input", "Query 'strictDocumentSerial' must be a boolean");
+        spec.strictDocumentSerial = queryStrict;
     }
-    if (req.has_header("X-Rook-Expected-Host-Generation"))
-        spec.expectedHostGenerationId = req.get_header_value("X-Rook-Expected-Host-Generation");
-    if (spec.expectedHostGenerationId.empty() && req.has_param("expectedHostGenerationId"))
-        spec.expectedHostGenerationId = req.get_param_value("expectedHostGenerationId");
 
+    std::string headerGen;
+    if (req.has_header("X-Rook-Expected-Host-Generation"))
+        headerGen = req.get_header_value("X-Rook-Expected-Host-Generation");
+    std::string queryGen;
+    if (req.has_param("expectedHostGenerationId"))
+        queryGen = req.get_param_value("expectedHostGenerationId");
+    if (!headerGen.empty() && !queryGen.empty() && headerGen != queryGen)
+        setParseErr("custody_conflict", "Conflicting expected host generation between header and query");
+    spec.expectedHostGenerationId = !headerGen.empty() ? headerGen : queryGen;
+
+    const nlohmann::json* objPtr = nullptr;
+    nlohmann::json parsedOwned;
     if (body && body->is_object())
     {
-        if (spec.docSn == 0 && body->contains("documentSerialNumber") && (*body)["documentSerialNumber"].is_number_unsigned())
-            spec.docSn = body->value("documentSerialNumber", 0u);
-        if (!spec.strictDocumentSerial && body->contains("strictDocumentSerial") && (*body)["strictDocumentSerial"].is_boolean())
-            spec.strictDocumentSerial = (*body)["strictDocumentSerial"].get<bool>();
-        if (spec.expectedHostGenerationId.empty() && body->contains("expectedHostGenerationId") && (*body)["expectedHostGenerationId"].is_string())
-            spec.expectedHostGenerationId = (*body)["expectedHostGenerationId"].get<std::string>();
+        objPtr = body;
     }
     else if (!req.body.empty())
     {
-        auto parsed = nlohmann::json::parse(req.body, nullptr, false);
-        if (!parsed.is_discarded() && parsed.is_object())
+        parsedOwned = nlohmann::json::parse(req.body, nullptr, false);
+        if (!parsedOwned.is_discarded() && parsedOwned.is_object())
+            objPtr = &parsedOwned;
+    }
+
+    if (objPtr)
+    {
+        if (objPtr->contains("documentSerialNumber") && !(*objPtr)["documentSerialNumber"].is_null())
         {
-            if (spec.docSn == 0 && parsed.contains("documentSerialNumber") && parsed["documentSerialNumber"].is_number_unsigned())
-                spec.docSn = parsed.value("documentSerialNumber", 0u);
-            if (!spec.strictDocumentSerial && parsed.contains("strictDocumentSerial") && parsed["strictDocumentSerial"].is_boolean())
-                spec.strictDocumentSerial = parsed["strictDocumentSerial"].get<bool>();
-            if (spec.expectedHostGenerationId.empty() && parsed.contains("expectedHostGenerationId") && parsed["expectedHostGenerationId"].is_string())
-                spec.expectedHostGenerationId = parsed["expectedHostGenerationId"].get<std::string>();
+            const auto& snNode = (*objPtr)["documentSerialNumber"];
+            if (!snNode.is_number_integer() && !snNode.is_number_unsigned())
+            {
+                setParseErr("invalid_input", "Body 'documentSerialNumber' must be an unsigned integer");
+            }
+            else if (snNode.is_number_integer() && snNode.get<long long>() < 0)
+            {
+                setParseErr("invalid_input", "Body 'documentSerialNumber' cannot be negative");
+            }
+            else
+            {
+                unsigned long long rawVal = snNode.is_number_unsigned()
+                    ? snNode.get<unsigned long long>()
+                    : static_cast<unsigned long long>(snNode.get<long long>());
+                if (rawVal > (std::numeric_limits<unsigned int>::max)())
+                {
+                    setParseErr("invalid_input", "Body 'documentSerialNumber' exceeds unsigned int range");
+                }
+                else
+                {
+                    const unsigned int bodySn = static_cast<unsigned int>(rawVal);
+                    if (hasQuerySn && bodySn != querySn)
+                        setParseErr("custody_conflict", "Conflicting 'documentSerialNumber' between query and body");
+                    else if (spec.docSn == 0)
+                        spec.docSn = bodySn;
+                }
+            }
+        }
+        if (objPtr->contains("strictDocumentSerial"))
+        {
+            if (!(*objPtr)["strictDocumentSerial"].is_boolean())
+            {
+                setParseErr("invalid_input", "Body 'strictDocumentSerial' must be a boolean");
+            }
+            else
+            {
+                const bool bodyStrict = (*objPtr)["strictDocumentSerial"].get<bool>();
+                if (hasQueryStrict && bodyStrict != queryStrict)
+                    setParseErr("custody_conflict", "Conflicting 'strictDocumentSerial' between query and body");
+                else if (!hasQueryStrict)
+                    spec.strictDocumentSerial = bodyStrict;
+            }
+        }
+        if (objPtr->contains("expectedHostGenerationId") && !(*objPtr)["expectedHostGenerationId"].is_null())
+        {
+            if (!(*objPtr)["expectedHostGenerationId"].is_string())
+            {
+                setParseErr("invalid_input", "Body 'expectedHostGenerationId' must be a string");
+            }
+            else
+            {
+                const std::string bodyGen = (*objPtr)["expectedHostGenerationId"].get<std::string>();
+                if (!spec.expectedHostGenerationId.empty() && !bodyGen.empty() &&
+                    spec.expectedHostGenerationId != bodyGen)
+                {
+                    setParseErr("custody_conflict", "Conflicting 'expectedHostGenerationId' across header/query/body");
+                }
+                else if (spec.expectedHostGenerationId.empty())
+                {
+                    spec.expectedHostGenerationId = bodyGen;
+                }
+            }
         }
     }
 

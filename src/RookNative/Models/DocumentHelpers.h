@@ -124,15 +124,24 @@ struct StrictDocRequest
     unsigned int docSn = 0;
     bool strictDocumentSerial = false;
     std::string expectedHostGenerationId;
+    std::string parseErrorCode;
+    std::string parseErrorMessage;
 };
 
 // Resolve CRhinoDoc* enforcing Speckle-scoped strict custody when requested.
 // Legacy callers omitting strictDocumentSerial and expectedHostGenerationId
-// keep ResolveDoc() fallback semantics.
+// keep ResolveDoc() fallback semantics (or preserve positive-serial rejection
+// on /create when requireExistingPositiveSerial=true).
 inline CRhinoDoc* ResolveDocStrict(
     const StrictDocRequest& spec,
-    const std::string& liveHostGenerationId)
+    const std::string& liveHostGenerationId,
+    bool requireExistingPositiveSerial = false)
 {
+    if (!spec.parseErrorCode.empty())
+    {
+        throw StrictDocError(spec.parseErrorCode, spec.parseErrorMessage);
+    }
+
     if (!spec.expectedHostGenerationId.empty() &&
         spec.expectedHostGenerationId != liveHostGenerationId)
     {
@@ -150,6 +159,18 @@ inline CRhinoDoc* ResolveDocStrict(
                 "stale_document_serial",
                 "strictDocumentSerial requires a positive documentSerialNumber");
         }
+        CRhinoDoc* pDoc = CRhinoDoc::FromRuntimeSerialNumber(spec.docSn);
+        if (!pDoc)
+        {
+            throw StrictDocError(
+                "stale_document_serial",
+                "Requested documentSerialNumber is not open: " + std::to_string(spec.docSn));
+        }
+        return pDoc;
+    }
+
+    if (requireExistingPositiveSerial && spec.docSn > 0)
+    {
         CRhinoDoc* pDoc = CRhinoDoc::FromRuntimeSerialNumber(spec.docSn);
         if (!pDoc)
         {
@@ -183,19 +204,41 @@ inline int FindLayerIndexByUuid(CRhinoDoc* pDoc, const std::string& layerIdStr)
     return -1;
 }
 
-// Capture all attribute user strings from an object on the main thread.
-inline std::unordered_map<std::string, std::string> CaptureObjectUserStrings(const CRhinoObject* obj)
+// Capture attribute user strings from an object on the main thread,
+// optionally filtered by key prefix and bounded to maxBytes.
+inline std::unordered_map<std::string, std::string> CaptureObjectUserStrings(
+    const CRhinoObject* obj,
+    const std::string& keyPrefix = "",
+    size_t maxBytes = 65536)
 {
     std::unordered_map<std::string, std::string> out;
     if (!obj)
         return out;
     ON_ClassArray<ON_wString> keys;
     obj->Attributes().GetUserStringKeys(keys);
+    size_t totalBytes = 0;
     for (int i = 0; i < keys.Count(); ++i)
     {
+        const std::string keyUtf8 = WideToUtf8(keys[i]);
+        if (!keyPrefix.empty() &&
+            keyUtf8.compare(0, keyPrefix.size(), keyPrefix) != 0)
+        {
+            continue;
+        }
         ON_wString val;
         if (obj->Attributes().GetUserString(keys[i], val))
-            out[WideToUtf8(keys[i])] = WideToUtf8(val);
+        {
+            const std::string valUtf8 = WideToUtf8(val);
+            const size_t entryBytes = keyUtf8.size() + valUtf8.size();
+            if (maxBytes > 0 && totalBytes + entryBytes > maxBytes)
+            {
+                throw StrictDocError(
+                    "user_strings_budget_exceeded",
+                    "Object userStrings exceed maxBytes budget");
+            }
+            totalBytes += entryBytes;
+            out.emplace(keyUtf8, valUtf8);
+        }
     }
     return out;
 }

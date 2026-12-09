@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+from ..mcp_tool_profiles import InvalidProfileError, Profile, resolve_profile
+from ..targeting import get_panel_custody_defaults
 from .accounts import AccountResolutionError, SpeckleAccount, resolve_accounts, select_account
 from .client import SpeckleClient, SpeckleClientError
 from .diff import diff_element_sets
@@ -30,6 +33,7 @@ from .query import (
     DEFAULT_QUERY_LIMIT,
     SUPPORTED_OPERATORS,
     _import_duckdb,
+    enrich_parquet_pull_rows,
     query_legacy_objects,
     query_parquet_bundle,
 )
@@ -37,6 +41,7 @@ from .reader import classify_version_format, ensure_bundle_cached, load_cached_b
 from .ref_sync import (
     DEFAULT_SLICE_ID,
     CallRhinoFn,
+    RhinoCustodyBridge,
     inspect_rhino_session,
     pull_rhino_ref_context,
 )
@@ -105,6 +110,7 @@ async def _bind_account_and_storage(
     data_root: Path | None = None,
     client_factory: ClientFactory | None = None,
     allow_online_user_lookup: bool = True,
+    bind_client_storage: bool = True,
 ) -> tuple[SpeckleAccount, PrincipalStorage, SpeckleClient | None]:
     resolved = resolve_accounts(env=env, userdata_dir=userdata_dir)
     factory = client_factory or _default_client_factory
@@ -131,7 +137,11 @@ async def _bind_account_and_storage(
         user_id=account.user_id,
         data_root=data_root,
     )
-    client = factory(account, storage) if allow_online_user_lookup else None
+    client = (
+        factory(account, storage if bind_client_storage else None)
+        if allow_online_user_lookup
+        else None
+    )
     return account, storage, client
 
 
@@ -323,6 +333,7 @@ async def _fetch_version_elements_for_query(
     envelope_overhead_bytes: int = 0,
     offline_only: bool = False,
     require_online_auth: bool = False,
+    for_pull: bool = False,
 ) -> dict[str, Any]:
     if offline_only or client is None:
         if require_online_auth:
@@ -353,6 +364,13 @@ async def _fetch_version_elements_for_query(
             max_response_bytes=max_response_bytes,
             envelope_overhead_bytes=envelope_overhead_bytes,
         )
+        if for_pull and result.get("rows"):
+            result["rows"] = await asyncio.to_thread(
+                enrich_parquet_pull_rows,
+                cached,
+                bundle_dir=bundle_dir,
+                rows=result["rows"],
+            )
         result["authorizationState"] = "unverified_offline"
         result["stale"] = "unknown"
         result["staleReason"] = "unverified_offline"
@@ -395,6 +413,13 @@ async def _fetch_version_elements_for_query(
             max_response_bytes=max_response_bytes,
             envelope_overhead_bytes=envelope_overhead_bytes,
         )
+        if for_pull and result.get("rows"):
+            result["rows"] = await asyncio.to_thread(
+                enrich_parquet_pull_rows,
+                manifest,
+                bundle_dir=bundle_dir,
+                rows=result["rows"],
+            )
         result["authorizationState"] = "verified_online"
         return result
 
@@ -409,6 +434,7 @@ async def _fetch_version_elements_for_query(
             limit=limit,
             max_response_bytes=max_response_bytes,
             envelope_overhead_bytes=envelope_overhead_bytes,
+            include_pull_geometry=for_pull,
         )
         result["authorizationState"] = "verified_online"
         return result
@@ -796,6 +822,28 @@ def _resolve_call_rhino(
     return _with_port
 
 
+def _resolve_effective_custody_args(arguments: Mapping[str, Any]) -> tuple[str | None, int | None]:
+    panel_gen, panel_sn = get_panel_custody_defaults()
+    req_gen_raw = arguments.get("expected_host_generation_id")
+    req_gen = str(req_gen_raw).strip() if req_gen_raw is not None else None
+    if req_gen == "":
+        req_gen = None
+    doc_sn_raw = arguments.get("document_serial_number")
+    req_sn = int(doc_sn_raw) if doc_sn_raw is not None else None
+
+    if panel_gen is not None and req_gen is not None and req_gen != panel_gen:
+        raise SpeckleClientError(
+            "host_generation_mismatch",
+            f"Panel is locked to hostGenerationId {panel_gen!r}, cannot target {req_gen!r}",
+        )
+    if panel_sn is not None and req_sn is not None and req_sn != panel_sn:
+        raise SpeckleClientError(
+            "panel_document_locked",
+            f"Panel is locked to documentSerialNumber {panel_sn}, cannot target {req_sn}",
+        )
+    return (req_gen or panel_gen, req_sn or panel_sn)
+
+
 async def handle_speckle_session_inspect(
     arguments: dict[str, Any],
     ctx: Any = None,
@@ -811,7 +859,9 @@ async def handle_speckle_session_inspect(
         check_staleness = bool(arguments.get("check_staleness", False))
         require_online = bool(arguments.get("require_online_auth", False))
         allow_online = check_staleness or require_online
+        expected_gen, expected_sn = _resolve_effective_custody_args(arguments)
 
+        # Bind storage=None on client so read-only inspect never writes/clears revocation tombstones
         account, storage, client = await _bind_account_and_storage(
             arguments,
             env=env,
@@ -819,22 +869,24 @@ async def handle_speckle_session_inspect(
             data_root=data_root,
             client_factory=client_factory,
             allow_online_user_lookup=allow_online,
+            bind_client_storage=False,
         )
+        auth_verified = False
         if require_online:
             assert client is not None
             await client.get_active_user()
+            auth_verified = True
 
-        doc_sn_raw = arguments.get("document_serial_number")
-        expected_sn = int(doc_sn_raw) if doc_sn_raw is not None else None
         result = await inspect_rhino_session(
             storage=storage,
             client=client if check_staleness else None,
             call_rhino_fn=_resolve_call_rhino(ctx, call_rhino_fn),
-            expected_host_generation_id=arguments.get("expected_host_generation_id"),
+            expected_host_generation_id=expected_gen,
             expected_document_serial_number=expected_sn,
             expected_gh_document_id=arguments.get("expected_gh_document_id"),
             include_gh=bool(arguments.get("include_gh", True)),
             check_staleness=check_staleness,
+            auth_verified_online=auth_verified,
         )
         result["canonicalOrigin"] = account.canonical_origin
         return _ok(result)
@@ -864,6 +916,14 @@ async def handle_speckle_pull_context(
 ) -> dict[str, Any]:
     client: SpeckleClient | None = None
     try:
+        eff_env = env if env is not None else os.environ
+        active_profile = resolve_profile(eff_env)
+        if active_profile is not Profile.FULL:
+            return _err(
+                "profile_restricted",
+                f"speckle_pull_context requires ROOK_MCP_TOOL_PROFILE=full, not {active_profile.value!r}",
+            )
+
         mode = str(arguments.get("mode", "rhino_ref"))
         detail = str(arguments.get("detail", "lightweight"))
         if mode != "rhino_ref" or detail != "lightweight":
@@ -879,8 +939,14 @@ async def handle_speckle_pull_context(
         slice_id = str(arguments.get("slice_id") or DEFAULT_SLICE_ID)
         offline_only = bool(arguments.get("offline_only", False))
         require_online = bool(arguments.get("require_online_auth", False))
-        doc_sn_raw = arguments.get("document_serial_number")
-        expected_sn = int(doc_sn_raw) if doc_sn_raw is not None else None
+        expected_gen, expected_sn = _resolve_effective_custody_args(arguments)
+
+        # Pin Rhino document custody IMMEDIATELY at tool entry BEFORE downloading Speckle data!
+        bridge = RhinoCustodyBridge(_resolve_call_rhino(ctx, call_rhino_fn))
+        await bridge.pin_document(
+            expected_host_generation_id=expected_gen,
+            expected_document_serial_number=expected_sn,
+        )
 
         _account, storage, client = await _bind_account_and_storage(
             arguments,
@@ -901,6 +967,7 @@ async def handle_speckle_pull_context(
             limit=int(arguments.get("limit", 500)),
             offline_only=offline_only,
             require_online_auth=require_online,
+            for_pull=True,
         )
         result = await pull_rhino_ref_context(
             storage=storage,
@@ -911,8 +978,8 @@ async def handle_speckle_pull_context(
             elements=fetched["rows"],
             truncated=bool(fetched.get("truncated", False)),
             authorization_state=str(fetched.get("authorizationState") or "unverified_offline"),
-            call_rhino_fn=_resolve_call_rhino(ctx, call_rhino_fn),
-            expected_host_generation_id=arguments.get("expected_host_generation_id"),
+            bridge=bridge,
+            expected_host_generation_id=expected_gen,
             expected_document_serial_number=expected_sn,
             lock_layer=bool(arguments.get("lock_layer", True)),
             use_axis_boxes=bool(arguments.get("use_axis_boxes", False)),
@@ -921,6 +988,7 @@ async def handle_speckle_pull_context(
     except (
         KeyError,
         ValueError,
+        InvalidProfileError,
         AccountResolutionError,
         SpeckleClientError,
         SpecklePathError,
