@@ -427,6 +427,22 @@ namespace Rook.Gh2
                                         obj,
                                         out var priorOutputsByParam,
                                         out var priorInputsByParam);
+                                    var removedParams = new Dictionary<Guid, AbstractParameter>();
+                                    CollectObjectParameters(obj, removedParams);
+                                    var removedPreserved = new List<(Guid ParamId, Dictionary<(string PathStr, int LeafIndex), (object Meta, Guid RhinoId)> Entries)>();
+                                    foreach (var pid in removedParams.Keys)
+                                    {
+                                        var priorPreserved = Gh2PreservedNullBindingStore.GetEntriesSnapshot(doc.Identity, pid);
+                                        if (priorPreserved.Count > 0)
+                                        {
+                                            removedPreserved.Add((pid, priorPreserved));
+                                            Gh2PreservedNullBindingStore.ClearParam(doc.Identity, pid);
+                                            preservedBindingDeltas.Add(new PreservedNullBindingUndoDelta(
+                                                pid,
+                                                priorPreserved,
+                                                new Dictionary<(string PathStr, int LeafIndex), (object Meta, Guid RhinoId)>()));
+                                        }
+                                    }
 
                                     rollbacks.Add(() =>
                                     {
@@ -436,6 +452,10 @@ namespace Rook.Gh2
                                             obj.Attributes.Pivot = priorLoc;
                                         }
                                         RestoreCapturedWires(incidentWires, priorOutputsByParam, priorInputsByParam);
+                                        foreach (var (pid, entries) in removedPreserved)
+                                        {
+                                            Gh2PreservedNullBindingStore.Set(doc.Identity, pid, entries);
+                                        }
                                     });
                                     doc.Methods.DeleteObjects(new[] { obj }, Array.Empty<WireEnds>(), al);
                                     break;

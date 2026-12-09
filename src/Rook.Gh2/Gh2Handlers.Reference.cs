@@ -716,24 +716,38 @@ namespace Rook.Gh2
 
             foreach (var obj in doc.Objects.Forwards)
             {
-                if (obj is AbstractParameter directAp)
-                {
-                    paramMap[directAp.InstanceId] = directAp;
-                }
-                else if (obj is Component comp)
-                {
-                    foreach (var inp in comp.Parameters.Inputs)
-                    {
-                        if (inp is AbstractParameter inAp)
-                        {
-                            paramMap[inAp.InstanceId] = inAp;
-                        }
-                    }
+                CollectObjectParameters(obj, paramMap, depth, visitedDocIds);
+            }
+        }
 
-                    if (obj is Cluster clusterObj && clusterObj.InnerDocument != null)
+        internal static void CollectObjectParameters(
+            IDocumentObject obj,
+            Dictionary<Guid, AbstractParameter> paramMap,
+            int depth = 0,
+            HashSet<Guid>? visitedDocIds = null)
+        {
+            if (depth > Gh2EditValueParsers.MaxClusterTraversalDepth)
+            {
+                return;
+            }
+
+            if (obj is AbstractParameter directAp)
+            {
+                paramMap[directAp.InstanceId] = directAp;
+            }
+            else if (obj is Component comp)
+            {
+                foreach (var inp in comp.Parameters.Inputs)
+                {
+                    if (inp is AbstractParameter inAp)
                     {
-                        CollectDocParameters(clusterObj.InnerDocument, paramMap, depth + 1, visitedDocIds);
+                        paramMap[inAp.InstanceId] = inAp;
                     }
+                }
+
+                if (obj is Cluster clusterObj && clusterObj.InnerDocument != null)
+                {
+                    CollectDocParameters(clusterObj.InnerDocument, paramMap, depth + 1, visitedDocIds);
                 }
             }
         }
