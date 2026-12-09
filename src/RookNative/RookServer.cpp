@@ -1203,6 +1203,23 @@ void CRookServer::RegisterRoutes()
     m_server->Post("/bim/run-transaction", Rook::Handlers::HandleBimRunTransaction);
     m_server->Post("/bim/transaction-receipt", Rook::Handlers::HandleBimTransactionReceipt);
 
+    // CAD (Rhino.Inside.AutoCAD): public native /cad/* routes proxy through a
+    // single managed cad_dispatch callback (ABI v19). Native injects the op
+    // discriminator route-side and forwards the remaining JSON opaquely.
+    m_server->Get("/cad/status", Rook::Handlers::HandleCadStatus);
+    m_server->Get("/cad/active-document", Rook::Handlers::HandleCadActiveDocument);
+    m_server->Post("/cad/xrefs", Rook::Handlers::HandleCadXrefs);
+    m_server->Post("/cad/query-entities", Rook::Handlers::HandleCadQueryEntities);
+    m_server->Post("/cad/entity-info", Rook::Handlers::HandleCadEntityInfo);
+    m_server->Post("/cad/capture", Rook::Handlers::HandleCadCapture);
+    m_server->Post("/cad/select-entities", Rook::Handlers::HandleCadSelectEntities);
+    m_server->Post("/cad/clear-selection", Rook::Handlers::HandleCadClearSelection);
+    m_server->Post("/cad/zoom", Rook::Handlers::HandleCadZoom);
+    m_server->Post("/cad/dwg-health", Rook::Handlers::HandleCadDwgHealth);
+    m_server->Post("/cad/operation-receipt", Rook::Handlers::HandleCadOperationReceipt);
+    m_server->Post("/cad/recover-dwg", Rook::Handlers::HandleCadRecoverDwg);
+    m_server->Post("/cad/manage-xref", Rook::Handlers::HandleCadManageXref);
+
     m_server->Get("/display-modes", [this](const httplib::Request& req, httplib::Response& res) {
         HandleGetDisplayModes(req, res);
     });
@@ -2130,6 +2147,71 @@ nlohmann::json CompanionEvidenceFor(
     return nlohmann::json::array();
 }
 
+bool CompanionDomainBoolOr(
+    const nlohmann::json& companionStatus,
+    const char* domainId,
+    const char* key,
+    bool fallback)
+{
+    if (!companionStatus.is_object())
+        return fallback;
+
+    const auto companionDomains = companionStatus.find("capabilityDomains");
+    if (companionDomains == companionStatus.end() || !companionDomains->is_array())
+        return fallback;
+
+    for (const auto& companionDomain : *companionDomains)
+    {
+        if (!companionDomain.is_object())
+            continue;
+
+        const auto companionDomainId = companionDomain.find("domainId");
+        if (companionDomainId == companionDomain.end() || !companionDomainId->is_string()
+            || companionDomainId->get<std::string>() != domainId)
+        {
+            continue;
+        }
+
+        return JsonBoolOr(companionDomain, key, fallback);
+    }
+
+    return fallback;
+}
+
+std::string CompanionDomainStringOr(
+    const nlohmann::json& companionStatus,
+    const char* domainId,
+    const char* key,
+    const std::string& fallback)
+{
+    if (!companionStatus.is_object())
+        return fallback;
+
+    const auto companionDomains = companionStatus.find("capabilityDomains");
+    if (companionDomains == companionStatus.end() || !companionDomains->is_array())
+        return fallback;
+
+    for (const auto& companionDomain : *companionDomains)
+    {
+        if (!companionDomain.is_object())
+            continue;
+
+        const auto companionDomainId = companionDomain.find("domainId");
+        if (companionDomainId == companionDomain.end() || !companionDomainId->is_string()
+            || companionDomainId->get<std::string>() != domainId)
+        {
+            continue;
+        }
+
+        const auto value = companionDomain.find(key);
+        if (value != companionDomain.end() && value->is_string())
+            return value->get<std::string>();
+        return fallback;
+    }
+
+    return fallback;
+}
+
 nlohmann::json StringArray(std::initializer_list<const char*> values)
 {
     nlohmann::json array = nlohmann::json::array();
@@ -2192,6 +2274,7 @@ nlohmann::json BuildRookCapabilitiesDocument(
     const bool ghCoreReady = Rook::Handlers::HasGrasshopperCoreRegistration();
     const bool visionReady = Rook::Handlers::HasVisionDispatchRegistration();
     const bool bimDispatchReady = Rook::Handlers::HasBimDispatchRegistration();
+    const bool cadDispatchReady = Rook::Handlers::HasCadDispatchRegistration();
     const bool reconstructionReady = Rook::Handlers::HasReconstructionDispatchRegistration();
     const bool tier3CaptureReady = Rook::Handlers::HasViewportCaptureTier3Registration();
     const bool blockMutationReady = Rook::Handlers::HasBlockDefinitionMutationRegistration();
@@ -2199,6 +2282,7 @@ nlohmann::json BuildRookCapabilitiesDocument(
     const bool canvasGraphNavigationReady = Rook::Handlers::HasCanvasGraphNavigation();
     const bool companionStatusPresent = companionStatus.is_object() && !companionStatus.empty();
     const bool companionStartupComplete = JsonBoolOr(companionStatus, "startupComplete", false);
+    const bool cadModuleLoaded = CompanionDomainBoolOr(companionStatus, "cad.rhino_inside_autocad", "loaded", false);
 
     nlohmann::json domains = nlohmann::json::array();
     domains.push_back(Domain("native.core", "present", true, "ready", true, "native_server_running", false, "native_server_runtime",
@@ -2227,6 +2311,50 @@ nlohmann::json BuildRookCapabilitiesDocument(
         StringArray({ "status", "active_document", "list_categories", "query_elements" }), StringArray({ "GET /bim/status" }),
         nlohmann::json::array({ Evidence("callback", "bimDispatch", bimDispatchReady), Evidence("host", "rhinoInside", rhinoInside) }),
         CompanionEvidenceFor(companionStatus, "bim.rhino_inside_revit")));
+    const std::string companionCadState = CompanionDomainStringOr(companionStatus, "cad.rhino_inside_autocad", "state", "unknown");
+    const std::string companionCadReason = CompanionDomainStringOr(companionStatus, "cad.rhino_inside_autocad", "reasonCode", "cad_status_not_probed_phase1");
+    const std::string cadState = !cadDispatchReady ? "not_loaded" : (!rhinoInside ? "blocked_by_host" : companionCadState);
+    const std::string cadReason = !cadDispatchReady ? "cad_dispatch_callback_not_registered" : (!rhinoInside ? "not_rhino_inside" : companionCadReason);
+    const bool cadRetryable = rhinoInside && (!cadDispatchReady || cadState == "unknown" || cadState == "not_loaded");
+    const char* cadStateSource = !cadDispatchReady
+        ? "native_bridge_callback_registration"
+        : (cadState == "unknown" ? "native_host_state" : "companion_module_state");
+
+    domains.push_back(Domain("cad.rhino_inside_autocad", "unknown", cadModuleLoaded,
+        cadState.c_str(), false,
+        cadReason.c_str(),
+        cadRetryable, cadStateSource,
+        StringArray({
+            "GET /cad/status",
+            "GET /cad/active-document",
+            "POST /cad/xrefs",
+            "POST /cad/query-entities",
+            "POST /cad/entity-info",
+            "POST /cad/capture",
+            "POST /cad/select-entities",
+            "POST /cad/clear-selection",
+            "POST /cad/zoom",
+            "POST /cad/dwg-health",
+            "POST /cad/operation-receipt",
+            "POST /cad/recover-dwg",
+            "POST /cad/manage-xref" }),
+        StringArray({
+            "status",
+            "active_document",
+            "xrefs",
+            "query_entities",
+            "entity_info",
+            "capture",
+            "select_entities",
+            "clear_selection",
+            "zoom",
+            "dwg_health",
+            "operation_receipt",
+            "recover_dwg",
+            "manage_xref" }),
+        StringArray({ "GET /cad/status" }),
+        nlohmann::json::array({ Evidence("callback", "cadDispatch", cadDispatchReady), Evidence("module", "activated", cadModuleLoaded), Evidence("host", "rhinoInside", rhinoInside) }),
+        CompanionEvidenceFor(companionStatus, "cad.rhino_inside_autocad")));
     domains.push_back(Domain("chat.ui", "unknown", companionStartupComplete, companionStartupComplete ? "unknown" : "not_loaded", false,
         companionStartupComplete ? "chat_service_state_not_probed_phase1" : "companion_startup_not_complete", true, "companion_runtime_status_file",
         nlohmann::json::array(), StringArray({ "panel_registration", "chat_service" }), StringArray({ "companion runtime status" }),

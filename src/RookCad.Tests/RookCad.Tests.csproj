@@ -1,0 +1,50 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <RhinoSystemDir Condition="'$(RhinoSystemDir)' == ''">$(ProgramFiles)\Rhino 8\System</RhinoSystemDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+    <PackageReference Include="System.Reflection.Metadata" Version="8.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Rook/Rook.csproj" />
+    <ProjectReference Include="../RookCad/RookCad.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="RhinoCommon">
+      <HintPath>$(RhinoSystemDir)\netcore\RhinoCommon.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+  </ItemGroup>
+
+  <!-- Mirror Rook.rhp as Rook.dll in test output and deps.json so CoreCLR
+       loads Rook types cleanly (matching Rook.Vision.Qualification). -->
+  <Target Name="MirrorRookRhpToDll" AfterTargets="Build">
+    <Copy SourceFiles="$(OutputPath)Rook.rhp"
+          DestinationFiles="$(OutputPath)Rook.dll"
+          SkipUnchangedFiles="true"
+          Condition="Exists('$(OutputPath)Rook.rhp')" />
+    <PropertyGroup>
+      <RookCadTestsDepsPath>$(TargetDir)$(AssemblyName).deps.json</RookCadTestsDepsPath>
+      <RookCadTestsDepsText Condition="Exists('$(RookCadTestsDepsPath)')">$([System.IO.File]::ReadAllText('$(RookCadTestsDepsPath)').Replace('Rook.rhp', 'Rook.dll'))</RookCadTestsDepsText>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(RookCadTestsDepsPath)"
+                      Lines="$(RookCadTestsDepsText)"
+                      Overwrite="true"
+                      Encoding="UTF-8"
+                      Condition="Exists('$(RookCadTestsDepsPath)')" />
+  </Target>
+
+</Project>

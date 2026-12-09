@@ -9,8 +9,8 @@ namespace Rook.Tests.Handlers
         [Fact]
         public void ContextLookup_IsObservationalAndNeverCreatesDocuments()
         {
-            var handler = ReadSource("src", "Rook", "Handlers", "GrasshopperHandler.cs");
-            var handlerLookup = MethodSource(handler, "private GrasshopperContext GetGrasshopper", "private (bool Success");
+            var handler = GrasshopperHandlerSource.ReadAllHandlerSources();
+            var handlerLookup = GrasshopperHandlerSource.ExtractMethodSource("private GrasshopperContext GetGrasshopper");
             var core = ReadSource("src", "Rook", "InternalBridge", "GrasshopperCore.cs");
             var coreLookup = MethodSource(core, "private ResolvedGrasshopperContext ResolveContext", "private static string BuildNotReadyMessage");
 
@@ -25,8 +25,8 @@ namespace Rook.Tests.Handlers
         [Fact]
         public void OpenDocument_PreflightsBeforeTheExistingUiCallbackAndRepeatsDefensively()
         {
-            var handler = ReadSource("src", "Rook", "Handlers", "GrasshopperHandler.cs");
-            var open = MethodSource(handler, "public ApiResponse OpenDocument", "public ApiResponse NewDocument");
+            var handler = GrasshopperHandlerSource.ReadAllHandlerSources();
+            var open = GrasshopperHandlerSource.ExtractMethodSource("public ApiResponse OpenDocument");
             var registrar = ReadSource("src", "Rook", "InternalBridge", "NativeGhBridgeRegistrar.cs");
             var callback = MethodSource(registrar, "private static int HandleOpenDocument", "private static int HandleNewDocument");
 
@@ -49,8 +49,7 @@ namespace Rook.Tests.Handlers
         [Fact]
         public void NewDocument_UsesTheTransactionalLifecycleAndRunsAuxiliaryWorkOnlyAfterCommit()
         {
-            var source = ReadSource("src", "Rook", "Handlers", "GrasshopperHandler.cs");
-            var method = MethodSource(source, "public ApiResponse NewDocument", "public ApiResponse ExploreSelection");
+            var method = GrasshopperHandlerSource.ExtractMethodSource("public ApiResponse NewDocument");
 
             Assert.Contains("GetGrasshopper(requireDocument: false)", method);
             Assert.Contains("new GhDocumentLifecycle()", method);
@@ -73,8 +72,7 @@ namespace Rook.Tests.Handlers
         [Fact]
         public void OpenDocument_UsesTheTransactionalLifecycleWithoutTemporaryDocuments()
         {
-            var source = ReadSource("src", "Rook", "Handlers", "GrasshopperHandler.cs");
-            var method = MethodSource(source, "public ApiResponse OpenDocument", "public ApiResponse NewDocument");
+            var method = GrasshopperHandlerSource.ExtractMethodSource("public ApiResponse OpenDocument");
 
             Assert.Contains("GetGrasshopper(requireDocument: false)", method);
             Assert.Contains("new GhDocumentLifecycle()", method);
@@ -96,9 +94,8 @@ namespace Rook.Tests.Handlers
         [Fact]
         public void LifecycleFailuresExposeObservedFinalStateAndWarningsCannotReverseCommit()
         {
-            var source = ReadSource("src", "Rook", "Handlers", "GrasshopperHandler.cs");
-            var open = MethodSource(source, "public ApiResponse OpenDocument", "public ApiResponse NewDocument");
-            var create = MethodSource(source, "public ApiResponse NewDocument", "public ApiResponse ExploreSelection");
+            var open = GrasshopperHandlerSource.ExtractMethodSource("public ApiResponse OpenDocument");
+            var create = GrasshopperHandlerSource.ExtractMethodSource("public ApiResponse NewDocument");
 
             foreach (var method in new[] { open, create })
             {
@@ -114,9 +111,8 @@ namespace Rook.Tests.Handlers
         [Fact]
         public void LifecycleSuccessReportsUnknownObjectCountAndDuplicateReuseTruthfully()
         {
-            var source = ReadSource("src", "Rook", "Handlers", "GrasshopperHandler.cs");
-            var open = MethodSource(source, "public ApiResponse OpenDocument", "public ApiResponse NewDocument");
-            var create = MethodSource(source, "public ApiResponse NewDocument", "public ApiResponse ExploreSelection");
+            var open = GrasshopperHandlerSource.ExtractMethodSource("public ApiResponse OpenDocument");
+            var create = GrasshopperHandlerSource.ExtractMethodSource("public ApiResponse NewDocument");
 
             foreach (var method in new[] { open, create })
             {

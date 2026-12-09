@@ -1,4 +1,4 @@
-# ============================================================================
+﻿# ============================================================================
 # Rook Installer for Windows (PowerShell)
 # ============================================================================
 # Deterministic installer with a stable result contract.
@@ -144,29 +144,254 @@ function Add-InstallError {
     Write-Host "      [ERROR] $Message" -ForegroundColor Red
 }
 
-function Get-MissingCompanionRuntimePayloads {
+function Test-RookBimRevitAssembliesPresent {
+    param([string]$ExplicitRevitDir = "")
+
+    $candidates = @()
+    if (-not [string]::IsNullOrWhiteSpace($ExplicitRevitDir)) {
+        $candidates += $ExplicitRevitDir
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:RevitInstallDir)) {
+        $candidates += $env:RevitInstallDir
+    }
+    $candidates += (Join-Path $env:ProgramFiles 'Autodesk\Revit 2024')
+
+    foreach ($dir in $candidates) {
+        if ([string]::IsNullOrWhiteSpace($dir)) { continue }
+        if ((Test-Path -LiteralPath (Join-Path $dir 'RevitAPI.dll') -PathType Leaf) -and
+            (Test-Path -LiteralPath (Join-Path $dir 'RevitAPIUI.dll') -PathType Leaf)) {
+            return $dir
+        }
+    }
+
+    return $null
+}
+
+function Get-ForbiddenAutoCadHostDllNames {
+    return @(
+        'accoremgd.dll',
+        'acdbmgd.dll',
+        'acdbmgdbrep.dll',
+        'acmgd.dll',
+        'accui.dll',
+        'acdx.dll',
+        'acmr.dll',
+        'acseamless.dll',
+        'actcmgd.dll',
+        'acwindows.dll',
+        'aduimgd.dll',
+        'aduipalettes.dll',
+        'adwindows.dll'
+    )
+}
+
+function Get-CompanionPayloadContaminationErrors {
     param([string]$CompanionRoot)
+
+    $errors = @()
+    $forbidden = Get-ForbiddenAutoCadHostDllNames
+    foreach ($runtime in $ManagedCompanionRuntimes) {
+        $runtimeDir = Join-Path $CompanionRoot $runtime
+        if (-not (Test-Path -LiteralPath $runtimeDir -PathType Container)) {
+            continue
+        }
+
+        foreach ($dll in @(Get-ChildItem -LiteralPath $runtimeDir -Recurse -File -Force -Filter '*.dll' -ErrorAction SilentlyContinue)) {
+            $lowerName = $dll.Name.ToLowerInvariant()
+            if ($forbidden -contains $lowerName) {
+                $errors += "$runtime contains forbidden Autodesk host DLL '$($dll.Name)'"
+            }
+            if ($lowerName -eq 'rookcad.dll') {
+                $rel = $dll.FullName.Substring($runtimeDir.Length).TrimStart('\', '/')
+                if ($runtime -ne 'net8.0' -or $rel -ine 'RookCad.dll') {
+                    $errors += "$runtime contains misplaced RookCad.dll at '$rel'"
+                }
+            }
+        }
+    }
+
+    return $errors
+}
+
+function Get-PluginBridgeAbiVersion {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
+    $bytes = [System.IO.File]::ReadAllBytes($Path)
+    $text = [System.Text.Encoding]::ASCII.GetString($bytes)
+    $matches = [regex]::Matches($text, 'ROOK_GH_BRIDGE_ABI=(\d+);')
+    if ($matches.Count -eq 0) { return $null }
+    $distinct = @($matches | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)
+    if ($distinct.Count -ne 1) { return $null }
+    return $distinct[0]
+}
+
+function Get-MissingCompanionRuntimePayloads {
+    param(
+        [string]$CompanionRoot,
+        [bool]$RequireRookBim = $false
+    )
 
     $missing = @()
     foreach ($runtime in $ManagedCompanionRuntimes) {
         $runtimeDir = Join-Path $CompanionRoot $runtime
-        $requiredFiles = @('Rook.rhp')
+        $requiredFiles = @('Rook.rhp', 'vision-models\fal\catalog.json')
+        if ($runtime -eq 'net8.0') {
+            $requiredFiles += 'RookCad.dll'
+        }
+        if ($runtime -eq 'net48' -and $RequireRookBim) {
+            $requiredFiles += 'RookBim.dll'
+        }
         if ($runtime -ne 'net48') {
             $requiredFiles += @('Rook.deps.json', 'Rook.runtimeconfig.json')
         }
 
         foreach ($name in $requiredFiles) {
-            if (-not (Test-Path (Join-Path $runtimeDir $name))) {
+            if (-not (Test-Path -LiteralPath (Join-Path $runtimeDir $name) -PathType Leaf)) {
                 $missing += "$runtime\$name"
             }
         }
 
-        if (-not (Test-Path (Join-Path $runtimeDir 'runtimes'))) {
+        if (-not (Test-Path -LiteralPath (Join-Path $runtimeDir 'runtimes') -PathType Container)) {
             $missing += "$runtime\runtimes"
         }
     }
 
     return $missing
+}
+
+function Test-SourceBuildUpToDate {
+    param(
+        [string[]]$BinaryPaths,
+        [string[]]$SourceDirs,
+        [string[]]$IncludeExtensions = @(),
+        [string[]]$ExtraSourceFiles = @(),
+        [string[]]$ExcludeLeafPatterns = @(),
+        [string[]]$ExcludeRelativeRegexes = @()
+    )
+
+    $oldestBinaryUtc = [DateTime]::MaxValue
+    foreach ($binPath in $BinaryPaths) {
+        if (-not (Test-Path -LiteralPath $binPath -PathType Leaf)) {
+            return $false
+        }
+        $utc = (Get-Item -LiteralPath $binPath).LastWriteTimeUtc
+        if ($utc -lt $oldestBinaryUtc) {
+            $oldestBinaryUtc = $utc
+        }
+    }
+
+    $extSet = $null
+    if ($IncludeExtensions.Count -gt 0) {
+        $extSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        foreach ($ext in $IncludeExtensions) {
+            [void]$extSet.Add($ext)
+        }
+    }
+
+    foreach ($dir in $SourceDirs) {
+        if (-not (Test-Path -LiteralPath $dir -PathType Container)) {
+            continue
+        }
+        $rootPrefix = [System.IO.Path]::GetFullPath($dir).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+        foreach ($item in (Get-ChildItem -LiteralPath $dir -Recurse -File -ErrorAction SilentlyContinue)) {
+            $relPath = if ($item.FullName.StartsWith($rootPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $item.FullName.Substring($rootPrefix.Length)
+            } else {
+                $item.Name
+            }
+            if ($relPath -match '(^|[\\/])(obj|bin|\.vs|TestResults)([\\/]|$)' -or $item.Extension -ieq '.user') {
+                continue
+            }
+            if ($null -ne $extSet -and -not $extSet.Contains($item.Extension)) {
+                continue
+            }
+            $excludedByLeaf = $false
+            foreach ($pat in $ExcludeLeafPatterns) {
+                if ($item.Name -like $pat) {
+                    $excludedByLeaf = $true
+                    break
+                }
+            }
+            if ($excludedByLeaf) {
+                continue
+            }
+            $excludedByRel = $false
+            foreach ($regexPat in $ExcludeRelativeRegexes) {
+                if ($relPath -match $regexPat) {
+                    $excludedByRel = $true
+                    break
+                }
+            }
+            if ($excludedByRel) {
+                continue
+            }
+            if ($item.LastWriteTimeUtc -gt $oldestBinaryUtc) {
+                return $false
+            }
+        }
+    }
+
+    foreach ($extra in $ExtraSourceFiles) {
+        if ((Test-Path -LiteralPath $extra -PathType Leaf) -and
+            (Get-Item -LiteralPath $extra).LastWriteTimeUtc -gt $oldestBinaryUtc) {
+            return $false
+        }
+    }
+
+    return $true
+}
+
+function Test-NativeBuildUpToDate {
+    param([string]$BinaryPath, [string]$RepoRoot)
+
+    if (-not (Test-Path -LiteralPath $BinaryPath -PathType Leaf)) {
+        return $false
+    }
+
+    return Test-SourceBuildUpToDate `
+        -BinaryPaths @($BinaryPath) `
+        -SourceDirs @((Join-Path $RepoRoot 'src\RookNative')) `
+        -IncludeExtensions @('.h', '.hpp', '.c', '.cpp', '.rc', '.def', '.vcxproj', '.props', '.targets') `
+        -ExcludeLeafPatterns @('*Tests*', 'OcctOfflineRepro*') `
+        -ExcludeRelativeRegexes @('(^|[\\/])tests([\\/]|$)')
+}
+
+function Test-CompanionBuildUpToDate {
+    param(
+        [string]$CompanionRoot,
+        [string]$RepoRoot,
+        [bool]$RequireRookBim = $false
+    )
+
+    if (@(Get-MissingCompanionRuntimePayloads -CompanionRoot $CompanionRoot -RequireRookBim:$RequireRookBim).Count -gt 0) {
+        return $false
+    }
+    if (@(Get-CompanionPayloadContaminationErrors -CompanionRoot $CompanionRoot).Count -gt 0) {
+        return $false
+    }
+
+    $binaries = @(
+        (Join-Path $CompanionRoot 'net8.0\Rook.rhp'),
+        (Join-Path $CompanionRoot 'net8.0\RookCad.dll'),
+        (Join-Path $CompanionRoot 'net7.0\Rook.rhp'),
+        (Join-Path $CompanionRoot 'net48\Rook.rhp')
+    )
+    $sources = @(
+        (Join-Path $RepoRoot 'src\Rook'),
+        (Join-Path $RepoRoot 'src\RookCad')
+    )
+    if ($RequireRookBim) {
+        $binaries += (Join-Path $CompanionRoot 'net48\RookBim.dll')
+        $sources += (Join-Path $RepoRoot 'src\RookBim')
+    }
+
+    return Test-SourceBuildUpToDate `
+        -BinaryPaths $binaries `
+        -SourceDirs $sources `
+        -ExtraSourceFiles @(
+            (Join-Path $RepoRoot 'src\RookNative\Handlers\GrasshopperProxyHandler.cpp'),
+            (Join-Path $RepoRoot 'src\RookNative\Handlers\GrasshopperProxyHandler.h')
+        )
 }
 
 function Write-InstallSummary {
@@ -532,17 +757,30 @@ function Step-BuildNative {
     if ($DryRun) {
         $Summary.steps.native.state = "planned"
         if ($Context.IsRelease) {
-            $Summary.planned_actions += "Use pre-built native plugin from release package if present"
+            $releaseNative = Join-Path $Context.InstallDir "plugin\RookNative.rhp"
+            if (-not (Test-Path $releaseNative)) {
+                Add-InstallError -Summary $Summary -Code "native.release_payload_missing" `
+                    -Message "Release native plugin payload missing: $releaseNative." `
+                    -Remediation "Re-download the complete release installer or run with -SkipNative."
+                $Summary.steps.native.state = "failed"
+            } else {
+                $Context.NativeBuildDir = Join-Path $Context.InstallDir "plugin"
+                $Summary.planned_actions += "Use pre-built native plugin from release package at $releaseNative"
+            }
         } else {
             $builtRelease = Join-Path $Context.InstallDir "src\RookNative\bin\Release\x64\RookNative.rhp"
             $builtDebug = Join-Path $Context.InstallDir "src\RookNative\bin\Debug\x64\RookNative.rhp"
-            if (Test-Path $builtRelease) {
+            if (Test-NativeBuildUpToDate -BinaryPath $builtRelease -RepoRoot $Context.InstallDir) {
+                $Context.NativeBuildDir = Split-Path -Parent $builtRelease
                 $Summary.planned_actions += "Reuse existing RookNative Release build at $builtRelease"
-            } elseif (Test-Path $builtDebug) {
+            } elseif (Test-NativeBuildUpToDate -BinaryPath $builtDebug -RepoRoot $Context.InstallDir) {
+                $Context.NativeBuildDir = Split-Path -Parent $builtDebug
                 $Summary.planned_actions += "Reuse existing RookNative Debug build at $builtDebug"
             } elseif ($Context.Toolchain -and $Context.Toolchain.FoundMfc) {
+                $Context.NativeRebuildPlanned = $true
                 $Summary.planned_actions += "Build RookNative C++ plugin via build_native.ps1 (VS $($Context.Toolchain.Edition), MSVC $($Context.Toolchain.VCToolsVersion))"
             } else {
+                $Context.NativeRebuildPlanned = $true
                 $Summary.planned_actions += "Build RookNative C++ plugin after toolchain prerequisites are available"
             }
         }
@@ -558,23 +796,26 @@ function Step-BuildNative {
             $Summary.steps.native.state = "completed"
             Write-Host "      [OK] Pre-built native plugin found" -ForegroundColor Green
         } else {
-            Write-Host "      [SKIP] No pre-built RookNative in release package" -ForegroundColor Yellow
+            Add-InstallError -Summary $Summary -Code "native.release_payload_missing" `
+                -Message "Release native plugin payload missing: $releaseNative." `
+                -Remediation "Re-download the complete release installer or run with -SkipNative."
+            $Summary.steps.native.state = "failed"
         }
         return
     }
 
-    # Check if already built
+    # Check if already built and up-to-date with native + companion bridge sources
     $builtRelease = Join-Path $Context.InstallDir "src\RookNative\bin\Release\x64\RookNative.rhp"
     $builtDebug = Join-Path $Context.InstallDir "src\RookNative\bin\Debug\x64\RookNative.rhp"
 
-    if (Test-Path $builtRelease) {
+    if (Test-NativeBuildUpToDate -BinaryPath $builtRelease -RepoRoot $Context.InstallDir) {
         Write-Host "      [OK] RookNative already built (Release)" -ForegroundColor Green
         $Context.NativeBuildDir = Split-Path -Parent $builtRelease
         $Summary.steps.native.built = $true
         $Summary.steps.native.state = "completed"
         return
     }
-    if (Test-Path $builtDebug) {
+    if (Test-NativeBuildUpToDate -BinaryPath $builtDebug -RepoRoot $Context.InstallDir) {
         Write-Host "      [OK] RookNative already built (Debug)" -ForegroundColor Green
         $Context.NativeBuildDir = Split-Path -Parent $builtDebug
         $Summary.steps.native.built = $true
@@ -583,39 +824,44 @@ function Step-BuildNative {
     }
 
     if (-not $Context.Toolchain -or -not $Context.Toolchain.FoundMfc) {
+        if ((Test-Path $builtRelease) -or (Test-Path $builtDebug)) {
+            Add-InstallError -Summary $Summary -Code "native.stale_binary_toolchain_missing" `
+                -Message "Existing RookNative build is stale relative to native or bridge sources, and the C++ MFC toolchain is unavailable to rebuild it." `
+                -Remediation "Install Visual Studio 2022 C++ MFC components or rebuild RookNative.rhp manually before re-running install.ps1."
+            $Summary.steps.native.state = "failed"
+            return
+        }
         Write-Host "      [SKIP] C++ toolchain not available" -ForegroundColor Yellow
         return
     }
 
     # Build via canonical build_native.ps1 (subprocess to isolate its exit calls)
     $Summary.steps.native.build_attempted = $true
+    $Context.NativeBuildTriggered = $true
     Write-Host "      Building RookNative from source (C++ with MFC)..."
 
     $buildScript = Join-Path $Context.InstallDir "build_native.ps1"
-    if ($Context.Toolchain.VCToolsVersion) {
-        & powershell -ExecutionPolicy Bypass -File "$buildScript" -Configuration Release -VCToolsVersion "$($Context.Toolchain.VCToolsVersion)" 2>&1 | ForEach-Object {
-            $line = "$_"
-            if ($line -match "BUILD FAILED|error MSB|error C[0-9]|fatal error") {
-                Write-Host "      $line" -ForegroundColor Red
-            }
-        }
+    $nativeBuildOutput = if ($Context.Toolchain.VCToolsVersion) {
+        & powershell -NoProfile -ExecutionPolicy Bypass -File "$buildScript" -Configuration Release -VCToolsVersion "$($Context.Toolchain.VCToolsVersion)" 2>&1
     } else {
-        & powershell -ExecutionPolicy Bypass -File "$buildScript" -Configuration Release 2>&1 | ForEach-Object {
-            $line = "$_"
-            if ($line -match "BUILD FAILED|error MSB|error C[0-9]|fatal error") {
-                Write-Host "      $line" -ForegroundColor Red
-            }
+        & powershell -NoProfile -ExecutionPolicy Bypass -File "$buildScript" -Configuration Release 2>&1
+    }
+    $nativeBuildExit = $LASTEXITCODE
+    foreach ($lineObj in $nativeBuildOutput) {
+        $line = "$lineObj"
+        if ($line -match "BUILD FAILED|error MSB|error C[0-9]|fatal error") {
+            Write-Host "      $line" -ForegroundColor Red
         }
     }
 
-    if (Test-Path $builtRelease) {
+    if ($nativeBuildExit -eq 0 -and (Test-NativeBuildUpToDate -BinaryPath $builtRelease -RepoRoot $Context.InstallDir)) {
         $Context.NativeBuildDir = Split-Path -Parent $builtRelease
         $Summary.steps.native.built = $true
         $Summary.steps.native.state = "completed"
         Write-Host "      [OK] RookNative built successfully" -ForegroundColor Green
     } else {
         Add-InstallError -Summary $Summary -Code "native.build_failed" `
-            -Message "RookNative build failed. MCP tools will NOT work without it." `
+            -Message "RookNative build failed or left a stale binary (exit code $nativeBuildExit). MCP tools will NOT work without a freshly built plugin." `
             -Remediation "Run 'powershell -File build_native.ps1 -Configuration Release' manually to see full output."
         $Summary.steps.native.state = "failed"
     }
@@ -628,23 +874,35 @@ function Step-BuildCompanion {
     Write-Host "[6/10] Building companion plugin (C#)..." -ForegroundColor White
 
     $sourceCompanionRoot = Join-Path $Context.InstallDir "src\Rook\bin\Release"
+    $revitInstallDir = Test-RookBimRevitAssembliesPresent
+    $requireRookBim = ($null -ne $revitInstallDir)
+    $Context.RequireRookBim = ($Context.IsRelease -or $requireRookBim)
 
     if ($DryRun) {
         $Summary.steps.companion.state = "planned"
         if ($Context.IsRelease) {
             $releaseCompanionRoot = Join-Path $Context.InstallDir "plugin"
-            $missingPayloads = @(Get-MissingCompanionRuntimePayloads -CompanionRoot $releaseCompanionRoot)
-            if ($missingPayloads.Count -gt 0) {
+            $missingPayloads = @(Get-MissingCompanionRuntimePayloads -CompanionRoot $releaseCompanionRoot -RequireRookBim:$true)
+            $contamination = @(Get-CompanionPayloadContaminationErrors -CompanionRoot $releaseCompanionRoot)
+            if ($missingPayloads.Count -gt 0 -or $contamination.Count -gt 0) {
+                $detail = if ($contamination.Count -gt 0) { $contamination -join '; ' } else { $missingPayloads -join ', ' }
                 Add-InstallError -Summary $Summary -Code "companion.release_layout_invalid" `
-                    -Message "Release companion payload is incomplete: $($missingPayloads -join ', ')." `
-                    -Remediation "Use the Inno installer or rebuild the release package with plugin\net8.0, plugin\net7.0, and plugin\net48 companion folders."
+                    -Message "Release companion payload is incomplete or invalid: $detail." `
+                    -Remediation "Use the Inno installer or rebuild the release package with clean plugin\net8.0, plugin\net7.0, and plugin\net48 companion folders."
                 $Summary.steps.companion.state = "failed"
             } else {
+                $Context.CompanionBuildRoot = $releaseCompanionRoot
                 $Summary.planned_actions += "Use pre-built multi-runtime companion plugin from release package at $releaseCompanionRoot"
             }
         } else {
-            $missingPayloads = @(Get-MissingCompanionRuntimePayloads -CompanionRoot $sourceCompanionRoot)
-            if ($missingPayloads.Count -eq 0) {
+            $sourceContam = @(Get-CompanionPayloadContaminationErrors -CompanionRoot $sourceCompanionRoot)
+            if ($sourceContam.Count -gt 0) {
+                Add-InstallError -Summary $Summary -Code "companion.contamination" `
+                    -Message "Existing companion build outputs contain forbidden or misplaced DLLs: $($sourceContam -join '; ')." `
+                    -Remediation "Clean src\Rook\bin\Release and rebuild Rook and RookCad before running install.ps1."
+                $Summary.steps.companion.state = "failed"
+            } elseif ((-not $Context.NativeRebuildPlanned) -and (Test-CompanionBuildUpToDate -CompanionRoot $sourceCompanionRoot -RepoRoot $Context.InstallDir -RequireRookBim:$requireRookBim)) {
+                $Context.CompanionBuildRoot = $sourceCompanionRoot
                 $Summary.planned_actions += "Reuse existing companion multi-runtime build at $sourceCompanionRoot"
             } else {
                 $Summary.planned_actions += "Build companion C# plugin via dotnet build src/Rook/Rook.csproj -c Release"
@@ -656,7 +914,7 @@ function Step-BuildCompanion {
 
     if ($Context.IsRelease) {
         $releaseCompanionRoot = Join-Path $Context.InstallDir "plugin"
-        $missingPayloads = @(Get-MissingCompanionRuntimePayloads -CompanionRoot $releaseCompanionRoot)
+        $missingPayloads = @(Get-MissingCompanionRuntimePayloads -CompanionRoot $releaseCompanionRoot -RequireRookBim:$true)
         if ($missingPayloads.Count -gt 0) {
             Add-InstallError -Summary $Summary -Code "companion.release_layout_invalid" `
                 -Message "Release companion payload is incomplete: $($missingPayloads -join ', ')." `
@@ -672,8 +930,7 @@ function Step-BuildCompanion {
         return
     }
 
-    $missingBuilds = @(Get-MissingCompanionRuntimePayloads -CompanionRoot $sourceCompanionRoot)
-    if ($missingBuilds.Count -eq 0) {
+    if ((-not $Context.NativeBuildTriggered) -and (Test-CompanionBuildUpToDate -CompanionRoot $sourceCompanionRoot -RepoRoot $Context.InstallDir -RequireRookBim:$requireRookBim)) {
         Write-Host "      [OK] Companion already built (multi-runtime)" -ForegroundColor Green
         $Context.CompanionBuildRoot = $sourceCompanionRoot
         $Summary.steps.companion.built = $true
@@ -692,12 +949,14 @@ function Step-BuildCompanion {
 
     $Summary.steps.companion.build_attempted = $true
     $buildTarget = Join-Path $Context.InstallDir "src\Rook\Rook.csproj"
+    $rookCadTarget = Join-Path $Context.InstallDir "src\RookCad\RookCad.csproj"
+    $rookBimTarget = Join-Path $Context.InstallDir "src\RookBim\RookBim.csproj"
 
     Write-Host "      Building from source (dotnet build src/Rook/Rook.csproj -c Release)..."
-    & dotnet build $buildTarget -c Release --verbosity quiet 2>&1 | Out-Null
+    & dotnet build $buildTarget -c Release -p:RhinoPluginDir=__skip__ --no-incremental --verbosity quiet 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) {
         Write-Host "      Retrying with full output..." -ForegroundColor Yellow
-        & dotnet build $buildTarget -c Release
+        & dotnet build $buildTarget -c Release -p:RhinoPluginDir=__skip__ --no-incremental
         if ($LASTEXITCODE -ne 0) {
             Add-InstallError -Summary $Summary -Code "companion.build_failed" `
                 -Message "Companion plugin multi-runtime build failed." `
@@ -707,16 +966,52 @@ function Step-BuildCompanion {
         }
     }
 
-    $missingBuilds = @(Get-MissingCompanionRuntimePayloads -CompanionRoot $sourceCompanionRoot)
-    if ($missingBuilds.Count -eq 0) {
+    if (Test-Path -LiteralPath $rookCadTarget -PathType Leaf) {
+        Write-Host "      Building RookCAD module (dotnet build src/RookCad/RookCad.csproj -c Release)..."
+        & dotnet build $rookCadTarget -c Release -p:RhinoPluginDir=__skip__ --no-incremental --verbosity quiet 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "      Retrying RookCAD build with full output..." -ForegroundColor Yellow
+            & dotnet build $rookCadTarget -c Release -p:RhinoPluginDir=__skip__ --no-incremental
+            if ($LASTEXITCODE -ne 0) {
+                Add-InstallError -Summary $Summary -Code "companion.build_failed" `
+                    -Message "RookCAD module build failed." `
+                    -Remediation "Run 'dotnet build src\RookCad\RookCad.csproj -c Release' manually to see full output."
+                $Summary.steps.companion.state = "failed"
+                return
+            }
+        }
+    }
+
+    if ($requireRookBim -and (Test-Path -LiteralPath $rookBimTarget -PathType Leaf)) {
+        Write-Host "      Building RookBIM module (dotnet build src/RookBim/RookBim.csproj -c Release)..."
+        & dotnet build $rookBimTarget -c Release "/p:RevitInstallDir=$revitInstallDir" -p:RhinoPluginDir=__skip__ --no-incremental --verbosity quiet 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "      Retrying RookBIM build with full output..." -ForegroundColor Yellow
+            & dotnet build $rookBimTarget -c Release "/p:RevitInstallDir=$revitInstallDir" -p:RhinoPluginDir=__skip__ --no-incremental
+            if ($LASTEXITCODE -ne 0) {
+                Add-InstallError -Summary $Summary -Code "companion.build_failed" `
+                    -Message "RookBIM module build failed." `
+                    -Remediation "Run 'dotnet build src\RookBim\RookBim.csproj -c Release' manually to see full output."
+                $Summary.steps.companion.state = "failed"
+                return
+            }
+        }
+    } elseif (Test-Path -LiteralPath $rookBimTarget -PathType Leaf) {
+        Write-Host "      [SKIP] RookBIM optional module skipped (Revit API assemblies not found)" -ForegroundColor Gray
+    }
+
+    $missingBuilds = @(Get-MissingCompanionRuntimePayloads -CompanionRoot $sourceCompanionRoot -RequireRookBim:$requireRookBim)
+    $contamination = @(Get-CompanionPayloadContaminationErrors -CompanionRoot $sourceCompanionRoot)
+    if ($missingBuilds.Count -eq 0 -and $contamination.Count -eq 0 -and (Test-CompanionBuildUpToDate -CompanionRoot $sourceCompanionRoot -RepoRoot $Context.InstallDir -RequireRookBim:$requireRookBim)) {
         $Context.CompanionBuildRoot = $sourceCompanionRoot
         $Summary.steps.companion.built = $true
         $Summary.steps.companion.state = "completed"
         Write-Host "      [OK] Companion built successfully (multi-runtime)" -ForegroundColor Green
     } else {
+        $detail = if ($contamination.Count -gt 0) { $contamination -join '; ' } else { $missingBuilds -join ', ' }
         Add-InstallError -Summary $Summary -Code "companion.build_failed" `
-            -Message "Build reported success but companion runtime outputs were missing: $($missingBuilds -join ', ')." `
-            -Remediation "Run 'dotnet build src\Rook\Rook.csproj -c Release' manually and check bin\Release runtime output folders."
+            -Message "Companion payload validation failed after build: $detail." `
+            -Remediation "Run 'dotnet build src\Rook\Rook.csproj -c Release --no-incremental' manually and check bin\Release runtime output folders."
         $Summary.steps.companion.state = "failed"
     }
 }
@@ -773,13 +1068,18 @@ function Copy-CompanionRuntimePayload {
     New-Item -ItemType Directory -Path $targetDir -Force | Out-Null
     Copy-Item (Join-Path $sourceDir "Rook.rhp") $targetDir -Force -ErrorAction Stop
     Remove-Item -LiteralPath (Join-Path $targetDir "Rook.rui") -Force -ErrorAction SilentlyContinue
-    Copy-Item (Join-Path $sourceDir "*.dll") $targetDir -Force -ErrorAction SilentlyContinue
+    foreach ($dllFile in @(Get-ChildItem -LiteralPath $sourceDir -Filter "*.dll" -File -Force -ErrorAction Stop)) {
+        Copy-Item -LiteralPath $dllFile.FullName -Destination $targetDir -Force -ErrorAction Stop
+    }
     if ($Runtime -ne 'net48') {
         Copy-Item (Join-Path $sourceDir "Rook.deps.json") $targetDir -Force -ErrorAction Stop
         Copy-Item (Join-Path $sourceDir "Rook.runtimeconfig.json") $targetDir -Force -ErrorAction Stop
     } else {
-        Copy-Item (Join-Path $sourceDir "*.deps.json") $targetDir -Force -ErrorAction SilentlyContinue
-        Copy-Item (Join-Path $sourceDir "*.runtimeconfig.json") $targetDir -Force -ErrorAction SilentlyContinue
+        foreach ($cfgFilter in @("*.deps.json", "*.runtimeconfig.json")) {
+            foreach ($cfgFile in @(Get-ChildItem -LiteralPath $sourceDir -Filter $cfgFilter -File -ErrorAction Stop)) {
+                Copy-Item -LiteralPath $cfgFile.FullName -Destination $targetDir -Force -ErrorAction Stop
+            }
+        }
     }
 
     $runtimesDir = Join-Path $sourceDir "runtimes"
@@ -787,6 +1087,18 @@ function Copy-CompanionRuntimePayload {
         throw "Companion runtime assets missing: $runtimesDir"
     }
     Copy-Item $runtimesDir $targetDir -Recurse -Force -ErrorAction Stop
+
+    $visionModelsDir = Join-Path $sourceDir "vision-models"
+    $visionCatalog = Join-Path $visionModelsDir "fal\catalog.json"
+    if (-not (Test-Path -LiteralPath $visionCatalog -PathType Leaf)) {
+        throw "Companion vision catalog missing: $visionCatalog"
+    }
+    Copy-Item -LiteralPath $visionModelsDir -Destination $targetDir -Recurse -Force -ErrorAction Stop
+
+    $sourceManifest = Join-Path $sourceDir "RookChatService.json"
+    if (Test-Path -LiteralPath $sourceManifest -PathType Leaf) {
+        Copy-Item -LiteralPath $sourceManifest -Destination (Join-Path $targetDir "RookChatService.json") -Force -ErrorAction Stop
+    }
 }
 
 function Step-DeployPlugins {
@@ -794,6 +1106,73 @@ function Step-DeployPlugins {
 
     Write-Host ""
     Write-Host "[7/10] Deploying plugins to Rhino..." -ForegroundColor White
+
+    $occtRuntimeDlls = @('TKernel.dll','TKMath.dll','TKG2d.dll','TKG3d.dll','TKGeomBase.dll','TKGeomAlgo.dll','TKBRep.dll','TKTopAlgo.dll','TKPrim.dll','TKBO.dll','TKShHealing.dll')
+    if ($Context.NativeBuildDir -and $Context.IsRelease) {
+        $missingReleaseOcct = @($occtRuntimeDlls | Where-Object {
+            -not (Test-Path -LiteralPath (Join-Path $Context.NativeBuildDir $_) -PathType Leaf)
+        })
+        if ($missingReleaseOcct.Count -gt 0) {
+            Add-InstallError -Summary $Summary -Code "native.release_payload_missing" `
+                -Message "Release native payload is missing required OCCT runtime DLLs: $($missingReleaseOcct -join ', ')." `
+                -Remediation "Rebuild or re-download the complete release package before running install.ps1."
+            return
+        }
+    }
+
+    if ($Context.NativeBuildDir -and (Test-Path -LiteralPath $Context.NativeBuildDir -PathType Container)) {
+        $forbiddenNativeRoot = Get-ForbiddenAutoCadHostDllNames
+        foreach ($nativeRootDll in @(Get-ChildItem -LiteralPath $Context.NativeBuildDir -Filter '*.dll' -File -Force -ErrorAction SilentlyContinue)) {
+            $lowerNativeDll = $nativeRootDll.Name.ToLowerInvariant()
+            if (($forbiddenNativeRoot -contains $lowerNativeDll) -or $lowerNativeDll -eq 'rookcad.dll' -or $lowerNativeDll -eq 'rookbim.dll') {
+                Add-InstallError -Summary $Summary -Code "deploy.native_payload_contamination" `
+                    -Message "Native payload directory contains forbidden DLL '$($nativeRootDll.Name)'." `
+                    -Remediation "Clean stale/forbidden DLLs from $($Context.NativeBuildDir) before running install.ps1."
+                return
+            }
+        }
+    }
+
+    if ($Context.CompanionBuildRoot) {
+        $preContamCheck = @(Get-CompanionPayloadContaminationErrors -CompanionRoot $Context.CompanionBuildRoot)
+        if ($preContamCheck.Count -gt 0) {
+            Add-InstallError -Summary $Summary -Code "deploy.companion_contamination" `
+                -Message "Companion payload failed placement validation: $($preContamCheck -join '; ')." `
+                -Remediation "Rebuild Rook and RookCad cleanly before running install.ps1."
+            return
+        }
+    }
+
+    if ($Context.NativeBuildDir -and $Context.CompanionBuildRoot) {
+        $stagedNativeRhp = Join-Path $Context.NativeBuildDir "RookNative.rhp"
+        $nativeAbi = Get-PluginBridgeAbiVersion -Path $stagedNativeRhp
+        $cppAbiFull = $null
+        if (-not $Context.IsRelease) {
+            $bridgeCpp = Join-Path $Context.InstallDir 'src\RookNative\Handlers\GrasshopperProxyHandler.cpp'
+            $registrarCs = Join-Path $Context.InstallDir 'src\Rook\InternalBridge\NativeGhBridgeRegistrar.cs'
+            $cppText = if (Test-Path -LiteralPath $bridgeCpp -PathType Leaf) { Get-Content -LiteralPath $bridgeCpp -Raw } else { '' }
+            $csText = if (Test-Path -LiteralPath $registrarCs -PathType Leaf) { Get-Content -LiteralPath $registrarCs -Raw } else { '' }
+            $cppAbiFull = if ($cppText -match '(?m)\bkGhBridgeAbiVersion\s*=\s*(\d+)\s*;') { $Matches[1] } else { $null }
+            $csAbiFull = if ($csText -match '(?m)\bBridgeAbiVersion\s*=\s*(\d+)\s*;') { $Matches[1] } else { $null }
+            if ([string]::IsNullOrEmpty($cppAbiFull) -or [string]::IsNullOrEmpty($csAbiFull) -or $cppAbiFull -ne $csAbiFull) {
+                Add-InstallError -Summary $Summary -Code "deploy.bridge_abi_mismatch" `
+                    -Message "Refusing plugin deploy: bridge ABI source mismatch (native '$cppAbiFull' != companion '$csAbiFull')." `
+                    -Remediation "Align bridge ABI definitions and rebuild before running install.ps1."
+                return
+            }
+        }
+        foreach ($runtime in $ManagedCompanionRuntimes) {
+            $runtimeRhp = Join-Path $Context.CompanionBuildRoot "$runtime\Rook.rhp"
+            $companionAbi = Get-PluginBridgeAbiVersion -Path $runtimeRhp
+            if ([string]::IsNullOrEmpty($nativeAbi) -or [string]::IsNullOrEmpty($companionAbi) -or
+                $nativeAbi -ne $companionAbi -or (-not $Context.IsRelease -and $nativeAbi -ne $cppAbiFull)) {
+                Add-InstallError -Summary $Summary -Code "deploy.bridge_abi_mismatch" `
+                    -Message "Refusing plugin deploy: bridge ABI marker mismatch (RookNative.rhp='$nativeAbi', $runtime\Rook.rhp='$companionAbi', source='$cppAbiFull')." `
+                    -Remediation "Rebuild or re-package RookNative and the managed companion together."
+                return
+            }
+        }
+    }
 
     $rhinoPlugins = Join-Path $env:APPDATA "McNeel\Rhinoceros\8.0\Plug-ins"
 
@@ -805,12 +1184,159 @@ function Step-DeployPlugins {
         return
     }
 
+    if (-not $SkipNative) {
+        if ($DryRun) {
+            if ($Summary.steps.native.state -eq "failed" -or $Summary.steps.companion.state -eq "failed") {
+                Add-InstallError -Summary $Summary -Code "deploy.aborted_bridge_pair_incomplete" `
+                    -Message "Refusing to plan plugin deployment because either the native or companion payload is invalid." `
+                    -Remediation "Fix the native or companion error above and re-run install.ps1."
+                return
+            }
+        } elseif ($Summary.steps.native.state -ne "completed" -or $Summary.steps.companion.state -ne "completed") {
+            Add-InstallError -Summary $Summary -Code "deploy.aborted_bridge_pair_incomplete" `
+                -Message "Refusing to deploy plugins because both native ($($Summary.steps.native.state)) and companion ($($Summary.steps.companion.state)) builds must complete together." `
+                -Remediation "Resolve the native or companion prerequisites/errors above or pass -SkipNative, then re-run install.ps1."
+            return
+        }
+    }
+
     if (-not $Context.CompanionBuildRoot -and -not $Context.NativeBuildDir) {
         Write-Host "      [SKIP] No plugin files available to deploy" -ForegroundColor Yellow
         return
     }
 
     $pluginDest = Join-Path $rhinoPlugins "RookNative"
+
+    if ($SkipNative -and $Context.CompanionBuildRoot) {
+        if (-not $Context.IsRelease) {
+            foreach ($bridgeFile in @('src\RookNative\Handlers\GrasshopperProxyHandler.cpp', 'src\RookNative\Handlers\GrasshopperProxyHandler.h')) {
+                $bridgePath = Join-Path $Context.InstallDir $bridgeFile
+                if (-not (Test-Path -LiteralPath $bridgePath -PathType Leaf)) {
+                    Add-InstallError -Summary $Summary -Code "deploy.skip_native_bridge_source_missing" `
+                        -Message "Refusing -SkipNative companion deploy: missing bridge source file $bridgeFile needed to verify compatibility." `
+                        -Remediation "Re-run without -SkipNative from a complete source tree."
+                    return
+                }
+            }
+        } else {
+            $releaseNativeRhp = Join-Path $Context.InstallDir "plugin\RookNative.rhp"
+            if (-not (Test-Path -LiteralPath $releaseNativeRhp -PathType Leaf)) {
+                Add-InstallError -Summary $Summary -Code "deploy.skip_native_release_unverifiable" `
+                    -Message "Refusing -SkipNative companion deploy: missing release package $releaseNativeRhp to verify bridge compatibility." `
+                    -Remediation "Re-run without -SkipNative using a complete release package."
+                return
+            }
+        }
+
+        $nativeCandidates = New-Object System.Collections.Generic.List[string]
+        $defaultNativeRhp = Join-Path $pluginDest "RookNative.rhp"
+        if (Test-Path -LiteralPath $defaultNativeRhp -PathType Leaf) {
+            $nativeCandidates.Add($defaultNativeRhp)
+        }
+        $nativeSubKeyPath = 'Software\McNeel\Rhinoceros\8.0\Plug-Ins\a38e0e8f-e06e-40d2-a6bd-7edbc2cb1906\PlugIn'
+        $nativeKey = $null
+        try {
+            $nativeKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($nativeSubKeyPath)
+            if ($null -ne $nativeKey) {
+                $regNativePath = [string]$nativeKey.GetValue('FileName')
+                if ([string]::IsNullOrWhiteSpace($regNativePath)) {
+                    Add-InstallError -Summary $Summary -Code "deploy.skip_native_unreadable_registration" `
+                        -Message "Refusing -SkipNative companion deploy: native plugin registry key exists but FileName is empty." `
+                        -Remediation "Re-run without -SkipNative to install and register a fresh native plugin."
+                    return
+                }
+                if (-not (Test-Path -LiteralPath $regNativePath -PathType Leaf)) {
+                    Add-InstallError -Summary $Summary -Code "deploy.skip_native_registered_missing" `
+                        -Message "Refusing -SkipNative companion deploy: registered RookNative.rhp path does not exist ($regNativePath)." `
+                        -Remediation "Re-run without -SkipNative to install and register a fresh native plugin."
+                    return
+                }
+                if (-not ($nativeCandidates | Where-Object { $_ -ieq $regNativePath })) {
+                    $nativeCandidates.Add($regNativePath)
+                }
+            }
+        } catch {
+            Add-InstallError -Summary $Summary -Code "deploy.skip_native_unreadable_registration" `
+                -Message "Refusing -SkipNative companion deploy: unable to read native plugin registry entry ($($_.Exception.Message))." `
+                -Remediation "Fix registry permissions or re-run without -SkipNative."
+            return
+        } finally {
+            if ($null -ne $nativeKey) { $nativeKey.Dispose() }
+        }
+
+        if ($nativeCandidates.Count -gt 0) {
+            $companionRefRhp = Join-Path $Context.CompanionBuildRoot "net8.0\Rook.rhp"
+            if (-not (Test-Path -LiteralPath $companionRefRhp -PathType Leaf)) {
+                Add-InstallError -Summary $Summary -Code "deploy.skip_native_version_unverifiable" `
+                    -Message "Refusing -SkipNative companion deploy: missing companion reference binary $companionRefRhp to verify version parity with installed RookNative.rhp." `
+                    -Remediation "Re-run without -SkipNative to update both sides of the bridge together."
+                return
+            }
+
+            $companionVer = [string](Get-Item -LiteralPath $companionRefRhp).VersionInfo.ProductVersion
+            $cSemver = if ($companionVer -match '^(\d+\.\d+\.\d+)') { $Matches[1] } else { $null }
+            $cppAbi = $null
+            if (-not $Context.IsRelease) {
+                $bridgeCpp = Join-Path $Context.InstallDir 'src\RookNative\Handlers\GrasshopperProxyHandler.cpp'
+                $registrarCs = Join-Path $Context.InstallDir 'src\Rook\InternalBridge\NativeGhBridgeRegistrar.cs'
+                $cppText = if (Test-Path -LiteralPath $bridgeCpp -PathType Leaf) { Get-Content -LiteralPath $bridgeCpp -Raw } else { '' }
+                $csText = if (Test-Path -LiteralPath $registrarCs -PathType Leaf) { Get-Content -LiteralPath $registrarCs -Raw } else { '' }
+                $cppAbi = if ($cppText -match '(?m)\bkGhBridgeAbiVersion\s*=\s*(\d+)\s*;') { $Matches[1] } else { $null }
+                $csAbi = if ($csText -match '(?m)\bBridgeAbiVersion\s*=\s*(\d+)\s*;') { $Matches[1] } else { $null }
+                if ([string]::IsNullOrEmpty($cppAbi) -or [string]::IsNullOrEmpty($csAbi) -or $cppAbi -ne $csAbi) {
+                    Add-InstallError -Summary $Summary -Code "deploy.skip_native_abi_mismatch" `
+                        -Message "Refusing -SkipNative companion deploy: bridge ABI source mismatch (native '$cppAbi' != companion '$csAbi')." `
+                        -Remediation "Align bridge ABI definitions and re-run without -SkipNative."
+                    return
+                }
+            }
+
+            foreach ($existingNativeRhp in $nativeCandidates) {
+                $existingNativeItem = Get-Item -LiteralPath $existingNativeRhp
+                $nativeVer = [string]$existingNativeItem.VersionInfo.ProductVersion
+                $nSemver = if ($nativeVer -match '^(\d+\.\d+\.\d+)') { $Matches[1] } else { $null }
+                if ([string]::IsNullOrEmpty($nSemver) -or [string]::IsNullOrEmpty($cSemver) -or $nSemver -ne $cSemver) {
+                    Add-InstallError -Summary $Summary -Code "deploy.skip_native_version_mismatch" `
+                        -Message "Refusing -SkipNative companion deploy: native RookNative.rhp version ('$nativeVer' at $existingNativeRhp) could not be verified equal to companion version ('$companionVer')." `
+                        -Remediation "Re-run without -SkipNative to update both sides of the bridge together."
+                    return
+                }
+
+                $existingNativeAbi = Get-PluginBridgeAbiVersion -Path $existingNativeRhp
+                foreach ($runtime in $ManagedCompanionRuntimes) {
+                    $runtimeRhp = Join-Path $Context.CompanionBuildRoot "$runtime\Rook.rhp"
+                    $companionAbi = Get-PluginBridgeAbiVersion -Path $runtimeRhp
+                    if ([string]::IsNullOrEmpty($existingNativeAbi) -or [string]::IsNullOrEmpty($companionAbi) -or
+                        $existingNativeAbi -ne $companionAbi -or (-not $Context.IsRelease -and $existingNativeAbi -ne $cppAbi)) {
+                        Add-InstallError -Summary $Summary -Code "deploy.skip_native_abi_mismatch" `
+                            -Message "Refusing -SkipNative companion deploy: bridge ABI marker mismatch ($existingNativeRhp='$existingNativeAbi', $runtime\Rook.rhp='$companionAbi', source='$cppAbi')." `
+                            -Remediation "Re-run without -SkipNative to keep native and companion bridge binaries paired."
+                        return
+                    }
+                }
+
+                if (-not $Context.IsRelease) {
+                    foreach ($bridgeFile in @('src\RookNative\Handlers\GrasshopperProxyHandler.cpp', 'src\RookNative\Handlers\GrasshopperProxyHandler.h')) {
+                        $bridgePath = Join-Path $Context.InstallDir $bridgeFile
+                        if ((Get-Item -LiteralPath $bridgePath).LastWriteTimeUtc -gt $existingNativeItem.LastWriteTimeUtc) {
+                            Add-InstallError -Summary $Summary -Code "deploy.skip_native_stale_bridge_mismatch" `
+                                -Message "Refusing -SkipNative companion deploy: native RookNative.rhp ($existingNativeRhp) predates $bridgeFile (possible bridge ABI mismatch)." `
+                                -Remediation "Re-run without -SkipNative so RookNative.rhp and the companion deploy together."
+                            return
+                        }
+                    }
+                } else {
+                    $releaseNativeRhp = Join-Path $Context.InstallDir "plugin\RookNative.rhp"
+                    if ((Get-FileHash -LiteralPath $existingNativeRhp -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $releaseNativeRhp -Algorithm SHA256).Hash) {
+                        Add-InstallError -Summary $Summary -Code "deploy.skip_native_release_mismatch" `
+                            -Message "Refusing -SkipNative companion deploy: native RookNative.rhp ($existingNativeRhp) differs from the release package's plugin\RookNative.rhp." `
+                            -Remediation "Re-run without -SkipNative to keep native and companion bridge binaries paired."
+                        return
+                    }
+                }
+            }
+        }
+    }
 
     if ($DryRun) {
         $Summary.planned_actions += "Deploy plugins to $pluginDest"
@@ -820,42 +1346,147 @@ function Step-DeployPlugins {
         return
     }
 
-    if (-not (Test-Path $pluginDest)) {
-        New-Item -ItemType Directory -Path $pluginDest -Force | Out-Null
-    }
-    $Context.PluginDest = $pluginDest
-    $Summary.paths.plugin_dir = $pluginDest
+    $deployId = [Guid]::NewGuid().ToString("N")
+    $stagingDest = Join-Path $rhinoPlugins "RookNative.staging-$deployId"
+    $backupDest = Join-Path $rhinoPlugins "RookNative.backup-$deployId"
+    $movedExistingToBackup = $false
+    $swapSucceeded = $false
 
-    # Deploy companion files
-    if ($Context.CompanionBuildRoot) {
-        try {
-            Remove-StaleRootCompanionPayload -PluginDest $pluginDest -CompanionBuildRoot $Context.CompanionBuildRoot
-            foreach ($runtime in $ManagedCompanionRuntimes) {
-                Copy-CompanionRuntimePayload -CompanionBuildRoot $Context.CompanionBuildRoot -PluginDest $pluginDest -Runtime $runtime
+    try {
+        New-Item -ItemType Directory -Path $stagingDest -Force -ErrorAction Stop | Out-Null
+
+        # Preserve pre-existing non-companion runtime dependencies (app-local VC DLLs, ffmpeg, notices; plus OCCT DLLs under -SkipNative)
+        # before layering freshly built/packaged payloads on top.
+        if (Test-Path -LiteralPath $pluginDest -PathType Container) {
+            $excludedRootDirs = @('net8.0', 'net7.0', 'net48', 'runtimes')
+            $excludedRootFiles = @('Rook.rhp', 'Rook.rui', 'Rook.deps.json', 'Rook.runtimeconfig.json', 'RookNative.rhp', 'RookNative.pdb', 'rook-mcp-src.txt')
+            if ($Context.NativeBuildDir) {
+                $excludedRootFiles += $occtRuntimeDlls
             }
+            foreach ($entry in @(Get-ChildItem -LiteralPath $pluginDest -Force -ErrorAction Stop)) {
+                if ($entry.PSIsContainer) {
+                    if ($excludedRootDirs -icontains $entry.Name) { continue }
+                    Copy-Item -LiteralPath $entry.FullName -Destination (Join-Path $stagingDest $entry.Name) -Recurse -Force -ErrorAction Stop
+                } else {
+                    if ($excludedRootFiles -icontains $entry.Name) { continue }
+                    Copy-Item -LiteralPath $entry.FullName -Destination $stagingDest -Force -ErrorAction Stop
+                }
+            }
+        }
+
+        if ($Context.CompanionBuildRoot) {
+            $preContam = @(Get-CompanionPayloadContaminationErrors -CompanionRoot $Context.CompanionBuildRoot)
+            if ($preContam.Count -gt 0) {
+                throw "Companion payload failed placement validation: $($preContam -join '; ')"
+            }
+            Remove-StaleRootCompanionPayload -PluginDest $stagingDest -CompanionBuildRoot $Context.CompanionBuildRoot
+            foreach ($runtime in $ManagedCompanionRuntimes) {
+                Copy-CompanionRuntimePayload -CompanionBuildRoot $Context.CompanionBuildRoot -PluginDest $stagingDest -Runtime $runtime
+                $existingRuntimeManifest = Join-Path $pluginDest "$runtime\RookChatService.json"
+                $stagedRuntimeManifest = Join-Path $stagingDest "$runtime\RookChatService.json"
+                if ((Test-Path -LiteralPath $existingRuntimeManifest -PathType Leaf) -and
+                    -not (Test-Path -LiteralPath $stagedRuntimeManifest -PathType Leaf)) {
+                    Copy-Item -LiteralPath $existingRuntimeManifest -Destination $stagedRuntimeManifest -Force -ErrorAction Stop
+                }
+            }
+            $postMissing = @(Get-MissingCompanionRuntimePayloads -CompanionRoot $stagingDest -RequireRookBim:([bool]$Context.RequireRookBim))
+            if ($postMissing.Count -gt 0) {
+                throw "Staged companion payload is missing required files: $($postMissing -join ', ')"
+            }
+            $postContam = @(Get-CompanionPayloadContaminationErrors -CompanionRoot $stagingDest)
+            if ($postContam.Count -gt 0) {
+                throw "Staged companion payload failed placement validation: $($postContam -join '; ')"
+            }
+        }
+
+        if ($Context.NativeBuildDir) {
+            Copy-Item -LiteralPath (Join-Path $Context.NativeBuildDir "RookNative.rhp") -Destination $stagingDest -Force -ErrorAction Stop
+            $nativePdb = Join-Path $Context.NativeBuildDir "RookNative.pdb"
+            if (Test-Path -LiteralPath $nativePdb -PathType Leaf) {
+                Copy-Item -LiteralPath $nativePdb -Destination $stagingDest -Force -ErrorAction SilentlyContinue
+            }
+            foreach ($nativeDll in @(Get-ChildItem -LiteralPath $Context.NativeBuildDir -Filter '*.dll' -File -Force -ErrorAction SilentlyContinue)) {
+                Copy-Item -LiteralPath $nativeDll.FullName -Destination $stagingDest -Force -ErrorAction Stop
+            }
+            if (-not $Context.IsRelease -and -not [string]::IsNullOrWhiteSpace($env:OCCT_ROOT)) {
+                $occtBin = Join-Path $env:OCCT_ROOT 'win64\vc14\bin'
+                if (-not (Test-Path -LiteralPath $occtBin -PathType Container)) {
+                    throw "OCCT runtime bin directory not found: $occtBin"
+                }
+                foreach ($occtDll in $occtRuntimeDlls) {
+                    $occtPath = Join-Path $occtBin $occtDll
+                    if (-not (Test-Path -LiteralPath $occtPath -PathType Leaf)) {
+                        throw "Required OCCT runtime DLL missing: $occtPath"
+                    }
+                    Copy-Item -LiteralPath $occtPath -Destination $stagingDest -Force -ErrorAction Stop
+                }
+            }
+            foreach ($occtDll in $occtRuntimeDlls) {
+                $stagedOcctPath = Join-Path $stagingDest $occtDll
+                if (-not (Test-Path -LiteralPath $stagedOcctPath -PathType Leaf)) {
+                    throw "Required OCCT runtime DLL missing in staged payload: $stagedOcctPath"
+                }
+            }
+        } elseif ($SkipNative) {
+            $existingNativeRhp = Join-Path $pluginDest "RookNative.rhp"
+            if (Test-Path -LiteralPath $existingNativeRhp -PathType Leaf) {
+                Copy-Item -LiteralPath $existingNativeRhp -Destination $stagingDest -Force -ErrorAction Stop
+            }
+            $existingNativePdb = Join-Path $pluginDest "RookNative.pdb"
+            if (Test-Path -LiteralPath $existingNativePdb -PathType Leaf) {
+                Copy-Item -LiteralPath $existingNativePdb -Destination $stagingDest -Force -ErrorAction SilentlyContinue
+            }
+        }
+
+        if ($Context.McpServerDir) {
+            $sourceMcpSrcDir = Join-Path $Context.McpServerDir 'src'
+            if (Test-Path -LiteralPath $sourceMcpSrcDir -PathType Container) {
+                $resolvedMcpSrc = (Resolve-Path -LiteralPath $sourceMcpSrcDir).Path
+                [System.IO.File]::WriteAllText((Join-Path $stagingDest 'rook-mcp-src.txt'), $resolvedMcpSrc, [System.Text.UTF8Encoding]::new($false))
+            }
+        }
+
+        if (Test-Path -LiteralPath $pluginDest) {
+            Move-Item -LiteralPath $pluginDest -Destination $backupDest -Force -ErrorAction Stop
+            $movedExistingToBackup = $true
+        }
+
+        Move-Item -LiteralPath $stagingDest -Destination $pluginDest -Force -ErrorAction Stop
+        $swapSucceeded = $true
+
+        $Context.PluginDest = $pluginDest
+        $Summary.paths.plugin_dir = $pluginDest
+        if ($Context.CompanionBuildRoot) {
             $Summary.steps.companion.installed = $true
             Write-Host "      [OK] Companion plugin deployed (multi-runtime)" -ForegroundColor Green
-        } catch {
-            Add-InstallError -Summary $Summary -Code "companion.deploy_failed" `
-                -Message "Failed to deploy companion plugin: $_" `
-                -Remediation "Close Rhino if running, then re-run install.ps1."
         }
-    }
-
-    # Deploy native files
-    if ($Context.NativeBuildDir) {
-        try {
-            Copy-Item (Join-Path $Context.NativeBuildDir "RookNative.rhp") $pluginDest -Force
-            Copy-Item (Join-Path $Context.NativeBuildDir "RookNative.pdb") $pluginDest -Force -ErrorAction SilentlyContinue
+        if ($Context.NativeBuildDir) {
             $Summary.steps.native.installed = $true
             Write-Host "      [OK] Native plugin deployed" -ForegroundColor Green
-        } catch {
-            Add-InstallError -Summary $Summary -Code "native.deploy_failed" `
-                -Message "Failed to deploy native plugin: $_" `
-                -Remediation "Close Rhino if running, then re-run install.ps1."
+        } elseif (-not $SkipNative) {
+            Write-Host '      [WARN] RookNative (C++) not built - MCP tools will NOT work without it.' -ForegroundColor Yellow
         }
-    } elseif (-not $SkipNative) {
-        Write-Host '      [WARN] RookNative (C++) not built - MCP tools will NOT work without it.' -ForegroundColor Yellow
+    } catch {
+        $deployError = $_.Exception.Message
+        $rollbackNote = ""
+        $Context.PluginDest = $null
+        if ($movedExistingToBackup -and -not $swapSucceeded -and (Test-Path -LiteralPath $backupDest) -and -not (Test-Path -LiteralPath $pluginDest)) {
+            try {
+                Move-Item -LiteralPath $backupDest -Destination $pluginDest -Force -ErrorAction Stop
+            } catch {
+                $rollbackNote = " CRITICAL: rollback from $backupDest to $pluginDest also failed ($($_.Exception.Message))."
+            }
+        }
+        Add-InstallError -Summary $Summary -Code "deploy.failed" `
+            -Message "Failed to deploy paired plugin payload: $deployError$rollbackNote" `
+            -Remediation "Close Rhino and AutoCAD if running, then re-run install.ps1."
+    } finally {
+        if ($swapSucceeded -and $movedExistingToBackup -and (Test-Path -LiteralPath $backupDest)) {
+            Remove-Item -LiteralPath $backupDest -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        if (-not $swapSucceeded -and (Test-Path -LiteralPath $stagingDest)) {
+            Remove-Item -LiteralPath $stagingDest -Recurse -Force -ErrorAction SilentlyContinue
+        }
     }
 }
 

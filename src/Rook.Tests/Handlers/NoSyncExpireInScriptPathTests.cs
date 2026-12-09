@@ -1,4 +1,5 @@
 using System.IO;
+using System.Linq;
 using Xunit;
 
 namespace Rook.Tests.Handlers
@@ -11,13 +12,7 @@ namespace Rook.Tests.Handlers
         [Fact]
         public void SetScript_DoesNotCallExpireSolutionTrue()
         {
-            var src = File.ReadAllText(Path.Combine(RepoRoot(), "src", "Rook", "Handlers", "GrasshopperHandler.cs"));
-
-            // Extract the SetScript method body up to the next member declaration.
-            var start = src.IndexOf("public ApiResponse SetScript(");
-            Assert.True(start >= 0, "SetScript not found");
-            var end = src.IndexOf("\n        private", start);
-            var body = end > start ? src.Substring(start, end - start) : src.Substring(start);
+            var body = GrasshopperHandlerSource.ExtractMethodSource("public ApiResponse SetScript(");
 
             // Normalize ALL whitespace on both sides so the match actually works.
             var normalized = System.Text.RegularExpressions.Regex.Replace(body, @"\s+", "");
@@ -64,8 +59,7 @@ namespace Rook.Tests.Handlers
         [Fact]
         public void GrasshopperHandler_HasNoOrphanDocumentScheduler()
         {
-            var source = File.ReadAllText(Path.Combine(
-                RepoRoot(), "src", "Rook", "Handlers", "GrasshopperHandler.cs"));
+            var source = GrasshopperHandlerSource.ReadAllHandlerSources();
 
             Assert.DoesNotContain("private void ScheduleDocumentSolution", source);
         }
@@ -73,12 +67,9 @@ namespace Rook.Tests.Handlers
         private static string[] GrasshopperMutationFiles()
         {
             var root = RepoRoot();
-            return new[]
-            {
-                Path.Combine(root, "src", "Rook", "Handlers", "GrasshopperHandler.cs"),
-                Path.Combine(root, "src", "Rook", "Handlers", "GrasshopperHandler.SolvePolicy.cs"),
-                Path.Combine(root, "src", "Rook", "Handlers", "GhMutationSolveSuspension.cs"),
-            };
+            return GrasshopperHandlerSource.GetHandlerFiles()
+                .Append(Path.Combine(root, "src", "Rook", "Handlers", "GhMutationSolveSuspension.cs"))
+                .ToArray();
         }
 
         private static string RepoRoot()

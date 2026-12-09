@@ -45,8 +45,7 @@ namespace Rook.Tests.Handlers
         [Fact]
         public void SetScript_EmitsAuthoritativeScheduleContractWithoutCamelCaseDuplicates()
         {
-            var source = File.ReadAllText(Path.Combine(RepoRoot(), "src", "Rook", "Handlers", "GrasshopperHandler.cs"));
-            var method = MethodSource(source, "public ApiResponse SetScript", "private static string? GetParamAccessString");
+            var method = GrasshopperHandlerSource.ExtractMethodSource("public ApiResponse SetScript");
 
             Assert.Contains("schedule_classification = GhScheduleWire.ToWire(solveResult.ScheduleClassification)", method);
             Assert.Contains("schedule_acceptance = GhScheduleWire.ToWire(solveResult.ScheduleAcceptance)", method);
@@ -64,8 +63,7 @@ namespace Rook.Tests.Handlers
         [Fact]
         public void SetScript_ExpiresThenRestoresMetadataBeforeOneSuccessOrFailureSchedulePath()
         {
-            var source = File.ReadAllText(Path.Combine(RepoRoot(), "src", "Rook", "Handlers", "GrasshopperHandler.cs"));
-            var method = MethodSource(source, "public ApiResponse SetScript", "private static string? GetParamAccessString");
+            var method = GrasshopperHandlerSource.ExtractMethodSource("public ApiResponse SetScript");
 
             AssertOrder(method,
                 "ExpirePostMutationDirtyObjects(new[] { obj })",
@@ -81,7 +79,7 @@ namespace Rook.Tests.Handlers
 
         private static string ProductionSource(string root)
         {
-            var handlerFiles = Directory.GetFiles(Path.Combine(root, "src", "Rook", "Handlers"), "GrasshopperHandler*.cs");
+            var handlerFiles = GrasshopperHandlerSource.GetHandlerFiles();
             var bridgeFiles = Directory.GetFiles(Path.Combine(root, "src", "Rook", "InternalBridge"), "*.cs");
             return string.Join("\n", handlerFiles.Concat(bridgeFiles).Select(File.ReadAllText));
         }

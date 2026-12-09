@@ -2,13 +2,18 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
+import time
 
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 DEPLOY = REPO / "scripts/deploy-local-testing.ps1"
 RUNTIMES = ("net8.0", "net7.0", "net48")
+NEW_COMPANION = b"new companion\x00ROOK_GH_BRIDGE_ABI=19;\x00"
+OLD_COMPANION = b"old companion\x00ROOK_GH_BRIDGE_ABI=19;\x00"
+NATIVE_RHP = b"unrelated installed bytes\x00ROOK_GH_BRIDGE_ABI=19;\x00"
 DRIVER = r"""
 $ErrorActionPreference = 'Stop'
 $tokens=$null; $errors=$null
@@ -33,6 +38,9 @@ if ($env:TEST_CASE -eq 'corrupt-copy') {
     function Copy-RequiredFile { param($Source,$Destination) Set-Content -LiteralPath $Destination -Value 'corrupt fixture copy' }
 }
 function Get-Process {
+    [CmdletBinding()]
+    param([string]$Name)
+    if ($Name) { return }
     Add-Content (Join-Path $RepoRoot 'calls.txt') 'rhino-check'
     $checks=@(Get-Content (Join-Path $RepoRoot 'calls.txt') | Where-Object { $_ -eq 'rhino-check' }).Count
     if ($env:TEST_CASE -eq 'running' -or ($env:TEST_CASE -eq 'started-during-build' -and $checks -gt 1)) {
@@ -42,6 +50,13 @@ function Get-Process {
 function dotnet {
     Add-Content (Join-Path $RepoRoot 'calls.txt') ('build:'+($args | ConvertTo-Json -Compress))
     $global:LASTEXITCODE=if ($env:TEST_CASE -eq 'build-failed') { 1 } else { 0 }
+}
+function Get-PluginProductVersion { param($Path) '1.8.0.0' }
+function Get-RegisteredNativePluginState {
+    if ($env:TEST_CASE -eq 'registered-mismatched-abi') {
+        return [pscustomobject]@{ Exists = $true; Path = (Join-Path $RepoRoot 'external/RookNative.rhp') }
+    }
+    return [pscustomobject]@{ Exists = $false; Path = $null }
 }
 # Any escape into another deployment mode is a test failure, never a real action.
 foreach ($name in @('Resolve-DeployRuntimeContract','Invoke-NativeBuild',
@@ -58,7 +73,33 @@ if ($start -eq $statements.Count) { throw 'Entrypoint not found' }
 """
 
 
+def _resolve_pwsh() -> str:
+    for candidate in (
+        shutil.which("pwsh"),
+        "C:/Program Files/PowerShell/7/pwsh.exe",
+        shutil.which("powershell"),
+    ):
+        if candidate and Path(candidate).exists():
+            return candidate
+    raise FileNotFoundError("Neither pwsh nor powershell executable was found")
+
+
 def fixture(tmp_path):
+    bridge_files = {
+        "src/Rook/Rook.csproj": "<Project />\n",
+        "src/RookCad/RookCad.csproj": "<Project />\n",
+        "src/RookNative/Handlers/GrasshopperProxyHandler.cpp": "constexpr int kGhBridgeAbiVersion = 19;\n",
+        "src/RookNative/Handlers/GrasshopperProxyHandler.h": "// fixture bridge header\n",
+        "src/Rook/InternalBridge/NativeGhBridgeRegistrar.cs": "private const int BridgeAbiVersion = 19;\n",
+    }
+    earlier = time.time() - 60
+    for rel_path, content in bridge_files.items():
+        fpath = tmp_path / rel_path
+        fpath.parent.mkdir(parents=True, exist_ok=True)
+        fpath.write_text(content, encoding="utf-8")
+        if rel_path.endswith((".cpp", ".h", ".cs")):
+            os.utime(fpath, (earlier, earlier))
+
     for runtime in RUNTIMES:
         source = tmp_path / f"src/Rook/bin/Release/{runtime}"
         installed = tmp_path / f"installed/plugin/{runtime}"
@@ -69,15 +110,17 @@ def fixture(tmp_path):
                 file = root / name
                 file.parent.mkdir(parents=True, exist_ok=True)
                 file.write_bytes(b"unchanged dependency")
-            (root / "Rook.rhp").write_bytes(b"new companion" if root == source else b"old companion")
+            (root / "Rook.rhp").write_bytes(NEW_COMPANION if root == source else OLD_COMPANION)
             (root / "Rook.pdb").write_bytes(b"new symbols" if root == source else b"old symbols")
             (root / "RookBim.dll").write_bytes(b"stale build BIM" if root == source else b"installed BIM")
+            if runtime == "net8.0":
+                (root / "RookCad.dll").write_bytes(b"unchanged rookcad")
         (installed / "RookChatService.json").write_bytes(b"preserved service identity")
     for name in ("plugin/RookNative.rhp", "plugin/ffmpeg/ffmpeg.exe", "app/prime/current.json",
                  "app/chirp/config", "venv/python.exe", "config/client.json"):
         file = tmp_path / "installed" / name
         file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_bytes(b"unrelated installed bytes")
+        file.write_bytes(NATIVE_RHP if name == "plugin/RookNative.rhp" else b"unrelated installed bytes")
 
 
 def snapshot(tmp_path):
@@ -88,7 +131,7 @@ def snapshot(tmp_path):
 def run(tmp_path, case="valid", option=""):
     env = os.environ | {"TEST_DEPLOY": str(DEPLOY), "TEST_ROOT": str(tmp_path),
                         "TEST_CASE": case, "TEST_OPTION": option}
-    result = subprocess.run(["C:/Program Files/PowerShell/7/pwsh.exe", "-NoProfile", "-Command", DRIVER],
+    result = subprocess.run([_resolve_pwsh(), "-NoProfile", "-Command", DRIVER],
                             env=env, capture_output=True, text=True, timeout=30)
     calls = tmp_path / "calls.txt"
     return result, calls.read_text().splitlines() if calls.exists() else []
@@ -103,7 +146,7 @@ def test_managed_entrypoint_changes_only_companion_and_symbols(tmp_path, skip):
     after = snapshot(tmp_path)
     expected = dict(before)
     for runtime in RUNTIMES:
-        expected[f"plugin/{runtime}/Rook.rhp"] = b"new companion"
+        expected[f"plugin/{runtime}/Rook.rhp"] = NEW_COMPANION
         expected[f"plugin/{runtime}/Rook.pdb"] = b"new symbols"
     assert after == expected
     builds = [json.loads(c.removeprefix("build:")) for c in calls if c.startswith("build:")]
@@ -121,7 +164,8 @@ def test_managed_entrypoint_changes_only_companion_and_symbols(tmp_path, skip):
 
 @pytest.mark.parametrize("case", ["running", "started-during-build", "build-failed",
                                   "missing-source", "missing-installed", "changed-dependency",
-                                  "missing-dependency", "changed-runtime-asset"])
+                                  "missing-dependency", "changed-runtime-asset", "mismatched-abi",
+                                  "registered-mismatched-abi"])
 def test_refusal_precedes_any_installed_write(tmp_path, case):
     fixture(tmp_path)
     source = tmp_path / "src/Rook/bin/Release/net48"
@@ -136,6 +180,12 @@ def test_refusal_precedes_any_installed_write(tmp_path, case):
         (installed / "Dependency.dll").unlink()
     elif case == "changed-runtime-asset":
         (source / "runtimes/win-x64/native/WebView2Loader.dll").write_bytes(b"changed")
+    elif case == "mismatched-abi":
+        (tmp_path / "installed/plugin/RookNative.rhp").write_bytes(b"abi18 native\x00ROOK_GH_BRIDGE_ABI=18;\x00")
+    elif case == "registered-mismatched-abi":
+        ext_rhp = tmp_path / "external/RookNative.rhp"
+        ext_rhp.parent.mkdir(parents=True, exist_ok=True)
+        ext_rhp.write_bytes(b"abi18 registered\x00ROOK_GH_BRIDGE_ABI=18;\x00")
     before = snapshot(tmp_path)
     result, calls = run(tmp_path, case)
     assert result.returncode != 0
@@ -148,6 +198,8 @@ def test_refusal_precedes_any_installed_write(tmp_path, case):
         "changed-dependency": "Managed-only dependency differs",
         "missing-dependency": "Managed-only dependency differs",
         "changed-runtime-asset": "Managed-only dependency differs",
+        "mismatched-abi": "Managed-only bridge ABI mismatch",
+        "registered-mismatched-abi": "Managed-only bridge ABI mismatch",
     }[case]
     assert expected_error in result.stderr, result.stderr
     assert snapshot(tmp_path) == before
@@ -174,7 +226,7 @@ def test_installed_byte_mismatch_cannot_report_success(tmp_path):
     assert result.returncode != 0
     assert "Managed-only installed byte verification failed" in result.stderr
     assert "Managed-only deploy complete" not in result.stdout
-    assert (tmp_path / "installed/plugin/net7.0/Rook.rhp").read_bytes() == b"old companion"
+    assert (tmp_path / "installed/plugin/net7.0/Rook.rhp").read_bytes() == OLD_COMPANION
 
 
 def test_existing_msbuild_autodeploy_respects_explicit_empty_location():

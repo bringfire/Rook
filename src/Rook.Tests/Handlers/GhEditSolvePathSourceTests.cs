@@ -9,8 +9,8 @@ namespace Rook.Tests.Handlers
         [Fact]
         public void ApplyEdit_RestoresExactlyOnceBeforeOneScheduleAndResponseConstruction()
         {
-            var source = ReadSource("src", "Rook", "Handlers", "GrasshopperHandler.cs");
-            var method = ApplyEditSource(source);
+            var source = GrasshopperHandlerSource.ReadAllHandlerSources();
+            var method = GrasshopperHandlerSource.ExtractMethodSource("public ApiResponse ApplyEdit");
 
             AssertOrder(method,
                 "ExpirePostMutationDirtyObjects(dirtyObjects)",
@@ -27,7 +27,7 @@ namespace Rook.Tests.Handlers
         [Fact]
         public void SolvePolicy_HasNoTaskHandoffUiRedispatchOrSecondScheduler()
         {
-            var source = ReadSource("src", "Rook", "Handlers", "GrasshopperHandler.SolvePolicy.cs");
+            var source = GrasshopperHandlerSource.ReadHandlerFile("GrasshopperHandler.SolvePolicy.cs");
 
             Assert.DoesNotContain("RequestDeferredPostMutationSolve", source);
             Assert.DoesNotContain("TryScheduleDeferred", source);
@@ -41,8 +41,8 @@ namespace Rook.Tests.Handlers
         [Fact]
         public void ApplyEdit_EmitsAuthoritativeSnakeCaseScheduleAndRegistrationEvidenceInEveryShape()
         {
-            var source = ReadSource("src", "Rook", "Handlers", "GrasshopperHandler.cs");
-            var method = ApplyEditSource(source);
+            var source = GrasshopperHandlerSource.ReadAllHandlerSources();
+            var method = GrasshopperHandlerSource.ExtractMethodSource("public ApiResponse ApplyEdit");
 
             Assert.Contains("var editSummary = new", method);
             Assert.Equal(2, Count(method, "schedule_classification ="));
@@ -65,8 +65,8 @@ namespace Rook.Tests.Handlers
         [Fact]
         public void ApplyEdit_FailedSnapshotRetainsScheduleAndStandaloneRestoreEvidence()
         {
-            var source = ReadSource("src", "Rook", "Handlers", "GrasshopperHandler.cs");
-            var method = ApplyEditSource(source);
+            var source = GrasshopperHandlerSource.ReadAllHandlerSources();
+            var method = GrasshopperHandlerSource.ExtractMethodSource("public ApiResponse ApplyEdit");
 
             AssertOrder(method,
                 "standaloneRestore = solveSuspension.Restore()",
@@ -87,8 +87,8 @@ namespace Rook.Tests.Handlers
         [Fact]
         public void ApplyEdit_CapturesStructuralSnapshotWithoutSynchronousSolve()
         {
-            var source = ReadSource("src", "Rook", "Handlers", "GrasshopperHandler.cs");
-            var method = ApplyEditSource(source);
+            var source = GrasshopperHandlerSource.ReadAllHandlerSources();
+            var method = GrasshopperHandlerSource.ExtractMethodSource("public ApiResponse ApplyEdit");
 
             Assert.Contains("TakeStructuralSnapshot()", method);
             Assert.Contains("\\\"include_data\\\":false", source);
@@ -101,8 +101,8 @@ namespace Rook.Tests.Handlers
         [Fact]
         public void ApplyEdit_RestoreFailureBeforeSchedulingReportsSolveNotRequested()
         {
-            var source = ReadSource("src", "Rook", "Handlers", "GrasshopperHandler.cs");
-            var method = ApplyEditSource(source);
+            var source = GrasshopperHandlerSource.ReadAllHandlerSources();
+            var method = GrasshopperHandlerSource.ExtractMethodSource("public ApiResponse ApplyEdit");
             var failure = method.Substring(method.IndexOf("catch (Exception ex)", StringComparison.Ordinal));
 
             Assert.Contains("GhScheduleClassification.SolveNotRequested", failure);
@@ -140,6 +140,34 @@ namespace Rook.Tests.Handlers
                 Assert.True(index > prior, $"Expected '{marker}' after index {prior}.");
                 prior = index;
             }
+        }
+
+        [Fact]
+        public void ExtractMethodSourceFromText_IncludesContiguousLeadingAttributes()
+        {
+            const string sample = @"
+namespace Sample
+{
+    class Handler
+    {
+        [Obsolete(""ignored above blank line"")]
+
+        [System.Diagnostics.CodeAnalysis.SuppressMessage(
+            ""A"",
+            ""B"")]
+        [System.Runtime.CompilerServices.MethodImpl(0)]
+        public ApiResponse Target(string arg)
+        {
+            return null!;
+        }
+    }
+}";
+            var extracted = GrasshopperHandlerSource.ExtractMethodSourceFromText(sample, "public ApiResponse Target");
+
+            Assert.StartsWith("[System.Diagnostics.CodeAnalysis.SuppressMessage", extracted.TrimStart());
+            Assert.Contains("[System.Runtime.CompilerServices.MethodImpl(0)]", extracted);
+            Assert.DoesNotContain("ignored above blank line", extracted);
+            Assert.EndsWith("}", extracted.TrimEnd());
         }
 
         private static string RepoRoot()

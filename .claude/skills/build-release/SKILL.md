@@ -361,38 +361,48 @@ Verify: `EXIT_CODE=0` in output and file exists:
 Test-Path src\RookNative\bin\Release\x64\RookNative.rhp
 ```
 
-## Step 5: Build C# Companion Plugin and RookBIM Module
+## Step 5: Build C# Companion Plugin, RookCAD, and RookBIM Modules
 
 Call `dotnet build` directly (C# doesn't need MFC):
 
 ```powershell
-dotnet build src\Rook\Rook.csproj -c Release
-dotnet build src\RookBim\RookBim.csproj -c Release
+dotnet build src\Rook\Rook.csproj -c Release -p:RhinoPluginDir=__skip__
+dotnet build src\RookCad\RookCad.csproj -c Release -p:RhinoPluginDir=__skip__
+dotnet build src\RookBim\RookBim.csproj -c Release -p:RhinoPluginDir=__skip__
 ```
 
 **Key gotcha:** The release installer must package all companion runtime
 outputs. Rhino 8 standalone loads a .NET Core payload; Rhino.Inside.Revit on
 Revit 2025+ needs the sibling `net8.0` payload, and .NET Framework hosts need
-the sibling `net48` payload. `RookBim.csproj` must be built after
-`Rook.csproj`; its post-build target copies `RookBim.dll` into the net48
-companion payload that the installer packages for Rhino.Inside/Revit. The Inno
-direct-registry sibling layout is a release hypothesis, not proof; only the
+the sibling `net48` payload. Both `RookCad.csproj` (for Rhino.Inside.AutoCAD 2025+
+on `net8.0`) and `RookBim.csproj` (for Rhino.Inside.Revit on `net48`) must be built
+after `Rook.csproj`: `RookCad` copies `RookCad.dll` into `net8.0` (while `Rook.csproj`
+also looks under `net8.0-windows` if built first), and `RookBim` copies `RookBim.dll`
+into `net48`. Note also that passing an empty `-p:RhinoPluginDir=` resets to `%APPDATA%`
+in `Rook.csproj`; use `-p:RhinoPluginDir=__skip__` when building without auto-deploy.
+The Inno direct-registry sibling layout is a release hypothesis, not proof; only the
 live Inno-install smoke can prove Rhino redirected from the registered child to
 the physical runtime sibling.
 
-Verify:
+Verify and enforce RookCAD boundary guards (ensures `RookCad.dll` is present in `net8.0`,
+absent from `net7.0`/`net48`, and zero Autodesk host DLLs leak into companion outputs):
 ```powershell
-Test-Path src\Rook\bin\Release\net8.0\Rook.rhp
-Test-Path src\Rook\bin\Release\net8.0\Rook.deps.json
-Test-Path src\Rook\bin\Release\net8.0\Rook.runtimeconfig.json
-Test-Path src\Rook\bin\Release\net8.0\runtimes
-Test-Path src\Rook\bin\Release\net7.0\Rook.rhp
-Test-Path src\Rook\bin\Release\net7.0\Rook.deps.json
-Test-Path src\Rook\bin\Release\net7.0\Rook.runtimeconfig.json
-Test-Path src\Rook\bin\Release\net7.0\runtimes
-Test-Path src\Rook\bin\Release\net48\Rook.rhp
-Test-Path src\Rook\bin\Release\net48\RookBim.dll
-Test-Path src\Rook\bin\Release\net48\runtimes
+@(
+  'src\Rook\bin\Release\net8.0\Rook.rhp',
+  'src\Rook\bin\Release\net8.0\Rook.deps.json',
+  'src\Rook\bin\Release\net8.0\Rook.runtimeconfig.json',
+  'src\Rook\bin\Release\net8.0\RookCad.dll',
+  'src\Rook\bin\Release\net8.0\runtimes',
+  'src\Rook\bin\Release\net7.0\Rook.rhp',
+  'src\Rook\bin\Release\net7.0\Rook.deps.json',
+  'src\Rook\bin\Release\net7.0\Rook.runtimeconfig.json',
+  'src\Rook\bin\Release\net7.0\runtimes',
+  'src\Rook\bin\Release\net48\Rook.rhp',
+  'src\Rook\bin\Release\net48\RookBim.dll',
+  'src\Rook\bin\Release\net48\runtimes'
+) | ForEach-Object { if (-not (Test-Path -LiteralPath $_)) { throw "Missing required companion release artifact: $_" } }
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\tests\rookcad-boundary-guards.tests.ps1 -Configuration Release
+if ($LASTEXITCODE -ne 0) { throw "rookcad-boundary-guards.tests.ps1 failed." }
 ```
 
 ## Prime Payload Admission

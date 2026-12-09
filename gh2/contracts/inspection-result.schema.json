@@ -1,0 +1,110 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "rook.gh2.inspection/2",
+  "title": "Output of a Rook GH2 reader: an inspection result, or a refusal",
+  "description": "The shape only. Order of arrays, text forms and serialisation are fixed by canonical-form.md; a value that passes this schema can still be wrong.",
+  "oneOf": [{"$ref": "#/$defs/result"}, {"$ref": "#/$defs/refusal"}],
+  "$defs": {
+    "guid": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "count": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+    "doc": {"type": "string", "pattern": "^(/(0|[1-9][0-9]*))*$"},
+    "form": {
+      "type": "object", "additionalProperties": false, "required": ["extension", "file", "folders"],
+      "properties": {"extension": {"type": "string"}, "file": {"type": "string"}, "folders": {"type": "array", "items": {"type": "string"}}}
+    },
+    "refusal": {
+      "type": "object", "additionalProperties": false, "required": ["refused"],
+      "properties": {"refused": {"type": "object", "additionalProperties": false, "required": ["cause", "code"],
+        "properties": {"cause": {"type": "string", "minLength": 1}, "code": {"type": "string", "pattern": "^[a-z0-9_]+$"}}}}
+    },
+    "counts": {
+      "type": "object", "additionalProperties": false, "required": ["bytes", "documents", "elements", "items", "nodes", "objects"],
+      "properties": {"bytes": {"$ref": "#/$defs/count"}, "documents": {"$ref": "#/$defs/count"}, "elements": {"$ref": "#/$defs/count"},
+                     "items": {"$ref": "#/$defs/count"}, "nodes": {"$ref": "#/$defs/count"}, "objects": {"$ref": "#/$defs/count"}}
+    },
+    "declared": {
+      "type": "object", "required": ["doc", "index", "kind", "type_id"],
+      "properties": {"doc": {"$ref": "#/$defs/doc"}, "index": {"$ref": "#/$defs/count"}, "type_id": {"$ref": "#/$defs/guid"},
+                     "kind": {"enum": ["listen", "shout", "data_to_file", "data_from_file", "image", "cluster", "emap_shader"]}},
+      "oneOf": [
+        {"properties": {"kind": {"const": "listen"},
+                        "active_slot": {"type": "integer", "minimum": -2147483648, "maximum": 2147483647},
+                        "cluster_boundary": {"oneOf": [{"type": "null"}, {"type": "integer", "minimum": -2147483648, "maximum": 2147483647}]},
+                        "fallback_name": {"type": ["string", "null"]},
+                        "slots": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["absolute", "relative", "slot"],
+                                  "properties": {"absolute": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/form"}]}, "relative": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/form"}]},
+                                                 "slot": {"type": "integer", "minimum": 0}}}},
+                        "user_name": {"type": ["string", "null"]}},
+         "required": ["active_slot", "cluster_boundary", "fallback_name", "slots", "user_name"], "maxProperties": 9},
+        {"properties": {"kind": {"const": "shout"}, "cluster_boundary": {"oneOf": [{"type": "null"}, {"type": "integer", "minimum": -2147483648, "maximum": 2147483647}]}, "fallback_name": {"type": ["string", "null"]}, "stream_backup": {"type": ["boolean", "null"]}, "stream_data": {"type": ["boolean", "null"]}, "stream_path": {"type": ["string", "null"]}, "user_name": {"type": ["string", "null"]}},
+         "required": ["cluster_boundary", "fallback_name", "stream_backup", "stream_data", "stream_path", "user_name"], "maxProperties": 10},
+        {"properties": {"kind": {"const": "data_to_file"}, "file_path": {"type": ["string", "null"]}, "overwrite": {"type": ["boolean", "null"]}},
+         "required": ["file_path", "overwrite"], "maxProperties": 6},
+        {"properties": {"kind": {"const": "data_from_file"}, "active_slot": {"type": ["integer", "null"]},
+                        "slots": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["path", "slot"],
+                                  "properties": {"path": {"type": "string"}, "slot": {"type": "integer", "minimum": 0, "maximum": 2}}}}},
+         "required": ["active_slot", "slots"], "maxProperties": 6},
+        {"properties": {"kind": {"const": "image"}, "image_uri": {"type": ["string", "null"]}}, "required": ["image_uri"], "maxProperties": 5},
+        {"properties": {"kind": {"const": "cluster"}}, "maxProperties": 4},
+        {"properties": {"kind": {"const": "emap_shader"}, "environment_map": {"type": ["string", "null"]}}, "required": ["environment_map"], "maxProperties": 5}
+      ]
+    },
+    "persistent_data_entry": {
+      "type": "object", "additionalProperties": false,
+      "required": ["doc", "index", "path", "tree_types", "twig_types"],
+      "properties": {
+        "doc": {"$ref": "#/$defs/doc"},
+        "index": {"$ref": "#/$defs/count"},
+        "path": {"type": "string", "pattern": "^obj/(.+/)?PersistentData(\\[[0-9]+\\])?$"},
+        "tree_types": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+        "twig_types": {"type": "array", "items": {"type": "string"}, "uniqueItems": true}
+      }
+    },
+    "result": {
+      "type": "object", "additionalProperties": false,
+      "required": ["archive", "declared", "documents", "limits_revision", "manifests", "objects", "persistent_data", "schema", "table_revision", "unexamined", "work"],
+      "properties": {
+        "schema": {"const": "rook.gh2.inspection/2"},
+        "table_revision": {"type": "string"},
+        "limits_revision": {"type": "string"},
+        "archive": {
+          "type": "object", "additionalProperties": false, "required": ["entries", "format_version", "sha256", "size", "version_entry_hex"],
+          "properties": {
+            "entries": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["kind", "name", "sha256", "uncompressed"],
+              "properties": {"kind": {"enum": ["node", "text", "other"]}, "name": {"type": "string", "minLength": 1}, "sha256": {"$ref": "#/$defs/sha256"}, "uncompressed": {"$ref": "#/$defs/count"}}}},
+            "format_version": {"const": 2},
+            "sha256": {"$ref": "#/$defs/sha256"},
+            "size": {"$ref": "#/$defs/count"},
+            "version_entry_hex": {"type": "string", "pattern": "^[0-9a-f]{50}$"}
+          }
+        },
+        "documents": {"type": "array", "minItems": 1, "items": {"type": "object", "additionalProperties": false, "required": ["doc", "objects", "references"],
+          "properties": {"doc": {"$ref": "#/$defs/doc"}, "objects": {"$ref": "#/$defs/count"}, "references": {"type": "integer", "minimum": 1}}}},
+        "objects": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["doc", "examined", "index", "inner", "instance_id", "type_id"],
+          "properties": {"doc": {"$ref": "#/$defs/doc"}, "examined": {"type": "boolean"}, "index": {"$ref": "#/$defs/count"},
+                         "inner": {"oneOf": [{"type": "null"}, {"type": "object", "additionalProperties": false, "required": ["doc", "stored"],
+                                   "properties": {"doc": {"$ref": "#/$defs/doc"}, "stored": {"type": "boolean"}}}]},
+                         "instance_id": {"$ref": "#/$defs/guid"}, "type_id": {"$ref": "#/$defs/guid"}}}},
+        "persistent_data": {"type": "array", "items": {"$ref": "#/$defs/persistent_data_entry"}},
+        "declared": {"type": "array", "items": {"$ref": "#/$defs/declared"}},
+        "unexamined": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["count", "type_id"],
+          "properties": {"count": {"type": "integer", "minimum": 1}, "type_id": {"$ref": "#/$defs/guid"}}}},
+        "manifests": {
+          "type": "object", "additionalProperties": false, "required": ["agree", "both_present", "plugins_txt", "requirements"],
+          "properties": {
+            "agree": {"type": ["boolean", "null"]},
+            "both_present": {"type": "boolean"},
+            "plugins_txt": {"oneOf": [{"type": "null"}, {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["id", "id_text", "name", "version"],
+              "properties": {"id": {"$ref": "#/$defs/guid"}, "id_text": {"type": "string"}, "name": {"type": "string"}, "version": {"type": "string"}}}}]},
+            "requirements": {"oneOf": [{"type": "null"}, {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["core", "id", "name", "objects", "version"],
+              "properties": {"core": {"type": "boolean"}, "id": {"$ref": "#/$defs/guid"}, "name": {"type": "string"}, "objects": {"type": "array", "items": {"$ref": "#/$defs/guid"}},
+                             "version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+$"}}}}]}
+          }
+        },
+        "work": {"type": "object", "additionalProperties": false, "required": ["expanded", "stored"],
+                 "properties": {"expanded": {"$ref": "#/$defs/counts"}, "stored": {"$ref": "#/$defs/counts"}}}
+      }
+    }
+  }
+}

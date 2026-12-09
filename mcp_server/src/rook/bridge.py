@@ -855,7 +855,15 @@ _BRIDGE_ERROR_POLICY: dict[str, tuple[bool, str]] = {
         "The bridge request failed at the transport layer and the cause could not be "
         "confirmed. Call rhino_sessions to check live sessions, then retry.",
     ),
+    "rook_native_mutation_timeout_indeterminate": (
+        False,
+        "The mutating CAD request timed out or disconnected after transmission; its outcome is "
+        "indeterminate. Do NOT retry blindly — call rookcad_operation_receipt (with operationId) "
+        "or inspect host state via rookcad_dwg_health / rookcad_xrefs.",
+    ),
 }
+
+_MUTATING_CAD_ROUTES = frozenset({"/cad/recover-dwg", "/cad/manage-xref"})
 
 
 def _assemble_bridge_error(
@@ -879,14 +887,22 @@ def _assemble_bridge_error(
         "retryable": retryable,
         "next_action": next_action,
     }
+    if code == "rook_native_mutation_timeout_indeterminate":
+        data["outcome"] = "indeterminate"
     if liveness is not None:
         data["liveness"] = liveness
     if reason:
         data["reason"] = reason
-    if code == "rhino_session_dead":
+    if code in ("rhino_session_dead", "rook_native_mutation_timeout_indeterminate") and liveness and liveness.get("state") == "dead":
         artifact = find_recent_rhino_crash_artifact(process_id=target.get("processId"))
         if artifact is not None:
             data["crash_artifact"] = artifact
+        if code == "rook_native_mutation_timeout_indeterminate":
+            data["dead_host_evidence"] = True
+            data["next_action"] = (
+                "The host died AFTER the mutating CAD request was transmitted; outcome is indeterminate. "
+                "Inspect crash_artifact, restart AutoCAD, and run rookcad_dwg_health / rookcad_xrefs before retrying."
+            )
     return {"success": False, "data": data}
 
 
@@ -920,6 +936,19 @@ _CONNECTIVITY_ERRORS = (
 )
 
 
+_PRE_SEND_CONNECT_ERRORS = (
+    httpx.ConnectError,
+    httpx.ConnectTimeout,
+)
+
+_POST_SEND_DROP_ERRORS = (
+    httpx.ReadError,
+    httpx.WriteError,
+    httpx.CloseError,
+    httpx.RemoteProtocolError,
+)
+
+
 def _resolve_target_liveness(target: dict[str, Any]) -> dict[str, Any]:
     """Liveness for a target, resolving a missing PID by port. Never guesses death.
 
@@ -948,6 +977,32 @@ def diagnose_bridge_failure(target: dict[str, Any], exc: Exception) -> dict[str,
     broad TimeoutException bucket. Timeouts PID-probe first so a death masked as a
     timeout returns rhino_session_dead, never a retryable timeout.
     """
+    is_mutating_cad = _normalize_endpoint(target.get("endpoint") or "") in _MUTATING_CAD_ROUTES
+
+    if isinstance(exc, _PRE_SEND_CONNECT_ERRORS):
+        liveness = _resolve_target_liveness(target)
+        if liveness["state"] in ("dead", "unreachable"):
+            return build_session_liveness_error(target, liveness, reason="tool_call")
+        return _assemble_bridge_error(
+            "rook_native_transport_error", target, liveness=liveness, reason="tool_call"
+        )
+
+    if isinstance(exc, _POST_SEND_DROP_ERRORS):
+        liveness = _resolve_target_liveness(target)
+        if is_mutating_cad:
+            return _assemble_bridge_error(
+                "rook_native_mutation_timeout_indeterminate",
+                target,
+                liveness=liveness,
+                reason="tool_call",
+            )
+        if isinstance(exc, _CONNECTIVITY_ERRORS):
+            if liveness["state"] in ("dead", "unreachable"):
+                return build_session_liveness_error(target, liveness, reason="tool_call")
+            return _assemble_bridge_error(
+                "rook_native_transport_error", target, liveness=liveness, reason="tool_call"
+            )
+
     if isinstance(exc, _CONNECTIVITY_ERRORS):
         liveness = _resolve_target_liveness(target)
         if liveness["state"] in ("dead", "unreachable"):
@@ -960,8 +1015,28 @@ def diagnose_bridge_failure(target: dict[str, Any], exc: Exception) -> dict[str,
         pid = target.get("processId")
         if pid and not _is_pid_alive(int(pid)):
             liveness = {"state": "dead", "pidAlive": False, "portListening": None}
+            if is_mutating_cad:
+                return _assemble_bridge_error(
+                    "rook_native_mutation_timeout_indeterminate",
+                    target,
+                    liveness=liveness,
+                    reason="tool_call",
+                )
             return build_session_liveness_error(target, liveness, reason="tool_call")
+        if is_mutating_cad:
+            return _assemble_bridge_error(
+                "rook_native_mutation_timeout_indeterminate", target, reason="tool_call"
+            )
         return _assemble_bridge_error("rook_native_request_timeout", target, reason="tool_call")
+
+    if is_mutating_cad:
+        liveness = _resolve_target_liveness(target)
+        return _assemble_bridge_error(
+            "rook_native_mutation_timeout_indeterminate",
+            target,
+            liveness=liveness if liveness.get("state") in ("dead", "unreachable") else None,
+            reason="tool_call",
+        )
 
     return _assemble_bridge_error("rook_native_transport_error", target, reason="tool_call")
 
@@ -1273,6 +1348,14 @@ async def call_rhino(
             # Transport-level failure (connect / timeout / network) — diagnose it.
             return diagnose_bridge_failure(target, exc)
         except Exception as e:
+            if _normalize_endpoint(target.get("endpoint") or "") in _MUTATING_CAD_ROUTES:
+                liveness = _resolve_target_liveness(target)
+                return _assemble_bridge_error(
+                    "rook_native_mutation_timeout_indeterminate",
+                    target,
+                    liveness=liveness if liveness.get("state") in ("dead", "unreachable") else None,
+                    reason="tool_call",
+                )
             # A response was received but post-processing failed (e.g. response.json()
             # decode / body shape). NOT a bridge transport failure — preserve the
             # existing non-P2 behavior.

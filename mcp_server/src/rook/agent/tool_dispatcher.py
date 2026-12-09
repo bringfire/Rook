@@ -25,7 +25,11 @@ from ..gh_authoring_contract import model_facing_script_handoff
 from ..gh_edit_contract import admit_gh_edit_request, apply_gh_edit_contract
 from ..grasshopper_component_contract import project_gh_library_result
 from ..gh_status_contract import normalize_gh_status_result
-from ..tool_lifecycle import resolve_contained_tool
+from ..tool_lifecycle import (
+    DEPRECATED_INTERACTIVE_COMMAND_TOOLS as _DEPRECATED_INTERACTIVE_COMMAND_TOOLS,
+    RHINOSCRIPTSYNTAX_INTERACTIVE_CALLS as _RHINOSCRIPTSYNTAX_INTERACTIVE_CALLS,
+    resolve_contained_tool,
+)
 from ..tool_lifecycle_runtime import DispatchOrigin, deny_if_contained
 from .chat.execution_policy import annotate_result, needs_verification
 
@@ -61,17 +65,6 @@ STRICT_NO_ARGUMENT_BRIDGE_TOOLS: frozenset[str] = frozenset({
 })
 
 
-_DEPRECATED_INTERACTIVE_COMMAND_TOOLS: frozenset[str] = frozenset({
-    "rhino_command_experiment",
-    "rhino_command_interactive_start",
-    "rhino_command_interactive_send",
-    "rhino_learn_interactive",
-    "rhino_learn_next",
-    "rhino_learn_variations_interactive",
-    "rhino_prepare_geometry",
-})
-
-
 def _interactive_command_deprecated_result(tool_name: str) -> dict[str, Any]:
     return {
         "success": False,
@@ -88,25 +81,6 @@ def _interactive_command_deprecated_result(tool_name: str) -> dict[str, Any]:
         },
         "_pre_dispatch_failure": True,
     }
-
-
-_RHINOSCRIPTSYNTAX_INTERACTIVE_CALLS: frozenset[str] = frozenset({
-    "GetBoolean",
-    "GetBox",
-    "GetColor",
-    "GetCurveObject",
-    "GetInteger",
-    "GetLayer",
-    "GetMeshObject",
-    "GetObject",
-    "GetObjects",
-    "GetPoint",
-    "GetPoints",
-    "GetReal",
-    "GetRectangle",
-    "GetString",
-    "GetSurfaceObject",
-})
 
 
 def _find_blocking_rhinoscriptsyntax_call(code: str) -> Optional[tuple[str, int]]:
@@ -463,6 +437,21 @@ BRIDGE_ROUTES: Dict[str, Tuple[str, str]] = {
     "rookbim_export_preset":      ("/bim/export-preset", "POST"),
     "rookbim_run_transaction":    ("/bim/run-transaction", "POST"),
     "rookbim_transaction_receipt": ("/bim/transaction-receipt", "POST"),
+
+    # --- RookCAD (AutoCAD / Rhino.Inside.AutoCAD bridge, Slice 1 + 2 + 3) ---
+    "rookcad_status":             ("/cad/status", "GET"),
+    "rookcad_active_document":    ("/cad/active-document", "GET"),
+    "rookcad_xrefs":              ("/cad/xrefs", "POST"),
+    "rookcad_query_entities":     ("/cad/query-entities", "POST"),
+    "rookcad_entity_info":        ("/cad/entity-info", "POST"),
+    "rookcad_capture":            ("/cad/capture", "POST"),
+    "rookcad_select_entities":    ("/cad/select-entities", "POST"),
+    "rookcad_clear_selection":    ("/cad/clear-selection", "POST"),
+    "rookcad_zoom":               ("/cad/zoom", "POST"),
+    "rookcad_dwg_health":         ("/cad/dwg-health", "POST"),
+    "rookcad_operation_receipt":  ("/cad/operation-receipt", "POST"),
+    "rookcad_recover_dwg":        ("/cad/recover-dwg", "POST"),
+    "rookcad_manage_xref":        ("/cad/manage-xref", "POST"),
 
     # --- Vision Video (PR-V4) ---
     # Body-only / no-param tools live here. Path-param tools

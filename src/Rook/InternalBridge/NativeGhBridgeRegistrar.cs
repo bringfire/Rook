@@ -15,6 +15,8 @@ using Rook.Services.Vision.CanvasDirector;
 using Rook.Services.Vision.Generation;
 using Rook.Services.Vision.Image;
 
+[assembly: System.Reflection.AssemblyMetadata("RookGhBridgeAbi", Rook.InternalBridge.NativeGhBridgeRegistrar.BridgeAbiMarker)]
+
 namespace Rook.InternalBridge
 {
     /// <summary>
@@ -23,7 +25,8 @@ namespace Rook.InternalBridge
     /// </summary>
     public static class NativeGhBridgeRegistrar
     {
-        private const uint BridgeAbiVersion = 18;
+        internal const uint BridgeAbiVersion = 19;
+        internal const string BridgeAbiMarker = "ROOK_GH_BRIDGE_ABI=19;";
         private static readonly object Sync = new();
         private static readonly IGrasshopperCore Core = new GrasshopperCore();
         private static readonly GrasshopperHandler Handler = new();
@@ -34,6 +37,7 @@ namespace Rook.InternalBridge
         private static readonly GameExportHandler GameExport = new();
         private static readonly ViewportHandler Viewport = new();
         private static readonly BimHandler Bim = new();
+        private static readonly CadHandler Cad = new();
         // Image handler. Shares the same ArtifactStore + VisionSecretStore
         // as the Vision tab and the V2 video subsystem via
         // RookSubsystemRoot.Instance. Codex review of step 7 caught that
@@ -226,6 +230,7 @@ namespace Rook.InternalBridge
         private static readonly NativeGhBridgeCallback VisionDispatchCallback = HandleVisionDispatch;
         private static readonly NativeGhBridgeCallback CanvasDirectorDispatchCallback = HandleCanvasDirectorDispatch;
         private static readonly NativeGhBridgeCallback BimDispatchCallback = HandleBimDispatch;
+        private static readonly NativeGhBridgeCallback CadDispatchCallback = HandleCadDispatch;
         private static readonly NativeGhBridgeCallback ReconstructionDispatchCallback = HandleReconstructionDispatch;
 
         private static bool _isRegistered;
@@ -349,7 +354,19 @@ namespace Rook.InternalBridge
             // ABI v18: solve-readiness status and bounded off-UI wait.
             public IntPtr GhSolveReadiness;
             public IntPtr GhWaitForSolveReadiness;
+            // ABI v19: CAD domain — single generic dispatch; op
+            // discriminator is carried in the request JSON and routed
+            // inside CadHandler.cs.
+            public IntPtr CadDispatch;
         }
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetModuleHandleExW(uint dwFlags, string lpModuleName, out IntPtr phModule);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool FreeLibrary(IntPtr hModule);
 
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Ansi)]
         private static extern IntPtr GetProcAddress(IntPtr hModule, string procName);
@@ -452,6 +469,7 @@ namespace Rook.InternalBridge
                     ReconstructionDispatch = Marshal.GetFunctionPointerForDelegate(ReconstructionDispatchCallback),
                     GhSolveReadiness = Marshal.GetFunctionPointerForDelegate(SolveReadinessCallback),
                     GhWaitForSolveReadiness = Marshal.GetFunctionPointerForDelegate(WaitForSolveReadinessCallback),
+                    CadDispatch = Marshal.GetFunctionPointerForDelegate(CadDispatchCallback),
                 };
 
                 var rc = registerBridge(ref registration);
@@ -478,15 +496,36 @@ namespace Rook.InternalBridge
         {
             lock (Sync)
             {
-                if (!_isRegistered || _clearBridge == null)
+                if (!_isRegistered)
                 {
                     return;
                 }
 
-                _clearBridge();
-                _isRegistered = false;
-                _registerBridge = null;
-                _clearBridge = null;
+                try
+                {
+                    if (GetModuleHandleExW(0, "RookNative.rhp", out var nativeModule) &&
+                        nativeModule != IntPtr.Zero)
+                    {
+                        try
+                        {
+                            var clearPtr = GetProcAddress(nativeModule, "RookClearGhBridge");
+                            if (clearPtr != IntPtr.Zero)
+                            {
+                                Marshal.GetDelegateForFunctionPointer<ClearGhBridgeDelegate>(clearPtr)();
+                            }
+                        }
+                        finally
+                        {
+                            FreeLibrary(nativeModule);
+                        }
+                    }
+                }
+                finally
+                {
+                    _isRegistered = false;
+                    _registerBridge = null;
+                    _clearBridge = null;
+                }
             }
         }
 
@@ -2127,6 +2166,23 @@ namespace Rook.InternalBridge
                 httpStatusCode);
         }
 
+        private static int HandleCadDispatch(
+            IntPtr requestJsonUtf8,
+            int requestJsonLength,
+            IntPtr responseJsonUtf8,
+            int responseJsonCapacity,
+            IntPtr responseJsonLength,
+            IntPtr httpStatusCode)
+        {
+            return ExecuteCadDispatchCallback(
+                requestJsonUtf8,
+                requestJsonLength,
+                responseJsonUtf8,
+                responseJsonCapacity,
+                responseJsonLength,
+                httpStatusCode);
+        }
+
         private static int HandleReconstructionDispatch(
             IntPtr requestJsonUtf8,
             int requestJsonLength,
@@ -2275,6 +2331,59 @@ namespace Rook.InternalBridge
             }
 
             return envelope.ToJsonString(JsonOptions);
+        }
+
+        private static int ExecuteCadDispatchCallback(
+            IntPtr requestJsonUtf8,
+            int requestJsonLength,
+            IntPtr responseJsonUtf8,
+            int responseJsonCapacity,
+            IntPtr responseJsonLength,
+            IntPtr httpStatusCode)
+        {
+            try
+            {
+                var requestJson = ReadUtf8(requestJsonUtf8, requestJsonLength);
+                var result = Cad.Dispatch(requestJson);
+                var responseJson = SerializeBimDispatchEnvelope(result);
+
+                return WriteUtf8Response(
+                    responseJsonUtf8,
+                    responseJsonCapacity,
+                    responseJsonLength,
+                    httpStatusCode,
+                    responseJson,
+                    MapBridgeStatus(result),
+                    overflowPayloadFactory: (payloadBytes, capacityBytes) => JsonSerializer.Serialize(new
+                    {
+                        success = false,
+                        data = new
+                        {
+                            errorCode = "response_too_large",
+                            message = $"CAD response payload of {payloadBytes} bytes exceeds bridge " +
+                                      $"buffer capacity of {capacityBytes} bytes. " +
+                                      "Reduce 'limit', apply filters, or paginate the CAD query.",
+                        },
+                    }, JsonOptions));
+            }
+            catch (Exception ex)
+            {
+                return WriteUtf8Response(
+                    responseJsonUtf8,
+                    responseJsonCapacity,
+                    responseJsonLength,
+                    httpStatusCode,
+                    JsonSerializer.Serialize(new
+                    {
+                        success = false,
+                        data = new
+                        {
+                            errorCode = "internal_error",
+                            message = $"CAD dispatch failed: {ex.Message}",
+                        },
+                    }, JsonOptions),
+                    500);
+            }
         }
 
         private static JsonNode? CloneToJsonNode(object? value)
@@ -3096,7 +3205,8 @@ namespace Rook.InternalBridge
             IntPtr responseJsonLength,
             IntPtr httpStatusCode,
             string json,
-            int statusCode)
+            int statusCode,
+            Func<int, int, string>? overflowPayloadFactory = null)
         {
             var bytes = Encoding.UTF8.GetBytes(json + "\0");
             var finalStatusCode = statusCode;
@@ -3112,14 +3222,16 @@ namespace Rook.InternalBridge
             // after that route's compact-summary fix).
             if (responseJsonUtf8 != IntPtr.Zero && responseJsonCapacity < bytes.Length)
             {
-                var fallback = JsonSerializer.Serialize(new
-                {
-                    success = false,
-                    data = $"Response payload of {bytes.Length - 1} bytes exceeds bridge " +
-                           $"buffer capacity of {responseJsonCapacity - 1} bytes. " +
-                           "Reduce 'limit', apply filters, or fetch per-artifact detail " +
-                           "via GET /vision/artifacts/{id}."
-                }, JsonOptions);
+                var fallback = overflowPayloadFactory != null
+                    ? overflowPayloadFactory(bytes.Length - 1, responseJsonCapacity - 1)
+                    : JsonSerializer.Serialize(new
+                    {
+                        success = false,
+                        data = $"Response payload of {bytes.Length - 1} bytes exceeds bridge " +
+                               $"buffer capacity of {responseJsonCapacity - 1} bytes. " +
+                               "Reduce 'limit', apply filters, or fetch per-artifact detail " +
+                               "via GET /vision/artifacts/{id}."
+                    }, JsonOptions);
                 bytes = Encoding.UTF8.GetBytes(fallback + "\0");
                 finalStatusCode = 400;
             }

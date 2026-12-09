@@ -158,6 +158,27 @@ inline nlohmann::json BuildBimDispatchCallbackUnavailable(
     return ToJson(diagnostic);
 }
 
+inline nlohmann::json BuildCadDispatchCallbackUnavailable(
+    const std::string& route,
+    const std::string& operation)
+{
+    RouteDiagnostic diagnostic;
+    diagnostic.domainId = "cad.rhino_inside_autocad";
+    diagnostic.route = route;
+    diagnostic.operation = operation;
+    diagnostic.reasonCode = "cad_dispatch_callback_unavailable";
+    diagnostic.failureKind = FailureKind::DomainUnavailable;
+    diagnostic.state = "not_loaded";
+    diagnostic.retryable = true;
+    diagnostic.userActionRequired = false;
+    diagnostic.ownedBy = "native";
+    diagnostic.evidenceSource = "native_callback_registration";
+    diagnostic.emittedBy = "native_route";
+    diagnostic.recommendedNextStep =
+        "Wait for companion startup, then retry. If CAD remains unavailable, inspect /capabilities.";
+    return ToJson(diagnostic);
+}
+
 inline nlohmann::json BuildBlockMutationManagedProxyUnavailable(
     const std::string& route,
     const std::string& operation)

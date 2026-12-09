@@ -135,6 +135,8 @@ namespace Rook.Startup
                 });
         }
 
+        private static readonly object WriteSync = new object();
+
         public static void Write(CompanionRuntimeStatusSnapshot snapshot)
         {
             var path = GetStatusFilePath(snapshot.ProcessId);
@@ -144,15 +146,36 @@ namespace Rook.Startup
                 Directory.CreateDirectory(directory);
             }
 
-            var tempPath = path + ".tmp";
-            File.WriteAllText(tempPath, BuildJson(snapshot));
-            if (File.Exists(path))
+            var json = BuildJson(snapshot);
+            var tempPath = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            lock (WriteSync)
             {
-                File.Replace(tempPath, path, null);
-            }
-            else
-            {
-                File.Move(tempPath, path);
+                try
+                {
+                    File.WriteAllText(tempPath, json);
+                    if (File.Exists(path))
+                    {
+                        File.Replace(tempPath, path, null);
+                    }
+                    else
+                    {
+                        File.Move(tempPath, path);
+                    }
+                }
+                finally
+                {
+                    try
+                    {
+                        if (File.Exists(tempPath))
+                        {
+                            File.Delete(tempPath);
+                        }
+                    }
+                    catch
+                    {
+                        // Best-effort temp file cleanup.
+                    }
+                }
             }
         }
     }

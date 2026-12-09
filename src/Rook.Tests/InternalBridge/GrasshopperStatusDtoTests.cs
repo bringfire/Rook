@@ -45,8 +45,7 @@ namespace Rook.Tests.InternalBridge
             Assert.Null(dto.RirRepairReason);
             Assert.Null(dto.RirRepairSource);
 
-            var handlerSource = File.ReadAllText(Path.Combine(
-                RepoRoot(), "src", "Rook", "Handlers", "GrasshopperHandler.cs"));
+            var handlerSource = Rook.Tests.Handlers.GrasshopperHandlerSource.ReadAllHandlerSources();
             Assert.Contains("status.Data.RirRepairAttempted = false", handlerSource);
             Assert.Contains("status.Data.RirRepairHeld = false", handlerSource);
             Assert.Contains("status.Data.RirRepairReason = null", handlerSource);

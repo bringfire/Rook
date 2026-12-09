@@ -36,6 +36,11 @@ class OcctExecutor {
 public:
     static OcctExecutor& Instance();
 
+    // Stops and joins the dedicated OCCT worker thread before DLL_PROCESS_DETACH
+    // if Instance() was ever constructed. Safe to call multiple times or when
+    // OcctExecutor was never started.
+    static void ShutdownIfStarted();
+
     // Runs fn() on the dedicated OCCT worker thread (where SE translation is
     // installed), BLOCKS the calling thread until fn returns, and returns fn()'s
     // result. Any exception thrown by fn — including an OSD-translated

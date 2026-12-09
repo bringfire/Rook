@@ -633,6 +633,10 @@ foreach ($artifact in $managedArtifacts) {
     }
 }
 
+$rookCadPath = Require-File -Path (Join-Path $RepoRoot 'src\Rook\bin\Release\net8.0\RookCad.dll') -Label 'RookCAD net8.0 module'
+Assert-ManagedAssemblyVersion -Path $rookCadPath -Expected $expectedFileVersion
+Assert-FileNewerThanBuildStart -Path $rookCadPath -StartedAt $buildStartedAtValue
+
 $rookBimPath = Require-File -Path (Join-Path $RepoRoot 'src\Rook\bin\Release\net48\RookBim.dll') -Label 'RookBIM net48 module'
 Assert-ManagedAssemblyVersion -Path $rookBimPath -Expected $expectedFileVersion
 Assert-FileNewerThanBuildStart -Path $rookBimPath -StartedAt $buildStartedAtValue

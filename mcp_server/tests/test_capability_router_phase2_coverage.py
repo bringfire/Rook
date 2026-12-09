@@ -80,8 +80,26 @@ def _server_py_source() -> str:
     return server_py.read_text(encoding="utf-8")
 
 
+def _companion_executor_sources() -> list[str]:
+    rook_root = Path(__file__).resolve().parents[1] / "src" / "rook"
+    sources: list[str] = []
+    routes_py = rook_root / "mcp_bridge_routes.py"
+    if routes_py.is_file():
+        sources.append(routes_py.read_text(encoding="utf-8"))
+    handlers_dir = rook_root / "handlers"
+    if handlers_dir.is_dir():
+        for path in sorted(handlers_dir.glob("*.py")):
+            sources.append(path.read_text(encoding="utf-8"))
+    return sources
+
+
 def _executor_case_labels(source: str) -> set[str]:
-    return set(re.findall(r'^\s+case "([^"]+)":', source, flags=re.MULTILINE))
+    labels = set(re.findall(r'^\s+case "([^"]+)":', source, flags=re.MULTILINE))
+    for extra in _companion_executor_sources():
+        labels.update(re.findall(r'^\s*["\'](rhino_[A-Za-z0-9_]+)["\']\s*:\s*McpBridgeRoute\(', extra, flags=re.MULTILINE))
+        for raw in re.findall(r'@register_handler\(([^)]+)\)', extra):
+            labels.update(re.findall(r'["\']([^"\']+)["\']', raw))
+    return labels
 
 
 def _executor_simple_case_endpoints(source: str) -> dict[str, str]:
@@ -94,7 +112,15 @@ def _executor_simple_case_endpoints(source: str) -> dict[str, str]:
         r'\s*result\s*=\s*await\s+call_rhino\(\s*"([^"]+)"',
         flags=re.MULTILINE,
     )
-    return {tool_name: endpoint for tool_name, endpoint in pattern.findall(source)}
+    endpoints = {tool_name: endpoint for tool_name, endpoint in pattern.findall(source)}
+    route_pattern = re.compile(
+        r'^\s*["\'](rhino_[A-Za-z0-9_]+)["\']\s*:\s*McpBridgeRoute\(\s*(?:endpoint=)?["\']([^"\']+)["\']',
+        flags=re.MULTILINE,
+    )
+    for extra in _companion_executor_sources():
+        for tool_name, endpoint in route_pattern.findall(extra):
+            endpoints.setdefault(tool_name, endpoint)
+    return endpoints
 
 
 def _server_py_typed_endpoints(source: str) -> set[str]:
@@ -105,7 +131,12 @@ def _server_py_typed_endpoints(source: str) -> set[str]:
     pattern = re.compile(
         r'call_rhino\(\s*"(/(?:annotation|usertext)/[^"]+)"'
     )
-    return set(pattern.findall(source))
+    found = set(pattern.findall(source))
+    route_ep_pattern = re.compile(r'McpBridgeRoute\(\s*(?:endpoint=)?["\'](/(?:annotation|usertext)/[^"\']+)["\']')
+    for extra in _companion_executor_sources():
+        found.update(pattern.findall(extra))
+        found.update(route_ep_pattern.findall(extra))
+    return found
 
 
 async def _list_tools_names() -> set[str]:

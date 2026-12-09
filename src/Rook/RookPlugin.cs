@@ -24,6 +24,8 @@ namespace Rook
         private static RookPlugin? _instance;
         private readonly CompanionStartupGate _startupGate =
             new(requiredStableIdleTicks: 2);
+        private readonly RhinoInsideStartupPump _rhinoInsideStartupPump = new();
+        private readonly object _statusWriteLock = new();
         private bool _serverStarted = false;
         private bool _isRhinoInside = false;
         private int _startupRunInProgress = 0;
@@ -37,6 +39,7 @@ namespace Rook
         private bool _startupComplete = false;
         private bool _bridgeRegistered = false;
         private bool _panelsRegistered = false;
+        private bool _statusNeedsRefresh = false;
         private DateTimeOffset _onLoadUtc = DateTimeOffset.MinValue;
         private DateTimeOffset? _startupCompleteUtc;
         private string? _lastStartupGateTraceKey;
@@ -119,11 +122,17 @@ namespace Rook
                 Panels.RegisterPanel(this, kgPanelType, "Knowledge Graph",
                     System.Drawing.SystemIcons.Information,
                     PanelType.PerDoc);
-                _panelsRegistered = true;
+                lock (_statusWriteLock)
+                {
+                    _panelsRegistered = true;
+                }
             }
             catch (Exception ex)
             {
-                _panelsRegistered = false;
+                lock (_statusWriteLock)
+                {
+                    _panelsRegistered = false;
+                }
                 TraceStartup($"Panel registration failed (non-fatal): {ex.GetType().Name}: {ex.Message}");
                 RhinoApp.WriteLine(
                     "Rook: panel registration failed; continuing without companion panels. " +
@@ -142,11 +151,20 @@ namespace Rook
             RhinoDoc.BeginOpenDocument += OnBeginOpenDocument;
             RhinoDoc.EndOpenDocument += OnEndOpenDocument;
             RhinoDoc.EndOpenDocumentInitialViewUpdate += OnEndOpenDocumentInitialViewUpdate;
-            _startupHooksAttached = true;
+            lock (_statusWriteLock)
+            {
+                _startupHooksAttached = true;
+            }
+            _rhinoInsideStartupPump.Start(
+                _isRhinoInside,
+                () => !_shutdownStarted && !_startupComplete && _startupHooksAttached,
+                () => OnStartupGateIdle(null, EventArgs.Empty));
         }
 
         private void DetachStartupGateHooks()
         {
+            _rhinoInsideStartupPump.Stop();
+
             if (!_startupHooksAttached)
             {
                 return;
@@ -156,7 +174,10 @@ namespace Rook
             RhinoDoc.BeginOpenDocument -= OnBeginOpenDocument;
             RhinoDoc.EndOpenDocument -= OnEndOpenDocument;
             RhinoDoc.EndOpenDocumentInitialViewUpdate -= OnEndOpenDocumentInitialViewUpdate;
-            _startupHooksAttached = false;
+            lock (_statusWriteLock)
+            {
+                _startupHooksAttached = false;
+            }
             TraceStartup("StartupGate hooks detached");
         }
 
@@ -441,7 +462,10 @@ namespace Rook
                         $"Reason: {ex.GetType().Name}.");
                 }
 
-                _deferredLocalStartupComplete = true;
+                lock (_statusWriteLock)
+                {
+                    _deferredLocalStartupComplete = true;
+                }
                 WriteCompanionRuntimeStatus();
             }
 
@@ -452,7 +476,10 @@ namespace Rook
             }
 
             var nativeBridgeRegistered = NativeGhBridgeRegistrar.TryRegister();
-            _bridgeRegistered = nativeBridgeRegistered;
+            lock (_statusWriteLock)
+            {
+                _bridgeRegistered = nativeBridgeRegistered;
+            }
             TraceStartup($"Deferred startup bridgeRegistered={nativeBridgeRegistered} bridgeRetryCount={_bridgeRetryCount}");
             if (!nativeBridgeRegistered)
             {
@@ -471,30 +498,52 @@ namespace Rook
             }
 
             TraceStartup("Startup complete");
-            _startupComplete = true;
-            _startupCompleteUtc = DateTimeOffset.UtcNow;
+            lock (_statusWriteLock)
+            {
+                _startupComplete = true;
+                _startupCompleteUtc = DateTimeOffset.UtcNow;
+            }
             WriteCompanionRuntimeStatus();
             return true;
         }
 
+        internal static void RefreshCompanionRuntimeStatus()
+        {
+            _instance?.WriteCompanionRuntimeStatus();
+        }
+
+        internal static void RefreshCompanionRuntimeStatusIfDirty()
+        {
+            var instance = _instance;
+            if (instance != null && Volatile.Read(ref instance._statusNeedsRefresh))
+            {
+                instance.WriteCompanionRuntimeStatus();
+            }
+        }
+
         private void WriteCompanionRuntimeStatus()
         {
-            try
+            lock (_statusWriteLock)
             {
-                var snapshot = CompanionRuntimeStatus.CreateSnapshot(
-                    rhinoInside: _isRhinoInside,
-                    startupGateAttached: _startupHooksAttached,
-                    deferredLocalStartupComplete: _deferredLocalStartupComplete,
-                    startupComplete: _startupComplete,
-                    bridgeRegistered: _bridgeRegistered,
-                    panelsRegistered: _panelsRegistered,
-                    onLoadUtc: _onLoadUtc,
-                    startupCompleteUtc: _startupCompleteUtc);
-                CompanionRuntimeStatus.Write(snapshot);
-            }
-            catch (Exception ex)
-            {
-                TraceStartup($"Companion runtime status write failed (non-fatal): {ex.GetType().Name}: {ex.Message}");
+                try
+                {
+                    var snapshot = CompanionRuntimeStatus.CreateSnapshot(
+                        rhinoInside: _isRhinoInside,
+                        startupGateAttached: _startupHooksAttached,
+                        deferredLocalStartupComplete: _deferredLocalStartupComplete,
+                        startupComplete: _startupComplete,
+                        bridgeRegistered: _bridgeRegistered,
+                        panelsRegistered: _panelsRegistered,
+                        onLoadUtc: _onLoadUtc,
+                        startupCompleteUtc: _startupCompleteUtc);
+                    CompanionRuntimeStatus.Write(snapshot);
+                    Volatile.Write(ref _statusNeedsRefresh, false);
+                }
+                catch (Exception ex)
+                {
+                    Volatile.Write(ref _statusNeedsRefresh, true);
+                    TraceStartup($"Companion runtime status write failed (non-fatal): {ex.GetType().Name}: {ex.Message}");
+                }
             }
         }
 
@@ -542,6 +591,7 @@ namespace Rook
         /// </summary>
         protected override void OnShutdown()
         {
+            TraceStartup("OnShutdown start");
             _shutdownStarted = true;
             DetachStartupGateHooks();
 
@@ -552,7 +602,10 @@ namespace Rook
             // independent contracts that all need to fire.
             try
             {
-                NativeGhBridgeRegistrar.ClearRegistration();
+                if (_bridgeRegistered)
+                {
+                    NativeGhBridgeRegistrar.ClearRegistration();
+                }
             }
             catch (Exception ex)
             {
@@ -585,6 +638,7 @@ namespace Rook
             // The C# companion never initializes these in companion mode.
 
             base.OnShutdown();
+            TraceStartup("OnShutdown complete");
         }
     }
 }

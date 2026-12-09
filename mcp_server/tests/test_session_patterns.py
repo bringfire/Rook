@@ -106,8 +106,9 @@ class TestRecordGHToSessionSignature:
         """Verify the helper function signature includes patterns_applied."""
         from pathlib import Path
 
-        # Read server.py with utf-8 encoding
-        server_code = Path("src/rook/server.py").read_text(encoding="utf-8")
+        # Read server.py with utf-8 encoding (anchored to test file so CWD doesn't matter)
+        server_py = Path(__file__).resolve().parents[1] / "src" / "rook" / "server.py"
+        server_code = server_py.read_text(encoding="utf-8")
 
         assert "patterns_applied: list[str] | None = None" in server_code, (
             "_record_gh_to_session should accept patterns_applied parameter"
