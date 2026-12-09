@@ -3178,6 +3178,14 @@ Exclusions: requires Rhino 9+, explicit doc_identity, and matching expected_epoc
                         "type": "string",
                         "description": "Optional host generation binding verified against live Rhino 9 host.",
                     },
+                    "execution_id": {
+                        "type": "string",
+                        "description": "Optional caller-assigned UUIDv4 execution identifier for idempotent receipt tracking and recovery.",
+                    },
+                    "stamp_provenance": {
+                        "type": "boolean",
+                        "description": "Stamp bounded 'rook.provenance.v1' pointer user string onto baked Rhino objects (default true).",
+                    },
                 },
                 "required": ["doc_identity", "expected_epoch", "object_ids"],
             },
@@ -3415,6 +3423,159 @@ Exclusions: operates only on the latest committed scan of the scanned folder; ca
                     },
                 },
                 "required": ["query"],
+            },
+        ),
+        Tool(
+            name="gh2_graphroots_snapshot",
+            description="""Export a strict GraphRoots Schema v2 ImportSnapshot from a live Rhino 9 GH2 document or an offline .ghz file (read-only).
+
+Supports live Rhino 9 extraction (with byte-bounded paging across all 10 GraphRoots arrays and shared cluster carrier resolution) or offline .ghz extraction (Phase 3.3). Exclusions: provide exclusively one of 'doc_identity' or 'path'.""",
+            inputSchema={
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "doc_identity": {
+                        "type": "string",
+                        "description": "Live GH2 Document.Identity GUID (requires Rhino 9+).",
+                    },
+                    "path": {
+                        "type": "string",
+                        "description": "Absolute path to an offline .ghz file (no Rhino required).",
+                    },
+                    "include_extensions": {
+                        "type": "boolean",
+                        "description": "Include gh2.* extension properties (gh.clusterVersionId is always retained; default true).",
+                    },
+                    "version_basis": {
+                        "type": "string",
+                        "enum": ["auto", "file_bytes", "canonical_live_graph"],
+                        "description": "Document VersionId hashing basis for live snapshots (default 'auto').",
+                    },
+                    "port": {
+                        "type": "integer",
+                        "description": "Optional explicit Rhino HTTP port (live mode only).",
+                    },
+                    "session": {
+                        "type": "string",
+                        "description": "Optional explicit Rhino session id 'rhino-<pid>' (live mode only).",
+                    },
+                },
+            },
+        ),
+        Tool(
+            name="gh2_graphroots_push",
+            description="""Validate and export/push a GraphRoots Schema v2 ImportSnapshot to a local JSON file and/or a GraphRootsApi GraphQL endpoint, or recover pending bake receipts into SQLite.
+
+Exclusions: blocked in 'readonly' profile; 'output_path', 'path', and 'snapshot_path' are checked against trusted-roots.json and Rook internal config write protection; remote GraphQL endpoints require HTTPS and ROOK_GRAPHROOTS_ALLOW_REMOTE=1.""",
+            inputSchema={
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["export", "recover_receipt"],
+                        "description": "Push/export a snapshot ('export', default) or flush unacknowledged bake receipts into SQLite ('recover_receipt').",
+                    },
+                    "doc_identity": {
+                        "type": "string",
+                        "description": "Live GH2 Document.Identity GUID to export (requires Rhino 9+).",
+                    },
+                    "path": {
+                        "type": "string",
+                        "description": "Offline .ghz file path to export.",
+                    },
+                    "snapshot": {
+                        "type": "object",
+                        "description": "Inline portable GraphRoots ImportSnapshot JSON object to validate and push.",
+                    },
+                    "snapshot_path": {
+                        "type": "string",
+                        "description": "Absolute path to a saved portable ImportSnapshot JSON file.",
+                    },
+                    "output_path": {
+                        "type": "string",
+                        "description": "Destination JSON file path for atomic export.",
+                    },
+                    "push_graphql": {
+                        "type": "boolean",
+                        "description": "Push snapshot to GraphRootsApi GraphQL importSnapshot mutation (default false unless graphql_url is set).",
+                    },
+                    "graphql_url": {
+                        "type": "string",
+                        "description": "Override GraphQL endpoint URL (defaults to ROOK_GRAPHROOTS_URL or http://127.0.0.1:5088/graphql).",
+                    },
+                    "include_extensions": {
+                        "type": "boolean",
+                        "description": "Include gh2.* extensions when capturing from doc_identity/path (default true).",
+                    },
+                    "version_basis": {
+                        "type": "string",
+                        "enum": ["auto", "file_bytes", "canonical_live_graph"],
+                        "description": "Document VersionId basis when capturing live (default 'auto').",
+                    },
+                    "execution_id": {
+                        "type": "string",
+                        "description": "Optional specific execution_id for action='recover_receipt'.",
+                    },
+                    "recover_live": {
+                        "type": "boolean",
+                        "description": "Fetch missing pending receipts from live Rhino 9 when action='recover_receipt' (default false).",
+                    },
+                    "port": {
+                        "type": "integer",
+                        "description": "Optional explicit Rhino HTTP port (live mode only).",
+                    },
+                    "session": {
+                        "type": "string",
+                        "description": "Optional explicit Rhino session id 'rhino-<pid>' (live mode only).",
+                    },
+                },
+            },
+        ),
+        Tool(
+            name="gh2_provenance",
+            description="""Query Rook's read-only GH2↔Rhino provenance ledger and check object/definition staleness without mutating SQLite or creating WAL/SHM sidecars.
+
+Exclusions: strictly read-only; when verify_live=true and Rhino 9 is unavailable (or only Rhino 8 is running unselected), falls back explicitly to offline ledger/file verification with fallback metadata.""",
+            inputSchema={
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["check_staleness", "lookup_artifact", "history"],
+                        "description": "Read-only provenance query mode (default 'check_staleness').",
+                    },
+                    "rhino_object_ids": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "RhinoDoc object GUIDs to inspect for rook.provenance.v1 / ledger freshness.",
+                    },
+                    "execution_id": {
+                        "type": "string",
+                        "description": "Optional bake execution_id to inspect.",
+                    },
+                    "artifact_id": {
+                        "type": "string",
+                        "description": "Optional artifact_id ('aid') from rook.provenance.v1.",
+                    },
+                    "doc_identity": {
+                        "type": "string",
+                        "description": "Optional GH2 Document.Identity GUID filter.",
+                    },
+                    "verify_live": {
+                        "type": "boolean",
+                        "description": "Compare against currently open Rhino 9 GH2/RhinoDoc state when true (default false).",
+                    },
+                    "port": {
+                        "type": "integer",
+                        "description": "Optional explicit Rhino HTTP port (when verify_live=true).",
+                    },
+                    "session": {
+                        "type": "string",
+                        "description": "Optional explicit Rhino session id 'rhino-<pid>' (when verify_live=true).",
+                    },
+                },
             },
         ),
 )

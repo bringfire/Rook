@@ -26,24 +26,27 @@ namespace Rook.Gh2.Reader.Cli
 
         internal static int Run(string[] args, Stream stdout, TextWriter stderr)
         {
+            string mode;
             string filePath;
             string? tablePath;
             string limitsPath;
-            if (args.Length == 6 && args[0] == "inspect" && args[2] == "--table" && args[4] == "--limits")
+            if (args.Length == 6 && (args[0] == "inspect" || args[0] == "topology") && args[2] == "--table" && args[4] == "--limits")
             {
+                mode = args[0];
                 filePath = args[1];
                 tablePath = args[3];
                 limitsPath = args[5];
             }
             else if (args.Length == 4 && args[0] == "tree" && args[2] == "--limits")
             {
+                mode = "tree";
                 filePath = args[1];
                 tablePath = null;
                 limitsPath = args[3];
             }
             else
             {
-                return CannotRun(stderr, "wrong arguments: inspect <file> --table <table.json> --limits <limits.json> | tree <file> --limits <limits.json>");
+                return CannotRun(stderr, "wrong arguments: inspect <file> --table <table.json> --limits <limits.json> | topology <file> --table <table.json> --limits <limits.json> | tree <file> --limits <limits.json>");
             }
 
             Limits limits;
@@ -93,7 +96,9 @@ namespace Rook.Gh2.Reader.Cli
                 using (stream)
                 {
                     // The result goes to stdout as it is produced; nothing is written before every check has passed.
-                    refusal = GhzReader.WriteTo(stream, table, limits, stdout);
+                    refusal = mode == "topology"
+                        ? GhzReader.WriteTopologyTo(stream, table!, limits, stdout)
+                        : GhzReader.WriteTo(stream, table, limits, stdout);
                 }
                 if (refusal == null) return ExitRead;
                 byte[] refused = refusal.ToCanonicalJson();

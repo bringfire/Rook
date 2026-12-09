@@ -133,6 +133,8 @@ void HandleGh2UpdateScript(const httplib::Request& req, httplib::Response& res);
 void HandleGh2Bake(const httplib::Request& req, httplib::Response& res);
 void HandleGh2Reference(const httplib::Request& req, httplib::Response& res);
 void HandleGh2Cluster(const httplib::Request& req, httplib::Response& res);
+void HandleGh2GraphRootsSnapshot(const httplib::Request& req, httplib::Response& res);
+void HandleGh2ProvenanceCheck(const httplib::Request& req, httplib::Response& res);
 void HandleCadStatus(const httplib::Request& req, httplib::Response& res);
 void HandleCadActiveDocument(const httplib::Request& req, httplib::Response& res);
 void HandleCadXrefs(const httplib::Request& req, httplib::Response& res);

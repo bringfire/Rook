@@ -88,3 +88,21 @@ def inspect(source, table, limits):
     result = _inspect.inspect_archive(archive, trees, totals, table, limits)
     # the last check of all: the length of this very output
     return _bounded(_inspect.result_pieces(result, archive, file_sha256, table, limits), limits)
+
+
+def extract_topology(source, table, limits):
+    """Extract canonical ``rook.gh2.topology/1`` JSON bytes from a valid ``.ghz`` file without Rhino."""
+    from . import _inspect, _topology
+
+    limits = limits if isinstance(limits, Limits) else Limits(limits)
+    table = table if isinstance(table, Table) else Table(table)
+    src = _archive.Source(source, limits.archive_bytes)
+    try:
+        archive = _archive.read_archive(
+            src, limits, (_archive.DOCUMENT, _archive.REQUIREMENTS, _archive.PLUGINS))
+        file_sha256 = src.sha256()
+    finally:
+        src.close()
+    trees, totals = _read_trees(archive, limits)
+    result = _inspect.inspect_archive(archive, trees, totals, table, limits)
+    return _bounded(_topology.topology_pieces(result, archive, file_sha256), limits)

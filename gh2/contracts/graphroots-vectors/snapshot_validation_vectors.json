@@ -1,0 +1,473 @@
+{
+  "schema": "rook.graphroots.snapshot_validation_vectors/1",
+  "cases": [
+    {
+      "name": "valid_minimal_root",
+      "valid": true,
+      "snapshot": {
+        "documents": [
+          {
+            "documentId": "11111111-1111-4111-8111-111111111111",
+            "versionId": "22222222-2222-5222-8222-222222222222",
+            "origin": "grasshopper",
+            "isNested": false
+          }
+        ],
+        "nodes": [],
+        "ports": [],
+        "edges": [],
+        "groupMemberships": [],
+        "nests": [],
+        "libraries": [],
+        "libraryVersions": [],
+        "nodeTypes": [],
+        "usedBy": []
+      }
+    },
+    {
+      "name": "valid_realistic_shared_cluster",
+      "valid": true,
+      "snapshot": {
+        "documents": [
+          {
+            "documentId": "aaaa0000-0000-4000-8000-000000000001",
+            "versionId": "bbbb0000-0000-5000-8000-000000000001",
+            "origin": "grasshopper",
+            "fileName": "fixture.ghz",
+            "isNested": false,
+            "extensions": {
+              "gh2.majorVersion": 2,
+              "gh2.extractionSource": "live_rhino9",
+              "gh2.versionBasis": "canonical_live_graph",
+              "gh2.tags": []
+            }
+          },
+          {
+            "documentId": "aaaa0000-0000-4000-8000-000000000002",
+            "versionId": "bbbb0000-0000-5000-8000-000000000002",
+            "origin": "grasshopper",
+            "isNested": true,
+            "extensions": {
+              "gh2.majorVersion": 2
+            }
+          }
+        ],
+        "nodes": [
+          {
+            "documentId": "aaaa0000-0000-4000-8000-000000000001",
+            "versionId": "bbbb0000-0000-5000-8000-000000000001",
+            "nodeId": "c0000000-0000-4000-8000-000000000001",
+            "origin": "grasshopper",
+            "typeId": "00000000-984c-4141-ab95-3491434e7569",
+            "name": "Slider",
+            "nickName": "In1",
+            "kind": "Parameter",
+            "locked": false,
+            "x": 40.0,
+            "y": 80.0
+          },
+          {
+            "documentId": "aaaa0000-0000-4000-8000-000000000001",
+            "versionId": "bbbb0000-0000-5000-8000-000000000001",
+            "nodeId": "c0000000-0000-4000-8000-000000000002",
+            "origin": "grasshopper",
+            "typeId": "00000000-5b8c-4ffa-b0d9-38e86ca1f51d",
+            "name": "Cluster",
+            "nickName": "DoubleAdd",
+            "kind": "Cluster",
+            "locked": false,
+            "x": 220.0,
+            "y": 80.0,
+            "extensions": {
+              "gh.clusterVersionId": "bbbb0000-0000-5000-8000-000000000002",
+              "gh.clusterParamMap": "p0000000-0000-4000-8000-000000000002=d34b2030-6ee1-493f-81a7-4322af149f30"
+            }
+          },
+          {
+            "documentId": "aaaa0000-0000-4000-8000-000000000001",
+            "versionId": "bbbb0000-0000-5000-8000-000000000001",
+            "nodeId": "c0000000-0000-4000-8000-000000000003",
+            "origin": "grasshopper",
+            "typeId": "00000000-a510-4750-84a8-2494cf1a3b17",
+            "name": "Group",
+            "nickName": "Inputs",
+            "kind": "Group",
+            "x": 0.0,
+            "y": 0.0,
+            "extensions": {
+              "gh2.groupColour": "Red"
+            }
+          },
+          {
+            "documentId": "aaaa0000-0000-4000-8000-000000000002",
+            "versionId": "bbbb0000-0000-5000-8000-000000000002",
+            "nodeId": "d34b2030-6ee1-493f-81a7-4322af149f30",
+            "origin": "grasshopper",
+            "typeId": "00000000-0400-48a6-95da-69f309009e06",
+            "name": "Listen",
+            "nickName": "Name",
+            "kind": "Parameter",
+            "x": -30.0,
+            "y": 79.0
+          }
+        ],
+        "ports": [
+          {
+            "documentId": "aaaa0000-0000-4000-8000-000000000001",
+            "versionId": "bbbb0000-0000-5000-8000-000000000001",
+            "nodeId": "c0000000-0000-4000-8000-000000000001",
+            "portId": "c0000000-0000-4000-8000-000000000001",
+            "name": "In1",
+            "direction": "Out",
+            "access": "item"
+          },
+          {
+            "documentId": "aaaa0000-0000-4000-8000-000000000001",
+            "versionId": "bbbb0000-0000-5000-8000-000000000001",
+            "nodeId": "c0000000-0000-4000-8000-000000000002",
+            "portId": "p0000000-0000-4000-8000-000000000002",
+            "name": "InnerNum",
+            "direction": "In",
+            "access": "tree"
+          },
+          {
+            "documentId": "aaaa0000-0000-4000-8000-000000000002",
+            "versionId": "bbbb0000-0000-5000-8000-000000000002",
+            "nodeId": "d34b2030-6ee1-493f-81a7-4322af149f30",
+            "portId": "d34b2030-6ee1-493f-81a7-4322af149f30",
+            "name": "Name",
+            "direction": "Both",
+            "access": "tree"
+          }
+        ],
+        "edges": [
+          {
+            "documentId": "aaaa0000-0000-4000-8000-000000000001",
+            "versionId": "bbbb0000-0000-5000-8000-000000000001",
+            "sourcePortId": "c0000000-0000-4000-8000-000000000001",
+            "targetPortId": "p0000000-0000-4000-8000-000000000002",
+            "sourceName": "In1",
+            "targetName": "InnerNum",
+            "extensions": {
+              "gh.clusterTargetPortId": "d34b2030-6ee1-493f-81a7-4322af149f30",
+              "gh2.wireOrder": 0
+            }
+          }
+        ],
+        "groupMemberships": [
+          {
+            "versionId": "bbbb0000-0000-5000-8000-000000000001",
+            "memberNodeId": "c0000000-0000-4000-8000-000000000001",
+            "groupNodeId": "c0000000-0000-4000-8000-000000000003"
+          }
+        ],
+        "nests": [
+          {
+            "parentDocumentId": "aaaa0000-0000-4000-8000-000000000001",
+            "parentVersionId": "bbbb0000-0000-5000-8000-000000000001",
+            "childDocumentId": "aaaa0000-0000-4000-8000-000000000002",
+            "childVersionId": "bbbb0000-0000-5000-8000-000000000002"
+          }
+        ],
+        "libraries": [
+          {
+            "origin": "grasshopper",
+            "libraryId": "00000000-390c-4df5-8778-eca7227dc7cb",
+            "name": "Grasshopper"
+          }
+        ],
+        "libraryVersions": [
+          {
+            "origin": "grasshopper",
+            "libraryId": "00000000-390c-4df5-8778-eca7227dc7cb",
+            "version": "9.1.26315.13001",
+            "assemblyVersion": "9.1.26315.13001",
+            "name": "Grasshopper"
+          }
+        ],
+        "nodeTypes": [
+          {
+            "origin": "grasshopper",
+            "typeId": "00000000-984c-4141-ab95-3491434e7569",
+            "name": "Slider",
+            "libraryId": "00000000-390c-4df5-8778-eca7227dc7cb",
+            "version": "9.1.26315.13001",
+            "assemblyVersion": "9.1.26315.13001"
+          },
+          {
+            "origin": "grasshopper",
+            "typeId": "00000000-5b8c-4ffa-b0d9-38e86ca1f51d",
+            "name": "Cluster",
+            "libraryId": "00000000-390c-4df5-8778-eca7227dc7cb",
+            "version": "9.1.26315.13001",
+            "assemblyVersion": "9.1.26315.13001"
+          },
+          {
+            "origin": "grasshopper",
+            "typeId": "00000000-a510-4750-84a8-2494cf1a3b17",
+            "name": "Group",
+            "libraryId": "00000000-390c-4df5-8778-eca7227dc7cb",
+            "version": "9.1.26315.13001",
+            "assemblyVersion": "9.1.26315.13001"
+          },
+          {
+            "origin": "grasshopper",
+            "typeId": "00000000-0400-48a6-95da-69f309009e06",
+            "name": "Listen",
+            "libraryId": "00000000-390c-4df5-8778-eca7227dc7cb",
+            "version": "9.1.26315.13001",
+            "assemblyVersion": "9.1.26315.13001"
+          }
+        ],
+        "usedBy": [
+          {
+            "origin": "grasshopper",
+            "libraryId": "00000000-390c-4df5-8778-eca7227dc7cb",
+            "version": "9.1.26315.13001",
+            "assemblyVersion": "9.1.26315.13001",
+            "documentId": "aaaa0000-0000-4000-8000-000000000001",
+            "versionId": "bbbb0000-0000-5000-8000-000000000001"
+          }
+        ]
+      }
+    },
+    {
+      "name": "invalid_zero_roots",
+      "valid": false,
+      "snapshot": {
+        "documents": [
+          {
+            "documentId": "11111111-1111-4111-8111-111111111111",
+            "versionId": "22222222-2222-5222-8222-222222222222",
+            "origin": "grasshopper",
+            "isNested": true
+          }
+        ],
+        "nodes": [],
+        "ports": [],
+        "edges": [],
+        "groupMemberships": [],
+        "nests": [],
+        "libraries": [],
+        "libraryVersions": [],
+        "nodeTypes": [],
+        "usedBy": []
+      }
+    },
+    {
+      "name": "invalid_two_roots",
+      "valid": false,
+      "snapshot": {
+        "documents": [
+          {
+            "documentId": "11111111-1111-4111-8111-111111111111",
+            "versionId": "22222222-2222-5222-8222-222222222222",
+            "origin": "grasshopper",
+            "isNested": false
+          },
+          {
+            "documentId": "11111111-1111-4111-8111-111111111112",
+            "versionId": "22222222-2222-5222-8222-222222222223",
+            "origin": "grasshopper",
+            "isNested": false
+          }
+        ],
+        "nodes": [],
+        "ports": [],
+        "edges": [],
+        "groupMemberships": [],
+        "nests": [],
+        "libraries": [],
+        "libraryVersions": [],
+        "nodeTypes": [],
+        "usedBy": []
+      }
+    },
+    {
+      "name": "invalid_empty_version_id",
+      "valid": false,
+      "snapshot": {
+        "documents": [
+          {
+            "documentId": "11111111-1111-4111-8111-111111111111",
+            "versionId": "00000000-0000-0000-0000-000000000000",
+            "origin": "grasshopper",
+            "isNested": false
+          }
+        ],
+        "nodes": [],
+        "ports": [],
+        "edges": [],
+        "groupMemberships": [],
+        "nests": [],
+        "libraries": [],
+        "libraryVersions": [],
+        "nodeTypes": [],
+        "usedBy": []
+      }
+    },
+    {
+      "name": "invalid_nodetype_assembly_without_library",
+      "valid": false,
+      "snapshot": {
+        "documents": [
+          {
+            "documentId": "11111111-1111-4111-8111-111111111111",
+            "versionId": "22222222-2222-5222-8222-222222222222",
+            "origin": "grasshopper",
+            "isNested": false
+          }
+        ],
+        "nodes": [],
+        "ports": [],
+        "edges": [],
+        "groupMemberships": [],
+        "nests": [],
+        "libraries": [],
+        "libraryVersions": [],
+        "nodeTypes": [
+          {
+            "origin": "grasshopper",
+            "typeId": "00000000-984c-4141-ab95-3491434e7569",
+            "name": "Slider",
+            "assemblyVersion": "9.1.0.0"
+          }
+        ],
+        "usedBy": []
+      }
+    },
+    {
+      "name": "invalid_edge_self_loop",
+      "valid": false,
+      "snapshot": {
+        "documents": [
+          {
+            "documentId": "11111111-1111-4111-8111-111111111111",
+            "versionId": "22222222-2222-5222-8222-222222222222",
+            "origin": "grasshopper",
+            "isNested": false
+          }
+        ],
+        "nodes": [
+          {
+            "documentId": "11111111-1111-4111-8111-111111111111",
+            "versionId": "22222222-2222-5222-8222-222222222222",
+            "nodeId": "n1",
+            "origin": "grasshopper",
+            "typeId": "t1",
+            "kind": "Parameter"
+          }
+        ],
+        "ports": [
+          {
+            "documentId": "11111111-1111-4111-8111-111111111111",
+            "versionId": "22222222-2222-5222-8222-222222222222",
+            "nodeId": "n1",
+            "portId": "n1",
+            "direction": "Both"
+          }
+        ],
+        "edges": [
+          {
+            "documentId": "11111111-1111-4111-8111-111111111111",
+            "versionId": "22222222-2222-5222-8222-222222222222",
+            "sourcePortId": "n1",
+            "targetPortId": "n1"
+          }
+        ],
+        "groupMemberships": [],
+        "nests": [],
+        "libraries": [],
+        "libraryVersions": [],
+        "nodeTypes": [
+          {
+            "origin": "grasshopper",
+            "typeId": "t1"
+          }
+        ],
+        "usedBy": []
+      }
+    },
+    {
+      "name": "invalid_group_membership_non_group",
+      "valid": false,
+      "snapshot": {
+        "documents": [
+          {
+            "documentId": "11111111-1111-4111-8111-111111111111",
+            "versionId": "22222222-2222-5222-8222-222222222222",
+            "origin": "grasshopper",
+            "isNested": false
+          }
+        ],
+        "nodes": [
+          {
+            "documentId": "11111111-1111-4111-8111-111111111111",
+            "versionId": "22222222-2222-5222-8222-222222222222",
+            "nodeId": "n1",
+            "origin": "grasshopper",
+            "typeId": "t1",
+            "kind": "Operator"
+          },
+          {
+            "documentId": "11111111-1111-4111-8111-111111111111",
+            "versionId": "22222222-2222-5222-8222-222222222222",
+            "nodeId": "n2",
+            "origin": "grasshopper",
+            "typeId": "t1",
+            "kind": "Operator"
+          }
+        ],
+        "ports": [],
+        "edges": [],
+        "groupMemberships": [
+          {
+            "versionId": "22222222-2222-5222-8222-222222222222",
+            "memberNodeId": "n1",
+            "groupNodeId": "n2"
+          }
+        ],
+        "nests": [],
+        "libraries": [],
+        "libraryVersions": [],
+        "nodeTypes": [
+          {
+            "origin": "grasshopper",
+            "typeId": "t1"
+          }
+        ],
+        "usedBy": []
+      }
+    },
+    {
+      "name": "invalid_missing_nest_child",
+      "valid": false,
+      "snapshot": {
+        "documents": [
+          {
+            "documentId": "11111111-1111-4111-8111-111111111111",
+            "versionId": "22222222-2222-5222-8222-222222222222",
+            "origin": "grasshopper",
+            "isNested": false
+          }
+        ],
+        "nodes": [],
+        "ports": [],
+        "edges": [],
+        "groupMemberships": [],
+        "nests": [
+          {
+            "parentDocumentId": "11111111-1111-4111-8111-111111111111",
+            "parentVersionId": "22222222-2222-5222-8222-222222222222",
+            "childDocumentId": "11111111-1111-4111-8111-111111111999",
+            "childVersionId": "22222222-2222-5222-8222-222222222999"
+          }
+        ],
+        "libraries": [],
+        "libraryVersions": [],
+        "nodeTypes": [],
+        "usedBy": []
+      }
+    }
+  ]
+}

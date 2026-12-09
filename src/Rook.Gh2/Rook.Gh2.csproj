@@ -12,6 +12,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\gh2\graphroots-cs\Rook.Gh2.GraphRoots\Rook.Gh2.GraphRoots.csproj" />
     <ProjectReference Include="..\..\gh2\reader-cs\Rook.Gh2.Reader\Rook.Gh2.Reader.csproj" />
     <ProjectReference Include="..\..\gh2\support-cs\Rook.Gh2.Support\Rook.Gh2.Support.csproj" />
   </ItemGroup>

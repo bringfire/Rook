@@ -1,0 +1,80 @@
+{
+  "r9Session": "rhino-31512",
+  "r9Port": 56456,
+  "r8Pid": null,
+  "r8Port": null,
+  "dataDir": "c:\\repos\\Rook-gh2\\artifacts\\rhino9-gh2\\phase_3\\scratch\\e2e_data_dir",
+  "checks": {
+    "rhino8_isolation_and_multi_refusal": {
+      "liveRhino8Present": false,
+      "multiRhinoSnapshotRefusal": "multiple_rhino_instances",
+      "multiRhinoProvenanceRefusal": "multiple_rhino_instances"
+    },
+    "live_vs_offline_parity": {
+      "topologyNodeCount": 14,
+      "topologyEdgeCount": 4,
+      "topologyRootVersionId": "02a79f4f-c100-5770-9526-44c0d5d62b67",
+      "sharedClusterLiveChildDocs": 1,
+      "sharedClusterOfflineChildDocs": 1,
+      "sharedClusterChildVersionId": "9cc4bef8-0802-5213-a4a0-56bbd47f957a",
+      "sharedClusterLiveMatchesOffline": true,
+      "sharedClusterNests": 1
+    },
+    "save_vs_save_copy_basis": {
+      "initialVersionId": "02a79f4f-c100-5770-9526-44c0d5d62b67",
+      "mutatedCanonicalVersionId": "32099daf-f5d4-5d10-b7eb-87d715f3d1e1",
+      "savedCopyVersionId": "23a64b29-657f-5103-95f9-d2751721d34b",
+      "afterSaveCopyLiveBasis": "canonical_live_graph",
+      "afterSaveLiveVersionId": "a245da6a-f9c4-5a78-891c-640487d2c17c",
+      "afterSaveLiveBasis": "file_bytes"
+    },
+    "bake_and_staleness_lifecycle": {
+      "exec1": "21a6921a-5ced-46dc-b442-4814e8903126",
+      "exec2": "a81c7c1e-593e-4c8a-a561-02849ab0bf90",
+      "g1": "0d866765-af79-4315-84bf-63ec4bc85412",
+      "g2": "b267c0eb-90bd-4792-b9ed-3255cb98c9da",
+      "gCopy": "d729d4c4-0e1c-456e-8a7b-64955a508e99",
+      "stampUtf8Bytes": 317,
+      "replayUnchanged": true,
+      "postReplaceG1Reasons": [
+        "object_deleted_in_rhino",
+        "superseded_by_rebake"
+      ],
+      "postUndoMismatchReasons": [
+        "gh2_graph_version_changed",
+        "gh2_inputs_changed"
+      ],
+      "postUndoMatchFresh": "fresh",
+      "copyMatchSource": "userstring_copy",
+      "copyMutatedReasons": [
+        "output_geometry_modified"
+      ]
+    },
+    "sole_rhino8_fallback": {
+      "fallbackApplied": true,
+      "fallbackReason": "rhino9_unavailable_only_rhino8",
+      "status": "unknown_source_unloaded",
+      "reasons": [
+        "rhino9_unavailable_only_rhino8",
+        "live_inputs_unverified",
+        "canonical_live_graph_unverified"
+      ],
+      "g1OfflineSupersededStatus": "unknown_source_unloaded"
+    },
+    "push_and_readonly_wall": {
+      "filePushByteCount": 23311,
+      "directReadonlyError": "tool_profile_blocked",
+      "metaReadonlyError": "tool_profile_blocked"
+    },
+    "sidecar_free_readonly_sqlite": {
+      "historyCount": 2,
+      "walExistsAfter": false,
+      "shmExistsAfter": false
+    },
+    "optional_live_neo4j": {
+      "skipped": true,
+      "reason": "ROOK_GRAPHROOTS_TEST_URL not set"
+    }
+  },
+  "ALL_PASSED": true
+}

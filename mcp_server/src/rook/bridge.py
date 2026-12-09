@@ -1492,6 +1492,59 @@ def _validate_gh2_selected_instance(
     return None, host_gen_str
 
 
+def validate_gh2_target_instance(
+    selected: dict[str, Any],
+    endpoint: str = "/gh2/status",
+    *,
+    instances: list[dict[str, Any]] | None = None,
+    fallback_port: int | None = None,
+) -> tuple[dict[str, Any] | None, str | None, int | None, dict[str, Any] | None]:
+    """Validate an already-selected Rhino instance against GH2 readiness, host generation, and port uniqueness."""
+    selected_port = selected.get("port") if isinstance(selected.get("port"), int) else fallback_port
+    if selected_port is None:
+        return (
+            {
+                "success": False,
+                "data": {
+                    "error": "gh2_host_not_found",
+                    "message": "Discovered Rhino instance has no valid HTTP port for GH2 bridge dispatch.",
+                    "changed": False,
+                },
+            },
+            None,
+            None,
+            None,
+        )
+
+    instance_pool = instances if instances is not None else discover_instances()
+    if instance_pool and _has_native_host_port_collision(selected, instance_pool):
+        host = selected.get("host") or DEFAULT_HOST
+        pid = selected.get("processId")
+        return (
+            {
+                "success": False,
+                "data": {
+                    "error": "ambiguous_native_bridge",
+                    "message": (
+                        f"Ambiguous native bridge discovery for PID {pid}: "
+                        f"multiple native instances advertise {host}:{selected_port}. "
+                        "Refusing to route request because the target Rhino process is not uniquely addressable."
+                    ),
+                    "changed": False,
+                },
+            },
+            None,
+            selected_port,
+            None,
+        )
+
+    err_result, host_gen = _validate_gh2_selected_instance(selected, endpoint=endpoint)
+    if err_result is not None:
+        return err_result, None, selected_port, None
+
+    return None, host_gen, selected_port, selected
+
+
 def preflight_gh2_target(
     endpoint: str = "/gh2/status",
     port: int | None = None,
@@ -1539,48 +1592,12 @@ def preflight_gh2_target(
             None,
         )
 
-    selected_port = selected.get("port") if isinstance(selected.get("port"), int) else resolved_port
-    if selected_port is None:
-        return (
-            {
-                "success": False,
-                "data": {
-                    "error": "gh2_host_not_found",
-                    "message": "Discovered Rhino instance has no valid HTTP port for GH2 bridge dispatch.",
-                    "changed": False,
-                },
-            },
-            None,
-            None,
-            None,
-        )
-
-    if _has_native_host_port_collision(selected, instances):
-        host = selected.get("host") or DEFAULT_HOST
-        pid = selected.get("processId")
-        return (
-            {
-                "success": False,
-                "data": {
-                    "error": "ambiguous_native_bridge",
-                    "message": (
-                        f"Ambiguous native bridge discovery for PID {pid}: "
-                        f"multiple native instances advertise {host}:{selected_port}. "
-                        "Refusing to route request because the target Rhino process is not uniquely addressable."
-                    ),
-                    "changed": False,
-                },
-            },
-            None,
-            selected_port,
-            None,
-        )
-
-    err_result, host_gen = _validate_gh2_selected_instance(selected, endpoint=endpoint)
-    if err_result is not None:
-        return err_result, None, selected_port, None
-
-    return None, host_gen, selected_port, selected
+    return validate_gh2_target_instance(
+        selected,
+        endpoint=endpoint,
+        instances=instances,
+        fallback_port=resolved_port,
+    )
 
 
 def check_gh2_host_preflight(

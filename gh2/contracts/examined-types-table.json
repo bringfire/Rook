@@ -5108,7 +5108,7 @@
        "value_types": [
         "String"
        ],
-       "presence": "always",
+       "presence": "optional",
        "witness": "gen:cluster-boundary/cluster-boundary.ghz"
       },
       {

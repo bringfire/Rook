@@ -1,0 +1,421 @@
+{
+  "session": "rhino-19024",
+  "port": 51996,
+  "fixtureA": {
+    "preObjectCount": 14,
+    "postObjectCount": 14,
+    "preWireCount": 4,
+    "postWireCount": 4,
+    "preMultiWiresTargetAdd": [
+      {
+        "sourceParamId": "e5881fb8-0e1b-4fc2-aeb1-1fa29bf041de",
+        "targetParamId": "234cfa69-66e5-4db2-8cc9-74e322dea44a"
+      },
+      {
+        "sourceParamId": "b3fb13b7-939f-4777-8b77-e9e5848d7f0b",
+        "targetParamId": "234cfa69-66e5-4db2-8cc9-74e322dea44a"
+      }
+    ],
+    "postMultiWiresTargetAdd": [
+      {
+        "sourceParamId": "e5881fb8-0e1b-4fc2-aeb1-1fa29bf041de",
+        "targetParamId": "234cfa69-66e5-4db2-8cc9-74e322dea44a"
+      },
+      {
+        "sourceParamId": "b3fb13b7-939f-4777-8b77-e9e5848d7f0b",
+        "targetParamId": "234cfa69-66e5-4db2-8cc9-74e322dea44a"
+      }
+    ],
+    "addObjPost": {
+      "instanceId": "82ae640e-02cd-4325-bf78-846b99127f41",
+      "ioId": "00000000-a9e2-4ef6-a4d8-a8f87f93757f",
+      "pluginId": "00000000-745e-4e2f-ac1b-8aa179bb0973",
+      "pluginVersion": "9.1.26315.13001",
+      "typeName": "MathsComponents.Operators.Addition",
+      "userName": "",
+      "nomenName": "Addition",
+      "displayName": "",
+      "phase": "Expired",
+      "enabled": true,
+      "previewVisible": true,
+      "inputs": [
+        {
+          "index": 0,
+          "paramId": "234cfa69-66e5-4db2-8cc9-74e322dea44a",
+          "userName": "",
+          "name": "Value A",
+          "access": "Tree",
+          "phase": "Expired",
+          "modifiers": {
+            "graft": false,
+            "flatten": true,
+            "simplify": false,
+            "reverse": false,
+            "removeNulls": false,
+            "removeEmptyTwigs": false,
+            "removeInvalidItems": false,
+            "sort": false,
+            "expressionEnabled": true,
+            "expressionText": "x * 2"
+          }
+        },
+        {
+          "index": 1,
+          "paramId": "861d9da3-5320-49a0-b297-d541ed5f31dc",
+          "userName": "",
+          "name": "Value B",
+          "access": "Tree",
+          "phase": "Expired",
+          "modifiers": {
+            "graft": false,
+            "flatten": false,
+            "simplify": false,
+            "reverse": true,
+            "removeNulls": false,
+            "removeEmptyTwigs": false,
+            "removeInvalidItems": false,
+            "sort": false,
+            "expressionEnabled": true
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "index": 0,
+          "paramId": "e46339f1-26f9-4c4a-9634-4c99d853b586",
+          "userName": "Sm",
+          "name": "Sum",
+          "access": "Tree",
+          "phase": "Expired",
+          "modifiers": {
+            "graft": true,
+            "flatten": false,
+            "simplify": true,
+            "reverse": false,
+            "removeNulls": false,
+            "removeEmptyTwigs": false,
+            "removeInvalidItems": false,
+            "sort": false,
+            "expressionEnabled": true
+          }
+        }
+      ]
+    },
+    "groupPost": [
+      {
+        "groupId": "8a660c62-b41d-4c8e-9f0f-0f4d3407e0ac",
+        "instanceId": "8a660c62-b41d-4c8e-9f0f-0f4d3407e0ac",
+        "name": "ProbeGroup",
+        "userName": "ProbeGroup",
+        "colour": "Red",
+        "memberIds": [
+          "e5881fb8-0e1b-4fc2-aeb1-1fa29bf041de",
+          "b3fb13b7-939f-4777-8b77-e9e5848d7f0b"
+        ]
+      }
+    ]
+  },
+  "fixtureB": {
+    "sdkLines": [
+      "CLUSTER_TYPE=Grasshopper2.Components.Standard.Cluster",
+      "CLUSTER_METHODS=CanCreateParameter,DoCreateParameter,EditInnerDocument,Expire,ExpireDueToPin,Explode,GetCreationInfo,GetHashCode,SetCreationInfo,add_Expired,get_InnerDocument,remove_Expired,set_InnerDocument",
+      "DOC_METHODS=AddDependency,CanCreateChain,CanCreateCluster,ChainObjects,ChainSelection,ClusterObjects,ClusterSelection,CopySelection,CutSelection,DeleteObjectData,DeleteObjects,DeleteSelection,DeleteSelectionData,DeselectAll,DisableObjects,DisableSelected,DropObject,DropSnippet,EnableObjects,EnableSelected,Equals,GetHashCode,GetType,GroupObjects,GroupSelection,GrowSelection,HideObjects,HideSelected,HideSelectedInputs,HideSelectedOutputs,InvertSelection,IsolateObject,MakeRoom,MigrateObjects,MoveSelection,PasteFromClipboard,PasteGrasshopper1XmlFromClipboard,RestorePlaceholders,SelectAll,SetColourOverrideObjects,SetColourOverrideSelected,ShiftSelection,ShowDependencyGraph,ShowObjects,ShowSelected,ShowSelectedInputs,ShowSelectedOutputs,SplitWire,ToString,ToggleDisplayObjects,ToggleDisplaySelected",
+      "CTOR_SIGS=['Void .ctor()', 'Void .ctor(Grasshopper2.Doc.IDocumentObject[], System.Guid[][] ByRef, System.Guid[][] ByRef)', 'Void .ctor(GrasshopperIO.IReader)']",
+      "INNER_DOC=dd6bae92-dd46-4793-a6d7-c6fca57ee910",
+      "INNER_HASH=NONE",
+      "C1_PROPDUMP=Activity=Enabled | Attributes=Grasshopper2.Components.Standard.ClusterAttributes | BakeCapable=False | ChildrenObjects=Grasshopper2.Components.Component+<get_ChildrenObjects>d__16 | Connectivity=Grasshopper2.Doc.ObjectConnectivity | ConnectivityComplete=Grasshopper2.Doc.ObjectConnectivity | CustomValues=Grasshopper2.Doc.KeyedValues | Display=Visible | DisplayCapable=True | DisplayName=DoubleAdd | DisplayStyle=Viewport | Document=unnamed* | EntangledClusters=Grasshopper2.Components.Standard.Cluster+<get_EntangledClusters>d__35 | EntireFamily=Grasshopper2.Doc.DocumentObject+<get_EntireFamily>d__152 | FoundingObject=Grasshopper2.Components.Standard.Cluster | Icon=Grasshopper2.UI.Icon.Vector.VectorIcon | IconMode=Application | InnerDocument=unnamed*/cluster | InstanceId=64ad6137-ff59-4b74-829c-c560dfd8def2 | LoopSolution=False | Nomen=Params.Util.Cluster\u2093 | Obsolete=False | Parameters=Grasshopper2.Components.ComponentParameters | Phase=Completed | Pins=Grasshopper2.Parameters.Pins | ProgressPercentage=100 | RelayMessages=False | Relevance=Primary | Selected=False | Selection=Unselected | SiblingObjects=Grasshopper2.Doc.DocumentObject+<get_SiblingObjects>d__148 | State=State(#7, Completed) | SupportsVariableParameters=False | Threading=SingleThreaded | UserName=DoubleAdd",
+      "IN_PORT=0|b7e64107-91b8-024b-033b-864270cc41c2|Number|None|Grasshopper2.Parameters.Standard.NumberParameter",
+      "C1_IN0_PROPDUMP=Access=Tree | AccessVariability=None | Activity=Enabled | Attributes=Grasshopper2.Doc.Attributes.InputParameterAttributes | ChildrenObjects=Grasshopper2.Doc.DocumentObject+<get_ChildrenObjects>d__150 | Connectivity=Grasshopper2.Doc.ObjectConnectivity | CustomValues=Grasshopper2.Doc.KeyedValues | Display=Visible | DisplayCapable=False | DisplayName=InnerNum | DisplayStyle=Viewport | Document=unnamed* | EntireFamily=Grasshopper2.Doc.DocumentObject+<get_EntireFamily>d__152 | ExpressionEnabled=True | FallbackName=InnerNum | FoundingObject=Grasshopper2.Components.Standard.Cluster | Icon=Grasshopper2.UI.Icon.Vector.VectorIcon | Inputs=Grasshopper2.Parameters.Connections | InstanceId=b7e64107-91b8-024b-033b-864270cc41c2 | Kind=Input | ModifierIcons=Grasshopper2.Parameters.ModifierIcons | Modifiers=Grasshopper2.Data.Modifiers | Nomen=Params.Numeric.Number\u2081 | Obsolete=False | Outputs=Grasshopper2.Parameters.Connections | ParentObject=Grasshopper2.Components.Standard.Cluster | PersistentData=Empty tree | PersistentDataWeak=Empty tree | Phase=Completed | Presets=Grasshopper2.Parameters.Presets`1[System.Double] | PresetsWeak=Grasshopper2.Parameters.Presets`1[System.Double] | ProgressPercentage=100 | Relevance=Primary | Requirement=MayBeMissing | Selected=False | Selection=Unselected | SiblingObjects=Grasshopper2.Doc.DocumentObject+<get_SiblingObjects>d__148 | State=State(#7, Completed) | TypeAssistant=Grasshopper2.Types.Assistants.DoubleTypeAssistant | TypeAssistantWeak=Grasshopper2.Types.Assistants.DoubleTypeAssistant | TypeFlavour=Struct",
+      "OUT_PORT=0|42f4e1bd-1c05-022e-2ef8-d3aa97f2c6ff|Sum|None|Grasshopper2.Parameters.Standard.GenericParameter",
+      "C1_OUT0_PROPDUMP=Access=Tree | AccessVariability=None | Activity=Enabled | Attributes=Grasshopper2.Doc.Attributes.OutputParameterAttributes | ChildrenObjects=Grasshopper2.Doc.DocumentObject+<get_ChildrenObjects>d__150 | Connectivity=Grasshopper2.Doc.ObjectConnectivity | CustomValues=Grasshopper2.Doc.KeyedValues | Display=Visible | DisplayCache=Grasshopper2.Display.EmptyDisplayCache | DisplayCapable=True | DisplayName=Sm | DisplayStyle=Viewport | Document=unnamed* | EntireFamily=Grasshopper2.Doc.DocumentObject+<get_EntireFamily>d__152 | ExpressionEnabled=True | FallbackName=Sm | FoundingObject=Grasshopper2.Components.Standard.Cluster | Icon=Grasshopper2.UI.Icon.Vector.VectorIcon | Inputs=Grasshopper2.Parameters.Connections | InstanceId=42f4e1bd-1c05-022e-2ef8-d3aa97f2c6ff | Kind=Output | ModifierIcons=Grasshopper2.Parameters.ModifierIcons | Modifiers=Grasshopper2.Data.Modifiers | Nomen=Params.Data.Sum\u00abGeneric\u00bb\u2083 | Obsolete=False | Outputs=Grasshopper2.Parameters.Connections | ParentObject=Grasshopper2.Components.Standard.Cluster | PersistentDataWeak=Empty tree | Phase=Completed | ProgressPercentage=100 | Relevance=Primary | Requirement=MustExist | Selected=False | Selection=Unselected | SiblingObjects=Grasshopper2.Doc.DocumentObject+<get_SiblingObjects>d__148 | State=State(#7, Completed) | TypeFlavour=Unset",
+      "INNER_LIVE=e4c7594f-881c-40bf-89d4-60a459a65550|Grasshopper2.Parameters.Standard.NumberParameter|InnerNum",
+      "INNER_OBJ_e4c7594f_PROPDUMP=Access=Tree | AccessVariability=None | Activity=Enabled | Attributes=Grasshopper2.Doc.Attributes.FloatingParameterAttributes | ChildrenObjects=Grasshopper2.Doc.DocumentObject+<get_ChildrenObjects>d__150 | Connectivity=Grasshopper2.Doc.ObjectConnectivity | CustomValues=Grasshopper2.Doc.KeyedValues | Display=Visible | DisplayCapable=False | DisplayName=InnerNum | DisplayStyle=Viewport | Document=unnamed*/cluster | EntireFamily=Grasshopper2.Doc.DocumentObject+<get_EntireFamily>d__152 | ExpressionEnabled=True | FoundingObject=Grasshopper2.Parameters.Standard.NumberParameter | Hint=0.00 | Icon=Grasshopper2.UI.Icon.Vector.VectorIcon | Inputs=Grasshopper2.Parameters.Connections | InstanceId=e4c7594f-881c-40bf-89d4-60a459a65550 | Kind=Floating | ModifierIcons=Grasshopper2.Parameters.ModifierIcons | Modifiers=Grasshopper2.Data.Modifiers | Obsolete=False | Outputs=Grasshopper2.Parameters.Connections | PersistentData=Empty tree | PersistentDataWeak=Empty tree | Phase=Completed | Presets=Grasshopper2.Parameters.Presets`1[System.Double] | PresetsWeak=Grasshopper2.Parameters.Presets`1[System.Double] | ProgressPercentage=100 | Relevance=Primary | Requirement=MustExist | Selected=False | Selection=Unselected | SiblingObjects=Grasshopper2.Doc.DocumentObject+<get_SiblingObjects>d__148 | State=State(#8, Completed) | TypeAssistant=Grasshopper2.Types.Assistants.DoubleTypeAssistant | TypeAssistantWeak=Grasshopper2.Types.Assistants.DoubleTypeAssistant | TypeFlavour=Unset | UserName=InnerNum",
+      "INNER_LIVE=31d99282-b49f-4f45-a97c-ceca12f9a6dc|MathsComponents.Operators.Addition|",
+      "INNER_OBJ_31d99282_PROPDUMP=Activity=Enabled | Attributes=Grasshopper2.Doc.Attributes.ComponentAttributes | BakeCapable=False | ChildrenObjects=Grasshopper2.Components.Component+<get_ChildrenObjects>d__16 | Connectivity=Grasshopper2.Doc.ObjectConnectivity | ConnectivityComplete=Grasshopper2.Doc.ObjectConnectivity | CustomValues=Grasshopper2.Doc.KeyedValues | Display=Visible | DisplayCapable=True | DisplayName= | DisplayStyle=Viewport | Document=unnamed*/cluster | EntireFamily=Grasshopper2.Doc.DocumentObject+<get_EntireFamily>d__152 | FoundingObject=MathsComponents.Operators.Addition | Icon=Grasshopper2.UI.Icon.Vector.VectorIcon | IconMode=Application | InstanceId=31d99282-b49f-4f45-a97c-ceca12f9a6dc | Obsolete=False | Parameters=Grasshopper2.Components.ComponentParameters | Phase=Completed | ProgressPercentage=100 | Relevance=Primary | Selected=False | Selection=Unselected | SiblingObjects=Grasshopper2.Doc.DocumentObject+<get_SiblingObjects>d__148 | State=State(#8, Completed) | SupportsVariableParameters=True | Threading=MultiThreaded | UserName=",
+      "INNER_LIVE=d34b2030-6ee1-493f-81a7-4322af149f30|Grasshopper2.Parameters.Special.Listen|Name",
+      "INNER_OBJ_d34b2030_PROPDUMP=Access=Tree | AccessVariability=None | Activity=Enabled | Attributes=Grasshopper2.Parameters.Special.ListenAttributes | ChildrenObjects=Grasshopper2.Doc.DocumentObject+<get_ChildrenObjects>d__150 | ClusterIndex=False | ClusterInput=True | Connectivity=Grasshopper2.Doc.ObjectConnectivity | CustomValues=Grasshopper2.Doc.KeyedValues | DependencyIndex=Local | Display=Visible | DisplayCache=Grasshopper2.Display.EmptyDisplayCache | DisplayCapable=True | DisplayName=Cluster:In | DisplayStyle=Viewport | Document=unnamed*/cluster | EntireFamily=Grasshopper2.Doc.DocumentObject+<get_EntireFamily>d__152 | ExpressionEnabled=True | FoundingObject=Grasshopper2.Parameters.Special.Listen | Icon=Grasshopper2.UI.Icon.Vector.VectorIcon | Inputs=Grasshopper2.Parameters.Connections | InstanceId=d34b2030-6ee1-493f-81a7-4322af149f30 | Kind=Floating | ModifierIcons=Grasshopper2.Parameters.ModifierIcons | Modifiers=Grasshopper2.Data.Modifiers | Nomen=Params.Util.Listen\u2083 | Obsolete=False | Outputs=Grasshopper2.Parameters.Connections | PersistentDataWeak=Empty tree | Phase=Completed | ProgressPercentage=100 | Relevance=Primary | Requirement=MayBeMissing | Selected=False | Selection=Unselected | ShoutId=00000000-0000-0000-0000-000000000000 | SiblingObjects=Grasshopper2.Doc.DocumentObject+<get_SiblingObjects>d__148 | State=State(#7, Completed) | TypeFlavour=Unset | UserName=Name",
+      "INNER_LIVE=2659808a-e35c-495a-ac64-16ca482a180d|Grasshopper2.Parameters.Special.Shout|Name",
+      "INNER_OBJ_2659808a_PROPDUMP=Access=Tree | AccessVariability=None | Activity=Enabled | Attributes=Grasshopper2.Parameters.Special.ShoutAttributes | ChildrenObjects=Grasshopper2.Doc.DocumentObject+<get_ChildrenObjects>d__150 | ClusterOutput=True | Connectivity=Grasshopper2.Doc.ObjectConnectivity | CustomValues=Grasshopper2.Doc.KeyedValues | Display=Visible | DisplayCapable=False | DisplayName=Cluster:Out | DisplayStyle=Viewport | Document=unnamed*/cluster | EntireFamily=Grasshopper2.Doc.DocumentObject+<get_EntireFamily>d__152 | ExpressionEnabled=True | FoundingObject=Grasshopper2.Parameters.Special.Shout | Icon=Grasshopper2.UI.Icon.Vector.VectorIcon | Inputs=Grasshopper2.Parameters.Connections | InstanceId=2659808a-e35c-495a-ac64-16ca482a180d | Kind=Floating | ModifierIcons=Grasshopper2.Parameters.ModifierIcons | Modifiers=Grasshopper2.Data.Modifiers | Nomen=Params.Util.Shout\u2082 | Obsolete=False | Outputs=Grasshopper2.Parameters.Connections | PersistentDataWeak=Empty tree | Phase=Completed | ProgressPercentage=100 | Relevance=Primary | Requirement=MayBeMissing | Selected=False | Selection=Unselected | SiblingObjects=Grasshopper2.Doc.DocumentObject+<get_SiblingObjects>d__148 | State=State(#8, Completed) | StreamBackup=True | StreamData=False | TypeFlavour=Unset | UserName=Name",
+      "TRY_FAIL_CopyPaste=TypeError: property is read-only",
+      "DUPE_MODE=Cluster()+InnerDocument",
+      "C2_ID=357c84a8-ccb0-458d-8721-a6ae7b4f2dca",
+      "C2_INNER_DOC=dd6bae92-dd46-4793-a6d7-c6fca57ee910|SAME_OBJ=False|SAME_ID=True",
+      "C1_ENTANGLED=64ad6137-ff59-4b74-829c-c560dfd8def2,357c84a8-ccb0-458d-8721-a6ae7b4f2dca",
+      "C2_IN_PORTS=e637a498-a251-0cb2-0686-e58cd45bb2fa",
+      "C2_OUT_PORTS=13250422-2fec-0cd7-2b45-b064336535c7",
+      "C2_IN0_PROPDUMP=Access=Tree | AccessVariability=None | Activity=Enabled | Attributes=Grasshopper2.Doc.Attributes.InputParameterAttributes | ChildrenObjects=Grasshopper2.Doc.DocumentObject+<get_ChildrenObjects>d__150 | Connectivity=Grasshopper2.Doc.ObjectConnectivity | CustomValues=Grasshopper2.Doc.KeyedValues | Display=Visible | DisplayCapable=False | DisplayName=InnerNum | DisplayStyle=Viewport | Document=unnamed* | EntireFamily=Grasshopper2.Doc.DocumentObject+<get_EntireFamily>d__152 | ExpressionEnabled=True | FallbackName=InnerNum | FoundingObject=Grasshopper2.Components.Standard.Cluster | Icon=Grasshopper2.UI.Icon.Vector.VectorIcon | Inputs=Grasshopper2.Parameters.Connections | InstanceId=e637a498-a251-0cb2-0686-e58cd45bb2fa | Kind=Input | ModifierIcons=Grasshopper2.Parameters.ModifierIcons | Modifiers=Grasshopper2.Data.Modifiers | Nomen=Params.Numeric.Number\u2081 | Obsolete=False | Outputs=Grasshopper2.Parameters.Connections | ParentObject=Grasshopper2.Components.Standard.Cluster | PersistentData=Empty tree | PersistentDataWeak=Empty tree | Phase=Expired | Presets=Grasshopper2.Parameters.Presets`1[System.Double] | PresetsWeak=Grasshopper2.Parameters.Presets`1[System.Double] | ProgressPercentage=0 | Relevance=Primary | Requirement=MayBeMissing | Selected=False | Selection=Unselected | SiblingObjects=Grasshopper2.Doc.DocumentObject+<get_SiblingObjects>d__148 | State=State(None, Expired) | TypeAssistant=Grasshopper2.Types.Assistants.DoubleTypeAssistant | TypeAssistantWeak=Grasshopper2.Types.Assistants.DoubleTypeAssistant | TypeFlavour=Struct",
+      "C2_OUT0_PROPDUMP=Access=Tree | AccessVariability=None | Activity=Enabled | Attributes=Grasshopper2.Doc.Attributes.OutputParameterAttributes | ChildrenObjects=Grasshopper2.Doc.DocumentObject+<get_ChildrenObjects>d__150 | Connectivity=Grasshopper2.Doc.ObjectConnectivity | CustomValues=Grasshopper2.Doc.KeyedValues | Display=Visible | DisplayCapable=True | DisplayName=Sm | DisplayStyle=Viewport | Document=unnamed* | EntireFamily=Grasshopper2.Doc.DocumentObject+<get_EntireFamily>d__152 | ExpressionEnabled=True | FallbackName=Sm | FoundingObject=Grasshopper2.Components.Standard.Cluster | Icon=Grasshopper2.UI.Icon.Vector.VectorIcon | Inputs=Grasshopper2.Parameters.Connections | InstanceId=13250422-2fec-0cd7-2b45-b064336535c7 | Kind=Output | ModifierIcons=Grasshopper2.Parameters.ModifierIcons | Modifiers=Grasshopper2.Data.Modifiers | Nomen=Params.Data.Sum\u00abGeneric\u00bb\u2083 | Obsolete=False | Outputs=Grasshopper2.Parameters.Connections | ParentObject=Grasshopper2.Components.Standard.Cluster | PersistentDataWeak=Empty tree | Phase=Expired | ProgressPercentage=0 | Relevance=Primary | Requirement=MustExist | Selected=False | Selection=Unselected | SiblingObjects=Grasshopper2.Doc.DocumentObject+<get_SiblingObjects>d__148 | State=State(None, Expired) | TypeFlavour=Unset"
+    ],
+    "reopenLines": [
+      "REOPEN_SAME_INNER_OBJ=False|SAME_ID=False",
+      "REOPEN_C1_ENTANGLED=64ad6137-ff59-4b74-829c-c560dfd8def2,357c84a8-ccb0-458d-8721-a6ae7b4f2dca",
+      "REOPEN_C1_INNER_ID=8610f3e9-f052-4af1-b62f-9f84f3f4d1d4|HASH=NONE",
+      "REOPEN_C2_INNER_ID=7c3eaba6-59d4-42d1-b51d-c00cb2dc3cab|HASH=NONE",
+      "REOPEN_C1_IN_PORTS=b7e64107-91b8-024b-033b-864270cc41c2",
+      "REOPEN_C1_OUT_PORTS=42f4e1bd-1c05-022e-2ef8-d3aa97f2c6ff",
+      "REOPEN_C2_IN_PORTS=e637a498-a251-0cb2-0686-e58cd45bb2fa",
+      "REOPEN_C2_OUT_PORTS=13250422-2fec-0cd7-2b45-b064336535c7",
+      "INNER_OBJ=e4c7594f-881c-40bf-89d4-60a459a65550|Grasshopper2.Parameters.Standard.NumberParameter|InnerNum",
+      "INNER_OBJ=31d99282-b49f-4f45-a97c-ceca12f9a6dc|MathsComponents.Operators.Addition|",
+      "INNER_OBJ=d34b2030-6ee1-493f-81a7-4322af149f30|Grasshopper2.Parameters.Special.Listen|Name",
+      "INNER_OBJ=2659808a-e35c-495a-ac64-16ca482a180d|Grasshopper2.Parameters.Special.Shout|Name"
+    ],
+    "inspect": {
+      "archive": {
+        "entries": [
+          {
+            "kind": "other",
+            "name": "version",
+            "sha256": "70f6650005f4b3b3e8c4cfb42be93a323be44ae455588770681f06da7fd7792c",
+            "uncompressed": 25
+          },
+          {
+            "kind": "node",
+            "name": "Document.root",
+            "sha256": "052e99b3ef21cb701fa7361f10cca384a0c00e23382fcd3361d14803be27fb84",
+            "uncompressed": 30678
+          },
+          {
+            "kind": "node",
+            "name": "Requirements.root",
+            "sha256": "7c1f4acd1f8c279094467094f4d086172372e92306967dfc5699a465b3766bce",
+            "uncompressed": 232
+          },
+          {
+            "kind": "other",
+            "name": "canvas.png",
+            "sha256": "8b60a430f039779be5732a9b9fe7e2774fe625a1a74841ee9516f1a6c6d0dcdd",
+            "uncompressed": 11968
+          }
+        ],
+        "format_version": 2,
+        "sha256": "ddf94ae05597265ab2c334511c1585f9e18f3eb635e8aca0b956ef1589109f63",
+        "size": 17615,
+        "version_entry_hex": "02000000006b7aa403004038475cffdb08d038aee71756df08"
+      },
+      "declared": [
+        {
+          "doc": "",
+          "index": 2,
+          "kind": "cluster",
+          "type_id": "00000000-5b8c-4ffa-b0d9-38e86ca1f51d"
+        },
+        {
+          "doc": "",
+          "index": 3,
+          "kind": "cluster",
+          "type_id": "00000000-5b8c-4ffa-b0d9-38e86ca1f51d"
+        },
+        {
+          "active_slot": -1,
+          "cluster_boundary": 1,
+          "doc": "/2",
+          "fallback_name": null,
+          "index": 2,
+          "kind": "listen",
+          "slots": [],
+          "type_id": "00000000-0400-48a6-95da-69f309009e06",
+          "user_name": "Name"
+        },
+        {
+          "cluster_boundary": 2,
+          "doc": "/2",
+          "fallback_name": null,
+          "index": 3,
+          "kind": "shout",
+          "stream_backup": null,
+          "stream_data": null,
+          "stream_path": null,
+          "type_id": "00000000-0f71-4e41-9379-bbc5c94e3bfb",
+          "user_name": "Name"
+        }
+      ],
+      "documents": [
+        {
+          "doc": "",
+          "objects": 6,
+          "references": 1
+        },
+        {
+          "doc": "/2",
+          "objects": 4,
+          "references": 2
+        }
+      ],
+      "limits_revision": "2",
+      "manifests": {
+        "agree": null,
+        "both_present": false,
+        "plugins_txt": null,
+        "requirements": [
+          {
+            "core": true,
+            "id": "00000000-390c-4df5-8778-eca7227dc7cb",
+            "name": "Grasshopper",
+            "objects": [
+              "00000000-1b2e-45d0-b808-a7806c466338",
+              "00000000-5b8c-4ffa-b0d9-38e86ca1f51d",
+              "00000000-984c-4141-ab95-3491434e7569"
+            ],
+            "version": "9.1.26315.13001"
+          }
+        ]
+      },
+      "objects": [
+        {
+          "doc": "",
+          "examined": false,
+          "index": 0,
+          "inner": null,
+          "instance_id": "cedc611f-3f3c-4756-bce8-c70e7c91c119",
+          "type_id": "00000000-984c-4141-ab95-3491434e7569"
+        },
+        {
+          "doc": "",
+          "examined": false,
+          "index": 1,
+          "inner": null,
+          "instance_id": "88a6c6ca-287d-4219-8e97-0ffca4f51482",
+          "type_id": "00000000-1b2e-45d0-b808-a7806c466338"
+        },
+        {
+          "doc": "",
+          "examined": true,
+          "index": 2,
+          "inner": {
+            "doc": "/2",
+            "stored": true
+          },
+          "instance_id": "64ad6137-ff59-4b74-829c-c560dfd8def2",
+          "type_id": "00000000-5b8c-4ffa-b0d9-38e86ca1f51d"
+        },
+        {
+          "doc": "",
+          "examined": true,
+          "index": 3,
+          "inner": {
+            "doc": "/2",
+            "stored": false
+          },
+          "instance_id": "357c84a8-ccb0-458d-8721-a6ae7b4f2dca",
+          "type_id": "00000000-5b8c-4ffa-b0d9-38e86ca1f51d"
+        },
+        {
+          "doc": "",
+          "examined": false,
+          "index": 4,
+          "inner": null,
+          "instance_id": "3388dc05-bb4d-4231-a68d-63c01e410f1a",
+          "type_id": "00000000-984c-4141-ab95-3491434e7569"
+        },
+        {
+          "doc": "",
+          "examined": false,
+          "index": 5,
+          "inner": null,
+          "instance_id": "55a13b79-bc21-4cfa-8b6e-5ff19a70efa3",
+          "type_id": "00000000-1b2e-45d0-b808-a7806c466338"
+        },
+        {
+          "doc": "/2",
+          "examined": false,
+          "index": 0,
+          "inner": null,
+          "instance_id": "e4c7594f-881c-40bf-89d4-60a459a65550",
+          "type_id": "00000000-46cc-48d0-8f88-b9b346dc3f5d"
+        },
+        {
+          "doc": "/2",
+          "examined": false,
+          "index": 1,
+          "inner": null,
+          "instance_id": "31d99282-b49f-4f45-a97c-ceca12f9a6dc",
+          "type_id": "00000000-a9e2-4ef6-a4d8-a8f87f93757f"
+        },
+        {
+          "doc": "/2",
+          "examined": true,
+          "index": 2,
+          "inner": null,
+          "instance_id": "d34b2030-6ee1-493f-81a7-4322af149f30",
+          "type_id": "00000000-0400-48a6-95da-69f309009e06"
+        },
+        {
+          "doc": "/2",
+          "examined": true,
+          "index": 3,
+          "inner": null,
+          "instance_id": "2659808a-e35c-495a-ac64-16ca482a180d",
+          "type_id": "00000000-0f71-4e41-9379-bbc5c94e3bfb"
+        }
+      ],
+      "persistent_data": [
+        {
+          "doc": "",
+          "index": 0,
+          "path": "obj/PersistentData",
+          "tree_types": [
+            "System.Double, System.Private.CoreLib, Version=10.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e"
+          ],
+          "twig_types": [
+            "System.Double, System.Private.CoreLib, Version=10.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e"
+          ]
+        },
+        {
+          "doc": "",
+          "index": 4,
+          "path": "obj/PersistentData",
+          "tree_types": [
+            "System.Double, System.Private.CoreLib, Version=10.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e"
+          ],
+          "twig_types": [
+            "System.Double, System.Private.CoreLib, Version=10.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e"
+          ]
+        }
+      ],
+      "schema": "rook.gh2.inspection/2",
+      "table_revision": "5",
+      "unexamined": [
+        {
+          "count": 2,
+          "type_id": "00000000-1b2e-45d0-b808-a7806c466338"
+        },
+        {
+          "count": 1,
+          "type_id": "00000000-46cc-48d0-8f88-b9b346dc3f5d"
+        },
+        {
+          "count": 2,
+          "type_id": "00000000-984c-4141-ab95-3491434e7569"
+        },
+        {
+          "count": 1,
+          "type_id": "00000000-a9e2-4ef6-a4d8-a8f87f93757f"
+        }
+      ],
+      "work": {
+        "expanded": {
+          "bytes": 37699,
+          "documents": 3,
+          "elements": 4247,
+          "items": 1082,
+          "nodes": 254,
+          "objects": 14
+        },
+        "stored": {
+          "bytes": 30910,
+          "documents": 2,
+          "elements": 4203,
+          "items": 868,
+          "nodes": 202,
+          "objects": 10
+        }
+      }
+    }
+  },
+  "stampGeomProbe": [
+    "JSON_HASHES|same=True|moved_diff=True|h1=5d306b87ca6762cd",
+    "STAMP_UNDO|set=True|commit=False|got={\"v\": 1, \"doc\": \"d\", \"ver\": \"v\", \"exec\": \"e\", \"aid\": \"a\"}|undo=False|undone_gone=True|redo=False|redone_match=True"
+  ],
+  "ALL_PASSED": true
+}
