@@ -497,7 +497,7 @@ function Invoke-ManagedBuild {
     param([switch]$CompanionOnly)
 
     # Release's existing MSBuild target must not deploy before our admission checks.
-    $buildOptions = if ($CompanionOnly) { @('--no-restore', '-p:RhinoPluginDir=') } else { @('-p:RhinoPluginDir=__skip__') }
+    [string[]]$buildOptions = if ($CompanionOnly) { @('--no-restore', '-p:RhinoPluginDir=') } else { @('-p:RhinoPluginDir=__skip__') }
     & dotnet build (Join-Path $RepoRoot 'src\Rook\Rook.csproj') -c $Configuration @buildOptions
     if ($LASTEXITCODE -ne 0) {
         throw "Managed build failed."

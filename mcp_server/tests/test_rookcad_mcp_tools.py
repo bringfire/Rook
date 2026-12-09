@@ -300,10 +300,11 @@ async def test_mutating_cad_decode_or_json_errors_return_indeterminate_not_retry
     def handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(**response_kwargs)
 
+    real_native_client = bridge.native_client
     monkeypatch.setattr(
         bridge,
         "native_client",
-        lambda **kwargs: httpx.AsyncClient(transport=httpx.MockTransport(handler), **kwargs),
+        lambda **kwargs: real_native_client(transport=httpx.MockTransport(handler), **kwargs),
     )
     monkeypatch.setattr(
         bridge,
