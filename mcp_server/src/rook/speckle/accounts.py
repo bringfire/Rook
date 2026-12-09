@@ -36,10 +36,11 @@ class SpeckleAccount:
     source: str
     token: str = field(repr=False)
     principal_key: str
+    migrated_from_origin: str | None = None
 
     def to_public_dict(self) -> dict[str, Any]:
         """Serialize non-secret account metadata (never emits token or tokenPreview)."""
-        return {
+        out: dict[str, Any] = {
             "canonicalOrigin": self.canonical_origin,
             "userId": self.user_id,
             "email": self.email,
@@ -47,8 +48,12 @@ class SpeckleAccount:
             "isDefault": self.is_default,
             "source": self.source,
             "principalKey": self.principal_key,
+            "identityState": "resolved" if self.user_id else "unresolved_until_probe",
             "hasToken": bool(self.token),
         }
+        if self.migrated_from_origin:
+            out["migratedFromOrigin"] = self.migrated_from_origin
+        return out
 
 
 def is_panel_locked(env: Mapping[str, str] | None = None) -> bool:
@@ -58,11 +63,25 @@ def is_panel_locked(env: Mapping[str, str] | None = None) -> bool:
 
 
 def resolve_speckle_userdata_dir(env: Mapping[str, str] | None = None) -> Path:
-    """Locate Speckle's local user-data directory, honoring SPECKLE_USERDATA_PATH."""
+    """Locate Speckle's local user-data directory.
+
+    Matches `speckle_path_provider.py` (`SPECKLE_USERDATA_PATH/Speckle`) when not
+    in `panel_locked` mode (with direct-dir fallback only if `Accounts.db` or `Accounts/`
+    sits directly inside `SPECKLE_USERDATA_PATH` and `Speckle/` does not exist).
+    Under `panel_locked`, `SPECKLE_USERDATA_PATH` from `.env`/env is ignored.
+    """
     env_map = env if env is not None else os.environ
-    override = env_map.get("SPECKLE_USERDATA_PATH", "").strip()
-    if override:
-        return Path(override).expanduser()
+    if not is_panel_locked(env_map):
+        override = env_map.get("SPECKLE_USERDATA_PATH", "").strip()
+        if override:
+            base = Path(override).expanduser()
+            speckle_child = base / "Speckle"
+            if speckle_child.exists():
+                return speckle_child
+            if (base / "Accounts.db").exists() or (base / "Accounts").is_dir():
+                return base
+            return speckle_child
+
     appdata = env_map.get("APPDATA", "").strip()
     if appdata:
         return Path(appdata) / "Speckle"
@@ -100,6 +119,23 @@ def _parse_account_record(
     except OriginError as exc:
         return None, f"{source}: invalid server URL ({exc})"
 
+    migrated_from_origin: str | None = None
+    migration = server_info.get("migration")
+    if isinstance(migration, Mapping):
+        moved_from = migration.get("movedFrom")
+        if isinstance(moved_from, str) and moved_from.strip():
+            try:
+                migrated_from_origin = normalize_origin(moved_from, env=env)
+            except OriginError:
+                migrated_from_origin = None
+        moved_to = migration.get("movedTo")
+        if isinstance(moved_to, str) and moved_to.strip():
+            try:
+                migrated_from_origin = migrated_from_origin or origin
+                origin = normalize_origin(moved_to, env=env)
+            except OriginError:
+                pass
+
     uid = user_id.strip()
     email = str(user_info.get("email") or "").strip()
     name = str(user_info.get("name") or "").strip()
@@ -114,6 +150,7 @@ def _parse_account_record(
             source=source,
             token=token.strip(),
             principal_key=compute_principal_key(origin, uid),
+            migrated_from_origin=migrated_from_origin,
         ),
         None,
     )
@@ -205,13 +242,16 @@ def resolve_accounts(
     env_user_email: str = "",
     env_user_name: str = "",
 ) -> dict[str, Any]:
-    """Resolve available Speckle accounts enforcing panel_locked credential policy."""
+    """Resolve available Speckle accounts enforcing panel_locked credential & path policy."""
     env_map = env if env is not None else os.environ
     panel_locked = is_panel_locked(env_map)
     desktop_accounts, warnings = load_desktop_accounts(userdata_dir, env=env_map)
 
     accounts: list[SpeckleAccount] = []
     env_override_ignored = False
+    userdata_override_ignored = bool(
+        panel_locked and env_map.get("SPECKLE_USERDATA_PATH", "").strip()
+    )
     raw_env_server = env_map.get("ROOK_SPECKLE_SERVER", "").strip()
     raw_env_token = env_map.get("ROOK_SPECKLE_TOKEN", "").strip()
 
@@ -243,6 +283,7 @@ def resolve_accounts(
         "warnings": warnings,
         "panelLocked": panel_locked,
         "envOverrideIgnored": env_override_ignored,
+        "userdataOverrideIgnored": userdata_override_ignored,
         "supportedSchemas": list(SUPPORTED_ACCOUNT_SCHEMAS),
     }
 
@@ -265,7 +306,11 @@ def select_account(
     candidates = list(accounts)
     if server:
         target_origin = normalize_origin(server, env=env)
-        candidates = [a for a in candidates if a.canonical_origin == target_origin]
+        candidates = [
+            a
+            for a in candidates
+            if a.canonical_origin == target_origin or a.migrated_from_origin == target_origin
+        ]
         if not candidates:
             raise AccountResolutionError(
                 "account_not_found",
@@ -292,7 +337,6 @@ def select_account(
     if len(candidates) == 1:
         return candidates[0]
 
-    # Env override takes precedence when not in panel_locked
     env_matches = [a for a in candidates if a.source == "env"]
     if len(env_matches) == 1:
         return env_matches[0]

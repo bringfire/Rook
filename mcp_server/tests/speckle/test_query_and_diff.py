@@ -1,4 +1,4 @@
-"""Tests for locked DuckDB querying, Path A/B dispatch, legacy querying, and semantic diffing."""
+"""Tests for real bundle-spec 1.5.0 DuckDB querying, Path B, legacy pagination, and diffing."""
 
 from __future__ import annotations
 
@@ -17,104 +17,193 @@ from rook.speckle.query import (
 )
 
 
-def _write_test_parquet(path: Path, rows: list[tuple[str, str, str, float, float, float, float, float, float, str]]) -> None:
+def _write_table(path: Path, ddl: str, rows: list[tuple]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = duckdb.connect(":memory:")
     try:
-        conn.execute(
-            "CREATE TABLE t (bundleRowId VARCHAR, applicationId VARCHAR, category VARCHAR, "
-            "minX DOUBLE, minY DOUBLE, minZ DOUBLE, maxX DOUBLE, maxY DOUBLE, maxZ DOUBLE, units VARCHAR)"
-        )
-        conn.executemany("INSERT INTO t VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+        conn.execute(ddl)
+        if rows:
+            placeholders = ", ".join("?" for _ in rows[0])
+            conn.executemany(f"INSERT INTO t VALUES ({placeholders})", rows)
         conn.execute(f"COPY t TO '{path.resolve().as_posix()}' (FORMAT PARQUET)")
     finally:
         conn.close()
 
 
-def test_duckdb_lock_order_and_foreign_partition_denial(tmp_path: Path) -> None:
+def _create_bundle_spec_dir(bundle_dir: Path) -> dict[str, object]:
+    files = {
+        "objects": bundle_dir / "v1.eav.objects.parquet",
+        "paths": bundle_dir / "v1.eav.paths.parquet",
+        "eav": bundle_dir / "v1.eav.eav.parquet",
+        "object_type": bundle_dir / "v1.eav.object_type.parquet",
+        "type_eav": bundle_dir / "v1.eav.type_eav.parquet",
+        "nodes": bundle_dir / "v1.envelope.nodes.parquet",
+        "relations": bundle_dir / "v1.envelope.relations.parquet",
+        "rel_types": bundle_dir / "v1.envelope.rel_types.parquet",
+        "meta": bundle_dir / "v1.envelope.meta.parquet",
+    }
+    _write_table(
+        files["objects"],
+        "CREATE TABLE t (object_index INTEGER, application_id VARCHAR)",
+        [(0, "col-1"), (1, "wall-1"), (2, "beam-1")],
+    )
+    _write_table(
+        files["paths"],
+        "CREATE TABLE t (path_index INTEGER, path VARCHAR)",
+        [(0, "category"), (1, "level"), (2, "units"), (3, "TypeName")],
+    )
+    _write_table(
+        files["eav"],
+        "CREATE TABLE t (object_index INTEGER, path_index INTEGER, value_string VARCHAR, "
+        "value_double DOUBLE, value_boolean BOOLEAN, unit VARCHAR, internal_definition_name VARCHAR)",
+        [
+            (0, 0, "Structural Columns", None, None, None, None),
+            (0, 1, "Level 1", None, None, None, None),
+            (0, 2, "m", None, None, None, None),
+            (1, 0, "Walls", None, None, None, None),
+            (1, 1, "Level 2", None, None, None, None),
+            (2, 0, "Structural Framing", None, None, None, None),
+        ],
+    )
+    _write_table(
+        files["object_type"],
+        "CREATE TABLE t (object_index INTEGER, type_index INTEGER)",
+        [(0, 10)],
+    )
+    _write_table(
+        files["type_eav"],
+        "CREATE TABLE t (type_index INTEGER, path_index INTEGER, value_string VARCHAR, "
+        "value_double DOUBLE, value_boolean BOOLEAN, unit VARCHAR, internal_definition_name VARCHAR)",
+        [(10, 3, "W310x97", None, None, None, None)],
+    )
+    _write_table(
+        files["nodes"],
+        "CREATE TABLE t (id INTEGER, kind INTEGER, name VARCHAR, def_ref INTEGER, transform VARCHAR, "
+        "units VARCHAR, subtype VARCHAR, elevation DOUBLE, gh_topology VARCHAR)",
+        [(0, 1, "Level 1", None, None, "m", "Collection", 0.0, None)],
+    )
+    _write_table(
+        files["relations"],
+        "CREATE TABLE t (rel INTEGER, src INTEGER, dst INTEGER, ord INTEGER)",
+        [(1, 0, 0, 0)],
+    )
+    _write_table(
+        files["rel_types"],
+        "CREATE TABLE t (rel INTEGER, name VARCHAR, src_ns VARCHAR, dst_ns VARCHAR)",
+        [(1, "IN_LEVEL", "object", "node")],
+    )
+    _write_table(
+        files["meta"],
+        "CREATE TABLE t (schema_version VARCHAR, produced_by VARCHAR)",
+        [("1.5.0", "revit-connector")],
+    )
+    return {
+        "shards": [{"table": k, "name": p.name, "path": str(p)} for k, p in files.items()]
+    }
+
+
+def test_duckdb_lock_order_and_exact_version_dir_isolation(tmp_path: Path) -> None:
     s_a = PrincipalStorage.for_principal(
         canonical_origin="https://app.speckle.systems", user_id="uid-a", data_root=tmp_path
     )
     s_b = PrincipalStorage.for_principal(
         canonical_origin="https://app.speckle.systems", user_id="uid-b", data_root=tmp_path
     )
-    s_a.ensure_dirs()
-    s_b.ensure_dirs()
+    dir_a_v1 = s_a.bundle_cache_dir("p1", "m1", "v1")
+    dir_a_v2 = s_a.bundle_cache_dir("p1", "m1", "v2")
+    dir_b_v1 = s_b.bundle_cache_dir("p1", "m1", "v1")
 
-    shard_a = s_a.bundle_cache_dir("p1", "m1", "v1") / "objects.parquet"
-    shard_b = s_b.bundle_cache_dir("p1", "m1", "v1") / "objects.parquet"
-    _write_test_parquet(
-        shard_a,
-        [("r1", "app-1", "Walls", 0.0, 0.0, 0.0, 10.0, 1.0, 3.0, "m")],
-    )
-    _write_test_parquet(
-        shard_b,
-        [("r2", "app-secret", "Walls", 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, "m")],
-    )
+    shard_a1 = dir_a_v1 / "v1.eav.objects.parquet"
+    shard_a2 = dir_a_v2 / "v2.eav.objects.parquet"
+    shard_b1 = dir_b_v1 / "v1.eav.objects.parquet"
+    _write_table(shard_a1, "CREATE TABLE t (object_index INTEGER, application_id VARCHAR)", [(0, "app-1")])
+    _write_table(shard_a2, "CREATE TABLE t (object_index INTEGER, application_id VARCHAR)", [(0, "app-v2")])
+    _write_table(shard_b1, "CREATE TABLE t (object_index INTEGER, application_id VARCHAR)", [(0, "app-secret")])
 
-    conn, allowed, limits = open_locked_duckdb([shard_a], cache_root=s_a.cache_dir)
+    conn, allowed, limits = open_locked_duckdb([shard_a1], cache_root=dir_a_v1)
     try:
         assert limits["enable_external_access"] == "false"
         assert limits["lock_configuration"] == "true"
         assert limits["threads"] == "2"
 
-        # Authorized shard succeeds
-        rows = conn.execute("SELECT applicationId FROM read_parquet(?)", [allowed]).fetchall()
-        assert rows == [("app-1",)]
-
-        # Foreign principal shard MUST be denied under the exact locked connection
+        assert conn.execute("SELECT application_id FROM read_parquet(?)", [allowed]).fetchall() == [("app-1",)]
+        # Both foreign principal shard AND sibling version shard in same account MUST be denied!
         with pytest.raises(duckdb.PermissionException):
-            conn.execute("SELECT * FROM read_parquet(?)", [str(shard_b.resolve())]).fetchall()
-
-        # Cannot alter locked configuration
+            conn.execute("SELECT * FROM read_parquet(?)", [str(shard_b1.resolve())]).fetchall()
+        with pytest.raises(duckdb.PermissionException):
+            conn.execute("SELECT * FROM read_parquet(?)", [str(shard_a2.resolve())]).fetchall()
         with pytest.raises(duckdb.InvalidInputException):
             conn.execute("SET enable_external_access = true")
     finally:
         conn.close()
 
-    # Path outside cache_root is rejected before DuckDB even opens
     with pytest.raises(Exception):
-        open_locked_duckdb([shard_b], cache_root=s_a.cache_dir)
+        open_locked_duckdb([shard_a2], cache_root=dir_a_v1)
 
 
-def test_structured_filters_and_bbox_over_parquet_bundle(tmp_path: Path) -> None:
+def test_real_bundle_spec_datasets_and_strict_byte_cap(tmp_path: Path) -> None:
     storage = PrincipalStorage.for_principal(
         canonical_origin="https://app.speckle.systems", user_id="uid-a", data_root=tmp_path
     )
-    shard = storage.bundle_cache_dir("p1", "m1", "v1") / "objects.parquet"
-    _write_test_parquet(
-        shard,
-        [
-            ("r1", "col-1", "Structural Columns", 0.0, 0.0, 0.0, 0.5, 0.5, 4.0, "m"),
-            ("r2", "wall-1", "Walls", 5.0, 5.0, 0.0, 12.0, 5.3, 3.0, "m"),
-            ("r3", "beam-1", "Structural Framing", 20.0, 20.0, 3.0, 25.0, 20.4, 3.5, "m"),
-        ],
-    )
-    manifest = {
-        "shards": [{"dataset": "objects", "name": "objects.parquet", "path": str(shard)}]
-    }
+    bundle_dir = storage.bundle_cache_dir("p1", "m1", "v1")
+    manifest = _create_bundle_spec_dir(bundle_dir)
 
-    res = query_parquet_bundle(
+    # 1. objects dataset with EAV path filter + inherited type_eav attribute
+    objs = query_parquet_bundle(
         manifest,
-        cache_root=storage.cache_dir,
+        bundle_dir=bundle_dir,
         dataset="objects",
-        filters=[
-            {"field": "category", "op": "contains", "value": "Structural"},
-            {"op": "bbox_intersects", "min": [-1, -1, -1], "max": [2, 2, 5]},
-        ],
+        filters=[{"field": "category", "op": "contains", "value": "Structural"}],
     )
-    assert res["readerFormat"] == "parquet_v4"
-    assert res["count"] == 1
-    assert res["rows"][0]["applicationId"] == "col-1"
+    assert objs["readerFormat"] == "parquet_v4"
+    assert objs["count"] == 2
+    col_row = next(r for r in objs["rows"] if r["applicationId"] == "col-1")
+    assert col_row["TypeName"] == "W310x97"  # inherited from type_eav!
 
-    # Unknown column/operator is refused
-    with pytest.raises(SpeckleClientError) as exc_col:
+    # 2. properties dataset
+    props = query_parquet_bundle(
+        manifest,
+        bundle_dir=bundle_dir,
+        dataset="properties",
+        filters=[{"field": "path", "op": "eq", "value": "level"}],
+    )
+    assert props["count"] == 2
+
+    # 3. relations dataset
+    rels = query_parquet_bundle(
+        manifest,
+        bundle_dir=bundle_dir,
+        dataset="relations",
+        filters=[{"field": "relName", "op": "eq", "value": "IN_LEVEL"}],
+    )
+    assert rels["count"] == 1
+    assert rels["rows"][0]["srcNs"] == "object"
+
+    # 4. nodes dataset
+    nodes = query_parquet_bundle(manifest, bundle_dir=bundle_dir, dataset="nodes")
+    assert nodes["count"] == 1
+    assert nodes["rows"][0]["name"] == "Level 1"
+
+    # 5. First-row strict max_response_bytes cap
+    tiny = query_parquet_bundle(
+        manifest,
+        bundle_dir=bundle_dir,
+        dataset="properties",
+        max_response_bytes=10,
+    )
+    assert tiny["rows"] == []
+    assert tiny["count"] == 0
+    assert tiny["truncated"] is True
+    assert tiny["truncatedReason"] == "row_exceeds_max_response_bytes"
+
+    # 6. bbox_intersects explicitly refused on undecoded SGEO bundle
+    with pytest.raises(SpeckleClientError) as exc_bbox:
         query_parquet_bundle(
             manifest,
-            cache_root=storage.cache_dir,
-            filters=[{"field": "nonexistent_col", "op": "eq", "value": "x"}],
+            bundle_dir=bundle_dir,
+            filters=[{"op": "bbox_intersects", "min": [0, 0, 0], "max": [1, 1, 1]}],
         )
-    assert exc_col.value.code == "invalid_query"
+    assert exc_bbox.value.code == "unsupported_query"
 
 
 def test_path_b_refuses_parquet_when_duckdb_absent(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -122,65 +211,68 @@ def test_path_b_refuses_parquet_when_duckdb_absent(monkeypatch: pytest.MonkeyPat
     storage = PrincipalStorage.for_principal(
         canonical_origin="https://app.speckle.systems", user_id="uid-a", data_root=tmp_path
     )
-    shard = storage.bundle_cache_dir("p1", "m1", "v1") / "objects.parquet"
+    bundle_dir = storage.bundle_cache_dir("p1", "m1", "v1")
+    shard = bundle_dir / "v1.eav.objects.parquet"
     shard.parent.mkdir(parents=True, exist_ok=True)
     shard.write_bytes(b"PAR1")
 
     with pytest.raises(SpeckleClientError) as exc:
-        open_locked_duckdb([shard], cache_root=storage.cache_dir)
+        open_locked_duckdb([shard], cache_root=bundle_dir)
     assert exc.value.code == "unsupported_format"
     assert "parquet_reader_not_installed" in exc.value.message
 
 
-def test_legacy_graphql_query_and_semantic_diff_with_ambiguity() -> None:
+def test_legacy_dataset_rejection_truncation_and_diff_correctness() -> None:
     legacy_root = {
         "id": "root-hash",
         "speckleType": "Speckle.Core.Models.Collection",
         "data": {"name": "Root"},
         "children": {
+            "totalCount": 5,
             "objects": [
                 {
                     "id": "wall-hash",
                     "speckleType": "Objects.BuiltElements.Wall",
-                    "data": {
-                        "applicationId": "app-wall-1",
-                        "level": "Level 1",
-                        "bbox": {"min": {"x": 0, "y": 0, "z": 0}, "max": {"x": 4, "y": 0.3, "z": 3}},
-                    },
+                    "data": {"applicationId": "app-wall-1", "level": "Level 1"},
                 }
-            ]
+            ],
         },
+        "childrenTruncated": True,
     }
-    q = query_legacy_objects(
-        legacy_root,
-        filters=[{"field": "level", "op": "eq", "value": "Level 1"}],
-    )
-    assert q["readerFormat"] == "graphql_legacy"
-    assert q["count"] == 1
-    assert q["rows"][0]["applicationId"] == "app-wall-1"
+    with pytest.raises(SpeckleClientError) as exc_ds:
+        query_legacy_objects(legacy_root, dataset="properties")
+    assert exc_ds.value.code == "unsupported_format"
 
+    q = query_legacy_objects(legacy_root, filters=[{"field": "level", "op": "eq", "value": "Missing"}])
+    assert q["count"] == 0
+    assert q["truncated"] is True  # Honest even when matched rows == 0!
+
+    # Diff P1.11: (1) 1 base vs 2 target duplicate applicationId yields 0 removals;
+    # (2) symmetric box scaling around same center is detected via boundsChanged.
     base = [
-        {"bundleRowId": "b1", "applicationId": "w1", "level": "L1", "minX": 0, "minY": 0, "minZ": 0, "maxX": 2, "maxY": 1, "maxZ": 3, "units": "m"},
-        {"bundleRowId": "b2", "applicationId": "w2", "level": "L1"},
-        {"bundleRowId": "b3", "applicationId": None, "level": "L1"},
+        {"bundleRowId": 1, "applicationId": "dup-one-side", "level": "L1"},
+        {"bundleRowId": 2, "applicationId": "sym-box", "minX": -1, "minY": -1, "minZ": -1, "maxX": 1, "maxY": 1, "maxZ": 1, "units": "m"},
     ]
     target = [
-        {"bundleRowId": "t1", "applicationId": "w1", "level": "L2", "minX": 3000, "minY": 0, "minZ": 0, "maxX": 5000, "maxY": 1000, "maxZ": 3000, "units": "mm"},
-        {"bundleRowId": "t2", "applicationId": "w3", "level": "L1"},
-        {"bundleRowId": "t3", "applicationId": "dup-1", "level": "L1"},
-        {"bundleRowId": "t4", "applicationId": "dup-1", "level": "L1"},
+        {"bundleRowId": 1, "applicationId": "dup-one-side", "level": "L1"},
+        {"bundleRowId": 2, "applicationId": "dup-one-side", "level": "L2"},
+        {"bundleRowId": 3, "applicationId": "sym-box", "minX": -2, "minY": -2, "minZ": -2, "maxX": 2, "maxY": 2, "maxZ": 2, "units": "m"},
     ]
-    diff = diff_element_sets(base, target, base_meta={"modelId": "m1"}, target_meta={"modelId": "m1"})
+    diff = diff_element_sets(
+        base,
+        target,
+        base_meta={"modelId": "m1"},
+        target_meta={"modelId": "m1"},
+        target_truncated=True,
+    )
     assert diff["ambiguous"] is True
-    assert diff["ambiguityDetails"]["baseMissingApplicationIdCount"] == 1
-    assert diff["ambiguityDetails"]["targetDuplicateApplicationIds"] == ["dup-1"]
-    assert [x["applicationId"] for x in diff["added"]] == ["w3"]
-    assert [x["applicationId"] for x in diff["removed"]] == ["w2"]
-    assert len(diff["modified"]) == 1
-    assert diff["modified"][0]["propertyDeltas"] == {"level": {"base": "L1", "target": "L2"}}
-    # Centroid moved from x=1.0m to x=4.0m (3000..5000 mm) => 3.0m
-    assert diff["modified"][0]["centroidDisplacementMeters"] == pytest.approx(3.0)
-
-    cross = diff_element_sets(base, target, base_meta={"modelId": "m1"}, target_meta={"modelId": "m2"})
-    assert cross["ambiguous"] is True
-    assert cross["reason"] == "cross_model_collision_refused"
+    assert diff["incomplete"] is True
+    assert diff["definitive"] is False
+    assert diff["truncatedSides"] == ["target"]
+    assert diff["summary"]["removedCount"] == 0
+    assert diff["summary"]["addedCount"] == 0
+    assert diff["summary"]["modifiedCount"] == 1
+    assert diff["modified"][0]["applicationId"] == "sym-box"
+    assert diff["modified"][0]["boundsChanged"] is True
+    assert "centroidDisplacementMeters" not in diff["modified"][0]
+    assert diff["modified"][0]["boundsDeltaMeters"]["maxX"] == pytest.approx(1.0)

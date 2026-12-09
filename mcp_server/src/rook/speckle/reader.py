@@ -2,61 +2,114 @@
 
 from __future__ import annotations
 
+import hashlib
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal, Mapping
 
-from .client import SpeckleClient, SpeckleClientError
+from .client import SpeckleClient, SpeckleClientError, is_bare_file_name
 from .paths import (
     SpecklePathError,
     assert_contained_regular_file,
     atomic_write_json,
     ensure_contained_dir,
-    opaque_key,
     read_json_file,
 )
 from .principals import PrincipalStorage, get_revocation
 
 VersionFormat = Literal["parquet_v4", "graphql_legacy", "unsupported"]
 
+BUNDLE_REFERENCE_PREFIX = "bundle."
 
-def classify_version_format(version_meta: Mapping[str, Any]) -> VersionFormat:
+# Authoritative suffix mapping from speckle-bundle-spec 1.5.0 `bundle_files`
+_EXACT_BUNDLE_SUFFIXES: tuple[tuple[str, str], ...] = (
+    (".eav.objects.parquet", "objects"),
+    (".eav.paths.parquet", "paths"),
+    (".eav.eav.parquet", "eav"),
+    (".eav.types.parquet", "types"),
+    (".eav.type_eav.parquet", "type_eav"),
+    (".eav.object_type.parquet", "object_type"),
+    (".eav.structural_results.parquet", "structural_results"),
+    (".eav.property_set_definitions.parquet", "property_set_definitions"),
+    (".eav.model.parquet", "model"),
+    (".eav.revit_warnings.parquet", "revit_warnings"),
+    (".eav.revit_external_links.parquet", "revit_external_links"),
+    (".eav.revit_views.parquet", "revit_views"),
+    (".envelope.nodes.parquet", "nodes"),
+    (".envelope.relations.parquet", "relations"),
+    (".envelope.rel_types.parquet", "rel_types"),
+    (".envelope.node_kinds.parquet", "node_kinds"),
+    (".envelope.meta.parquet", "meta"),
+    (".envelope.scene_views.parquet", "scene_views"),
+    (".envelope.camera_views.parquet", "camera_views"),
+)
+
+REQUIRED_CORE_BUNDLE_TABLES = frozenset(
+    {"objects", "paths", "eav", "nodes", "relations", "rel_types", "meta"}
+)
+
+
+def parse_bundle_reference(value: str | None) -> tuple[str, str, str] | None:
+    """Parse `bundle.<projectId>.<modelId>.<versionId>` strictly."""
+    if not isinstance(value, str) or not value.startswith(BUNDLE_REFERENCE_PREFIX):
+        return None
+    parts = value[len(BUNDLE_REFERENCE_PREFIX) :].split(".")
+    if len(parts) != 3 or any(not p or any(c.isspace() for c in p) for p in parts):
+        return None
+    return parts[0], parts[1], parts[2]
+
+
+def classify_version_format(
+    version_meta: Mapping[str, Any],
+    *,
+    project_id: str | None = None,
+    model_id: str | None = None,
+    version_id: str | None = None,
+) -> VersionFormat:
     """Determine version reader format strictly from authenticated version metadata."""
     ref = str(version_meta.get("referencedObject") or "").strip()
-    schema_raw = version_meta.get("schemaVersion")
-    try:
-        schema_ver = int(schema_raw) if schema_raw is not None else None
-    except (TypeError, ValueError):
-        schema_ver = None
-
-    if schema_ver is not None and schema_ver >= 3 and ref.startswith("bundle."):
+    if not ref:
+        return "unsupported"
+    if ref.startswith(BUNDLE_REFERENCE_PREFIX):
+        parsed = parse_bundle_reference(ref)
+        if parsed is None:
+            return "unsupported"
+        b_proj, b_mod, b_ver = parsed
+        if project_id and b_proj != project_id:
+            return "unsupported"
+        if model_id and b_mod != model_id:
+            return "unsupported"
+        if version_id and b_ver != version_id:
+            return "unsupported"
         return "parquet_v4"
-    if ref and not ref.startswith("bundle.") and (schema_ver is None or schema_ver < 3):
-        return "graphql_legacy"
-    return "unsupported"
+    return "graphql_legacy"
 
 
-def _logical_dataset_name(artifact_name: str) -> str:
-    low = artifact_name.lower()
-    if "relation" in low or "envelope" in low:
-        return "relations"
-    if "propert" in low or "eav" in low:
-        return "properties"
-    if "bound" in low or "bbox" in low:
-        return "geometry_bounds"
-    if "geometr" in low:
-        return "geometries"
-    if "object" in low:
-        return "objects"
-    return Path(artifact_name).stem.lower()
+def classify_bundle_file(name: str, *, include_geometry: bool = False) -> str | None:
+    """Map a real Speckle bundle filename to its bundle-spec logical table name."""
+    if not is_bare_file_name(name):
+        return None
+    low = name.lower()
+    if ".viewer." in low:
+        return None
+    for suffix, table_name in _EXACT_BUNDLE_SUFFIXES:
+        if low.endswith(suffix):
+            return table_name
+    if ".geometries" in low and low.endswith(".parquet"):
+        return "geometries" if include_geometry else None
+    return None
 
 
-def _safe_shard_filename(artifact_name: str, artifact_id: str) -> str:
-    base = Path(artifact_name).name or "shard.parquet"
-    stem = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in base)
-    if not stem.lower().endswith(".parquet"):
-        stem = f"{stem}.parquet"
-    return f"{opaque_key(artifact_id or stem)[:12]}_{stem}"
+def _sha256_file(path: Path) -> str:
+    hasher = hashlib.sha256()
+    with path.open("rb") as handle:
+        while True:
+            chunk = handle.read(65536)
+            if not chunk:
+                break
+            hasher.update(chunk)
+    return hasher.hexdigest()
 
 
 def load_cached_bundle_manifest(
@@ -66,7 +119,7 @@ def load_cached_bundle_manifest(
     model_id: str,
     version_id: str,
 ) -> dict[str, Any] | None:
-    """Load an already-cached bundle manifest if valid and unrevoked."""
+    """Load and verify a cached bundle manifest strictly inside its exact version directory."""
     if get_revocation(storage, project_id=project_id) is not None:
         raise SpeckleClientError(
             "unauthorized",
@@ -78,20 +131,57 @@ def load_cached_bundle_manifest(
     if not manifest_path.exists():
         return None
     try:
-        manifest = read_json_file(manifest_path, storage.cache_dir)
+        manifest = read_json_file(manifest_path, bundle_dir)
     except (SpecklePathError, OSError, ValueError) as exc:
         raise SpeckleClientError("incomplete_bundle", f"Cached bundle manifest unreadable: {exc}") from exc
+
+    if (
+        manifest.get("principalKey") != storage.principal_key
+        or manifest.get("canonicalOrigin") != storage.canonical_origin
+        or manifest.get("projectId") != project_id
+        or manifest.get("modelId") != model_id
+        or manifest.get("versionId") != version_id
+    ):
+        raise SpeckleClientError(
+            "incomplete_bundle",
+            "Cached bundle manifest identity does not match requested version scope",
+        )
 
     shards = manifest.get("shards")
     if not isinstance(shards, list) or not shards:
         return None
+
+    seen_tables: set[str] = set()
     for shard in shards:
         if not isinstance(shard, Mapping) or not shard.get("path"):
-            return None
+            raise SpeckleClientError("incomplete_bundle", "Cached bundle manifest has malformed shard")
+        shard_path = Path(str(shard["path"]))
         try:
-            assert_contained_regular_file(Path(str(shard["path"])), storage.cache_dir)
-        except SpecklePathError:
-            return None
+            canon = assert_contained_regular_file(shard_path, bundle_dir)
+        except SpecklePathError as exc:
+            raise SpeckleClientError(
+                "incomplete_bundle", f"Cached shard escaped version directory: {exc}"
+            ) from exc
+
+        expected_bytes = shard.get("bytes")
+        expected_sha = shard.get("sha256")
+        if not isinstance(expected_bytes, int) or expected_bytes <= 0 or not isinstance(expected_sha, str) or not expected_sha:
+            raise SpeckleClientError("incomplete_bundle", "Cached shard missing integrity metadata")
+        if os.lstat(canon).st_size != expected_bytes:
+            raise SpeckleClientError("incomplete_bundle", f"Cached shard size mismatch: {canon.name}")
+        if _sha256_file(canon).lower() != expected_sha.lower():
+            raise SpeckleClientError("incomplete_bundle", f"Cached shard SHA-256 mismatch: {canon.name}")
+
+        table = str(shard.get("table") or "")
+        if table:
+            seen_tables.add(table)
+
+    missing_core = REQUIRED_CORE_BUNDLE_TABLES - seen_tables
+    if missing_core:
+        raise SpeckleClientError(
+            "incomplete_bundle",
+            f"Cached bundle missing required core tables: {sorted(missing_core)}",
+        )
     return manifest
 
 
@@ -103,9 +193,10 @@ async def ensure_bundle_cached(
     model_id: str,
     version_id: str,
     version_meta: Mapping[str, Any] | None = None,
+    include_geometry: bool = False,
     force_refresh: bool = False,
 ) -> dict[str, Any]:
-    """Ensure a `parquet_v4` version's Parquet shards are cached under the principal partition."""
+    """Ensure a `parquet_v4` version's Parquet shards are cached under its exact version dir."""
     if get_revocation(storage, project_id=project_id) is not None:
         raise SpeckleClientError(
             "unauthorized",
@@ -116,11 +207,13 @@ async def ensure_bundle_cached(
     meta = dict(version_meta) if version_meta is not None else await client.get_version(
         project_id=project_id, version_id=version_id
     )
-    fmt = classify_version_format(meta)
+    fmt = classify_version_format(
+        meta, project_id=project_id, model_id=model_id, version_id=version_id
+    )
     if fmt != "parquet_v4":
         raise SpeckleClientError(
             "unsupported_format",
-            f"Version {version_id!r} is format {fmt!r}, not a schemaVersion=3 Parquet bundle",
+            f"Version {version_id!r} is format {fmt!r}, not a valid bundle for ({project_id}, {model_id}, {version_id})",
         )
 
     if not force_refresh:
@@ -135,66 +228,79 @@ async def ensure_bundle_cached(
         storage.bundle_cache_dir(project_id, model_id, version_id), storage.cache_dir
     )
 
-    artifacts = await client.list_version_artifacts(project_id=project_id, version_id=version_id)
-    parquet_artifacts = [
-        item
-        for item in artifacts
-        if str(item.get("name") or item.get("fileName") or "").lower().endswith(".parquet")
-        or str(item.get("format") or "").lower() == "parquet"
-    ]
-    if not parquet_artifacts:
+    files = await client.list_version_artifacts(
+        project_id=project_id, model_id=model_id, version_id=version_id
+    )
+    wanted: list[tuple[str, str, dict[str, Any]]] = []
+    for entry in files:
+        name = str(entry.get("name") or "")
+        table = classify_bundle_file(name, include_geometry=include_geometry)
+        if table is not None:
+            wanted.append((name, table, entry))
+
+    available_tables = {t for _, t, _ in wanted}
+    missing_core = REQUIRED_CORE_BUNDLE_TABLES - available_tables
+    if missing_core:
         raise SpeckleClientError(
             "incomplete_bundle",
-            f"Version {version_id!r} returned zero Parquet bundle artifacts",
+            f"Remote bundle {version_id!r} missing required core tables: {sorted(missing_core)}",
         )
 
     shards: list[dict[str, Any]] = []
-    refetched_urls = False
-    idx = 0
-    while idx < len(parquet_artifacts):
-        item = parquet_artifacts[idx]
-        art_id = str(item.get("id") or item.get("name") or f"shard-{idx}")
-        art_name = str(item.get("name") or item.get("fileName") or f"shard-{idx}.parquet")
-        url = str(item.get("downloadUrl") or item.get("url") or "").strip()
-        expected_sha = item.get("sha256")
+    refreshed_by_name: dict[str, dict[str, Any]] | None = None
+
+    for name, table, entry in wanted:
+        already_using_refreshed = refreshed_by_name is not None
+        if refreshed_by_name is not None:
+            active_entry = refreshed_by_name.get(name)
+            if not active_entry:
+                raise SpeckleClientError(
+                    "incomplete_bundle",
+                    f"Refreshed artifact listing omitted {name!r}",
+                )
+        else:
+            active_entry = entry
+        url = str(active_entry.get("url") or "").strip()
         if not url:
-            raise SpeckleClientError(
-                "incomplete_bundle", f"Artifact {art_name!r} is missing a download URL"
-            )
-        dest = bundle_dir / _safe_shard_filename(art_name, art_id)
+            raise SpeckleClientError("incomplete_bundle", f"Artifact {name!r} missing presigned URL")
+        dest = bundle_dir / name
         try:
             dl = await client.download_artifact(
                 presigned_url=url,
                 dest_path=dest,
-                cache_root=storage.cache_dir,
-                expected_sha256=str(expected_sha) if expected_sha else None,
+                cache_root=bundle_dir,
             )
         except SpeckleClientError as exc:
-            if exc.code == "expired_presigned_url" and not refetched_urls:
-                refetched_urls = True
-                artifacts = await client.list_version_artifacts(
-                    project_id=project_id, version_id=version_id
+            if exc.code == "expired_presigned_url" and not already_using_refreshed:
+                fresh_files = await client.list_version_artifacts(
+                    project_id=project_id, model_id=model_id, version_id=version_id
                 )
-                parquet_artifacts = [
-                    it
-                    for it in artifacts
-                    if str(it.get("name") or it.get("fileName") or "").lower().endswith(".parquet")
-                    or str(it.get("format") or "").lower() == "parquet"
-                ]
-                continue
-            raise
+                refreshed_by_name = {
+                    str(it.get("name")): it for it in fresh_files if it.get("name")
+                }
+                refreshed_entry = refreshed_by_name.get(name)
+                if not refreshed_entry or not refreshed_entry.get("url"):
+                    raise SpeckleClientError(
+                        "incomplete_bundle",
+                        f"Refreshed artifact listing omitted {name!r}",
+                    ) from exc
+                dl = await client.download_artifact(
+                    presigned_url=str(refreshed_entry["url"]).strip(),
+                    dest_path=dest,
+                    cache_root=bundle_dir,
+                )
+            else:
+                raise
 
         shards.append(
             {
-                "id": art_id,
-                "name": art_name,
-                "dataset": _logical_dataset_name(art_name),
+                "name": name,
+                "table": table,
                 "path": dl["path"],
                 "bytes": dl["bytes"],
                 "sha256": dl["sha256"],
             }
         )
-        idx += 1
 
     manifest = {
         "principalKey": storage.principal_key,
@@ -203,9 +309,8 @@ async def ensure_bundle_cached(
         "modelId": model_id,
         "versionId": version_id,
         "referencedObject": meta.get("referencedObject"),
-        "schemaVersion": meta.get("schemaVersion"),
         "cachedAtUtc": datetime.now(timezone.utc).isoformat(),
         "shards": shards,
     }
-    atomic_write_json(bundle_dir / "manifest.json", manifest, storage.cache_dir)
+    atomic_write_json(bundle_dir / "manifest.json", manifest, bundle_dir)
     return manifest

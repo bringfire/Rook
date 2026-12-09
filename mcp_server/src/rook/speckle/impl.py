@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -43,6 +44,38 @@ def _err(code: str, message: str, **extra: Any) -> dict[str, Any]:
     return {"success": False, "data": payload}
 
 
+async def _probe_env_accounts(
+    accounts: list[SpeckleAccount],
+    factory: ClientFactory,
+) -> list[SpeckleAccount]:
+    """Resolve `user_id` for unresolved env accounts via `activeUser` when online."""
+    out: list[SpeckleAccount] = []
+    for acct in accounts:
+        if acct.source == "env" and not acct.user_id:
+            probe = factory(acct, None)
+            try:
+                user = await probe.get_active_user()
+            finally:
+                await probe.aclose()
+            uid = str(user["id"]).strip()
+            out.append(
+                SpeckleAccount(
+                    canonical_origin=acct.canonical_origin,
+                    user_id=uid,
+                    email=str(user.get("email") or acct.email),
+                    name=str(user.get("name") or acct.name),
+                    is_default=acct.is_default,
+                    source=acct.source,
+                    token=acct.token,
+                    principal_key=compute_principal_key(acct.canonical_origin, uid),
+                    migrated_from_origin=acct.migrated_from_origin,
+                )
+            )
+        else:
+            out.append(acct)
+    return out
+
+
 async def _bind_account_and_storage(
     arguments: Mapping[str, Any],
     *,
@@ -53,36 +86,23 @@ async def _bind_account_and_storage(
     allow_online_user_lookup: bool = True,
 ) -> tuple[SpeckleAccount, PrincipalStorage, SpeckleClient | None]:
     resolved = resolve_accounts(env=env, userdata_dir=userdata_dir)
+    factory = client_factory or _default_client_factory
+    accounts = list(resolved["accounts"])
+    if allow_online_user_lookup:
+        accounts = await _probe_env_accounts(accounts, factory)
+
     account = select_account(
-        resolved["accounts"],
+        accounts,
         server=arguments.get("server"),
         account_id=arguments.get("account_id"),
         user_email=arguments.get("user_email"),
         env=env,
     )
-    factory = client_factory or _default_client_factory
 
     if not account.user_id:
-        if not allow_online_user_lookup:
-            raise AccountResolutionError(
-                "no_principal_binding",
-                "Env-token account has no resolved userId while offline; online lookup required.",
-            )
-        probe_client = factory(account, None)
-        try:
-            user = await probe_client.get_active_user()
-        finally:
-            await probe_client.aclose()
-        uid = str(user["id"]).strip()
-        account = SpeckleAccount(
-            canonical_origin=account.canonical_origin,
-            user_id=uid,
-            email=str(user.get("email") or account.email),
-            name=str(user.get("name") or account.name),
-            is_default=account.is_default,
-            source=account.source,
-            token=account.token,
-            principal_key=compute_principal_key(account.canonical_origin, uid),
+        raise AccountResolutionError(
+            "no_principal_binding",
+            "Env-token account has no resolved userId while offline; online lookup required.",
         )
 
     storage = PrincipalStorage.for_principal(
@@ -100,20 +120,26 @@ async def handle_speckle_accounts(
     *,
     env: Mapping[str, str] | None = None,
     userdata_dir: Path | None = None,
+    client_factory: ClientFactory | None = None,
+    probe_env: bool = False,
 ) -> dict[str, Any]:
     del ctx
     try:
         resolved = resolve_accounts(env=env, userdata_dir=userdata_dir)
+        accounts = list(resolved["accounts"])
+        if probe_env and any(a.source == "env" and not a.user_id for a in accounts):
+            accounts = await _probe_env_accounts(accounts, client_factory or _default_client_factory)
         data: dict[str, Any] = {
-            "accounts": [a.to_public_dict() for a in resolved["accounts"]],
+            "accounts": [a.to_public_dict() for a in accounts],
             "panelLocked": resolved["panelLocked"],
             "envOverrideIgnored": resolved["envOverrideIgnored"],
+            "userdataOverrideIgnored": resolved["userdataOverrideIgnored"],
             "supportedSchemas": resolved["supportedSchemas"],
         }
         if arguments.get("include_warnings", True):
             data["warnings"] = resolved["warnings"]
         return _ok(data)
-    except (OriginError, AccountResolutionError) as exc:
+    except (OriginError, AccountResolutionError, SpeckleClientError) as exc:
         return _err(getattr(exc, "code", "invalid_origin"), str(exc))
 
 
@@ -138,8 +164,6 @@ async def handle_speckle_projects(
             allow_online_user_lookup=True,
         )
         assert client is not None
-        if get_revocation(storage) is not None:
-            return _err("unauthorized", "Principal token was revoked; re-authenticate to continue.")
         projects = await client.list_projects(
             query=arguments.get("query"),
             limit=int(arguments.get("limit", 25)),
@@ -181,8 +205,6 @@ async def handle_speckle_models(
             allow_online_user_lookup=True,
         )
         assert client is not None
-        if get_revocation(storage, project_id=project_id) is not None:
-            return _err("unauthorized", f"Access to project {project_id!r} was revoked.")
         models = await client.list_models(
             project_id=project_id,
             prefix=arguments.get("prefix"),
@@ -227,14 +249,20 @@ async def handle_speckle_versions(
             allow_online_user_lookup=True,
         )
         assert client is not None
-        if get_revocation(storage, project_id=project_id) is not None:
-            return _err("unauthorized", f"Access to project {project_id!r} was revoked.")
         versions = await client.list_versions(
             project_id=project_id,
             model_id=model_id,
             limit=int(arguments.get("limit", 25)),
         )
-        annotated = [{**v, "readerFormat": classify_version_format(v)} for v in versions]
+        annotated = [
+            {
+                **v,
+                "readerFormat": classify_version_format(
+                    v, project_id=project_id, model_id=model_id, version_id=str(v.get("id") or "")
+                ),
+            }
+            for v in versions
+        ]
         return _ok(
             {
                 "principalKey": storage.principal_key,
@@ -266,13 +294,6 @@ async def _fetch_version_elements_for_query(
     offline_only: bool = False,
     require_online_auth: bool = False,
 ) -> dict[str, Any]:
-    if get_revocation(storage, project_id=project_id) is not None:
-        raise SpeckleClientError(
-            "unauthorized",
-            f"Access to project {project_id!r} was revoked for this principal",
-            status_code=403,
-        )
-
     if offline_only or client is None:
         if require_online_auth:
             raise SpeckleClientError(
@@ -288,9 +309,11 @@ async def _fetch_version_elements_for_query(
                 "incomplete_bundle",
                 f"Version {version_id!r} is not cached locally for this principal",
             )
-        result = query_parquet_bundle(
+        bundle_dir = storage.bundle_cache_dir(project_id, model_id, version_id)
+        result = await asyncio.to_thread(
+            query_parquet_bundle,
             cached,
-            cache_root=storage.cache_dir,
+            bundle_dir=bundle_dir,
             dataset=dataset,
             filters=filters,
             columns=columns,
@@ -300,7 +323,17 @@ async def _fetch_version_elements_for_query(
         return result
 
     version_meta = await client.get_version(project_id=project_id, version_id=version_id)
-    fmt = classify_version_format(version_meta)
+    returned_model_id = (version_meta.get("model") or {}).get("id")
+    if returned_model_id is not None and str(returned_model_id) != model_id:
+        raise SpeckleClientError(
+            "unauthorized",
+            f"Version {version_id!r} belongs to model {returned_model_id!r}, not {model_id!r}",
+            status_code=403,
+        )
+
+    fmt = classify_version_format(
+        version_meta, project_id=project_id, model_id=model_id, version_id=version_id
+    )
     if fmt == "parquet_v4":
         if _import_duckdb() is None:
             raise SpeckleClientError("unsupported_format", "parquet_reader_not_installed")
@@ -312,9 +345,11 @@ async def _fetch_version_elements_for_query(
             version_id=version_id,
             version_meta=version_meta,
         )
-        result = query_parquet_bundle(
+        bundle_dir = storage.bundle_cache_dir(project_id, model_id, version_id)
+        result = await asyncio.to_thread(
+            query_parquet_bundle,
             manifest,
-            cache_root=storage.cache_dir,
+            bundle_dir=bundle_dir,
             dataset=dataset,
             filters=filters,
             columns=columns,
@@ -328,6 +363,7 @@ async def _fetch_version_elements_for_query(
         root_obj = await client.get_legacy_object(project_id=project_id, object_id=root_id)
         result = query_legacy_objects(
             root_obj,
+            dataset=dataset,
             filters=filters,
             columns=columns,
             limit=limit,
@@ -454,6 +490,8 @@ async def handle_speckle_diff(
             base_meta={"modelId": base_model_id, "versionId": base_version_id, "units": units},
             target_meta={"modelId": target_model_id, "versionId": target_version_id, "units": units},
             allow_cross_model=allow_cross,
+            base_truncated=bool(base_res.get("truncated", False)),
+            target_truncated=bool(target_res.get("truncated", False)),
         )
         return _ok(
             {
@@ -523,27 +561,37 @@ async def handle_speckle_status(
             await client.get_active_user()
             auth_state = "verified_online"
 
-        revoked = get_revocation(storage)
-        cached_manifests = (
-            list(storage.cache_dir.glob("*/manifest.json"))
-            if storage.cache_dir.is_dir()
-            else []
-        )
+        principal_revoked = get_revocation(storage) is not None
+        cached_count = 0
+        if not principal_revoked and storage.cache_dir.is_dir():
+            for manifest_path in storage.cache_dir.glob("*/manifest.json"):
+                try:
+                    m = read_json_file(manifest_path, storage.cache_dir)
+                except (SpecklePathError, OSError, ValueError):
+                    continue
+                pid = str(m.get("projectId") or "")
+                if pid and get_revocation(storage, project_id=pid) is None:
+                    cached_count += 1
+
         staging_file = storage.staging_dir / "registry.json"
         staging_count = 0
-        if staging_file.is_file() and revoked is None:
+        if not principal_revoked and staging_file.is_file():
             reg = read_json_file(staging_file, storage.speckle_root)
-            staging_count = len(reg.get("models") or [])
+            for entry in reg.get("models") or []:
+                if isinstance(entry, Mapping):
+                    pid = str(entry.get("projectId") or "")
+                    if pid and get_revocation(storage, project_id=pid) is None:
+                        staging_count += 1
 
         return _ok(
             {
                 "activePrincipal": account.to_public_dict(),
                 "authorizationState": auth_state,
-                "revoked": revoked is not None,
+                "revoked": principal_revoked,
                 "panelLocked": resolved["panelLocked"],
                 "duckdbAvailable": duckdb_mod is not None,
                 "duckdbVersion": getattr(duckdb_mod, "__version__", None),
-                "cachedBundleCount": 0 if revoked is not None else len(cached_manifests),
+                "cachedBundleCount": cached_count,
                 "registeredStagingModelCount": staging_count,
                 "speckleDataRoot": str(get_speckle_data_root(data_root)),
                 "warnings": resolved["warnings"],

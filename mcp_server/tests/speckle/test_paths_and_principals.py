@@ -1,7 +1,8 @@
-"""Unit tests for Speckle path containment, opaque keys, origins, and revocation tombstones."""
+"""Unit tests for Speckle path containment, Windows junctions, origins, and revocation tombstones."""
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,7 @@ from rook.speckle.paths import (
     SpecklePathError,
     atomic_write_json,
     assert_contained_path,
+    make_exclusive_temp_file,
     opaque_key,
     read_json_file,
     validate_operation_id,
@@ -43,11 +45,52 @@ def test_opaque_key_and_containment(tmp_path: Path) -> None:
     atomic_write_json(inside, {"ok": True}, root)
     assert read_json_file(inside, root) == {"ok": True}
 
+    fd, tmp_file = make_exclusive_temp_file(inside.parent, root)
+    try:
+        assert tmp_file.parent == inside.parent.resolve()
+    finally:
+        import os
+
+        os.close(fd)
+        tmp_file.unlink(missing_ok=True)
+
     escaped = tmp_path / "outside.json"
     with pytest.raises(SpecklePathError):
         assert_contained_path(escaped, root)
     with pytest.raises(SpecklePathError):
         atomic_write_json(root / ".." / "outside.json", {"bad": 1}, root)
+
+
+def test_windows_junction_in_root_and_under_root_rejected(tmp_path: Path) -> None:
+    outside = tmp_path / "outside_target"
+    outside.mkdir()
+    (outside / "secret.json").write_text('{"secret": 1}', encoding="utf-8")
+
+    # Case 1: junction inside root pointing outside
+    root = tmp_path / "speckle_root"
+    root.mkdir()
+    inner_junc = root / "escape_link"
+    proc1 = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(inner_junc), str(outside)],
+        capture_output=True,
+        text=True,
+    )
+    if proc1.returncode != 0:
+        pytest.skip(f"mklink /J unavailable: {proc1.stderr}")
+
+    with pytest.raises(SpecklePathError):
+        assert_contained_path(inner_junc / "secret.json", root)
+
+    # Case 2: root itself is a junction
+    junc_root = tmp_path / "root_is_junction"
+    proc2 = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(junc_root), str(outside)],
+        capture_output=True,
+        text=True,
+    )
+    assert proc2.returncode == 0
+    with pytest.raises(SpecklePathError):
+        assert_contained_path(junc_root / "secret.json", junc_root)
 
 
 def test_normalize_origin_enforces_https_and_strips_default_ports() -> None:

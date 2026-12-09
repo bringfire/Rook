@@ -127,7 +127,7 @@ SPECKLE_TOOLS: tuple[Tool, ...] = (
     Tool(
         name="speckle_query",
         description=(
-            "Query elements, properties, typed relations, or bounding boxes in a Speckle version "
+            "Query objects, EAV properties, typed relations, or envelope nodes in a Speckle version "
             "using bounded structured filters (no arbitrary SQL)."
         ),
         inputSchema={
@@ -139,7 +139,7 @@ SPECKLE_TOOLS: tuple[Tool, ...] = (
                 "version_id": {"type": "string", "minLength": 1},
                 "dataset": {
                     "type": "string",
-                    "enum": ["objects", "properties", "relations", "geometry_bounds"],
+                    "enum": ["objects", "properties", "relations", "nodes"],
                     "default": "objects",
                 },
                 "filters": {"type": "array", "items": _FILTER_ITEM_SCHEMA},
