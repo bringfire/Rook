@@ -167,8 +167,9 @@ def test_consolidate_skill_is_retired_but_developer_capability_remains() -> None
             "Each phase auto-cascades",
         ):
             assert retired not in text
+    gh_schemas = (ROOT / "mcp_server" / "src" / "rook" / "schemas" / "gh.py").read_text(encoding="utf-8")
     server = (ROOT / "mcp_server" / "src" / "rook" / "server.py").read_text(encoding="utf-8")
-    assert 'name="gh_consolidate"' in server
+    assert 'name="gh_consolidate"' in gh_schemas
     assert 'case "gh_consolidate"' in server
     assert (ROOT / "mcp_server" / "src" / "rook" / "learning" / "gh_consolidator.py").is_file()
 

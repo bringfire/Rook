@@ -45,8 +45,8 @@ public sealed class NativeReconstructionDispatchSourceTests
             "Handlers",
             "GrasshopperProxyHandler.cpp"));
 
-        Assert.Contains("BridgeAbiVersion = 18", managed);
-        Assert.Contains("kGhBridgeAbiVersion = 18", native);
+        Assert.Contains("BridgeAbiVersion = 19", managed);
+        Assert.Contains("kGhBridgeAbiVersion = 19", native);
         Assert.Contains("CanvasDirectorDispatch", managed);
         Assert.Contains("canvas_director_dispatch", native);
         Assert.Contains("ReconstructionDispatch", managed);

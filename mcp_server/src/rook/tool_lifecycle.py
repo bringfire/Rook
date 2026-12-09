@@ -64,6 +64,34 @@ ROADCREATOR_TOOL_NAMES = frozenset({
     "rc_widening",
 })
 
+DEPRECATED_INTERACTIVE_COMMAND_TOOLS: frozenset[str] = frozenset({
+    "rhino_command_experiment",
+    "rhino_command_interactive_start",
+    "rhino_command_interactive_send",
+    "rhino_learn_interactive",
+    "rhino_learn_next",
+    "rhino_learn_variations_interactive",
+    "rhino_prepare_geometry",
+})
+
+RHINOSCRIPTSYNTAX_INTERACTIVE_CALLS: frozenset[str] = frozenset({
+    "GetBoolean",
+    "GetBox",
+    "GetColor",
+    "GetCurveObject",
+    "GetInteger",
+    "GetLayer",
+    "GetMeshObject",
+    "GetObject",
+    "GetObjects",
+    "GetPoint",
+    "GetPoints",
+    "GetReal",
+    "GetRectangle",
+    "GetString",
+    "GetSurfaceObject",
+})
+
 _ROADCREATOR_RECOVERY = (
     _REDISCOVER
     + "RoadCreator/RookRoads is not in the supported Rook surface; use admitted native "

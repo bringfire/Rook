@@ -14,6 +14,7 @@ bool HasGrasshopperCoreRegistration();
 bool HasVisionDispatchRegistration();
 bool HasCanvasDirectorDispatchRegistration();
 bool HasBimDispatchRegistration();
+bool HasCadDispatchRegistration();
 bool HasReconstructionDispatchRegistration();
 bool IsGh2BridgeRegistered();
 void ClearGh2BridgeRegistration();
@@ -82,6 +83,15 @@ ManagedCreateInvokeResult InvokeBimDispatchWithBody(
     int& statusCode,
     std::string& error);
 
+// Invokes the managed cad_dispatch bridge callback. Native /cad/* routes
+// inject only the op discriminator and forward the opaque JSON body to the
+// managed CAD handler.
+ManagedCreateInvokeResult InvokeCadDispatchWithBody(
+    const std::string& requestJson,
+    std::string& responseJson,
+    int& statusCode,
+    std::string& error);
+
 ManagedCreateInvokeResult InvokeReconstructionDispatchWithBody(
     const std::string& requestJson,
     std::string& responseJson,
@@ -109,7 +119,6 @@ void HandleBimExportElements(const httplib::Request& req, httplib::Response& res
 void HandleBimExportPreset(const httplib::Request& req, httplib::Response& res);
 void HandleBimRunTransaction(const httplib::Request& req, httplib::Response& res);
 void HandleBimTransactionReceipt(const httplib::Request& req, httplib::Response& res);
-
 // GH2 bridge routes (Rhino 9+ isolated net8.0 dispatch, ABI v1)
 void HandleGh2Status(const httplib::Request& req, httplib::Response& res);
 void HandleGh2Document(const httplib::Request& req, httplib::Response& res);
@@ -124,6 +133,19 @@ void HandleGh2UpdateScript(const httplib::Request& req, httplib::Response& res);
 void HandleGh2Bake(const httplib::Request& req, httplib::Response& res);
 void HandleGh2Reference(const httplib::Request& req, httplib::Response& res);
 void HandleGh2Cluster(const httplib::Request& req, httplib::Response& res);
+void HandleCadStatus(const httplib::Request& req, httplib::Response& res);
+void HandleCadActiveDocument(const httplib::Request& req, httplib::Response& res);
+void HandleCadXrefs(const httplib::Request& req, httplib::Response& res);
+void HandleCadQueryEntities(const httplib::Request& req, httplib::Response& res);
+void HandleCadEntityInfo(const httplib::Request& req, httplib::Response& res);
+void HandleCadCapture(const httplib::Request& req, httplib::Response& res);
+void HandleCadSelectEntities(const httplib::Request& req, httplib::Response& res);
+void HandleCadClearSelection(const httplib::Request& req, httplib::Response& res);
+void HandleCadZoom(const httplib::Request& req, httplib::Response& res);
+void HandleCadDwgHealth(const httplib::Request& req, httplib::Response& res);
+void HandleCadOperationReceipt(const httplib::Request& req, httplib::Response& res);
+void HandleCadRecoverDwg(const httplib::Request& req, httplib::Response& res);
+void HandleCadManageXref(const httplib::Request& req, httplib::Response& res);
 void HandleManagedUvPlanar(const httplib::Request& req, httplib::Response& res);
 void HandleManagedGameExportPrepare(const httplib::Request& req, httplib::Response& res);
 void ProxyManagedCompanionRequest(

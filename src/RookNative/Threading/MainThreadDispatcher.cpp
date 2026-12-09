@@ -2,6 +2,8 @@
 
 #include "stdafx.h"
 #include "Threading/MainThreadDispatcher.h"
+#include "Models/DocumentHelpers.h"
+#include <sstream>
 
 // --- Singleton ---
 
@@ -29,6 +31,7 @@ void CMainThreadDispatcher::Start(ON_UUID plugin_id)
     {
         std::lock_guard<std::mutex> lock(m_commandMutex);
         m_commandDepth = 0;
+        m_activeCommandNames.clear();
     }
 
     m_watcher = std::make_unique<CIdleWatcher>(plugin_id, *this);
@@ -42,12 +45,16 @@ void CMainThreadDispatcher::Start(ON_UUID plugin_id)
     // Install WndProc subclass for modal-loop drain path.
     // SetWindowSubclass is safe for multi-plugin environments — each plugin
     // gets its own subclass ID and removal doesn't break the chain.
+    m_rhinoInside.store(!RhinoApp().StartedAsRhinoExe(), std::memory_order_release);
     m_subclassedHwnd = RhinoApp().MainWnd();
+    bool subclassOk = false;
     if (m_subclassedHwnd != nullptr)
     {
-        ::SetWindowSubclass(m_subclassedHwnd, SubclassProc, SUBCLASS_ID,
-                            reinterpret_cast<DWORD_PTR>(this));
+        subclassOk = (::SetWindowSubclass(m_subclassedHwnd, SubclassProc, SUBCLASS_ID,
+                            reinterpret_cast<DWORD_PTR>(this)) == TRUE);
     }
+    m_subclassedHwndValid.store(m_subclassedHwnd != nullptr, std::memory_order_release);
+    m_subclassInstalled.store(subclassOk, std::memory_order_release);
 
     m_running.store(true);
 }
@@ -84,6 +91,8 @@ void CMainThreadDispatcher::Stop()
 
         m_subclassedHwnd = nullptr;
     }
+    m_subclassedHwndValid.store(false, std::memory_order_release);
+    m_subclassInstalled.store(false, std::memory_order_release);
 
     if (m_commandWatcher)
     {
@@ -95,6 +104,7 @@ void CMainThreadDispatcher::Stop()
     {
         std::lock_guard<std::mutex> lock(m_commandMutex);
         m_commandDepth = 0;
+        m_activeCommandNames.clear();
     }
 
     if (m_watcher)
@@ -315,6 +325,13 @@ void CMainThreadDispatcher::BeginCommandGuard()
     ++m_commandDepth;
 }
 
+void CMainThreadDispatcher::BeginCommandGuardWithName(std::string commandName)
+{
+    std::lock_guard<std::mutex> lock(m_commandMutex);
+    ++m_commandDepth;
+    m_activeCommandNames.push_back(std::move(commandName));
+}
+
 void CMainThreadDispatcher::EndCommandGuard()
 {
     bool shouldPostDispatch = false;
@@ -333,10 +350,74 @@ void CMainThreadDispatcher::EndCommandGuard()
     }
 }
 
+void CMainThreadDispatcher::EndCommandGuardWithName()
+{
+    bool shouldPostDispatch = false;
+    {
+        std::lock_guard<std::mutex> lock(m_commandMutex);
+        if (!m_activeCommandNames.empty())
+            m_activeCommandNames.pop_back();
+        if (m_commandDepth == 0)
+            return;
+
+        --m_commandDepth;
+        shouldPostDispatch = (m_commandDepth == 0);
+    }
+
+    if (shouldPostDispatch && m_subclassedHwnd != nullptr)
+    {
+        ::PostMessage(m_subclassedHwnd, WM_ROOK_DISPATCH, 0, 0);
+    }
+}
+
 bool CMainThreadDispatcher::IsCommandActive() const
 {
     std::lock_guard<std::mutex> lock(m_commandMutex);
     return m_commandDepth > 0;
+}
+
+DispatcherBusySnapshot CMainThreadDispatcher::GetBusySnapshot() const
+{
+    DispatcherBusySnapshot snapshot;
+    snapshot.running = m_running.load(std::memory_order_acquire);
+    snapshot.saveDepth = m_saveDepth.load(std::memory_order_acquire);
+    snapshot.suspendDepth = m_suspendDepth.load(std::memory_order_acquire);
+    snapshot.subclassedHwndValid = m_subclassedHwndValid.load(std::memory_order_acquire);
+    snapshot.subclassInstalled = m_subclassInstalled.load(std::memory_order_acquire);
+    snapshot.rhinoInside = m_rhinoInside.load(std::memory_order_acquire);
+    {
+        std::lock_guard<std::mutex> lock(m_commandMutex);
+        snapshot.commandDepth = m_commandDepth;
+        snapshot.commandActive = m_commandDepth > 0;
+        snapshot.activeCommandNames = m_activeCommandNames;
+    }
+    return snapshot;
+}
+
+std::string CMainThreadDispatcher::FormatDispatcherBusyMessage() const
+{
+    const auto snapshot = GetBusySnapshot();
+    std::ostringstream oss;
+    oss << "RookNative dispatcher is busy: Rhino command is active";
+    oss << " (commandDepth=" << snapshot.commandDepth;
+    if (!snapshot.activeCommandNames.empty())
+    {
+        oss << ", commands=[";
+        for (size_t i = 0; i < snapshot.activeCommandNames.size(); ++i)
+        {
+            if (i > 0) oss << ", ";
+            oss << snapshot.activeCommandNames[i];
+        }
+        oss << "]";
+    }
+    if (snapshot.saveDepth > 0)
+        oss << ", saveDepth=" << snapshot.saveDepth;
+    if (snapshot.suspendDepth > 0)
+        oss << ", suspendDepth=" << snapshot.suspendDepth;
+    if (!snapshot.subclassInstalled)
+        oss << ", subclassInstalled=false";
+    oss << ")";
+    return oss.str();
 }
 
 bool CMainThreadDispatcher::IsNormalDispatchBlocked() const
@@ -374,10 +455,14 @@ CMainThreadDispatcher::CCommandWatcher::CCommandWatcher(
 }
 
 void CMainThreadDispatcher::CCommandWatcher::OnBeginCommand(
-    const CRhinoCommand& /*command*/,
+    const CRhinoCommand& command,
     const CRhinoCommandContext& /*context*/)
 {
-    m_owner.BeginCommandGuard();
+    const wchar_t* cmdName = command.EnglishCommandName();
+    std::string utf8Name = (cmdName != nullptr && cmdName[0] != L'\0')
+        ? Rook::WideToUtf8(cmdName)
+        : std::string("(unnamed)");
+    m_owner.BeginCommandGuardWithName(std::move(utf8Name));
 }
 
 void CMainThreadDispatcher::CCommandWatcher::OnEndCommand(
@@ -385,7 +470,7 @@ void CMainThreadDispatcher::CCommandWatcher::OnEndCommand(
     const CRhinoCommandContext& /*context*/,
     CRhinoCommand::result /*rc*/)
 {
-    m_owner.EndCommandGuard();
+    m_owner.EndCommandGuardWithName();
 }
 
 // --- WndProc Subclass ---
@@ -405,7 +490,15 @@ LRESULT CALLBACK CMainThreadDispatcher::SubclassProc(
 
     if (uMsg == WM_NCDESTROY)
     {
-        // Window is being destroyed — remove our subclass to avoid dangling.
+        // Window is being destroyed — remove our subclass and clear atomic
+        // diagnostic flags before teardown continues.
+        auto* self = reinterpret_cast<CMainThreadDispatcher*>(dwRefData);
+        if (self != nullptr)
+        {
+            self->m_subclassInstalled.store(false, std::memory_order_release);
+            self->m_subclassedHwndValid.store(false, std::memory_order_release);
+            self->m_subclassedHwnd = nullptr;
+        }
         ::RemoveWindowSubclass(hWnd, SubclassProc, uIdSubclass);
     }
 

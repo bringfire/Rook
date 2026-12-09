@@ -201,9 +201,9 @@ namespace Rook.Tests.Handlers
         {
             var source = ReadSourceFile("src", "RookNative", "Handlers", "GrasshopperProxyHandler.cpp");
 
-            // ABI tracks the current bridge contract; v18 appends solve-readiness callbacks.
+            // ABI tracks the current bridge contract; v19 appends cad_dispatch.
             // The BIM dispatch slot must remain declared under that ABI.
-            Assert.Contains("kGhBridgeAbiVersion = 18", source);
+            Assert.Contains("kGhBridgeAbiVersion = 19", source);
             Assert.Contains("GhBridgeCallbackFn vision_dispatch = nullptr;", source);
             Assert.Contains("GhBridgeCallbackFn canvas_director_dispatch = nullptr;", source);
             Assert.Contains("GhBridgeCallbackFn bim_dispatch = nullptr;", source);
@@ -217,7 +217,7 @@ namespace Rook.Tests.Handlers
         {
             var source = ReadSourceFile("src", "Rook", "InternalBridge", "NativeGhBridgeRegistrar.cs");
 
-            Assert.Contains("BridgeAbiVersion = 18", source);
+            Assert.Contains("BridgeAbiVersion = 19", source);
             Assert.Contains("public IntPtr VisionDispatch;", source);
             Assert.Contains("public IntPtr CanvasDirectorDispatch;", source);
             Assert.Contains("public IntPtr BimDispatch;", source);

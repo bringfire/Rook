@@ -1,4 +1,4 @@
-param(
+﻿param(
     [switch]$SkipBuiltPayloadCheck
 )
 
@@ -21,6 +21,7 @@ $ReleaseArtifactValidator = Join-Path $RepoRoot 'scripts\validate-release-artifa
 $CompanionNet8RuntimeConfig = Join-Path $RepoRoot 'src\Rook\bin\Release\net8.0\Rook.runtimeconfig.json'
 $CompanionNet7RuntimeConfig = Join-Path $RepoRoot 'src\Rook\bin\Release\net7.0\Rook.runtimeconfig.json'
 $CompanionNet8Rhp = Join-Path $RepoRoot 'src\Rook\bin\Release\net8.0\Rook.rhp'
+$CompanionNet8RookCadDll = Join-Path $RepoRoot 'src\Rook\bin\Release\net8.0\RookCad.dll'
 $CompanionNet7Rhp = Join-Path $RepoRoot 'src\Rook\bin\Release\net7.0\Rook.rhp'
 $CompanionNet48Rhp = Join-Path $RepoRoot 'src\Rook\bin\Release\net48\Rook.rhp'
 $CompanionNet48RookBimDll = Join-Path $RepoRoot 'src\Rook\bin\Release\net48\RookBim.dll'
@@ -160,6 +161,7 @@ function Assert-RuntimeConfigDeclaresTfm {
 
 function Test-BuiltCompanionPayloadsExist {
     Assert-True -Condition (Test-Path $CompanionNet8Rhp) -Message "Built net8.0 companion payload is missing: $CompanionNet8Rhp"
+    Assert-True -Condition (Test-Path $CompanionNet8RookCadDll) -Message "Built RookCAD net8.0 module is missing: $CompanionNet8RookCadDll"
     Assert-True -Condition (Test-Path $CompanionNet7Rhp) -Message "Built net7.0 fallback companion payload is missing: $CompanionNet7Rhp"
     Assert-True -Condition (Test-Path $CompanionNet48Rhp) -Message "Built net48 companion payload is missing: $CompanionNet48Rhp"
     Assert-True -Condition (Test-Path $CompanionNet48RookBimDll) -Message "Built RookBIM net48 module is missing: $CompanionNet48RookBimDll"

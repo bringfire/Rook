@@ -1,3 +1,4 @@
+import ast
 from pathlib import Path
 
 from rook import local_testing_proof
@@ -25,11 +26,27 @@ def _tree_bytes(relative: str) -> dict[str, bytes]:
     }
 
 
+def _extract_dispatch_case(source: str, tool_name: str) -> str:
+    tree = ast.parse(source)
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "_call_tool_dispatch":
+            for sub in ast.walk(node):
+                if isinstance(sub, ast.Match):
+                    for case in sub.cases:
+                        if (
+                            isinstance(case.pattern, ast.MatchValue)
+                            and isinstance(case.pattern.value, ast.Constant)
+                            and case.pattern.value.value == tool_name
+                        ):
+                            return ast.unparse(ast.Module(body=case.body, type_ignores=[]))
+    raise AssertionError(f"case {tool_name!r} not found in _call_tool_dispatch")
+
+
 def test_active_chirp_contract_uses_component_errors_only():
     server_source = _source("mcp_server/src/rook/server.py")
     # The dispatch case delegates; the contract lives in _execute_chirp_create (300e8816).
-    dispatch_case = _slice(server_source, 'case "chirp_create":', 'case "gh_errors":')
-    assert "await _execute_chirp_create(" in dispatch_case
+    dispatch_case = _extract_dispatch_case(server_source, "chirp_create")
+    assert "_execute_chirp_create(" in dispatch_case
     chirp_block = _slice(
         server_source,
         "async def _execute_chirp_create(",

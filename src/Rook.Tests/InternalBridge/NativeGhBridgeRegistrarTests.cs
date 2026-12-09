@@ -99,31 +99,23 @@ namespace Rook.Tests.InternalBridge
         [Fact]
         public void GrasshopperHandler_OnlyLifecycleRoutesPermitMissingDocument()
         {
-            var sourcePath = Path.GetFullPath(Path.Combine(
-                AppContext.BaseDirectory,
-                "..",
-                "..",
-                "..",
-                "..",
-                "Rook",
-                "Handlers",
-                "GrasshopperHandler.cs"));
-            var source = File.ReadAllText(sourcePath);
-            Assert.DoesNotContain("createDocumentIfMissing", source);
-            var permissiveCalls = Regex.Matches(source, @"GetGrasshopper\(requireDocument:\s*false\)")
-                .Cast<Match>()
-                .Select(match => new
+            var permissiveCalls = new System.Collections.Generic.List<(string Method, string Location)>();
+            foreach (var sourcePath in Rook.Tests.Handlers.GrasshopperHandlerSource.GetHandlerFiles())
+            {
+                var fileSource = File.ReadAllText(sourcePath);
+                Assert.DoesNotContain("createDocumentIfMissing", fileSource);
+                var fileName = Path.GetFileName(sourcePath);
+                foreach (Match match in Regex.Matches(fileSource, @"GetGrasshopper\(requireDocument:\s*false\)"))
                 {
-                    Method = FindContainingMethodName(source, match.Index),
-                    Line = source.Take(match.Index).Count(ch => ch == '\n') + 1,
-                })
-                .ToArray();
+                    var method = FindContainingMethodName(fileSource, match.Index);
+                    var line = fileSource.Take(match.Index).Count(ch => ch == '\n') + 1;
+                    permissiveCalls.Add((method, $"{method} ({fileName}:L{line})"));
+                }
+            }
 
             var actualMethods = permissiveCalls.Select(call => call.Method).ToHashSet();
             var expectedMethods = new[] { "OpenDocument", "NewDocument" }.ToHashSet();
-            var callSummary = string.Join(
-                ", ",
-                permissiveCalls.Select(call => $"{call.Method}:L{call.Line}"));
+            var callSummary = string.Join(", ", permissiveCalls.Select(call => call.Location));
 
             Assert.True(
                 expectedMethods.SetEquals(actualMethods),
@@ -339,27 +331,42 @@ namespace Rook.Tests.InternalBridge
             var registrar = ReadRegistrarSource();
             var nativeProxy = ReadNativeProxySource();
 
-            Assert.Contains("private const uint BridgeAbiVersion = 18", registrar);
-            Assert.Contains("constexpr uint32_t kGhBridgeAbiVersion = 18", nativeProxy);
+            Assert.Equal(19u, NativeGhBridgeRegistrar.BridgeAbiVersion);
+            Assert.Equal($"ROOK_GH_BRIDGE_ABI={NativeGhBridgeRegistrar.BridgeAbiVersion};", NativeGhBridgeRegistrar.BridgeAbiMarker);
+            Assert.Contains("const uint BridgeAbiVersion = 19;", registrar);
+            var abiMetadata = typeof(NativeGhBridgeRegistrar).Assembly
+                .GetCustomAttributes(typeof(AssemblyMetadataAttribute), inherit: false)
+                .Cast<AssemblyMetadataAttribute>()
+                .Single(a => a.Key == "RookGhBridgeAbi");
+            Assert.Equal(NativeGhBridgeRegistrar.BridgeAbiMarker, abiMetadata.Value);
+            Assert.Contains("constexpr uint32_t kGhBridgeAbiVersion = 19", nativeProxy);
             AssertStructTail(
                 ExtractTypeBody(registrar, "private struct NativeGhBridgeRegistration"),
-                "public IntPtr GhSolveReadiness;",
-                "public IntPtr GhWaitForSolveReadiness;");
+                "public IntPtr GhWaitForSolveReadiness;",
+                "public IntPtr CadDispatch;");
             AssertStructTail(
                 ExtractTypeBody(nativeProxy, "struct GhBridgeRegistration"),
-                "GhBridgeCallbackFn gh_solve_readiness = nullptr;",
-                "GhBridgeCallbackFn gh_wait_for_solve_readiness = nullptr;");
+                "GhBridgeCallbackFn gh_wait_for_solve_readiness = nullptr;",
+                "GhBridgeCallbackFn cad_dispatch = nullptr;");
 
             Assert.Contains("SolveReadinessCallback = HandleSolveReadiness", registrar);
             Assert.Contains("WaitForSolveReadinessCallback = HandleWaitForSolveReadiness", registrar);
             Assert.Contains("GhSolveReadiness = Marshal.GetFunctionPointerForDelegate(SolveReadinessCallback)", registrar);
             Assert.Contains("GhWaitForSolveReadiness = Marshal.GetFunctionPointerForDelegate(WaitForSolveReadinessCallback)", registrar);
+            Assert.Contains("CadDispatchCallback = HandleCadDispatch", registrar);
+            Assert.Contains("CadDispatch = Marshal.GetFunctionPointerForDelegate(CadDispatchCallback)", registrar);
 
             var registrationCheck = ExtractMethod(
                 nativeProxy,
                 "bool HasGrasshopperCoreRegistrationLocked");
             Assert.Contains("registration.gh_solve_readiness != nullptr", registrationCheck);
             Assert.Contains("registration.gh_wait_for_solve_readiness != nullptr", registrationCheck);
+
+            var cadCheck = ExtractMethod(
+                nativeProxy,
+                "bool HasCadDispatchRegistration");
+            Assert.Contains("g_ghBridgeRegistration.version == kGhBridgeAbiVersion", cadCheck);
+            Assert.Contains("g_ghBridgeRegistration.cad_dispatch != nullptr", cadCheck);
 
             var registerExport = ExtractMethod(
                 nativeProxy,

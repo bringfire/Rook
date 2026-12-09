@@ -113,6 +113,29 @@ namespace
         return escaped;
     }
 
+    fs::path GetLoadedPluginDirectory()
+    {
+        HMODULE hModule = nullptr;
+        if (!GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                reinterpret_cast<LPCWSTR>(&GetLoadedPluginDirectory),
+                &hModule) || hModule == nullptr)
+        {
+            return fs::path();
+        }
+
+        wchar_t buffer[32768] = {};
+        const DWORD len = GetModuleFileNameW(
+            hModule,
+            buffer,
+            static_cast<DWORD>(sizeof(buffer) / sizeof(buffer[0])));
+        if (len == 0 || len >= static_cast<DWORD>(sizeof(buffer) / sizeof(buffer[0])))
+        {
+            return fs::path();
+        }
+        return fs::path(buffer).parent_path();
+    }
+
     std::string BuildExecuteWrapperScript(
         const fs::path& codeFile,
         const fs::path& resultFile)
@@ -121,6 +144,8 @@ namespace
             EscapePythonString(WideToUtf8(codeFile.generic_wstring().c_str()));
         const std::string resultPath =
             EscapePythonString(WideToUtf8(resultFile.generic_wstring().c_str()));
+        const std::string pluginDir =
+            EscapePythonString(WideToUtf8(GetLoadedPluginDirectory().generic_wstring().c_str()));
 
         std::ostringstream script;
         script
@@ -128,10 +153,35 @@ namespace
             << "import io\n"
             << "import json\n"
             << "import os\n"
+            << "import sys\n"
             << "import traceback\n"
             << "from contextlib import redirect_stdout, redirect_stderr\n\n"
             << "CODE_PATH = '" << codePath << "'\n"
             << "RESULT_PATH = '" << resultPath << "'\n\n"
+            << "_rook_mcp_candidates = [os.environ.get('ROOK_MCP_SRC_DIR')]\n"
+            << "_rook_plugin_dir = '" << pluginDir << "'\n"
+            << "if _rook_plugin_dir:\n"
+            << "    try:\n"
+            << "        with open(os.path.join(_rook_plugin_dir, 'rook-mcp-src.txt'), 'r', encoding='utf-8-sig') as _f:\n"
+            << "            _rook_mcp_candidates.append(_f.read().strip())\n"
+            << "    except Exception:\n"
+            << "        pass\n"
+            << "    try:\n"
+            << "        with open(os.path.join(_rook_plugin_dir, 'RookChatService.json'), 'r', encoding='utf-8-sig') as _f:\n"
+            << "            _chat_cfg = json.load(_f)\n"
+            << "        if isinstance(_chat_cfg, dict):\n"
+            << "            for _entry in (_chat_cfg.get('pythonPathEntries') or []):\n"
+            << "                _rook_mcp_candidates.append(_entry)\n"
+            << "    except Exception:\n"
+            << "        pass\n"
+            << "_rook_mcp_candidates.append(os.path.join(os.environ.get('LOCALAPPDATA', ''), 'Rook', 'app', 'mcp_server', 'src'))\n"
+            << "if _rook_plugin_dir:\n"
+            << "    _rook_mcp_candidates.append(os.path.abspath(os.path.join(_rook_plugin_dir, '..', '..', '..', '..', '..', 'mcp_server', 'src')))\n"
+            << "for _rook_mcp_src in _rook_mcp_candidates:\n"
+            << "    if isinstance(_rook_mcp_src, str):\n"
+            << "        _rook_mcp_src = _rook_mcp_src.strip()\n"
+            << "        if _rook_mcp_src and os.path.isdir(_rook_mcp_src) and _rook_mcp_src not in sys.path:\n"
+            << "            sys.path.append(_rook_mcp_src)\n\n"
             << "result = {\n"
             << "    'success': True,\n"
             << "    'output': '',\n"
