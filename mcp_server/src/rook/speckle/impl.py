@@ -374,6 +374,7 @@ async def _fetch_version_elements_for_query(
                 cached,
                 bundle_dir=bundle_dir,
                 rows=result["rows"],
+                max_rows=max(1, min(int(limit), 500)),
             )
         result["authorizationState"] = "unverified_offline"
         result["stale"] = "unknown"
@@ -423,6 +424,7 @@ async def _fetch_version_elements_for_query(
                 manifest,
                 bundle_dir=bundle_dir,
                 rows=result["rows"],
+                max_rows=max(1, min(int(limit), 500)),
             )
         result["authorizationState"] = "verified_online"
         return result
@@ -979,8 +981,12 @@ async def handle_speckle_pull_context(
             allow_online_user_lookup=not offline_only,
         )
 
-        # Recover any local pending slice journal BEFORE upstream fetch so missing/empty remote
-        # cannot strand an already-started local transaction.
+        if not offline_only and client is not None:
+            await client.get_active_user()
+
+        # Recover any local pending slice journal BEFORE upstream fetch (and AFTER online auth check)
+        # so unauthorized callers cannot trigger mutating recovery while online pulls still finish
+        # pending transactions before failing on missing/empty upstream versions.
         pre_recovered = await recover_local_slice_journal_if_pending(
             storage=storage,
             bridge=bridge,
@@ -988,9 +994,6 @@ async def handle_speckle_pull_context(
             model_id=model_id,
             slice_id=slice_id,
         )
-
-        if not offline_only and client is not None:
-            await client.get_active_user()
 
         fetched = await _fetch_version_elements_for_query(
             client=client,

@@ -513,6 +513,7 @@ def _matches_slice_provenance(
         and bool(str(tags.get(TAG_GENERATION_ID) or "").strip())
         and bool(str(tags.get(TAG_APPLICATION_ID) or "").strip())
         and bool(str(tags.get(TAG_OBJECT_ID) or "").strip())
+        and bool(str(tags.get(TAG_VERSION_ID) or "").strip())
     )
 
 
@@ -542,10 +543,16 @@ async def inspect_rhino_session(
         )
     )
 
-    all_journals = _read_unfinished_journals(storage)
-    unfinished_layer_ids = {str(j.get("ownedLayerId") or "") for j in all_journals if j.get("ownedLayerId")}
-
     layers = await bridge.get_layers()
+    all_live_layer_ids = {str(l.get("id") or "") for l in layers if l.get("id")}
+    all_journals = _read_unfinished_journals(storage)
+    matching_journals = [
+        j for j in all_journals if _journal_matches_live_doc(j, custody, all_live_layer_ids)
+    ]
+    unfinished_layer_ids = {
+        str(j.get("ownedLayerId") or "") for j in matching_journals if j.get("ownedLayerId")
+    }
+
     ref_layers = [
         layer
         for layer in layers
@@ -658,8 +665,6 @@ async def inspect_rhino_session(
                 }
             )
 
-    live_layer_ids = {str(l.get("id") or "") for l in ref_layers if l.get("id")}
-    same_session_unsaved_id = _same_session_unsaved_id(custody)
     doc_journals = [
         {
             "journalKey": slice_journal_key(
@@ -677,12 +682,7 @@ async def inspect_rhino_session(
             "oldGenerationId": j.get("oldGenerationId"),
             "newGenerationId": j.get("newGenerationId"),
         }
-        for j in all_journals
-        if j.get("localDocId") == custody.local_doc_id
-        or (
-            j.get("localDocId") == same_session_unsaved_id
-            and str(j.get("ownedLayerId") or "") in live_layer_ids
-        )
+        for j in matching_journals
     ]
 
     gh_info: dict[str, Any] = {"ghAvailable": False}
@@ -712,12 +712,17 @@ async def inspect_rhino_session(
         else:
             raw_gh_data = gh_resp.get("data")
             err_code = (
-                str(raw_gh_data.get("errorCode") or raw_gh_data.get("code") or "").strip()
+                str(
+                    raw_gh_data.get("errorCode")
+                    or raw_gh_data.get("code")
+                    or raw_gh_data.get("error")
+                    or ""
+                ).strip()
                 if isinstance(raw_gh_data, Mapping)
                 else ""
             )
             err_msg = (
-                str(raw_gh_data.get("error") or raw_gh_data.get("message") or "")
+                str(raw_gh_data.get("message") or raw_gh_data.get("error") or "")
                 if isinstance(raw_gh_data, Mapping)
                 else str(raw_gh_data or "")
             )
@@ -727,6 +732,9 @@ async def inspect_rhino_session(
                 "custody_conflict",
                 "invalid_input",
                 "gh_document_mismatch",
+                "target_unavailable",
+                "panel_target_locked",
+                "panel_target_config_error",
             }:
                 raise SpeckleClientError(
                     err_code,
@@ -746,6 +754,8 @@ async def inspect_rhino_session(
         auth_state = "partial_auth_failed"
     elif any_online_head_ok:
         auth_state = "verified_online"
+    elif auth_precheck_error is not None:
+        auth_state = "online_check_failed"
     else:
         auth_state = "unverified_offline"
 
@@ -833,8 +843,7 @@ def _extract_bounds_from_row(elem: Mapping[str, Any]) -> tuple[float, float, flo
     return None
 
 
-def _parse_transform_matrix(elem: Mapping[str, Any]) -> list[float] | None:
-    raw_tf = elem.get("transform")
+def _parse_optional_matrix(raw_tf: Any) -> list[float] | None:
     if raw_tf is None:
         return None
     if isinstance(raw_tf, bool):
@@ -882,6 +891,10 @@ def _parse_transform_matrix(elem: Mapping[str, Any]) -> list[float] | None:
     return vals
 
 
+def _parse_transform_matrix(elem: Mapping[str, Any], *, key: str = "transform") -> list[float] | None:
+    return _parse_optional_matrix(elem.get(key))
+
+
 def _apply_matrix4(pt: tuple[float, float, float], mat: Sequence[Any]) -> tuple[float, float, float]:
     m = [float(x) for x in mat]
     x, y, z = pt
@@ -895,18 +908,86 @@ def _apply_matrix4(pt: tuple[float, float, float], mat: Sequence[Any]) -> tuple[
     )
 
 
+def _apply_matrix4_in_units(
+    pt: tuple[float, float, float],
+    mat: Sequence[float],
+    *,
+    tf_units: str | None,
+    target_units: str,
+) -> tuple[float, float, float]:
+    scaled_mat = list(mat)
+    if tf_units and str(tf_units).strip():
+        tf_m = unit_to_meters(str(tf_units))
+        dst_m = unit_to_meters(target_units)
+        factor = tf_m / dst_m
+        if abs(factor - 1.0) > 1e-12:
+            scaled_mat[3] *= factor
+            scaled_mat[7] *= factor
+            scaled_mat[11] *= factor
+            if scaled_mat[12]:
+                scaled_mat[12] /= factor
+            if scaled_mat[13]:
+                scaled_mat[13] /= factor
+            if scaled_mat[14]:
+                scaled_mat[14] /= factor
+    return _apply_matrix4(pt, scaled_mat)
+
+
+def _apply_row_transforms(
+    pt: tuple[float, float, float],
+    *,
+    elem_units: str,
+    obj_tf: Sequence[float] | None,
+    obj_tf_units: str | None,
+    place_tf: Sequence[float] | None,
+    place_tf_units: str | None,
+) -> tuple[float, float, float]:
+    cur = pt
+    if obj_tf is not None:
+        cur = _apply_matrix4_in_units(cur, obj_tf, tf_units=obj_tf_units, target_units=elem_units)
+    if place_tf is not None:
+        cur = _apply_matrix4_in_units(cur, place_tf, tf_units=place_tf_units, target_units=elem_units)
+    return cur
+
+
 def _oriented_corners_from_box_row(
     elem: Mapping[str, Any],
     scale: float,
     *,
+    elem_units: str = "m",
     transform_matrix: Sequence[float] | None = None,
+    transform_units: str | None = None,
+    placement_transform: Sequence[float] | None = None,
+    placement_transform_units: str | None = None,
 ) -> list[tuple[float, float, float]] | None:
+    obj_tf = list(transform_matrix) if transform_matrix is not None else _parse_transform_matrix(elem)
+    place_tf = (
+        list(placement_transform)
+        if placement_transform is not None
+        else _parse_transform_matrix(elem, key="placementTransform")
+    )
+    obj_tf_u = transform_units if transform_units is not None else (
+        str(elem.get("transformUnits")) if elem.get("transformUnits") else None
+    )
+    place_tf_u = placement_transform_units if placement_transform_units is not None else (
+        str(elem.get("placementTransformUnits")) if elem.get("placementTransformUnits") else None
+    )
+
     if isinstance(elem.get("corners"), Sequence) and len(elem["corners"]) == 8:
         pts: list[tuple[float, float, float]] = []
         for pt in elem["corners"]:
             if not isinstance(pt, Sequence) or len(pt) < 3:
                 return None
-            pts.append((float(pt[0]) * scale, float(pt[1]) * scale, float(pt[2]) * scale))
+            raw_pt = (float(pt[0]), float(pt[1]), float(pt[2]))
+            transformed = _apply_row_transforms(
+                raw_pt,
+                elem_units=elem_units,
+                obj_tf=obj_tf,
+                obj_tf_units=obj_tf_u,
+                place_tf=place_tf,
+                place_tf_units=place_tf_u,
+            )
+            pts.append((transformed[0] * scale, transformed[1] * scale, transformed[2] * scale))
         return pts
 
     bounds = _extract_bounds_from_row(elem)
@@ -922,9 +1003,17 @@ def _oriented_corners_from_box_row(
             (x1, y1, z1),
             (x0, y1, z1),
         ]
-        mat = list(transform_matrix) if transform_matrix is not None else _parse_transform_matrix(elem)
-        if mat is not None:
-            corners = [_apply_matrix4(pt, mat) for pt in corners]
+        corners = [
+            _apply_row_transforms(
+                pt,
+                elem_units=elem_units,
+                obj_tf=obj_tf,
+                obj_tf_units=obj_tf_u,
+                place_tf=place_tf,
+                place_tf_units=place_tf_u,
+            )
+            for pt in corners
+        ]
         return [(pt[0] * scale, pt[1] * scale, pt[2] * scale) for pt in corners]
     return None
 
@@ -997,8 +1086,12 @@ def build_lightweight_create_specs(
                 "missing_element_units",
                 f"Refusing pull: element {app_id!r} has no explicit length units",
             )
-        scale = unit_to_meters(str(raw_elem_units)) / doc_m
+        elem_units_str = str(raw_elem_units).strip()
+        scale = unit_to_meters(elem_units_str) / doc_m
         transform_mat = _parse_transform_matrix(row)
+        transform_units = str(row["transformUnits"]).strip() if row.get("transformUnits") else None
+        place_mat = _parse_transform_matrix(row, key="placementTransform")
+        place_units = str(row["placementTransformUnits"]).strip() if row.get("placementTransformUnits") else None
 
         legacy_oid = row.get("legacyObjectId")
         bundle_rid = row.get("bundleRowId")
@@ -1038,9 +1131,22 @@ def build_lightweight_create_specs(
                 break
         if line_pair is not None:
             s_pt, e_pt = line_pair
-            if transform_mat is not None:
-                s_pt = _apply_matrix4(s_pt, transform_mat)
-                e_pt = _apply_matrix4(e_pt, transform_mat)
+            s_pt = _apply_row_transforms(
+                s_pt,
+                elem_units=elem_units_str,
+                obj_tf=transform_mat,
+                obj_tf_units=transform_units,
+                place_tf=place_mat,
+                place_tf_units=place_units,
+            )
+            e_pt = _apply_row_transforms(
+                e_pt,
+                elem_units=elem_units_str,
+                obj_tf=transform_mat,
+                obj_tf_units=transform_units,
+                place_tf=place_mat,
+                place_tf_units=place_units,
+            )
             specs.append(
                 _with_layer(
                     {
@@ -1061,8 +1167,14 @@ def build_lightweight_create_specs(
                     raw_pt = (float(p["x"]), float(p["y"]), float(p["z"]))
                 else:
                     raw_pt = (float(p[0]), float(p[1]), float(p[2]))
-                if transform_mat is not None:
-                    raw_pt = _apply_matrix4(raw_pt, transform_mat)
+                raw_pt = _apply_row_transforms(
+                    raw_pt,
+                    elem_units=elem_units_str,
+                    obj_tf=transform_mat,
+                    obj_tf_units=transform_units,
+                    place_tf=place_mat,
+                    place_tf_units=place_units,
+                )
                 pts.append([round(raw_pt[0] * scale, 6), round(raw_pt[1] * scale, 6), round(raw_pt[2] * scale, 6)])
             specs.append(
                 _with_layer(
@@ -1106,8 +1218,17 @@ def build_lightweight_create_specs(
                     (x0y0[2], x0y0[3], z_raw),
                     (x0y0[0], x0y0[3], z_raw),
                 ]
-                if transform_mat is not None:
-                    raw_verts = [_apply_matrix4(v, transform_mat) for v in raw_verts]
+                raw_verts = [
+                    _apply_row_transforms(
+                        v,
+                        elem_units=elem_units_str,
+                        obj_tf=transform_mat,
+                        obj_tf_units=transform_units,
+                        place_tf=place_mat,
+                        place_tf_units=place_units,
+                    )
+                    for v in raw_verts
+                ]
                 level_pts = [
                     [round(v[0] * scale, 6), round(v[1] * scale, 6), round(v[2] * scale, 6)]
                     for v in raw_verts
@@ -1126,7 +1247,15 @@ def build_lightweight_create_specs(
                 continue
 
         # 3. Oriented or axis-aligned bounds -> 3D closed wireframe POLYLINE or optional axis BOX
-        corners = _oriented_corners_from_box_row(row, scale, transform_matrix=transform_mat)
+        corners = _oriented_corners_from_box_row(
+            row,
+            scale,
+            elem_units=elem_units_str,
+            transform_matrix=transform_mat,
+            transform_units=transform_units,
+            placement_transform=place_mat,
+            placement_transform_units=place_units,
+        )
         if corners is not None:
             if use_axis_boxes and _is_axis_aligned_corners(corners):
                 c0, c6 = corners[0], corners[6]
@@ -1225,6 +1354,63 @@ async def _ensure_owned_layer(
                 return await _verify_layer_ownership(layer)
         raise SpeckleClientError("layer_creation_failed", f"Created layer {expected_full_path!r} returned no id")
     return created
+
+
+def _object_manifest_entry(obj: Mapping[str, Any]) -> dict[str, str]:
+    raw = obj.get("userStrings")
+    tags = raw if isinstance(raw, Mapping) else {}
+    return {
+        "id": str(obj.get("id") or ""),
+        "applicationId": str(tags.get(TAG_APPLICATION_ID) or "").strip(),
+        "objectId": str(tags.get(TAG_OBJECT_ID) or "").strip(),
+        "versionId": str(tags.get(TAG_VERSION_ID) or "").strip(),
+    }
+
+
+def _manifest_tags(entry: Mapping[str, Any]) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for field_name, tag_key in (
+        ("applicationId", TAG_APPLICATION_ID),
+        ("objectId", TAG_OBJECT_ID),
+        ("versionId", TAG_VERSION_ID),
+    ):
+        val = str(entry.get(field_name) or "").strip()
+        if val:
+            out[tag_key] = val
+    return out
+
+
+def _matches_object_manifest(
+    live_objs: Sequence[Mapping[str, Any]],
+    recorded_entries: Sequence[Mapping[str, Any]],
+) -> bool:
+    if len(live_objs) != len(recorded_entries):
+        return False
+    rec_by_id: dict[str, dict[str, str]] = {}
+    for entry in recorded_entries:
+        oid = str(entry.get("id") or "")
+        if not oid or oid in rec_by_id:
+            return False
+        rec_by_id[oid] = {
+            "applicationId": str(entry.get("applicationId") or "").strip(),
+            "objectId": str(entry.get("objectId") or "").strip(),
+            "versionId": str(entry.get("versionId") or "").strip(),
+        }
+    for obj in live_objs:
+        live = _object_manifest_entry(obj)
+        expected = rec_by_id.get(live["id"])
+        if expected is None:
+            return False
+        if (
+            not live["applicationId"]
+            or not live["objectId"]
+            or not live["versionId"]
+            or live["applicationId"] != expected["applicationId"]
+            or live["objectId"] != expected["objectId"]
+            or live["versionId"] != expected["versionId"]
+        ):
+            return False
+    return True
 
 
 def _object_cutover_tags(obj: Mapping[str, Any]) -> dict[str, str]:
@@ -1368,6 +1554,29 @@ async def _recover_unfinished_journal(
                 f"Cannot recover layer {layer_id!r} containing foreign or untagged objects",
             )
 
+    def _require_present_from_manifest(
+        entries: Sequence[Mapping[str, Any]],
+        *,
+        generation_id: str,
+    ) -> list[dict[str, Any]]:
+        prov = _provenance_filter_map(
+            principal_key=j_principal,
+            canonical_origin=j_origin,
+            project_id=project_id,
+            model_id=model_id,
+            slice_id=slice_id,
+            generation_id=generation_id,
+        )
+        return [
+            {
+                "id": str(entry["id"]),
+                "expectedLayerId": layer_id,
+                "expectedUserStrings": {**prov, **_manifest_tags(entry)},
+            }
+            for entry in entries
+            if entry.get("id")
+        ]
+
     def _require_present_specs(req_objs: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
         return [
             {
@@ -1381,9 +1590,25 @@ async def _recover_unfinished_journal(
             if o.get("id")
         ]
 
+    raw_expected_old_objs = journal.get("expectedOldObjects")
+    has_old_manifest = isinstance(raw_expected_old_objs, list)
+    old_manifest_by_id: dict[str, dict[str, Any]] = (
+        {str(e.get("id") or ""): dict(e) for e in raw_expected_old_objs if isinstance(e, Mapping) and e.get("id")}
+        if has_old_manifest
+        else {}
+    )
+    raw_expected_new_objs = journal.get("expectedNewObjects")
+    has_new_manifest = isinstance(raw_expected_new_objs, list)
+    new_manifest_by_id: dict[str, dict[str, Any]] = (
+        {str(e.get("id") or ""): dict(e) for e in raw_expected_new_objs if isinstance(e, Mapping) and e.get("id")}
+        if has_new_manifest
+        else {}
+    )
+
     to_delete_objs: list[dict[str, Any]]
     delete_generation_id: str
     require_present: list[dict[str, Any]]
+    per_obj_tags_override: dict[str, dict[str, str]] | None = None
     final_locked: bool
     next_phase: str
     action_report: dict[str, Any]
@@ -1405,7 +1630,7 @@ async def _recover_unfinished_journal(
         }
     else:
         # phase == "cutover_started": verify COMPLETE replacement generation (all new_gen objects,
-        # exact versionId + object_id + app_ids, or verifiedClear) BEFORE deleting old_gen!
+        # exact manifest IDs + versionId + object_id + app_ids, or verifiedClear) BEFORE deleting old_gen!
         all_new_gen_objs = [
             o
             for o in objs
@@ -1419,6 +1644,11 @@ async def _recover_unfinished_journal(
             and bool(str(o["userStrings"].get(TAG_OBJECT_ID) or "").strip())
             for o in all_new_gen_objs
         )
+        new_manifest_ok = (
+            _matches_object_manifest(all_new_gen_objs, raw_expected_new_objs)
+            if has_new_manifest
+            else True
+        )
         if is_verified_clear:
             new_complete = len(all_new_gen_objs) == 0
         else:
@@ -1426,6 +1656,7 @@ async def _recover_unfinished_journal(
                 bool(j_version)
                 and bool(expected_app_ids)
                 and new_version_and_id_ok
+                and new_manifest_ok
                 and len(all_new_gen_objs) == expected_count
                 and len(all_new_gen_objs) == len(expected_app_ids)
                 and len(set(found_new_app_list)) == len(all_new_gen_objs)
@@ -1438,7 +1669,9 @@ async def _recover_unfinished_journal(
                 for o in objs
                 if old_gen and str(o["userStrings"].get(TAG_GENERATION_ID) or "") == old_gen
             ]
-            if isinstance(raw_old_expected, list):
+            if has_old_manifest:
+                old_intact = _matches_object_manifest(old_objs, raw_expected_old_objs)
+            elif isinstance(raw_old_expected, list):
                 expected_old_sorted = sorted(str(x).strip() for x in raw_old_expected if str(x).strip())
                 found_old_sorted = sorted(
                     str(o["userStrings"].get(TAG_APPLICATION_ID) or "").strip() for o in old_objs
@@ -1463,7 +1696,22 @@ async def _recover_unfinished_journal(
 
             to_delete_objs = [o for o in all_new_gen_objs if o.get("id")]
             delete_generation_id = new_gen
-            require_present = _require_present_specs(old_objs)
+            if has_new_manifest:
+                per_obj_tags_override = {}
+                for o in to_delete_objs:
+                    oid = str(o["id"])
+                    rec = new_manifest_by_id.get(oid)
+                    if rec is None:
+                        raise SpeckleClientError(
+                            "cutover_delete_ownership_mismatch",
+                            f"Refused rollback: unexpected object {oid!r} not present in recorded new generation manifest",
+                        )
+                    per_obj_tags_override[oid] = _manifest_tags(rec)
+            require_present = (
+                _require_present_from_manifest(raw_expected_old_objs, generation_id=old_gen)
+                if has_old_manifest
+                else _require_present_specs(old_objs)
+            )
             final_locked = prior_locked
             next_phase = "rolled_back_missing_new_gen"
             action_report = {
@@ -1478,7 +1726,26 @@ async def _recover_unfinished_journal(
                 if old_gen and str(o["userStrings"].get(TAG_GENERATION_ID) or "") == old_gen and o.get("id")
             ]
             delete_generation_id = old_gen
-            require_present = [] if is_verified_clear else _require_present_specs(all_new_gen_objs)
+            if has_old_manifest:
+                per_obj_tags_override = {}
+                for o in to_delete_objs:
+                    oid = str(o["id"])
+                    rec = old_manifest_by_id.get(oid)
+                    if rec is None:
+                        raise SpeckleClientError(
+                            "cutover_delete_ownership_mismatch",
+                            f"Refused cutover delete: unexpected old object {oid!r} not in recorded old generation manifest",
+                        )
+                    per_obj_tags_override[oid] = _manifest_tags(rec)
+            require_present = (
+                []
+                if is_verified_clear
+                else (
+                    _require_present_from_manifest(raw_expected_new_objs, generation_id=new_gen)
+                    if has_new_manifest
+                    else _require_present_specs(all_new_gen_objs)
+                )
+            )
             final_locked = target_locked
             next_phase = "committed"
             action_report = {
@@ -1496,11 +1763,15 @@ async def _recover_unfinished_journal(
     try:
         to_delete_ids = [str(o["id"]) for o in to_delete_objs]
         if to_delete_ids:
-            per_obj_tags = {
-                str(o["id"]): tags
-                for o in to_delete_objs
-                if (tags := _object_cutover_tags(o))
-            }
+            per_obj_tags = (
+                per_obj_tags_override
+                if per_obj_tags_override is not None
+                else {
+                    str(o["id"]): tags
+                    for o in to_delete_objs
+                    if (tags := _object_cutover_tags(o))
+                }
+            )
             await _delete_with_retry(
                 bridge,
                 to_delete_ids,
@@ -1523,11 +1794,11 @@ async def _recover_unfinished_journal(
         updated["recoveredAtUtc"] = datetime.now(timezone.utc).isoformat()
         atomic_write_json(j_path, updated, storage.speckle_root)
         return action_report
-    except Exception:
+    except BaseException:
         if did_unlock:
             try:
                 await bridge.set_layer_lock(layer_id=layer_id, locked=prior_locked, name=layer_name)
-            except Exception:
+            except BaseException:
                 pass
         raise
 
@@ -1551,6 +1822,29 @@ def _live_slice_lock_key(
     )
 
 
+def _journal_matches_live_doc(
+    jdata: Mapping[str, Any],
+    custody: PinnedDocumentCustody,
+    live_layer_ids: set[str],
+) -> bool:
+    if str(jdata.get("localDocId") or "") == custody.local_doc_id:
+        return True
+    owned_lid = str(jdata.get("ownedLayerId") or "")
+    if not owned_lid or owned_lid not in live_layer_ids:
+        return False
+    # Save / Save As continuity on the SAME live Rhino listener + documentSerialNumber
+    # (supports Untitled -> A.3dm AND A.3dm -> B.3dm; excludes copied .3dm files on new serials/hosts).
+    if str(jdata.get("localDocId") or "") == _same_session_unsaved_id(custody):
+        return True
+    j_host = str(jdata.get("hostGenerationId") or "")
+    j_sn = jdata.get("documentSerialNumber")
+    return bool(
+        j_host
+        and j_host == custody.host_generation_id
+        and j_sn == custody.document_serial_number
+    )
+
+
 def _scan_matching_unfinished_journal(
     storage: PrincipalStorage,
     *,
@@ -1570,9 +1864,6 @@ def _scan_matching_unfinished_journal(
     journals_dir = _sync_journals_dir(storage)
     if not journals_dir.is_dir():
         return (None, None)
-    # Only migrate an unfinished journal from the SAME live Rhino listener's prior unsaved doc
-    # (Save / Save As continuity), never from a copied .3dm or another Rhino session!
-    same_session_unsaved_id = _same_session_unsaved_id(custody)
     for item in sorted(journals_dir.glob("*.json")):
         try:
             canon = assert_contained_regular_file(item, storage.speckle_root)
@@ -1581,11 +1872,10 @@ def _scan_matching_unfinished_journal(
             continue
         if (
             str(jdata.get("phase") or "") in {"staging_new", "cutover_started"}
-            and str(jdata.get("localDocId") or "") == same_session_unsaved_id
             and str(jdata.get("projectId") or "") == project_id
             and str(jdata.get("modelId") or "") == model_id
             and str(jdata.get("sliceId") or "") == slice_id
-            and str(jdata.get("ownedLayerId") or "") in live_layer_ids
+            and _journal_matches_live_doc(jdata, custody, live_layer_ids)
         ):
             return (canon, jdata)
     return (None, None)
@@ -1650,7 +1940,7 @@ async def _acquire_journal_locks_with_saveas_continuity(
                 live_layer_ids=live_layer_ids,
             )
         return held, (found_jpath or primary_j_path), prior_journal, doc_layers
-    except Exception:
+    except BaseException:
         for lk in reversed(held):
             release_slice_lock(storage, lk)
         raise
@@ -1754,7 +2044,8 @@ async def pull_rhino_ref_context(
             doc_layers = await bridge.get_layers()
 
         preferred_layer_id = str(prior_journal.get("ownedLayerId") or "") if prior_journal else ""
-        # If upstream returned a verified empty set, only proceed if an owned layer already has elements to clear!
+        # If upstream returned a verified empty set, only proceed if an owned layer already has elements to clear
+        # OR this retry just finished recovering the exact interrupted verifiedClear cutover!
         if not create_specs:
             leaf_path = (
                 f"{SPECKLE_REF_ROOT_LAYER}::"
@@ -1769,6 +2060,45 @@ async def pull_rhino_ref_context(
                 ),
                 None,
             )
+            if (
+                recovery_report is not None
+                and recovery_report.get("action") == "completed_cutover_started"
+                and prior_journal is not None
+                and bool(prior_journal.get("verifiedClear", False))
+                and str(prior_journal.get("versionId") or "") == version_id
+                and candidate_layer is not None
+            ):
+                rec_lid = str(candidate_layer["id"])
+                rec_objects = await bridge.get_objects_on_layer(rec_lid)
+                if not rec_objects:
+                    rec_name = str(candidate_layer.get("name") or "")
+                    await bridge.set_layer_lock(layer_id=rec_lid, locked=bool(lock_layer), name=rec_name)
+                    return {
+                        "principalKey": storage.principal_key,
+                        "canonicalOrigin": storage.canonical_origin,
+                        "authorizationState": authorization_state,
+                        "mode": "rhino_ref",
+                        "detail": "lightweight",
+                        "projectId": project_id,
+                        "modelId": model_id,
+                        "versionId": version_id,
+                        "sliceId": valid_slice_id,
+                        "ownedLayerId": rec_lid,
+                        "ownedLayerPath": candidate_layer.get("fullPath") or leaf_path,
+                        "layerLocked": bool(lock_layer),
+                        "oldGenerationId": None,
+                        "newGenerationId": None,
+                        "createdCount": 0,
+                        "deletedOldCount": int(recovery_report.get("deletedCount") or 0),
+                        "createdIds": [],
+                        "recoveredPriorJournal": recovery_report,
+                        "custody": {
+                            "hostGenerationId": custody.host_generation_id,
+                            "documentSerialNumber": custody.document_serial_number,
+                            "localDocId": custody.local_doc_id,
+                            "units": custody.units,
+                        },
+                    }
             if candidate_layer is None:
                 raise SpeckleClientError(
                     "no_pullable_geometry",
@@ -1839,6 +2169,8 @@ async def pull_rhino_ref_context(
             "projectId": project_id,
             "modelId": model_id,
             "versionId": version_id,
+            "hostGenerationId": custody.host_generation_id,
+            "documentSerialNumber": custody.document_serial_number,
             "localDocId": custody.local_doc_id,
             "sliceId": valid_slice_id,
             "ownedLayerId": owned_layer_id,
@@ -1846,6 +2178,7 @@ async def pull_rhino_ref_context(
             "targetLockState": target_lock,
             "oldGenerationId": old_gen_id,
             "expectedOldApplicationIds": expected_old_app_ids,
+            "expectedOldObjects": [_object_manifest_entry(o) for o in old_objs],
             "newGenerationId": new_gen_id,
             "expectedCount": len(create_specs),
             "expectedNewApplicationIds": expected_app_ids,
@@ -1892,7 +2225,8 @@ async def pull_rhino_ref_context(
                     f"{owned_layer_id!r}, verified {len(verified_new_objs)}",
                 )
 
-        # Persist cutover_started BEFORE deleting the first old-generation object!
+        # Persist cutover_started (including exact verified new-object manifest) BEFORE deleting old objects!
+        journal_doc["expectedNewObjects"] = [_object_manifest_entry(o) for o in verified_new_objs]
         journal_doc["phase"] = "cutover_started"
         journal_doc["updatedAtUtc"] = datetime.now(timezone.utc).isoformat()
         atomic_write_json(j_path, journal_doc, storage.speckle_root)
@@ -1917,10 +2251,21 @@ async def pull_rhino_ref_context(
             ]
             old_obj_ids = [str(o["id"]) for o in old_cutover_objs]
             if old_obj_ids:
+                recorded_old_tags_by_id = {
+                    str(e["id"]): _manifest_tags(e)
+                    for e in (journal_doc.get("expectedOldObjects") or [])
+                    if isinstance(e, Mapping) and e.get("id")
+                }
+                for oid in old_obj_ids:
+                    if oid not in recorded_old_tags_by_id:
+                        raise SpeckleClientError(
+                            "cutover_delete_ownership_mismatch",
+                            f"Refused cutover delete: unexpected old object {oid!r} missing from pre-staging manifest",
+                        )
                 old_cutover_tags_by_id = {
-                    str(o["id"]): tags
-                    for o in old_cutover_objs
-                    if (tags := _object_cutover_tags(o))
+                    oid: recorded_old_tags_by_id[oid]
+                    for oid in old_obj_ids
+                    if recorded_old_tags_by_id[oid]
                 }
                 require_present = (
                     [
@@ -1986,13 +2331,13 @@ async def pull_rhino_ref_context(
                 "units": custody.units,
             },
         }
-    except Exception:
+    except BaseException:
         if unlocked_for_sync and owned_layer_id:
             try:
                 await bridge.set_layer_lock(
                     layer_id=owned_layer_id, locked=prior_locked, name=owned_layer_name
                 )
-            except Exception:
+            except BaseException:
                 pass
         raise
     finally:

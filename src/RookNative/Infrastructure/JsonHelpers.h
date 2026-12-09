@@ -234,7 +234,7 @@ inline std::pair<unsigned int, nlohmann::json> ParseBodyAndDocSn(const httplib::
     unsigned int docSn = 0;
     nlohmann::json body = ParseJsonBody(req);
 
-    if (body.contains("documentSerialNumber") && !body["documentSerialNumber"].is_null())
+    if (body.contains("documentSerialNumber"))
     {
         const auto& snNode = body["documentSerialNumber"];
         if (snNode.is_number_unsigned())
@@ -348,7 +348,7 @@ inline StrictDocRequest ParseStrictDocRequest(
 
     if (objPtr)
     {
-        if (objPtr->contains("documentSerialNumber") && !(*objPtr)["documentSerialNumber"].is_null())
+        if (objPtr->contains("documentSerialNumber"))
         {
             const auto& snNode = (*objPtr)["documentSerialNumber"];
             if (!snNode.is_number_integer() && !snNode.is_number_unsigned())

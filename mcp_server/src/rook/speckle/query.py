@@ -783,7 +783,7 @@ def query_parquet_bundle(
 
 
 _STRUCTURAL_LEGACY_KEYS = frozenset(
-    {"id", "speckleType", "speckle_type", "applicationId", "bbox", "displayValue", "children", "__closure"}
+    {"id", "speckleType", "speckle_type", "applicationId", "bbox", "displayValue", "children", "__closure", "transform"}
 )
 
 
@@ -965,6 +965,16 @@ def flatten_legacy_object_tree(root_object: Mapping[str, Any]) -> list[dict[str,
             "applicationId": data.get("applicationId") or node.get("applicationId"),
         }
         _flatten_legacy_props(data, out=row)
+        for sentinel in ("_isContainer", "_orientedCorners", "_pullCurvePoints", "_unsupportedBbox"):
+            row.pop(sentinel, None)
+        raw_tf = data.get("transform") if "transform" in data else node.get("transform")
+        if raw_tf is not None:
+            if isinstance(raw_tf, Mapping) and raw_tf.get("matrix") is not None:
+                row["transform"] = raw_tf["matrix"]
+                if raw_tf.get("units") is not None and not row.get("transformUnits"):
+                    row["transformUnits"] = str(raw_tf["units"])
+            else:
+                row["transform"] = raw_tf
         if node_units is not None and not row.get("units"):
             row["units"] = str(node_units)
         curve_pts = _extract_legacy_curve_points(data)
@@ -1081,6 +1091,32 @@ def query_legacy_objects(
                 matched.append(clean_item)
 
     source_truncated = bool(root_object.get("childrenTruncated", False))
+    root_children = root_object.get("children")
+    root_data = root_object.get("data") if isinstance(root_object.get("data"), Mapping) else {}
+    root_st = str(root_object.get("speckleType") or root_data.get("speckle_type") or "")
+    if _is_structural_container_type(root_st) and (
+        not isinstance(root_children, Mapping) or not isinstance(root_children.get("objects"), list)
+    ):
+        source_truncated = True
+    elif isinstance(root_children, Mapping) and root_children.get("totalCount") is not None:
+        tc = int(root_children["totalCount"])
+        objs = root_children.get("objects")
+        if not isinstance(objs, list):
+            source_truncated = True
+        else:
+            uniq_ids: set[str] = set()
+            anon = 0
+            for ch in objs:
+                if not isinstance(ch, Mapping):
+                    source_truncated = True
+                    continue
+                cid = str(ch.get("id") or "").strip()
+                if cid:
+                    uniq_ids.add(cid)
+                else:
+                    anon += 1
+            if len(uniq_ids) + anon < tc:
+                source_truncated = True
     rows, byte_or_row_truncated, trunc_reason = _truncate_rows_to_bytes(
         matched,
         limit=clamped_limit,
@@ -1109,6 +1145,7 @@ def enrich_parquet_pull_rows(
     bundle_dir: Path,
     rows: list[dict[str, Any]],
     timeout_seconds: float = DEFAULT_DUCKDB_TIMEOUT_SECONDS,
+    max_rows: int | None = MAX_QUERY_LIMIT,
 ) -> list[dict[str, Any]]:
     """Enrich Parquet v4 `objects` rows with `nodes` + `DISPLAY_INSTANCE` relations (transform, units, elevation)."""
     if not rows:
@@ -1149,7 +1186,7 @@ def enrich_parquet_pull_rows(
                 units_sql = (
                     "SELECT n.units FROM read_parquet(?) n "
                     "LEFT JOIN read_parquet(?) nk ON nk.kind = n.kind "
-                    "WHERE (n.id = 0 OR LOWER(COALESCE(CAST(nk.name AS VARCHAR), '')) IN ('root', 'model', 'document')) "
+                    "WHERE LOWER(COALESCE(CAST(nk.name AS VARCHAR), '')) IN ('root', 'model', 'document') "
                     "AND n.units IS NOT NULL AND TRIM(CAST(n.units AS VARCHAR)) <> '' "
                     "ORDER BY n.id ASC LIMIT 1"
                 )
@@ -1157,7 +1194,7 @@ def enrich_parquet_pull_rows(
             elif "subtype" in node_cols:
                 units_sql = (
                     "SELECT units FROM read_parquet(?) "
-                    "WHERE (id = 0 OR LOWER(COALESCE(CAST(subtype AS VARCHAR), '')) = 'root') "
+                    "WHERE LOWER(COALESCE(CAST(subtype AS VARCHAR), '')) IN ('root', 'model', 'document') "
                     "AND units IS NOT NULL AND TRIM(CAST(units AS VARCHAR)) <> '' "
                     "ORDER BY id ASC LIMIT 1"
                 )
@@ -1238,6 +1275,9 @@ def enrich_parquet_pull_rows(
             total_p = len(placements)
             for idx, (nname, ntransform, nunits, nelev) in enumerate(placements):
                 copy_row = dict(row)
+                placement_units = (
+                    str(nunits).strip() if nunits and str(nunits).strip() else default_units
+                )
                 if total_p > 1:
                     orig_app = str(copy_row.get("applicationId") or bid or "")
                     if orig_app:
@@ -1245,8 +1285,15 @@ def enrich_parquet_pull_rows(
                         copy_row["applicationId"] = f"{orig_app}#inst{idx}"
                 if nname and (total_p > 1 or not copy_row.get("name")):
                     copy_row["name"] = nname
-                if ntransform and not copy_row.get("transform"):
-                    copy_row["transform"] = ntransform
+                if ntransform is not None and (not isinstance(ntransform, str) or ntransform.strip()):
+                    if copy_row.get("transform") is not None:
+                        copy_row["placementTransform"] = ntransform
+                        if placement_units:
+                            copy_row["placementTransformUnits"] = placement_units
+                    else:
+                        copy_row["transform"] = ntransform
+                        if placement_units:
+                            copy_row["transformUnits"] = placement_units
                 if nunits and not copy_row.get("units"):
                     copy_row["units"] = str(nunits)
                 if nelev is not None and copy_row.get("elevation") is None:
@@ -1254,6 +1301,11 @@ def enrich_parquet_pull_rows(
                 if default_units and not copy_row.get("units"):
                     copy_row["units"] = default_units
                 enriched.append(copy_row)
+                if max_rows is not None and len(enriched) > int(max_rows):
+                    raise SpeckleClientError(
+                        "incomplete_slice_manifest",
+                        f"Parquet placement expansion exceeded max_rows limit ({int(max_rows)}); narrow filters before pulling.",
+                    )
         return enriched
     finally:
         deadline_timer.cancel()

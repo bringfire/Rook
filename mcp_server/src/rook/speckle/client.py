@@ -625,6 +625,7 @@ class SpeckleClient:
         """
         root_meta: dict[str, Any] | None = None
         collected_children: list[dict[str, Any]] = []
+        seen_child_ids: set[str] = set()
         cursor: str | None = None
         total_count: int | None = None
         truncated = False
@@ -654,21 +655,37 @@ class SpeckleClient:
                     "data": obj.get("data"),
                 }
 
-            children_conn = obj.get("children") or {}
-            if total_count is None and children_conn.get("totalCount") is not None:
-                total_count = int(children_conn["totalCount"])
-            page_objs = list(children_conn.get("objects") or [])
-            collected_children.extend(page_objs)
-            next_cursor = children_conn.get("cursor")
+            raw_children = obj.get("children")
+            if not isinstance(raw_children, dict) or not isinstance(raw_children.get("objects"), list):
+                truncated = True
+                break
+            if total_count is None and raw_children.get("totalCount") is not None:
+                total_count = int(raw_children["totalCount"])
+            page_objs = raw_children["objects"]
+            for child in page_objs:
+                if not isinstance(child, dict):
+                    truncated = True
+                    continue
+                cid = str(child.get("id") or "").strip()
+                if cid:
+                    if cid in seen_child_ids:
+                        continue
+                    seen_child_ids.add(cid)
+                collected_children.append(child)
+            next_cursor = raw_children.get("cursor")
 
-            if not next_cursor or not page_objs:
+            if not page_objs:
+                if next_cursor:
+                    truncated = True
+                break
+            if not next_cursor:
                 break
             if len(collected_children) >= max_objects:
                 truncated = True
                 break
             cursor = str(next_cursor)
 
-        if total_count is not None and len(collected_children) < total_count:
+        if total_count is None or len(collected_children) < total_count:
             truncated = True
 
         assert root_meta is not None

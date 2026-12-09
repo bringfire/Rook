@@ -69,12 +69,46 @@ void HandleDelete(const httplib::Request& req, httplib::Response& res)
     auto hasNoNul = [](const std::string& s) -> bool {
         return !s.empty() && s.find('\0') == std::string::npos;
     };
+    auto isHexChar = [](char c) -> bool {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+    };
+    auto hasExactUuidSyntax = [&](const std::string& raw) -> bool {
+        std::string s = raw;
+        if (s.size() >= 2 && s.front() == '{' && s.back() == '}')
+            s = s.substr(1, s.size() - 2);
+        if (s.size() == 36)
+        {
+            for (size_t i = 0; i < 36; ++i)
+            {
+                if (i == 8 || i == 13 || i == 18 || i == 23)
+                {
+                    if (s[i] != '-')
+                        return false;
+                }
+                else if (!isHexChar(s[i]))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (s.size() == 32)
+        {
+            for (size_t i = 0; i < 32; ++i)
+            {
+                if (!isHexChar(s[i]))
+                    return false;
+            }
+            return true;
+        }
+        return false;
+    };
     auto parseValidUuidStrict = [&](const std::string& raw, const char* fieldName, ON_UUID& outUuid) -> bool {
-        if (!hasNoNul(raw))
+        if (!hasNoNul(raw) || !hasExactUuidSyntax(raw))
         {
             CRookServer::SendErrorData(res, {
                 {"errorCode", "invalid_input"},
-                {"errorMessage", std::string("'") + fieldName + "' must be a non-empty UUID without NUL bytes"},
+                {"errorMessage", std::string("'") + fieldName + "' must be a non-empty UUID without NUL bytes or trailing garbage"},
             });
             return false;
         }
