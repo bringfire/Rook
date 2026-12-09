@@ -450,3 +450,36 @@ async def test_lineage_conflict_status_identity_check_and_offline_stale_unknown(
     )
     assert res_mismatch["success"] is False
     assert res_mismatch["data"]["errorCode"] == "unauthorized"
+
+    # 7. Empty envelope alone exceeding max_response_bytes fails with response_limit_exceeded
+    empty_match = await handle_speckle_query(
+        {"project_id": "p" * 400, "model_id": "m1", "version_id": "v-nomodel"},
+        env=env,
+        data_root=data_root,
+        max_response_bytes=100,
+        client_factory=lambda acct, st: SpeckleClient(
+            canonical_origin=acct.canonical_origin,
+            token=acct.token,
+            storage=st,
+            api_transport=httpx.MockTransport(
+                lambda req: httpx.Response(
+                    200,
+                    json={
+                        "data": {
+                            "project": {
+                                "version": {
+                                    "id": "v-ok",
+                                    "referencedObject": "obj-1",
+                                    "model": {"id": "m1"},
+                                }
+                            }
+                        }
+                    },
+                )
+                if "version(" in req.content.decode("utf-8")
+                else httpx.Response(200, json={"data": {"project": {"object": {"id": "obj-1", "data": {}}}}})
+            ),
+        ),
+    )
+    assert empty_match["success"] is False
+    assert empty_match["data"]["errorCode"] == "response_limit_exceeded"

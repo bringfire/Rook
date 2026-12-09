@@ -33,6 +33,13 @@ _SAFE_GQL_CODE_RE = re.compile(r"^[A-Z0-9_]{1,64}$")
 _URL_QUERY_RE = re.compile(r"(https?://[^\s?\"'<>]+)\?[^\s\"'<>]+")
 _REL_QUERY_RE = re.compile(r"(?P<prefix>(?:^|[\s:'\"=]))(?P<path>/[^\s?\"'<>()\[\]]*)\?[^\s\"'<>()\[\]]+")
 _BEARER_RE = re.compile(r"(?i)(Bearer\s+)[A-Za-z0-9._~+/=-]+")
+_PREFORMATTED_HEADER_TUPLE_RE = re.compile(
+    r"""(\(\s*b?(['"])(?:authorization|proxy-authorization|cookie|set-cookie)\2\s*,\s*)(b?(['"]))(?:\\.|(?!\4).)*\4""",
+    re.IGNORECASE,
+)
+_HEADER_LINE_RE = re.compile(
+    r"(?im)^(\s*(?:authorization|proxy-authorization|cookie|set-cookie)\s*:\s*).+$"
+)
 _SENSITIVE_HEADER_NAMES = frozenset({"authorization", "proxy-authorization", "cookie", "set-cookie"})
 
 
@@ -40,6 +47,8 @@ def _redact_log_text(text: str) -> str:
     redacted = _URL_QUERY_RE.sub(r"\1?<redacted>", text)
     redacted = _REL_QUERY_RE.sub(r"\g<prefix>\g<path>?<redacted>", redacted)
     redacted = _BEARER_RE.sub(r"\1<redacted>", redacted)
+    redacted = _PREFORMATTED_HEADER_TUPLE_RE.sub(r"\1\3<redacted>\4", redacted)
+    redacted = _HEADER_LINE_RE.sub(r"\1<redacted>", redacted)
     return redacted
 
 
@@ -179,9 +188,15 @@ class SpeckleClient:
                 status_code=status_code,
             )
 
-    def _clear_auth_revocation(self, *, project_id: str | None = None) -> None:
+    def _clear_auth_revocation(
+        self,
+        *,
+        project_id: str | None = None,
+        verified_user_id: str | None = None,
+    ) -> None:
         if self.storage is not None:
-            clear_revocation(self.storage, project_id=None)
+            if verified_user_id is not None and verified_user_id.strip() == self.storage.user_id:
+                clear_revocation(self.storage, project_id=None)
             if project_id:
                 clear_revocation(self.storage, project_id=project_id)
 
@@ -311,13 +326,27 @@ class SpeckleClient:
         user = data.get("activeUser")
         if not isinstance(user, dict) or not user.get("id"):
             raise SpeckleClientError("unauthorized", "No active authenticated Speckle user")
-        self._clear_auth_revocation()
+        uid = str(user["id"]).strip()
+        if self.storage is not None:
+            if uid != self.storage.user_id:
+                self._record_auth_failure(
+                    project_id=None,
+                    status_code=401,
+                    reason="principal_identity_mismatch",
+                )
+                raise SpeckleClientError(
+                    "unauthorized",
+                    "Active token identity does not match bound principal",
+                    status_code=401,
+                )
+            self._clear_auth_revocation(verified_user_id=uid)
         return user
 
     async def list_projects(self, *, query: str | None = None, limit: int = 25) -> list[dict[str, Any]]:
         gql = """
         query ($limit: Int!, $filter: UserProjectsFilter) {
           activeUser {
+            id
             projects(limit: $limit, filter: $filter) {
               items { id name description visibility updatedAt }
             }
@@ -329,7 +358,20 @@ class SpeckleClient:
         user = data.get("activeUser")
         if not isinstance(user, dict):
             raise SpeckleClientError("unauthorized", "No active authenticated Speckle user")
-        self._clear_auth_revocation()
+        uid = str(user.get("id") or "").strip()
+        if self.storage is not None and uid:
+            if uid != self.storage.user_id:
+                self._record_auth_failure(
+                    project_id=None,
+                    status_code=401,
+                    reason="principal_identity_mismatch",
+                )
+                raise SpeckleClientError(
+                    "unauthorized",
+                    "Active token identity does not match bound principal",
+                    status_code=401,
+                )
+            self._clear_auth_revocation(verified_user_id=uid)
         items = (user.get("projects") or {}).get("items") or []
         return list(items)
 

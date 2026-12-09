@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal, Mapping
@@ -51,6 +52,9 @@ REQUIRED_CORE_BUNDLE_TABLES = frozenset(
 )
 
 
+_BUNDLE_SCHEMA_VERSION_RE = re.compile(r"^1\.\d+(?:\.\d+)?$")
+
+
 def _verify_bundle_meta_schema_version(meta_path: Path, bundle_dir: Path) -> str | None:
     """Inspect `.envelope.meta.parquet` via locked DuckDB and enforce supported major version `1.x`."""
     from .query import _import_duckdb, open_locked_duckdb
@@ -72,10 +76,10 @@ def _verify_bundle_meta_schema_version(meta_path: Path, bundle_dir: Path) -> str
     if not row or not isinstance(row[0], str) or not row[0].strip():
         raise SpeckleClientError("incomplete_bundle", "Bundle meta shard missing schema_version")
     ver = row[0].strip()
-    if not ver.startswith("1."):
+    if not _BUNDLE_SCHEMA_VERSION_RE.fullmatch(ver):
         raise SpeckleClientError(
             "unsupported_format",
-            f"Unsupported bundle schema_version {ver!r}; expected 1.x",
+            f"Unsupported bundle schema_version {ver!r}; expected numeric 1.x",
         )
     return ver
 

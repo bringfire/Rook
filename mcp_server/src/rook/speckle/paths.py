@@ -52,7 +52,7 @@ def _lstat_exists(path: Path) -> bool:
     try:
         os.lstat(path)
         return True
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return False
 
 

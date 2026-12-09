@@ -502,6 +502,14 @@ async def handle_speckle_query(
             payload["truncatedReason"] = (
                 "row_exceeds_max_response_bytes" if not payload["rows"] else "byte_limit"
             )
+        if (
+            len(json.dumps(payload, indent=2, default=str, ensure_ascii=True).encode("ascii"))
+            > max_response_bytes
+        ):
+            return _err(
+                "response_limit_exceeded",
+                "Query response metadata alone exceeds max_response_bytes limit",
+            )
         return _ok(payload)
     except (
         KeyError,

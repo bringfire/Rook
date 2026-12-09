@@ -223,6 +223,35 @@ def _check_deadline(deadline: float, timeout_seconds: float) -> None:
         )
 
 
+def _fetchmany_with_deadline(
+    cursor: Any,
+    size: int,
+    *,
+    deadline: float | None,
+    timeout_seconds: float,
+) -> list[Any]:
+    if deadline is not None:
+        _check_deadline(deadline, timeout_seconds)
+    try:
+        batch = cursor.fetchmany(size)
+    except Exception as exc:
+        if "interrupt" in str(exc).lower() or (
+            deadline is not None and time.monotonic() >= deadline
+        ):
+            raise SpeckleClientError(
+                "query_timeout",
+                f"DuckDB query exceeded {timeout_seconds:.1f}s deadline",
+                retryable=True,
+            ) from exc
+        raise SpeckleClientError(
+            "invalid_query",
+            f"DuckDB fetch failed ({type(exc).__name__})",
+        ) from exc
+    if deadline is not None:
+        _check_deadline(deadline, timeout_seconds)
+    return batch
+
+
 def _fetch_bounded_rows(
     cursor: Any,
     *,
@@ -241,9 +270,9 @@ def _fetch_bounded_rows(
     truncated_reason: str | None = None
 
     while True:
-        if deadline is not None:
-            _check_deadline(deadline, timeout_seconds)
-        batch = cursor.fetchmany(50)
+        batch = _fetchmany_with_deadline(
+            cursor, 50, deadline=deadline, timeout_seconds=timeout_seconds
+        )
         if not batch:
             break
         for raw_row in batch:
@@ -529,8 +558,9 @@ def query_parquet_bundle(
                 obj_truncated = False
                 obj_trunc_reason: str | None = None
                 while True:
-                    _check_deadline(deadline, timeout_seconds)
-                    batch = cur.fetchmany(50)
+                    batch = _fetchmany_with_deadline(
+                        cur, 50, deadline=deadline, timeout_seconds=timeout_seconds
+                    )
                     if not batch:
                         break
                     for raw_row in batch:
@@ -589,8 +619,9 @@ def query_parquet_bundle(
                         return True
 
                     while not budget_exhausted:
-                        _check_deadline(deadline, timeout_seconds)
-                        pbatch = pcur.fetchmany(100)
+                        pbatch = _fetchmany_with_deadline(
+                            pcur, 100, deadline=deadline, timeout_seconds=timeout_seconds
+                        )
                         if not pbatch:
                             break
                         for raw_oid, ppath, v_str, v_dbl, v_bool, v_unit in pbatch:
@@ -881,8 +912,8 @@ def flatten_legacy_object_tree(root_object: Mapping[str, Any]) -> list[dict[str,
         }
         _flatten_legacy_props(data, out=row)
         bbox = data.get("bbox")
-        if isinstance(bbox, Mapping):
-            decoded = _decode_legacy_bbox(bbox)
+        if bbox is not None:
+            decoded = _decode_legacy_bbox(bbox) if isinstance(bbox, Mapping) else None
             if decoded is not None:
                 row.update(decoded)
             else:
