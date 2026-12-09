@@ -12,6 +12,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 from .client import SpeckleClientError
 from .paths import assert_contained_regular_file
+from .sgeo import decode_sgeo_to_lightweight, is_sgeo_blob, merge_lightweight_geometries
 
 SUPPORTED_DATASETS = frozenset({"objects", "properties", "relations", "nodes"})
 SUPPORTED_OPERATORS = frozenset(
@@ -1330,22 +1331,41 @@ def enrich_parquet_pull_rows(
     if not rows:
         return rows
     shards_map: dict[str, str] = {}
+    geom_shard_rel_paths: list[str] = []
     for entry in bundle_manifest.get("shards") or []:
         if isinstance(entry, Mapping) and entry.get("table") and entry.get("path"):
-            shards_map[str(entry["table"])] = str(entry["path"])
+            tbl = str(entry["table"])
+            path_str = str(entry["path"])
+            if tbl == "geometries":
+                geom_shard_rel_paths.append(path_str)
+            else:
+                shards_map[tbl] = path_str
     if not shards_map and isinstance(bundle_manifest.get("files"), Mapping):
-        shards_map = {str(k): str(v) for k, v in bundle_manifest["files"].items()}
+        for k, v in bundle_manifest["files"].items():
+            tbl = str(k)
+            if tbl == "geometries" or tbl.startswith("geometries."):
+                geom_shard_rel_paths.append(str(v))
+            else:
+                shards_map[tbl] = str(v)
     if "nodes" not in shards_map or "relations" not in shards_map:
         return rows
 
     required_tables = ["nodes", "relations"]
     optional_tables = [t for t in ("rel_types", "node_kinds", "meta") if t in shards_map]
+    core_tables = [*required_tables, *optional_tables]
     shard_paths = [
         assert_contained_regular_file(bundle_dir / str(shards_map[t]), bundle_dir)
-        for t in (*required_tables, *optional_tables)
+        for t in core_tables
     ]
-    conn, canonical_shards, _ = open_locked_duckdb(shard_paths, cache_root=bundle_dir)
-    shard_by_table = dict(zip((*required_tables, *optional_tables), canonical_shards))
+    geom_input_paths = [
+        assert_contained_regular_file(bundle_dir / g_rel, bundle_dir)
+        for g_rel in geom_shard_rel_paths
+    ]
+    conn, canonical_shards, _ = open_locked_duckdb(
+        [*shard_paths, *geom_input_paths], cache_root=bundle_dir
+    )
+    shard_by_table = dict(zip(core_tables, canonical_shards[: len(core_tables)]))
+    geom_shard_canonical = canonical_shards[len(core_tables) :]
     deadline = time.monotonic() + max(0.05, float(timeout_seconds))
     deadline_timer = threading.Timer(max(0.05, float(timeout_seconds)), conn.interrupt)
     deadline_timer.daemon = True
@@ -1454,12 +1474,123 @@ def enrich_parquet_pull_rows(
         for oid, nname, ntransform, nunits, nelev in fetched_rels:
             by_oid.setdefault(int(oid), []).append((nname, ntransform, nunits, nelev))
 
+        geom_by_oid: dict[int, dict[str, Any]] = {}
+        if geom_shard_canonical and "rel_types" in shard_by_table:
+            cur_gdesc = _execute_sql(
+                conn,
+                "DESCRIBE SELECT * FROM read_parquet(?)",
+                [geom_shard_canonical[0]],
+                deadline=deadline,
+                timeout_seconds=timeout_seconds,
+            )
+            gcols = {str(r[0]).lower(): str(r[0]) for r in cur_gdesc.fetchall() if r}
+            idx_col = gcols.get("geometryindex") or gcols.get("geometry_index")
+            content_col = gcols.get("content")
+            if idx_col and content_col:
+                q_idx = _quote_ident(idx_col)
+                q_content = _quote_ident(content_col)
+                union_sql = " UNION ALL ".join(
+                    f"SELECT {q_idx} AS geom_idx, {q_content} AS content FROM read_parquet(?)"
+                    for _ in geom_shard_canonical
+                )
+                geom_fetch_cap = max(len(row_ids) * 16, 2000)
+                geom_sql = (
+                    f"WITH g_all AS ({union_sql}), "
+                    "rels AS (SELECT rel, src, dst, ord FROM read_parquet(?)), "
+                    "rtypes AS (SELECT rel, name FROM read_parquet(?)) "
+                    "SELECT r.src AS object_index, rt.name AS rel_name, g_all.content "
+                    "FROM rels r "
+                    "JOIN rtypes rt ON rt.rel = r.rel "
+                    "JOIN g_all ON g_all.geom_idx = r.dst "
+                    f"WHERE rt.name IN ('DISPLAY', 'SOLID', 'CENTERLINE') AND r.src IN ({placeholders}) "
+                    "ORDER BY r.src ASC, "
+                    "CASE rt.name WHEN 'DISPLAY' THEN 0 WHEN 'CENTERLINE' THEN 1 ELSE 2 END ASC, "
+                    "r.ord ASC LIMIT ?"
+                )
+                geom_params: list[Any] = [
+                    *geom_shard_canonical,
+                    shard_by_table["relations"],
+                    shard_by_table["rel_types"],
+                    *row_ids,
+                    geom_fetch_cap + 1,
+                ]
+                cur_geom = _execute_sql(
+                    conn,
+                    geom_sql,
+                    geom_params,
+                    deadline=deadline,
+                    timeout_seconds=timeout_seconds,
+                )
+                fetched_geoms = cur_geom.fetchall()
+                if len(fetched_geoms) > geom_fetch_cap:
+                    raise SpeckleClientError(
+                        "incomplete_slice_manifest",
+                        f"Parquet geometry expansion exceeded limit ({geom_fetch_cap}); narrow filters before pulling.",
+                    )
+                buckets_by_oid: dict[int, tuple[str, list[dict[str, Any]]]] = {}
+                for oid, rel_name, raw_content in fetched_geoms:
+                    if raw_content is None:
+                        continue
+                    oid_int = int(oid)
+                    rel_str = str(rel_name)
+                    existing_bucket = buckets_by_oid.get(oid_int)
+                    # Keep highest-priority relation kind that yields valid SGEO (`DISPLAY` > `CENTERLINE` > `SOLID`).
+                    if existing_bucket is not None and existing_bucket[0] != rel_str:
+                        continue
+                    raw_view = memoryview(raw_content)
+                    if not is_sgeo_blob(raw_view):
+                        continue
+                    decoded = decode_sgeo_to_lightweight(raw_view, verify_crc=True)
+                    if decoded is None:
+                        continue
+                    if existing_bucket is None:
+                        buckets_by_oid[oid_int] = (rel_str, [decoded])
+                    else:
+                        existing_bucket[1].append(decoded)
+                for oid_int, (_rel_str, decoded_list) in buckets_by_oid.items():
+                    merged = merge_lightweight_geometries(decoded_list)
+                    if merged is not None:
+                        geom_by_oid[oid_int] = merged
+
+        def _row_has_explicit_geom(target: Mapping[str, Any]) -> bool:
+            if {"minX", "minY", "maxX", "maxY"} <= set(target):
+                return True
+            if any(
+                target.get(k) is not None
+                for k in ("bbox", "bbox.min.x", "start", "baseLine.start", "line.start", "curvePoints")
+            ):
+                return True
+            return False
+
+        def _attach_decoded_geom(target: dict[str, Any], oid_value: Any) -> None:
+            if oid_value is None or _row_has_explicit_geom(target):
+                return
+            decoded_geom = geom_by_oid.get(int(oid_value))
+            if not decoded_geom:
+                return
+            kind = decoded_geom.get("kind")
+            if kind == "line":
+                target["start"] = list(decoded_geom["start"])
+                target["end"] = list(decoded_geom["end"])
+            elif kind == "polyline":
+                target["curvePoints"] = [list(pt) for pt in decoded_geom["curvePoints"]]
+            elif kind == "bbox":
+                target["minX"] = decoded_geom["minX"]
+                target["minY"] = decoded_geom["minY"]
+                target["minZ"] = decoded_geom["minZ"]
+                target["maxX"] = decoded_geom["maxX"]
+                target["maxY"] = decoded_geom["maxY"]
+                target["maxZ"] = decoded_geom["maxZ"]
+            if decoded_geom.get("units"):
+                target["units"] = str(decoded_geom["units"])
+
         enriched: list[dict[str, Any]] = []
         for row in rows:
             bid = row.get("bundleRowId")
             placements = by_oid.get(int(bid)) if bid is not None else None
             if not placements:
                 copy_row = dict(row)
+                _attach_decoded_geom(copy_row, bid)
                 if default_units and not copy_row.get("units"):
                     copy_row["units"] = default_units
                 enriched.append(copy_row)
@@ -1473,6 +1604,7 @@ def enrich_parquet_pull_rows(
             total_p = len(placements)
             for idx, (nname, ntransform, nunits, nelev) in enumerate(placements):
                 copy_row = dict(row)
+                _attach_decoded_geom(copy_row, bid)
                 placement_units = (
                     str(nunits).strip() if nunits and str(nunits).strip() else default_units
                 )

@@ -403,6 +403,7 @@ async def _fetch_version_elements_for_query(
             model_id=model_id,
             version_id=version_id,
             version_meta=version_meta,
+            include_geometry=for_pull,
         )
         bundle_dir = assert_contained_path(
             storage.bundle_cache_dir(project_id, model_id, version_id), storage.speckle_root

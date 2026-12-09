@@ -53,6 +53,7 @@ REQUIRED_CORE_BUNDLE_TABLES = frozenset(
 
 
 _BUNDLE_SCHEMA_VERSION_RE = re.compile(r"^1\.\d+(?:\.\d+)?$")
+_GEOMETRIES_SHARD_RE = re.compile(r"\.geometries(?:\.\d+)?\.parquet$", re.IGNORECASE)
 
 
 def _verify_bundle_meta_schema_version(meta_path: Path, bundle_dir: Path) -> str | None:
@@ -130,7 +131,7 @@ def classify_bundle_file(name: str, *, include_geometry: bool = False) -> str | 
     for suffix, table_name in _EXACT_BUNDLE_SUFFIXES:
         if low.endswith(suffix):
             return table_name
-    if ".geometries" in low and low.endswith(".parquet"):
+    if _GEOMETRIES_SHARD_RE.search(name):
         return "geometries" if include_geometry else None
     return None
 
@@ -259,13 +260,20 @@ async def ensure_bundle_cached(
             f"Version {version_id!r} is format {fmt!r}, not a valid bundle for ({project_id}, {model_id}, {version_id})",
         )
 
+    cached_manifest: dict[str, Any] | None = None
     if not force_refresh:
         try:
             cached = load_cached_bundle_manifest(
                 storage, project_id=project_id, model_id=model_id, version_id=version_id
             )
             if cached is not None:
-                return cached
+                has_geom = bool(cached.get("includesGeometry")) or any(
+                    isinstance(s, Mapping) and s.get("table") == "geometries"
+                    for s in (cached.get("shards") or [])
+                )
+                if not include_geometry or has_geom:
+                    return cached
+                cached_manifest = cached
         except SpeckleClientError as exc:
             if exc.code != "incomplete_bundle":
                 raise
@@ -293,10 +301,20 @@ async def ensure_bundle_cached(
             f"Remote bundle {version_id!r} missing required core tables: {sorted(missing_core)}",
         )
 
+    existing_shards_by_name: dict[str, dict[str, Any]] = {}
+    if cached_manifest is not None:
+        for shard in cached_manifest.get("shards") or []:
+            if isinstance(shard, Mapping) and shard.get("name"):
+                existing_shards_by_name[str(shard["name"])] = dict(shard)
+
     shards: list[dict[str, Any]] = []
     refreshed_by_name: dict[str, dict[str, Any]] | None = None
 
     for name, table, entry in wanted:
+        reusable = existing_shards_by_name.get(name)
+        if reusable is not None and reusable.get("table") == table and table != "geometries":
+            shards.append(reusable)
+            continue
         already_using_refreshed = refreshed_by_name is not None
         if refreshed_by_name is not None:
             active_entry = refreshed_by_name.get(name)
@@ -364,6 +382,7 @@ async def ensure_bundle_cached(
         "versionId": version_id,
         "referencedObject": meta.get("referencedObject"),
         "bundleSchemaVersion": bundle_schema_version,
+        "includesGeometry": bool(include_geometry),
         "cachedAtUtc": datetime.now(timezone.utc).isoformat(),
         "shards": shards,
     }

@@ -1,0 +1,496 @@
+"""Unit tests for SGEO v1 binary decoding, geometry shard upgrades, and Parquet enrichment."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import sqlite3
+import struct
+import zlib
+from pathlib import Path
+from typing import Any
+
+import duckdb
+import httpx
+import pytest
+
+from rook.speckle.client import SpeckleClient
+from rook.speckle.impl import handle_speckle_pull_context
+from rook.speckle.principals import PrincipalStorage
+from rook.speckle.query import enrich_parquet_pull_rows
+from rook.speckle.reader import classify_bundle_file, ensure_bundle_cached
+from rook.speckle.sgeo import (
+    HEADER_SIZE,
+    MAGIC,
+    MAX_SGEO_DEPTH,
+    MAX_SGEO_VERTICES,
+    Flags,
+    PrimitiveType,
+    SgeoDecodeError,
+    decode_sgeo_header,
+    decode_sgeo_to_lightweight,
+    is_sgeo_blob,
+    merge_lightweight_geometries,
+)
+
+
+def _pack_sgeo(
+    prim: PrimitiveType,
+    body: bytes | bytearray,
+    *,
+    flags: int = 0,
+    unit_code: int = 3,
+) -> bytes:
+    crc = zlib.crc32(body) & 0xFFFFFFFF
+    header = struct.pack("<4sBBHHHI", MAGIC, 1, int(prim), int(flags), int(unit_code), 0, crc)
+    assert len(header) == HEADER_SIZE
+    return header + bytes(body)
+
+
+def _pad8(buf: bytearray) -> None:
+    while len(buf) % 8 != 0:
+        buf.append(0)
+
+
+def _pack_plane(
+    origin: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    normal: tuple[float, float, float] = (0.0, 0.0, 1.0),
+    xdir: tuple[float, float, float] = (1.0, 0.0, 0.0),
+    ydir: tuple[float, float, float] = (0.0, 1.0, 0.0),
+) -> bytes:
+    return struct.pack("<12d", *origin, *normal, *xdir, *ydir)
+
+
+def _parquet_bytes(sql: str, tmp_dir: Path) -> bytes:
+    out = tmp_dir / "tmp_out.parquet"
+    conn = duckdb.connect(":memory:")
+    try:
+        conn.execute(sql)
+        conn.execute(f"COPY t TO '{out.as_posix()}' (FORMAT PARQUET)")
+    finally:
+        conn.close()
+    return out.read_bytes()
+
+
+def test_sgeo_primitives_decode_to_lightweight() -> None:
+    # LINE
+    line_blob = _pack_sgeo(
+        PrimitiveType.LINE,
+        struct.pack("<8d", 0.0, 1.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0),
+        unit_code=3,
+    )
+    line = decode_sgeo_to_lightweight(line_blob)
+    assert line == {"kind": "line", "start": [1.0, 2.0, 3.0], "end": [4.0, 5.0, 6.0], "units": "m"}
+
+    # POLYLINE open and CLOSED
+    pl_body = struct.pack("<II6d", 2, 0, 0.0, 0.0, 0.0, 5.0, 0.0, 0.0)
+    assert decode_sgeo_to_lightweight(_pack_sgeo(PrimitiveType.POLYLINE, pl_body, unit_code=1)) == {
+        "kind": "polyline",
+        "curvePoints": [[0.0, 0.0, 0.0], [5.0, 0.0, 0.0]],
+        "units": "mm",
+    }
+    pl_closed_body = struct.pack("<II9d", 3, 0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 2.0, 3.0, 0.0)
+    pl_closed = decode_sgeo_to_lightweight(
+        _pack_sgeo(PrimitiveType.POLYLINE, pl_closed_body, flags=Flags.CLOSED, unit_code=3)
+    )
+    assert pl_closed is not None
+    assert pl_closed["curvePoints"][-1] == [0.0, 0.0, 0.0]
+    assert len(pl_closed["curvePoints"]) == 4
+
+    # CURVE: display polyline preferred + fallback to control points when display is empty
+    disp_body = bytearray(struct.pack("<II6d", 2, 0, 0.0, 0.0, 0.0, 3.0, 1.0, 0.0))
+    _pad8(disp_body)
+    disp_body += struct.pack("<4I2d6d2d", 1, 2, 2, 0, 0.0, 1.0, 9.0, 9.0, 0.0, 8.0, 8.0, 0.0, 0.0, 1.0)
+    curve = decode_sgeo_to_lightweight(_pack_sgeo(PrimitiveType.CURVE, disp_body))
+    assert curve == {"kind": "polyline", "curvePoints": [[0.0, 0.0, 0.0], [3.0, 1.0, 0.0]], "units": "m"}
+
+    empty_disp_body = bytearray(struct.pack("<II", 0, 0))
+    _pad8(empty_disp_body)
+    empty_disp_body += struct.pack("<4I2d6d2d2d", 1, 2, 2, 0, 0.0, 1.0, 1.0, 0.0, 0.0, 4.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0)
+    curve_fb = decode_sgeo_to_lightweight(
+        _pack_sgeo(PrimitiveType.CURVE, empty_disp_body, flags=Flags.RATIONAL)
+    )
+    assert curve_fb == {"kind": "polyline", "curvePoints": [[1.0, 0.0, 0.0], [4.0, 0.0, 0.0]], "units": "m"}
+
+    # ARC
+    arc_body = _pack_plane() + struct.pack("<9d2d", 2.0, 0.0, 0.0, 0.0, 2.0, 0.0, -2.0, 0.0, 0.0, 0.0, math.pi)
+    arc = decode_sgeo_to_lightweight(_pack_sgeo(PrimitiveType.ARC, arc_body))
+    assert arc is not None and arc["kind"] == "polyline"
+    assert len(arc["curvePoints"]) == 17
+    assert arc["curvePoints"][0] == [2.0, 0.0, 0.0]
+    assert arc["curvePoints"][-1] == [-2.0, 0.0, 0.0]
+    assert pytest.approx(arc["curvePoints"][8][1], abs=1e-6) == 2.0
+
+    # CIRCLE
+    circle_body = struct.pack("<3d", 3.0, 0.0, 2.0 * math.pi) + _pack_plane(origin=(1.0, 2.0, 0.0))
+    circle = decode_sgeo_to_lightweight(_pack_sgeo(PrimitiveType.CIRCLE, circle_body))
+    assert circle is not None and circle["kind"] == "polyline"
+    assert len(circle["curvePoints"]) == 25
+    assert pytest.approx(circle["curvePoints"][0], abs=1e-6) == [4.0, 2.0, 0.0]
+    assert pytest.approx(circle["curvePoints"][-1], abs=1e-6) == [4.0, 2.0, 0.0]
+
+    # ELLIPSE with trim domain
+    ell_body = struct.pack("<4d", 4.0, 2.0, 0.0, 2.0 * math.pi) + _pack_plane() + struct.pack("<2d", 0.0, math.pi)
+    ellipse = decode_sgeo_to_lightweight(
+        _pack_sgeo(PrimitiveType.ELLIPSE, ell_body, flags=Flags.HAS_TRIM_DOMAIN)
+    )
+    assert ellipse is not None and len(ellipse["curvePoints"]) == 25
+    assert pytest.approx(ellipse["curvePoints"][0], abs=1e-6) == [4.0, 0.0, 0.0]
+    assert pytest.approx(ellipse["curvePoints"][12], abs=1e-6) == [0.0, 2.0, 0.0]
+    assert pytest.approx(ellipse["curvePoints"][-1], abs=1e-6) == [-4.0, 0.0, 0.0]
+
+    # POLYCURVE stitching deduplicating seam vertex
+    l1 = _pack_sgeo(PrimitiveType.LINE, struct.pack("<8d", 0.0, 1.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0))
+    l2 = _pack_sgeo(PrimitiveType.LINE, struct.pack("<8d", 0.0, 1.0, 2.0, 0.0, 0.0, 2.0, 3.0, 0.0))
+    pc_body = bytearray(struct.pack("<II", 2, 0))
+    for sub in (l1, l2):
+        pc_body += struct.pack("<II", len(sub), 0) + sub
+        _pad8(pc_body)
+    polycurve = decode_sgeo_to_lightweight(_pack_sgeo(PrimitiveType.POLYCURVE, pc_body))
+    assert polycurve == {
+        "kind": "polyline",
+        "curvePoints": [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.0, 3.0, 0.0]],
+        "units": "m",
+    }
+
+    # REGION
+    reg_body = bytearray(struct.pack("<III", 1, 1, len(pc_body + bytearray())))
+    reg_boundary = _pack_sgeo(PrimitiveType.POLYLINE, pl_closed_body, flags=Flags.CLOSED, unit_code=3)
+    reg_inner = _pack_sgeo(PrimitiveType.LINE, struct.pack("<8d", 0.0, 1.0, 0.5, 0.5, 0.0, 1.0, 0.5, 0.0))
+    reg_body = bytearray(struct.pack("<II", 1, 1))
+    for sub in (reg_boundary, reg_inner):
+        reg_body += struct.pack("<II", len(sub), 0) + sub
+        _pad8(reg_body)
+    region = decode_sgeo_to_lightweight(_pack_sgeo(PrimitiveType.REGION, reg_body))
+    assert region is not None and region["kind"] == "polyline" and len(region["curvePoints"]) == 4
+
+    # SPIRAL
+    sp_body = bytearray(struct.pack("<II6d", 2, 0, 0.0, 0.0, 0.0, 1.0, 1.0, 2.0))
+    _pad8(sp_body)
+    sp_body += struct.pack("<II", 0, 0) + struct.pack("<6d", 0.0, 0.0, 0.0, 1.0, 1.0, 2.0) + _pack_plane() + struct.pack("<7d", 1.0, 0.0, 0.0, 1.0, 2.0, 0.0, 1.0)
+    assert decode_sgeo_to_lightweight(_pack_sgeo(PrimitiveType.SPIRAL, sp_body)) == {
+        "kind": "polyline",
+        "curvePoints": [[0.0, 0.0, 0.0], [1.0, 1.0, 2.0]],
+        "units": "m",
+    }
+
+    # MESH with flags
+    mesh_body = bytearray(struct.pack("<II9d4i", 3, 4, 0.0, 0.0, 0.0, 2.0, 1.0, 3.0, -1.0, 4.0, 0.5, 3, 0, 1, 2))
+    _pad8(mesh_body)
+    mesh_body += struct.pack("<9d", *([0.0, 0.0, 1.0] * 3))
+    mesh_bbox = decode_sgeo_to_lightweight(
+        _pack_sgeo(PrimitiveType.MESH, mesh_body, flags=Flags.HAS_NORMALS, unit_code=3)
+    )
+    assert mesh_bbox == {
+        "kind": "bbox",
+        "minX": -1.0,
+        "minY": 0.0,
+        "minZ": 0.0,
+        "maxX": 2.0,
+        "maxY": 4.0,
+        "maxZ": 3.0,
+        "units": "m",
+    }
+
+    # BOX
+    box_body = _pack_plane(origin=(10.0, 20.0, 30.0)) + struct.pack("<6d", -1.0, 2.0, 0.0, 3.0, 0.0, 4.0)
+    assert decode_sgeo_to_lightweight(_pack_sgeo(PrimitiveType.BOX, box_body)) == {
+        "kind": "bbox",
+        "minX": 9.0,
+        "minY": 20.0,
+        "minZ": 30.0,
+        "maxX": 12.0,
+        "maxY": 23.0,
+        "maxZ": 34.0,
+        "units": "m",
+    }
+
+    # POINTS
+    pts_body = struct.pack("<II6d", 2, 0, -2.0, 1.0, 0.0, 3.0, 4.0, 5.0)
+    assert decode_sgeo_to_lightweight(_pack_sgeo(PrimitiveType.POINTS, pts_body)) == {
+        "kind": "bbox",
+        "minX": -2.0,
+        "minY": 1.0,
+        "minZ": 0.0,
+        "maxX": 3.0,
+        "maxY": 4.0,
+        "maxZ": 5.0,
+        "units": "m",
+    }
+
+    # TEXT and non-SGEO (3dm) return None
+    text_body = struct.pack("<IId", 0, 0, 1.0) + _pack_plane() + struct.pack("<II", 2, 0) + b"hi"
+    assert decode_sgeo_to_lightweight(_pack_sgeo(PrimitiveType.TEXT, text_body)) is None
+    assert not is_sgeo_blob(b"3D Geometry File Format       70")
+    assert decode_sgeo_to_lightweight(b"3D Geometry File Format       70") is None
+
+
+def test_sgeo_security_and_corruption_guards() -> None:
+    good = _pack_sgeo(PrimitiveType.LINE, struct.pack("<8d", 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0))
+    bad_crc = bytearray(good)
+    bad_crc[-1] ^= 0xFF
+    with pytest.raises(SgeoDecodeError, match="CRC mismatch"):
+        decode_sgeo_to_lightweight(bad_crc)
+
+    with pytest.raises(SgeoDecodeError, match="Unsupported SGEO version"):
+        decode_sgeo_header(b"SGEO\x02\x01" + b"\x00" * 10)
+
+    with pytest.raises(SgeoDecodeError, match="Bad SGEO magic"):
+        decode_sgeo_header(b"NOPE" + b"\x00" * 12)
+
+    with pytest.raises(SgeoDecodeError, match="truncated"):
+        decode_sgeo_to_lightweight(_pack_sgeo(PrimitiveType.LINE, b"\x00" * 16))
+
+    with pytest.raises(SgeoDecodeError, match="non-finite"):
+        decode_sgeo_to_lightweight(
+            _pack_sgeo(PrimitiveType.LINE, struct.pack("<8d", 0.0, 1.0, float("nan"), 0.0, 0.0, 1.0, 0.0, 0.0))
+        )
+
+    huge_mesh = _pack_sgeo(PrimitiveType.MESH, struct.pack("<II", MAX_SGEO_VERTICES + 1, 0))
+    with pytest.raises(SgeoDecodeError, match="exceeds"):
+        decode_sgeo_to_lightweight(huge_mesh)
+
+    # Depth limit on nested POLYCURVE
+    leaf = _pack_sgeo(PrimitiveType.LINE, struct.pack("<8d", 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0))
+    cur = leaf
+    for _ in range(MAX_SGEO_DEPTH + 1):
+        b = bytearray(struct.pack("<IIII", 1, 0, len(cur), 0)) + cur
+        _pad8(b)
+        cur = _pack_sgeo(PrimitiveType.POLYCURVE, b)
+    with pytest.raises(SgeoDecodeError, match="depth exceeded"):
+        decode_sgeo_to_lightweight(cur)
+
+    # Multi-geometry merge respects mixed units
+    merged = merge_lightweight_geometries(
+        [
+            {"kind": "bbox", "minX": 0.0, "minY": 0.0, "minZ": 0.0, "maxX": 1.0, "maxY": 1.0, "maxZ": 1.0, "units": "m"},
+            {"kind": "line", "start": [2000.0, 0.0, 0.0], "end": [3000.0, 2000.0, 500.0], "units": "mm"},
+        ]
+    )
+    assert merged == {
+        "kind": "bbox",
+        "minX": 0.0,
+        "minY": 0.0,
+        "minZ": 0.0,
+        "maxX": 3.0,
+        "maxY": 2.0,
+        "maxZ": 1.0,
+        "units": "m",
+    }
+
+
+@pytest.mark.asyncio
+async def test_bundle_geometry_upgrade_sharded_parquet_and_live_pull(tmp_path: Path) -> None:
+    assert classify_bundle_file("model.geometries.parquet", include_geometry=False) is None
+    assert classify_bundle_file("model.geometries.parquet", include_geometry=True) == "geometries"
+    assert classify_bundle_file("model.geometries.1.parquet", include_geometry=True) == "geometries"
+
+    # Build a realistic sharded v4 bundle (`geometries.0.parquet` + `geometries.1.parquet`)
+    line_blob = _pack_sgeo(PrimitiveType.LINE, struct.pack("<8d", 0.0, 1.0, 0.0, 0.0, 0.0, 4.0, 0.0, 0.0), unit_code=3)
+    mesh_blob = _pack_sgeo(
+        PrimitiveType.MESH,
+        struct.pack("<II9d3i", 3, 3, 0.0, 0.0, 0.0, 2.0, 2.0, 3.0, 1.0, 0.0, 1.5, 0, 1, 2),
+        unit_code=3,
+    )
+    solid_3dm = b"3D Geometry File Format       70\x00"
+
+    raw_td = tmp_path / "gen_pq"
+    raw_td.mkdir()
+
+    def pq_param(sql: str, rows: list[tuple[Any, ...]]) -> bytes:
+        p = raw_td / "param.parquet"
+        c = duckdb.connect(":memory:")
+        try:
+            c.execute(sql)
+            c.executemany(f"INSERT INTO t VALUES ({', '.join('?' for _ in rows[0])})", rows)
+            c.execute(f"COPY t TO '{p.as_posix()}' (FORMAT PARQUET)")
+        finally:
+            c.close()
+        return p.read_bytes()
+
+    artifacts: dict[str, bytes] = {
+        "m.eav.objects.parquet": _parquet_bytes(
+            "CREATE TABLE t AS SELECT * FROM (VALUES (0, 'app-line'), (1, 'app-brep')) t(object_index, application_id)",
+            raw_td,
+        ),
+        "m.eav.paths.parquet": _parquet_bytes(
+            "CREATE TABLE t AS SELECT * FROM (VALUES (0, 'speckle_type'), (1, 'units')) t(path_index, path)",
+            raw_td,
+        ),
+        "m.eav.eav.parquet": pq_param(
+            "CREATE TABLE t (object_index INTEGER, path_index INTEGER, value_string VARCHAR, value_double DOUBLE, value_boolean BOOLEAN, unit VARCHAR, internal_definition_name VARCHAR)",
+            [
+                (0, 0, "Objects.Geometry.Line", None, None, None, None),
+                (0, 1, "m", None, None, None, None),
+                (1, 0, "Objects.Geometry.BrepX", None, None, None, None),
+                (1, 1, "m", None, None, None, None),
+            ],
+        ),
+        "m.envelope.nodes.parquet": _parquet_bytes(
+            "CREATE TABLE t AS SELECT 0::INTEGER AS id, 7::INTEGER AS kind, 'Default'::VARCHAR AS name, NULL::INTEGER AS def_ref, NULL::VARCHAR AS transform, 'm'::VARCHAR AS units, 'Model'::VARCHAR AS subtype, NULL::DOUBLE AS elevation, NULL::VARCHAR AS gh_topology",
+            raw_td,
+        ),
+        "m.envelope.node_kinds.parquet": _parquet_bytes(
+            "CREATE TABLE t AS SELECT 7::INTEGER AS kind, 'CONTAINER'::VARCHAR AS name",
+            raw_td,
+        ),
+        "m.envelope.rel_types.parquet": pq_param(
+            "CREATE TABLE t (rel INTEGER, name VARCHAR, src_ns VARCHAR, dst_ns VARCHAR)",
+            [(1, "DISPLAY", "object", "geometry"), (2, "SOLID", "object", "geometry"), (10, "IN_COLLECTION", "object", "node")],
+        ),
+        "m.envelope.relations.parquet": pq_param(
+            "CREATE TABLE t (rel INTEGER, src INTEGER, dst INTEGER, ord INTEGER)",
+            [(1, 0, 100, 0), (1, 1, 200, 0), (2, 1, 201, 0), (10, 0, 0, 0), (10, 1, 0, 0)],
+        ),
+        "m.envelope.meta.parquet": _parquet_bytes(
+            "CREATE TABLE t AS SELECT '1.5.0'::VARCHAR AS schema_version, 'rhinoextract'::VARCHAR AS produced_by",
+            raw_td,
+        ),
+        "m.geometries.0.parquet": pq_param(
+            "CREATE TABLE t (geometryIndex INTEGER, content BLOB, id VARCHAR, type VARCHAR)",
+            [(100, line_blob, "id-0", "line")],
+        ),
+        "m.geometries.1.parquet": pq_param(
+            "CREATE TABLE t (geometryIndex INTEGER, content BLOB, id VARCHAR, type VARCHAR)",
+            [(200, mesh_blob, "id-1", "mesh"), (201, solid_3dm, "id-2", "3dm")],
+        ),
+    }
+
+    downloads: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/graphql":
+            body = json.loads(request.content.decode("utf-8"))
+            q = body.get("query", "")
+            if "activeUser" in q:
+                return httpx.Response(200, json={"data": {"activeUser": {"id": "u1", "email": "u1@x.com", "name": "U1"}}})
+            if "version(" in q:
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": {
+                            "project": {
+                                "version": {
+                                    "id": "v1",
+                                    "referencedObject": "bundle.p1.m1.v1",
+                                    "createdAt": "2026-12-09T00:00:00Z",
+                                    "sourceApplication": "rhino",
+                                    "model": {"id": "m1", "name": "M1"},
+                                }
+                            }
+                        }
+                    },
+                )
+        if request.url.path.endswith("/artifacts"):
+            return httpx.Response(
+                200,
+                json={"files": [{"name": k, "url": f"https://cdn.example/dl/{k}"} for k in artifacts]},
+            )
+        if request.url.path.startswith("/dl/"):
+            fname = request.url.path.split("/dl/", 1)[1]
+            downloads.append(fname)
+            return httpx.Response(200, content=artifacts[fname])
+        return httpx.Response(404)
+
+    storage = PrincipalStorage.for_principal(
+        canonical_origin="https://app.speckle.systems", user_id="u1", data_root=tmp_path / "data"
+    )
+    transport = httpx.MockTransport(handler)
+    client = SpeckleClient(
+        canonical_origin="https://app.speckle.systems",
+        token="tok-1",
+        api_transport=transport,
+        artifact_transport=transport,
+    )
+    try:
+        m_meta = await ensure_bundle_cached(
+            client, storage, project_id="p1", model_id="m1", version_id="v1", include_geometry=False
+        )
+        assert not m_meta["includesGeometry"]
+        assert "m.geometries.0.parquet" not in downloads
+        dl_count_meta = len(downloads)
+
+        # Upgrading cached version with include_geometry=True reuses core shards and fetches only geometry shards!
+        m_full = await ensure_bundle_cached(
+            client, storage, project_id="p1", model_id="m1", version_id="v1", include_geometry=True
+        )
+        assert m_full["includesGeometry"] is True
+        newly_downloaded = downloads[dl_count_meta:]
+        assert sorted(newly_downloaded) == ["m.geometries.0.parquet", "m.geometries.1.parquet"]
+
+        bdir = storage.bundle_cache_dir("p1", "m1", "v1")
+        enriched = enrich_parquet_pull_rows(
+            m_full,
+            bundle_dir=bdir,
+            rows=[
+                {"bundleRowId": 0, "applicationId": "app-line", "units": "m"},
+                {"bundleRowId": 1, "applicationId": "app-brep", "units": "m"},
+            ],
+        )
+        assert enriched[0]["start"] == [0.0, 0.0, 0.0] and enriched[0]["end"] == [4.0, 0.0, 0.0]
+        assert enriched[1]["minX"] == 0.0 and enriched[1]["maxX"] == 2.0 and enriched[1]["maxZ"] == 3.0
+    finally:
+        await client.aclose()
+
+    # Seed isolated Accounts.db + pull via handle_speckle_pull_context (offline_only against upgraded cache)
+    ud = tmp_path / "ud" / "Speckle"
+    ud.mkdir(parents=True)
+    con = sqlite3.connect(ud / "Accounts.db")
+    con.execute("CREATE TABLE objects (hash TEXT PRIMARY KEY, content TEXT NOT NULL)")
+    con.execute(
+        "INSERT INTO objects VALUES (?, ?)",
+        (
+            "h1",
+            json.dumps(
+                {
+                    "token": "tok-1",
+                    "serverInfo": {"url": "https://app.speckle.systems"},
+                    "userInfo": {"id": "u1", "email": "u1@x.com", "name": "U1"},
+                    "isDefault": True,
+                }
+            ),
+        ),
+    )
+    con.commit()
+    con.close()
+
+    created: list[dict[str, Any]] = []
+    layers = {"l1": {"id": "l1", "name": "_SpeckleRef", "fullPath": "_SpeckleRef", "locked": False}}
+
+    async def fake_rhino(endpoint: str, method: str = "GET", data: dict[str, Any] | None = None, **kw: Any) -> dict[str, Any]:
+        del kw
+        if endpoint == "/document":
+            return {"success": True, "data": {"hostGenerationId": "hg-1", "documentSerialNumber": 9, "units": "millimeters", "documentId": "d1"}}
+        if endpoint == "/layers" and method == "GET":
+            return {"success": True, "data": {"layers": list(layers.values())}}
+        if endpoint == "/layers" and method == "POST":
+            lid = f"l{len(layers) + 1}"
+            full_path = f"{data['parent']}::{data['name']}" if (data or {}).get("parent") else data["name"]
+            layers[lid] = {"id": lid, "name": data["name"], "fullPath": full_path, "locked": False}
+            return {"success": True, "data": dict(layers[lid])}
+        if endpoint == "/layers/lock":
+            layers[data["layerId"]]["locked"] = bool(data["locked"])
+            return {"success": True, "data": {}}
+        if endpoint == "/objects":
+            lid_filter = (data or {}).get("layerId")
+            objs = [o for o in created if not lid_filter or o.get("layerId") == lid_filter]
+            return {"success": True, "data": {"objects": objs, "totalCount": len(objs)}}
+        if endpoint == "/create":
+            obj = dict(data or {})
+            obj_id = f"obj-{len(created) + 1}"
+            obj["id"] = obj_id
+            created.append(obj)
+            return {"success": True, "data": {"id": obj_id, "userStrings": dict(obj.get("userStrings") or {})}}
+        return {"success": True, "data": {}}
+
+    pull_res = await handle_speckle_pull_context(
+        {"project_id": "p1", "model_id": "m1", "version_id": "v1", "offline_only": True},
+        env={"SPECKLE_USERDATA_PATH": str(ud.parent)},
+        data_root=tmp_path / "data",
+        call_rhino_fn=fake_rhino,
+    )
+    assert pull_res["success"] is True, pull_res
+    assert pull_res["data"]["createdCount"] == 2
+    assert created[0]["type"] == "LINE" and created[0]["end"] == [4000.0, 0.0, 0.0]
+    assert created[1]["type"] == "POLYLINE"
