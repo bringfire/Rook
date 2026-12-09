@@ -1866,6 +1866,7 @@ namespace Rook.Gh2.Tests
         public void PreservedNullBindingUndoDeltas_RoundTripsAndHandlesEmptyOrMalformedJson()
         {
             var paramId = Guid.NewGuid();
+            var emptyBindParamId = Guid.NewGuid();
             var rhinoId = Guid.NewGuid();
             var entries = new List<PersistedNullRhinoUndoDeltaEntry>
             {
@@ -1878,13 +1879,19 @@ namespace Rook.Gh2.Tests
                         new("{0;1}", 2, rhinoId),
                     },
                     new List<PersistedNullRhinoBindingLeaf>()),
+                new(
+                    "node:empty-bind",
+                    "FALLBACK_BIND",
+                    emptyBindParamId,
+                    new List<PersistedNullRhinoBindingLeaf>(),
+                    new List<PersistedNullRhinoBindingLeaf>()),
             };
 
             var json = Gh2PreservedNullBindingStore.SerializeUndoDeltas(entries);
             Assert.NotNull(json);
 
             var decoded = Gh2PreservedNullBindingStore.DeserializeUndoDeltas(json);
-            Assert.Single(decoded);
+            Assert.Equal(2, decoded.Count);
             Assert.Equal("node:abc", decoded[0].NodeKey);
             Assert.Equal("FALLBACK123", decoded[0].FallbackRecordKey);
             Assert.Equal(paramId, decoded[0].ParamId);
@@ -1893,6 +1900,12 @@ namespace Rook.Gh2.Tests
             Assert.Equal(2, decoded[0].Before[0].LeafIndex);
             Assert.Equal(rhinoId, decoded[0].Before[0].RhinoId);
             Assert.Empty(decoded[0].After);
+
+            Assert.Equal("node:empty-bind", decoded[1].NodeKey);
+            Assert.Equal("FALLBACK_BIND", decoded[1].FallbackRecordKey);
+            Assert.Equal(emptyBindParamId, decoded[1].ParamId);
+            Assert.Empty(decoded[1].Before);
+            Assert.Empty(decoded[1].After);
 
             Assert.Null(Gh2PreservedNullBindingStore.SerializeUndoDeltas(Array.Empty<PersistedNullRhinoUndoDeltaEntry>()));
             Assert.Empty(Gh2PreservedNullBindingStore.DeserializeUndoDeltas(""));

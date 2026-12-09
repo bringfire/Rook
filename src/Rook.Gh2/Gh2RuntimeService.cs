@@ -1519,10 +1519,6 @@ namespace Rook.Gh2
                                 .ThenBy(kv => kv.Key.LeafIndex)
                                 .Select(kv => new PersistedNullRhinoBindingLeaf(kv.Key.PathStr, kv.Key.LeafIndex, kv.Value.RhinoId))
                                 .ToList();
-                            if (beforeLeaves.Count == 0 && afterLeaves.Count == 0)
-                            {
-                                continue;
-                            }
                             entries.Add(new PersistedNullRhinoUndoDeltaEntry(nodeKey, fallbackKey, delta.ParamId, beforeLeaves, afterLeaves));
                         }
                     }
