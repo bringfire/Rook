@@ -284,6 +284,8 @@ MCP_BRIDGE_ROUTES: dict[str, McpBridgeRoute] = {
     'rookcad_operation_receipt': McpBridgeRoute('/cad/operation-receipt', forward_port=True),
     'rookcad_recover_dwg': McpBridgeRoute('/cad/recover-dwg', forward_port=True),
     'rookcad_manage_xref': McpBridgeRoute('/cad/manage-xref', forward_port=True),
+    'rookcad_write_dwg': McpBridgeRoute('/cad/write-dwg', forward_port=True),
+    'rookcad_edit_dwg': McpBridgeRoute('/cad/edit-dwg', forward_port=True),
     'rhino_image_models': McpBridgeRoute('/vision/image/models', method='GET', payload='none', forward_port=True),
     'rhino_image_estimate': McpBridgeRoute('/vision/image/estimate', forward_port=True),
     'rhino_generate_image': McpBridgeRoute('/vision/image/jobs', forward_port=True),

@@ -223,11 +223,174 @@ namespace RookCad.AutoCad
             return MapVersionEnumNameToHeaderTag(version.ToString());
         }
 
+        private static readonly HashSet<string> ReservedDosNames =
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "CON", "PRN", "AUX", "NUL",
+                "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+                "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+            };
+
+        public static bool IsReservedDosDeviceName(string? fileNameOrStem)
+        {
+            if (string.IsNullOrWhiteSpace(fileNameOrStem))
+            {
+                return false;
+            }
+
+            var trimmed = fileNameOrStem!.Trim().TrimEnd('.', ' ');
+            var dotIdx = trimmed.IndexOf('.');
+            var stem = dotIdx >= 0 ? trimmed.Substring(0, dotIdx) : trimmed;
+            return ReservedDosNames.Contains(stem);
+        }
+
         public static bool TryValidateLocalDwgPath(
             string? rawPath,
             out string canonicalFullPath,
             out CadApiResponse? error,
             string fieldName = "filePath")
+        {
+            return TryValidateLocalFilePathWithExtensions(
+                rawPath,
+                new[] { ".dwg" },
+                "a .dwg extension",
+                out canonicalFullPath,
+                out error,
+                fieldName);
+        }
+
+        public static bool TryValidateLocalTemplatePath(
+            string? rawPath,
+            out string canonicalFullPath,
+            out CadApiResponse? error,
+            string fieldName = "templatePath")
+        {
+            return TryValidateLocalFilePathWithExtensions(
+                rawPath,
+                new[] { ".dwt", ".dwg" },
+                "a .dwt or .dwg extension",
+                out canonicalFullPath,
+                out error,
+                fieldName);
+        }
+
+        public static bool TryValidateLocalDirectoryPath(
+            string? rawPath,
+            out string canonicalFullDir,
+            out CadApiResponse? error,
+            string fieldName = "outputDir")
+        {
+            canonicalFullDir = string.Empty;
+            if (!TryValidateDriveRootedCanonicalPath(rawPath, out var fullPath, out error, fieldName))
+            {
+                return false;
+            }
+
+            if (HasReparsePointOnExistingSegments(fullPath, out var reparseSegment, out var attrError))
+            {
+                error = CadApiResponse.Fail(
+                    CadErrorCode.InvalidPathPolicy,
+                    $"CAD path '{fieldName}' traverses or targets a symlink/junction/reparse point at '{reparseSegment}', which is disallowed.",
+                    400);
+                return false;
+            }
+
+            if (attrError != null)
+            {
+                error = CadApiResponse.Fail(
+                    CadErrorCode.InvalidPathPolicy,
+                    $"CAD path '{fieldName}' attributes could not be verified: {attrError}",
+                    400);
+                return false;
+            }
+
+            if (!Directory.Exists(fullPath))
+            {
+                error = CadApiResponse.Fail(
+                    CadErrorCode.FileNotFound,
+                    $"Destination directory '{fullPath}' does not exist.",
+                    404,
+                    retryable: false,
+                    outcome: "not_started");
+                return false;
+            }
+
+            canonicalFullDir = fullPath;
+            return true;
+        }
+
+        private static bool TryValidateLocalFilePathWithExtensions(
+            string? rawPath,
+            string[] allowedExtensions,
+            string extensionLabel,
+            out string canonicalFullPath,
+            out CadApiResponse? error,
+            string fieldName)
+        {
+            canonicalFullPath = string.Empty;
+            if (!TryValidateDriveRootedCanonicalPath(rawPath, out var fullPath, out error, fieldName))
+            {
+                return false;
+            }
+
+            var ext = Path.GetExtension(fullPath);
+            var extMatched = false;
+            foreach (var allowed in allowedExtensions)
+            {
+                if (string.Equals(ext, allowed, StringComparison.OrdinalIgnoreCase))
+                {
+                    extMatched = true;
+                    break;
+                }
+            }
+
+            if (!extMatched)
+            {
+                error = CadApiResponse.Fail(
+                    CadErrorCode.InvalidRequest,
+                    $"CAD path '{fieldName}' must have {extensionLabel}.",
+                    400);
+                return false;
+            }
+
+            var fileName = Path.GetFileName(fullPath);
+            if (IsReservedDosDeviceName(fileName) ||
+                (!string.IsNullOrEmpty(rawPath) && rawPath!.TrimEnd().EndsWith(".", StringComparison.Ordinal)))
+            {
+                error = CadApiResponse.Fail(
+                    CadErrorCode.InvalidPathPolicy,
+                    $"CAD path '{fieldName}' uses an invalid or reserved Windows filename '{fileName}'.",
+                    400);
+                return false;
+            }
+
+            if (HasReparsePointOnExistingSegments(fullPath, out var reparseSegment, out var attrError))
+            {
+                error = CadApiResponse.Fail(
+                    CadErrorCode.InvalidPathPolicy,
+                    $"CAD path '{fieldName}' traverses or targets a symlink/junction/reparse point at '{reparseSegment}', which is disallowed.",
+                    400);
+                return false;
+            }
+
+            if (attrError != null)
+            {
+                error = CadApiResponse.Fail(
+                    CadErrorCode.InvalidPathPolicy,
+                    $"CAD path '{fieldName}' attributes could not be verified: {attrError}",
+                    400);
+                return false;
+            }
+
+            canonicalFullPath = fullPath;
+            return true;
+        }
+
+        private static bool TryValidateDriveRootedCanonicalPath(
+            string? rawPath,
+            out string canonicalFullPath,
+            out CadApiResponse? error,
+            string fieldName)
         {
             canonicalFullPath = string.Empty;
             error = null;
@@ -282,33 +445,6 @@ namespace RookCad.AutoCad
                 error = CadApiResponse.Fail(
                     CadErrorCode.InvalidPathPolicy,
                     $"CAD path '{fieldName}' resolves to a UNC path, which is disallowed.",
-                    400);
-                return false;
-            }
-
-            if (!string.Equals(Path.GetExtension(fullPath), ".dwg", StringComparison.OrdinalIgnoreCase))
-            {
-                error = CadApiResponse.Fail(
-                    CadErrorCode.InvalidRequest,
-                    $"CAD path '{fieldName}' must have a .dwg extension.",
-                    400);
-                return false;
-            }
-
-            if (HasReparsePointOnExistingSegments(fullPath, out var reparseSegment, out var attrError))
-            {
-                error = CadApiResponse.Fail(
-                    CadErrorCode.InvalidPathPolicy,
-                    $"CAD path '{fieldName}' traverses or targets a symlink/junction/reparse point at '{reparseSegment}', which is disallowed.",
-                    400);
-                return false;
-            }
-
-            if (attrError != null)
-            {
-                error = CadApiResponse.Fail(
-                    CadErrorCode.InvalidPathPolicy,
-                    $"CAD path '{fieldName}' attributes could not be verified: {attrError}",
                     400);
                 return false;
             }
@@ -1023,6 +1159,172 @@ namespace RookCad.AutoCad
             return currentIdentity.Equals(expectedSnapshot);
         }
 
+        internal sealed class DirectoryBaselineSnapshot
+        {
+            public string CanonicalDirectory { get; init; } = string.Empty;
+
+            public IReadOnlyDictionary<string, DestinationBaselineSnapshot> ExistingDwgs { get; init; } =
+                new Dictionary<string, DestinationBaselineSnapshot>(StringComparer.OrdinalIgnoreCase);
+
+            public DestinationBaselineSnapshot LookupForPlannedFile(string destPath)
+            {
+                var fileName = Path.GetFileName(destPath);
+                if (!string.IsNullOrEmpty(fileName) && ExistingDwgs.TryGetValue(fileName, out var snap))
+                {
+                    return snap;
+                }
+
+                // Absent from pre-queue inventory: MUST remain create-new regardless of late arrival!
+                return new DestinationBaselineSnapshot
+                {
+                    ExistedAtPreflight = false,
+                };
+            }
+        }
+
+        internal static DirectoryBaselineSnapshot CaptureDirectoryBaseline(string canonicalOutputDir)
+        {
+            var existing = new Dictionary<string, DestinationBaselineSnapshot>(StringComparer.OrdinalIgnoreCase);
+            if (!string.IsNullOrWhiteSpace(canonicalOutputDir) && Directory.Exists(canonicalOutputDir))
+            {
+                foreach (var filePath in Directory.EnumerateFiles(canonicalOutputDir, "*.dwg", SearchOption.TopDirectoryOnly))
+                {
+                    var name = Path.GetFileName(filePath);
+                    if (!string.IsNullOrEmpty(name))
+                    {
+                        existing[name] = CaptureDestinationBaseline(filePath);
+                    }
+                }
+            }
+
+            return new DirectoryBaselineSnapshot
+            {
+                CanonicalDirectory = canonicalOutputDir,
+                ExistingDwgs = existing,
+            };
+        }
+
+        internal static bool IsLegacyVersion(DwgVersion version)
+        {
+            return version == DwgVersion.AC1014 ||
+                   version == DwgVersion.AC1015 ||
+                   version == DwgVersion.AC1800;
+        }
+
+        internal static bool TryMapLegacyCodePageIdToWindowsCodePage(int codePageId, out int windowsCodePage)
+        {
+            return LegacyCodePageMap.TryGetValue(codePageId, out windowsCodePage);
+        }
+
+        internal static bool TryResolveLegacyOutputCodePage(
+            DwgVersion targetVersion,
+            DwgHeaderProbeResult? sourceHeader,
+            out int windowsCodePage,
+            out int? expectedCodePageId,
+            out CadApiResponse? error)
+        {
+            windowsCodePage = 65001;
+            expectedCodePageId = null;
+            error = null;
+
+            if (!IsLegacyVersion(targetVersion))
+            {
+                return true;
+            }
+
+            if (sourceHeader != null &&
+                !sourceHeader.IsUnicodeFormat &&
+                sourceHeader.HeaderCodePageId.HasValue &&
+                sourceHeader.WindowsCodePage.HasValue)
+            {
+                if (!IsWindowsCodePageSupported(sourceHeader.WindowsCodePage.Value))
+                {
+                    error = CadApiResponse.Fail(
+                        CadErrorCode.CodePageConversionUnavailable,
+                        $"Source legacy ANSI code page {sourceHeader.WindowsCodePage.Value} (ID {sourceHeader.HeaderCodePageId.Value}) is unavailable on this host.",
+                        422,
+                        retryable: false,
+                        outcome: "not_started");
+                    return false;
+                }
+
+                windowsCodePage = sourceHeader.WindowsCodePage.Value;
+                expectedCodePageId = sourceHeader.HeaderCodePageId.Value;
+                return true;
+            }
+
+            var activeAcp = (int)GetACP();
+            if (activeAcp <= 0)
+            {
+                activeAcp = CultureInfo.CurrentCulture.TextInfo.ANSICodePage;
+            }
+
+            int? mappedId = null;
+            foreach (var kv in LegacyCodePageMap)
+            {
+                if (kv.Value == activeAcp)
+                {
+                    mappedId = kv.Key;
+                    break;
+                }
+            }
+
+            if (!mappedId.HasValue || !IsWindowsCodePageSupported(activeAcp))
+            {
+                error = CadApiResponse.Fail(
+                    CadErrorCode.CodePageConversionUnavailable,
+                    $"Host ANSI code page {activeAcp} cannot be mapped to a supported legacy AutoCAD code_page_id for '{MapDwgVersionEnumToHeaderTag(targetVersion)}'.",
+                    422,
+                    retryable: false,
+                    outcome: "not_started");
+                return false;
+            }
+
+            windowsCodePage = activeAcp;
+            expectedCodePageId = mappedId.Value;
+            return true;
+        }
+
+        internal static bool TryValidateStringsForCodePage(
+            IEnumerable<string> strings,
+            int windowsCodePage,
+            out string? offendingSample)
+        {
+            offendingSample = null;
+            Encoding strictEnc;
+            try
+            {
+                strictEnc = Encoding.GetEncoding(
+                    windowsCodePage,
+                    EncoderFallback.ExceptionFallback,
+                    DecoderFallback.ExceptionFallback);
+            }
+            catch
+            {
+                return false;
+            }
+
+            foreach (var item in strings)
+            {
+                if (string.IsNullOrEmpty(item))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    _ = strictEnc.GetByteCount(item);
+                }
+                catch (EncoderFallbackException)
+                {
+                    offendingSample = item.Length > 64 ? item.Substring(0, 64) + "..." : item;
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
         internal readonly struct DestinationBaselineSnapshot
         {
             public bool ExistedAtPreflight { get; init; }
@@ -1434,6 +1736,9 @@ namespace RookCad.AutoCad
             public uint nFileSizeHigh;
             public uint nFileSizeLow;
         }
+
+        [DllImport("kernel32.dll")]
+        private static extern uint GetACP();
 
         [DllImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]

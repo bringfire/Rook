@@ -27,5 +27,9 @@ namespace Rook.Cad
         CadApiResponse RecoverDwg(CadDiagnosticContext diagnostics, CadRecoverDwgRequest request);
 
         CadApiResponse ManageXref(CadDiagnosticContext diagnostics, CadManageXrefRequest request);
+
+        CadApiResponse WriteDwg(CadDiagnosticContext diagnostics, CadWriteDwgRequest request);
+
+        CadApiResponse EditDwg(CadDiagnosticContext diagnostics, CadEditDwgRequest request);
     }
 }

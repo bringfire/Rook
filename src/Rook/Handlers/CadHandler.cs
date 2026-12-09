@@ -61,6 +61,8 @@ namespace Rook.Handlers
             "operation_receipt",
             "recover_dwg",
             "manage_xref",
+            "write_dwg",
+            "edit_dwg",
         };
 
         internal static readonly IReadOnlyDictionary<string, CadOpClass> OpClassifications =
@@ -79,18 +81,22 @@ namespace Rook.Handlers
                 ["operation_receipt"] = CadOpClass.ReadOnly,
                 ["recover_dwg"] = CadOpClass.HostMutation,
                 ["manage_xref"] = CadOpClass.HostMutation,
+                ["write_dwg"] = CadOpClass.HostMutation,
+                ["edit_dwg"] = CadOpClass.HostMutation,
             };
 
         private static readonly HashSet<string> ExpectedCadOpSet =
             new HashSet<string>(ExpectedCadOps, StringComparer.Ordinal);
 
-        private static readonly HashSet<string> Slice3EnvelopeCappedOps =
+        private static readonly HashSet<string> EnvelopeCappedCadOps =
             new HashSet<string>(StringComparer.Ordinal)
             {
                 "dwg_health",
                 "operation_receipt",
                 "recover_dwg",
                 "manage_xref",
+                "write_dwg",
+                "edit_dwg",
             };
 
         private static readonly HashSet<string> AllowedZoomModes =
@@ -101,6 +107,42 @@ namespace Rook.Handlers
             {
                 "preserve", "ac1014", "ac1015", "ac1018", "ac1021", "ac1024", "ac1027", "ac1032",
             };
+
+        private static readonly HashSet<string> AllowedWriteVersions =
+            new HashSet<string>(StringComparer.Ordinal)
+            {
+                "ac1018", "ac1021", "ac1024", "ac1027", "ac1032",
+            };
+
+        private static readonly HashSet<string> AllowedTargetUnits =
+            new HashSet<string>(StringComparer.Ordinal)
+            {
+                "millimeters", "centimeters", "meters", "inches", "feet",
+            };
+
+        private static readonly HashSet<string> AllowedUnsupportedPolicies =
+            new HashSet<string>(StringComparer.Ordinal) { "skip_and_report", "fail" };
+
+        private static readonly HashSet<string> AllowedLayerNamePolicies =
+            new HashSet<string>(StringComparer.Ordinal) { "flatten_dash", "strip_parent_root", "leaf" };
+
+        private static readonly HashSet<string> AllowedXDataOverflowPolicies =
+            new HashSet<string>(StringComparer.Ordinal) { "truncate_and_warn", "fail" };
+
+        private static readonly HashSet<string> AllowedDrawOrderKinds =
+            new HashSet<string>(StringComparer.Ordinal) { "hatch", "curve", "block", "text", "point" };
+
+        private static readonly HashSet<string> AllowedEditOps =
+            new HashSet<string>(StringComparer.Ordinal)
+            {
+                "set_layer", "set_text", "set_xdata", "move_vertex", "set_attribute", "transform", "erase",
+            };
+
+        private static readonly double[] ValidAutoCadLineweightMm =
+        {
+            0.00, 0.05, 0.09, 0.13, 0.15, 0.18, 0.20, 0.25, 0.30, 0.35, 0.40,
+            0.50, 0.53, 0.60, 0.70, 0.80, 0.90, 1.00, 1.06, 1.20, 1.40, 1.58, 2.00, 2.11,
+        };
 
         private static readonly HashSet<string> AllowedManageXrefActions =
             new HashSet<string>(StringComparer.Ordinal) { "reload", "unload", "repath", "attach", "detach" };
@@ -155,7 +197,7 @@ namespace Rook.Handlers
 
             var opClass = OpClassifications[op!];
             var result = DispatchAccepted(op!, opClass, args);
-            return Slice3EnvelopeCappedOps.Contains(op!)
+            return EnvelopeCappedCadOps.Contains(op!)
                 ? EnforceEnvelopeSizeCap(op!, result)
                 : result;
         }
@@ -194,7 +236,7 @@ namespace Rook.Handlers
 
             if (string.Equals(op, "status", StringComparison.Ordinal) && !isRhinoInside)
             {
-                if (TryValidateAndStripDocumentSerialNumber(args, out var snError))
+                if (TryValidateAndStripDocumentSerialNumber(args, out _, out var snError))
                 {
                     return snError!;
                 }
@@ -203,7 +245,7 @@ namespace Rook.Handlers
 
             try
             {
-                if (TryValidateAndStripDocumentSerialNumber(args, out var snError))
+                if (TryValidateAndStripDocumentSerialNumber(args, out var documentSerialNumber, out var snError))
                 {
                     return snError!;
                 }
@@ -296,6 +338,20 @@ namespace Rook.Handlers
                         var request = ParseManageXrefRequest(args);
                         moduleActivator(diagnostics);
                         response = FromCadResponse(op, runtimeProvider().ManageXref(diagnostics, request));
+                        break;
+                    }
+                    case "write_dwg":
+                    {
+                        var request = ParseWriteDwgRequest(args, documentSerialNumber);
+                        moduleActivator(diagnostics);
+                        response = FromCadResponse(op, runtimeProvider().WriteDwg(diagnostics, request));
+                        break;
+                    }
+                    case "edit_dwg":
+                    {
+                        var request = ParseEditDwgRequest(args);
+                        moduleActivator(diagnostics);
+                        response = FromCadResponse(op, runtimeProvider().EditDwg(diagnostics, request));
                         break;
                     }
                     default:
@@ -1042,6 +1098,858 @@ namespace Rook.Handlers
             };
         }
 
+        private static CadWriteDwgRequest ParseWriteDwgRequest(
+            Dictionary<string, JsonElement> args,
+            uint? documentSerialNumber)
+        {
+            EnsureAllowedKeys(
+                args,
+                "op",
+                "outputPath",
+                "outputDir",
+                "parentLayers",
+                "layers",
+                "objectIds",
+                "includeSublayers",
+                "includeHidden",
+                "includeLocked",
+                "fileNameTemplate",
+                "overwrite",
+                "createBackup",
+                "targetVersion",
+                "allowLossyCodePageConversion",
+                "targetUnits",
+                "templatePath",
+                "onUnsupportedGeometry",
+                "verifyAfterWrite",
+                "reloadReferencingXrefs",
+                "skipUnloadedXrefs",
+                "maxUnsupportedItems",
+                "maxAuditLines",
+                "mappingProfile",
+                "operationId");
+
+            var outputPath = GetOptionalStrictNonEmptyString(args, "outputPath");
+            var outputDir = GetOptionalStrictNonEmptyString(args, "outputDir");
+            if ((outputPath == null) == (outputDir == null))
+            {
+                throw new ArgumentException("CAD write_dwg requires exactly one of 'outputPath' or 'outputDir'.");
+            }
+
+            if (outputPath != null)
+            {
+                if (!HasDwgExtension(outputPath))
+                {
+                    throw new ArgumentException("CAD write_dwg 'outputPath' must have a .dwg extension.");
+                }
+
+                EnsureKeysAbsent(args, "parentLayers", "fileNameTemplate");
+            }
+            else
+            {
+                EnsureKeysAbsent(args, "layers");
+            }
+
+            var parentLayers = GetOptionalUniqueStringArray(args, "parentLayers", 1, 200);
+            var layers = GetOptionalUniqueStringArray(args, "layers", 1, 500);
+            var rawObjectIds = GetOptionalUniqueStringArray(args, "objectIds", 1, 5000);
+            if (rawObjectIds != null)
+            {
+                foreach (var idStr in rawObjectIds)
+                {
+                    if (!Guid.TryParse(idStr, out _))
+                    {
+                        throw new ArgumentException($"CAD write_dwg 'objectIds' entry '{TruncateForError(idStr, 64)}' is not a valid GUID.");
+                    }
+                }
+            }
+
+            var fileNameTemplate = GetOptionalStrictNonEmptyString(args, "fileNameTemplate") ?? "{parentLayer}.dwg";
+            if (fileNameTemplate.IndexOf("{parentLayer}", StringComparison.Ordinal) < 0 || !HasDwgExtension(fileNameTemplate))
+            {
+                throw new ArgumentException("CAD write_dwg 'fileNameTemplate' must contain '{parentLayer}' and end with '.dwg'.");
+            }
+
+            var rawVersion = GetOptionalStrictNonEmptyString(args, "targetVersion") ?? "ac1032";
+            var targetVersion = rawVersion.ToLowerInvariant();
+            if (!AllowedWriteVersions.Contains(targetVersion))
+            {
+                throw new ArgumentException(
+                    "CAD write_dwg 'targetVersion' must be one of: ac1018, ac1021, ac1024, ac1027, ac1032.");
+            }
+
+            var rawUnits = GetOptionalStrictNonEmptyString(args, "targetUnits");
+            string? targetUnits = null;
+            if (rawUnits != null)
+            {
+                targetUnits = rawUnits.ToLowerInvariant();
+                if (!AllowedTargetUnits.Contains(targetUnits))
+                {
+                    throw new ArgumentException(
+                        "CAD write_dwg 'targetUnits' must be one of: millimeters, centimeters, meters, inches, feet.");
+                }
+            }
+
+            var templatePath = GetOptionalStrictNonEmptyString(args, "templatePath");
+            if (templatePath != null &&
+                !HasDwgExtension(templatePath) &&
+                !string.Equals(Path.GetExtension(templatePath.Trim()), ".dwt", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ArgumentException("CAD write_dwg 'templatePath' must have a .dwt or .dwg extension.");
+            }
+
+            var rawUnsupported = GetOptionalStrictNonEmptyString(args, "onUnsupportedGeometry") ?? "skip_and_report";
+            var onUnsupported = rawUnsupported.ToLowerInvariant();
+            if (!AllowedUnsupportedPolicies.Contains(onUnsupported))
+            {
+                throw new ArgumentException("CAD write_dwg 'onUnsupportedGeometry' must be 'skip_and_report' or 'fail'.");
+            }
+
+            var verifyAfterWrite = GetOptionalStrictBool(args, "verifyAfterWrite", defaultValue: true);
+            if (!verifyAfterWrite)
+            {
+                throw new ArgumentException("CAD write_dwg 'verifyAfterWrite' cannot be false (mandatory verification gate).");
+            }
+
+            CadWriteMappingProfile? mappingProfile = null;
+            if (args.TryGetValue("mappingProfile", out var profileEl))
+            {
+                if (profileEl.ValueKind != JsonValueKind.Object)
+                {
+                    throw new ArgumentException("CAD write_dwg 'mappingProfile' must be a JSON object when provided.");
+                }
+
+                mappingProfile = ParseWriteMappingProfile(profileEl);
+            }
+
+            return new CadWriteDwgRequest
+            {
+                DocumentSerialNumber = documentSerialNumber,
+                OutputPath = outputPath,
+                OutputDir = outputDir,
+                ParentLayers = parentLayers,
+                Layers = layers,
+                ObjectIds = rawObjectIds,
+                IncludeSublayers = GetOptionalStrictBool(args, "includeSublayers", defaultValue: true),
+                IncludeHidden = GetOptionalStrictBool(args, "includeHidden", defaultValue: false),
+                IncludeLocked = GetOptionalStrictBool(args, "includeLocked", defaultValue: true),
+                FileNameTemplate = fileNameTemplate,
+                Overwrite = GetOptionalStrictBool(args, "overwrite", defaultValue: false),
+                CreateBackup = GetOptionalStrictBool(args, "createBackup", defaultValue: true),
+                TargetVersion = targetVersion,
+                AllowLossyCodePageConversion = GetOptionalStrictBool(args, "allowLossyCodePageConversion", defaultValue: false),
+                TargetUnits = targetUnits,
+                TemplatePath = templatePath,
+                OnUnsupportedGeometry = onUnsupported,
+                VerifyAfterWrite = true,
+                ReloadReferencingXrefs = GetOptionalStrictBool(args, "reloadReferencingXrefs", defaultValue: false),
+                SkipUnloadedXrefs = GetOptionalStrictBool(args, "skipUnloadedXrefs", defaultValue: true),
+                MaxUnsupportedItems = GetStrictBoundedInt(args, "maxUnsupportedItems", 100, 1, 500, "write_dwg"),
+                MaxAuditLines = GetStrictBoundedInt(args, "maxAuditLines", 100, 1, 500, "write_dwg"),
+                MappingProfile = mappingProfile,
+                OperationId = ValidateOptionalStrictOperationId(args, "operationId"),
+            };
+        }
+
+        private static CadWriteMappingProfile ParseWriteMappingProfile(JsonElement profileEl)
+        {
+            var obj = ParseNestedObject(profileEl, "mappingProfile");
+            EnsureAllowedKeys(obj, "layerNamePolicy", "layerOverrides", "textStyleMap", "hatchPolicy", "xdataPolicy", "drawOrder");
+
+            var rawLayerPolicy = GetOptionalStrictNonEmptyString(obj, "layerNamePolicy") ?? "flatten_dash";
+            var layerPolicy = rawLayerPolicy.ToLowerInvariant();
+            if (!AllowedLayerNamePolicies.Contains(layerPolicy))
+            {
+                throw new ArgumentException("CAD mappingProfile 'layerNamePolicy' must be one of: flatten_dash, strip_parent_root, leaf.");
+            }
+
+            IReadOnlyDictionary<string, CadWriteLayerOverride>? layerOverrides = null;
+            if (obj.TryGetValue("layerOverrides", out var loEl))
+            {
+                if (loEl.ValueKind != JsonValueKind.Object)
+                {
+                    throw new ArgumentException("CAD mappingProfile 'layerOverrides' must be a JSON object.");
+                }
+
+                var dict = new Dictionary<string, CadWriteLayerOverride>(StringComparer.Ordinal);
+                foreach (var prop in loEl.EnumerateObject())
+                {
+                    if (string.IsNullOrWhiteSpace(prop.Name) || prop.Value.ValueKind != JsonValueKind.Object)
+                    {
+                        throw new ArgumentException("CAD mappingProfile 'layerOverrides' entries must map non-empty layer names to objects.");
+                    }
+
+                    dict[prop.Name.Trim()] = ParseLayerOverride(prop.Value, prop.Name);
+                }
+
+                layerOverrides = dict;
+            }
+
+            IReadOnlyDictionary<string, CadWriteTextStyleConfig>? textStyleMap = null;
+            if (obj.TryGetValue("textStyleMap", out var tsEl))
+            {
+                if (tsEl.ValueKind != JsonValueKind.Object)
+                {
+                    throw new ArgumentException("CAD mappingProfile 'textStyleMap' must be a JSON object.");
+                }
+
+                var dict = new Dictionary<string, CadWriteTextStyleConfig>(StringComparer.Ordinal);
+                foreach (var prop in tsEl.EnumerateObject())
+                {
+                    if (string.IsNullOrWhiteSpace(prop.Name) || prop.Value.ValueKind != JsonValueKind.Object)
+                    {
+                        throw new ArgumentException("CAD mappingProfile 'textStyleMap' entries must map non-empty font/style names to objects.");
+                    }
+
+                    dict[prop.Name.Trim()] = ParseTextStyleConfig(prop.Value, prop.Name);
+                }
+
+                textStyleMap = dict;
+            }
+
+            CadWriteHatchPolicy? hatchPolicy = null;
+            if (obj.TryGetValue("hatchPolicy", out var hpEl))
+            {
+                if (hpEl.ValueKind != JsonValueKind.Object)
+                {
+                    throw new ArgumentException("CAD mappingProfile 'hatchPolicy' must be a JSON object.");
+                }
+
+                hatchPolicy = ParseHatchPolicy(hpEl);
+            }
+
+            CadWriteXDataPolicy? xdataPolicy = null;
+            if (obj.TryGetValue("xdataPolicy", out var xdEl))
+            {
+                if (xdEl.ValueKind != JsonValueKind.Object)
+                {
+                    throw new ArgumentException("CAD mappingProfile 'xdataPolicy' must be a JSON object.");
+                }
+
+                xdataPolicy = ParseXDataPolicy(xdEl);
+            }
+
+            CadWriteDrawOrderConfig? drawOrder = null;
+            if (obj.TryGetValue("drawOrder", out var doEl))
+            {
+                if (doEl.ValueKind != JsonValueKind.Object)
+                {
+                    throw new ArgumentException("CAD mappingProfile 'drawOrder' must be a JSON object.");
+                }
+
+                drawOrder = ParseDrawOrderConfig(doEl);
+            }
+
+            return new CadWriteMappingProfile
+            {
+                LayerNamePolicy = layerPolicy,
+                LayerOverrides = layerOverrides,
+                TextStyleMap = textStyleMap,
+                HatchPolicy = hatchPolicy,
+                XDataPolicy = xdataPolicy,
+                DrawOrder = drawOrder,
+            };
+        }
+
+        private static CadWriteLayerOverride ParseLayerOverride(JsonElement el, string layerKey)
+        {
+            var obj = ParseNestedObject(el, $"layerOverrides.{layerKey}");
+            EnsureAllowedKeys(obj, "colorAci", "colorRgb", "lineweightMm", "transparencyPercent", "linetype", "isPlottable");
+
+            int? colorAci = null;
+            if (obj.ContainsKey("colorAci"))
+            {
+                colorAci = GetStrictBoundedInt(obj, "colorAci", 7, 1, 255, "mappingProfile");
+            }
+
+            int[]? colorRgb = null;
+            if (obj.TryGetValue("colorRgb", out var rgbEl))
+            {
+                if (rgbEl.ValueKind != JsonValueKind.Array)
+                {
+                    throw new ArgumentException($"CAD layerOverrides['{layerKey}'].colorRgb must be a 3-element array [r,g,b].");
+                }
+
+                var rgb = new List<int>();
+                foreach (var ch in rgbEl.EnumerateArray())
+                {
+                    if (ch.ValueKind != JsonValueKind.Number || !ch.TryGetInt32(out var v) || v < 0 || v > 255)
+                    {
+                        throw new ArgumentException($"CAD layerOverrides['{layerKey}'].colorRgb values must be integers in 0..255.");
+                    }
+
+                    rgb.Add(v);
+                }
+
+                if (rgb.Count != 3)
+                {
+                    throw new ArgumentException($"CAD layerOverrides['{layerKey}'].colorRgb must have exactly 3 integers [r,g,b].");
+                }
+
+                colorRgb = rgb.ToArray();
+            }
+
+            if (colorAci.HasValue && colorRgb != null)
+            {
+                throw new ArgumentException($"CAD layerOverrides['{layerKey}'] 'colorAci' and 'colorRgb' are mutually exclusive.");
+            }
+
+            double? lineweightMm = null;
+            if (obj.ContainsKey("lineweightMm"))
+            {
+                EnsureNonNullIfPresent(obj, "lineweightMm");
+                var lw = GetOptionalDouble(obj, "lineweightMm", -1.0);
+                var matched = false;
+                foreach (var allowed in ValidAutoCadLineweightMm)
+                {
+                    if (Math.Abs(lw - allowed) < 1e-6)
+                    {
+                        matched = true;
+                        lineweightMm = allowed;
+                        break;
+                    }
+                }
+
+                if (!matched)
+                {
+                    throw new ArgumentException($"CAD layerOverrides['{layerKey}'].lineweightMm value {lw} is not a valid AutoCAD ISO lineweight.");
+                }
+            }
+
+            int? transparencyPercent = null;
+            if (obj.ContainsKey("transparencyPercent"))
+            {
+                transparencyPercent = GetStrictBoundedInt(obj, "transparencyPercent", 0, 0, 90, "mappingProfile");
+            }
+
+            var linetype = GetOptionalStrictNonEmptyString(obj, "linetype");
+            if (string.Equals(linetype, "ByLayer", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ArgumentException($"CAD layerOverrides['{layerKey}'].linetype cannot be 'ByLayer' on a LayerTableRecord.");
+            }
+
+            bool? isPlottable = null;
+            if (obj.ContainsKey("isPlottable"))
+            {
+                isPlottable = GetOptionalStrictBool(obj, "isPlottable", defaultValue: true);
+            }
+
+            return new CadWriteLayerOverride
+            {
+                ColorAci = colorAci,
+                ColorRgb = colorRgb,
+                LineweightMm = lineweightMm,
+                TransparencyPercent = transparencyPercent,
+                Linetype = linetype,
+                IsPlottable = isPlottable,
+            };
+        }
+
+        private static CadWriteTextStyleConfig ParseTextStyleConfig(JsonElement el, string key)
+        {
+            var obj = ParseNestedObject(el, $"textStyleMap.{key}");
+            EnsureAllowedKeys(obj, "styleName", "fontFile", "typeFace", "widthFactor");
+
+            var styleName = GetRequiredNonEmptyString(obj, "styleName");
+            var fontFile = GetOptionalStrictNonEmptyString(obj, "fontFile");
+            var typeFace = GetOptionalStrictNonEmptyString(obj, "typeFace");
+            if (fontFile != null && typeFace != null)
+            {
+                throw new ArgumentException($"CAD textStyleMap['{key}'] 'fontFile' and 'typeFace' are mutually exclusive.");
+            }
+
+            EnsureNonNullIfPresent(obj, "widthFactor");
+            var widthFactor = GetOptionalDouble(obj, "widthFactor", 1.0);
+            if (widthFactor < 0.1 || widthFactor > 10.0)
+            {
+                throw new ArgumentException($"CAD textStyleMap['{key}'].widthFactor must be between 0.1 and 10.0.");
+            }
+
+            return new CadWriteTextStyleConfig
+            {
+                StyleName = styleName,
+                FontFile = fontFile,
+                TypeFace = typeFace,
+                WidthFactor = widthFactor,
+            };
+        }
+
+        private static CadWriteHatchPolicy ParseHatchPolicy(JsonElement el)
+        {
+            var obj = ParseNestedObject(el, "hatchPolicy");
+            EnsureAllowedKeys(obj, "associative", "boundaryReferenceKey", "boundaryLayer", "defaultPattern", "patternScale", "patternAngleDeg");
+
+            EnsureNonNullIfPresent(obj, "patternScale");
+            var patternScale = GetOptionalDouble(obj, "patternScale", 1.0);
+            if (patternScale <= 0.0)
+            {
+                throw new ArgumentException("CAD hatchPolicy 'patternScale' must be > 0.");
+            }
+
+            EnsureNonNullIfPresent(obj, "patternAngleDeg");
+            var patternAngleDeg = GetOptionalDouble(obj, "patternAngleDeg", 0.0);
+
+            string? boundaryLayer = null;
+            if (obj.TryGetValue("boundaryLayer", out var blEl) && blEl.ValueKind != JsonValueKind.Null)
+            {
+                boundaryLayer = GetOptionalStrictNonEmptyString(obj, "boundaryLayer");
+            }
+
+            return new CadWriteHatchPolicy
+            {
+                Associative = GetOptionalStrictBool(obj, "associative", defaultValue: true),
+                BoundaryReferenceKey = GetOptionalStrictNonEmptyString(obj, "boundaryReferenceKey") ?? "hatchBoundaryId",
+                BoundaryLayer = boundaryLayer,
+                DefaultPattern = GetOptionalStrictNonEmptyString(obj, "defaultPattern") ?? "SOLID",
+                PatternScale = patternScale,
+                PatternAngleDeg = patternAngleDeg,
+            };
+        }
+
+        private static CadWriteXDataPolicy ParseXDataPolicy(JsonElement el)
+        {
+            var obj = ParseNestedObject(el, "xdataPolicy");
+            EnsureAllowedKeys(obj, "enabled", "regAppName", "includeUserText", "stampProvenance", "onOversizedValue");
+
+            var regAppName = GetOptionalStrictNonEmptyString(obj, "regAppName") ?? "ROOKCAD";
+            if (regAppName.Length > 31)
+            {
+                throw new ArgumentException("CAD xdataPolicy 'regAppName' must be at most 31 characters.");
+            }
+
+            var rawOverflow = GetOptionalStrictNonEmptyString(obj, "onOversizedValue") ?? "truncate_and_warn";
+            var overflow = rawOverflow.ToLowerInvariant();
+            if (!AllowedXDataOverflowPolicies.Contains(overflow))
+            {
+                throw new ArgumentException("CAD xdataPolicy 'onOversizedValue' must be 'truncate_and_warn' or 'fail'.");
+            }
+
+            return new CadWriteXDataPolicy
+            {
+                Enabled = GetOptionalStrictBool(obj, "enabled", defaultValue: true),
+                RegAppName = regAppName,
+                IncludeUserText = GetOptionalStrictBool(obj, "includeUserText", defaultValue: true),
+                StampProvenance = GetOptionalStrictBool(obj, "stampProvenance", defaultValue: true),
+                OnOversizedValue = overflow,
+            };
+        }
+
+        private static CadWriteDrawOrderConfig ParseDrawOrderConfig(JsonElement el)
+        {
+            var obj = ParseNestedObject(el, "drawOrder");
+            EnsureAllowedKeys(obj, "enabled", "layerOrder", "entityKindOrder");
+
+            var layerOrder = GetOptionalUniqueStringArray(obj, "layerOrder", 1, 1000);
+            var kindOrder = GetOptionalUniqueStringArray(obj, "entityKindOrder", 1, 5);
+            if (kindOrder != null)
+            {
+                var normalizedKinds = new List<string>(kindOrder.Count);
+                foreach (var k in kindOrder)
+                {
+                    var lower = k.ToLowerInvariant();
+                    if (!AllowedDrawOrderKinds.Contains(lower))
+                    {
+                        throw new ArgumentException("CAD drawOrder 'entityKindOrder' entries must be from: hatch, curve, block, text, point.");
+                    }
+
+                    normalizedKinds.Add(lower);
+                }
+
+                kindOrder = normalizedKinds;
+            }
+
+            return new CadWriteDrawOrderConfig
+            {
+                Enabled = GetOptionalStrictBool(obj, "enabled", defaultValue: true),
+                LayerOrder = layerOrder,
+                EntityKindOrder = kindOrder ?? new[] { "hatch", "curve", "block", "text", "point" },
+            };
+        }
+
+        private static CadEditDwgRequest ParseEditDwgRequest(Dictionary<string, JsonElement> args)
+        {
+            EnsureAllowedKeys(
+                args,
+                "op",
+                "filePath",
+                "inPlace",
+                "outputPath",
+                "overwrite",
+                "createBackup",
+                "targetVersion",
+                "allowLossyCodePageConversion",
+                "createLayerIfMissing",
+                "verifyAfterWrite",
+                "reloadReferencingXrefs",
+                "skipUnloadedXrefs",
+                "maxAuditLines",
+                "operationId",
+                "operations");
+
+            var filePath = GetRequiredNonEmptyString(args, "filePath");
+            if (!HasDwgExtension(filePath))
+            {
+                throw new ArgumentException("CAD edit_dwg 'filePath' must have a .dwg extension.");
+            }
+
+            bool? inPlace = null;
+            if (args.TryGetValue("inPlace", out var inPlaceEl))
+            {
+                if (inPlaceEl.ValueKind != JsonValueKind.True && inPlaceEl.ValueKind != JsonValueKind.False)
+                {
+                    throw new ArgumentException("CAD edit_dwg 'inPlace' must be a boolean.");
+                }
+
+                inPlace = inPlaceEl.GetBoolean();
+            }
+
+            var outputPath = GetOptionalStrictNonEmptyString(args, "outputPath");
+            if (outputPath != null && !HasDwgExtension(outputPath))
+            {
+                throw new ArgumentException("CAD edit_dwg 'outputPath' must have a .dwg extension.");
+            }
+
+            bool effectiveInPlace;
+            if (inPlace == true && outputPath != null)
+            {
+                throw new ArgumentException("CAD edit_dwg 'inPlace=true' and 'outputPath' are mutually exclusive.");
+            }
+
+            if (inPlace == false && outputPath == null)
+            {
+                throw new ArgumentException("CAD edit_dwg requires 'outputPath' when 'inPlace' is false.");
+            }
+
+            effectiveInPlace = outputPath == null;
+
+            var rawVersion = GetOptionalStrictNonEmptyString(args, "targetVersion") ?? "preserve";
+            var targetVersion = rawVersion.ToLowerInvariant();
+            if (!AllowedRecoverVersions.Contains(targetVersion))
+            {
+                throw new ArgumentException(
+                    "CAD edit_dwg 'targetVersion' must be one of: preserve, ac1014, ac1015, ac1018, ac1021, ac1024, ac1027, ac1032.");
+            }
+
+            var verifyAfterWrite = GetOptionalStrictBool(args, "verifyAfterWrite", defaultValue: true);
+            if (!verifyAfterWrite)
+            {
+                throw new ArgumentException("CAD edit_dwg 'verifyAfterWrite' cannot be false (mandatory verification gate).");
+            }
+
+            var defaultReload = effectiveInPlace;
+            var reloadReferencingXrefs = GetOptionalStrictBool(args, "reloadReferencingXrefs", defaultValue: defaultReload);
+
+            if (!args.TryGetValue("operations", out var opsEl) || opsEl.ValueKind != JsonValueKind.Array)
+            {
+                throw new ArgumentException("CAD edit_dwg 'operations' is required and must be an array of 1..500 operation objects.");
+            }
+
+            var ops = new List<CadEditOperation>();
+            var index = 0;
+            foreach (var item in opsEl.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object)
+                {
+                    throw new ArgumentException($"CAD edit_dwg operations[{index}] must be a JSON object.");
+                }
+
+                ops.Add(ParseEditOperation(item, index));
+                index++;
+                if (index > 500)
+                {
+                    throw new ArgumentException("CAD edit_dwg 'operations' must contain at most 500 operations.");
+                }
+            }
+
+            if (ops.Count < 1)
+            {
+                throw new ArgumentException("CAD edit_dwg 'operations' must contain at least 1 operation.");
+            }
+
+            return new CadEditDwgRequest
+            {
+                FilePath = filePath,
+                InPlace = inPlace,
+                EffectiveInPlace = effectiveInPlace,
+                OutputPath = outputPath,
+                Overwrite = GetOptionalStrictBool(args, "overwrite", defaultValue: false),
+                CreateBackup = GetOptionalStrictBool(args, "createBackup", defaultValue: true),
+                TargetVersion = targetVersion,
+                AllowLossyCodePageConversion = GetOptionalStrictBool(args, "allowLossyCodePageConversion", defaultValue: false),
+                CreateLayerIfMissing = GetOptionalStrictBool(args, "createLayerIfMissing", defaultValue: false),
+                VerifyAfterWrite = true,
+                ReloadReferencingXrefs = reloadReferencingXrefs,
+                SkipUnloadedXrefs = GetOptionalStrictBool(args, "skipUnloadedXrefs", defaultValue: true),
+                MaxAuditLines = GetStrictBoundedInt(args, "maxAuditLines", 100, 1, 500, "edit_dwg"),
+                OperationId = ValidateOptionalStrictOperationId(args, "operationId"),
+                Operations = ops,
+            };
+        }
+
+        private static CadEditOperation ParseEditOperation(JsonElement item, int index)
+        {
+            var obj = ParseNestedObject(item, $"operations[{index}]");
+            var rawOp = GetRequiredNonEmptyString(obj, "op").ToLowerInvariant();
+            if (!AllowedEditOps.Contains(rawOp))
+            {
+                throw new ArgumentException($"CAD edit_dwg operations[{index}].op '{TruncateForError(rawOp, 64)}' is invalid.");
+            }
+
+            var handle = GetRequiredHexHandle(obj, "handle");
+
+            switch (rawOp)
+            {
+                case "set_layer":
+                {
+                    EnsureAllowedKeys(obj, "op", "handle", "layer", "createLayerIfMissing");
+                    var layer = GetRequiredNonEmptyString(obj, "layer");
+                    bool? createMissing = null;
+                    if (obj.TryGetValue("createLayerIfMissing", out var cmEl) && cmEl.ValueKind != JsonValueKind.Null)
+                    {
+                        if (cmEl.ValueKind != JsonValueKind.True && cmEl.ValueKind != JsonValueKind.False)
+                        {
+                            throw new ArgumentException($"CAD edit_dwg operations[{index}].createLayerIfMissing must be a boolean.");
+                        }
+
+                        createMissing = cmEl.GetBoolean();
+                    }
+
+                    return new CadEditOperation
+                    {
+                        Op = rawOp,
+                        Handle = handle,
+                        Layer = layer,
+                        CreateLayerIfMissing = createMissing,
+                    };
+                }
+                case "set_text":
+                {
+                    EnsureAllowedKeys(obj, "op", "handle", "text", "textStyle", "height");
+                    if (!obj.TryGetValue("text", out var txtEl) || txtEl.ValueKind != JsonValueKind.String)
+                    {
+                        throw new ArgumentException($"CAD edit_dwg operations[{index}].text must be a string.");
+                    }
+
+                    var text = txtEl.GetString() ?? string.Empty;
+                    var textStyle = GetOptionalStrictNonEmptyString(obj, "textStyle");
+                    double? height = null;
+                    if (obj.ContainsKey("height"))
+                    {
+                        EnsureNonNullIfPresent(obj, "height");
+                        var h = GetOptionalDouble(obj, "height", 0.0);
+                        if (h <= 0.0)
+                        {
+                            throw new ArgumentException($"CAD edit_dwg operations[{index}].height must be > 0.");
+                        }
+
+                        height = h;
+                    }
+
+                    return new CadEditOperation
+                    {
+                        Op = rawOp,
+                        Handle = handle,
+                        Text = text,
+                        TextStyle = textStyle,
+                        Height = height,
+                    };
+                }
+                case "set_xdata":
+                {
+                    EnsureAllowedKeys(obj, "op", "handle", "regAppName", "values", "remove");
+                    var regAppName = GetRequiredNonEmptyString(obj, "regAppName");
+                    if (regAppName.Length > 31)
+                    {
+                        throw new ArgumentException($"CAD edit_dwg operations[{index}].regAppName must be at most 31 characters.");
+                    }
+
+                    var remove = GetOptionalStrictBool(obj, "remove", defaultValue: false);
+                    var hasValuesProp = obj.TryGetValue("values", out var valuesEl) && valuesEl.ValueKind != JsonValueKind.Null;
+                    if (remove && hasValuesProp)
+                    {
+                        throw new ArgumentException($"CAD edit_dwg operations[{index}] cannot pass 'values' when 'remove' is true.");
+                    }
+
+                    Dictionary<string, string>? values = null;
+                    if (!remove)
+                    {
+                        if (!hasValuesProp || valuesEl.ValueKind != JsonValueKind.Object)
+                        {
+                            throw new ArgumentException($"CAD edit_dwg operations[{index}].values must be a non-empty string map when remove is false.");
+                        }
+
+                        values = new Dictionary<string, string>(StringComparer.Ordinal);
+                        foreach (var prop in valuesEl.EnumerateObject())
+                        {
+                            if (string.IsNullOrEmpty(prop.Name) || prop.Value.ValueKind != JsonValueKind.String)
+                            {
+                                throw new ArgumentException($"CAD edit_dwg operations[{index}].values entries must map non-empty string keys to string values.");
+                            }
+
+                            values[prop.Name] = prop.Value.GetString() ?? string.Empty;
+                        }
+
+                        if (values.Count == 0)
+                        {
+                            throw new ArgumentException($"CAD edit_dwg operations[{index}].values must contain at least 1 key/value pair.");
+                        }
+                    }
+
+                    return new CadEditOperation
+                    {
+                        Op = rawOp,
+                        Handle = handle,
+                        RegAppName = regAppName,
+                        Values = values,
+                        Remove = remove,
+                    };
+                }
+                case "move_vertex":
+                {
+                    EnsureAllowedKeys(obj, "op", "handle", "vertexIndex", "position", "delta");
+                    if (!obj.TryGetValue("vertexIndex", out var viEl) ||
+                        viEl.ValueKind != JsonValueKind.Number ||
+                        !viEl.TryGetInt32(out var vertexIndex) ||
+                        vertexIndex < 0)
+                    {
+                        throw new ArgumentException($"CAD edit_dwg operations[{index}].vertexIndex must be an integer >= 0.");
+                    }
+
+                    var hasPos = obj.TryGetValue("position", out var posEl) && posEl.ValueKind != JsonValueKind.Null;
+                    var hasDelta = obj.TryGetValue("delta", out var deltaEl) && deltaEl.ValueKind != JsonValueKind.Null;
+                    if (hasPos == hasDelta)
+                    {
+                        throw new ArgumentException($"CAD edit_dwg operations[{index}] requires strictly one of 'position' or 'delta'.");
+                    }
+
+                    var pos = hasPos ? GetFiniteDoubleArray2Or3(posEl, $"operations[{index}].position") : null;
+                    var delta = hasDelta ? GetFiniteDoubleArray2Or3(deltaEl, $"operations[{index}].delta") : null;
+
+                    return new CadEditOperation
+                    {
+                        Op = rawOp,
+                        Handle = handle,
+                        VertexIndex = vertexIndex,
+                        Position = pos,
+                        Delta = delta,
+                    };
+                }
+                case "set_attribute":
+                {
+                    EnsureAllowedKeys(obj, "op", "handle", "tag", "value");
+                    var tag = GetRequiredNonEmptyString(obj, "tag");
+                    if (!obj.TryGetValue("value", out var valEl) || valEl.ValueKind != JsonValueKind.String)
+                    {
+                        throw new ArgumentException($"CAD edit_dwg operations[{index}].value must be a string.");
+                    }
+
+                    return new CadEditOperation
+                    {
+                        Op = rawOp,
+                        Handle = handle,
+                        Tag = tag,
+                        Value = valEl.GetString() ?? string.Empty,
+                    };
+                }
+                case "transform":
+                {
+                    EnsureAllowedKeys(obj, "op", "handle", "translation", "rotationDeg", "rotationOrigin", "scale", "scaleOrigin");
+                    var translation = obj.ContainsKey("translation") ? GetRequiredVector3(obj, "translation") : null;
+                    double? rotationDeg = null;
+                    if (obj.ContainsKey("rotationDeg"))
+                    {
+                        EnsureNonNullIfPresent(obj, "rotationDeg");
+                        rotationDeg = GetOptionalDouble(obj, "rotationDeg", 0.0);
+                    }
+
+                    var rotationOrigin = obj.ContainsKey("rotationOrigin") ? GetRequiredVector3(obj, "rotationOrigin") : null;
+                    double? scale = null;
+                    if (obj.ContainsKey("scale"))
+                    {
+                        EnsureNonNullIfPresent(obj, "scale");
+                        var s = GetOptionalDouble(obj, "scale", 1.0);
+                        if (s <= 0.0)
+                        {
+                            throw new ArgumentException($"CAD edit_dwg operations[{index}].scale must be > 0.");
+                        }
+
+                        scale = s;
+                    }
+
+                    var scaleOrigin = obj.ContainsKey("scaleOrigin") ? GetRequiredVector3(obj, "scaleOrigin") : null;
+
+                    if (translation == null && !rotationDeg.HasValue && !scale.HasValue)
+                    {
+                        throw new ArgumentException($"CAD edit_dwg operations[{index}] requires at least one of 'translation', 'rotationDeg', or 'scale'.");
+                    }
+
+                    return new CadEditOperation
+                    {
+                        Op = rawOp,
+                        Handle = handle,
+                        Translation = translation,
+                        RotationDeg = rotationDeg,
+                        RotationOrigin = rotationOrigin,
+                        Scale = scale,
+                        ScaleOrigin = scaleOrigin,
+                    };
+                }
+                default: // erase
+                    EnsureAllowedKeys(obj, "op", "handle");
+                    return new CadEditOperation
+                    {
+                        Op = rawOp,
+                        Handle = handle,
+                    };
+            }
+        }
+
+        private static Dictionary<string, JsonElement> ParseNestedObject(JsonElement el, string path)
+        {
+            if (el.ValueKind != JsonValueKind.Object)
+            {
+                throw new ArgumentException($"CAD property '{path}' must be a JSON object.");
+            }
+
+            var args = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+            foreach (var prop in el.EnumerateObject())
+            {
+                args[prop.Name] = prop.Value.Clone();
+            }
+
+            return args;
+        }
+
+        private static double[] GetFiniteDoubleArray2Or3(JsonElement value, string fieldName)
+        {
+            if (value.ValueKind != JsonValueKind.Array)
+            {
+                throw new ArgumentException($"CAD property '{fieldName}' must be a 2- or 3-element numeric array.");
+            }
+
+            var list = new List<double>(3);
+            foreach (var element in value.EnumerateArray())
+            {
+                if (list.Count >= 3 ||
+                    element.ValueKind != JsonValueKind.Number ||
+                    !element.TryGetDouble(out var num) ||
+                    double.IsNaN(num) ||
+                    double.IsInfinity(num))
+                {
+                    throw new ArgumentException($"CAD property '{fieldName}' must contain 2 or 3 finite numbers.");
+                }
+
+                list.Add(num);
+            }
+
+            if (list.Count < 2 || list.Count > 3)
+            {
+                throw new ArgumentException($"CAD property '{fieldName}' must contain 2 or 3 finite numbers.");
+            }
+
+            return list.ToArray();
+        }
+
         private static Dictionary<string, JsonElement> ParseObjectBody(string? body)
         {
             if (string.IsNullOrWhiteSpace(body))
@@ -1066,8 +1974,10 @@ namespace Rook.Handlers
 
         private bool TryValidateAndStripDocumentSerialNumber(
             Dictionary<string, JsonElement> args,
+            out uint? documentSerialNumber,
             out ApiResponse? error)
         {
+            documentSerialNumber = null;
             error = null;
             if (!args.TryGetValue("documentSerialNumber", out var value))
             {
@@ -1082,7 +1992,8 @@ namespace Rook.Handlers
 
             if (value.ValueKind != JsonValueKind.Number ||
                 !value.TryGetInt64(out var serial) ||
-                serial <= 0)
+                serial <= 0 ||
+                serial > uint.MaxValue)
             {
                 error = Fail(
                     CadErrorCode.InvalidRequest,
@@ -1091,6 +2002,7 @@ namespace Rook.Handlers
                 return true;
             }
 
+            documentSerialNumber = (uint)serial;
             return false;
         }
 
@@ -1573,7 +2485,7 @@ namespace Rook.Handlers
                         return response;
                     }
 
-                    rootObj["resultData"] = new JsonObject { ["truncated"] = true };
+                    rootObj["resultData"] = BuildCompactResultDataNode(receiptDataObj, rootObj);
                     rootObj["envelopeTruncated"] = true;
                     if (MeasureEnvelopeBytes(response.Success, rootObj, diagNode) <= MaxBridgeEnvelopeBytes)
                     {
@@ -1582,9 +2494,11 @@ namespace Rook.Handlers
                     }
                 }
 
-                if (rootObj.ContainsKey("details"))
+                if (rootObj.TryGetPropertyValue("details", out var detailsNode) &&
+                    detailsNode != null &&
+                    Encoding.UTF8.GetByteCount(detailsNode.ToJsonString(JsonOptions)) > 2048)
                 {
-                    rootObj["details"] = new JsonObject { ["truncated"] = true };
+                    rootObj["details"] = BuildBoundedDetailsNode(detailsNode as JsonObject);
                     rootObj["envelopeTruncated"] = true;
                     if (MeasureEnvelopeBytes(response.Success, rootObj, diagNode) <= MaxBridgeEnvelopeBytes)
                     {
@@ -1634,6 +2548,23 @@ namespace Rook.Handlers
                     Data = compactReceipt,
                     HttpStatus = response.HttpStatus,
                     Diagnostic = diagNode != null && MeasureEnvelopeBytes(true, compactReceipt, diagNode) <= MaxBridgeEnvelopeBytes
+                        ? diagNode
+                        : null,
+                };
+            }
+
+            if (dataNode is JsonObject committedRoot &&
+                committedRoot["commitState"] is JsonValue commitVal &&
+                commitVal.TryGetValue<string>(out var commitState) &&
+                string.Equals(commitState, "committed", StringComparison.Ordinal))
+            {
+                var compactSuccess = BuildCompactCommittedSuccessEnvelope(committedRoot);
+                return new ApiResponse
+                {
+                    Success = true,
+                    Data = compactSuccess,
+                    HttpStatus = response.HttpStatus,
+                    Diagnostic = diagNode != null && MeasureEnvelopeBytes(true, compactSuccess, diagNode) <= MaxBridgeEnvelopeBytes
                         ? diagNode
                         : null,
                 };
@@ -1754,13 +2685,14 @@ namespace Rook.Handlers
                 CopyStringFieldBounded(source, compact, "hostSessionId", 128);
                 CopyStringFieldBounded(source, compact, "autocadErrorStatus", 128);
                 CopyStringFieldBounded(source, compact, "recommendedNextStep", 512);
+                if (source.TryGetPropertyValue("details", out var detailsNode) && detailsNode != null)
+                {
+                    compact["details"] = BuildBoundedDetailsNode(detailsNode as JsonObject) ?? detailsNode.DeepClone();
+                }
+
                 if (source.TryGetPropertyValue("survivingPaths", out var sp) && sp != null)
                 {
                     compact["survivingPaths"] = sp.DeepClone();
-                    if (MeasureEnvelopeBytes(false, compact, diagNode) > MaxBridgeEnvelopeBytes)
-                    {
-                        compact.Remove("survivingPaths");
-                    }
                 }
             }
 
@@ -1786,18 +2718,103 @@ namespace Rook.Handlers
             CopyStringFieldBounded(source, compact, "expiresUtc", 64);
             CopyStringFieldBounded(source, compact, "recommendedNextStep", 512);
             CopyStringFieldBounded(source, compact, "autocadErrorStatus", 128);
+            if (source.TryGetPropertyValue("details", out var detailsNode) && detailsNode != null)
+            {
+                compact["details"] = BuildBoundedDetailsNode(detailsNode as JsonObject) ?? detailsNode.DeepClone();
+            }
+
             if (source.TryGetPropertyValue("survivingPaths", out var sp) && sp != null)
             {
                 compact["survivingPaths"] = sp.DeepClone();
-                if (MeasureEnvelopeBytes(true, compact, diagNode) > MaxBridgeEnvelopeBytes)
-                {
-                    compact.Remove("survivingPaths");
-                }
             }
 
-            compact["resultData"] = new JsonObject { ["truncated"] = true };
+            compact["resultData"] = BuildCompactResultDataNode(source["resultData"] as JsonObject, source);
             compact["envelopeTruncated"] = true;
             return compact;
+        }
+
+        private static JsonObject BuildCompactCommittedSuccessEnvelope(JsonObject source)
+        {
+            var compact = new JsonObject
+            {
+                ["commitState"] = "committed",
+            };
+            CopyStringFieldBounded(source, compact, "hostSessionId", 128);
+            CopyStringFieldBounded(source, compact, "operationId", 64);
+            CopyStringFieldBounded(source, compact, "mode", 64);
+            CopyStringFieldBounded(source, compact, "targetVersion", 32);
+            CopyStringFieldBounded(source, compact, "targetUnits", 32);
+            CopyStringFieldBounded(source, compact, "writtenVersion", 32);
+            CopyStringFieldBounded(source, compact, "filePath", 512);
+            CopyStringFieldBounded(source, compact, "outputPath", 512);
+            CopyStringFieldBounded(source, compact, "observedUtc", 64);
+            CopyScalarFieldIfFits(source, compact, "rhinoDocumentSerialNumber");
+            CopyScalarFieldIfFits(source, compact, "totalExportedFiles");
+            CopyScalarFieldIfFits(source, compact, "totalExportedEntities");
+            CopyScalarFieldIfFits(source, compact, "unsupportedCount");
+            CopyScalarFieldIfFits(source, compact, "appliedCount");
+            if (source.ContainsKey("files"))
+            {
+                compact["filesReturnedCount"] = 0;
+                compact["filesTruncated"] = true;
+            }
+
+            if (source.ContainsKey("results"))
+            {
+                compact["returnedCount"] = 0;
+                compact["truncated"] = true;
+            }
+
+            compact["envelopeTruncated"] = true;
+            return compact;
+        }
+
+        private static JsonObject BuildCompactResultDataNode(JsonObject? resultData, JsonObject receiptRoot)
+        {
+            var compact = new JsonObject();
+            var isCommitted =
+                (resultData?["commitState"] is JsonValue csVal && csVal.TryGetValue<string>(out var cs) && string.Equals(cs, "committed", StringComparison.Ordinal)) ||
+                (receiptRoot["outcome"] is JsonValue outVal && outVal.TryGetValue<string>(out var outcome) && string.Equals(outcome, "committed", StringComparison.Ordinal)) ||
+                (receiptRoot["state"] is JsonValue stVal && stVal.TryGetValue<string>(out var st) && string.Equals(st, "completed", StringComparison.Ordinal));
+
+            if (isCommitted && resultData != null)
+            {
+                compact["commitState"] = "committed";
+                CopyStringFieldBounded(resultData, compact, "mode", 64);
+                CopyScalarFieldIfFits(resultData, compact, "totalExportedFiles");
+                CopyScalarFieldIfFits(resultData, compact, "totalExportedEntities");
+                CopyScalarFieldIfFits(resultData, compact, "appliedCount");
+                CopyScalarFieldIfFits(resultData, compact, "rhinoDocumentSerialNumber");
+            }
+
+            compact["truncated"] = true;
+            return compact;
+        }
+
+        private static JsonObject? BuildBoundedDetailsNode(JsonObject? detailsObj)
+        {
+            if (detailsObj == null)
+            {
+                return null;
+            }
+
+            var clone = detailsObj.DeepClone();
+            if (Encoding.UTF8.GetByteCount(clone.ToJsonString(JsonOptions)) <= 2048)
+            {
+                return clone as JsonObject;
+            }
+
+            var bounded = new JsonObject();
+            CopyScalarFieldIfFits(detailsObj, bounded, "operationIndex");
+            CopyStringFieldBounded(detailsObj, bounded, "op", 32);
+            CopyStringFieldBounded(detailsObj, bounded, "handle", 64);
+            CopyStringFieldBounded(detailsObj, bounded, "targetErrorCode", 64);
+            if (bounded.Count == 0)
+            {
+                bounded["truncated"] = true;
+            }
+
+            return bounded;
         }
 
         private static int MeasureEnvelopeBytes(bool success, JsonNode? dataNode, JsonNode? diagNode)
@@ -1832,6 +2849,8 @@ namespace Rook.Handlers
                 ("xrefReload", "documents", null, null),
                 (null, "entities", "returnedCount", "truncated"),
                 (null, "xrefs", "xrefCount", "truncated"),
+                (null, "unsupportedGeometry", "unsupportedReturnedCount", "unsupportedTruncated"),
+                (null, "files", "filesReturnedCount", "filesTruncated"),
                 (null, "results", "returnedCount", "truncated"),
                 (null, "receipts", null, null),
                 (null, "warnings", null, null),
@@ -2018,6 +3037,11 @@ namespace Rook.Handlers
                 case "code_page_conversion_unavailable":
                 case "unsupported_dwg_version":
                 case "dwg_unreadable":
+                case "dwg_verification_failed":
+                case "edit_operation_failed":
+                case "unsupported_geometry":
+                case "layer_not_found":
+                case "attribute_not_found":
                 case "operation_id_conflict":
                 case "operation_receipt_not_found":
                 case "xref_not_found":
@@ -2034,6 +3058,14 @@ namespace Rook.Handlers
                     retryable = false;
                     userActionRequired = true;
                     recommendedNextStep = response?.RecommendedNextStep ?? "Review error details and retry with corrected arguments.";
+                    break;
+                case "no_active_rhino_document":
+                    failureKind = "operation_unavailable";
+                    ownedBy = "rookcad";
+                    evidenceSource = "rookcad_autocad_runtime";
+                    retryable = true;
+                    userActionRequired = true;
+                    recommendedNextStep = response?.RecommendedNextStep ?? "Open or activate the target Rhino document, then retry.";
                     break;
                 case "file_locked":
                 case "file_modified_concurrently":
@@ -2106,6 +3138,8 @@ namespace Rook.Handlers
                 "operation_receipt" => "POST /cad/operation-receipt",
                 "recover_dwg" => "POST /cad/recover-dwg",
                 "manage_xref" => "POST /cad/manage-xref",
+                "write_dwg" => "POST /cad/write-dwg",
+                "edit_dwg" => "POST /cad/edit-dwg",
                 _ => "POST /cad",
             };
         }

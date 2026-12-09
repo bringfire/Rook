@@ -2053,6 +2053,20 @@ void HandleCadManageXref(const httplib::Request& req, httplib::Response& res)
         ForwardCadDispatch(req, res, "POST /cad/manage-xref", "manage_xref", body);
 }
 
+void HandleCadWriteDwg(const httplib::Request& req, httplib::Response& res)
+{
+    nlohmann::json body;
+    if (ParseCadPostBody(req, res, "write_dwg", body))
+        ForwardCadDispatch(req, res, "POST /cad/write-dwg", "write_dwg", body);
+}
+
+void HandleCadEditDwg(const httplib::Request& req, httplib::Response& res)
+{
+    nlohmann::json body;
+    if (ParseCadPostBody(req, res, "edit_dwg", body))
+        ForwardCadDispatch(req, res, "POST /cad/edit-dwg", "edit_dwg", body);
+}
+
 void HandleManagedUvPlanar(const httplib::Request& req, httplib::Response& res)
 {
     const auto registration = GetGhBridgeRegistrationSnapshot();

@@ -40,6 +40,12 @@ namespace Rook.Cad
         XrefCycleDetected,
         XrefPathResolutionMismatch,
         OperationInFlight,
+        NoActiveRhinoDocument,
+        UnsupportedGeometry,
+        DwgVerificationFailed,
+        EditOperationFailed,
+        LayerNotFound,
+        AttributeNotFound,
         InternalError
     }
 
@@ -91,6 +97,12 @@ namespace Rook.Cad
                 CadErrorCode.XrefPathResolutionMismatch => new CadErrorPolicyInfo(false, "not_committed", "Remove shadowing files from AutoCAD support search paths or pass a unique filename."),
                 CadErrorCode.AutoCadOperationTimeout => new CadErrorPolicyInfo(true, "not_started", "Retry once AutoCAD is responsive; the queued operation did not start."),
                 CadErrorCode.OperationInFlight => new CadErrorPolicyInfo(false, "indeterminate", "Do NOT retry immediately; poll rookcad_operation_receipt with operationId to inspect the outcome."),
+                CadErrorCode.NoActiveRhinoDocument => new CadErrorPolicyInfo(true, "not_started", "Open or activate the target Rhino document, then retry."),
+                CadErrorCode.UnsupportedGeometry => new CadErrorPolicyInfo(false, "not_started", "Filter out unsupported 3D entities or set onUnsupportedGeometry='skip_and_report'."),
+                CadErrorCode.DwgVerificationFailed => new CadErrorPolicyInfo(false, "not_committed", "Inspect the verification failure details; no destination file was modified."),
+                CadErrorCode.EditOperationFailed => new CadErrorPolicyInfo(false, "not_committed", "Inspect details.operationIndex, details.handle, and details.targetErrorCode; transaction was rolled back cleanly."),
+                CadErrorCode.LayerNotFound => new CadErrorPolicyInfo(false, "not_started", "Verify the requested Rhino layer names exist in the bound Rhino document."),
+                CadErrorCode.AttributeNotFound => new CadErrorPolicyInfo(false, "not_committed", "Verify the block reference attribute tag name before retrying."),
                 CadErrorCode.AutoCadNotIdle => new CadErrorPolicyInfo(true, "not_started", "Finish or cancel the active AutoCAD command, then retry."),
                 CadErrorCode.NoActiveDocument => new CadErrorPolicyInfo(true, "not_started", "Open an active AutoCAD drawing, then retry."),
                 CadErrorCode.LayoutNotActive => new CadErrorPolicyInfo(false, "not_started", "Activate the target AutoCAD layout or omit 'layout' to capture the active view."),
@@ -137,6 +149,12 @@ namespace Rook.Cad
                 CadErrorCode.XrefCycleDetected => "xref_cycle_detected",
                 CadErrorCode.XrefPathResolutionMismatch => "xref_path_resolution_mismatch",
                 CadErrorCode.OperationInFlight => "cad_operation_in_flight",
+                CadErrorCode.NoActiveRhinoDocument => "no_active_rhino_document",
+                CadErrorCode.UnsupportedGeometry => "unsupported_geometry",
+                CadErrorCode.DwgVerificationFailed => "dwg_verification_failed",
+                CadErrorCode.EditOperationFailed => "edit_operation_failed",
+                CadErrorCode.LayerNotFound => "layer_not_found",
+                CadErrorCode.AttributeNotFound => "attribute_not_found",
                 CadErrorCode.InternalError => "internal_error",
                 CadErrorCode.None => "internal_error",
                 _ => "internal_error",
@@ -907,6 +925,8 @@ namespace Rook.Cad
 
         public string? AutocadErrorStatus { get; set; }
 
+        public object? Details { get; set; }
+
         public object? SurvivingPaths { get; set; }
 
         public object? ResultData { get; set; }
@@ -1104,6 +1124,350 @@ namespace Rook.Cad
 
         public IReadOnlyList<CadManageXrefItemResult> Results { get; set; } =
             Array.Empty<CadManageXrefItemResult>();
+
+        public string ObservedUtc { get; set; } = string.Empty;
+    }
+
+    public sealed class CadWriteLayerOverride
+    {
+        public int? ColorAci { get; set; }
+
+        public int[]? ColorRgb { get; set; }
+
+        public double? LineweightMm { get; set; }
+
+        public int? TransparencyPercent { get; set; }
+
+        public string? Linetype { get; set; }
+
+        public bool? IsPlottable { get; set; }
+    }
+
+    public sealed class CadWriteTextStyleConfig
+    {
+        public string StyleName { get; set; } = string.Empty;
+
+        public string? FontFile { get; set; }
+
+        public string? TypeFace { get; set; }
+
+        public double WidthFactor { get; set; } = 1.0;
+    }
+
+    public sealed class CadWriteHatchPolicy
+    {
+        public bool Associative { get; set; } = true;
+
+        public string BoundaryReferenceKey { get; set; } = "hatchBoundaryId";
+
+        public string? BoundaryLayer { get; set; }
+
+        public string DefaultPattern { get; set; } = "SOLID";
+
+        public double PatternScale { get; set; } = 1.0;
+
+        public double PatternAngleDeg { get; set; }
+    }
+
+    public sealed class CadWriteXDataPolicy
+    {
+        public bool Enabled { get; set; } = true;
+
+        public string RegAppName { get; set; } = "ROOKCAD";
+
+        public bool IncludeUserText { get; set; } = true;
+
+        public bool StampProvenance { get; set; } = true;
+
+        public string OnOversizedValue { get; set; } = "truncate_and_warn";
+    }
+
+    public sealed class CadWriteDrawOrderConfig
+    {
+        public bool Enabled { get; set; } = true;
+
+        public IReadOnlyList<string>? LayerOrder { get; set; }
+
+        public IReadOnlyList<string> EntityKindOrder { get; set; } =
+            new[] { "hatch", "curve", "block", "text", "point" };
+    }
+
+    public sealed class CadWriteMappingProfile
+    {
+        public string LayerNamePolicy { get; set; } = "flatten_dash";
+
+        public IReadOnlyDictionary<string, CadWriteLayerOverride>? LayerOverrides { get; set; }
+
+        public IReadOnlyDictionary<string, CadWriteTextStyleConfig>? TextStyleMap { get; set; }
+
+        public CadWriteHatchPolicy? HatchPolicy { get; set; }
+
+        public CadWriteXDataPolicy? XDataPolicy { get; set; }
+
+        public CadWriteDrawOrderConfig? DrawOrder { get; set; }
+    }
+
+    public sealed class CadWriteDwgRequest
+    {
+        public uint? DocumentSerialNumber { get; set; }
+
+        public string? OutputPath { get; set; }
+
+        public string? OutputDir { get; set; }
+
+        public IReadOnlyList<string>? ParentLayers { get; set; }
+
+        public IReadOnlyList<string>? Layers { get; set; }
+
+        public IReadOnlyList<string>? ObjectIds { get; set; }
+
+        public bool IncludeSublayers { get; set; } = true;
+
+        public bool IncludeHidden { get; set; }
+
+        public bool IncludeLocked { get; set; } = true;
+
+        public string FileNameTemplate { get; set; } = "{parentLayer}.dwg";
+
+        public bool Overwrite { get; set; }
+
+        public bool CreateBackup { get; set; } = true;
+
+        public string TargetVersion { get; set; } = "ac1032";
+
+        public bool AllowLossyCodePageConversion { get; set; }
+
+        public string? TargetUnits { get; set; }
+
+        public string? TemplatePath { get; set; }
+
+        public string OnUnsupportedGeometry { get; set; } = "skip_and_report";
+
+        public bool VerifyAfterWrite { get; set; } = true;
+
+        public bool ReloadReferencingXrefs { get; set; }
+
+        public bool SkipUnloadedXrefs { get; set; } = true;
+
+        public int MaxUnsupportedItems { get; set; } = 100;
+
+        public int MaxAuditLines { get; set; } = 100;
+
+        public CadWriteMappingProfile? MappingProfile { get; set; }
+
+        public string? OperationId { get; set; }
+    }
+
+    public sealed class CadWriteUnsupportedGeometryItem
+    {
+        public string RhinoId { get; set; } = string.Empty;
+
+        public string ObjectType { get; set; } = string.Empty;
+
+        public string RhinoLayer { get; set; } = string.Empty;
+
+        public string Reason { get; set; } = string.Empty;
+    }
+
+    public sealed class CadWriteDwgFileResult
+    {
+        public string? ParentLayer { get; set; }
+
+        public string OutputPath { get; set; } = string.Empty;
+
+        public bool BackupCreated { get; set; }
+
+        public string? BackupPath { get; set; }
+
+        public string? LingeringTempBackupPath { get; set; }
+
+        public string WrittenVersion { get; set; } = string.Empty;
+
+        public int ExportedEntityCount { get; set; }
+
+        public int ExportedBlockCount { get; set; }
+
+        public int EmittedBoundaryCount { get; set; }
+
+        public CadRecoverVerificationInfo Verification { get; set; } = new CadRecoverVerificationInfo();
+    }
+
+    public sealed class CadWriteDwgResponse
+    {
+        public string HostSessionId { get; set; } = string.Empty;
+
+        public string OperationId { get; set; } = string.Empty;
+
+        public string CommitState { get; set; } = "committed";
+
+        public string Mode { get; set; } = "single_file";
+
+        public uint RhinoDocumentSerialNumber { get; set; }
+
+        public string TargetVersion { get; set; } = string.Empty;
+
+        public string TargetUnits { get; set; } = string.Empty;
+
+        public string RhinoSourceUnits { get; set; } = string.Empty;
+
+        public int TotalExportedFiles { get; set; }
+
+        public int FilesReturnedCount { get; set; }
+
+        public bool FilesTruncated { get; set; }
+
+        public int TotalExportedEntities { get; set; }
+
+        public int UnsupportedCount { get; set; }
+
+        public int UnsupportedReturnedCount { get; set; }
+
+        public bool UnsupportedTruncated { get; set; }
+
+        public IReadOnlyList<CadWriteUnsupportedGeometryItem> UnsupportedGeometry { get; set; } =
+            Array.Empty<CadWriteUnsupportedGeometryItem>();
+
+        public IReadOnlyList<CadWriteDwgFileResult> Files { get; set; } =
+            Array.Empty<CadWriteDwgFileResult>();
+
+        public CadRecoverXrefReloadInfo XrefReload { get; set; } = new CadRecoverXrefReloadInfo();
+
+        public bool HasWarnings { get; set; }
+
+        public IReadOnlyList<string> Warnings { get; set; } = Array.Empty<string>();
+
+        public string ObservedUtc { get; set; } = string.Empty;
+    }
+
+    public sealed class CadEditOperation
+    {
+        public string Op { get; set; } = string.Empty;
+
+        public string Handle { get; set; } = string.Empty;
+
+        public string? Layer { get; set; }
+
+        public bool? CreateLayerIfMissing { get; set; }
+
+        public string? Text { get; set; }
+
+        public string? TextStyle { get; set; }
+
+        public double? Height { get; set; }
+
+        public string? RegAppName { get; set; }
+
+        public IReadOnlyDictionary<string, string>? Values { get; set; }
+
+        public bool Remove { get; set; }
+
+        public int? VertexIndex { get; set; }
+
+        public double[]? Position { get; set; }
+
+        public double[]? Delta { get; set; }
+
+        public string? Tag { get; set; }
+
+        public string? Value { get; set; }
+
+        public double[]? Translation { get; set; }
+
+        public double? RotationDeg { get; set; }
+
+        public double[]? RotationOrigin { get; set; }
+
+        public double? Scale { get; set; }
+
+        public double[]? ScaleOrigin { get; set; }
+    }
+
+    public sealed class CadEditDwgRequest
+    {
+        public string FilePath { get; set; } = string.Empty;
+
+        public bool? InPlace { get; set; }
+
+        public bool EffectiveInPlace { get; set; } = true;
+
+        public string? OutputPath { get; set; }
+
+        public bool Overwrite { get; set; }
+
+        public bool CreateBackup { get; set; } = true;
+
+        public string TargetVersion { get; set; } = "preserve";
+
+        public bool AllowLossyCodePageConversion { get; set; }
+
+        public bool CreateLayerIfMissing { get; set; }
+
+        public bool VerifyAfterWrite { get; set; } = true;
+
+        public bool ReloadReferencingXrefs { get; set; } = true;
+
+        public bool SkipUnloadedXrefs { get; set; } = true;
+
+        public int MaxAuditLines { get; set; } = 100;
+
+        public string? OperationId { get; set; }
+
+        public IReadOnlyList<CadEditOperation> Operations { get; set; } = Array.Empty<CadEditOperation>();
+    }
+
+    public sealed class CadEditOperationResult
+    {
+        public int OperationIndex { get; set; }
+
+        public string Op { get; set; } = string.Empty;
+
+        public string Handle { get; set; } = string.Empty;
+
+        public bool Applied { get; set; }
+
+        public string Detail { get; set; } = string.Empty;
+    }
+
+    public sealed class CadEditDwgResponse
+    {
+        public string HostSessionId { get; set; } = string.Empty;
+
+        public string OperationId { get; set; } = string.Empty;
+
+        public string CommitState { get; set; } = "committed";
+
+        public string Mode { get; set; } = "in_place";
+
+        public string FilePath { get; set; } = string.Empty;
+
+        public string OutputPath { get; set; } = string.Empty;
+
+        public bool BackupCreated { get; set; }
+
+        public string? BackupPath { get; set; }
+
+        public string? LingeringTempBackupPath { get; set; }
+
+        public string SourceOriginalFileVersion { get; set; } = string.Empty;
+
+        public string WrittenVersion { get; set; } = string.Empty;
+
+        public int AppliedCount { get; set; }
+
+        public int ReturnedCount { get; set; }
+
+        public bool Truncated { get; set; }
+
+        public IReadOnlyList<CadEditOperationResult> Results { get; set; } =
+            Array.Empty<CadEditOperationResult>();
+
+        public CadRecoverVerificationInfo Verification { get; set; } = new CadRecoverVerificationInfo();
+
+        public CadRecoverXrefReloadInfo XrefReload { get; set; } = new CadRecoverXrefReloadInfo();
+
+        public bool HasWarnings { get; set; }
+
+        public IReadOnlyList<string> Warnings { get; set; } = Array.Empty<string>();
 
         public string ObservedUtc { get; set; } = string.Empty;
     }

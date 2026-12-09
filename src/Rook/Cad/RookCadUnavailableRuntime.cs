@@ -86,6 +86,12 @@ namespace Rook.Cad
         public CadApiResponse ManageXref(CadDiagnosticContext diagnostics, CadManageXrefRequest request) =>
             FailUnavailable();
 
+        public CadApiResponse WriteDwg(CadDiagnosticContext diagnostics, CadWriteDwgRequest request) =>
+            FailUnavailable();
+
+        public CadApiResponse EditDwg(CadDiagnosticContext diagnostics, CadEditDwgRequest request) =>
+            FailUnavailable();
+
         private CadApiResponse FailUnavailable()
         {
             var errorCode = string.Equals(reasonCode, "not_rhino_inside_autocad", StringComparison.Ordinal)

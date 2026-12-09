@@ -22,6 +22,8 @@ namespace Rook.Tests.Handlers
         [InlineData("Post", "/cad/operation-receipt", "HandleCadOperationReceipt", "operation_receipt")]
         [InlineData("Post", "/cad/recover-dwg", "HandleCadRecoverDwg", "recover_dwg")]
         [InlineData("Post", "/cad/manage-xref", "HandleCadManageXref", "manage_xref")]
+        [InlineData("Post", "/cad/write-dwg", "HandleCadWriteDwg", "write_dwg")]
+        [InlineData("Post", "/cad/edit-dwg", "HandleCadEditDwg", "edit_dwg")]
         public void RookServer_RegistersCadRoutesWithCanonicalOps(
             string method,
             string route,
@@ -138,9 +140,11 @@ namespace Rook.Tests.Handlers
                 "POST /cad/operation-receipt",
                 "POST /cad/recover-dwg",
                 "POST /cad/manage-xref",
+                "POST /cad/write-dwg",
+                "POST /cad/edit-dwg",
             };
 
-            Assert.Equal(13, Rook.Handlers.CadHandler.ExpectedCadOps.Count);
+            Assert.Equal(15, Rook.Handlers.CadHandler.ExpectedCadOps.Count);
 
             static string[] ExtractQuotedStrings(string block)
             {

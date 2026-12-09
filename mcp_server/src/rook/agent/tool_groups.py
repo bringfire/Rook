@@ -318,6 +318,8 @@ TOOL_GROUPS: Dict[str, List[str]] = {
         "rookcad_operation_receipt",
         "rookcad_recover_dwg",
         "rookcad_manage_xref",
+        "rookcad_write_dwg",
+        "rookcad_edit_dwg",
     ],
     "rookcad_readonly": [
         "rookcad_status",

@@ -387,6 +387,8 @@ namespace Rook.Capabilities
                     "POST /cad/operation-receipt",
                     "POST /cad/recover-dwg",
                     "POST /cad/manage-xref",
+                    "POST /cad/write-dwg",
+                    "POST /cad/edit-dwg",
                 },
                 operations: new[]
                 {
@@ -403,6 +405,8 @@ namespace Rook.Capabilities
                     "operation_receipt",
                     "recover_dwg",
                     "manage_xref",
+                    "write_dwg",
+                    "edit_dwg",
                 },
                 diagnostics: new[] { "GET /cad/status" },
                 evidence: evidence,
