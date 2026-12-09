@@ -239,6 +239,10 @@ def _iter_unconditional_dispatch_stmts(stmts: list[ast.stmt]):
     """Yield leaf statements in `_call_tool_dispatch` not gated on restricting `name`."""
     for stmt in stmts:
         if isinstance(stmt, ast.If):
+            if isinstance(stmt.test, ast.Constant):
+                branch = stmt.body if stmt.test.value else stmt.orelse
+                yield from _iter_unconditional_dispatch_stmts(branch)
+                continue
             if _expr_references_name(stmt.test, "name"):
                 continue
             yield from _iter_unconditional_dispatch_stmts(stmt.body)
@@ -335,21 +339,38 @@ def _has_tool_handlers_dispatch(server_tree: ast.AST) -> bool:
     return False
 
 
-def _is_type_checking_guard(test: ast.expr) -> bool:
+def _is_main_guard(test: ast.expr) -> bool:
+    if (
+        isinstance(test, ast.Compare)
+        and len(test.ops) == 1
+        and isinstance(test.ops[0], ast.Eq)
+        and len(test.comparators) == 1
+    ):
+        left, right = test.left, test.comparators[0]
+        return (
+            (isinstance(left, ast.Name) and left.id == "__name__" and isinstance(right, ast.Constant) and right.value == "__main__")
+            or (isinstance(right, ast.Name) and right.id == "__name__" and isinstance(left, ast.Constant) and left.value == "__main__")
+        )
+    return False
+
+
+def _is_non_import_time_guard(test: ast.expr) -> bool:
     if isinstance(test, ast.Name) and test.id == "TYPE_CHECKING":
         return True
     if isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING":
         return True
-    return isinstance(test, ast.Constant) and test.value is False
+    if isinstance(test, ast.Constant) and test.value is False:
+        return True
+    return _is_main_guard(test)
 
 
 def _iter_runtime_import_nodes(stmts: list[ast.stmt]):
-    """Yield top-level/startup `Import` and `ImportFrom` nodes (excluding `TYPE_CHECKING` and defs)."""
+    """Yield top-level/startup `Import` and `ImportFrom` nodes (excluding `TYPE_CHECKING`, `__main__`, and defs)."""
     for stmt in stmts:
         if isinstance(stmt, (ast.Import, ast.ImportFrom)):
             yield stmt
         elif isinstance(stmt, ast.If):
-            if _is_type_checking_guard(stmt.test):
+            if _is_non_import_time_guard(stmt.test):
                 yield from _iter_runtime_import_nodes(stmt.orelse)
             elif isinstance(stmt.test, ast.Constant) and stmt.test.value is True:
                 yield from _iter_runtime_import_nodes(stmt.body)
@@ -390,12 +411,8 @@ def _collect_imported_handler_modules(server_tree: ast.AST, pkg_dir: str) -> set
     queue: list[tuple[tuple[str, ...], tuple[str, ...], ast.AST]] = [(("__server__",), (), server_tree)]
 
     def _normalize_abs_parts(parts: tuple[str, ...]) -> tuple[str, ...] | None:
-        if not parts:
-            return None
-        if parts[0] == root_pkg:
+        if parts and parts[0] == root_pkg:
             return parts[1:]
-        if os.path.isdir(os.path.join(pkg_dir, parts[0])) or os.path.isfile(os.path.join(pkg_dir, f"{parts[0]}.py")):
-            return parts
         return None
 
     def _enqueue_parts(parts: tuple[str, ...], include_parents: bool = True) -> None:
@@ -419,6 +436,9 @@ def _collect_imported_handler_modules(server_tree: ast.AST, pkg_dir: str) -> set
         except (OSError, SyntaxError):
             return
         queue.append((mod_key, cur_pkg, sub_tree))
+
+    # Importing `<pkg>.server` executes `<pkg>/__init__.py` first.
+    _enqueue_parts((), include_parents=False)
 
     while queue:
         _, cur_pkg, tree = queue.pop(0)

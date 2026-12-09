@@ -397,3 +397,45 @@ async def test_late_registration_refreshes_capability_index(isolated_registry):
         assert record["mcp_dispatchable"] is True
     finally:
         server._reset_capability_index_cache()
+
+
+def test_external_mcp_root_init_stdlib_shadow_main_and_false_guards(
+    tmp_path, monkeypatch
+):
+    pkg = tmp_path / "mypkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("from mypkg.handlers import from_init\n", encoding="utf-8")
+    (pkg / "logging.py").write_text("from mypkg.handlers import shadowed\n", encoding="utf-8")
+    server_file = pkg / "server.py"
+    server_file.write_text(
+        "import logging\n"
+        "if __name__ == '__main__':\n"
+        "    from mypkg.handlers import main_only\n"
+        "\n"
+        "async def _call_tool_dispatch(name, arguments):\n"
+        "    h = TOOL_HANDLERS.get(name)\n"
+        "    if h is not None:\n"
+        "        return await h(arguments, None)\n"
+        "    if False:\n"
+        "        r = MCP_BRIDGE_ROUTES.get(name)\n"
+        "        return await dispatch_mcp_bridge_route(r, arguments, None, None)\n"
+        "    match name:\n"
+        "        case 'inline_only':\n"
+        "            return 1\n",
+        encoding="utf-8",
+    )
+    handlers_dir = pkg / "handlers"
+    handlers_dir.mkdir()
+    for stem, tool in [("from_init", "init_tool"), ("shadowed", "shadow_tool"), ("main_only", "main_tool")]:
+        (handlers_dir / f"{stem}.py").write_text(
+            f"@register_handler('{tool}')\nasync def h(args, ctx): return {{}}\n",
+            encoding="utf-8",
+        )
+    (pkg / "mcp_bridge_routes.py").write_text("MCP_BRIDGE_ROUTES = {'dead_route': object()}\n", encoding="utf-8")
+
+    class _Spec:
+        origin = str(server_file)
+
+    monkeypatch.setattr("rook.agent.external_mcp.importlib.util.find_spec", lambda name: _Spec())
+    ev = collect_wire_dispatch_evidence("synthetic.mypkg.server")
+    assert set(ev.names) == {"inline_only", "init_tool"}
