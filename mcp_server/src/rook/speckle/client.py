@@ -83,13 +83,19 @@ class _PresignedUrlRedactingFilter(logging.Filter):
         return value
 
     def filter(self, record: logging.LogRecord) -> bool:
-        if isinstance(record.msg, str):
-            record.msg = _redact_log_text(record.msg)
         if record.args:
             if isinstance(record.args, tuple):
                 record.args = tuple(self._redact_value(a) for a in record.args)
             elif isinstance(record.args, dict):
                 record.args = {k: self._redact_value(v) for k, v in record.args.items()}
+            try:
+                rendered = record.getMessage()
+            except (TypeError, ValueError):
+                rendered = f"{record.msg} {record.args!r}"
+            record.msg = _redact_log_text(rendered)
+            record.args = None
+        elif isinstance(record.msg, str):
+            record.msg = _redact_log_text(record.msg)
         return True
 
 
@@ -321,18 +327,16 @@ class SpeckleClient:
             raise SpeckleClientError("network_error", "GraphQL response missing data object")
         return data
 
-    async def get_active_user(self) -> dict[str, Any]:
-        data = await self.graphql("query { activeUser { id email name } }")
-        user = data.get("activeUser")
-        if not isinstance(user, dict) or not user.get("id"):
-            raise SpeckleClientError("unauthorized", "No active authenticated Speckle user")
-        uid = str(user["id"]).strip()
+    def _verify_active_user_identity(self, user: Any) -> str:
+        uid = str(user.get("id") or "").strip() if isinstance(user, Mapping) else ""
         if self.storage is not None:
-            if uid != self.storage.user_id:
+            if not isinstance(user, Mapping) or not uid or uid != self.storage.user_id:
                 self._record_auth_failure(
                     project_id=None,
                     status_code=401,
-                    reason="principal_identity_mismatch",
+                    reason=(
+                        "principal_identity_mismatch" if uid else "missing_active_user_id"
+                    ),
                 )
                 raise SpeckleClientError(
                     "unauthorized",
@@ -340,7 +344,20 @@ class SpeckleClient:
                     status_code=401,
                 )
             self._clear_auth_revocation(verified_user_id=uid)
-        return user
+            return uid
+        if not isinstance(user, Mapping) or not uid:
+            raise SpeckleClientError(
+                "unauthorized",
+                "No active authenticated Speckle user",
+                status_code=401,
+            )
+        return uid
+
+    async def get_active_user(self) -> dict[str, Any]:
+        data = await self.graphql("query { activeUser { id email name } }")
+        user = data.get("activeUser")
+        self._verify_active_user_identity(user)
+        return dict(user)
 
     async def list_projects(self, *, query: str | None = None, limit: int = 25) -> list[dict[str, Any]]:
         gql = """
@@ -356,22 +373,7 @@ class SpeckleClient:
         filt = {"search": query} if query else None
         data = await self.graphql(gql, {"limit": limit, "filter": filt})
         user = data.get("activeUser")
-        if not isinstance(user, dict):
-            raise SpeckleClientError("unauthorized", "No active authenticated Speckle user")
-        uid = str(user.get("id") or "").strip()
-        if self.storage is not None and uid:
-            if uid != self.storage.user_id:
-                self._record_auth_failure(
-                    project_id=None,
-                    status_code=401,
-                    reason="principal_identity_mismatch",
-                )
-                raise SpeckleClientError(
-                    "unauthorized",
-                    "Active token identity does not match bound principal",
-                    status_code=401,
-                )
-            self._clear_auth_revocation(verified_user_id=uid)
+        self._verify_active_user_identity(user)
         items = (user.get("projects") or {}).get("items") or []
         return list(items)
 
