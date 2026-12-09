@@ -2132,6 +2132,119 @@ namespace RookCad.AutoCad
             return pts;
         }
 
+        public static double DistanceToBulgeSegment2d(
+            double px,
+            double py,
+            double x0,
+            double y0,
+            double x1,
+            double y1,
+            double bulge)
+        {
+            var dx = x1 - x0;
+            var dy = y1 - y0;
+            var chordLenSq = (dx * dx) + (dy * dy);
+            if (chordLenSq <= 1e-18)
+            {
+                var dpx = px - x0;
+                var dpy = py - y0;
+                return Math.Sqrt((dpx * dpx) + (dpy * dpy));
+            }
+
+            if (Math.Abs(bulge) <= 1e-9)
+            {
+                var t = Math.Clamp((((px - x0) * dx) + ((py - y0) * dy)) / chordLenSq, 0.0, 1.0);
+                var projX = x0 + (t * dx);
+                var projY = y0 + (t * dy);
+                var rx = px - projX;
+                var ry = py - projY;
+                return Math.Sqrt((rx * rx) + (ry * ry));
+            }
+
+            var chord = Math.Sqrt(chordLenSq);
+            var mx = (x0 + x1) * 0.5;
+            var my = (y0 + y1) * 0.5;
+            var nx = -dy / chord;
+            var ny = dx / chord;
+            var cotHalfTheta = (1.0 - (bulge * bulge)) / (2.0 * bulge);
+            var offset = (chord * 0.5) * cotHalfTheta;
+            var cx = mx + (nx * offset);
+            var cy = my + (ny * offset);
+
+            var radius = Math.Sqrt(((x0 - cx) * (x0 - cx)) + ((y0 - cy) * (y0 - cy)));
+            if (radius <= 1e-12)
+            {
+                var dpx = px - x0;
+                var dpy = py - y0;
+                return Math.Sqrt((dpx * dpx) + (dpy * dpy));
+            }
+
+            var distFromCenter = Math.Sqrt(((px - cx) * (px - cx)) + ((py - cy) * (py - cy)));
+            if (distFromCenter <= 1e-12)
+            {
+                return radius;
+            }
+
+            var sweep = 4.0 * Math.Atan(bulge);
+            var a0 = Math.Atan2(y0 - cy, x0 - cx);
+            var aP = Math.Atan2(py - cy, px - cx);
+            const double twoPi = 2.0 * Math.PI;
+            bool inArc;
+            if (sweep > 0.0)
+            {
+                var delta = ((aP - a0) % twoPi + twoPi) % twoPi;
+                inArc = delta <= sweep + 1e-9;
+            }
+            else
+            {
+                var delta = ((a0 - aP) % twoPi + twoPi) % twoPi;
+                inArc = delta <= (-sweep) + 1e-9;
+            }
+
+            if (inArc)
+            {
+                return Math.Abs(distFromCenter - radius);
+            }
+
+            var d0 = Math.Sqrt(((px - x0) * (px - x0)) + ((py - y0) * (py - y0)));
+            var d1 = Math.Sqrt(((px - x1) * (px - x1)) + ((py - y1) * (py - y1)));
+            return Math.Min(d0, d1);
+        }
+
+        public static double DistanceToPolylineLoop2d(
+            double px,
+            double py,
+            IReadOnlyList<(double X, double Y, double Bulge)> vertices,
+            bool closed = true)
+        {
+            if (vertices == null || vertices.Count == 0)
+            {
+                return double.PositiveInfinity;
+            }
+
+            if (vertices.Count == 1)
+            {
+                var dx = px - vertices[0].X;
+                var dy = py - vertices[0].Y;
+                return Math.Sqrt((dx * dx) + (dy * dy));
+            }
+
+            var segCount = closed ? vertices.Count : vertices.Count - 1;
+            var best = double.PositiveInfinity;
+            for (var i = 0; i < segCount; i++)
+            {
+                var a = vertices[i];
+                var b = vertices[(i + 1) % vertices.Count];
+                var d = DistanceToBulgeSegment2d(px, py, a.X, a.Y, b.X, b.Y, a.Bulge);
+                if (d < best)
+                {
+                    best = d;
+                }
+            }
+
+            return best;
+        }
+
         public static bool IsPointInPolygon2d(double px, double py, IReadOnlyList<(double X, double Y)> polygon)
         {
             if (polygon == null || polygon.Count < 3)

@@ -777,7 +777,7 @@ namespace RookCad.AutoCad
                     {
                         p.ObservedDestStatus = AutoCadFileIdentity.ProbePathPresence(p.DestPath).Status;
                         p.ObservedStagedStatus = AutoCadFileIdentity.ProbePathPresence(p.StagedBuildPath).Status;
-                        p.ObservedBackupStatus = File.Exists(p.TempBackupPath) ? "present" : "absent";
+                        p.ObservedBackupStatus = AutoCadFileIdentity.ProbePathPresence(p.TempBackupPath).Status;
 
                         // At index 0 ONLY, clean non-ambiguous pre-swap errors (FileLocked / FileAlreadyExists) return their clean status.
                         if (i == 0 && swapErr != null && swapErr.ErrorCode != CadErrorCode.PartialPublication)
@@ -1405,6 +1405,26 @@ namespace RookCad.AutoCad
                 tr.AddNewlyCreatedDBObject(ltr, true);
             }
 
+            if (rhinoLayer != null)
+            {
+                ltr.Color = Color.FromRgb(rhinoLayer.Color.R, rhinoLayer.Color.G, rhinoLayer.Color.B);
+                AutoCadSlice4aHelpers.MapRhinoPlotWeightSentinel(rhinoLayer.PlotWeight, out var lw, out var plottable);
+                ltr.LineWeight = lw;
+                ltr.IsPlottable = plottable;
+                if ((ov == null || string.IsNullOrWhiteSpace(ov.Linetype)) &&
+                    !string.IsNullOrWhiteSpace(rhinoLayer.LinetypeName))
+                {
+                    if (TryResolveOrSynthesizeLinetype(db, tr, rhinoLayer.LinetypeName!, mmToDrawingUnit, strictMissingError: false, out var ltId, out _))
+                    {
+                        ltr.LinetypeObjectId = ltId;
+                    }
+                    else
+                    {
+                        warnings?.Add($"Linetype '{rhinoLayer.LinetypeName}' for layer '{cadLayerName}' was not found; falling back to 'Continuous'.");
+                    }
+                }
+            }
+
             if (ov != null)
             {
                 if (ov.ColorAci.HasValue)
@@ -1427,7 +1447,10 @@ namespace RookCad.AutoCad
                         AutoCadSlice4aHelpers.ComputeAutoCadTransparencyAlpha(ov.TransparencyPercent.Value));
                 }
 
-                ltr.IsPlottable = ov.IsPlottable;
+                if (ov.IsPlottable.HasValue)
+                {
+                    ltr.IsPlottable = ov.IsPlottable.Value;
+                }
 
                 if (!string.IsNullOrWhiteSpace(ov.Linetype))
                 {
@@ -1437,24 +1460,6 @@ namespace RookCad.AutoCad
                     }
 
                     ltr.LinetypeObjectId = ltId;
-                }
-            }
-            else if (rhinoLayer != null)
-            {
-                ltr.Color = Color.FromRgb(rhinoLayer.Color.R, rhinoLayer.Color.G, rhinoLayer.Color.B);
-                AutoCadSlice4aHelpers.MapRhinoPlotWeightSentinel(rhinoLayer.PlotWeight, out var lw, out var plottable);
-                ltr.LineWeight = lw;
-                ltr.IsPlottable = plottable;
-                if (!string.IsNullOrWhiteSpace(rhinoLayer.LinetypeName))
-                {
-                    if (TryResolveOrSynthesizeLinetype(db, tr, rhinoLayer.LinetypeName!, mmToDrawingUnit, strictMissingError: false, out var ltId, out _))
-                    {
-                        ltr.LinetypeObjectId = ltId;
-                    }
-                    else
-                    {
-                        warnings?.Add($"Linetype '{rhinoLayer.LinetypeName}' for layer '{cadLayerName}' was not found; falling back to 'Continuous'.");
-                    }
                 }
             }
 
@@ -2237,7 +2242,32 @@ namespace RookCad.AutoCad
 
             // Tier 1 lookup: comma/semicolon-separated GUIDs resolved in same owner BTR and geometrically matched to loops.
             var tier1Matches = ResolveTier1LoopObjectIds(
-                tr, obj, policy.BoundaryReferenceKey, ownerBtr.ObjectId, plane, outerLoops, innerLoops, boundaryCurveLookup, warnings);
+                tr,
+                obj,
+                policy.BoundaryReferenceKey,
+                ownerBtr.ObjectId,
+                plane,
+                outerLoops,
+                innerLoops,
+                boundaryCurveLookup,
+                out var explicitTier1Failed,
+                out var explicitTier1Reason);
+
+            if (explicitTier1Failed)
+            {
+                if (string.Equals(request.OnUnsupportedGeometry, "fail", StringComparison.Ordinal))
+                {
+                    return RecordOrFailUnsupported(
+                        obj,
+                        explicitTier1Reason ?? $"Hatch '{obj.ObjectId:D}' explicit Tier-1 boundary reference failed validation.",
+                        request,
+                        ref unsupportedTotal,
+                        unsupportedList,
+                        out error);
+                }
+
+                warnings.Add($"{explicitTier1Reason} Falling back to Tier 2.");
+            }
 
             foreach (var (regionOuter, regionInners) in regions)
             {
@@ -2453,8 +2483,12 @@ namespace RookCad.AutoCad
             RhinoGeom.Curve[] outerLoops,
             RhinoGeom.Curve[] innerLoops,
             Dictionary<(ObjectId OwnerBtr, Guid RhinoId), ExportedCurveRecord> lookup,
-            List<string> warnings)
+            out bool explicitReferenceFailed,
+            out string? explicitFailureReason)
         {
+            explicitReferenceFailed = false;
+            explicitFailureReason = null;
+
             var rawVal = hatchSnap.UserStrings.FirstOrDefault(kv => string.Equals(kv.Key, refKey, StringComparison.OrdinalIgnoreCase)).Value;
             if (string.IsNullOrWhiteSpace(rawVal))
             {
@@ -2464,6 +2498,8 @@ namespace RookCad.AutoCad
             var tokens = rawVal.Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries);
             if (tokens.Length == 0)
             {
+                explicitReferenceFailed = true;
+                explicitFailureReason = $"Hatch '{hatchSnap.ObjectId:D}' Tier-1 boundary reference '{refKey}' contained no valid GUID tokens.";
                 return null;
             }
 
@@ -2471,14 +2507,28 @@ namespace RookCad.AutoCad
             var seenGuids = new HashSet<Guid>();
             foreach (var rawTok in tokens)
             {
-                if (!Guid.TryParse(rawTok.Trim(), out var gid) || !seenGuids.Add(gid))
+                var trimmedTok = rawTok.Trim();
+                if (trimmedTok.Length == 0)
+                {
+                    continue;
+                }
+
+                if (!Guid.TryParse(trimmedTok, out var gid))
+                {
+                    explicitReferenceFailed = true;
+                    explicitFailureReason = $"Hatch '{hatchSnap.ObjectId:D}' Tier-1 boundary reference token '{trimmedTok}' is not a valid GUID.";
+                    return null;
+                }
+
+                if (!seenGuids.Add(gid))
                 {
                     continue;
                 }
 
                 if (!lookup.TryGetValue((ownerBtrId, gid), out var rec))
                 {
-                    warnings.Add($"Hatch '{hatchSnap.ObjectId:D}' Tier-1 boundary reference '{gid:D}' was not found in same owner scope; falling back to Tier 2.");
+                    explicitReferenceFailed = true;
+                    explicitFailureReason = $"Hatch '{hatchSnap.ObjectId:D}' Tier-1 boundary reference '{gid:D}' was not found in same owner scope.";
                     return null;
                 }
 
@@ -2488,7 +2538,8 @@ namespace RookCad.AutoCad
                     Math.Abs(hatchPlane.DistanceTo(curve.PointAt(curve.Domain.Mid))) > 1e-4 ||
                     Math.Abs(hatchPlane.DistanceTo(curve.PointAtEnd)) > 1e-4)
                 {
-                    warnings.Add($"Hatch '{hatchSnap.ObjectId:D}' Tier-1 boundary reference '{gid:D}' is non-coplanar; falling back to Tier 2.");
+                    explicitReferenceFailed = true;
+                    explicitFailureReason = $"Hatch '{hatchSnap.ObjectId:D}' Tier-1 boundary reference '{gid:D}' is non-coplanar.";
                     return null;
                 }
 
@@ -2497,6 +2548,8 @@ namespace RookCad.AutoCad
 
             if (resolved.Count == 0)
             {
+                explicitReferenceFailed = true;
+                explicitFailureReason = $"Hatch '{hatchSnap.ObjectId:D}' Tier-1 boundary reference '{refKey}' resolved zero boundary curves.";
                 return null;
             }
 
@@ -2547,7 +2600,8 @@ namespace RookCad.AutoCad
 
                         if (foundNext < 0)
                         {
-                            warnings.Add($"Hatch '{hatchSnap.ObjectId:D}' Tier-1 open boundary curves did not form a closed cycle within {endpointTol:E1}; falling back to Tier 2.");
+                            explicitReferenceFailed = true;
+                            explicitFailureReason = $"Hatch '{hatchSnap.ObjectId:D}' Tier-1 open boundary curves did not form a closed cycle within {endpointTol:E1}.";
                             return null;
                         }
 
@@ -2564,7 +2618,8 @@ namespace RookCad.AutoCad
             var expectedTotalLoops = outerLoops.Length + innerLoops.Length;
             if (cycles.Count != expectedTotalLoops)
             {
-                warnings.Add($"Hatch '{hatchSnap.ObjectId:D}' Tier-1 boundary reference produced {cycles.Count} cycle(s) vs {expectedTotalLoops} Rhino hatch loop(s); falling back to Tier 2.");
+                explicitReferenceFailed = true;
+                explicitFailureReason = $"Hatch '{hatchSnap.ObjectId:D}' Tier-1 boundary reference produced {cycles.Count} cycle(s) vs {expectedTotalLoops} Rhino hatch loop(s).";
                 return null;
             }
 
@@ -2604,7 +2659,8 @@ namespace RookCad.AutoCad
 
                 if (!foundMatch)
                 {
-                    warnings.Add($"Hatch '{hatchSnap.ObjectId:D}' Tier-1 boundary curve(s) did not match Rhino hatch loop geometry; falling back to Tier 2.");
+                    explicitReferenceFailed = true;
+                    explicitFailureReason = $"Hatch '{hatchSnap.ObjectId:D}' Tier-1 boundary curve(s) did not match Rhino hatch loop geometry.";
                     return null;
                 }
             }

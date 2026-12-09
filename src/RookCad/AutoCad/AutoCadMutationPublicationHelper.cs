@@ -178,11 +178,29 @@ namespace RookCad.AutoCad
 
                         if (!string.IsNullOrWhiteSpace(savedPath))
                         {
-                            try
+                            if (!AutoCadFileIdentity.TryValidateChildCandidateBeforeProbe(
+                                originalOwnerDir,
+                                savedPath,
+                                out var candidate,
+                                out var policyRejected,
+                                out var policyReason))
                             {
-                                var candidate = Path.IsPathRooted(savedPath)
-                                    ? Path.GetFullPath(savedPath)
-                                    : Path.GetFullPath(savedPath, originalOwnerDir);
+                                if (policyRejected && isRelocated && isRelative)
+                                {
+                                    error = CadApiResponse.Fail(
+                                        CadErrorCode.InvalidPathPolicy,
+                                        $"Relocated relative xref '{btr.Name}' ('{savedPath}') violates local path policy from '{originalOwnerDir}': {policyReason}",
+                                        400,
+                                        retryable: false,
+                                        outcome: "not_started");
+                                    return false;
+                                }
+
+                                // Policy-rejected (e.g., UNC/reparse/DOS-reserved) or unresolvable candidate:
+                                // never probe the filesystem via TryGetOpenFileIdentity/CreateFileW.
+                            }
+                            else if (!string.IsNullOrEmpty(candidate))
+                            {
                                 resolvedOrig = candidate;
 
                                 // Unconditional check against every planned destination path in the batch.
@@ -214,16 +232,6 @@ namespace RookCad.AutoCad
                                         }
                                     }
                                 }
-                            }
-                            catch (Exception ex) when (isRelocated && isRelative)
-                            {
-                                error = CadApiResponse.Fail(
-                                    CadErrorCode.InvalidRequest,
-                                    $"Relocated relative xref '{btr.Name}' ('{savedPath}') could not be canonicalized from '{originalOwnerDir}': {ex.Message}",
-                                    400,
-                                    retryable: false,
-                                    outcome: "not_started");
-                                return false;
                             }
                         }
 

@@ -1352,7 +1352,7 @@ async def call_rhino(
             raw_op_id = outbound_payload.get("operationId")
             if (
                 isinstance(raw_op_id, str)
-                and bool(_VALID_CAD_OPERATION_ID_RE.match(raw_op_id))
+                and bool(_VALID_CAD_OPERATION_ID_RE.fullmatch(raw_op_id))
             ):
                 sent_operation_id = raw_op_id
             else:

@@ -1428,6 +1428,12 @@ namespace Rook.Handlers
                 throw new ArgumentException($"CAD layerOverrides['{layerKey}'].linetype cannot be 'ByLayer' on a LayerTableRecord.");
             }
 
+            bool? isPlottable = null;
+            if (obj.ContainsKey("isPlottable"))
+            {
+                isPlottable = GetOptionalStrictBool(obj, "isPlottable", defaultValue: true);
+            }
+
             return new CadWriteLayerOverride
             {
                 ColorAci = colorAci,
@@ -1435,7 +1441,7 @@ namespace Rook.Handlers
                 LineweightMm = lineweightMm,
                 TransparencyPercent = transparencyPercent,
                 Linetype = linetype,
-                IsPlottable = GetOptionalStrictBool(obj, "isPlottable", defaultValue: true),
+                IsPlottable = isPlottable,
             };
         }
 

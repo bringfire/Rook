@@ -1120,5 +1120,53 @@ namespace Rook.Tests.Handlers
             using var doc = JsonDocument.Parse(JsonSerializer.Serialize(resp.Data));
             Assert.Equal("invalid_request", doc.RootElement.GetProperty("errorCode").GetString());
         }
+
+        [Fact]
+        public void WriteDwg_LayerOverrides_PreservesNullIsPlottableWhenOmitted()
+        {
+            var fake = new FakeCadRuntime();
+            var handler = new CadHandler(
+                rhinoInsideProvider: () => true,
+                hostWriteAllowedProvider: () => true,
+                runtimeProvider: () => fake,
+                moduleActivator: _ => { });
+
+            var resp = handler.Dispatch(JsonSerializer.Serialize(new
+            {
+                op = "write_dwg",
+                outputPath = @"C:\out\partial.dwg",
+                mappingProfile = new
+                {
+                    layerOverrides = new Dictionary<string, object>
+                    {
+                        ["A-WALL"] = new { transparencyPercent = 40 },
+                        ["A-ANNO"] = new { colorAci = 3, isPlottable = false },
+                    },
+                },
+            }));
+
+            Assert.True(resp.Success);
+            Assert.NotNull(fake.LastWriteDwgRequest?.MappingProfile?.LayerOverrides);
+            var overrides = fake.LastWriteDwgRequest!.MappingProfile!.LayerOverrides!;
+            Assert.Null(overrides["A-WALL"].IsPlottable);
+            Assert.Equal(40, overrides["A-WALL"].TransparencyPercent);
+            Assert.Equal(false, overrides["A-ANNO"].IsPlottable);
+            Assert.Equal(3, overrides["A-ANNO"].ColorAci);
+
+            var badNull = handler.Dispatch(JsonSerializer.Serialize(new
+            {
+                op = "write_dwg",
+                outputPath = @"C:\out\bad.dwg",
+                mappingProfile = new
+                {
+                    layerOverrides = new Dictionary<string, object?>
+                    {
+                        ["A-WALL"] = new { isPlottable = (bool?)null },
+                    },
+                },
+            }));
+            Assert.False(badNull.Success);
+            Assert.Equal(400, badNull.HttpStatus);
+        }
     }
 }

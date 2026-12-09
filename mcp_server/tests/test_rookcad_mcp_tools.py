@@ -442,7 +442,7 @@ async def test_mutating_cad_injects_operation_id_and_enforces_envelope_and_id_gu
 
     # 6. Explicit malformed operationIds (None, "", whitespace-padded, invalid chars, 123) are forwarded verbatim
     #    and only accept determinate pre-dispatch rejections (forged success=True becomes indeterminate).
-    for malformed in (None, "", " bad ", "op/1", "a b", 123):
+    for malformed in (None, "", " bad ", "op/1", "a b", "job-1\n", 123):
         next_response_factory["fn"] = lambda _body: {
             "success": False,
             "data": {"errorCode": "invalid_request", "outcome": "not_started"},

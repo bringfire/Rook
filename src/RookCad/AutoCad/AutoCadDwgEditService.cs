@@ -2318,6 +2318,7 @@ namespace RookCad.AutoCad
             }
 
             var ocsToWcs = AcadGeom.Matrix3d.PlaneToWorld(hatch.Normal);
+            var wcsToOcs = ocsToWcs.Inverse();
             var elevation = hatch.Elevation;
 
             for (var loopIdx = 0; loopIdx < hatch.NumberOfLoops && loopIdx < snap.LoopBoundaries.Count; loopIdx++)
@@ -2411,54 +2412,166 @@ namespace RookCad.AutoCad
                     }
                 }
 
-                // Check 2: Boundary extents vs loop sample extents (catches cases where loop only sits on part of a grown/transformed boundary).
-                var loopMinX = double.MaxValue;
-                var loopMinY = double.MaxValue;
-                var loopMaxX = double.MinValue;
-                var loopMaxY = double.MinValue;
-                foreach (var pt in loopWcsPoints)
-                {
-                    if (pt.X < loopMinX) loopMinX = pt.X;
-                    if (pt.Y < loopMinY) loopMinY = pt.Y;
-                    if (pt.X > loopMaxX) loopMaxX = pt.X;
-                    if (pt.Y > loopMaxY) loopMaxY = pt.Y;
-                }
-
-                var bMinX = double.MaxValue;
-                var bMinY = double.MaxValue;
-                var bMaxX = double.MinValue;
-                var bMaxY = double.MinValue;
-                var hasExtents = false;
+                // Check 2 (Symmetric): Sample points on each boundary curve must lie on the evaluated HatchLoop
+                // within tolerance. Direct curve-to-curve distance avoids false negatives from discrete bbox sagitta.
+                var bSampleCount = 0;
                 foreach (var bc in boundaryCurves)
                 {
-                    try
+                    foreach (var bPt in SampleBoundaryCurveWcsPoints(bc))
                     {
-                        var ext = bc.GeometricExtents;
-                        hasExtents = true;
-                        if (ext.MinPoint.X < bMinX) bMinX = ext.MinPoint.X;
-                        if (ext.MinPoint.Y < bMinY) bMinY = ext.MinPoint.Y;
-                        if (ext.MaxPoint.X > bMaxX) bMaxX = ext.MaxPoint.X;
-                        if (ext.MaxPoint.Y > bMaxY) bMaxY = ext.MaxPoint.Y;
-                    }
-                    catch
-                    {
+                        bSampleCount++;
+                        var ocsPt = bPt.TransformBy(wcsToOcs);
+                        var dz = Math.Abs(ocsPt.Z - elevation);
+                        var d2d = ComputeDistanceToHatchLoop2d(loop, ocsPt.X, ocsPt.Y);
+                        var dist3d = double.IsFinite(d2d)
+                            ? Math.Sqrt((d2d * d2d) + (dz * dz))
+                            : double.PositiveInfinity;
+                        if (dist3d > tol)
+                        {
+                            reason = $"Boundary curve point ({bPt.X:G4}, {bPt.Y:G4}, {bPt.Z:G4}) is distance {dist3d:G4} from evaluated loop {loopIdx} (tol {tol:G4}).";
+                            return false;
+                        }
                     }
                 }
 
-                if (hasExtents)
+                if (bSampleCount == 0)
                 {
-                    if (Math.Abs(loopMinX - bMinX) > tol * 2 ||
-                        Math.Abs(loopMinY - bMinY) > tol * 2 ||
-                        Math.Abs(loopMaxX - bMaxX) > tol * 2 ||
-                        Math.Abs(loopMaxY - bMaxY) > tol * 2)
-                    {
-                        reason = $"Evaluated loop {loopIdx} extents do not cover modified boundary extents.";
-                        return false;
-                    }
+                    reason = $"Associative hatch loop {loopIdx} boundary curves produced no sample points.";
+                    return false;
                 }
             }
 
             return true;
+        }
+
+        private static List<AcadGeom.Point3d> SampleBoundaryCurveWcsPoints(AcadDb.Curve bc)
+        {
+            var pts = new List<AcadGeom.Point3d>();
+            if (bc is AcadDb.Polyline pl && pl.NumberOfVertices > 0)
+            {
+                for (var v = 0; v < pl.NumberOfVertices; v++)
+                {
+                    try
+                    {
+                        pts.Add(pl.GetPoint3dAt(v));
+                    }
+                    catch
+                    {
+                        // Ignore unreadable vertex
+                    }
+                }
+
+                var segCount = pl.Closed ? pl.NumberOfVertices : Math.Max(0, pl.NumberOfVertices - 1);
+                for (var s = 0; s < segCount; s++)
+                {
+                    try
+                    {
+                        var isArc = Math.Abs(pl.GetBulgeAt(s)) > 1e-6;
+                        if (isArc)
+                        {
+                            for (var k = 1; k <= 7; k++)
+                            {
+                                pts.Add(pl.GetPointAtParameter(s + (k / 8.0)));
+                            }
+                        }
+                        else
+                        {
+                            pts.Add(pl.GetPointAtParameter(s + 0.5));
+                        }
+                    }
+                    catch
+                    {
+                        // Ignore parameter evaluation failure on individual segment
+                    }
+                }
+
+                return pts;
+            }
+
+            try
+            {
+                var p0 = bc.StartParam;
+                var p1 = bc.EndParam;
+                if (p1 <= p0)
+                {
+                    pts.Add(bc.StartPoint);
+                    return pts;
+                }
+
+                const int sampleCount = 16;
+                for (var k = 0; k <= sampleCount; k++)
+                {
+                    var param = p0 + ((p1 - p0) * k / sampleCount);
+                    pts.Add(bc.GetPointAtParameter(param));
+                }
+            }
+            catch
+            {
+                // Ignore curve sample failure; caller checks bSampleCount == 0
+            }
+
+            return pts;
+        }
+
+        private static double ComputeDistanceToHatchLoop2d(HatchLoop loop, double ocsX, double ocsY)
+        {
+            var best = double.PositiveInfinity;
+            if (loop.IsPolyline && loop.Polyline != null)
+            {
+                var bvCol = loop.Polyline;
+                if (bvCol.Count == 0)
+                {
+                    return best;
+                }
+
+                if (bvCol.Count == 1)
+                {
+                    var dx = ocsX - bvCol[0].Vertex.X;
+                    var dy = ocsY - bvCol[0].Vertex.Y;
+                    return Math.Sqrt((dx * dx) + (dy * dy));
+                }
+
+                for (var i = 0; i < bvCol.Count; i++)
+                {
+                    var v = bvCol[i].Vertex;
+                    var vNext = bvCol[(i + 1) % bvCol.Count].Vertex;
+                    var d = AutoCadSlice4aHelpers.DistanceToBulgeSegment2d(
+                        ocsX, ocsY, v.X, v.Y, vNext.X, vNext.Y, bvCol[i].Bulge);
+                    if (d < best)
+                    {
+                        best = d;
+                    }
+                }
+
+                return best;
+            }
+
+            if (loop.Curves != null)
+            {
+                var queryPt = new AcadGeom.Point2d(ocsX, ocsY);
+                foreach (AcadGeom.Curve2d c2d in loop.Curves)
+                {
+                    if (c2d == null)
+                    {
+                        continue;
+                    }
+
+                    try
+                    {
+                        var d = c2d.GetDistanceTo(queryPt);
+                        if (d < best)
+                        {
+                            best = d;
+                        }
+                    }
+                    catch
+                    {
+                        // Continue checking remaining edge curves
+                    }
+                }
+            }
+
+            return best;
         }
 
         private static List<AcadGeom.Point3d> ExtractHatchLoopSamplePointsWcs(
@@ -2499,7 +2612,7 @@ namespace RookCad.AutoCad
 
                     try
                     {
-                        var pts = c2d.GetSamplePoints(5);
+                        var pts = c2d.GetSamplePoints(17);
                         if (pts != null)
                         {
                             foreach (var p2 in pts)

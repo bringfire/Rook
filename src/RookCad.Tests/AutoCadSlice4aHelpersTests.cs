@@ -247,5 +247,74 @@ namespace RookCad.Tests
             Assert.Equal(CadOperationReceiptStore.ReservationStatus.Replay, replay.Status);
             Assert.True(replay.ImmediateResponse!.Success);
         }
+
+        [Fact]
+        public void ChildXrefCandidateValidation_RejectsUncAndInvalidPolicyPathsBeforeProbe()
+        {
+            var localParent = Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar);
+
+            Assert.False(AutoCadFileIdentity.TryValidateChildCandidateBeforeProbe(
+                localParent, @"\\server\share\ref.dwg", out var uncCandidate, out var uncRejected, out _));
+            Assert.Null(uncCandidate);
+            Assert.True(uncRejected);
+
+            Assert.False(AutoCadFileIdentity.TryValidateChildCandidateBeforeProbe(
+                localParent, @"C:\drawings\CON.dwg", out var conCandidate, out var conRejected, out _));
+            Assert.Null(conCandidate);
+            Assert.True(conRejected);
+
+            Assert.False(AutoCadFileIdentity.TryValidateChildCandidateBeforeProbe(
+                localParent, @"..\notes.txt", out var txtCandidate, out var txtRejected, out _));
+            Assert.Null(txtCandidate);
+            Assert.True(txtRejected);
+
+            Assert.False(AutoCadFileIdentity.TryValidateChildCandidateBeforeProbe(
+                localParent, @"C:\drawings\x.dwg:stream", out var adsCandidate, out var adsRejected, out _));
+            Assert.Null(adsCandidate);
+            Assert.True(adsRejected);
+
+            Assert.True(AutoCadFileIdentity.TryValidateChildCandidateBeforeProbe(
+                localParent, @"sub\child.dwg", out var okCandidate, out var okRejected, out _));
+            Assert.False(okRejected);
+            Assert.Equal(Path.GetFullPath(Path.Combine(localParent, "sub", "child.dwg")), okCandidate);
+        }
+
+        [Fact]
+        public void DistanceToBulgeSegment2dAndPolylineLoop2d_HandleStraightArcsAndObliqueExtrema()
+        {
+            // Straight segment from (0,0) to (10,0): perpendicular projection and endpoint distance
+            Assert.InRange(AutoCadSlice4aHelpers.DistanceToBulgeSegment2d(4.0, 3.0, 0.0, 0.0, 10.0, 0.0, 0.0), 3.0 - 1e-9, 3.0 + 1e-9);
+            Assert.InRange(AutoCadSlice4aHelpers.DistanceToBulgeSegment2d(-3.0, 4.0, 0.0, 0.0, 10.0, 0.0, 0.0), 5.0 - 1e-9, 5.0 + 1e-9);
+
+            // Oblique radius-100 semicircle (22.5 deg -> 202.5 deg CCW, bulge = +1.0):
+            // cardinal extremum pi/2 at (0, 100) lies strictly on arc (distance ~0);
+            // radial exterior point (0, 105) is distance 5.0 from the arc;
+            // center (0, 0) is distance 100.0; point opposite the swept arc (5, -5) snaps to closest endpoint.
+            var aStart = 22.5 * Math.PI / 180.0;
+            var aEnd = 202.5 * Math.PI / 180.0;
+            var x0 = 100.0 * Math.Cos(aStart);
+            var y0 = 100.0 * Math.Sin(aStart);
+            var x1 = 100.0 * Math.Cos(aEnd);
+            var y1 = 100.0 * Math.Sin(aEnd);
+
+            Assert.InRange(AutoCadSlice4aHelpers.DistanceToBulgeSegment2d(0.0, 100.0, x0, y0, x1, y1, 1.0), 0.0, 1e-9);
+            Assert.InRange(AutoCadSlice4aHelpers.DistanceToBulgeSegment2d(0.0, 105.0, x0, y0, x1, y1, 1.0), 5.0 - 1e-9, 5.0 + 1e-9);
+            Assert.InRange(AutoCadSlice4aHelpers.DistanceToBulgeSegment2d(0.0, 0.0, x0, y0, x1, y1, 1.0), 100.0 - 1e-9, 100.0 + 1e-9);
+
+            var missedEndpointDist = Math.Min(
+                Math.Sqrt(((0.0 - x0) * (0.0 - x0)) + ((-100.0 - y0) * (-100.0 - y0))),
+                Math.Sqrt(((0.0 - x1) * (0.0 - x1)) + ((-100.0 - y1) * (-100.0 - y1))));
+            Assert.InRange(
+                AutoCadSlice4aHelpers.DistanceToBulgeSegment2d(0.0, -100.0, x0, y0, x1, y1, 1.0),
+                missedEndpointDist - 1e-9,
+                missedEndpointDist + 1e-9);
+
+            // Closed 2-vertex circle loop of radius 100 centered at origin
+            var circleVerts = new[] { (100.0, 0.0, 1.0), (-100.0, 0.0, 1.0) };
+            Assert.InRange(AutoCadSlice4aHelpers.DistanceToPolylineLoop2d(0.0, 100.0, circleVerts), 0.0, 1e-9);
+            Assert.InRange(AutoCadSlice4aHelpers.DistanceToPolylineLoop2d(0.0, -100.0, circleVerts), 0.0, 1e-9);
+            Assert.InRange(AutoCadSlice4aHelpers.DistanceToPolylineLoop2d(60.0, 80.0, circleVerts), 0.0, 1e-9);
+            Assert.InRange(AutoCadSlice4aHelpers.DistanceToPolylineLoop2d(0.0, 102.0, circleVerts), 2.0 - 1e-9, 2.0 + 1e-9);
+        }
     }
 }

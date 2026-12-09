@@ -1140,7 +1140,7 @@ namespace Rook.Cad
 
         public string? Linetype { get; set; }
 
-        public bool IsPlottable { get; set; } = true;
+        public bool? IsPlottable { get; set; }
     }
 
     public sealed class CadWriteTextStyleConfig
