@@ -776,6 +776,8 @@ static nlohmann::json SerializeLayerAtIndex(CRhinoDoc* pDoc, int layerIndex)
 void HandleCreateLayer(const httplib::Request& req, httplib::Response& res)
 {
     auto [docSn, body] = ParseBodyAndDocSn(req);
+    const StrictDocRequest strictReq = ParseStrictDocRequest(req, &body);
+    const std::string liveGenId = CRookServer::Instance().HostGenerationId();
 
     if (!body.contains("name") || !body["name"].is_string())
     {
@@ -795,9 +797,9 @@ void HandleCreateLayer(const httplib::Request& req, httplib::Response& res)
     }
 
     auto future = CMainThreadDispatcher::Instance().Dispatch(
-        [docSn, name, body]() -> WriteResult
+        [strictReq, liveGenId, name, body]() -> WriteResult
     {
-        CRhinoDoc* pDoc = ResolveDoc(docSn);
+        CRhinoDoc* pDoc = ResolveDocStrict(strictReq, liveGenId);
         UndoScope undo(pDoc, L"Create Layer");
 
         std::string parentPath;
@@ -843,6 +845,13 @@ void HandleCreateLayer(const httplib::Request& req, httplib::Response& res)
             CRookServer::SendSuccess(res, result.data);
         else
             CRookServer::SendError(res, result.error);
+    }
+    catch (const StrictDocError& ex)
+    {
+        CRookServer::SendErrorData(res, {
+            {"errorCode", ex.code},
+            {"error", ex.what()},
+        });
     }
     catch (const std::exception& ex)
     {
@@ -1161,10 +1170,20 @@ void HandleLayerVisibility(const httplib::Request& req, httplib::Response& res)
 void HandleLayerLock(const httplib::Request& req, httplib::Response& res)
 {
     auto [docSn, body] = ParseBodyAndDocSn(req);
+    const StrictDocRequest strictReq = ParseStrictDocRequest(req, &body);
+    const std::string liveGenId = CRookServer::Instance().HostGenerationId();
 
-    if (!body.contains("name") || !body["name"].is_string())
+    const std::string layerId =
+        (body.contains("layerId") && body["layerId"].is_string())
+            ? body["layerId"].get<std::string>()
+            : std::string();
+    const std::string name =
+        (body.contains("name") && body["name"].is_string())
+            ? body["name"].get<std::string>()
+            : std::string();
+    if (layerId.empty() && name.empty())
     {
-        CRookServer::SendError(res, "Missing 'name' field");
+        CRookServer::SendError(res, "Missing 'name' or 'layerId' field");
         return;
     }
     if (!body.contains("locked") || !body["locked"].is_boolean())
@@ -1173,28 +1192,42 @@ void HandleLayerLock(const httplib::Request& req, httplib::Response& res)
         return;
     }
 
-    std::string name = body["name"].get<std::string>();
     bool locked = body["locked"].get<bool>();
 
     auto future = CMainThreadDispatcher::Instance().Dispatch(
-        [docSn, name, locked]() -> WriteResult
+        [strictReq, liveGenId, layerId, name, locked]() -> WriteResult
     {
-        CRhinoDoc* pDoc = ResolveDoc(docSn);
+        CRhinoDoc* pDoc = ResolveDocStrict(strictReq, liveGenId);
         UndoScope undo(pDoc, L"Set Layer Lock");
 
-        const ResolvedLayerRef layerRef = ResolveLayerRef(pDoc, name, "name");
-        const int idx = layerRef.index;
+        int idx = -1;
+        std::string resolvedName = name;
+        if (!layerId.empty())
+        {
+            idx = FindLayerIndexByUuid(pDoc, layerId);
+            if (idx < 0)
+                throw std::invalid_argument("Layer not found for layerId: " + layerId);
+            if (resolvedName.empty())
+                resolvedName = WideToUtf8(pDoc->m_layer_table[idx].Name());
+        }
+        else
+        {
+            const ResolvedLayerRef layerRef = ResolveLayerRef(pDoc, name, "name");
+            idx = layerRef.index;
+        }
 
         ON_Layer layerCopy = pDoc->m_layer_table[idx];
+        const std::string idStr = UuidToString(layerCopy.Id());
         layerCopy.SetLocked(locked);
         if (!pDoc->m_layer_table.ModifyLayer(layerCopy, idx))
-            throw std::runtime_error("Failed to modify lock state for layer '" + name + "'");
+            throw std::runtime_error("Failed to modify lock state for layer '" + resolvedName + "'");
 
         pDoc->Redraw();
 
         WriteResult wr;
         wr.success = true;
-        wr.data["name"] = name;
+        wr.data["id"] = idStr;
+        wr.data["name"] = resolvedName;
         wr.data["locked"] = locked;
         return wr;
     });
@@ -1206,6 +1239,13 @@ void HandleLayerLock(const httplib::Request& req, httplib::Response& res)
             CRookServer::SendSuccess(res, result.data);
         else
             CRookServer::SendError(res, result.error);
+    }
+    catch (const StrictDocError& ex)
+    {
+        CRookServer::SendErrorData(res, {
+            {"errorCode", ex.code},
+            {"error", ex.what()},
+        });
     }
     catch (const std::exception& ex)
     {

@@ -34,6 +34,12 @@ from .query import (
     query_parquet_bundle,
 )
 from .reader import classify_version_format, ensure_bundle_cached, load_cached_bundle_manifest
+from .ref_sync import (
+    DEFAULT_SLICE_ID,
+    CallRhinoFn,
+    inspect_rhino_session,
+    pull_rhino_ref_context,
+)
 
 ClientFactory = Callable[[SpeckleAccount, PrincipalStorage | None], SpeckleClient]
 
@@ -773,6 +779,159 @@ async def handle_speckle_lineage(
             await client.aclose()
 
 
+def _resolve_call_rhino(
+    ctx: Any,
+    call_rhino_fn: CallRhinoFn | None,
+) -> CallRhinoFn | None:
+    fn = call_rhino_fn or getattr(ctx, "call_rhino", None)
+    if fn is None:
+        return None
+    port = getattr(ctx, "port", None)
+    if port is None:
+        return fn
+
+    async def _with_port(endpoint: str, method: str = "GET", data: dict[str, Any] | None = None):
+        return await fn(endpoint, method=method, data=data, port=port)
+
+    return _with_port
+
+
+async def handle_speckle_session_inspect(
+    arguments: dict[str, Any],
+    ctx: Any = None,
+    *,
+    env: Mapping[str, str] | None = None,
+    userdata_dir: Path | None = None,
+    data_root: Path | None = None,
+    client_factory: ClientFactory | None = None,
+    call_rhino_fn: CallRhinoFn | None = None,
+) -> dict[str, Any]:
+    client: SpeckleClient | None = None
+    try:
+        check_staleness = bool(arguments.get("check_staleness", False))
+        require_online = bool(arguments.get("require_online_auth", False))
+        allow_online = check_staleness or require_online
+
+        account, storage, client = await _bind_account_and_storage(
+            arguments,
+            env=env,
+            userdata_dir=userdata_dir,
+            data_root=data_root,
+            client_factory=client_factory,
+            allow_online_user_lookup=allow_online,
+        )
+        if require_online:
+            assert client is not None
+            await client.get_active_user()
+
+        doc_sn_raw = arguments.get("document_serial_number")
+        expected_sn = int(doc_sn_raw) if doc_sn_raw is not None else None
+        result = await inspect_rhino_session(
+            storage=storage,
+            client=client if check_staleness else None,
+            call_rhino_fn=_resolve_call_rhino(ctx, call_rhino_fn),
+            expected_host_generation_id=arguments.get("expected_host_generation_id"),
+            expected_document_serial_number=expected_sn,
+            expected_gh_document_id=arguments.get("expected_gh_document_id"),
+            include_gh=bool(arguments.get("include_gh", True)),
+            check_staleness=check_staleness,
+        )
+        result["canonicalOrigin"] = account.canonical_origin
+        return _ok(result)
+    except (
+        KeyError,
+        ValueError,
+        AccountResolutionError,
+        SpeckleClientError,
+        SpecklePathError,
+        OriginError,
+    ) as exc:
+        return _err(getattr(exc, "code", "invalid_arguments"), str(exc))
+    finally:
+        if client is not None:
+            await client.aclose()
+
+
+async def handle_speckle_pull_context(
+    arguments: dict[str, Any],
+    ctx: Any = None,
+    *,
+    env: Mapping[str, str] | None = None,
+    userdata_dir: Path | None = None,
+    data_root: Path | None = None,
+    client_factory: ClientFactory | None = None,
+    call_rhino_fn: CallRhinoFn | None = None,
+) -> dict[str, Any]:
+    client: SpeckleClient | None = None
+    try:
+        mode = str(arguments.get("mode", "rhino_ref"))
+        detail = str(arguments.get("detail", "lightweight"))
+        if mode != "rhino_ref" or detail != "lightweight":
+            return _err(
+                "unsupported_mode",
+                "Phase 2A admits only mode='rhino_ref' and detail='lightweight'; "
+                "full connector / gh_node modes require Phase 2B qualification.",
+            )
+
+        project_id = str(arguments["project_id"])
+        model_id = str(arguments["model_id"])
+        version_id = str(arguments["version_id"])
+        slice_id = str(arguments.get("slice_id") or DEFAULT_SLICE_ID)
+        offline_only = bool(arguments.get("offline_only", False))
+        require_online = bool(arguments.get("require_online_auth", False))
+        doc_sn_raw = arguments.get("document_serial_number")
+        expected_sn = int(doc_sn_raw) if doc_sn_raw is not None else None
+
+        _account, storage, client = await _bind_account_and_storage(
+            arguments,
+            env=env,
+            userdata_dir=userdata_dir,
+            data_root=data_root,
+            client_factory=client_factory,
+            allow_online_user_lookup=not offline_only,
+        )
+        fetched = await _fetch_version_elements_for_query(
+            client=client,
+            storage=storage,
+            project_id=project_id,
+            model_id=model_id,
+            version_id=version_id,
+            dataset="objects",
+            filters=arguments.get("filters"),
+            limit=int(arguments.get("limit", 500)),
+            offline_only=offline_only,
+            require_online_auth=require_online,
+        )
+        result = await pull_rhino_ref_context(
+            storage=storage,
+            project_id=project_id,
+            model_id=model_id,
+            version_id=version_id,
+            slice_id=slice_id,
+            elements=fetched["rows"],
+            truncated=bool(fetched.get("truncated", False)),
+            authorization_state=str(fetched.get("authorizationState") or "unverified_offline"),
+            call_rhino_fn=_resolve_call_rhino(ctx, call_rhino_fn),
+            expected_host_generation_id=arguments.get("expected_host_generation_id"),
+            expected_document_serial_number=expected_sn,
+            lock_layer=bool(arguments.get("lock_layer", True)),
+            use_axis_boxes=bool(arguments.get("use_axis_boxes", False)),
+        )
+        return _ok(result)
+    except (
+        KeyError,
+        ValueError,
+        AccountResolutionError,
+        SpeckleClientError,
+        SpecklePathError,
+        OriginError,
+    ) as exc:
+        return _err(getattr(exc, "code", "invalid_arguments"), str(exc))
+    finally:
+        if client is not None:
+            await client.aclose()
+
+
 PHASE1_HANDLERS = {
     "speckle_accounts": handle_speckle_accounts,
     "speckle_projects": handle_speckle_projects,
@@ -782,4 +941,10 @@ PHASE1_HANDLERS = {
     "speckle_diff": handle_speckle_diff,
     "speckle_status": handle_speckle_status,
     "speckle_lineage": handle_speckle_lineage,
+}
+
+PHASE2A_HANDLERS = {
+    **PHASE1_HANDLERS,
+    "speckle_session_inspect": handle_speckle_session_inspect,
+    "speckle_pull_context": handle_speckle_pull_context,
 }

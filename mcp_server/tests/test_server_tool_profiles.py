@@ -77,9 +77,9 @@ def test_profile_surface_counts_are_authoritative(monkeypatch):
         "readonly": len(readonly),
         "lean": len(lean),
     } == {
-        "full": 432,
-        "full_with_deprecated": 435,
-        "readonly": 151,
+        "full": 434,
+        "full_with_deprecated": 437,
+        "readonly": 152,
         "lean": 20,
     }
     assert deprecated_enabled - full == _GATED
@@ -126,7 +126,14 @@ def test_readonly_block_returns_exact_payload(monkeypatch):
 
 @pytest.mark.parametrize(
     "mutator",
-    ["rhino_layer_visibility", "rhino_select", "gh_edit", "rhino_transform", "rhino_create"],
+    [
+        "rhino_layer_visibility",
+        "rhino_select",
+        "gh_edit",
+        "rhino_transform",
+        "rhino_create",
+        "speckle_pull_context",
+    ],
 )
 def test_readonly_blocks_representative_mutators(monkeypatch, mutator):
     monkeypatch.setenv("ROOK_MCP_TOOL_PROFILE", "readonly")

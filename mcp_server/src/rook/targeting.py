@@ -615,7 +615,9 @@ _ALL_KNOWN_TOOLS = {
     "speckle_lineage",
     "speckle_models",
     "speckle_projects",
+    "speckle_pull_context",
     "speckle_query",
+    "speckle_session_inspect",
     "speckle_status",
     "speckle_versions",
 }
@@ -816,6 +818,7 @@ _RHINO_READ_TOOLS = {
     "session_current",
     "session_history",
     "session_list",
+    "speckle_session_inspect",
 }
 
 _ROOKBIM_SELECTION_MUTATE_TOOLS = {

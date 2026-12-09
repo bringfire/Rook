@@ -240,6 +240,7 @@ PUBLIC_READONLY_TOOL_NAMES = frozenset({
     "speckle_models",
     "speckle_projects",
     "speckle_query",
+    "speckle_session_inspect",
     "speckle_status",
     "speckle_versions",
     # Progressive tool disclosure meta-tools (present in every profile; readonly discovery is

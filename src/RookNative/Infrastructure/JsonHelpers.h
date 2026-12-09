@@ -229,4 +229,54 @@ inline std::pair<unsigned int, nlohmann::json> ParseBodyAndDocSn(const httplib::
     return { docSn, std::move(body) };
 }
 
+// Parse optional documentSerialNumber, strictDocumentSerial, and expectedHostGenerationId
+// from query params, X-Rook-Expected-Host-Generation header, and/or JSON body.
+inline StrictDocRequest ParseStrictDocRequest(
+    const httplib::Request& req,
+    const nlohmann::json* body = nullptr)
+{
+    StrictDocRequest spec;
+
+    if (req.has_param("documentSerialNumber"))
+    {
+        try { spec.docSn = static_cast<unsigned int>(std::stoul(req.get_param_value("documentSerialNumber"))); }
+        catch (...) {}
+    }
+    if (req.has_param("strictDocumentSerial"))
+    {
+        const std::string raw = req.get_param_value("strictDocumentSerial");
+        if (IEquals(raw, "true") || raw == "1")
+            spec.strictDocumentSerial = true;
+    }
+    if (req.has_header("X-Rook-Expected-Host-Generation"))
+        spec.expectedHostGenerationId = req.get_header_value("X-Rook-Expected-Host-Generation");
+    if (spec.expectedHostGenerationId.empty() && req.has_param("expectedHostGenerationId"))
+        spec.expectedHostGenerationId = req.get_param_value("expectedHostGenerationId");
+
+    if (body && body->is_object())
+    {
+        if (spec.docSn == 0 && body->contains("documentSerialNumber") && (*body)["documentSerialNumber"].is_number_unsigned())
+            spec.docSn = body->value("documentSerialNumber", 0u);
+        if (!spec.strictDocumentSerial && body->contains("strictDocumentSerial") && (*body)["strictDocumentSerial"].is_boolean())
+            spec.strictDocumentSerial = (*body)["strictDocumentSerial"].get<bool>();
+        if (spec.expectedHostGenerationId.empty() && body->contains("expectedHostGenerationId") && (*body)["expectedHostGenerationId"].is_string())
+            spec.expectedHostGenerationId = (*body)["expectedHostGenerationId"].get<std::string>();
+    }
+    else if (!req.body.empty())
+    {
+        auto parsed = nlohmann::json::parse(req.body, nullptr, false);
+        if (!parsed.is_discarded() && parsed.is_object())
+        {
+            if (spec.docSn == 0 && parsed.contains("documentSerialNumber") && parsed["documentSerialNumber"].is_number_unsigned())
+                spec.docSn = parsed.value("documentSerialNumber", 0u);
+            if (!spec.strictDocumentSerial && parsed.contains("strictDocumentSerial") && parsed["strictDocumentSerial"].is_boolean())
+                spec.strictDocumentSerial = parsed["strictDocumentSerial"].get<bool>();
+            if (spec.expectedHostGenerationId.empty() && parsed.contains("expectedHostGenerationId") && parsed["expectedHostGenerationId"].is_string())
+                spec.expectedHostGenerationId = parsed["expectedHostGenerationId"].get<std::string>();
+        }
+    }
+
+    return spec;
+}
+
 } // namespace Rook

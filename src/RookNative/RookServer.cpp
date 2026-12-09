@@ -2835,7 +2835,7 @@ bool CRookServer::Start()
     //     same-origin request may add custom headers freely and carries no
     //     Origin or Sec-Fetch-* over plain HTTP. Its Host header still names
     //     the attacker's hostname, which this rule refuses.
-    m_server->set_pre_routing_handler([](const httplib::Request& req, httplib::Response& res) {
+    m_server->set_pre_routing_handler([this](const httplib::Request& req, httplib::Response& res) {
         const bool browser_marked = req.has_header("Origin") ||
                                     req.has_header("Sec-Fetch-Mode") ||
                                     req.has_header("Sec-Fetch-Site") ||
@@ -2853,6 +2853,23 @@ bool CRookServer::Start()
                 "\",\"detail\":\"The Rook native server accepts only local Rook clients: send the " +
                 kRookClientHeader + " header, address 127.0.0.1 or localhost, and no browser fetch metadata.\"}",
                 "application/json");
+            return httplib::Server::HandlerResponse::Handled;
+        }
+        std::string expectedGen = req.get_header_value("X-Rook-Expected-Host-Generation");
+        if (expectedGen.empty() && req.has_param("expectedHostGenerationId"))
+            expectedGen = req.get_param_value("expectedHostGenerationId");
+        if (!expectedGen.empty() && expectedGen != m_host_generation_id) {
+            nlohmann::json payload = {
+                {"success", false},
+                {"data", {
+                    {"errorCode", "host_generation_mismatch"},
+                    {"error", "Expected hostGenerationId does not match live RookNative listener"},
+                    {"expectedHostGenerationId", expectedGen},
+                    {"actualHostGenerationId", m_host_generation_id},
+                }},
+            };
+            res.status = 409;
+            res.set_content(payload.dump(), "application/json");
             return httplib::Server::HandlerResponse::Handled;
         }
         return httplib::Server::HandlerResponse::Unhandled;

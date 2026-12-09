@@ -1,4 +1,4 @@
-"""Speckle Phase 1 (read-only host-independent) MCP tool schemas."""
+"""Speckle Phase 1 & 2A MCP tool schemas."""
 
 from __future__ import annotations
 
@@ -14,6 +14,13 @@ PHASE1_SPECKLE_TOOL_NAMES: frozenset[str] = frozenset(
         "speckle_diff",
         "speckle_status",
         "speckle_lineage",
+    }
+)
+
+PHASE2A_SPECKLE_TOOL_NAMES: frozenset[str] = PHASE1_SPECKLE_TOOL_NAMES | frozenset(
+    {
+        "speckle_session_inspect",
+        "speckle_pull_context",
     }
 )
 
@@ -226,6 +233,64 @@ SPECKLE_TOOLS: tuple[Tool, ...] = (
                 "require_online_auth": {"type": "boolean", "default": False},
             },
             "required": ["project_id", "model_id", "operation_id"],
+            "additionalProperties": False,
+        },
+    ),
+    Tool(
+        name="speckle_session_inspect",
+        description=(
+            "Strictly read-only inspection of the live pinned Rhino/Grasshopper document custody, "
+            "_SpeckleRef slices, unfinished sync journals, and optional staleness."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                **_ACCOUNT_SELECTOR_PROPS,
+                "expected_host_generation_id": {"type": "string", "minLength": 1},
+                "document_serial_number": {"type": "integer", "minimum": 1},
+                "expected_gh_document_id": {"type": "string", "minLength": 1},
+                "include_gh": {"type": "boolean", "default": True},
+                "check_staleness": {"type": "boolean", "default": False},
+                "require_online_auth": {"type": "boolean", "default": False},
+            },
+            "additionalProperties": False,
+        },
+    ),
+    Tool(
+        name="speckle_pull_context",
+        description=(
+            "Pull a bounded, validated Speckle reference slice into a pinned Rhino document "
+            "(Phase 2A supports mode='rhino_ref', detail='lightweight' with atomic create-with-tags "
+            "and two-generation crash recovery)."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                **_ACCOUNT_SELECTOR_PROPS,
+                "project_id": {"type": "string", "minLength": 1},
+                "model_id": {"type": "string", "minLength": 1},
+                "version_id": {"type": "string", "minLength": 1},
+                "slice_id": {"type": "string", "minLength": 1, "default": "default"},
+                "mode": {
+                    "type": "string",
+                    "enum": ["rhino_ref", "gh_node"],
+                    "default": "rhino_ref",
+                },
+                "detail": {
+                    "type": "string",
+                    "enum": ["lightweight", "full"],
+                    "default": "lightweight",
+                },
+                "filters": {"type": "array", "items": _FILTER_ITEM_SCHEMA},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 500},
+                "lock_layer": {"type": "boolean", "default": True},
+                "use_axis_boxes": {"type": "boolean", "default": False},
+                "expected_host_generation_id": {"type": "string", "minLength": 1},
+                "document_serial_number": {"type": "integer", "minimum": 1},
+                "offline_only": {"type": "boolean", "default": False},
+                "require_online_auth": {"type": "boolean", "default": False},
+            },
+            "required": ["project_id", "model_id", "version_id"],
             "additionalProperties": False,
         },
     ),

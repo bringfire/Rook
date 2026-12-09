@@ -26,22 +26,13 @@ namespace Handlers {
 
 // ─── Helpers ────────────────────────────────────────────────────────
 
-static CRhinoDoc* ResolveCreateDocOrThrow(unsigned int docSn, const std::string& typeStr)
+static CRhinoDoc* ResolveCreateDocOrThrow(
+    const StrictDocRequest& strictReq,
+    const std::string& liveHostGenerationId,
+    const std::string& typeStr)
 {
-    if (docSn > 0)
-    {
-        CRhinoDoc* requestedDoc = CRhinoDoc::FromRuntimeSerialNumber(docSn);
-        if (!requestedDoc)
-        {
-            throw std::runtime_error(
-                "Requested document not found for /create: " + std::to_string(docSn));
-        }
-
-        return requestedDoc;
-    }
-
-    CRhinoDoc* fallbackDoc = ResolveDoc(0);
-    return fallbackDoc;
+    (void)typeStr;
+    return ResolveDocStrict(strictReq, liveHostGenerationId);
 }
 
 // Snapshot a newly created CRhinoObject into an ObjectSnapshot.
@@ -88,7 +79,25 @@ static ObjectSnapshot CaptureCreatedObject(const CRhinoObject* obj, CRhinoDoc* p
     return snap;
 }
 
-// Apply common attributes (name, layer, color) to object attributes.
+static void ValidateCreateUserStrings(const nlohmann::json& body)
+{
+    if (!body.contains("userStrings"))
+        return;
+    if (!body["userStrings"].is_object())
+        throw std::invalid_argument("'userStrings' must be a JSON object of non-empty strings");
+    for (auto it = body["userStrings"].begin(); it != body["userStrings"].end(); ++it)
+    {
+        if (it.key().empty())
+            throw std::invalid_argument("userStrings keys must be non-empty strings");
+        if (!it.value().is_string() || it.value().get<std::string>().empty())
+        {
+            throw std::invalid_argument(
+                "userStrings['" + it.key() + "'] must be a non-empty string");
+        }
+    }
+}
+
+// Apply common attributes (name, layer/layerId, color, atomic userStrings) to object attributes.
 static void ApplyCommonAttributes(ON_3dmObjectAttributes& attrs,
                                    const nlohmann::json& body,
                                    CRhinoDoc* pDoc)
@@ -98,7 +107,16 @@ static void ApplyCommonAttributes(ON_3dmObjectAttributes& attrs,
         attrs.m_name = Utf8ToWide(body["name"].get<std::string>());
     }
 
-    if (body.contains("layer") && body["layer"].is_string())
+    if (body.contains("layerId") && body["layerId"].is_string() &&
+        !body["layerId"].get<std::string>().empty())
+    {
+        const std::string lid = body["layerId"].get<std::string>();
+        const int idx = FindLayerIndexByUuid(pDoc, lid);
+        if (idx < 0)
+            throw std::invalid_argument("Layer ID not found: " + lid);
+        attrs.m_layer_index = idx;
+    }
+    else if (body.contains("layer") && body["layer"].is_string())
     {
         std::string layerName = body["layer"].get<std::string>();
         auto ref = Rook::Infrastructure::ResolveLayerRef(pDoc, layerName, "layer");
@@ -114,6 +132,16 @@ static void ApplyCommonAttributes(ON_3dmObjectAttributes& attrs,
             attrs.SetColorSource(ON::color_from_object);
         }
         catch (...) {}  // silently ignore bad color
+    }
+
+    if (body.contains("userStrings") && body["userStrings"].is_object())
+    {
+        for (auto it = body["userStrings"].begin(); it != body["userStrings"].end(); ++it)
+        {
+            attrs.SetUserString(
+                Utf8ToWide(it.key()),
+                Utf8ToWide(it.value().get<std::string>()));
+        }
     }
 }
 
@@ -647,12 +675,28 @@ void HandleCreate(const httplib::Request& req, httplib::Response& res)
         return;
     }
 
+    try
+    {
+        ValidateCreateUserStrings(body);
+    }
+    catch (const std::invalid_argument& ex)
+    {
+        CRookServer::SendErrorData(res, {
+            {"errorCode", "invalid_input"},
+            {"error", ex.what()},
+        });
+        return;
+    }
+
+    const StrictDocRequest strictReq = ParseStrictDocRequest(req, &body);
+    const std::string liveGenId = CRookServer::Instance().HostGenerationId();
     std::string typeStr = body["type"].get<std::string>();
+    const bool hasUserStrings = body.contains("userStrings");
 
     auto future = CMainThreadDispatcher::Instance().Dispatch(
-        [docSn, typeStr, body]() -> WriteResult
+        [strictReq, liveGenId, typeStr, body, hasUserStrings]() -> WriteResult
     {
-        CRhinoDoc* pDoc = ResolveCreateDocOrThrow(docSn, typeStr);
+        CRhinoDoc* pDoc = ResolveCreateDocOrThrow(strictReq, liveGenId, typeStr);
         UndoScope undo(pDoc, L"Create Object");
 
         ON_3dmObjectAttributes attrs;
@@ -697,6 +741,13 @@ void HandleCreate(const httplib::Request& req, httplib::Response& res)
 
         pDoc->Redraw();
 
+        if (hasUserStrings)
+        {
+            ON_UUID createdId = ON_UuidFromString(cr.snapshot.id.c_str());
+            if (const CRhinoObject* createdObj = pDoc->LookupObject(createdId))
+                cr.snapshot.userStrings = CaptureObjectUserStrings(createdObj);
+        }
+
         WriteResult wr;
         wr.success = true;
         wr.data = Serializer::SerializeObject(cr.snapshot);
@@ -710,6 +761,13 @@ void HandleCreate(const httplib::Request& req, httplib::Response& res)
             CRookServer::SendSuccess(res, result.data);
         else
             CRookServer::SendError(res, result.error);
+    }
+    catch (const StrictDocError& ex)
+    {
+        CRookServer::SendErrorData(res, {
+            {"errorCode", ex.code},
+            {"error", ex.what()},
+        });
     }
     catch (const std::exception& ex)
     {

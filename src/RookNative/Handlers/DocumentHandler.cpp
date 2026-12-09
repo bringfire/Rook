@@ -6,6 +6,7 @@
 #include "Handlers/DocumentHandler.h"
 #include "Models/Snapshots.h"
 #include "Models/DocumentHelpers.h"
+#include "Infrastructure/JsonHelpers.h"
 #include "Serialization/RhinoSerializer.h"
 #include "Threading/MainThreadDispatcher.h"
 #include "RookServer.h"
@@ -15,33 +16,16 @@ namespace Handlers {
 
 void HandleDocument(const httplib::Request& req, httplib::Response& res)
 {
-    // Parse documentSerialNumber from query params or body
-    unsigned int docSn = 0;
-    if (req.has_param("documentSerialNumber"))
-    {
-        try { docSn = static_cast<unsigned int>(std::stoul(req.get_param_value("documentSerialNumber"))); }
-        catch (...) {}
-    }
-    if (docSn == 0 && !req.body.empty())
-    {
-        auto body = nlohmann::json::parse(req.body, nullptr, false);
-        if (!body.is_discarded() && body.contains("documentSerialNumber"))
-            docSn = body.value("documentSerialNumber", 0u);
-    }
+    const StrictDocRequest strictReq = ParseStrictDocRequest(req);
+    const std::string liveGenId = CRookServer::Instance().HostGenerationId();
 
-    auto future = CMainThreadDispatcher::Instance().Dispatch([docSn]() -> DocumentSnapshot
+    auto future = CMainThreadDispatcher::Instance().Dispatch([strictReq, liveGenId]() -> DocumentSnapshot
     {
-        // Resolve document (cannot use thread-local g_request_doc_serial across threads)
-        CRhinoDoc* pDoc = nullptr;
-        if (docSn > 0)
-            pDoc = CRhinoDoc::FromRuntimeSerialNumber(docSn);
-        if (!pDoc)
-            pDoc = GetDocument();
-        if (!pDoc)
-            throw std::runtime_error("No active document");
+        CRhinoDoc* pDoc = ResolveDocStrict(strictReq, liveGenId);
 
         DocumentSnapshot snap;
         snap.documentSerialNumber = pDoc->RuntimeSerialNumber();
+        snap.hostGenerationId = liveGenId;
 
         // Name — use the title, fall back to "Untitled"
         ON_wString title = pDoc->GetTitle();
@@ -101,6 +85,13 @@ void HandleDocument(const httplib::Request& req, httplib::Response& res)
     {
         auto snapshot = future.get();
         CRookServer::SendSuccess(res, Serializer::SerializeDocument(snapshot));
+    }
+    catch (const StrictDocError& ex)
+    {
+        CRookServer::SendErrorData(res, {
+            {"errorCode", ex.code},
+            {"error", ex.what()},
+        });
     }
     catch (const std::exception& ex)
     {

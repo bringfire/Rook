@@ -409,11 +409,13 @@ void HandleUserTextObjectSet(const httplib::Request& req, httplib::Response& res
     }
 
     const bool isNoOp = body["userStrings"].empty();
+    const StrictDocRequest strictReq = ParseStrictDocRequest(req, &body);
+    const std::string liveGenId = CRookServer::Instance().HostGenerationId();
 
     auto future = CMainThreadDispatcher::Instance().Dispatch(
-        [docSn, body, id, isNoOp]() -> WriteResult
+        [strictReq, liveGenId, body, id, isNoOp]() -> WriteResult
     {
-        CRhinoDoc* pDoc = ResolveDoc(docSn);
+        CRhinoDoc* pDoc = ResolveDocStrict(strictReq, liveGenId);
         const CRhinoObject* obj = LookupObjectStrict(id, pDoc);
 
         // Declared-no-op path: empty userStrings means the caller is
@@ -475,6 +477,10 @@ void HandleUserTextObjectSet(const httplib::Request& req, httplib::Response& res
     {
         EmitStructuredError(res, ex.code.c_str(), ex.message);
     }
+    catch (const StrictDocError& ex)
+    {
+        EmitStructuredError(res, ex.code.c_str(), ex.what());
+    }
     catch (const std::invalid_argument& ex)
     {
         invalidInput(ex.what());
@@ -506,10 +512,13 @@ void HandleUserTextObjectGet(const httplib::Request& req, httplib::Response& res
         return;
     }
 
+    const StrictDocRequest strictReq = ParseStrictDocRequest(req, &body);
+    const std::string liveGenId = CRookServer::Instance().HostGenerationId();
+
     auto future = CMainThreadDispatcher::Instance().Dispatch(
-        [docSn, id]() -> WriteResult
+        [strictReq, liveGenId, id]() -> WriteResult
     {
-        CRhinoDoc* pDoc = ResolveDoc(docSn);
+        CRhinoDoc* pDoc = ResolveDocStrict(strictReq, liveGenId);
         const CRhinoObject* obj = LookupObjectStrict(id, pDoc);
 
         WriteResult wr;
@@ -531,6 +540,10 @@ void HandleUserTextObjectGet(const httplib::Request& req, httplib::Response& res
     catch (const StructuredError& ex)
     {
         EmitStructuredError(res, ex.code.c_str(), ex.message);
+    }
+    catch (const StrictDocError& ex)
+    {
+        EmitStructuredError(res, ex.code.c_str(), ex.what());
     }
     catch (const std::invalid_argument& ex)
     {
@@ -632,6 +645,10 @@ void HandleUserTextDocumentSet(const httplib::Request& req, httplib::Response& r
     catch (const StructuredError& ex)
     {
         EmitStructuredError(res, ex.code.c_str(), ex.message);
+    }
+    catch (const StrictDocError& ex)
+    {
+        EmitStructuredError(res, ex.code.c_str(), ex.what());
     }
     catch (const std::invalid_argument& ex)
     {
@@ -810,6 +827,10 @@ void HandleUserTextObjectDelete(const httplib::Request& req, httplib::Response& 
     {
         EmitStructuredError(res, ex.code.c_str(), ex.message);
     }
+    catch (const StrictDocError& ex)
+    {
+        EmitStructuredError(res, ex.code.c_str(), ex.what());
+    }
     catch (const std::invalid_argument& ex)
     {
         invalidInput(ex.what());
@@ -966,6 +987,10 @@ void HandleUserTextDocumentDelete(const httplib::Request& req, httplib::Response
     {
         EmitStructuredError(res, ex.code.c_str(), ex.message);
     }
+    catch (const StrictDocError& ex)
+    {
+        EmitStructuredError(res, ex.code.c_str(), ex.what());
+    }
     catch (const std::invalid_argument& ex)
     {
         invalidInput(ex.what());
@@ -1007,6 +1032,10 @@ void HandleUserTextDocumentGet(const httplib::Request& req, httplib::Response& r
     catch (const StructuredError& ex)
     {
         EmitStructuredError(res, ex.code.c_str(), ex.message);
+    }
+    catch (const StrictDocError& ex)
+    {
+        EmitStructuredError(res, ex.code.c_str(), ex.what());
     }
     catch (const std::exception& ex)
     {

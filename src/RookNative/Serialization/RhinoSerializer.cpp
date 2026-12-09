@@ -83,6 +83,14 @@ nlohmann::json SerializeObject(const ObjectSnapshot& obj)
         j["blockDefinitionId"] = obj.blockDefinitionId;
     }
 
+    if (obj.userStrings.has_value())
+    {
+        nlohmann::json us = nlohmann::json::object();
+        for (const auto& kv : *obj.userStrings)
+            us[kv.first] = kv.second;
+        j["userStrings"] = std::move(us);
+    }
+
     return j;
 }
 
@@ -326,7 +334,7 @@ nlohmann::json SerializeLayer(const LayerSnapshot& layer)
 
 nlohmann::json SerializeDocument(const DocumentSnapshot& doc)
 {
-    return {
+    nlohmann::json j = {
         {"documentSerialNumber", doc.documentSerialNumber},
         {"name", doc.name},
         {"path", doc.path},
@@ -339,6 +347,9 @@ nlohmann::json SerializeDocument(const DocumentSnapshot& doc)
         {"activeLayer", doc.activeLayer},
         {"modified", doc.modified}
     };
+    if (!doc.hostGenerationId.empty())
+        j["hostGenerationId"] = doc.hostGenerationId;
+    return j;
 }
 
 } // namespace Serializer

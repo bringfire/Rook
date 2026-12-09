@@ -66,10 +66,13 @@ void HandleDelete(const httplib::Request& req, httplib::Response& res)
         includeHidden = body["includeHidden"].get<bool>();
     }
 
+    const StrictDocRequest strictReq = ParseStrictDocRequest(req, &body);
+    const std::string liveGenId = CRookServer::Instance().HostGenerationId();
+
     auto future = CMainThreadDispatcher::Instance().Dispatch(
-        [docSn, includeHidden, ids = std::move(ids)]() -> WriteResult
+        [strictReq, liveGenId, includeHidden, ids = std::move(ids)]() -> WriteResult
     {
-        CRhinoDoc* pDoc = ResolveDoc(docSn);
+        CRhinoDoc* pDoc = ResolveDocStrict(strictReq, liveGenId);
         UndoScope undo(pDoc, L"Delete Objects");
 
         int deletedCount = 0;
@@ -186,6 +189,13 @@ void HandleDelete(const httplib::Request& req, httplib::Response& res)
         else
             CRookServer::SendErrorData(res, result.data);
     }
+    catch (const StrictDocError& ex)
+    {
+        CRookServer::SendErrorData(res, {
+            {"errorCode", ex.code},
+            {"error", ex.what()},
+        });
+    }
     catch (const std::exception& ex)
     {
         CRookServer::SendError(res, ex.what());
@@ -294,6 +304,13 @@ void HandleTransform(const httplib::Request& req, httplib::Response& res)
         else
             CRookServer::SendErrorData(res, result.data);
     }
+    catch (const StrictDocError& ex)
+    {
+        CRookServer::SendErrorData(res, {
+            {"errorCode", ex.code},
+            {"error", ex.what()},
+        });
+    }
     catch (const std::exception& ex)
     {
         CRookServer::SendError(res, ex.what());
@@ -372,6 +389,13 @@ void HandleCopy(const httplib::Request& req, httplib::Response& res)
         else
             CRookServer::SendError(res, "No objects copied");
     }
+    catch (const StrictDocError& ex)
+    {
+        CRookServer::SendErrorData(res, {
+            {"errorCode", ex.code},
+            {"error", ex.what()},
+        });
+    }
     catch (const std::exception& ex)
     {
         CRookServer::SendError(res, ex.what());
@@ -412,6 +436,13 @@ void HandleUndo(const httplib::Request& req, httplib::Response& res)
         else
             CRookServer::SendError(res, result.data.get<std::string>());
     }
+    catch (const StrictDocError& ex)
+    {
+        CRookServer::SendErrorData(res, {
+            {"errorCode", ex.code},
+            {"error", ex.what()},
+        });
+    }
     catch (const std::exception& ex)
     {
         CRookServer::SendError(res, ex.what());
@@ -451,6 +482,13 @@ void HandleRedo(const httplib::Request& req, httplib::Response& res)
             CRookServer::SendSuccess(res, result.data);
         else
             CRookServer::SendError(res, result.data.get<std::string>());
+    }
+    catch (const StrictDocError& ex)
+    {
+        CRookServer::SendErrorData(res, {
+            {"errorCode", ex.code},
+            {"error", ex.what()},
+        });
     }
     catch (const std::exception& ex)
     {
