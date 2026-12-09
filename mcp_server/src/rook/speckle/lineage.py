@@ -256,17 +256,45 @@ async def inspect_lineage(
     marker_matches = [
         v for v in versions if _exact_marker_present(v.get("message"), valid_op)
     ]
+    if len(marker_matches) > 1:
+        return {
+            "operationId": valid_op,
+            "principalKey": storage.principal_key,
+            "authorizationState": "verified_online",
+            "reconciliationState": "ambiguous_remote_markers",
+            "scanTruncated": scan_truncated,
+            "stale": "unknown",
+            "staleReason": "ambiguous_remote_markers",
+            "remoteMatchedVersion": None,
+            "sidecar": sidecar,
+            "ledgerSummary": {"state": ledger.get("state")} if ledger else None,
+        }
+
     remote_match = marker_matches[0] if len(marker_matches) == 1 else None
 
     if sidecar is not None:
         recorded_ver = (sidecar.get("speckle") or {}).get("versionId")
         head_ver = versions[0].get("id") if versions else None
-        recorded_found = bool(
-            recorded_ver and any(v.get("id") == recorded_ver for v in versions)
+        recorded_obj = (
+            next((v for v in versions if v.get("id") == recorded_ver), None)
+            if recorded_ver
+            else None
         )
-        marker_found = len(marker_matches) > 0
 
-        if not recorded_ver or (not recorded_found and not marker_found):
+        if remote_match is not None and recorded_ver and remote_match.get("id") != recorded_ver:
+            return {
+                "operationId": valid_op,
+                "principalKey": storage.principal_key,
+                "authorizationState": "verified_online",
+                "reconciliationState": "conflicting_remote_evidence",
+                "scanTruncated": scan_truncated,
+                "stale": "unknown",
+                "staleReason": "sidecar_marker_version_mismatch",
+                "remoteMatchedVersion": remote_match,
+                "sidecar": sidecar,
+            }
+
+        if not recorded_ver or recorded_obj is None:
             return {
                 "operationId": valid_op,
                 "principalKey": storage.principal_key,
@@ -280,6 +308,19 @@ async def inspect_lineage(
                     "remote_scan_truncated" if scan_truncated else "remote_version_not_found"
                 ),
                 "remoteMatchedVersion": remote_match,
+                "sidecar": sidecar,
+            }
+
+        if not _exact_marker_present(recorded_obj.get("message"), valid_op):
+            return {
+                "operationId": valid_op,
+                "principalKey": storage.principal_key,
+                "authorizationState": "verified_online",
+                "reconciliationState": "marker_missing_on_recorded_version",
+                "scanTruncated": scan_truncated,
+                "stale": "unknown",
+                "staleReason": "marker_missing_on_recorded_version",
+                "remoteMatchedVersion": None,
                 "sidecar": sidecar,
             }
 
@@ -301,7 +342,7 @@ async def inspect_lineage(
             "scanTruncated": scan_truncated,
             "stale": is_stale,
             "staleReason": stale_reason,
-            "remoteMatchedVersion": remote_match,
+            "remoteMatchedVersion": recorded_obj,
             "sidecar": sidecar,
         }
 
@@ -317,19 +358,6 @@ async def inspect_lineage(
             "remoteMatchedVersion": remote_match,
             "sidecar": None,
             "ledgerSummary": {"state": ledger.get("state")} if ledger else None,
-        }
-
-    if len(marker_matches) > 1:
-        return {
-            "operationId": valid_op,
-            "principalKey": storage.principal_key,
-            "authorizationState": "verified_online",
-            "reconciliationState": "ambiguous_remote_markers",
-            "scanTruncated": scan_truncated,
-            "stale": "unknown",
-            "staleReason": "ambiguous_remote_markers",
-            "remoteMatchedVersion": None,
-            "sidecar": None,
         }
 
     if ledger is not None:

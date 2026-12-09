@@ -136,7 +136,6 @@ def diff_element_sets(
         target_idx.pop(amb_id, None)
 
     ambiguous = bool(base_missing or target_missing or ambiguous_ids)
-    incomplete = bool(base_truncated or target_truncated)
     truncated_sides = [
         side
         for side, flag in (("base", base_truncated), ("target", target_truncated))
@@ -156,6 +155,8 @@ def diff_element_sets(
     for app_id in sorted(set(base_idx) - set(target_idx)):
         removed.append(_format_element_ref(base_idx[app_id]))
 
+    geometry_compared_count = 0
+    geometry_unavailable_count = 0
     for app_id in sorted(set(base_idx) & set(target_idx)):
         b = base_idx[app_id]
         t = target_idx[app_id]
@@ -167,12 +168,17 @@ def diff_element_sets(
             if bv != tv:
                 prop_deltas[k] = {"base": bv, "target": tv}
 
+        b_cid = str(b.get("legacyObjectId") or "").strip()
+        t_cid = str(t.get("legacyObjectId") or "").strip()
+        content_id_changed = bool(b_cid and t_cid and b_cid != t_cid)
+
         bb = _extract_bounds_meters(b, base_units)
         tb = _extract_bounds_meters(t, target_units)
         displacement_m: float | None = None
         bounds_changed = False
         bounds_delta: dict[str, float] | None = None
         if bb is not None and tb is not None:
+            geometry_compared_count += 1
             bc = (0.5 * (bb[0] + bb[3]), 0.5 * (bb[1] + bb[4]), 0.5 * (bb[2] + bb[5]))
             tc = (0.5 * (tb[0] + tb[3]), 0.5 * (tb[1] + tb[4]), 0.5 * (tb[2] + tb[5]))
             dist = math.sqrt(
@@ -186,8 +192,10 @@ def diff_element_sets(
                 bounds_delta = dict(
                     zip(("minX", "minY", "minZ", "maxX", "maxY", "maxZ"), deltas)
                 )
+        else:
+            geometry_unavailable_count += 1
 
-        if prop_deltas or displacement_m is not None or bounds_changed:
+        if prop_deltas or content_id_changed or displacement_m is not None or bounds_changed:
             entry: dict[str, Any] = {
                 "applicationId": app_id,
                 "baseRef": _format_element_ref(b),
@@ -195,16 +203,37 @@ def diff_element_sets(
                 "propertyDeltas": prop_deltas,
                 "boundsChanged": bounds_changed,
             }
+            if content_id_changed:
+                entry["contentIdChanged"] = True
             if displacement_m is not None:
                 entry["centroidDisplacementMeters"] = displacement_m
             if bounds_delta is not None:
                 entry["boundsDeltaMeters"] = bounds_delta
             modified.append(entry)
 
+    if geometry_unavailable_count == 0:
+        geometry_state = "complete"
+    elif geometry_compared_count > 0:
+        geometry_state = "partial"
+    else:
+        geometry_state = "unavailable"
+
+    incompleteness_reasons: list[str] = []
+    if base_truncated:
+        incompleteness_reasons.append("truncated_base")
+    if target_truncated:
+        incompleteness_reasons.append("truncated_target")
+    if geometry_unavailable_count > 0:
+        incompleteness_reasons.append("geometry_not_compared")
+
+    incomplete = bool(incompleteness_reasons)
+
     return {
         "ambiguous": ambiguous,
         "incomplete": incomplete,
         "definitive": not ambiguous and not incomplete,
+        "incompletenessReasons": incompleteness_reasons,
+        "geometryComparisonState": geometry_state,
         "truncatedSides": truncated_sides,
         "crossModel": cross_model,
         "ambiguityDetails": {

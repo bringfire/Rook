@@ -25,6 +25,7 @@ from rook.speckle.principals import (
     normalize_origin,
     record_revocation,
 )
+from rook.speckle.reader import load_cached_bundle_manifest
 
 
 def test_validate_operation_id_grammar() -> None:
@@ -109,6 +110,14 @@ def test_normalize_origin_enforces_https_and_strips_default_ports() -> None:
         == "http://localhost:3000"
     )
     with pytest.raises(OriginError):
+        normalize_origin(
+            "http://localhost:3000/",
+            env={
+                "ROOK_SPECKLE_ALLOW_INSECURE_HTTP": "1",
+                "ROOK_MCP_TARGET_MODE": "panel_locked",
+            },
+        )
+    with pytest.raises(OriginError):
         normalize_origin("https://user:pass@app.speckle.systems")
     with pytest.raises(OriginError):
         normalize_origin("https://app.speckle.systems/extra/path")
@@ -135,3 +144,43 @@ def test_principal_isolation_and_revocation_tombstones(tmp_path: Path) -> None:
 
     assert clear_revocation(s_a, project_id="proj-1") is True
     assert get_revocation(s_a, project_id="proj-1") is None
+
+
+def test_ancestor_junction_rejected_by_manifest_and_clear_revocation(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.json").write_text('{"secret": true}', encoding="utf-8")
+
+    storage = PrincipalStorage.for_principal(
+        canonical_origin="https://app.speckle.systems",
+        user_id="uid-junc",
+        data_root=tmp_path,
+    )
+    storage.speckle_root.mkdir(parents=True, exist_ok=True)
+    cache_junc = storage.cache_dir
+    cache_junc.parent.mkdir(parents=True, exist_ok=True)
+    proc = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(cache_junc), str(outside)],
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        pytest.skip(f"mklink /J unavailable: {proc.stderr}")
+
+    with pytest.raises(SpecklePathError):
+        load_cached_bundle_manifest(
+            storage, project_id="p1", model_id="m1", version_id="v1"
+        )
+
+    # clear_revocation refuses non-regular/junction tombstone or revoked_dir junction
+    rev_dir = storage.revoked_dir
+    rev_dir.parent.mkdir(parents=True, exist_ok=True)
+    proc2 = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(rev_dir), str(outside)],
+        capture_output=True,
+        text=True,
+    )
+    if proc2.returncode == 0:
+        with pytest.raises(SpecklePathError):
+            clear_revocation(storage)
+        assert (outside / "secret.json").exists()

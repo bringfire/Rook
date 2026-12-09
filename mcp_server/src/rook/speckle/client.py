@@ -26,32 +26,56 @@ from .principals import (
 
 DEFAULT_MAX_ARTIFACT_BYTES = 256 * 1024 * 1024  # 256 MiB per downloaded artifact shard
 
-_AUTH_GQL_CODES = frozenset(
-    {
-        "UNAUTHENTICATED",
-        "FORBIDDEN",
-        "UNAUTHORIZED",
-        "STREAM_INVALID_ACCESS_ERROR",
-    }
-)
+_TOKEN_AUTH_GQL_CODES = frozenset({"UNAUTHENTICATED", "UNAUTHORIZED_ACCESS_ERROR"})
+_RESOURCE_AUTH_GQL_CODES = frozenset({"FORBIDDEN", "UNAUTHORIZED", "STREAM_INVALID_ACCESS_ERROR"})
+_SAFE_GQL_CODE_RE = re.compile(r"^[A-Z0-9_]{1,64}$")
+
 _URL_QUERY_RE = re.compile(r"(https?://[^\s?\"'<>]+)\?[^\s\"'<>]+")
+_REL_QUERY_RE = re.compile(r"(?P<prefix>(?:^|[\s:'\"=]))(?P<path>/[^\s?\"'<>()\[\]]*)\?[^\s\"'<>()\[\]]+")
+_BEARER_RE = re.compile(r"(?i)(Bearer\s+)[A-Za-z0-9._~+/=-]+")
+_SENSITIVE_HEADER_NAMES = frozenset({"authorization", "proxy-authorization", "cookie", "set-cookie"})
+
+
+def _redact_log_text(text: str) -> str:
+    redacted = _URL_QUERY_RE.sub(r"\1?<redacted>", text)
+    redacted = _REL_QUERY_RE.sub(r"\g<prefix>\g<path>?<redacted>", redacted)
+    redacted = _BEARER_RE.sub(r"\1<redacted>", redacted)
+    return redacted
 
 
 class _PresignedUrlRedactingFilter(logging.Filter):
-    """Strip query strings from logged URLs so presigned signatures never appear in logs."""
+    """Strip query strings, relative signed targets, and bearer tokens from HTTP logs."""
 
-    @staticmethod
-    def _redact_value(value: Any) -> Any:
+    @classmethod
+    def _redact_value(cls, value: Any) -> Any:
         if isinstance(value, str):
-            return _URL_QUERY_RE.sub(r"\1?<redacted>", value) if "?" in value else value
-        if isinstance(value, httpx.URL) or type(value).__module__.startswith(("httpx", "httpcore")):
-            text = str(value)
-            return _URL_QUERY_RE.sub(r"\1?<redacted>", text) if "?" in text else value
+            return _redact_log_text(value)
+        if isinstance(value, bytes):
+            return _redact_log_text(value.decode("latin-1")).encode("latin-1")
+        if isinstance(value, httpx.URL):
+            return sanitize_url_for_log(str(value))
+        if type(value).__module__.startswith(("httpx", "httpcore")):
+            return _redact_log_text(repr(value))
+        if isinstance(value, tuple):
+            if len(value) == 2:
+                h_name, h_val = value
+                name_norm = (
+                    h_name.decode("latin-1").strip().lower()
+                    if isinstance(h_name, bytes)
+                    else (h_name.strip().lower() if isinstance(h_name, str) else "")
+                )
+                if name_norm in _SENSITIVE_HEADER_NAMES:
+                    return (h_name, b"<redacted>" if isinstance(h_val, bytes) else "<redacted>")
+            return tuple(cls._redact_value(item) for item in value)
+        if isinstance(value, list):
+            return [cls._redact_value(item) for item in value]
+        if isinstance(value, dict):
+            return {k: cls._redact_value(v) for k, v in value.items()}
         return value
 
     def filter(self, record: logging.LogRecord) -> bool:
-        if isinstance(record.msg, str) and "?" in record.msg:
-            record.msg = _URL_QUERY_RE.sub(r"\1?<redacted>", record.msg)
+        if isinstance(record.msg, str):
+            record.msg = _redact_log_text(record.msg)
         if record.args:
             if isinstance(record.args, tuple):
                 record.args = tuple(self._redact_value(a) for a in record.args)
@@ -169,16 +193,32 @@ class SpeckleClient:
             )
 
     @staticmethod
-    def _is_auth_graphql_error(error: Any) -> bool:
+    def _sanitize_gql_code(raw_code: Any, *, default: str = "GRAPHQL_ERROR") -> str:
+        text = str(raw_code or "").strip().upper()
+        if _SAFE_GQL_CODE_RE.fullmatch(text):
+            return text
+        return default
+
+    @classmethod
+    def _classify_auth_graphql_error(cls, error: Any) -> tuple[int, str] | None:
         if not isinstance(error, Mapping):
-            return False
+            return None
         ext = error.get("extensions")
         if isinstance(ext, Mapping):
-            code = str(ext.get("code") or "").strip().upper()
-            if code in _AUTH_GQL_CODES:
-                return True
+            code = cls._sanitize_gql_code(ext.get("code"), default="")
+            if code in _TOKEN_AUTH_GQL_CODES:
+                return 401, code
+            if code in _RESOURCE_AUTH_GQL_CODES:
+                return 403, code
+            ext_status = ext.get("statusCode")
+            if ext_status in (401, 403):
+                return int(ext_status), code or ("UNAUTHENTICATED" if ext_status == 401 else "FORBIDDEN")
         msg = str(error.get("message") or "").lower()
-        return any(tok in msg for tok in ("unauthorized", "forbidden", "not authorized", "access denied"))
+        if any(tok in msg for tok in ("unauthenticated", "invalid token", "token expired")):
+            return 401, "UNAUTHENTICATED"
+        if any(tok in msg for tok in ("unauthorized", "forbidden", "not authorized", "access denied")):
+            return 403, "FORBIDDEN"
+        return None
 
     async def graphql(
         self,
@@ -237,12 +277,30 @@ class SpeckleClient:
         payload = response.json()
         errors = payload.get("errors")
         if errors:
-            if any(self._is_auth_graphql_error(e) for e in errors):
-                msg = "; ".join(str(e.get("message", e)) for e in errors)
-                self._record_auth_failure(project_id=project_id, status_code=403, reason=msg)
-                raise SpeckleClientError("unauthorized", msg, status_code=403)
-            msg = "; ".join(str(e.get("message", e)) for e in errors)
-            raise SpeckleClientError("network_error", f"GraphQL error: {msg}")
+            auth_hits = [hit for hit in (self._classify_auth_graphql_error(e) for e in errors) if hit is not None]
+            if auth_hits:
+                status = 401 if any(code_status == 401 for code_status, _ in auth_hits) else 403
+                safe_code = next(
+                    (c for s, c in auth_hits if s == status),
+                    auth_hits[0][1],
+                )
+                self._record_auth_failure(
+                    project_id=None if status == 401 else project_id,
+                    status_code=status,
+                    reason=f"graphql_auth_error:{safe_code}",
+                )
+                raise SpeckleClientError(
+                    "unauthorized",
+                    f"Speckle API denied access ({safe_code})",
+                    status_code=status,
+                )
+            first_err = errors[0] if isinstance(errors[0], Mapping) else {}
+            ext = first_err.get("extensions") if isinstance(first_err, Mapping) else None
+            safe_code = self._sanitize_gql_code(
+                ext.get("code") if isinstance(ext, Mapping) else None,
+                default="GRAPHQL_ERROR",
+            )
+            raise SpeckleClientError("network_error", f"Speckle GraphQL error ({safe_code})")
         data = payload.get("data")
         if not isinstance(data, dict):
             raise SpeckleClientError("network_error", "GraphQL response missing data object")
@@ -283,10 +341,11 @@ class SpeckleClient:
         limit: int = 50,
     ) -> list[dict[str, Any]]:
         gql = """
-        query ($projectId: String!, $limit: Int!, $filter: ProjectModelsFilter) {
+        query ($projectId: String!, $limit: Int!, $cursor: String, $filter: ProjectModelsFilter) {
           project(id: $projectId) {
             id
-            models(limit: $limit, filter: $filter) {
+            models(limit: $limit, cursor: $cursor, filter: $filter) {
+              cursor
               items {
                 id
                 name
@@ -301,17 +360,33 @@ class SpeckleClient:
         }
         """
         filt = {"search": prefix} if prefix else None
-        data = await self.graphql(
-            gql, {"projectId": project_id, "limit": limit, "filter": filt}, project_id=project_id
-        )
-        proj = data.get("project")
-        if not isinstance(proj, dict):
-            raise SpeckleClientError("unauthorized", f"Project {project_id!r} not accessible", status_code=404)
-        self._clear_auth_revocation(project_id=project_id)
-        items = (proj.get("models") or {}).get("items") or []
-        if prefix:
-            items = [m for m in items if str(m.get("name", "")).startswith(prefix)]
-        return list(items)
+        collected: list[dict[str, Any]] = []
+        cursor: str | None = None
+        max_pages = 4 if prefix else 1
+        for _ in range(max_pages):
+            data = await self.graphql(
+                gql,
+                {"projectId": project_id, "limit": limit, "cursor": cursor, "filter": filt},
+                project_id=project_id,
+            )
+            proj = data.get("project")
+            if not isinstance(proj, dict):
+                raise SpeckleClientError("unauthorized", f"Project {project_id!r} not accessible", status_code=404)
+            self._clear_auth_revocation(project_id=project_id)
+            models_conn = proj.get("models") or {}
+            raw_items = list(models_conn.get("items") or [])
+            if prefix:
+                collected.extend(m for m in raw_items if str(m.get("name", "")).startswith(prefix))
+                if len(collected) >= limit:
+                    break
+            else:
+                collected.extend(raw_items)
+                break
+            next_cursor = models_conn.get("cursor")
+            if not next_cursor or not raw_items:
+                break
+            cursor = str(next_cursor)
+        return collected[:limit]
 
     async def list_versions_paginated(
         self,
@@ -444,8 +519,8 @@ class SpeckleClient:
             )
         if response.status_code == 404:
             raise SpeckleClientError(
-                "unauthorized",
-                "Artifact listing returned 404 (unauthorized or bundle missing)",
+                "bundle_not_found",
+                "Artifact listing returned 404 (bundle artifacts not found for this version)",
                 status_code=404,
             )
         if response.status_code >= 400:

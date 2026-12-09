@@ -12,6 +12,9 @@ from urllib.parse import urlsplit
 
 from .paths import (
     SpecklePathError,
+    _lstat_exists,
+    assert_contained_path,
+    assert_contained_regular_file,
     atomic_write_json,
     ensure_contained_dir,
     get_speckle_data_root,
@@ -56,7 +59,12 @@ def normalize_origin(
     if scheme == "http":
         if allow_insecure_http is None:
             env_map = env if env is not None else os.environ
-            allow_insecure_http = env_map.get("ROOK_SPECKLE_ALLOW_INSECURE_HTTP", "").strip() == "1"
+            panel_locked = env_map.get("ROOK_MCP_TARGET_MODE", "").strip().lower() == "panel_locked"
+            allow_insecure_http = (
+                False
+                if panel_locked
+                else env_map.get("ROOK_SPECKLE_ALLOW_INSECURE_HTTP", "").strip() == "1"
+            )
         if not allow_insecure_http or hostname not in _LOOPBACK_HOSTS:
             raise OriginError(
                 "Plain HTTP requires ROOK_SPECKLE_ALLOW_INSECURE_HTTP=1 and a loopback host"
@@ -183,23 +191,26 @@ def get_revocation(
     if project_id:
         candidates.append(_revocation_file(storage, project_id))
     for path in candidates:
-        if path.exists():
-            try:
-                return read_json_file(path, storage.speckle_root)
-            except (SpecklePathError, OSError, ValueError):
-                # Fail closed on unreadable/tampered tombstone
-                return {
-                    "principalKey": storage.principal_key,
-                    "projectId": project_id,
-                    "reason": "unreadable_revocation_tombstone",
-                }
+        try:
+            canon = assert_contained_path(path, storage.speckle_root)
+            if _lstat_exists(path):
+                return read_json_file(canon, storage.speckle_root)
+        except (SpecklePathError, OSError, ValueError):
+            # Fail closed on unreadable/tampered/symlinked tombstone
+            return {
+                "principalKey": storage.principal_key,
+                "projectId": project_id,
+                "reason": "unreadable_revocation_tombstone",
+            }
     return None
 
 
 def clear_revocation(storage: PrincipalStorage, *, project_id: str | None = None) -> bool:
-    """Remove a revocation tombstone after a fresh authenticated check succeeds."""
+    """Remove a revocation tombstone after validating containment inside storage.speckle_root."""
     path = _revocation_file(storage, project_id)
-    if path.exists():
-        path.unlink()
+    assert_contained_path(path, storage.speckle_root)
+    if _lstat_exists(path):
+        canon = assert_contained_regular_file(path, storage.speckle_root)
+        canon.unlink()
         return True
     return False

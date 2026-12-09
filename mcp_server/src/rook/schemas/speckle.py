@@ -73,7 +73,15 @@ SPECKLE_TOOLS: tuple[Tool, ...] = (
                     "type": "boolean",
                     "default": True,
                     "description": "Include non-fatal account store diagnostic warnings.",
-                }
+                },
+                "probe_env": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": (
+                        "Probe activeUser online to resolve userId and principalKey for env-token "
+                        "accounts (set false for offline-only account inspection)."
+                    ),
+                },
             },
             "additionalProperties": False,
         },

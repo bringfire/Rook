@@ -61,6 +61,10 @@ def _minimal_bundle_files() -> dict[str, bytes]:
             "CREATE TABLE t (rel INTEGER, name VARCHAR, src_ns VARCHAR, dst_ns VARCHAR); "
             "INSERT INTO t VALUES (1, 'IN_MODEL', 'object', 'node')"
         ),
+        "v1.envelope.node_kinds.parquet": _parquet_bytes(
+            "CREATE TABLE t (kind INTEGER, name VARCHAR); "
+            "INSERT INTO t VALUES (1, 'Model')"
+        ),
         "v1.envelope.meta.parquet": _parquet_bytes(
             "CREATE TABLE t (schema_version VARCHAR, produced_by VARCHAR); "
             "INSERT INTO t VALUES ('1.5.0', 'test')"
@@ -269,5 +273,202 @@ async def test_streaming_download_aborts_when_exceeding_byte_limit(tmp_path: Pat
         assert exc.value.code == "download_limit_exceeded"
         assert "secretSig" not in exc.value.message
         assert not (bundle_dir / "big.parquet").exists()
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_token_wide_auth_sanitization_httpcore_logs_and_recovery(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    storage = PrincipalStorage.for_principal(
+        canonical_origin="https://app.speckle.systems",
+        user_id="uid-1",
+        data_root=tmp_path,
+    )
+    bundle_files = _minimal_bundle_files()
+    model_pages = 0
+
+    def api_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal model_pages
+        if request.url.path == "/api/v2/projects/p404/models/m1/versions/v1/artifacts":
+            return httpx.Response(404)
+        if request.url.path == "/api/v2/projects/p1/models/m1/versions/v1/artifacts":
+            return httpx.Response(
+                200,
+                json={"files": [{"name": n, "url": f"https://cdn.example.test/{n}?X-Amz-Signature=s1"} for n in bundle_files]},
+            )
+        body = json.loads(request.content.decode("utf-8"))
+        q = body["query"]
+        v = body["variables"]
+        if "models(" in q:
+            if v.get("projectId") == "p_unauth":
+                return httpx.Response(
+                    200,
+                    json={"errors": [{"message": "Secret internal bearer_xyz_leak detail", "extensions": {"code": "UNAUTHORIZED_ACCESS_ERROR"}}]},
+                )
+            model_pages += 1
+            if model_pages == 1:
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": {
+                            "project": {
+                                "id": "p1",
+                                "models": {
+                                    "cursor": "cur-2",
+                                    "items": [{"id": "m0", "name": "sub/rook/match"}],
+                                },
+                            }
+                        }
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "project": {
+                            "id": "p1",
+                            "models": {
+                                "cursor": None,
+                                "items": [{"id": "m1", "name": "rook/exact"}],
+                            },
+                        }
+                    }
+                },
+            )
+        return httpx.Response(404)
+
+    class _ChunkedNoLenStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"X" * 600
+            yield b"Y" * 600
+
+    def artifact_handler(request: httpx.Request) -> httpx.Response:
+        fname = request.url.path.lstrip("/")
+        if fname == "streamed.parquet":
+            return httpx.Response(200, stream=_ChunkedNoLenStream())
+        return httpx.Response(200, content=bundle_files[fname])
+
+    client = SpeckleClient(
+        canonical_origin="https://app.speckle.systems",
+        token="tok-secret-bearer",
+        storage=storage,
+        max_artifact_bytes=1000,
+        api_transport=httpx.MockTransport(api_handler),
+        artifact_transport=httpx.MockTransport(artifact_handler),
+    )
+    try:
+        # 1. httpcore debug logs redact relative Location query + authorization header tuples
+        httpcore_logger = logging.getLogger("httpcore.http11")
+        httpcore_logger.debug(
+            "receive_response_headers.complete return_value=(%d, %r, %r)",
+            302,
+            b"Found",
+            [(b"location", b"/redirect.parquet?X-Amz-Signature=relSig777"), (b"authorization", b"Bearer secretTok999")],
+        )
+        assert "relSig777" not in caplog.text
+        assert "secretTok999" not in caplog.text
+
+        # 2. Paginated list_models(prefix) traverses past substring page 1 to prefix match on page 2
+        mods = await client.list_models(project_id="p1", prefix="rook/")
+        assert [m["id"] for m in mods] == ["m1"]
+        assert model_pages == 2
+
+        # 3. Artifact 404 classifies as bundle_not_found rather than unauthorized
+        with pytest.raises(SpeckleClientError) as exc_404:
+            await client.list_version_artifacts(project_id="p404", model_id="m1", version_id="v1")
+        assert exc_404.value.code == "bundle_not_found"
+
+        # 4. Chunked download without Content-Length aborts cleanly mid-stream
+        bdir = storage.bundle_cache_dir("p_stream", "m1", "v1")
+        with pytest.raises(SpeckleClientError) as exc_stream:
+            await client.download_artifact(
+                presigned_url="https://cdn.example.test/streamed.parquet?sig=hiddenSig",
+                dest_path=bdir / "streamed.parquet",
+                cache_root=bdir,
+            )
+        assert exc_stream.value.code == "download_limit_exceeded"
+        assert "hiddenSig" not in exc_stream.value.message
+
+        # 5. Cache shard corruption triggers automatic redownload via ensure_bundle_cached
+        manifest = await ensure_bundle_cached(
+            client,
+            storage,
+            project_id="p1",
+            model_id="m1",
+            version_id="v1",
+            version_meta={"referencedObject": "bundle.p1.m1.v1"},
+        )
+        assert manifest["bundleSchemaVersion"] == "1.5.0"
+        Path(manifest["shards"][0]["path"]).write_bytes(b"corrupt")
+        redownloaded = await ensure_bundle_cached(
+            client,
+            storage,
+            project_id="p1",
+            model_id="m1",
+            version_id="v1",
+            version_meta={"referencedObject": "bundle.p1.m1.v1"},
+        )
+        assert redownloaded["shards"][0]["bytes"] > 10
+
+        # 6. Token-wide UNAUTHORIZED_ACCESS_ERROR writes principal tombstone blocking OTHER projects & omits raw msg
+        with pytest.raises(SpeckleClientError) as exc_unauth:
+            await client.list_models(project_id="p_unauth")
+        assert exc_unauth.value.status_code == 401
+        assert "bearer_xyz_leak" not in exc_unauth.value.message
+        tomb = get_revocation(storage, project_id="p1")
+        assert tomb is not None
+        assert "bearer_xyz_leak" not in json.dumps(tomb)
+        with pytest.raises(SpeckleClientError) as exc_blocked:
+            load_cached_bundle_manifest(storage, project_id="p1", model_id="m1", version_id="v1")
+        assert exc_blocked.value.code == "unauthorized"
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_unsupported_meta_schema_version_rejected(tmp_path: Path) -> None:
+    storage = PrincipalStorage.for_principal(
+        canonical_origin="https://app.speckle.systems",
+        user_id="uid-v2",
+        data_root=tmp_path,
+    )
+    bundle_files = _minimal_bundle_files()
+    bundle_files["v1.envelope.meta.parquet"] = _parquet_bytes(
+        "CREATE TABLE t (schema_version VARCHAR, produced_by VARCHAR); "
+        "INSERT INTO t VALUES ('2.0.0', 'future')"
+    )
+
+    def api_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/artifacts"):
+            return httpx.Response(
+                200,
+                json={"files": [{"name": n, "url": f"https://cdn.example.test/{n}"} for n in bundle_files]},
+            )
+        return httpx.Response(404)
+
+    def artifact_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=bundle_files[request.url.path.lstrip("/")])
+
+    client = SpeckleClient(
+        canonical_origin="https://app.speckle.systems",
+        token="tok-1",
+        storage=storage,
+        api_transport=httpx.MockTransport(api_handler),
+        artifact_transport=httpx.MockTransport(artifact_handler),
+    )
+    try:
+        with pytest.raises(SpeckleClientError) as exc:
+            await ensure_bundle_cached(
+                client,
+                storage,
+                project_id="p1",
+                model_id="m1",
+                version_id="v1",
+                version_meta={"referencedObject": "bundle.p1.m1.v1"},
+            )
+        assert exc.value.code == "unsupported_format"
     finally:
         await client.aclose()
