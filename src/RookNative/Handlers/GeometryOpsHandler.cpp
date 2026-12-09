@@ -25,47 +25,6 @@ void HandleDelete(const httplib::Request& req, httplib::Response& res)
 {
     const nlohmann::json body = ParseJsonBody(req);
 
-    // Parse IDs on worker thread
-    std::vector<ON_UUID> ids;
-    try
-    {
-        ids = ParseUuids(body, "ids");
-    }
-    catch (const std::invalid_argument& ex)
-    {
-        CRookServer::SendError(res, ex.what());
-        return;
-    }
-
-    if (ids.empty())
-    {
-        CRookServer::SendError(res, "No object IDs provided");
-        return;
-    }
-
-    // `includeHidden` is an opt-in, default false. Without it an object in
-    // hidden mode is refused, as CRhinoDoc::DeleteObject refuses it, and the
-    // response says why. With it, a hidden object named by id is deleted. It
-    // never overrides a lock.
-    //
-    // "Hidden" here is the object's own mode (Hide/Show). An object in normal
-    // mode on a layer that is turned off is not hidden in that sense: Rhino
-    // deletes it by id without any opt-in, and so does this handler.
-    bool includeHidden = false;
-    if (body.contains("includeHidden"))
-    {
-        if (!body["includeHidden"].is_boolean())
-        {
-            nlohmann::json err = {
-                {"errorCode", "invalid_input"},
-                {"errorMessage", "'includeHidden' must be a boolean"},
-            };
-            CRookServer::SendErrorData(res, err);
-            return;
-        }
-        includeHidden = body["includeHidden"].get<bool>();
-    }
-
     auto hasNoNul = [](const std::string& s) -> bool {
         return !s.empty() && s.find('\0') == std::string::npos;
     };
@@ -123,6 +82,53 @@ void HandleDelete(const httplib::Request& req, httplib::Response& res)
         }
         return true;
     };
+
+    if (!body.contains("ids") || !body["ids"].is_array() || body["ids"].empty())
+    {
+        CRookServer::SendError(res, "No object IDs provided");
+        return;
+    }
+
+    std::vector<ON_UUID> ids;
+    ids.reserve(body["ids"].size());
+    for (const auto& entry : body["ids"])
+    {
+        if (!entry.is_string())
+        {
+            CRookServer::SendErrorData(res, {
+                {"errorCode", "invalid_input"},
+                {"errorMessage", "'ids' entries must be UUID strings"},
+            });
+            return;
+        }
+        ON_UUID uid = ON_nil_uuid;
+        if (!parseValidUuidStrict(entry.get<std::string>(), "ids", uid))
+            return;
+        ids.push_back(uid);
+    }
+
+    // `includeHidden` is an opt-in, default false. Without it an object in
+    // hidden mode is refused, as CRhinoDoc::DeleteObject refuses it, and the
+    // response says why. With it, a hidden object named by id is deleted. It
+    // never overrides a lock.
+    //
+    // "Hidden" here is the object's own mode (Hide/Show). An object in normal
+    // mode on a layer that is turned off is not hidden in that sense: Rhino
+    // deletes it by id without any opt-in, and so does this handler.
+    bool includeHidden = false;
+    if (body.contains("includeHidden"))
+    {
+        if (!body["includeHidden"].is_boolean())
+        {
+            nlohmann::json err = {
+                {"errorCode", "invalid_input"},
+                {"errorMessage", "'includeHidden' must be a boolean"},
+            };
+            CRookServer::SendErrorData(res, err);
+            return;
+        }
+        includeHidden = body["includeHidden"].get<bool>();
+    }
     auto parseStringMapStrict = [&](const nlohmann::json& mapNode, const char* fieldName,
                                     std::vector<std::pair<std::string, std::string>>& outPairs) -> bool {
         if (!mapNode.is_object())

@@ -2348,3 +2348,293 @@ async def _pin_new_bridge(doc: _FakeRhinoDoc) -> RhinoCustodyBridge:
     b = RhinoCustodyBridge(doc)
     await b.pin_document()
     return b
+
+
+@pytest.mark.asyncio
+async def test_round5_final_polish_hardening(tmp_path: Path) -> None:
+    import asyncio
+    import duckdb
+
+    from rook.speckle.principals import record_revocation
+    from rook.speckle.query import enrich_parquet_pull_rows
+    from rook.speckle.ref_sync import (
+        _sync_journals_dir,
+        pull_rhino_ref_context,
+        slice_journal_key,
+    )
+
+    userdata_parent = tmp_path / "AppR5"
+    _seed_account(userdata_parent, user_id="uid-1", token="tok-1")
+    data_root = tmp_path / "rook_data"
+    env = {"SPECKLE_USERDATA_PATH": str(userdata_parent)}
+    storage = PrincipalStorage.for_principal(
+        canonical_origin="https://app.speckle.systems", user_id="uid-1", data_root=data_root
+    )
+    storage.ensure_dirs()
+
+    # 1. P1: Legacy `bbox_intersects` runs against transformed bounds (X=10..11, NOT local 0..1)
+    tf_box_tree = {
+        "id": "r-tfb",
+        "speckleType": "Speckle.Core.Models.Collection",
+        "data": {"applicationId": "root", "units": "m"},
+        "children": {
+            "totalCount": 1,
+            "objects": [
+                {
+                    "id": "b-tf",
+                    "speckleType": "Objects.BuiltElements.Wall",
+                    "data": {
+                        "applicationId": "b-tf",
+                        "bbox": {"min": {"x": 0, "y": 0, "z": 0}, "max": {"x": 1, "y": 1, "z": 1}},
+                        "transform": [1, 0, 0, 10, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+                    },
+                }
+            ],
+        },
+    }
+    q_world_hit = query_legacy_objects(
+        tf_box_tree,
+        filters=[{"field": "bbox", "op": "bbox_intersects", "value": {"min": [9.5, -1, -1], "max": [11.5, 2, 2]}}],
+        include_pull_geometry=True,
+    )
+    q_local_miss = query_legacy_objects(
+        tf_box_tree,
+        filters=[{"field": "bbox", "op": "bbox_intersects", "value": {"min": [0, 0, 0], "max": [1, 1, 1]}}],
+        include_pull_geometry=True,
+    )
+    assert len(q_world_hit["rows"]) == 1 and len(q_local_miss["rows"]) == 0
+
+    # 2. P2: Editing replacement `object_id` right after /create readback fails `staging_verification_failed` before deleting old objects
+    rhino_rep = _FakeRhinoDoc(host_gen="hg-rep", doc_sn=71)
+    await handle_speckle_pull_context(
+        {"project_id": "prep", "model_id": "mod-1", "version_id": "v1", "slice_id": "sr"},
+        env=env,
+        data_root=data_root,
+        client_factory=_legacy_version_client(
+            [{"id": "old-r1", "speckleType": "Wall", "data": {"applicationId": "app-r1", "units": "m", "bbox": {"min": {"x": 0, "y": 0, "z": 0}, "max": {"x": 1, "y": 1, "z": 1}}}}],
+            version_id="v1",
+        ),
+        call_rhino_fn=rhino_rep,
+    )
+    orig_old_r1 = next(iter(rhino_rep.objects))
+
+    async def _edit_new_after_create(endpoint: str, method: str = "GET", data: dict[str, Any] | None = None, **kw: Any) -> dict[str, Any]:
+        if endpoint == "/objects" and method == "GET" and len(rhino_rep.objects) > 1:
+            for gid, obj in rhino_rep.objects.items():
+                if gid != orig_old_r1:
+                    obj["userStrings"][TAG_OBJECT_ID] = "tampered-new-oid"
+        return await rhino_rep(endpoint, method, data, **kw)
+
+    r_rep_fail = await handle_speckle_pull_context(
+        {"project_id": "prep", "model_id": "mod-1", "version_id": "v2", "slice_id": "sr"},
+        env=env,
+        data_root=data_root,
+        client_factory=_legacy_version_client(
+            [{"id": "new-r2", "speckleType": "Wall", "data": {"applicationId": "app-r2", "units": "m", "bbox": {"min": {"x": 0, "y": 0, "z": 0}, "max": {"x": 2, "y": 2, "z": 2}}}}],
+            version_id="v2",
+        ),
+        call_rhino_fn=_edit_new_after_create,
+    )
+    assert r_rep_fail["success"] is False and r_rep_fail["data"]["errorCode"] == "staging_verification_failed"
+    assert orig_old_r1 in rhino_rep.objects
+
+    # 3. P2: Parquet `max_rows` counts placed + unplaced together; mixed-unit `nelev` scales m->mm; `_isContainer` prop not skipped
+    bdir5 = storage.bundle_cache_dir("pr5", "mr5", "vr5")
+    bdir5.mkdir(parents=True, exist_ok=True)
+
+    def _pq5(fname: str, ddl: str, rows_data: list[tuple[Any, ...]]) -> str:
+        p = bdir5 / fname
+        c = duckdb.connect(":memory:")
+        c.execute(ddl)
+        if rows_data:
+            c.executemany(f"INSERT INTO t VALUES ({', '.join('?' for _ in rows_data[0])})", rows_data)
+        c.execute(f"COPY t TO '{p.resolve().as_posix()}' (FORMAT PARQUET)")
+        c.close()
+        return fname
+
+    m5 = {
+        "files": {
+            "nodes": _pq5(
+                "nodes.parquet",
+                "CREATE TABLE t (id BIGINT, kind INTEGER, units VARCHAR, name VARCHAR, transform VARCHAR, elevation DOUBLE)",
+                [
+                    (0, 0, "m", "Root", None, None),
+                    (1, 2, "m", "Inst1", "[1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]", 3.0),
+                    (2, 2, "m", "Inst2", "[1,0,0,1, 0,1,0,0, 0,0,1,0, 0,0,0,1]", 3.0),
+                ],
+            ),
+            "node_kinds": _pq5("node_kinds.parquet", "CREATE TABLE t (kind INTEGER, name VARCHAR)", [(0, "root"), (2, "display_instance")]),
+            "relations": _pq5("relations.parquet", "CREATE TABLE t (rel INTEGER, src INTEGER, dst INTEGER)", [(7, 0, 1), (7, 0, 2)]),
+            "rel_types": _pq5("rel_types.parquet", "CREATE TABLE t (rel INTEGER, name VARCHAR)", [(7, "DISPLAY_INSTANCE")]),
+        }
+    }
+    placed_lvl = {"bundleRowId": 0, "applicationId": "lvl-mm", "units": "mm", "_isContainer": True, "minX": 0, "minY": 0, "maxX": 1000, "maxY": 1000}
+    unplaced_obj = {"bundleRowId": 99, "applicationId": "unplaced", "units": "m", "minX": 0, "minY": 0, "minZ": 0, "maxX": 1, "maxY": 1, "maxZ": 1}
+    with pytest.raises(SpeckleClientError) as exc_max_combo:
+        enrich_parquet_pull_rows(m5, bundle_dir=bdir5, rows=[placed_lvl, unplaced_obj], max_rows=2)
+    assert exc_max_combo.value.code == "incomplete_slice_manifest"
+
+    enr_lvl = enrich_parquet_pull_rows(m5, bundle_dir=bdir5, rows=[placed_lvl], max_rows=10)
+    assert len(enr_lvl) == 2
+    specs_lvl = build_lightweight_create_specs(
+        enr_lvl,
+        storage=storage,
+        project_id="pr5",
+        model_id="mr5",
+        version_id="vr5",
+        slice_id="sr5",
+        generation_id="gr5",
+        layer_id="lr5",
+        doc_units="Meters",
+        truncated=False,
+    )
+    assert len(specs_lvl) == 2 and specs_lvl[0]["points"][0][2] == 3.0
+
+    # 4. P2: CancelledError raised inside set_layer_lock(locked=False) still restores locked=True
+    class _CancelUnlockDoc(_FakeRhinoDoc):
+        async def __call__(self, endpoint: str, method: str = "GET", data: dict[str, Any] | None = None, **kw: Any) -> dict[str, Any]:
+            if endpoint == "/layers/lock" and method == "POST" and not (data or {}).get("locked"):
+                await super().__call__(endpoint, method, data, **kw)
+                raise asyncio.CancelledError("post-unlock-cancel")
+            return await super().__call__(endpoint, method, data, **kw)
+
+    cancel_u_doc = _CancelUnlockDoc(host_gen="hg-cu", doc_sn=72)
+    b_cu = await _pin_new_bridge(cancel_u_doc)
+    await pull_rhino_ref_context(
+        storage=storage,
+        project_id="pcu",
+        model_id="mod-1",
+        version_id="v1",
+        slice_id="scu",
+        elements=[{"applicationId": "cu1", "units": "m", "minX": 0, "minY": 0, "minZ": 0, "maxX": 1, "maxY": 1, "maxZ": 1}],
+        truncated=False,
+        authorization_state="verified_online",
+        bridge=b_cu,
+        lock_layer=True,
+    )
+    cu_lid = next(iter(cancel_u_doc.objects.values()))["layerId"]
+    assert cancel_u_doc.layers[cu_lid]["locked"] is True
+    with pytest.raises(asyncio.CancelledError):
+        await pull_rhino_ref_context(
+            storage=storage,
+            project_id="pcu",
+            model_id="mod-1",
+            version_id="v2",
+            slice_id="scu",
+            elements=[{"applicationId": "cu2", "units": "m", "minX": 0, "minY": 0, "minZ": 0, "maxX": 2, "maxY": 2, "maxZ": 2}],
+            truncated=False,
+            authorization_state="verified_online",
+            bridge=b_cu,
+        )
+    assert cancel_u_doc.layers[cu_lid]["locked"] is True
+
+    # 5. P2: Offline pull with incompatible flags OR revoked project fails BEFORE running pending recovery
+    rhino_rev = _FakeRhinoDoc(host_gen="hg-rev", doc_sn=75)
+    await handle_speckle_pull_context(
+        {"project_id": "prev", "model_id": "mod-1", "version_id": "v1", "slice_id": "srev"},
+        env=env,
+        data_root=data_root,
+        client_factory=_legacy_version_client(
+            [{"id": "o-rev", "speckleType": "Wall", "data": {"applicationId": "a-rev", "units": "m", "bbox": {"min": {"x": 0, "y": 0, "z": 0}, "max": {"x": 1, "y": 1, "z": 1}}}}],
+            version_id="v1",
+        ),
+        call_rhino_fn=rhino_rev,
+    )
+    rev_gid = next(iter(rhino_rev.objects))
+    rev_lid = rhino_rev.objects[rev_gid]["layerId"]
+    b_rev = await _pin_new_bridge(rhino_rev)
+    jrev_path = _sync_journals_dir(storage) / f"{slice_journal_key(storage, project_id='prev', model_id='mod-1', local_doc_id=b_rev.custody.local_doc_id, slice_id='srev')}.json"
+    atomic_write_json(
+        jrev_path,
+        {
+            "principalKey": storage.principal_key,
+            "canonicalOrigin": storage.canonical_origin,
+            "projectId": "prev",
+            "modelId": "mod-1",
+            "versionId": "v-clear",
+            "hostGenerationId": b_rev.custody.host_generation_id,
+            "documentSerialNumber": b_rev.custody.document_serial_number,
+            "localDocId": b_rev.custody.local_doc_id,
+            "sliceId": "srev",
+            "ownedLayerId": rev_lid,
+            "priorLockState": True,
+            "targetLockState": True,
+            "oldGenerationId": rhino_rev.objects[rev_gid]["userStrings"][TAG_GENERATION_ID],
+            "expectedOldApplicationIds": ["a-rev"],
+            "newGenerationId": "gen-rev-empty",
+            "expectedCount": 0,
+            "expectedNewApplicationIds": [],
+            "verifiedClear": True,
+            "phase": "cutover_started",
+        },
+        storage.speckle_root,
+    )
+    res_bad_flags = await handle_speckle_pull_context(
+        {"project_id": "prev", "model_id": "mod-1", "version_id": "v2", "slice_id": "srev", "offline_only": True, "require_online_auth": True},
+        env=env,
+        data_root=data_root,
+        call_rhino_fn=rhino_rev,
+    )
+    assert res_bad_flags["success"] is False and res_bad_flags["data"]["errorCode"] == "unauthorized"
+    assert rev_gid in rhino_rev.objects  # Recovery did NOT mutate Rhino!
+
+    record_revocation(storage, project_id="prev", status_code=403, reason="test_revoked")
+    res_revoked = await handle_speckle_pull_context(
+        {"project_id": "prev", "model_id": "mod-1", "version_id": "v2", "slice_id": "srev", "offline_only": True},
+        env=env,
+        data_root=data_root,
+        call_rhino_fn=rhino_rev,
+    )
+    assert res_revoked["success"] is False and res_revoked["data"]["errorCode"] == "unauthorized"
+    assert rev_gid in rhino_rev.objects
+
+    # 6. P3: Save As A.3dm -> B.3dm retry of interrupted verifiedClear empty pull succeeds cleanly
+    rhino_ab_vc = _FakeRhinoDoc(host_gen="hg-abvc", doc_sn=80)
+    rhino_ab_vc.path = "C:/models/A.3dm"
+    await handle_speckle_pull_context(
+        {"project_id": "pabvc", "model_id": "mod-1", "version_id": "v1", "slice_id": "savc"},
+        env=env,
+        data_root=data_root,
+        client_factory=_legacy_version_client(
+            [{"id": "o-abvc", "speckleType": "Wall", "data": {"applicationId": "a-abvc", "units": "m", "bbox": {"min": {"x": 0, "y": 0, "z": 0}, "max": {"x": 1, "y": 1, "z": 1}}}}],
+            version_id="v1",
+        ),
+        call_rhino_fn=rhino_ab_vc,
+    )
+    ab_gid = next(iter(rhino_ab_vc.objects))
+    ab_lid = rhino_ab_vc.objects[ab_gid]["layerId"]
+    b_a_vc = await _pin_new_bridge(rhino_ab_vc)
+    atomic_write_json(
+        _sync_journals_dir(storage) / f"{slice_journal_key(storage, project_id='pabvc', model_id='mod-1', local_doc_id=b_a_vc.custody.local_doc_id, slice_id='savc')}.json",
+        {
+            "principalKey": storage.principal_key,
+            "canonicalOrigin": storage.canonical_origin,
+            "projectId": "pabvc",
+            "modelId": "mod-1",
+            "versionId": "v2-empty",
+            "hostGenerationId": b_a_vc.custody.host_generation_id,
+            "documentSerialNumber": b_a_vc.custody.document_serial_number,
+            "localDocId": b_a_vc.custody.local_doc_id,
+            "sliceId": "savc",
+            "ownedLayerId": ab_lid,
+            "priorLockState": True,
+            "targetLockState": True,
+            "oldGenerationId": rhino_ab_vc.objects[ab_gid]["userStrings"][TAG_GENERATION_ID],
+            "expectedOldApplicationIds": ["a-abvc"],
+            "newGenerationId": "gen-abvc-empty",
+            "expectedCount": 0,
+            "expectedNewApplicationIds": [],
+            "verifiedClear": True,
+            "phase": "cutover_started",
+        },
+        storage.speckle_root,
+    )
+    rhino_ab_vc.path = "C:/models/B.3dm"
+    retry_ab_vc = await handle_speckle_pull_context(
+        {"project_id": "pabvc", "model_id": "mod-1", "version_id": "v2-empty", "slice_id": "savc"},
+        env=env,
+        data_root=data_root,
+        client_factory=_legacy_version_client([], version_id="v2-empty"),
+        call_rhino_fn=rhino_ab_vc,
+    )
+    assert retry_ab_vc["success"] is True and retry_ab_vc["data"]["createdCount"] == 0 and retry_ab_vc["data"]["deletedOldCount"] == 1

@@ -1005,18 +1005,197 @@ def flatten_legacy_object_tree(root_object: Mapping[str, Any]) -> list[dict[str,
     return rows
 
 
+_UNIT_ALIASES_TO_METERS = {
+    "m": 1.0,
+    "meter": 1.0,
+    "meters": 1.0,
+    "metre": 1.0,
+    "metres": 1.0,
+    "cm": 0.01,
+    "centimeter": 0.01,
+    "centimeters": 0.01,
+    "centimetre": 0.01,
+    "centimetres": 0.01,
+    "mm": 0.001,
+    "millimeter": 0.001,
+    "millimeters": 0.001,
+    "millimetre": 0.001,
+    "millimetres": 0.001,
+    "km": 1000.0,
+    "kilometer": 1000.0,
+    "kilometers": 1000.0,
+    "kilometre": 1000.0,
+    "kilometres": 1000.0,
+    "ft": 0.3048,
+    "foot": 0.3048,
+    "feet": 0.3048,
+    "in": 0.0254,
+    "inch": 0.0254,
+    "inches": 0.0254,
+    "yd": 0.9144,
+    "yard": 0.9144,
+    "yards": 0.9144,
+    "mi": 1609.344,
+    "mile": 1609.344,
+    "miles": 1609.344,
+}
+
+
+def unit_to_meters(unit: str | None) -> float:
+    """Resolve a required Rhino/Speckle unit name to meters; fail closed if unknown."""
+    if not unit or not str(unit).strip():
+        raise SpeckleClientError("missing_units", "Unit name is required for geometric scaling")
+    key = str(unit).strip().lower()
+    if key in _UNIT_ALIASES_TO_METERS:
+        return _UNIT_ALIASES_TO_METERS[key]
+    raise SpeckleClientError("unsupported_units", f"Unsupported length unit {unit!r}")
+
+
+def parse_transform_matrix(elem: Mapping[str, Any], *, key: str = "transform") -> list[float] | None:
+    raw_tf = elem.get(key)
+    if raw_tf is None:
+        return None
+    if isinstance(raw_tf, bool):
+        raise SpeckleClientError("invalid_transform_matrix", "Transform matrix cannot be boolean")
+    if isinstance(raw_tf, str):
+        stripped = raw_tf.strip()
+        if not stripped:
+            return None
+        if stripped.startswith("["):
+            try:
+                raw_tf = json.loads(stripped)
+            except Exception as exc:
+                raise SpeckleClientError(
+                    "invalid_transform_matrix",
+                    f"Malformed JSON transform matrix: {exc}",
+                ) from exc
+        else:
+            try:
+                raw_tf = [float(p.strip()) for p in stripped.split(",") if p.strip()]
+            except ValueError as exc:
+                raise SpeckleClientError(
+                    "invalid_transform_matrix",
+                    f"Malformed CSV transform matrix: {exc}",
+                ) from exc
+    if (
+        not isinstance(raw_tf, Sequence)
+        or isinstance(raw_tf, (str, bytes, bytearray))
+        or len(raw_tf) != 16
+    ):
+        raise SpeckleClientError(
+            "invalid_transform_matrix",
+            "Expected 4x4 transform matrix with exactly 16 numeric entries",
+        )
+    vals: list[float] = []
+    for entry in raw_tf:
+        if isinstance(entry, bool):
+            raise SpeckleClientError("invalid_transform_matrix", "Transform matrix entries must be numeric")
+        try:
+            fval = float(entry)
+        except (TypeError, ValueError) as exc:
+            raise SpeckleClientError("invalid_transform_matrix", f"Invalid transform matrix entry: {exc}") from exc
+        if not math.isfinite(fval):
+            raise SpeckleClientError("invalid_transform_matrix", "Transform matrix contains non-finite value")
+        vals.append(fval)
+    return vals
+
+
+def apply_matrix4(pt: tuple[float, float, float], mat: Sequence[Any]) -> tuple[float, float, float]:
+    m = [float(x) for x in mat]
+    x, y, z = pt
+    w = m[12] * x + m[13] * y + m[14] * z + m[15]
+    if abs(w) < 1e-12:
+        w = 1.0
+    return (
+        (m[0] * x + m[1] * y + m[2] * z + m[3]) / w,
+        (m[4] * x + m[5] * y + m[6] * z + m[7]) / w,
+        (m[8] * x + m[9] * y + m[10] * z + m[11]) / w,
+    )
+
+
+def apply_matrix4_in_units(
+    pt: tuple[float, float, float],
+    mat: Sequence[float],
+    *,
+    tf_units: str | None,
+    target_units: str,
+) -> tuple[float, float, float]:
+    scaled_mat = list(mat)
+    if tf_units and str(tf_units).strip():
+        tf_m = unit_to_meters(str(tf_units))
+        dst_m = unit_to_meters(target_units)
+        factor = tf_m / dst_m
+        if abs(factor - 1.0) > 1e-12:
+            scaled_mat[3] *= factor
+            scaled_mat[7] *= factor
+            scaled_mat[11] *= factor
+            if scaled_mat[12]:
+                scaled_mat[12] /= factor
+            if scaled_mat[13]:
+                scaled_mat[13] /= factor
+            if scaled_mat[14]:
+                scaled_mat[14] /= factor
+    return apply_matrix4(pt, scaled_mat)
+
+
 def _matches_legacy_filter(row: Mapping[str, Any], filt: StructuredFilter) -> bool:
     if filt.op == "bbox_intersects":
-        if not {"minX", "minY", "minZ", "maxX", "maxY", "maxZ"} <= set(row):
+        corners: list[tuple[float, float, float]] | None = None
+        if isinstance(row.get("corners"), Sequence) and len(row["corners"]) == 8:
+            try:
+                corners = [
+                    (float(p[0]), float(p[1]), float(p[2]))
+                    for p in row["corners"]
+                    if isinstance(p, Sequence) and len(p) >= 3
+                ]
+                if len(corners) != 8:
+                    corners = None
+            except (TypeError, ValueError):
+                corners = None
+        if corners is None and {"minX", "minY", "minZ", "maxX", "maxY", "maxZ"} <= set(row):
+            x0, y0, z0 = float(row["minX"]), float(row["minY"]), float(row["minZ"])
+            x1, y1, z1 = float(row["maxX"]), float(row["maxY"]), float(row["maxZ"])
+            corners = [
+                (x0, y0, z0),
+                (x1, y0, z0),
+                (x1, y1, z0),
+                (x0, y1, z0),
+                (x0, y0, z1),
+                (x1, y0, z1),
+                (x1, y1, z1),
+                (x0, y1, z1),
+            ]
+        if corners is None:
             return False
+        obj_tf = parse_transform_matrix(row, key="transform")
+        place_tf = parse_transform_matrix(row, key="placementTransform")
+        if obj_tf is not None or place_tf is not None:
+            elem_u = str(row.get("units") or "m")
+            obj_u = str(row["transformUnits"]) if row.get("transformUnits") else None
+            place_u = str(row["placementTransformUnits"]) if row.get("placementTransformUnits") else None
+            transformed_corners: list[tuple[float, float, float]] = []
+            for pt in corners:
+                cur = pt
+                if obj_tf is not None:
+                    cur = apply_matrix4_in_units(cur, obj_tf, tf_units=obj_u, target_units=elem_u)
+                if place_tf is not None:
+                    cur = apply_matrix4_in_units(cur, place_tf, tf_units=place_u, target_units=elem_u)
+                transformed_corners.append(cur)
+            corners = transformed_corners
+        r_min_x = min(c[0] for c in corners)
+        r_min_y = min(c[1] for c in corners)
+        r_min_z = min(c[2] for c in corners)
+        r_max_x = max(c[0] for c in corners)
+        r_max_y = max(c[1] for c in corners)
+        r_max_z = max(c[2] for c in corners)
         bmin, bmax = filt.value["min"], filt.value["max"]
         return (
-            float(row["maxX"]) >= bmin[0]
-            and float(row["minX"]) <= bmax[0]
-            and float(row["maxY"]) >= bmin[1]
-            and float(row["minY"]) <= bmax[1]
-            and float(row["maxZ"]) >= bmin[2]
-            and float(row["minZ"]) <= bmax[2]
+            r_max_x >= bmin[0]
+            and r_min_x <= bmax[0]
+            and r_max_y >= bmin[1]
+            and r_min_y <= bmax[1]
+            and r_max_z >= bmin[2]
+            and r_min_z <= bmax[2]
         )
 
     assert filt.field is not None
@@ -1219,10 +1398,16 @@ def enrich_parquet_pull_rows(
         except Exception:
             default_units = None
 
+        if max_rows is not None and len(rows) > int(max_rows):
+            raise SpeckleClientError(
+                "incomplete_slice_manifest",
+                f"Parquet row count exceeded max_rows limit ({int(max_rows)}); narrow filters before pulling.",
+            )
         row_ids = [int(r["bundleRowId"]) for r in rows if r.get("bundleRowId") is not None]
         if not row_ids:
             return rows
         placeholders = ", ".join("?" for _ in row_ids)
+        limit_clause = " LIMIT ?" if max_rows is not None else ""
         if "rel_types" in shard_by_table:
             sql = (
                 "WITH rels AS (SELECT rel, src, dst FROM read_parquet(?)), "
@@ -1232,7 +1417,7 @@ def enrich_parquet_pull_rows(
                 "FROM rels r JOIN rtypes rt ON rt.rel = r.rel "
                 "JOIN nds n ON n.id = r.dst "
                 f"WHERE rt.name = 'DISPLAY_INSTANCE' AND r.src IN ({placeholders}) "
-                "ORDER BY r.src, n.id"
+                f"ORDER BY r.src, n.id{limit_clause}"
             )
             params: list[Any] = [
                 shard_by_table["relations"],
@@ -1246,9 +1431,11 @@ def enrich_parquet_pull_rows(
                 "nds AS (SELECT id, name, transform, units, elevation FROM read_parquet(?)) "
                 "SELECT r.src AS object_index, n.name, n.transform, n.units, n.elevation "
                 f"FROM rels r JOIN nds n ON n.id = r.dst WHERE r.src IN ({placeholders}) "
-                "ORDER BY r.src, n.id"
+                f"ORDER BY r.src, n.id{limit_clause}"
             )
             params = [shard_by_table["relations"], shard_by_table["nodes"], *row_ids]
+        if max_rows is not None:
+            params.append(int(max_rows) + 1)
 
         cur = _execute_sql(
             conn,
@@ -1257,8 +1444,14 @@ def enrich_parquet_pull_rows(
             deadline=deadline,
             timeout_seconds=timeout_seconds,
         )
+        fetched_rels = cur.fetchall()
+        if max_rows is not None and len(fetched_rels) > int(max_rows):
+            raise SpeckleClientError(
+                "incomplete_slice_manifest",
+                f"Parquet placement expansion exceeded max_rows limit ({int(max_rows)}); narrow filters before pulling.",
+            )
         by_oid: dict[int, list[tuple[Any, Any, Any, Any]]] = {}
-        for oid, nname, ntransform, nunits, nelev in cur.fetchall():
+        for oid, nname, ntransform, nunits, nelev in fetched_rels:
             by_oid.setdefault(int(oid), []).append((nname, ntransform, nunits, nelev))
 
         enriched: list[dict[str, Any]] = []
@@ -1270,6 +1463,11 @@ def enrich_parquet_pull_rows(
                 if default_units and not copy_row.get("units"):
                     copy_row["units"] = default_units
                 enriched.append(copy_row)
+                if max_rows is not None and len(enriched) > int(max_rows):
+                    raise SpeckleClientError(
+                        "incomplete_slice_manifest",
+                        f"Parquet placement expansion exceeded max_rows limit ({int(max_rows)}); narrow filters before pulling.",
+                    )
                 continue
 
             total_p = len(placements)
@@ -1298,6 +1496,8 @@ def enrich_parquet_pull_rows(
                     copy_row["units"] = str(nunits)
                 if nelev is not None and copy_row.get("elevation") is None:
                     copy_row["elevation"] = float(nelev)
+                    if placement_units:
+                        copy_row["elevationUnits"] = placement_units
                 if default_units and not copy_row.get("units"):
                     copy_row["units"] = default_units
                 enriched.append(copy_row)

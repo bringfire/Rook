@@ -981,18 +981,33 @@ async def handle_speckle_pull_context(
             allow_online_user_lookup=not offline_only,
         )
 
-        if not offline_only and client is not None:
+        if offline_only or client is None:
+            if require_online:
+                raise SpeckleClientError(
+                    "unauthorized",
+                    "require_online_auth=true requires live online authorization",
+                    status_code=401,
+                )
+            if get_revocation(storage, project_id=project_id) is not None:
+                raise SpeckleClientError(
+                    "unauthorized",
+                    f"Access to project {project_id!r} was revoked for this principal",
+                    status_code=403,
+                )
+        else:
             await client.get_active_user()
 
-        # Recover any local pending slice journal BEFORE upstream fetch (and AFTER online auth check)
-        # so unauthorized callers cannot trigger mutating recovery while online pulls still finish
-        # pending transactions before failing on missing/empty upstream versions.
+        # Recover any local pending slice journal BEFORE upstream fetch (and AFTER online/offline
+        # auth & revocation checks) so unauthorized callers cannot trigger mutating recovery while
+        # authorized pulls still finish pending transactions before failing on missing/empty versions.
+        pre_recovered_journal: dict[str, Any] = {}
         pre_recovered = await recover_local_slice_journal_if_pending(
             storage=storage,
             bridge=bridge,
             project_id=project_id,
             model_id=model_id,
             slice_id=slice_id,
+            out_journal=pre_recovered_journal,
         )
 
         fetched = await _fetch_version_elements_for_query(
@@ -1023,6 +1038,7 @@ async def handle_speckle_pull_context(
             lock_layer=bool(arguments.get("lock_layer", True)),
             use_axis_boxes=bool(arguments.get("use_axis_boxes", False)),
             pre_recovered_report=pre_recovered,
+            pre_recovered_journal=pre_recovered_journal or None,
         )
         return _ok(result)
     except (

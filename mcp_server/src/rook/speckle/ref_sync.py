@@ -32,6 +32,12 @@ from .paths import (
     validate_operation_id,
 )
 from .principals import PrincipalStorage
+from .query import (
+    apply_matrix4 as _apply_matrix4,
+    apply_matrix4_in_units as _apply_matrix4_in_units,
+    parse_transform_matrix as _parse_transform_matrix,
+    unit_to_meters,
+)
 
 SPECKLE_REF_ROOT_LAYER = "_SpeckleRef"
 DEFAULT_SLICE_ID = "default"
@@ -49,55 +55,11 @@ TAG_SLICE_ID = "rook.speckle.slice_id"
 TAG_GENERATION_ID = "rook.speckle.generation_id"
 
 _SAFE_SEGMENT_RE = re.compile(r"[^A-Za-z0-9._-]+")
-_UNIT_ALIASES_TO_METERS = {
-    "m": 1.0,
-    "meter": 1.0,
-    "meters": 1.0,
-    "metre": 1.0,
-    "metres": 1.0,
-    "cm": 0.01,
-    "centimeter": 0.01,
-    "centimeters": 0.01,
-    "centimetre": 0.01,
-    "centimetres": 0.01,
-    "mm": 0.001,
-    "millimeter": 0.001,
-    "millimeters": 0.001,
-    "millimetre": 0.001,
-    "millimetres": 0.001,
-    "km": 1000.0,
-    "kilometer": 1000.0,
-    "kilometers": 1000.0,
-    "kilometre": 1000.0,
-    "kilometres": 1000.0,
-    "ft": 0.3048,
-    "foot": 0.3048,
-    "feet": 0.3048,
-    "in": 0.0254,
-    "inch": 0.0254,
-    "inches": 0.0254,
-    "yd": 0.9144,
-    "yard": 0.9144,
-    "yards": 0.9144,
-    "mi": 1609.344,
-    "mile": 1609.344,
-    "miles": 1609.344,
-}
 
 CallRhinoFn = Callable[..., Awaitable[dict[str, Any]]]
 
 _HELD_LOCKS_GUARD = threading.Lock()
 _HELD_LOCK_PATHS: set[Path] = set()
-
-
-def unit_to_meters(unit: str | None) -> float:
-    """Resolve a required Rhino/Speckle unit name to meters; fail closed if unknown."""
-    if not unit or not str(unit).strip():
-        raise SpeckleClientError("missing_units", "Unit name is required for geometric scaling")
-    key = str(unit).strip().lower()
-    if key in _UNIT_ALIASES_TO_METERS:
-        return _UNIT_ALIASES_TO_METERS[key]
-    raise SpeckleClientError("unsupported_units", f"Unsupported length unit {unit!r}")
 
 
 def _sanitize_layer_segment(value: str, *, max_len: int = 32) -> str:
@@ -843,96 +805,6 @@ def _extract_bounds_from_row(elem: Mapping[str, Any]) -> tuple[float, float, flo
     return None
 
 
-def _parse_optional_matrix(raw_tf: Any) -> list[float] | None:
-    if raw_tf is None:
-        return None
-    if isinstance(raw_tf, bool):
-        raise SpeckleClientError("invalid_transform_matrix", "Transform matrix cannot be boolean")
-    if isinstance(raw_tf, str):
-        stripped = raw_tf.strip()
-        if not stripped:
-            return None
-        if stripped.startswith("["):
-            try:
-                raw_tf = json.loads(stripped)
-            except Exception as exc:
-                raise SpeckleClientError(
-                    "invalid_transform_matrix",
-                    f"Malformed JSON transform matrix: {exc}",
-                ) from exc
-        else:
-            try:
-                raw_tf = [float(p.strip()) for p in stripped.split(",") if p.strip()]
-            except ValueError as exc:
-                raise SpeckleClientError(
-                    "invalid_transform_matrix",
-                    f"Malformed CSV transform matrix: {exc}",
-                ) from exc
-    if (
-        not isinstance(raw_tf, Sequence)
-        or isinstance(raw_tf, (str, bytes, bytearray))
-        or len(raw_tf) != 16
-    ):
-        raise SpeckleClientError(
-            "invalid_transform_matrix",
-            "Expected 4x4 transform matrix with exactly 16 numeric entries",
-        )
-    vals: list[float] = []
-    for entry in raw_tf:
-        if isinstance(entry, bool):
-            raise SpeckleClientError("invalid_transform_matrix", "Transform matrix entries must be numeric")
-        try:
-            fval = float(entry)
-        except (TypeError, ValueError) as exc:
-            raise SpeckleClientError("invalid_transform_matrix", f"Invalid transform matrix entry: {exc}") from exc
-        if not math.isfinite(fval):
-            raise SpeckleClientError("invalid_transform_matrix", "Transform matrix contains non-finite value")
-        vals.append(fval)
-    return vals
-
-
-def _parse_transform_matrix(elem: Mapping[str, Any], *, key: str = "transform") -> list[float] | None:
-    return _parse_optional_matrix(elem.get(key))
-
-
-def _apply_matrix4(pt: tuple[float, float, float], mat: Sequence[Any]) -> tuple[float, float, float]:
-    m = [float(x) for x in mat]
-    x, y, z = pt
-    w = m[12] * x + m[13] * y + m[14] * z + m[15]
-    if abs(w) < 1e-12:
-        w = 1.0
-    return (
-        (m[0] * x + m[1] * y + m[2] * z + m[3]) / w,
-        (m[4] * x + m[5] * y + m[6] * z + m[7]) / w,
-        (m[8] * x + m[9] * y + m[10] * z + m[11]) / w,
-    )
-
-
-def _apply_matrix4_in_units(
-    pt: tuple[float, float, float],
-    mat: Sequence[float],
-    *,
-    tf_units: str | None,
-    target_units: str,
-) -> tuple[float, float, float]:
-    scaled_mat = list(mat)
-    if tf_units and str(tf_units).strip():
-        tf_m = unit_to_meters(str(tf_units))
-        dst_m = unit_to_meters(target_units)
-        factor = tf_m / dst_m
-        if abs(factor - 1.0) > 1e-12:
-            scaled_mat[3] *= factor
-            scaled_mat[7] *= factor
-            scaled_mat[11] *= factor
-            if scaled_mat[12]:
-                scaled_mat[12] /= factor
-            if scaled_mat[13]:
-                scaled_mat[13] /= factor
-            if scaled_mat[14]:
-                scaled_mat[14] /= factor
-    return _apply_matrix4(pt, scaled_mat)
-
-
 def _apply_row_transforms(
     pt: tuple[float, float, float],
     *,
@@ -1058,8 +930,6 @@ def build_lightweight_create_specs(
     specs: list[dict[str, Any]] = []
 
     for row in rows:
-        if row.get("_isContainer") is True:
-            continue
         raw_app_id = row.get("applicationId")
         if not isinstance(raw_app_id, str) or not raw_app_id.strip():
             raise SpeckleClientError(
@@ -1212,6 +1082,8 @@ def build_lightweight_create_specs(
                 )
             if x0y0 is not None:
                 z_raw = float(row["elevation"])
+                if row.get("elevationUnits") and str(row["elevationUnits"]).strip():
+                    z_raw *= unit_to_meters(str(row["elevationUnits"])) / unit_to_meters(elem_units_str)
                 raw_verts = [
                     (x0y0[0], x0y0[1], z_raw),
                     (x0y0[2], x0y0[1], z_raw),
@@ -1756,11 +1628,10 @@ async def _recover_unfinished_journal(
 
     layer_name = str(live_layer.get("name") or "")
     did_unlock = False
-    if bool(live_layer.get("locked", False)):
-        await bridge.set_layer_lock(layer_id=layer_id, locked=False, name=layer_name)
-        did_unlock = True
-
     try:
+        if bool(live_layer.get("locked", False)):
+            did_unlock = True
+            await bridge.set_layer_lock(layer_id=layer_id, locked=False, name=layer_name)
         to_delete_ids = [str(o["id"]) for o in to_delete_objs]
         if to_delete_ids:
             per_obj_tags = (
@@ -1953,6 +1824,7 @@ async def recover_local_slice_journal_if_pending(
     project_id: str,
     model_id: str,
     slice_id: str,
+    out_journal: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Execute deterministic local recovery for an unfinished slice journal before upstream fetch."""
     custody = bridge.custody
@@ -1969,7 +1841,11 @@ async def recover_local_slice_journal_if_pending(
     )
     try:
         if prior_journal is not None and prior_journal.get("phase") in {"staging_new", "cutover_started"}:
-            return await _recover_unfinished_journal(storage, bridge, custody, prior_journal, j_path)
+            report = await _recover_unfinished_journal(storage, bridge, custody, prior_journal, j_path)
+            if out_journal is not None:
+                out_journal.clear()
+                out_journal.update(prior_journal)
+            return report
         return None
     finally:
         for lk in reversed(held_locks):
@@ -1993,6 +1869,7 @@ async def pull_rhino_ref_context(
     lock_layer: bool = True,
     use_axis_boxes: bool = False,
     pre_recovered_report: dict[str, Any] | None = None,
+    pre_recovered_journal: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Execute crash-recoverable two-generation sync of validated lightweight elements onto owned Rhino layer."""
     valid_slice_id = validate_operation_id(slice_id)
@@ -2043,7 +1920,12 @@ async def pull_rhino_ref_context(
             recovery_report = await _recover_unfinished_journal(storage, bridge, custody, prior_journal, j_path)
             doc_layers = await bridge.get_layers()
 
-        preferred_layer_id = str(prior_journal.get("ownedLayerId") or "") if prior_journal else ""
+        effective_prior_journal: Mapping[str, Any] | None = (
+            prior_journal if prior_journal is not None else pre_recovered_journal
+        )
+        preferred_layer_id = (
+            str(effective_prior_journal.get("ownedLayerId") or "") if effective_prior_journal else ""
+        )
         # If upstream returned a verified empty set, only proceed if an owned layer already has elements to clear
         # OR this retry just finished recovering the exact interrupted verifiedClear cutover!
         if not create_specs:
@@ -2063,9 +1945,9 @@ async def pull_rhino_ref_context(
             if (
                 recovery_report is not None
                 and recovery_report.get("action") == "completed_cutover_started"
-                and prior_journal is not None
-                and bool(prior_journal.get("verifiedClear", False))
-                and str(prior_journal.get("versionId") or "") == version_id
+                and effective_prior_journal is not None
+                and bool(effective_prior_journal.get("verifiedClear", False))
+                and str(effective_prior_journal.get("versionId") or "") == version_id
                 and candidate_layer is not None
             ):
                 rec_lid = str(candidate_layer["id"])
@@ -2189,17 +2071,31 @@ async def pull_rhino_ref_context(
         atomic_write_json(j_path, journal_doc, storage.speckle_root)
 
         if prior_locked:
-            await bridge.set_layer_lock(layer_id=owned_layer_id, locked=False, name=owned_layer_name)
             unlocked_for_sync = True
+            await bridge.set_layer_lock(layer_id=owned_layer_id, locked=False, name=owned_layer_name)
 
         created_ids: list[str] = []
+        expected_new_manifest: list[dict[str, str]] = []
         for spec in create_specs:
             created = await bridge.create_object(spec)
-            cid = str(created.get("id") or "")
-            if cid:
-                created_ids.append(cid)
+            cid = str(created.get("id") or "").strip()
+            if not cid:
+                raise SpeckleClientError(
+                    "staging_verification_failed",
+                    "POST /create did not return an object id for staged reference object",
+                )
+            created_ids.append(cid)
+            spec_tags = spec["userStrings"]
+            expected_new_manifest.append(
+                {
+                    "id": cid,
+                    "applicationId": str(spec_tags[TAG_APPLICATION_ID]).strip(),
+                    "objectId": str(spec_tags[TAG_OBJECT_ID]).strip(),
+                    "versionId": str(spec_tags[TAG_VERSION_ID]).strip(),
+                }
+            )
 
-        # Verify created objects & full provenance tags on owned layer before cutover
+        # Verify created objects & exact spec-derived provenance tags on owned layer before cutover
         post_create_objs = await bridge.get_objects_on_layer(owned_layer_id)
         verified_new_objs: list[dict[str, Any]] = []
         if create_specs:
@@ -2218,15 +2114,19 @@ async def pull_rhino_ref_context(
                 and str(o["userStrings"].get(TAG_GENERATION_ID) or "") == new_gen_id
             ]
             found_app_ids = {str(o["userStrings"].get(TAG_APPLICATION_ID) or "") for o in verified_new_objs}
-            if len(verified_new_objs) != len(create_specs) or found_app_ids != expected_app_id_set:
+            if (
+                len(verified_new_objs) != len(create_specs)
+                or found_app_ids != expected_app_id_set
+                or not _matches_object_manifest(verified_new_objs, expected_new_manifest)
+            ):
                 raise SpeckleClientError(
                     "staging_verification_failed",
-                    f"Expected {len(create_specs)} verified staged objects with exact provenance on layer "
+                    f"Expected {len(create_specs)} verified staged objects matching requested specs on layer "
                     f"{owned_layer_id!r}, verified {len(verified_new_objs)}",
                 )
 
-        # Persist cutover_started (including exact verified new-object manifest) BEFORE deleting old objects!
-        journal_doc["expectedNewObjects"] = [_object_manifest_entry(o) for o in verified_new_objs]
+        # Persist cutover_started (including exact spec-derived replacement manifest) BEFORE deleting old objects!
+        journal_doc["expectedNewObjects"] = expected_new_manifest
         journal_doc["phase"] = "cutover_started"
         journal_doc["updatedAtUtc"] = datetime.now(timezone.utc).isoformat()
         atomic_write_json(j_path, journal_doc, storage.speckle_root)
@@ -2267,17 +2167,22 @@ async def pull_rhino_ref_context(
                     for oid in old_obj_ids
                     if recorded_old_tags_by_id[oid]
                 }
+                new_prov = _provenance_filter_map(
+                    principal_key=storage.principal_key,
+                    canonical_origin=storage.canonical_origin,
+                    project_id=project_id,
+                    model_id=model_id,
+                    slice_id=valid_slice_id,
+                    generation_id=new_gen_id,
+                )
                 require_present = (
                     [
                         {
-                            "id": str(o["id"]),
+                            "id": str(entry["id"]),
                             "expectedLayerId": owned_layer_id,
-                            "expectedUserStrings": {
-                                str(k): str(v) for k, v in dict(o.get("userStrings") or {}).items()
-                            },
+                            "expectedUserStrings": {**new_prov, **_manifest_tags(entry)},
                         }
-                        for o in verified_new_objs
-                        if o.get("id")
+                        for entry in expected_new_manifest
                     ]
                     if create_specs
                     else None
