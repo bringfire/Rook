@@ -576,3 +576,29 @@ async def test_session_inspect_env_token_resolves_user_id_by_default_and_respect
     )
     assert bad_stale_flag["success"] is False
     assert bad_stale_flag["data"]["errorCode"] == "invalid_arguments"
+
+
+def test_wireframe_box_points_handles_planar_and_degenerate_boxes() -> None:
+    from rook.speckle.ref_sync import _wireframe_box_points
+
+    def _corners(x0: float, y0: float, z0: float, x1: float, y1: float, z1: float) -> list[tuple[float, float, float]]:
+        return [
+            (x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0),
+            (x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1),
+        ]
+
+    # 3D box keeps 17-vertex full hexahedron
+    b3d = _wireframe_box_points(_corners(0, 0, 0, 1, 2, 3))
+    assert len(b3d) == 17 and b3d[0] == b3d[-1]
+
+    # Planar boxes (`dz=0`, `dy=0`, `dx=0`) emit 5-vertex closed rectangles without adjacent duplicates
+    for c in (_corners(0, 0, 5, 2, 3, 5), _corners(0, 4, 0, 2, 4, 3), _corners(7, 0, 0, 7, 2, 3)):
+        rect = _wireframe_box_points(c)
+        assert len(rect) == 5 and rect[0] == rect[-1]
+        assert all(rect[i] != rect[i + 1] for i in range(len(rect) - 1))
+
+    # 1D linear box -> 2 endpoints; 0D point box -> []
+    assert len(_wireframe_box_points(_corners(0, 0, 0, 5, 0, 0))) == 2
+    assert len(_wireframe_box_points(_corners(0, 0, 0, 0, 5, 0))) == 2
+    assert len(_wireframe_box_points(_corners(0, 0, 0, 0, 0, 5))) == 2
+    assert _wireframe_box_points(_corners(1, 2, 3, 1, 2, 3)) == []

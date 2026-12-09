@@ -752,15 +752,34 @@ async def inspect_rhino_session(
 
 
 def _wireframe_box_points(corners: Sequence[tuple[float, float, float]]) -> list[list[float]]:
-    """Build a single 17-vertex closed 3D polyline traversing all 12 edges of a hexahedron.
+    """Build a valid closed wireframe polyline for 3D, planar (2D), or linear (1D) boxes.
 
     Expects 8 corners ordered:
       0..3 = bottom face (z0): (000), (100), (110), (010)
       4..7 = top face    (z1): (001), (101), (111), (011)
-    Ends at corner 0 so `points[0] == points[-1]`.
+    Collapsed axes omit duplicate zero-length vertices so Rhino `AddCurveObject` accepts planar bounds.
     """
     c = corners
-    order = [0, 1, 2, 3, 0, 4, 5, 1, 5, 6, 2, 6, 7, 3, 7, 4, 0]
+    eps = 1e-6
+    lx = math.dist(c[0], c[1])
+    ly = math.dist(c[0], c[3])
+    lz = math.dist(c[0], c[4])
+    if lx > eps and ly > eps and lz > eps:
+        order = [0, 1, 2, 3, 0, 4, 5, 1, 5, 6, 2, 6, 7, 3, 7, 4, 0]
+    elif lx > eps and ly > eps:
+        order = [0, 1, 2, 3, 0]
+    elif lx > eps and lz > eps:
+        order = [0, 1, 5, 4, 0]
+    elif ly > eps and lz > eps:
+        order = [0, 3, 7, 4, 0]
+    elif lx > eps:
+        order = [0, 1]
+    elif ly > eps:
+        order = [0, 3]
+    elif lz > eps:
+        order = [0, 4]
+    else:
+        return []
     return [[round(c[i][0], 6), round(c[i][1], 6), round(c[i][2], 6)] for i in order]
 
 
@@ -1144,17 +1163,19 @@ def build_lightweight_create_specs(
                         )
                     )
                     continue
-            specs.append(
-                _with_layer(
-                    {
-                        "type": "POLYLINE",
-                        "points": _wireframe_box_points(corners),
-                        "name": name,
-                        "userStrings": tags,
-                    }
+            wf_pts = _wireframe_box_points(corners)
+            if len(wf_pts) >= 2:
+                specs.append(
+                    _with_layer(
+                        {
+                            "type": "POLYLINE",
+                            "points": wf_pts,
+                            "name": name,
+                            "userStrings": tags,
+                        }
+                    )
                 )
-            )
-            continue
+                continue
 
         # Fail closed instead of silently dropping unsupported leaf elements
         raise SpeckleClientError(
