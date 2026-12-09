@@ -144,10 +144,10 @@ namespace Rook.Gh2
                     if (obj is Component comp)
                     {
                         inParams = comp.Parameters.Inputs
-                            .Select((p, idx) => SerializeSnapshotParam(p, idx, includeRefs: true))
+                            .Select((p, idx) => SerializeSnapshotParam(p, idx, includeRefs: true, doc.Identity))
                             .ToList();
                         outParams = comp.Parameters.Outputs
-                            .Select((p, idx) => SerializeSnapshotParam(p, idx, includeRefs: false))
+                            .Select((p, idx) => SerializeSnapshotParam(p, idx, includeRefs: false, doc.Identity))
                             .ToList();
                     }
 
@@ -156,7 +156,7 @@ namespace Rook.Gh2
                     var directPersistent = directAp != null && obj is not DataPanelObject and not ToggleObject and not ColourSwatchObject and not ValueListObject and not NumberSliderObject
                         ? SerializePersistentDataSummary(directAp.PersistentDataWeak)
                         : null;
-                    var directRefs = directAp != null ? ExtractRhinoReferencesSummary(directAp.PersistentDataWeak, directAp.InstanceId) : null;
+                    var directRefs = directAp != null ? ExtractRhinoReferencesSummary(directAp.PersistentDataWeak, doc.Identity, directAp.InstanceId) : null;
 
                     object? listenInfo = null;
                     if (obj is Listen listenObj)
@@ -1039,7 +1039,7 @@ namespace Rook.Gh2
                 });
         }
 
-        private static object SerializeSnapshotParam(IParameter p, int idx, bool includeRefs)
+        private static object SerializeSnapshotParam(IParameter p, int idx, bool includeRefs, Guid rootDocId)
         {
             var ap = p as AbstractParameter;
             var isScriptPin = string.Equals(p.GetType().FullName, "ScriptComponents.Parameters.ScriptVariableParameter", StringComparison.Ordinal);
@@ -1055,7 +1055,7 @@ namespace Rook.Gh2
                 phase = p.Phase.ToString(),
                 modifiers = ap != null ? SerializeParameterModifiers(ap) : null,
                 persistentDataSummary = ap != null ? SerializePersistentDataSummary(ap.PersistentDataWeak) : null,
-                rhinoReferences = includeRefs && ap != null ? ExtractRhinoReferencesSummary(ap.PersistentDataWeak, ap.InstanceId) : null,
+                rhinoReferences = includeRefs && ap != null ? ExtractRhinoReferencesSummary(ap.PersistentDataWeak, rootDocId, ap.InstanceId) : null,
             };
         }
 
@@ -1113,7 +1113,7 @@ namespace Rook.Gh2
             };
         }
 
-        private static object? ExtractRhinoReferencesSummary(ITree? tree, Guid paramInstanceId = default)
+        private static object? ExtractRhinoReferencesSummary(ITree? tree, Guid rootDocId = default, Guid paramInstanceId = default)
         {
             var seen = new HashSet<Guid>();
             var refs = new List<object>();
@@ -1143,8 +1143,8 @@ namespace Rook.Gh2
                     {
                         scanned++;
                         var md = twig.MetaAt(ii);
-                        if (md == null && paramInstanceId != Guid.Empty && twig.ItemAt(ii) == null &&
-                            Gh2PreservedNullBindingStore.TryGet(paramInstanceId, path.ToString(), ii, out var cachedMeta))
+                        if (md == null && rootDocId != Guid.Empty && paramInstanceId != Guid.Empty && twig.ItemAt(ii) == null &&
+                            Gh2PreservedNullBindingStore.TryGet(rootDocId, paramInstanceId, path.ToString(), ii, out var cachedMeta))
                         {
                             md = cachedMeta as MetaData;
                         }
@@ -1155,9 +1155,9 @@ namespace Rook.Gh2
                     }
                 }
             }
-            else if (paramInstanceId != Guid.Empty)
+            else if (rootDocId != Guid.Empty && paramInstanceId != Guid.Empty)
             {
-                foreach (var entry in Gh2PreservedNullBindingStore.GetEntriesForParam(paramInstanceId).Take(100))
+                foreach (var entry in Gh2PreservedNullBindingStore.GetEntriesForParam(rootDocId, paramInstanceId).Take(100))
                 {
                     AddGuidRef(entry.RhinoId);
                 }

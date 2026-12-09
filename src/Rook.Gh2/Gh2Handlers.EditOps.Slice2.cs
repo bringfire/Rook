@@ -573,17 +573,29 @@ namespace Rook.Gh2
                     }
 
                     var priorData = targetParam.PersistentDataWeak;
+                    var priorPreserved = Gh2PreservedNullBindingStore.GetEntriesSnapshot(doc.Identity, targetParam.InstanceId);
                     rollbacks.Add(() =>
                     {
                         targetParam.PersistentDataWeak = priorData;
+                        Gh2PreservedNullBindingStore.Set(doc.Identity, targetParam.InstanceId, priorPreserved);
+                        SyncPreservedNullBindingsToDocumentCustomValuesOnUiThread(doc);
+                        RebuildBoundRhinoGuidIndexOnUiThread(doc);
                         targetParam.Expire();
                     });
                     al.Add(new PersistentDataAction(targetParam, Guid.NewGuid()));
+                    if (priorPreserved.Count > 0)
+                    {
+                        al.Add(new PreservedNullBindingUndoAction(
+                            doc.Identity,
+                            targetParam.InstanceId,
+                            priorPreserved,
+                            new Dictionary<(string PathStr, int LeafIndex), (object Meta, Guid RhinoId)>()));
+                    }
 
                     if (mode == "clear")
                     {
                         targetParam.PersistentDataWeak = null;
-                        Gh2PreservedNullBindingStore.ClearParam(targetParam.InstanceId);
+                        Gh2PreservedNullBindingStore.ClearParam(doc.Identity, targetParam.InstanceId);
                         SyncPreservedNullBindingsToDocumentCustomValuesOnUiThread(doc);
                         RebuildBoundRhinoGuidIndexOnUiThread(doc);
                         targetParam.Expire();
@@ -598,7 +610,7 @@ namespace Rook.Gh2
                         }
 
                         AssignPersistentTree(targetParam, branches!, metaData);
-                        Gh2PreservedNullBindingStore.ClearParam(targetParam.InstanceId);
+                        Gh2PreservedNullBindingStore.ClearParam(doc.Identity, targetParam.InstanceId);
                         SyncPreservedNullBindingsToDocumentCustomValuesOnUiThread(doc);
                         RebuildBoundRhinoGuidIndexOnUiThread(doc);
                         targetParam.Expire();

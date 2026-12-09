@@ -840,6 +840,13 @@ namespace Rook.Gh2
 
                         repairCallback(doc, traversedRecords, targetRefOrder, isExactDestinationOrder, savedIndices);
                     }
+                    try
+                    {
+                        Gh2Handlers.RebuildBoundRhinoGuidIndexOnUiThread(doc);
+                    }
+                    catch
+                    {
+                    }
                 }
                 finally
                 {

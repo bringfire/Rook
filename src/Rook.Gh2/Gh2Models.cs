@@ -382,19 +382,19 @@ namespace Rook.Gh2
         public const string PreservedNullBindingsCustomValueKey = "Rook.PreservedNullRhinoBindings.v1";
 
         private static readonly object Sync = new();
-        private static readonly Dictionary<Guid, (Guid RootDocId, Dictionary<(string PathStr, int LeafIndex), (object Meta, Guid RhinoId)> Entries)> ByParam = new();
+        private static readonly Dictionary<(Guid RootDocId, Guid ParamId), Dictionary<(string PathStr, int LeafIndex), (object Meta, Guid RhinoId)>> ByDocParam = new();
 
-        public static bool TryGet(Guid paramId, string pathStr, int leafIndex, out object? meta)
+        public static bool TryGet(Guid rootDocId, Guid paramId, string pathStr, int leafIndex, out object? meta)
         {
             meta = null;
-            if (paramId == Guid.Empty)
+            if (rootDocId == Guid.Empty || paramId == Guid.Empty)
             {
                 return false;
             }
             lock (Sync)
             {
-                if (ByParam.TryGetValue(paramId, out var slot) &&
-                    slot.Entries.TryGetValue((pathStr, leafIndex), out var found))
+                if (ByDocParam.TryGetValue((rootDocId, paramId), out var entries) &&
+                    entries.TryGetValue((pathStr, leafIndex), out var found))
                 {
                     meta = found.Meta;
                     return true;
@@ -403,19 +403,19 @@ namespace Rook.Gh2
             return false;
         }
 
-        public static List<(string PathStr, int LeafIndex, object Meta, Guid RhinoId)> GetEntriesForParam(Guid paramId)
+        public static List<(string PathStr, int LeafIndex, object Meta, Guid RhinoId)> GetEntriesForParam(Guid rootDocId, Guid paramId)
         {
-            if (paramId == Guid.Empty)
+            if (rootDocId == Guid.Empty || paramId == Guid.Empty)
             {
                 return new List<(string, int, object, Guid)>();
             }
             lock (Sync)
             {
-                if (!ByParam.TryGetValue(paramId, out var slot) || slot.Entries.Count == 0)
+                if (!ByDocParam.TryGetValue((rootDocId, paramId), out var entries) || entries.Count == 0)
                 {
                     return new List<(string, int, object, Guid)>();
                 }
-                return slot.Entries
+                return entries
                     .OrderBy(kv => kv.Key.PathStr, StringComparer.Ordinal)
                     .ThenBy(kv => kv.Key.LeafIndex)
                     .Select(kv => (kv.Key.PathStr, kv.Key.LeafIndex, kv.Value.Meta, kv.Value.RhinoId))
@@ -423,7 +423,23 @@ namespace Rook.Gh2
             }
         }
 
-        public static List<Guid> GetBoundRhinoGuidsForDocument(Guid rootDocId)
+        public static Dictionary<(string PathStr, int LeafIndex), (object Meta, Guid RhinoId)> GetEntriesSnapshot(Guid rootDocId, Guid paramId)
+        {
+            if (rootDocId == Guid.Empty || paramId == Guid.Empty)
+            {
+                return new Dictionary<(string PathStr, int LeafIndex), (object Meta, Guid RhinoId)>();
+            }
+            lock (Sync)
+            {
+                if (!ByDocParam.TryGetValue((rootDocId, paramId), out var entries) || entries.Count == 0)
+                {
+                    return new Dictionary<(string PathStr, int LeafIndex), (object Meta, Guid RhinoId)>();
+                }
+                return new Dictionary<(string PathStr, int LeafIndex), (object Meta, Guid RhinoId)>(entries);
+            }
+        }
+
+        public static List<Guid> GetBoundRhinoGuidsForDocument(Guid rootDocId, IReadOnlySet<Guid>? activeParamIds = null)
         {
             if (rootDocId == Guid.Empty)
             {
@@ -432,11 +448,12 @@ namespace Rook.Gh2
             lock (Sync)
             {
                 var set = new HashSet<Guid>();
-                foreach (var kv in ByParam)
+                foreach (var kv in ByDocParam)
                 {
-                    if (kv.Value.RootDocId == rootDocId)
+                    if (kv.Key.RootDocId == rootDocId &&
+                        (activeParamIds == null || activeParamIds.Contains(kv.Key.ParamId)))
                     {
-                        foreach (var e in kv.Value.Entries.Values)
+                        foreach (var e in kv.Value.Values)
                         {
                             if (e.RhinoId != Guid.Empty)
                             {
@@ -451,7 +468,7 @@ namespace Rook.Gh2
 
         public static void Set(Guid rootDocId, Guid paramId, Dictionary<(string PathStr, int LeafIndex), (object Meta, Guid RhinoId)> entries)
         {
-            if (paramId == Guid.Empty)
+            if (rootDocId == Guid.Empty || paramId == Guid.Empty)
             {
                 return;
             }
@@ -459,24 +476,24 @@ namespace Rook.Gh2
             {
                 if (entries.Count == 0)
                 {
-                    ByParam.Remove(paramId);
+                    ByDocParam.Remove((rootDocId, paramId));
                 }
                 else
                 {
-                    ByParam[paramId] = (rootDocId, new Dictionary<(string PathStr, int LeafIndex), (object Meta, Guid RhinoId)>(entries));
+                    ByDocParam[(rootDocId, paramId)] = new Dictionary<(string PathStr, int LeafIndex), (object Meta, Guid RhinoId)>(entries);
                 }
             }
         }
 
-        public static void ClearParam(Guid paramId)
+        public static void ClearParam(Guid rootDocId, Guid paramId)
         {
-            if (paramId == Guid.Empty)
+            if (rootDocId == Guid.Empty || paramId == Guid.Empty)
             {
                 return;
             }
             lock (Sync)
             {
-                ByParam.Remove(paramId);
+                ByDocParam.Remove((rootDocId, paramId));
             }
         }
 
@@ -488,13 +505,13 @@ namespace Rook.Gh2
             }
             lock (Sync)
             {
-                var toRemove = ByParam
-                    .Where(kv => kv.Value.RootDocId == rootDocId)
+                var toRemove = ByDocParam
+                    .Where(kv => kv.Key.RootDocId == rootDocId)
                     .Select(kv => kv.Key)
                     .ToList();
                 foreach (var k in toRemove)
                 {
-                    ByParam.Remove(k);
+                    ByDocParam.Remove(k);
                 }
             }
         }
@@ -503,7 +520,7 @@ namespace Rook.Gh2
         {
             lock (Sync)
             {
-                ByParam.Clear();
+                ByDocParam.Clear();
             }
         }
 
@@ -516,17 +533,17 @@ namespace Rook.Gh2
             lock (Sync)
             {
                 var result = new List<PersistedNullRhinoBinding>();
-                foreach (var kv in ByParam)
+                foreach (var kv in ByDocParam)
                 {
-                    if (kv.Value.RootDocId != rootDocId)
+                    if (kv.Key.RootDocId != rootDocId)
                     {
                         continue;
                     }
-                    foreach (var entry in kv.Value.Entries)
+                    foreach (var entry in kv.Value)
                     {
                         if (entry.Value.RhinoId != Guid.Empty)
                         {
-                            result.Add(new PersistedNullRhinoBinding(kv.Key, entry.Key.PathStr, entry.Key.LeafIndex, entry.Value.RhinoId));
+                            result.Add(new PersistedNullRhinoBinding(kv.Key.ParamId, entry.Key.PathStr, entry.Key.LeafIndex, entry.Value.RhinoId));
                         }
                     }
                 }
