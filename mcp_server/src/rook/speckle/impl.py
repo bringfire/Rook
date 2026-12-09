@@ -884,14 +884,23 @@ async def handle_speckle_session_inspect(
             bind_client_storage=False,
         )
         auth_verified = False
-        if require_online:
+        auth_precheck_error: str | None = None
+        if allow_online:
             assert client is not None
-            await client.get_active_user()
-            auth_verified = True
+            try:
+                await client.get_active_user()
+                auth_verified = True
+            except SpeckleClientError as auth_exc:
+                if require_online or auth_exc.reason in {
+                    "principal_identity_mismatch",
+                    "missing_active_user_id",
+                }:
+                    raise
+                auth_precheck_error = auth_exc.code
 
         result = await inspect_rhino_session(
             storage=storage,
-            client=client if check_staleness else None,
+            client=client if (check_staleness and auth_precheck_error is None) else None,
             bridge=bridge,
             expected_host_generation_id=expected_gen,
             expected_document_serial_number=expected_sn,
@@ -899,6 +908,7 @@ async def handle_speckle_session_inspect(
             include_gh=bool(arguments.get("include_gh", True)),
             check_staleness=check_staleness,
             auth_verified_online=auth_verified,
+            auth_precheck_error=auth_precheck_error,
         )
         result["canonicalOrigin"] = account.canonical_origin
         return _ok(result)
@@ -978,6 +988,9 @@ async def handle_speckle_pull_context(
             model_id=model_id,
             slice_id=slice_id,
         )
+
+        if not offline_only and client is not None:
+            await client.get_active_user()
 
         fetched = await _fetch_version_elements_for_query(
             client=client,

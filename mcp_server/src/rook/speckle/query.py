@@ -972,7 +972,8 @@ def flatten_legacy_object_tree(root_object: Mapping[str, Any]) -> list[dict[str,
             row["_pullCurvePoints"] = curve_pts
         children = node.get("children")
         has_geom = any(
-            k in data for k in ("bbox", "start", "end", "baseLine", "line", "elevation")
+            data.get(k) is not None
+            for k in ("bbox", "start", "end", "baseLine", "line", "elevation")
         ) or curve_pts is not None
         if _is_structural_container_type(speckle_type) and not has_geom:
             row["_isContainer"] = True
@@ -1122,7 +1123,7 @@ def enrich_parquet_pull_rows(
         return rows
 
     required_tables = ["nodes", "relations"]
-    optional_tables = [t for t in ("rel_types", "meta") if t in shards_map]
+    optional_tables = [t for t in ("rel_types", "node_kinds", "meta") if t in shards_map]
     shard_paths = [
         assert_contained_regular_file(bundle_dir / str(shards_map[t]), bundle_dir)
         for t in (*required_tables, *optional_tables)
@@ -1136,12 +1137,42 @@ def enrich_parquet_pull_rows(
     try:
         default_units: str | None = None
         try:
+            cur_desc = _execute_sql(
+                conn,
+                "DESCRIBE SELECT * FROM read_parquet(?)",
+                [shard_by_table["nodes"]],
+                deadline=deadline,
+                timeout_seconds=timeout_seconds,
+            )
+            node_cols = {str(r[0]).lower() for r in cur_desc.fetchall() if r}
+            if "kind" in node_cols and "node_kinds" in shard_by_table:
+                units_sql = (
+                    "SELECT n.units FROM read_parquet(?) n "
+                    "LEFT JOIN read_parquet(?) nk ON nk.kind = n.kind "
+                    "WHERE (n.id = 0 OR LOWER(COALESCE(CAST(nk.name AS VARCHAR), '')) IN ('root', 'model', 'document')) "
+                    "AND n.units IS NOT NULL AND TRIM(CAST(n.units AS VARCHAR)) <> '' "
+                    "ORDER BY n.id ASC LIMIT 1"
+                )
+                units_params: list[Any] = [shard_by_table["nodes"], shard_by_table["node_kinds"]]
+            elif "subtype" in node_cols:
+                units_sql = (
+                    "SELECT units FROM read_parquet(?) "
+                    "WHERE (id = 0 OR LOWER(COALESCE(CAST(subtype AS VARCHAR), '')) = 'root') "
+                    "AND units IS NOT NULL AND TRIM(CAST(units AS VARCHAR)) <> '' "
+                    "ORDER BY id ASC LIMIT 1"
+                )
+                units_params = [shard_by_table["nodes"]]
+            else:
+                units_sql = (
+                    "SELECT units FROM read_parquet(?) "
+                    "WHERE id = 0 AND units IS NOT NULL AND TRIM(CAST(units AS VARCHAR)) <> '' "
+                    "ORDER BY id ASC LIMIT 1"
+                )
+                units_params = [shard_by_table["nodes"]]
             cur_u = _execute_sql(
                 conn,
-                "SELECT units FROM read_parquet(?) "
-                "WHERE units IS NOT NULL AND TRIM(CAST(units AS VARCHAR)) <> '' "
-                "ORDER BY id ASC LIMIT 1",
-                [shard_by_table["nodes"]],
+                units_sql,
+                units_params,
                 deadline=deadline,
                 timeout_seconds=timeout_seconds,
             )
@@ -1189,18 +1220,30 @@ def enrich_parquet_pull_rows(
             deadline=deadline,
             timeout_seconds=timeout_seconds,
         )
-        by_oid: dict[int, tuple[Any, Any, Any, Any]] = {}
+        by_oid: dict[int, list[tuple[Any, Any, Any, Any]]] = {}
         for oid, nname, ntransform, nunits, nelev in cur.fetchall():
-            by_oid.setdefault(int(oid), (nname, ntransform, nunits, nelev))
+            by_oid.setdefault(int(oid), []).append((nname, ntransform, nunits, nelev))
 
         enriched: list[dict[str, Any]] = []
         for row in rows:
-            copy_row = dict(row)
-            bid = copy_row.get("bundleRowId")
-            info = by_oid.get(int(bid)) if bid is not None else None
-            if info is not None:
-                nname, ntransform, nunits, nelev = info
-                if nname and not copy_row.get("name"):
+            bid = row.get("bundleRowId")
+            placements = by_oid.get(int(bid)) if bid is not None else None
+            if not placements:
+                copy_row = dict(row)
+                if default_units and not copy_row.get("units"):
+                    copy_row["units"] = default_units
+                enriched.append(copy_row)
+                continue
+
+            total_p = len(placements)
+            for idx, (nname, ntransform, nunits, nelev) in enumerate(placements):
+                copy_row = dict(row)
+                if total_p > 1:
+                    orig_app = str(copy_row.get("applicationId") or bid or "")
+                    if orig_app:
+                        copy_row["originalApplicationId"] = orig_app
+                        copy_row["applicationId"] = f"{orig_app}#inst{idx}"
+                if nname and (total_p > 1 or not copy_row.get("name")):
                     copy_row["name"] = nname
                 if ntransform and not copy_row.get("transform"):
                     copy_row["transform"] = ntransform
@@ -1208,9 +1251,9 @@ def enrich_parquet_pull_rows(
                     copy_row["units"] = str(nunits)
                 if nelev is not None and copy_row.get("elevation") is None:
                     copy_row["elevation"] = float(nelev)
-            if default_units and not copy_row.get("units"):
-                copy_row["units"] = default_units
-            enriched.append(copy_row)
+                if default_units and not copy_row.get("units"):
+                    copy_row["units"] = default_units
+                enriched.append(copy_row)
         return enriched
     finally:
         deadline_timer.cancel()

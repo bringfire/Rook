@@ -23,7 +23,7 @@ namespace Handlers {
 
 void HandleDelete(const httplib::Request& req, httplib::Response& res)
 {
-    auto [docSn, body] = ParseBodyAndDocSn(req);
+    const nlohmann::json body = ParseJsonBody(req);
 
     // Parse IDs on worker thread
     std::vector<ON_UUID> ids;
@@ -66,10 +66,58 @@ void HandleDelete(const httplib::Request& req, httplib::Response& res)
         includeHidden = body["includeHidden"].get<bool>();
     }
 
+    auto hasNoNul = [](const std::string& s) -> bool {
+        return !s.empty() && s.find('\0') == std::string::npos;
+    };
+    auto parseValidUuidStrict = [&](const std::string& raw, const char* fieldName, ON_UUID& outUuid) -> bool {
+        if (!hasNoNul(raw))
+        {
+            CRookServer::SendErrorData(res, {
+                {"errorCode", "invalid_input"},
+                {"errorMessage", std::string("'") + fieldName + "' must be a non-empty UUID without NUL bytes"},
+            });
+            return false;
+        }
+        outUuid = ON_UuidFromString(raw.c_str());
+        if (ON_UuidIsNil(outUuid))
+        {
+            CRookServer::SendErrorData(res, {
+                {"errorCode", "invalid_input"},
+                {"errorMessage", std::string("'") + fieldName + "' must be a valid non-nil UUID"},
+            });
+            return false;
+        }
+        return true;
+    };
+    auto parseStringMapStrict = [&](const nlohmann::json& mapNode, const char* fieldName,
+                                    std::vector<std::pair<std::string, std::string>>& outPairs) -> bool {
+        if (!mapNode.is_object())
+        {
+            CRookServer::SendErrorData(res, {
+                {"errorCode", "invalid_input"},
+                {"errorMessage", std::string("'") + fieldName + "' must be a JSON object of non-empty strings"},
+            });
+            return false;
+        }
+        for (auto it = mapNode.begin(); it != mapNode.end(); ++it)
+        {
+            if (!hasNoNul(it.key()) || !it.value().is_string() || !hasNoNul(it.value().get<std::string>()))
+            {
+                CRookServer::SendErrorData(res, {
+                    {"errorCode", "invalid_input"},
+                    {"errorMessage", std::string("'") + fieldName + "' keys and values must be non-empty strings without NUL bytes"},
+                });
+                return false;
+            }
+            outPairs.emplace_back(it.key(), it.value().get<std::string>());
+        }
+        return true;
+    };
+
     std::string expectedLayerId;
     if (body.contains("expectedLayerId"))
     {
-        if (!body["expectedLayerId"].is_string() || body["expectedLayerId"].get<std::string>().empty())
+        if (!body["expectedLayerId"].is_string())
         {
             CRookServer::SendErrorData(res, {
                 {"errorCode", "invalid_input"},
@@ -78,30 +126,93 @@ void HandleDelete(const httplib::Request& req, httplib::Response& res)
             return;
         }
         expectedLayerId = body["expectedLayerId"].get<std::string>();
+        ON_UUID parsedLayerUuid = ON_nil_uuid;
+        if (!parseValidUuidStrict(expectedLayerId, "expectedLayerId", parsedLayerUuid))
+            return;
+        expectedLayerId = UuidToString(parsedLayerUuid);
     }
 
     std::vector<std::pair<std::string, std::string>> expectedUserStrings;
     if (body.contains("expectedUserStrings"))
     {
-        if (!body["expectedUserStrings"].is_object())
+        if (!parseStringMapStrict(body["expectedUserStrings"], "expectedUserStrings", expectedUserStrings))
+            return;
+    }
+
+    std::unordered_map<std::string, std::vector<std::pair<std::string, std::string>>> expectedUserStringsById;
+    if (body.contains("expectedUserStringsById"))
+    {
+        if (!body["expectedUserStringsById"].is_object())
         {
             CRookServer::SendErrorData(res, {
                 {"errorCode", "invalid_input"},
-                {"errorMessage", "'expectedUserStrings' must be a JSON object of non-empty strings"},
+                {"errorMessage", "'expectedUserStringsById' must be a JSON object mapping UUIDs to tag maps"},
             });
             return;
         }
-        for (auto it = body["expectedUserStrings"].begin(); it != body["expectedUserStrings"].end(); ++it)
+        for (auto it = body["expectedUserStringsById"].begin(); it != body["expectedUserStringsById"].end(); ++it)
         {
-            if (it.key().empty() || !it.value().is_string() || it.value().get<std::string>().empty())
+            ON_UUID objUuid = ON_nil_uuid;
+            if (!parseValidUuidStrict(it.key(), "expectedUserStringsById", objUuid))
+                return;
+            std::vector<std::pair<std::string, std::string>> pairs;
+            if (!parseStringMapStrict(it.value(), "expectedUserStringsById[]", pairs))
+                return;
+            expectedUserStringsById[UuidToString(objUuid)] = std::move(pairs);
+        }
+    }
+
+    struct RequiredPresentSpec
+    {
+        ON_UUID id = ON_nil_uuid;
+        std::string expectedLayerId;
+        std::vector<std::pair<std::string, std::string>> expectedUserStrings;
+    };
+    std::vector<RequiredPresentSpec> requirePresentObjects;
+    if (body.contains("requirePresentObjects"))
+    {
+        if (!body["requirePresentObjects"].is_array())
+        {
+            CRookServer::SendErrorData(res, {
+                {"errorCode", "invalid_input"},
+                {"errorMessage", "'requirePresentObjects' must be an array of replacement specs"},
+            });
+            return;
+        }
+        for (const auto& entry : body["requirePresentObjects"])
+        {
+            if (!entry.is_object() || !entry.contains("id") || !entry["id"].is_string())
             {
                 CRookServer::SendErrorData(res, {
                     {"errorCode", "invalid_input"},
-                    {"errorMessage", "'expectedUserStrings' keys and values must be non-empty strings"},
+                    {"errorMessage", "Each 'requirePresentObjects' entry must be an object with string 'id'"},
                 });
                 return;
             }
-            expectedUserStrings.emplace_back(it.key(), it.value().get<std::string>());
+            RequiredPresentSpec spec;
+            if (!parseValidUuidStrict(entry["id"].get<std::string>(), "requirePresentObjects[].id", spec.id))
+                return;
+            if (entry.contains("expectedLayerId"))
+            {
+                if (!entry["expectedLayerId"].is_string())
+                {
+                    CRookServer::SendErrorData(res, {
+                        {"errorCode", "invalid_input"},
+                        {"errorMessage", "'requirePresentObjects[].expectedLayerId' must be a string"},
+                    });
+                    return;
+                }
+                ON_UUID reqLayerUuid = ON_nil_uuid;
+                if (!parseValidUuidStrict(entry["expectedLayerId"].get<std::string>(), "requirePresentObjects[].expectedLayerId", reqLayerUuid))
+                    return;
+                spec.expectedLayerId = UuidToString(reqLayerUuid);
+            }
+            if (entry.contains("expectedUserStrings"))
+            {
+                if (!parseStringMapStrict(entry["expectedUserStrings"], "requirePresentObjects[].expectedUserStrings", spec.expectedUserStrings))
+                    return;
+            }
+            requirePresentObjects.push_back(std::move(spec));
         }
     }
 
@@ -109,9 +220,52 @@ void HandleDelete(const httplib::Request& req, httplib::Response& res)
     const std::string liveGenId = CRookServer::Instance().HostGenerationId();
 
     auto future = CMainThreadDispatcher::Instance().Dispatch(
-        [strictReq, liveGenId, includeHidden, expectedLayerId, expectedUserStrings = std::move(expectedUserStrings), ids = std::move(ids)]() -> WriteResult
+        [strictReq, liveGenId, includeHidden, expectedLayerId, expectedUserStrings = std::move(expectedUserStrings), expectedUserStringsById = std::move(expectedUserStringsById), requirePresentObjects = std::move(requirePresentObjects), ids = std::move(ids)]() -> WriteResult
     {
         CRhinoDoc* pDoc = ResolveDocStrict(strictReq, liveGenId);
+
+        auto matchesTagPairs = [](const CRhinoObject* obj, const std::vector<std::pair<std::string, std::string>>& pairs) -> bool
+        {
+            for (const auto& kv : pairs)
+            {
+                ON_wString actualVal;
+                if (!obj->Attributes().GetUserString(Utf8ToWide(kv.first), actualVal) ||
+                    WideToUtf8(actualVal) != kv.second)
+                {
+                    return false;
+                }
+            }
+            return true;
+        };
+
+        // Atomically verify required replacement objects BEFORE creating UndoScope or deleting anything!
+        for (const auto& reqSpec : requirePresentObjects)
+        {
+            const CRhinoObject* reqObj = pDoc->LookupObject(reqSpec.id);
+            if (!reqObj || reqObj->IsDeleted())
+            {
+                throw StrictDocError(
+                    "cutover_replacement_missing",
+                    "Required replacement object '" + UuidToString(reqSpec.id) + "' is missing on main thread");
+            }
+            if (!reqSpec.expectedLayerId.empty())
+            {
+                const int reqLayerIdx = FindLayerIndexByUuid(pDoc, reqSpec.expectedLayerId);
+                if (reqLayerIdx < 0 || reqObj->Attributes().m_layer_index != reqLayerIdx)
+                {
+                    throw StrictDocError(
+                        "cutover_replacement_missing",
+                        "Required replacement object '" + UuidToString(reqSpec.id) + "' moved off owned layer");
+                }
+            }
+            if (!matchesTagPairs(reqObj, reqSpec.expectedUserStrings))
+            {
+                throw StrictDocError(
+                    "cutover_replacement_missing",
+                    "Required replacement object '" + UuidToString(reqSpec.id) + "' failed provenance check");
+            }
+        }
+
         UndoScope undo(pDoc, L"Delete Objects");
 
         int expectedLayerIdx = -1;
@@ -135,22 +289,18 @@ void HandleDelete(const httplib::Request& req, httplib::Response& res)
                 pDoc->m_layer_table[layerIdx].IsLocked();
         };
 
-        auto matchesOwnership = [&](const CRhinoObject* obj) -> bool
+        auto matchesOwnership = [&](const CRhinoObject* obj, const std::string& objIdStr) -> bool
         {
             if (hasExpectedLayer)
             {
                 if (expectedLayerIdx < 0 || obj->Attributes().m_layer_index != expectedLayerIdx)
                     return false;
             }
-            for (const auto& kv : expectedUserStrings)
-            {
-                ON_wString actualVal;
-                if (!obj->Attributes().GetUserString(Utf8ToWide(kv.first), actualVal) ||
-                    WideToUtf8(actualVal) != kv.second)
-                {
-                    return false;
-                }
-            }
+            if (!matchesTagPairs(obj, expectedUserStrings))
+                return false;
+            auto itById = expectedUserStringsById.find(objIdStr);
+            if (itById != expectedUserStringsById.end() && !matchesTagPairs(obj, itById->second))
+                return false;
             return true;
         };
 
@@ -159,13 +309,14 @@ void HandleDelete(const httplib::Request& req, httplib::Response& res)
             // Why this id was not deleted: "not_found", "ownership_mismatch", "hidden", "locked"
             // or "not_deletable".
             std::string reason;
+            const std::string idStr = UuidToString(uuid);
 
             const CRhinoObject* obj = pDoc->LookupObject(uuid);
             if (!obj || obj->IsDeleted())
             {
                 reason = "not_found";
             }
-            else if ((hasExpectedLayer || !expectedUserStrings.empty()) && !matchesOwnership(obj))
+            else if ((hasExpectedLayer || !expectedUserStrings.empty() || !expectedUserStringsById.empty()) && !matchesOwnership(obj, idStr))
             {
                 reason = "ownership_mismatch";
             }

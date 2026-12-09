@@ -133,12 +133,14 @@ class SpeckleClientError(RuntimeError):
         *,
         status_code: int | None = None,
         retryable: bool = False,
+        reason: str | None = None,
     ) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
         self.status_code = status_code
         self.retryable = retryable
+        self.reason = reason
 
 
 class SpeckleClient:
@@ -350,6 +352,7 @@ class SpeckleClient:
                     "unauthorized",
                     "Active token identity does not match bound principal",
                     status_code=401,
+                    reason="principal_identity_mismatch" if uid else "missing_active_user_id",
                 )
             self._clear_auth_revocation(verified_user_id=uid)
             return uid
@@ -358,6 +361,7 @@ class SpeckleClient:
                 "unauthorized",
                 "No active authenticated Speckle user",
                 status_code=401,
+                reason="missing_active_user_id",
             )
         return uid
 
@@ -663,6 +667,9 @@ class SpeckleClient:
                 truncated = True
                 break
             cursor = str(next_cursor)
+
+        if total_count is not None and len(collected_children) < total_count:
+            truncated = True
 
         assert root_meta is not None
         return {

@@ -379,7 +379,7 @@ void EmitStructuredError(httplib::Response& res,
 
 void HandleUserTextObjectSet(const httplib::Request& req, httplib::Response& res)
 {
-    auto [docSn, body] = ParseBodyAndDocSn(req);
+    const nlohmann::json body = ParseJsonBody(req);
 
     auto invalidInput = [&](const std::string& message) {
         EmitStructuredError(res, "invalid_input", message);
@@ -495,7 +495,7 @@ void HandleUserTextObjectSet(const httplib::Request& req, httplib::Response& res
 
 void HandleUserTextObjectGet(const httplib::Request& req, httplib::Response& res)
 {
-    auto [docSn, body] = ParseBodyAndDocSn(req);
+    const nlohmann::json body = ParseJsonBody(req);
 
     auto invalidInput = [&](const std::string& message) {
         EmitStructuredError(res, "invalid_input", message);
@@ -559,8 +559,7 @@ void HandleUserTextObjectGet(const httplib::Request& req, httplib::Response& res
 
 void HandleUserTextDocumentSet(const httplib::Request& req, httplib::Response& res)
 {
-    auto [docSn, body] = ParseBodyAndDocSn(req);
-    (void)docSn;
+    const nlohmann::json body = ParseJsonBody(req);
     const StrictDocRequest strictReq = ParseStrictDocRequest(req, &body);
     const std::string liveGenId = CRookServer::Instance().HostGenerationId();
 
@@ -691,8 +690,7 @@ void HandleUserTextDocumentSet(const httplib::Request& req, httplib::Response& r
 
 void HandleUserTextObjectDelete(const httplib::Request& req, httplib::Response& res)
 {
-    auto [docSn, body] = ParseBodyAndDocSn(req);
-    (void)docSn;
+    const nlohmann::json body = ParseJsonBody(req);
     const StrictDocRequest strictReq = ParseStrictDocRequest(req, &body);
     const std::string liveGenId = CRookServer::Instance().HostGenerationId();
 
@@ -873,8 +871,7 @@ void HandleUserTextObjectDelete(const httplib::Request& req, httplib::Response& 
 
 void HandleUserTextDocumentDelete(const httplib::Request& req, httplib::Response& res)
 {
-    auto [docSn, body] = ParseBodyAndDocSn(req);
-    (void)docSn;
+    const nlohmann::json body = ParseJsonBody(req);
     const StrictDocRequest strictReq = ParseStrictDocRequest(req, &body);
     const std::string liveGenId = CRookServer::Instance().HostGenerationId();
 
@@ -1014,8 +1011,7 @@ void HandleUserTextDocumentDelete(const httplib::Request& req, httplib::Response
 
 void HandleUserTextDocumentGet(const httplib::Request& req, httplib::Response& res)
 {
-    auto [docSn, body] = ParseBodyAndDocSn(req);
-    (void)docSn;
+    const nlohmann::json body = ParseJsonBody(req);
     const StrictDocRequest strictReq = ParseStrictDocRequest(req, &body);
     const std::string liveGenId = CRookServer::Instance().HostGenerationId();
 

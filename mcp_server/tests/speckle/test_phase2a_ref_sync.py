@@ -202,11 +202,33 @@ class _FakeRhinoDoc:
             return {"success": True, "data": obj}
 
         if endpoint == "/delete" and method == "POST":
+            exp_lid = req_data.get("expectedLayerId")
+            exp_tags = req_data.get("expectedUserStrings") or {}
+            exp_by_id = req_data.get("expectedUserStringsById") or {}
+            req_present = req_data.get("requirePresentObjects") or []
+            for req in req_present:
+                rid = str(req.get("id") or "")
+                robj = self.objects.get(rid)
+                if robj is None:
+                    return {
+                        "success": False,
+                        "data": {"errorCode": "cutover_replacement_missing", "error": f"required object {rid} missing"},
+                    }
+                if req.get("expectedLayerId") and robj.get("layerId") != req["expectedLayerId"]:
+                    return {
+                        "success": False,
+                        "data": {"errorCode": "cutover_replacement_missing", "error": f"required object {rid} moved"},
+                    }
+                rtags = robj.get("userStrings") or {}
+                for k, v in (req.get("expectedUserStrings") or {}).items():
+                    if str(rtags.get(k) or "") != str(v):
+                        return {
+                            "success": False,
+                            "data": {"errorCode": "cutover_replacement_missing", "error": f"required object {rid} tag mismatch"},
+                        }
             deleted = 0
             failed: list[str] = []
             reasons: dict[str, str] = {}
-            exp_lid = req_data.get("expectedLayerId")
-            exp_tags = req_data.get("expectedUserStrings") or {}
             for oid in req_data.get("ids") or []:
                 if oid in self.delete_fail_once_ids:
                     self.delete_fail_once_ids.remove(oid)
@@ -220,6 +242,11 @@ class _FakeRhinoDoc:
                         ownership_ok = False
                     if ownership_ok and exp_tags:
                         for k, v in exp_tags.items():
+                            if str(tag_map.get(k) or "") != str(v):
+                                ownership_ok = False
+                                break
+                    if ownership_ok and oid in exp_by_id:
+                        for k, v in (exp_by_id[oid] or {}).items():
                             if str(tag_map.get(k) or "") != str(v):
                                 ownership_ok = False
                                 break
@@ -248,10 +275,15 @@ class _FakeRhinoDoc:
         return {"success": False, "data": f"unhandled {method} {endpoint}"}
 
 
-def _legacy_version_client(elements: list[dict[str, Any]], *, version_id: str = "ver-1"):
+def _legacy_version_client(elements: list[dict[str, Any]], *, version_id: str = "ver-1", user_id: str = "uid-1"):
     def api_handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content.decode("utf-8"))
         q = body["query"]
+        if "activeUser" in q:
+            return httpx.Response(
+                200,
+                json={"data": {"activeUser": {"id": user_id, "email": f"{user_id}@example.com", "name": user_id}}},
+            )
         if "version(" in q:
             return httpx.Response(
                 200,
@@ -713,7 +745,7 @@ async def test_astra_round1_p1_custody_collision_os_lock_and_ambiguous_gen(tmp_p
         {"project_id": "proj-1", "model_id": "mod-1", "version_id": "ver-1", "slice_id": "core"},
         env={"SPECKLE_USERDATA_PATH": str(userdata_p2)},
         data_root=data_root,
-        client_factory=_legacy_version_client(elems),
+        client_factory=_legacy_version_client(elems, user_id="uid-2"),
         call_rhino_fn=fake_rhino,
     )
     assert p2["success"] is True
@@ -1139,13 +1171,13 @@ async def test_astra_round2_p1_and_p2_hardening(monkeypatch: pytest.MonkeyPatch,
     saved_lk = acquire_slice_lock(storage, unsaved_k, slice_id="s2")
     try:
         with pytest.raises(SpeckleClientError) as exc_dual:
-            _acquire_journal_locks_with_saveas_continuity(
+            await _acquire_journal_locks_with_saveas_continuity(
                 storage,
+                bridge=bridge,
                 custody=bridge.custody,
                 project_id="p2",
                 model_id="m2",
                 slice_id="s2",
-                live_layer_ids={l_owned},
             )
         assert exc_dual.value.code == "slice_lock_held"
     finally:
@@ -1166,8 +1198,8 @@ async def test_astra_round2_p1_and_p2_hardening(monkeypatch: pytest.MonkeyPatch,
         },
         storage.speckle_root,
     )
-    held2, chosen_jp, _ = _acquire_journal_locks_with_saveas_continuity(
-        storage, custody=bridge.custody, project_id="p3", model_id="m3", slice_id="s3", live_layer_ids={l_owned}
+    held2, chosen_jp, _, _ = await _acquire_journal_locks_with_saveas_continuity(
+        storage, bridge=bridge, custody=bridge.custody, project_id="p3", model_id="m3", slice_id="s3"
     )
     try:
         assert chosen_jp.stem != other_k
@@ -1284,3 +1316,565 @@ async def test_astra_round2_p1_and_p2_hardening(monkeypatch: pytest.MonkeyPatch,
         call_rhino_fn=rhino_clear,
     )
     assert clear_ok["success"] is True and clear_ok["data"]["createdCount"] == 0 and len(rhino_clear.objects) == 0
+
+
+@pytest.mark.asyncio
+async def test_round3_security_durability_and_geometry_hardening(
+    tmp_path: Path,
+) -> None:
+    import duckdb
+
+    from rook.speckle.query import enrich_parquet_pull_rows
+    from rook.speckle.ref_sync import (
+        _HELD_LOCK_PATHS,
+        PinnedDocumentCustody,
+        _live_slice_lock_key,
+        _recover_unfinished_journal,
+        _sync_journals_dir,
+        _sync_locks_dir,
+        pull_rhino_ref_context,
+        recover_local_slice_journal_if_pending,
+        slice_journal_key,
+    )
+
+    userdata_parent = tmp_path / "AppR3"
+    _seed_account(userdata_parent, user_id="uid-1", token="tok-1")
+    data_root = tmp_path / "rook_data"
+    env = {"SPECKLE_USERDATA_PATH": str(userdata_parent)}
+    storage = PrincipalStorage.for_principal(
+        canonical_origin="https://app.speckle.systems", user_id="uid-1", data_root=data_root
+    )
+    storage.ensure_dirs()
+
+    # 1. P1.1: Legacy children totalCount > returned objects marks truncated=True and fail-closes pull
+    def _trunc_transport(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "data": {
+                    "project": {
+                        "object": {
+                            "id": "root-trunc",
+                            "speckleType": "Speckle.Core.Models.Collection",
+                            "data": {"applicationId": "root", "units": "m"},
+                            "children": {"cursor": None, "totalCount": 5, "objects": []},
+                        }
+                    }
+                }
+            },
+        )
+
+    client_trunc = SpeckleClient(
+        canonical_origin="https://app.speckle.systems",
+        token="tok-1",
+        storage=storage,
+        api_transport=httpx.MockTransport(_trunc_transport),
+    )
+    try:
+        root_trunc = await client_trunc.get_legacy_object(project_id="pr3", object_id="root-trunc")
+    finally:
+        await client_trunc.aclose()
+    q_trunc = query_legacy_objects(root_trunc, include_pull_geometry=True)
+    assert q_trunc["truncated"] is True
+    with pytest.raises(SpeckleClientError, match="truncated") as exc_t:
+        build_lightweight_create_specs(
+            q_trunc["rows"],
+            storage=storage,
+            project_id="pr3",
+            model_id="m1",
+            version_id="v1",
+            slice_id="s1",
+            generation_id="g1",
+            layer_id="l1",
+            doc_units="Meters",
+            truncated=True,
+        )
+    assert exc_t.value.code == "incomplete_slice_manifest"
+
+    # 2. P1.2: Live lock key is shared across unsaved -> saved Save As AND held BEFORE get_layers()
+    unsaved_cust = PinnedDocumentCustody(
+        host_generation_id="hg-saveas",
+        document_serial_number=42,
+        local_doc_id="unsaved:abc:42",
+        name="Untitled",
+        path="",
+        units="Meters",
+    )
+    saved_cust = PinnedDocumentCustody(
+        host_generation_id="hg-saveas",
+        document_serial_number=42,
+        local_doc_id="doc:saved-uuid",
+        name="saved.3dm",
+        path="C:\\temp\\saved.3dm",
+        units="Meters",
+    )
+    expected_live_key = _live_slice_lock_key(storage, unsaved_cust, project_id="pr3", model_id="mod-1", slice_id="s-live")
+    assert expected_live_key == _live_slice_lock_key(storage, saved_cust, project_id="pr3", model_id="mod-1", slice_id="s-live")
+
+    lock_files_seen_at_get_layers: list[bool] = []
+
+    class _LockObservingBridge(_FakeRhinoDoc):
+        async def __call__(
+            self, endpoint: str, method: str = "GET", data: dict[str, Any] | None = None, **kw: Any
+        ) -> dict[str, Any]:
+            if endpoint == "/layers" and method == "GET":
+                lock_file = (_sync_locks_dir(storage) / f"{expected_live_key}.lock").resolve()
+                lock_files_seen_at_get_layers.append(lock_file in _HELD_LOCK_PATHS and lock_file.exists())
+            return await super().__call__(endpoint, method, data, **kw)
+
+    obs_doc = _LockObservingBridge(host_gen="hg-saveas", doc_sn=42)
+    res_lock_obs = await handle_speckle_pull_context(
+        {"project_id": "pr3", "model_id": "mod-1", "version_id": "v-obs", "slice_id": "s-live"},
+        env=env,
+        data_root=data_root,
+        client_factory=_legacy_version_client(
+            [{"id": "w1", "speckleType": "Wall", "data": {"applicationId": "w1", "units": "m", "bbox": {"min": {"x": 0, "y": 0, "z": 0}, "max": {"x": 1, "y": 1, "z": 1}}}}],
+            version_id="v-obs",
+        ),
+        call_rhino_fn=obs_doc,
+    )
+    assert res_lock_obs["success"] is True
+    assert lock_files_seen_at_get_layers and all(lock_files_seen_at_get_layers)
+
+    # 3. P1.3 & P1.4: /delete requirePresentObjects & expectedUserStringsById fail closed before deleting old objects
+    rhino_cutover = _FakeRhinoDoc(host_gen="hg-cut", doc_sn=10)
+    await handle_speckle_pull_context(
+        {"project_id": "pco", "model_id": "mod-1", "version_id": "v1", "slice_id": "sc"},
+        env=env,
+        data_root=data_root,
+        client_factory=_legacy_version_client(
+            [{"id": "a1", "speckleType": "Wall", "data": {"applicationId": "a1", "units": "m", "bbox": {"min": {"x": 0, "y": 0, "z": 0}, "max": {"x": 1, "y": 1, "z": 1}}}}],
+            version_id="v1",
+        ),
+        call_rhino_fn=rhino_cutover,
+    )
+    old_id = next(iter(rhino_cutover.objects))
+    b_cut = RhinoCustodyBridge(rhino_cutover)
+    await b_cut.pin_document()
+    with pytest.raises(SpeckleClientError) as exc_req:
+        await b_cut.delete_objects(
+            [old_id],
+            require_present_objects=[{"id": "missing-new-obj", "expectedLayerId": rhino_cutover.objects[old_id]["layerId"], "expectedUserStrings": {}}],
+        )
+    assert exc_req.value.code == "cutover_replacement_missing"
+    assert old_id in rhino_cutover.objects
+
+    res_bad_pid = await b_cut.delete_objects(
+        [old_id],
+        expected_user_strings_by_id={old_id: {TAG_APPLICATION_ID: "tampered-app"}},
+    )
+    assert res_bad_pid["failureReasons"][old_id] == "ownership_mismatch"
+    assert old_id in rhino_cutover.objects
+
+    # 4. P2.1: Online check_staleness=True & online pull reject wrong activeUser even when require_online_auth=False;
+    # and HTTP 401 on check_staleness=True (require_online_auth=False) short-circuits before versions() query.
+    gql_queries_seen: list[str] = []
+
+    def _tracking_401_factory(acct: SpeckleAccount, st: PrincipalStorage | None) -> SpeckleClient:
+        def _h(request: httpx.Request) -> httpx.Response:
+            gql_queries_seen.append(request.content.decode("utf-8"))
+            return httpx.Response(401, json={"error": "denied"})
+
+        return SpeckleClient(
+            canonical_origin=acct.canonical_origin,
+            token=acct.token,
+            storage=st,
+            api_transport=httpx.MockTransport(_h),
+        )
+
+    insp_401_track = await handle_speckle_session_inspect(
+        {"check_staleness": True, "require_online_auth": False},
+        env=env,
+        data_root=data_root,
+        client_factory=_tracking_401_factory,
+        call_rhino_fn=rhino_cutover,
+    )
+    assert insp_401_track["success"] is True
+    assert insp_401_track["data"]["authorizationState"] == "auth_failed"
+    assert len(gql_queries_seen) == 1 and "activeUser" in gql_queries_seen[0]
+    assert not any("versions(" in q for q in gql_queries_seen)
+
+    stale_wrong = await handle_speckle_session_inspect(
+        {"check_staleness": True, "require_online_auth": False},
+        env=env,
+        data_root=data_root,
+        client_factory=_legacy_version_client([], user_id="uid-INTRUDER"),
+        call_rhino_fn=rhino_cutover,
+    )
+    assert stale_wrong["success"] is False and stale_wrong["data"]["errorCode"] == "unauthorized"
+    assert get_revocation(storage) is None
+
+    pull_wrong = await handle_speckle_pull_context(
+        {"project_id": "pco", "model_id": "mod-1", "version_id": "v2", "slice_id": "sc", "require_online_auth": False},
+        env=env,
+        data_root=data_root,
+        client_factory=_legacy_version_client(
+            [{"id": "a2", "speckleType": "Wall", "data": {"applicationId": "a2", "units": "m", "bbox": {"min": {"x": 0, "y": 0, "z": 0}, "max": {"x": 1, "y": 1, "z": 1}}}}],
+            version_id="v2",
+            user_id="uid-INTRUDER",
+        ),
+        call_rhino_fn=rhino_cutover,
+    )
+    assert pull_wrong["success"] is False and pull_wrong["data"]["errorCode"] == "unauthorized"
+
+    # 5. P2.2, P2.3, P2.4, P2.5: Interrupted recovery edge cases & pre-unlock conflict lock preservation
+    rhino_rec = _FakeRhinoDoc(host_gen="hg-rec", doc_sn=20)
+    b_rec = RhinoCustodyBridge(rhino_rec)
+    c_rec = await b_rec.pin_document()
+    l_rec = (await b_rec.create_layer(name="_SpeckleRef::rec"))["id"]
+    await b_rec.create_object(
+        {
+            "type": "BOX",
+            "layerId": l_rec,
+            "corner1": [0, 0, 0],
+            "corner2": [1, 1, 1],
+            "userStrings": {
+                TAG_ROLE: "reference",
+                TAG_PRINCIPAL_KEY: storage.principal_key,
+                TAG_ORIGIN: storage.canonical_origin,
+                TAG_PROJECT_ID: "pr-rec",
+                TAG_MODEL_ID: "mod-rec",
+                TAG_VERSION_ID: "v-old",
+                TAG_OBJECT_ID: "o-old",
+                TAG_APPLICATION_ID: "app-old",
+                TAG_SLICE_ID: "s-rec",
+                TAG_GENERATION_ID: "gen-old",
+            },
+        }
+    )
+    await b_rec.set_layer_lock(layer_id=l_rec, locked=True, name="rec")
+    j_rec_path = _sync_journals_dir(storage) / f"{slice_journal_key(storage, project_id='pr-rec', model_id='mod-rec', local_doc_id=c_rec.local_doc_id, slice_id='s-rec')}.json"
+    atomic_write_json(
+        j_rec_path,
+        {
+            "principalKey": storage.principal_key,
+            "canonicalOrigin": storage.canonical_origin,
+            "projectId": "pr-rec",
+            "modelId": "mod-rec",
+            "versionId": "v-clear",
+            "localDocId": c_rec.local_doc_id,
+            "sliceId": "s-rec",
+            "ownedLayerId": l_rec,
+            "priorLockState": True,
+            "targetLockState": True,
+            "oldGenerationId": "gen-old",
+            "expectedOldApplicationIds": ["app-old"],
+            "newGenerationId": "gen-new-empty",
+            "expectedCount": 0,
+            "expectedNewApplicationIds": [],
+            "verifiedClear": True,
+            "phase": "cutover_started",
+        },
+        storage.speckle_root,
+    )
+    clear_rec = await recover_local_slice_journal_if_pending(
+        storage=storage, bridge=b_rec, project_id="pr-rec", model_id="mod-rec", slice_id="s-rec"
+    )
+    assert clear_rec == {"action": "completed_cutover_started", "deletedCount": 1, "priorPhase": "cutover_started"}
+    assert len(rhino_rec.objects) == 0
+
+    # Extra wrong-version newGenerationId object + partial old must raise partial_cutover_recovery_conflict BEFORE unlocking layer!
+    rhino_conf = _FakeRhinoDoc(host_gen="hg-conf", doc_sn=21)
+    b_conf = RhinoCustodyBridge(rhino_conf)
+    c_conf = await b_conf.pin_document()
+    l_conf = (await b_conf.create_layer(name="_SpeckleRef::conf"))["id"]
+    for tags_c in (
+        {TAG_VERSION_ID: "v-new", TAG_OBJECT_ID: "on1", TAG_APPLICATION_ID: "app-n1", TAG_GENERATION_ID: "gen-new"},
+        {TAG_VERSION_ID: "v-WRONG", TAG_OBJECT_ID: "on2", TAG_APPLICATION_ID: "app-extra", TAG_GENERATION_ID: "gen-new"},
+    ):
+        await b_conf.create_object(
+            {
+                "type": "BOX",
+                "layerId": l_conf,
+                "corner1": [0, 0, 0],
+                "corner2": [1, 1, 1],
+                "userStrings": {
+                    TAG_ROLE: "reference",
+                    TAG_PRINCIPAL_KEY: storage.principal_key,
+                    TAG_ORIGIN: storage.canonical_origin,
+                    TAG_PROJECT_ID: "pr-c",
+                    TAG_MODEL_ID: "mod-c",
+                    TAG_SLICE_ID: "s-c",
+                    **tags_c,
+                },
+            }
+        )
+    await b_conf.set_layer_lock(layer_id=l_conf, locked=True, name="conf")
+    rhino_conf.calls.clear()
+    with pytest.raises(SpeckleClientError) as exc_conf:
+        await _recover_unfinished_journal(
+            storage,
+            b_conf,
+            c_conf,
+            {
+                "principalKey": storage.principal_key,
+                "canonicalOrigin": storage.canonical_origin,
+                "projectId": "pr-c",
+                "modelId": "mod-c",
+                "versionId": "v-new",
+                "localDocId": c_conf.local_doc_id,
+                "sliceId": "s-c",
+                "ownedLayerId": l_conf,
+                "priorLockState": True,
+                "targetLockState": True,
+                "oldGenerationId": "gen-old",
+                "expectedOldApplicationIds": ["missing-old-app"],
+                "newGenerationId": "gen-new",
+                "expectedCount": 1,
+                "expectedNewApplicationIds": ["app-n1"],
+                "phase": "cutover_started",
+            },
+            _sync_journals_dir(storage) / "conf.json",
+        )
+    assert exc_conf.value.code == "partial_cutover_recovery_conflict"
+    assert not any(ep == "/layer-lock" for _m, ep, _p in rhino_conf.calls)
+    assert rhino_conf.layers[l_conf]["locked"] is True
+
+    # Duplicate applicationIds in existing old_gen rejected with ambiguous_old_generations
+    rhino_dup = _FakeRhinoDoc(host_gen="hg-dup", doc_sn=22)
+    b_dup = RhinoCustodyBridge(rhino_dup)
+    await b_dup.pin_document()
+    l_dup = (await b_dup.create_layer(name=f"_SpeckleRef::{storage.principal_key[:8]}_dup"))["id"]
+    # Rename layer to match pull_rhino_ref_context's exact owned leaf name by creating via pull first
+    await pull_rhino_ref_context(
+        storage=storage,
+        project_id="pdup",
+        model_id="mdup",
+        version_id="v1",
+        slice_id="sdup",
+        elements=[{"applicationId": "d1", "units": "m", "minX": 0, "minY": 0, "minZ": 0, "maxX": 1, "maxY": 1, "maxZ": 1}],
+        truncated=False,
+        authorization_state="verified_online",
+        bridge=b_dup,
+    )
+    first_dup_obj = next(iter(rhino_dup.objects.values()))
+    dup_lid = first_dup_obj["layerId"]
+    rhino_dup.layers[dup_lid]["locked"] = False
+    await b_dup.create_object({"type": "BOX", "layerId": dup_lid, "corner1": [0, 0, 0], "corner2": [1, 1, 1], "userStrings": dict(first_dup_obj["userStrings"])})
+    with pytest.raises(SpeckleClientError) as exc_dup_old:
+        await pull_rhino_ref_context(
+            storage=storage,
+            project_id="pdup",
+            model_id="mdup",
+            version_id="v2",
+            slice_id="sdup",
+            elements=[{"applicationId": "d2", "units": "m", "minX": 0, "minY": 0, "minZ": 0, "maxX": 2, "maxY": 2, "maxZ": 2}],
+            truncated=False,
+            authorization_state="verified_online",
+            bridge=b_dup,
+        )
+    assert exc_dup_old.value.code == "ambiguous_old_generations"
+
+    # 6. P2.6 & P2.7: Multiple DISPLAY_INSTANCE placements + root-only default units from Parquet shards
+    bdir = storage.bundle_cache_dir("ppq", "mpq", "vpq")
+    bdir.mkdir(parents=True, exist_ok=True)
+
+    def _export_pq(fname: str, ddl: str, rows_data: list[tuple[Any, ...]]) -> str:
+        p = bdir / fname
+        c = duckdb.connect(":memory:")
+        c.execute(ddl)
+        if rows_data:
+            qs = ", ".join("?" for _ in rows_data[0])
+            c.executemany(f"INSERT INTO t VALUES ({qs})", rows_data)
+        c.execute(f"COPY t TO '{p.resolve().as_posix()}' (FORMAT PARQUET)")
+        c.close()
+        return fname
+
+    manifest_pq = {
+        "files": {
+            "nodes": _export_pq(
+                "nodes.parquet",
+                "CREATE TABLE t (id BIGINT, kind INTEGER, subtype VARCHAR, units VARCHAR, name VARCHAR, transform VARCHAR, elevation DOUBLE)",
+                [
+                    (0, 0, "root", "m", "Root", None, None),
+                    (1, 1, "element", "mm", "OtherElement", None, None),
+                    (2, 2, "DISPLAY_INSTANCE", None, "InstA", "[1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]", None),
+                    (3, 2, "DISPLAY_INSTANCE", None, "InstB", "[1,0,0,5, 0,1,0,0, 0,0,1,0, 0,0,0,1]", None),
+                ],
+            ),
+            "node_kinds": _export_pq(
+                "node_kinds.parquet",
+                "CREATE TABLE t (kind INTEGER, name VARCHAR)",
+                [(0, "root"), (1, "element"), (2, "display_instance")],
+            ),
+            "relations": _export_pq(
+                "relations.parquet",
+                "CREATE TABLE t (rel INTEGER, src INTEGER, dst INTEGER)",
+                [(7, 0, 2), (7, 0, 3)],
+            ),
+            "rel_types": _export_pq(
+                "rel_types.parquet",
+                "CREATE TABLE t (rel INTEGER, name VARCHAR)",
+                [(7, "DISPLAY_INSTANCE")],
+            ),
+        }
+    }
+    base_row = {"bundleRowId": 0, "applicationId": "beam-inst", "units": None, "speckleType": "Beam", "minX": 0, "minY": 0, "minZ": 0, "maxX": 1, "maxY": 1, "maxZ": 1}
+    enriched_rows = enrich_parquet_pull_rows(
+        manifest_pq,
+        bundle_dir=bdir,
+        rows=[base_row],
+    )
+    assert len(enriched_rows) == 2
+    assert {r["applicationId"] for r in enriched_rows} == {"beam-inst#inst0", "beam-inst#inst1"}
+    assert all(r["units"] == "m" for r in enriched_rows)
+    specs_inst = build_lightweight_create_specs(
+        enriched_rows,
+        storage=storage,
+        project_id="ppq",
+        model_id="mpq",
+        version_id="vpq",
+        slice_id="spq",
+        generation_id="gpq",
+        layer_id="lpq",
+        doc_units="Meters",
+        truncated=False,
+    )
+    assert len(specs_inst) == 2
+
+    # Negative check (P2.7): root node has NULL units while unrelated child node has 'mm' -> must NOT inherit 'mm'
+    bdir_no_root = storage.bundle_cache_dir("ppq", "mpq", "vpq-noroot")
+    bdir_no_root.mkdir(parents=True, exist_ok=True)
+    for tbl, ddl, rdata in (
+        ("nodes.parquet", "CREATE TABLE t (id BIGINT, kind INTEGER, units VARCHAR, name VARCHAR, transform VARCHAR, elevation DOUBLE)", [(0, 0, None, "Root", None, None), (1, 1, "mm", "Child", None, None)]),
+        ("node_kinds.parquet", "CREATE TABLE t (kind INTEGER, name VARCHAR)", [(0, "root"), (1, "element")]),
+        ("relations.parquet", "CREATE TABLE t (rel INTEGER, src INTEGER, dst INTEGER)", []),
+        ("rel_types.parquet", "CREATE TABLE t (rel INTEGER, name VARCHAR)", [(7, "DISPLAY_INSTANCE")]),
+    ):
+        c_nr = duckdb.connect(":memory:")
+        c_nr.execute(ddl)
+        if rdata:
+            c_nr.executemany(f"INSERT INTO t VALUES ({', '.join('?' for _ in rdata[0])})", rdata)
+        c_nr.execute(f"COPY t TO '{(bdir_no_root / tbl).resolve().as_posix()}' (FORMAT PARQUET)")
+        c_nr.close()
+    no_root_rows = enrich_parquet_pull_rows(
+        {"files": {"nodes": "nodes.parquet", "node_kinds": "node_kinds.parquet", "relations": "relations.parquet", "rel_types": "rel_types.parquet"}},
+        bundle_dir=bdir_no_root,
+        rows=[dict(base_row)],
+    )
+    assert no_root_rows[0]["units"] is None
+    with pytest.raises(SpeckleClientError) as exc_nr:
+        build_lightweight_create_specs(
+            no_root_rows,
+            storage=storage,
+            project_id="ppq",
+            model_id="mpq",
+            version_id="vpq-noroot",
+            slice_id="spq",
+            generation_id="gpq",
+            layer_id="lpq",
+            doc_units="Meters",
+            truncated=False,
+        )
+    assert exc_nr.value.code == "missing_element_units"
+
+    # 7. P2.8: Transform applied to LINE and Level outlines; malformed transform raises invalid_transform_matrix
+    specs_tf = build_lightweight_create_specs(
+        [
+            {"applicationId": "ln1", "units": "m", "start": [0, 0, 0], "end": [1, 0, 0], "transform": [1, 0, 0, 10, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]},
+            {"applicationId": "lv1", "units": "m", "elevation": 3.0, "minX": 0, "minY": 0, "maxX": 2, "maxY": 2, "transform": [1, 0, 0, 5, 0, 1, 0, 0, 0, 0, 1, 2, 0, 0, 0, 1]},
+        ],
+        storage=storage,
+        project_id="ptf",
+        model_id="mtf",
+        version_id="vtf",
+        slice_id="stf",
+        generation_id="gtf",
+        layer_id="ltf",
+        doc_units="Meters",
+        truncated=False,
+    )
+    assert specs_tf[0]["start"] == [10.0, 0.0, 0.0] and specs_tf[0]["end"] == [11.0, 0.0, 0.0]
+    assert specs_tf[1]["points"][0] == [5.0, 0.0, 5.0]
+    with pytest.raises(SpeckleClientError) as exc_bad_tf:
+        build_lightweight_create_specs(
+            [{"applicationId": "bad-tf", "units": "m", "minX": 0, "minY": 0, "minZ": 0, "maxX": 1, "maxY": 1, "maxZ": 1, "transform": [1, 2]}],
+            storage=storage,
+            project_id="ptf",
+            model_id="mtf",
+            version_id="vtf",
+            slice_id="stf",
+            generation_id="gtf",
+            layer_id="ltf",
+            doc_units="Meters",
+            truncated=False,
+        )
+    assert exc_bad_tf.value.code == "invalid_transform_matrix"
+
+    # 8. P2.9, P3.1, P3.2: GH host_generation_mismatch propagates even without expected_gh_document_id;
+    # inspect filters out foreign-session journal with matching ownedLayerId; bbox=None Collection skipped
+    class _GhHostErrDoc(_FakeRhinoDoc):
+        async def __call__(
+            self, endpoint: str, method: str = "GET", data: dict[str, Any] | None = None, **kw: Any
+        ) -> dict[str, Any]:
+            if endpoint == "/gh/document":
+                return {"success": False, "data": {"errorCode": "host_generation_mismatch", "error": "staled"}}
+            return await super().__call__(endpoint, method, data, **kw)
+
+    bad_gh_inspect = await handle_speckle_session_inspect(
+        {"include_gh": True},
+        env=env,
+        data_root=data_root,
+        call_rhino_fn=_GhHostErrDoc(host_gen="hg-gh", doc_sn=50),
+    )
+    assert bad_gh_inspect["success"] is False and bad_gh_inspect["data"]["errorCode"] == "host_generation_mismatch"
+
+    rhino_jfilt = _FakeRhinoDoc(host_gen="hg-jf", doc_sn=51)
+    rhino_jfilt.path = "C:/temp/copy-1.3dm"
+    b_jf = RhinoCustodyBridge(rhino_jfilt)
+    await b_jf.pin_document()
+    await b_jf.create_layer(name=SPECKLE_REF_ROOT_LAYER)
+    l_jf = (await b_jf.create_layer(name=f"{storage.principal_key[:8]}_jf", parent=SPECKLE_REF_ROOT_LAYER))["id"]
+    await b_jf.create_object(
+        {
+            "type": "BOX",
+            "layerId": l_jf,
+            "corner1": [0, 0, 0],
+            "corner2": [1, 1, 1],
+            "userStrings": {
+                TAG_ROLE: "reference",
+                TAG_PRINCIPAL_KEY: storage.principal_key,
+                TAG_ORIGIN: storage.canonical_origin,
+                TAG_PROJECT_ID: "pj",
+                TAG_MODEL_ID: "mj",
+                TAG_VERSION_ID: "vj",
+                TAG_OBJECT_ID: "oj",
+                TAG_APPLICATION_ID: "aj",
+                TAG_SLICE_ID: "sj",
+                TAG_GENERATION_ID: "gj",
+            },
+        }
+    )
+    atomic_write_json(
+        _sync_journals_dir(storage) / "foreign-session.json",
+        {
+            "principalKey": storage.principal_key,
+            "canonicalOrigin": storage.canonical_origin,
+            "projectId": "pj",
+            "modelId": "mj",
+            "localDocId": "unsaved:DIFFERENTHOST:999",
+            "sliceId": "sj",
+            "ownedLayerId": l_jf,
+            "phase": "staging_new",
+        },
+        storage.speckle_root,
+    )
+    insp_jf = await handle_speckle_session_inspect(
+        {"include_gh": False},
+        env=env,
+        data_root=data_root,
+        call_rhino_fn=rhino_jfilt,
+    )
+    assert insp_jf["success"] is True and not any(j["ownedLayerId"] == l_jf for j in insp_jf["data"]["unfinishedJournals"])
+
+    col_null_bbox = {
+        "id": "r-null",
+        "speckleType": "Speckle.Core.Models.Collection",
+        "data": {"applicationId": "root", "units": "m"},
+        "children": {
+            "objects": [
+                {"id": "c-null", "speckleType": "Speckle.Core.Models.Collection", "data": {"applicationId": "c1", "bbox": None}}
+            ]
+        },
+    }
+    assert query_legacy_objects(col_null_bbox, include_pull_geometry=True)["rows"] == []

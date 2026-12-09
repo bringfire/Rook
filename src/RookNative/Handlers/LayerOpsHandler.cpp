@@ -775,7 +775,7 @@ static nlohmann::json SerializeLayerAtIndex(CRhinoDoc* pDoc, int layerIndex)
 
 void HandleCreateLayer(const httplib::Request& req, httplib::Response& res)
 {
-    auto [docSn, body] = ParseBodyAndDocSn(req);
+    const nlohmann::json body = ParseJsonBody(req);
     const StrictDocRequest strictReq = ParseStrictDocRequest(req, &body);
     const std::string liveGenId = CRookServer::Instance().HostGenerationId();
 
@@ -1169,7 +1169,7 @@ void HandleLayerVisibility(const httplib::Request& req, httplib::Response& res)
 
 void HandleLayerLock(const httplib::Request& req, httplib::Response& res)
 {
-    auto [docSn, body] = ParseBodyAndDocSn(req);
+    const nlohmann::json body = ParseJsonBody(req);
     const StrictDocRequest strictReq = ParseStrictDocRequest(req, &body);
     const std::string liveGenId = CRookServer::Instance().HostGenerationId();
 

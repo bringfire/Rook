@@ -212,26 +212,49 @@ inline bool IEquals(const std::string& a, const std::string& b)
 
 // --- Request body parsing ---
 
-// Parse JSON body and optional documentSerialNumber from an HTTP request.
-// Shared by all handlers that accept POST bodies.
-// Requires httplib::Request (available via stdafx.h which all .cpp files include first).
-inline std::pair<unsigned int, nlohmann::json> ParseBodyAndDocSn(const httplib::Request& req)
+// Parse JSON body object from an HTTP request without serial extraction.
+inline nlohmann::json ParseJsonBody(const httplib::Request& req)
 {
-    unsigned int docSn = 0;
     nlohmann::json body = nlohmann::json::object();
-
     if (!req.body.empty())
     {
         body = nlohmann::json::parse(req.body, nullptr, false);
         if (body.is_discarded() || !body.is_object())
             body = nlohmann::json::object();
     }
+    return body;
+}
 
-    if (body.contains("documentSerialNumber") && body["documentSerialNumber"].is_number_unsigned())
+// Parse JSON body and optional documentSerialNumber from an HTTP request.
+// Rejects a supplied malformed documentSerialNumber so shared callers using
+// ResolveDoc() do not silently fall back to the active document.
+// Requires httplib::Request (available via stdafx.h which all .cpp files include first).
+inline std::pair<unsigned int, nlohmann::json> ParseBodyAndDocSn(const httplib::Request& req)
+{
+    unsigned int docSn = 0;
+    nlohmann::json body = ParseJsonBody(req);
+
+    if (body.contains("documentSerialNumber") && !body["documentSerialNumber"].is_null())
     {
-        const auto val = body["documentSerialNumber"].get<unsigned long long>();
-        if (val <= (std::numeric_limits<unsigned int>::max)())
+        const auto& snNode = body["documentSerialNumber"];
+        if (snNode.is_number_unsigned())
+        {
+            const auto val = snNode.get<unsigned long long>();
+            if (val > (std::numeric_limits<unsigned int>::max)())
+                throw std::invalid_argument("documentSerialNumber exceeds unsigned int range");
             docSn = static_cast<unsigned int>(val);
+        }
+        else if (snNode.is_number_integer())
+        {
+            const auto val = snNode.get<long long>();
+            if (val < 0 || static_cast<unsigned long long>(val) > (std::numeric_limits<unsigned int>::max)())
+                throw std::invalid_argument("documentSerialNumber must be an unsigned integer");
+            docSn = static_cast<unsigned int>(val);
+        }
+        else
+        {
+            throw std::invalid_argument("documentSerialNumber must be an unsigned integer");
+        }
     }
 
     return { docSn, std::move(body) };
