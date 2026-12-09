@@ -9,6 +9,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Grasshopper2.Data.Meta;
 using Grasshopper2.Doc;
 using Grasshopper2.Framework;
 using Grasshopper2.UI;
@@ -680,6 +681,7 @@ namespace Rook.Gh2
             if (newlyTracked && !rookCreatedUnsaved)
             {
                 Gh2Handlers.RestorePreservedNullBindingsFromDocumentCustomValuesOnUiThread(doc);
+                RestorePreservedNullBindingUndoDeltasFromDocumentCustomValuesOnUiThread(doc);
                 Gh2Handlers.RebuildBoundRhinoGuidIndexOnUiThread(doc);
             }
 
@@ -892,7 +894,7 @@ namespace Rook.Gh2
             EventHandler<ObjectEventArgs> onObjEnabled = (_, _) => MarkEvent("ObjectEnabledChanged");
             EventHandler<ObjectEventArgs> onObjLayout = (_, _) => MarkEvent("ObjectLayoutChanged");
             EventHandler<ObjectGuidEventArgs> onObjId = (_, _) => MarkEvent("ObjectInstanceIdChanged");
-            EventHandler<Grasshopper2.Undo.UndoNodeEventArgs> onNodeAdded = (_, _) =>
+            EventHandler<Grasshopper2.Undo.UndoNodeEventArgs> onNodeAdded = (_, args) =>
             {
                 MarkEvent("NodeAdded");
                 bool isExternal;
@@ -904,6 +906,31 @@ namespace Rook.Gh2
                 {
                     try
                     {
+                        var addedNode = args?.Node;
+                        var addedRecord = addedNode?.Record;
+                        if (addedNode != null && addedRecord != null &&
+                            RecordActionsField?.GetValue(addedRecord) is Grasshopper2.Undo.Action[] actions)
+                        {
+                            var seenParams = new HashSet<Guid>();
+                            var externalDeltas = new List<PreservedNullBindingUndoDelta>();
+                            foreach (var act in actions)
+                            {
+                                if (act is PersistentDataAction pda && pda.Id != Guid.Empty && seenParams.Add(pda.Id))
+                                {
+                                    var priorPreserved = Gh2PreservedNullBindingStore.GetEntriesSnapshot(doc.Identity, pda.Id);
+                                    Gh2PreservedNullBindingStore.ClearParam(doc.Identity, pda.Id);
+                                    externalDeltas.Add(new PreservedNullBindingUndoDelta(
+                                        pda.Id,
+                                        priorPreserved,
+                                        new Dictionary<(string PathStr, int LeafIndex), (object Meta, Guid RhinoId)>()));
+                                }
+                            }
+                            if (externalDeltas.Count > 0)
+                            {
+                                RecordPreservedNullBindingDeltas(doc, addedNode, externalDeltas);
+                                Gh2Handlers.SyncPreservedNullBindingsToDocumentCustomValuesOnUiThread(doc);
+                            }
+                        }
                         Gh2Handlers.RebuildBoundRhinoGuidIndexOnUiThread(doc);
                     }
                     catch
@@ -1224,6 +1251,9 @@ namespace Rook.Gh2
                         case CreateObjectAction cAct:
                             sb.Append(':').Append(cAct.InstanceId.ToString("N"));
                             break;
+                        case PersistentDataAction pAct:
+                            sb.Append(':').Append(pAct.Id.ToString("N"));
+                            break;
                     }
                 }
             }
@@ -1444,6 +1474,160 @@ namespace Rook.Gh2
                     rec.RecordPreservedNullBindingDeltas[record] = cloned;
                 }
             }
+            SyncPreservedNullBindingUndoDeltasToDocumentCustomValuesOnUiThread(doc);
+        }
+
+        public void SyncPreservedNullBindingUndoDeltasToDocumentCustomValuesOnUiThread(Document doc)
+        {
+            var key = Gh2PreservedNullBindingStore.PreservedNullBindingUndoDeltasCustomValueKey;
+            var entries = new List<PersistedNullRhinoUndoDeltaEntry>();
+            var liveNodes = new List<Grasshopper2.Undo.Node>();
+            var seenRecords = new HashSet<Grasshopper2.Undo.Record>(ReferenceEqualityComparer.Instance);
+            foreach (var n in doc.Undo.CentralUndoSequence.Concat(doc.Undo.CentralRedoSequence))
+            {
+                if (n.Record != null && seenRecords.Add(n.Record))
+                {
+                    liveNodes.Add(n);
+                }
+            }
+
+            lock (_sync)
+            {
+                if (_docs.TryGetValue(doc.Identity, out var rec))
+                {
+                    foreach (var node in liveNodes)
+                    {
+                        var record = node.Record!;
+                        if (!rec.RecordPreservedNullBindingDeltas.TryGetValue(record, out var list) || list.Count == 0)
+                        {
+                            continue;
+                        }
+
+                        var nodeKey = ComputeNodeOrderKey(node);
+                        var fallbackKey = ComputeRecordOrderKey(record);
+                        foreach (var delta in list)
+                        {
+                            var beforeLeaves = delta.BeforeEntries
+                                .Where(kv => kv.Value.RhinoId != Guid.Empty)
+                                .OrderBy(kv => kv.Key.PathStr, StringComparer.Ordinal)
+                                .ThenBy(kv => kv.Key.LeafIndex)
+                                .Select(kv => new PersistedNullRhinoBindingLeaf(kv.Key.PathStr, kv.Key.LeafIndex, kv.Value.RhinoId))
+                                .ToList();
+                            var afterLeaves = delta.AfterEntries
+                                .Where(kv => kv.Value.RhinoId != Guid.Empty)
+                                .OrderBy(kv => kv.Key.PathStr, StringComparer.Ordinal)
+                                .ThenBy(kv => kv.Key.LeafIndex)
+                                .Select(kv => new PersistedNullRhinoBindingLeaf(kv.Key.PathStr, kv.Key.LeafIndex, kv.Value.RhinoId))
+                                .ToList();
+                            if (beforeLeaves.Count == 0 && afterLeaves.Count == 0)
+                            {
+                                continue;
+                            }
+                            entries.Add(new PersistedNullRhinoUndoDeltaEntry(nodeKey, fallbackKey, delta.ParamId, beforeLeaves, afterLeaves));
+                        }
+                    }
+                }
+            }
+
+            var json = Gh2PreservedNullBindingStore.SerializeUndoDeltas(entries);
+            if (json == null)
+            {
+                if (doc.CustomValues.IsDefined(key))
+                {
+                    doc.CustomValues.Delete(key);
+                }
+                return;
+            }
+
+            var existing = doc.CustomValues.Get(key, "");
+            if (!string.Equals(existing, json, StringComparison.Ordinal))
+            {
+                doc.CustomValues.Set(key, json);
+            }
+        }
+
+        public void RestorePreservedNullBindingUndoDeltasFromDocumentCustomValuesOnUiThread(Document doc)
+        {
+            var key = Gh2PreservedNullBindingStore.PreservedNullBindingUndoDeltasCustomValueKey;
+            if (!doc.CustomValues.IsDefined(key))
+            {
+                return;
+            }
+
+            var persisted = Gh2PreservedNullBindingStore.DeserializeUndoDeltas(doc.CustomValues.Get(key, ""));
+            if (persisted.Count == 0)
+            {
+                return;
+            }
+
+            var byNodeKey = new Dictionary<string, Grasshopper2.Undo.Record>(StringComparer.Ordinal);
+            var byFallbackKey = new Dictionary<string, Grasshopper2.Undo.Record>(StringComparer.Ordinal);
+            foreach (var n in doc.Undo.CentralUndoSequence.Concat(doc.Undo.CentralRedoSequence))
+            {
+                if (n.Record == null)
+                {
+                    continue;
+                }
+                var nk = ComputeNodeOrderKey(n);
+                byNodeKey.TryAdd(nk, n.Record);
+                var fk = ComputeRecordOrderKey(n.Record);
+                byFallbackKey.TryAdd(fk, n.Record);
+            }
+
+            static Dictionary<(string PathStr, int LeafIndex), (object Meta, Guid RhinoId)> ToDict(List<PersistedNullRhinoBindingLeaf> leaves)
+            {
+                var d = new Dictionary<(string PathStr, int LeafIndex), (object Meta, Guid RhinoId)>(leaves.Count);
+                foreach (var l in leaves)
+                {
+                    if (l.RhinoId != Guid.Empty && l.LeafIndex >= 0 && !string.IsNullOrWhiteSpace(l.PathStr))
+                    {
+                        d[(l.PathStr, l.LeafIndex)] = (MetaData.Empty.AddRhinoId(l.RhinoId), l.RhinoId);
+                    }
+                }
+                return d;
+            }
+
+            lock (_sync)
+            {
+                if (!_docs.TryGetValue(doc.Identity, out var rec))
+                {
+                    return;
+                }
+
+                var hydrated = new Dictionary<Grasshopper2.Undo.Record, List<PreservedNullBindingUndoDelta>>(ReferenceEqualityComparer.Instance);
+                foreach (var item in persisted)
+                {
+                    Grasshopper2.Undo.Record? targetRecord = null;
+                    if (!string.IsNullOrWhiteSpace(item.NodeKey) && byNodeKey.TryGetValue(item.NodeKey, out var nRec))
+                    {
+                        targetRecord = nRec;
+                    }
+                    else if (!string.IsNullOrWhiteSpace(item.FallbackRecordKey) && byFallbackKey.TryGetValue(item.FallbackRecordKey, out var fRec))
+                    {
+                        targetRecord = fRec;
+                    }
+                    if (targetRecord == null || rec.RecordPreservedNullBindingDeltas.ContainsKey(targetRecord))
+                    {
+                        continue;
+                    }
+
+                    if (!hydrated.TryGetValue(targetRecord, out var list))
+                    {
+                        list = new List<PreservedNullBindingUndoDelta>();
+                        hydrated[targetRecord] = list;
+                    }
+                    list.Add(new PreservedNullBindingUndoDelta(item.ParamId, ToDict(item.Before), ToDict(item.After)));
+                }
+
+                foreach (var kv in hydrated)
+                {
+                    if (!rec.RecordPreservedNullBindingDeltas.ContainsKey(kv.Key))
+                    {
+                        rec.RecordPreservedNullBindingDeltaKeys.Enqueue(kv.Key);
+                    }
+                    rec.RecordPreservedNullBindingDeltas[kv.Key] = kv.Value;
+                }
+            }
         }
 
         public void ApplyPreservedNullBindingDeltas(
@@ -1500,6 +1684,7 @@ namespace Rook.Gh2
                     }
                 }
             }
+            SyncPreservedNullBindingUndoDeltasToDocumentCustomValuesOnUiThread(doc);
         }
 
         public bool TryGetRecordCanvasOrders(Document doc, Grasshopper2.Undo.Node? node, out (List<Guid> PreOrder, List<Guid> PostOrder) orders)

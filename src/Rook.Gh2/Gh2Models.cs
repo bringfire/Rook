@@ -373,6 +373,18 @@ namespace Rook.Gh2
         int LeafIndex,
         Guid RhinoId);
 
+    public sealed record PersistedNullRhinoBindingLeaf(
+        string PathStr,
+        int LeafIndex,
+        Guid RhinoId);
+
+    public sealed record PersistedNullRhinoUndoDeltaEntry(
+        string NodeKey,
+        string? FallbackRecordKey,
+        Guid ParamId,
+        List<PersistedNullRhinoBindingLeaf> Before,
+        List<PersistedNullRhinoBindingLeaf> After);
+
     /// <summary>
     /// Thread-safe shadow cache preserving per-leaf MetaData bindings for null leaves (e.g. TwigAllNulls
     /// or empty PersistentData after .ghz round-trip) so live Rhino Undo/Replace and reopen survive cleanly.
@@ -380,6 +392,7 @@ namespace Rook.Gh2
     public static class Gh2PreservedNullBindingStore
     {
         public const string PreservedNullBindingsCustomValueKey = "Rook.PreservedNullRhinoBindings.v1";
+        public const string PreservedNullBindingUndoDeltasCustomValueKey = "Rook.PreservedNullRhinoUndoDeltas.v1";
 
         private static readonly object Sync = new();
         private static readonly Dictionary<(Guid RootDocId, Guid ParamId), Dictionary<(string PathStr, int LeafIndex), (object Meta, Guid RhinoId)>> ByDocParam = new();
@@ -586,6 +599,42 @@ namespace Rook.Gh2
             catch
             {
                 return new List<PersistedNullRhinoBinding>();
+            }
+        }
+
+        public static string? SerializeUndoDeltas(IReadOnlyList<PersistedNullRhinoUndoDeltaEntry> entries)
+        {
+            if (entries == null || entries.Count == 0)
+            {
+                return null;
+            }
+            return Gh2Json.Serialize(entries);
+        }
+
+        public static List<PersistedNullRhinoUndoDeltaEntry> DeserializeUndoDeltas(string? json)
+        {
+            if (string.IsNullOrWhiteSpace(json))
+            {
+                return new List<PersistedNullRhinoUndoDeltaEntry>();
+            }
+            try
+            {
+                var parsed = JsonSerializer.Deserialize<List<PersistedNullRhinoUndoDeltaEntry>>(json, Gh2Json.Options);
+                if (parsed == null || parsed.Count == 0)
+                {
+                    return new List<PersistedNullRhinoUndoDeltaEntry>();
+                }
+                return parsed
+                    .Where(e => e != null &&
+                                (!string.IsNullOrWhiteSpace(e.NodeKey) || !string.IsNullOrWhiteSpace(e.FallbackRecordKey)) &&
+                                e.ParamId != Guid.Empty &&
+                                e.Before != null &&
+                                e.After != null)
+                    .ToList();
+            }
+            catch
+            {
+                return new List<PersistedNullRhinoUndoDeltaEntry>();
             }
         }
     }

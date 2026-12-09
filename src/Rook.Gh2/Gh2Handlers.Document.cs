@@ -537,6 +537,7 @@ namespace Rook.Gh2
                             try
                             {
                                 SyncPreservedNullBindingsToDocumentCustomValuesOnUiThread(doc);
+                                _runtime.SyncPreservedNullBindingUndoDeltasToDocumentCustomValuesOnUiThread(doc);
                                 var io = new DocumentIO(doc, false, false, false, false);
                                 savedOk = action == "save"
                                     ? io.Save(effectivePath, FileContents.All)
@@ -748,6 +749,8 @@ namespace Rook.Gh2
                                     bool savedOk;
                                     try
                                     {
+                                        SyncPreservedNullBindingsToDocumentCustomValuesOnUiThread(doc);
+                                        _runtime.SyncPreservedNullBindingUndoDeltasToDocumentCustomValuesOnUiThread(doc);
                                         var io = new DocumentIO(doc, false, false, false, false);
                                         savedOk = io.Save(fullSaveTarget, FileContents.All);
                                     }

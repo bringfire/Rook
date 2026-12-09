@@ -720,21 +720,17 @@ namespace Rook.Gh2
                         .Where(w => !removedInSet.Contains(w.Target) && !removedOutSet.Contains(w.Source))
                         .ToList();
 
+                    var preBatchOrder = doc.Objects.Forwards.Select(o => o.InstanceId).ToList();
                     var disconnectedByRollback = new List<(IParameter Src, IParameter Dst)>();
                     var createdPinsForRollback = new List<(Side Side, IParameter Param)>();
                     var anyRemovedOrMutated = false;
                     var undoCommitted = false;
                     var scopeExited = false;
                     var scriptLease = _runtime.EnterRookMutationScope(doc);
+                    var disconnectAl = new ActionList();
                     var al = new ActionList();
                     try
                     {
-                        var beforeAction = new ScriptUpdateStateUndoAction(
-                            comp, iscType, langSpec, outOffset,
-                            restoreBeforeOnUndo: true,
-                            beforeTitle, beforeBody, beforeInputSnaps, beforeOutputSnaps);
-                        al.Add(beforeAction);
-
                         var disconnectedWireCount = 0;
 
                         // Disconnect incoming/outgoing wires touching explicitly removed pins (only reachable when disconnect_removed_pins == true).
@@ -745,7 +741,7 @@ namespace Rook.Gh2
                             foreach (var srcId in allWiresSnapshot.Where(w => w.Target == rmInId).Select(w => w.Source).ToList())
                             {
                                 var srcParam = FindParameterById(doc, srcId);
-                                if (srcParam != null && Connections.Disconnect(srcParam, pin, al))
+                                if (srcParam != null && Connections.Disconnect(srcParam, pin, disconnectAl))
                                 {
                                     anyRemovedOrMutated = true;
                                     disconnectedWireCount++;
@@ -755,7 +751,7 @@ namespace Rook.Gh2
                             foreach (var dstId in allWiresSnapshot.Where(w => w.Source == rmInId).Select(w => w.Target).ToList())
                             {
                                 var dstParam = FindParameterById(doc, dstId);
-                                if (dstParam != null && Connections.Disconnect(pin, dstParam, al))
+                                if (dstParam != null && Connections.Disconnect(pin, dstParam, disconnectAl))
                                 {
                                     anyRemovedOrMutated = true;
                                     disconnectedWireCount++;
@@ -771,7 +767,7 @@ namespace Rook.Gh2
                             foreach (var dstId in allWiresSnapshot.Where(w => w.Source == rmOutId).Select(w => w.Target).ToList())
                             {
                                 var dstParam = FindParameterById(doc, dstId);
-                                if (dstParam != null && Connections.Disconnect(pin, dstParam, al))
+                                if (dstParam != null && Connections.Disconnect(pin, dstParam, disconnectAl))
                                 {
                                     anyRemovedOrMutated = true;
                                     disconnectedWireCount++;
@@ -781,7 +777,7 @@ namespace Rook.Gh2
                             foreach (var srcId in allWiresSnapshot.Where(w => w.Target == rmOutId).Select(w => w.Source).ToList())
                             {
                                 var srcParam = FindParameterById(doc, srcId);
-                                if (srcParam != null && Connections.Disconnect(srcParam, pin, al))
+                                if (srcParam != null && Connections.Disconnect(srcParam, pin, disconnectAl))
                                 {
                                     anyRemovedOrMutated = true;
                                     disconnectedWireCount++;
@@ -789,6 +785,12 @@ namespace Rook.Gh2
                                 }
                             }
                         }
+
+                        var priorNode = GrasshopperIO.DataBase.Node.Create("obj", comp);
+                        var priorBytes = GrasshopperIO.IO.WriteNodeToByteArray(priorNode, "ScriptComponentPrior");
+                        var priorReader = GrasshopperIO.IO.ReadNodeFromByteArray(priorBytes, "ScriptComponentPrior");
+                        var priorClone = priorReader.Storable<IDocumentObject>("obj")
+                            ?? throw new InvalidOperationException("Failed to snapshot ScriptComponent for undo.");
 
                         // Remove unwanted pins in descending physical index order.
                         var rmInIndices = comp.Parameters.Inputs
@@ -936,18 +938,22 @@ namespace Rook.Gh2
                         comp.Expire();
 
                         var afterTitle = comp.UserName ?? comp.Nomen.Name ?? "";
-                        var afterBody = ReadScriptText(comp, iscType);
-                        var afterInputSnaps = comp.Parameters.Inputs.Select(CapturePinSnapshot).ToList();
-                        var afterOutputSnaps = comp.Parameters.Outputs.Skip(outOffset).Select(CapturePinSnapshot).ToList();
 
-                        var afterAction = new ScriptUpdateStateUndoAction(
-                            comp, iscType, langSpec, outOffset,
-                            restoreBeforeOnUndo: false,
-                            afterTitle, afterBody, afterInputSnaps, afterOutputSnaps);
-                        al.Add(afterAction);
+                        var commitAl = new ActionList();
+                        commitAl.Add(disconnectAl);
+                        commitAl.Add(new Grasshopper2.Undo.Actions.ReplaceObjectAction(priorClone, comp));
 
-                        doc.Undo.Do(new VerbNoun("Update", langContract == "python3" ? "Python3Script" : "CSharpScript"), al);
+                        doc.Undo.Do(new VerbNoun("Update", langContract == "python3" ? "Python3Script" : "CSharpScript"), commitAl);
                         undoCommitted = true;
+
+                        var lastNode = doc.Undo.FirstUndo;
+                        if (lastNode != null && lastNode.Record != null)
+                        {
+                            var postBatchOrder = doc.Objects.Forwards.Select(o => o.InstanceId).ToList();
+                            _runtime.RecordBatchCanvasOrders(doc, lastNode, preBatchOrder, postBatchOrder);
+                        }
+                        SyncPreservedNullBindingsToDocumentCustomValuesOnUiThread(doc);
+                        RebuildBoundRhinoGuidIndexOnUiThread(doc);
 
                         // Verify surviving wire endpoints explicitly.
                         var currentWireSet = new HashSet<(Guid Source, Guid Target)>(doc.Objects.AllWires.Select(w => (w.Source, w.Target)));
@@ -989,6 +995,12 @@ namespace Rook.Gh2
                                 {
                                     actions[i].PrepareUndo(doc);
                                     actions[i].PerformUndo(doc);
+                                }
+                                var disconnectedActions = disconnectAl.ToArray();
+                                for (var i = disconnectedActions.Length - 1; i >= 0; i--)
+                                {
+                                    disconnectedActions[i].PrepareUndo(doc);
+                                    disconnectedActions[i].PerformUndo(doc);
                                 }
 
                                 var inRestored = ApplyPinSnapshotsAndOrder(comp, Side.Input, beforeInputSnaps, langSpec, 0);
@@ -1830,80 +1842,6 @@ namespace Rook.Gh2
                 SortOutputPinsVerified(comp, ordered, physicalOffset);
             }
             return true;
-        }
-
-        private sealed class ScriptUpdateStateUndoAction : Grasshopper2.Undo.Action
-        {
-            private readonly Component _comp;
-            private readonly Type _iscType;
-            private readonly object? _langSpec;
-            private readonly int _outOffset;
-            private readonly bool _applyOnUndo;
-            private readonly string _title;
-            private readonly string _body;
-            private readonly IReadOnlyList<UpdateScriptPinSnapshot> _inputs;
-            private readonly IReadOnlyList<UpdateScriptPinSnapshot> _outputs;
-
-            public ScriptUpdateStateUndoAction(
-                Component comp,
-                Type iscType,
-                object? langSpec,
-                int outOffset,
-                bool restoreBeforeOnUndo,
-                string title,
-                string body,
-                IReadOnlyList<UpdateScriptPinSnapshot> inputs,
-                IReadOnlyList<UpdateScriptPinSnapshot> outputs)
-                : base(Effects.ExpireSolution | Effects.ExpireLayout)
-            {
-                _comp = comp;
-                _iscType = iscType;
-                _langSpec = langSpec;
-                _outOffset = outOffset;
-                _applyOnUndo = restoreBeforeOnUndo;
-                _title = title;
-                _body = body;
-                _inputs = inputs;
-                _outputs = outputs;
-            }
-
-            public override void Store(IWriter writer)
-            {
-            }
-
-            protected override void PerformUndoInternal(Document doc)
-            {
-                if (_applyOnUndo)
-                {
-                    ApplyState();
-                }
-            }
-
-            protected override void PerformRedoInternal(Document doc)
-            {
-                if (!_applyOnUndo)
-                {
-                    ApplyState();
-                }
-            }
-
-            private void ApplyState()
-            {
-                if (ApplyPinSnapshotsComplete(Side.Input, _inputs, 0))
-                {
-                    ApplyPinSnapshotsComplete(Side.Output, _outputs, _outOffset);
-                }
-                _comp.UserName = _title;
-                WriteScriptText(_comp, _iscType, _body);
-                _comp.VariableParameterMaintenance();
-                _comp.Expire();
-            }
-
-            private bool ApplyPinSnapshotsComplete(Side side, IReadOnlyList<UpdateScriptPinSnapshot> snaps, int offset)
-            {
-                ApplyPinSnapshotsAndOrder(_comp, side, snaps, _langSpec, offset);
-                return true;
-            }
         }
 
         private static bool TryParsePinSpecs(

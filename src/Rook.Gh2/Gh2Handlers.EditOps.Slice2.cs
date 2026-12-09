@@ -1635,6 +1635,12 @@ namespace Rook.Gh2
                     var beforeColour = grp.GroupColour;
                     var beforeIds = grp.ContentIds.ToList();
 
+                    var priorNode = GrasshopperIO.DataBase.Node.Create("obj", grp);
+                    var priorBytes = GrasshopperIO.IO.WriteNodeToByteArray(priorNode, "GroupPrior");
+                    var priorReader = GrasshopperIO.IO.ReadNodeFromByteArray(priorBytes, "GroupPrior");
+                    var priorClone = priorReader.Storable<IDocumentObject>("obj")
+                        ?? throw new InvalidOperationException("Failed to snapshot GroupObject for undo.");
+
                     rollbacks.Add(() => ApplyGroupState(grp, beforeName, beforeColour, beforeIds));
 
                     if (opItem.TryGetProperty("name", out var nameEl) && nameEl.ValueKind == JsonValueKind.String)
@@ -1680,11 +1686,7 @@ namespace Rook.Gh2
                     }
 
                     grp.Expire();
-                    al.Add(new GroupStateUndoAction(
-                        grp,
-                        beforeName, grp.UserName ?? "",
-                        beforeColour, grp.GroupColour,
-                        beforeIds, grp.ContentIds.ToList()));
+                    al.Add(new ReplaceObjectAction(priorClone, grp));
                     break;
                 }
 
@@ -1735,54 +1737,6 @@ namespace Rook.Gh2
                 }
             }
             grp.Expire();
-        }
-
-        private sealed class GroupStateUndoAction : Grasshopper2.Undo.Action
-        {
-            private readonly GroupObject _grp;
-            private readonly Guid _grpId;
-            private readonly string _beforeName;
-            private readonly string _afterName;
-            private readonly OpenColorFamily _beforeColour;
-            private readonly OpenColorFamily _afterColour;
-            private readonly IReadOnlyList<Guid> _beforeMembers;
-            private readonly IReadOnlyList<Guid> _afterMembers;
-
-            public GroupStateUndoAction(
-                GroupObject grp,
-                string beforeName,
-                string afterName,
-                OpenColorFamily beforeColour,
-                OpenColorFamily afterColour,
-                IReadOnlyList<Guid> beforeMembers,
-                IReadOnlyList<Guid> afterMembers)
-                : base(Effects.ExpireLayout | Effects.ExpireDisplay)
-            {
-                _grp = grp;
-                _grpId = grp.InstanceId;
-                _beforeName = beforeName;
-                _afterName = afterName;
-                _beforeColour = beforeColour;
-                _afterColour = afterColour;
-                _beforeMembers = beforeMembers;
-                _afterMembers = afterMembers;
-            }
-
-            public override void Store(IWriter writer)
-            {
-            }
-
-            protected override void PerformUndoInternal(Document doc)
-            {
-                var target = (doc.Objects.Find(_grpId) as GroupObject) ?? _grp;
-                ApplyGroupState(target, _beforeName, _beforeColour, _beforeMembers);
-            }
-
-            protected override void PerformRedoInternal(Document doc)
-            {
-                var target = (doc.Objects.Find(_grpId) as GroupObject) ?? _grp;
-                ApplyGroupState(target, _afterName, _afterColour, _afterMembers);
-            }
         }
     }
 }

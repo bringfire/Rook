@@ -1861,5 +1861,42 @@ namespace Rook.Gh2.Tests
                 Gh2BoundRhinoGuidIndex.ClearAll();
             }
         }
+
+        [Fact]
+        public void PreservedNullBindingUndoDeltas_RoundTripsAndHandlesEmptyOrMalformedJson()
+        {
+            var paramId = Guid.NewGuid();
+            var rhinoId = Guid.NewGuid();
+            var entries = new List<PersistedNullRhinoUndoDeltaEntry>
+            {
+                new(
+                    "node:abc",
+                    "FALLBACK123",
+                    paramId,
+                    new List<PersistedNullRhinoBindingLeaf>
+                    {
+                        new("{0;1}", 2, rhinoId),
+                    },
+                    new List<PersistedNullRhinoBindingLeaf>()),
+            };
+
+            var json = Gh2PreservedNullBindingStore.SerializeUndoDeltas(entries);
+            Assert.NotNull(json);
+
+            var decoded = Gh2PreservedNullBindingStore.DeserializeUndoDeltas(json);
+            Assert.Single(decoded);
+            Assert.Equal("node:abc", decoded[0].NodeKey);
+            Assert.Equal("FALLBACK123", decoded[0].FallbackRecordKey);
+            Assert.Equal(paramId, decoded[0].ParamId);
+            Assert.Single(decoded[0].Before);
+            Assert.Equal("{0;1}", decoded[0].Before[0].PathStr);
+            Assert.Equal(2, decoded[0].Before[0].LeafIndex);
+            Assert.Equal(rhinoId, decoded[0].Before[0].RhinoId);
+            Assert.Empty(decoded[0].After);
+
+            Assert.Null(Gh2PreservedNullBindingStore.SerializeUndoDeltas(Array.Empty<PersistedNullRhinoUndoDeltaEntry>()));
+            Assert.Empty(Gh2PreservedNullBindingStore.DeserializeUndoDeltas(""));
+            Assert.Empty(Gh2PreservedNullBindingStore.DeserializeUndoDeltas("{not json"));
+        }
     }
 }

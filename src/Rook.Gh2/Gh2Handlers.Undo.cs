@@ -159,6 +159,11 @@ namespace Rook.Gh2
                                     fullOrderWhenReferencePresent: hasStoredOrder);
                                 orderVerified = RepairReplacedObjectsCanvasOrder(doc, targetIndices);
                             }
+
+                            foreach (var rId in replacedIds)
+                            {
+                                ExpireReplacedObjectAndDependents(doc, doc.Objects.Find(rId));
+                            }
                         }
                         var postDepth = doc.Undo.CentralUndoSequence.Count();
                         if (targetNode.Record != null)
@@ -288,8 +293,9 @@ namespace Rook.Gh2
             catch (Exception ex)
             {
                 var committed = Volatile.Read(ref undoCommittedFlag) == 1;
-                _ops.Complete(opRecord!.OperationId, "failed", committed, message: ex.Message);
-                return Gh2Responses.Error(500, "undo_failed", ex.Message, "Inspect gh2_status and gh2_snapshot.",
+                var baseEx = ex.GetBaseException();
+                _ops.Complete(opRecord!.OperationId, "failed", committed, message: baseEx.Message);
+                return Gh2Responses.Error(500, "undo_failed", baseEx.Message, "Inspect gh2_status and gh2_snapshot.",
                     changed: committed, operationId: opRecord.OperationId);
             }
         }
@@ -438,6 +444,11 @@ namespace Rook.Gh2
                 return;
             }
 
+            foreach (var rId in replacedIds)
+            {
+                ExpireReplacedObjectAndDependents(doc, doc.Objects.Find(rId));
+            }
+
             var currentOrder = doc.Objects.Forwards.Select(o => o.InstanceId).ToList();
             Dictionary<Guid, int> targetIndices;
             if (targetRefOrder != null)
@@ -481,6 +492,37 @@ namespace Rook.Gh2
             }
         }
 
+        private static void ExpireReplacedObjectAndDependents(Document doc, IDocumentObject? obj)
+        {
+            if (obj == null)
+            {
+                return;
+            }
+
+            obj.Expire();
+            if (obj is Component comp)
+            {
+                foreach (var outP in comp.Parameters.Outputs)
+                {
+                    foreach (var targetId in outP.Outputs.Forwards)
+                    {
+                        var targetParam = FindParameterById(doc, targetId);
+                        targetParam?.Expire();
+                        targetParam?.ParentObject?.Expire();
+                    }
+                }
+            }
+            else if (obj is IParameter p)
+            {
+                foreach (var targetId in p.Outputs.Forwards)
+                {
+                    var targetParam = FindParameterById(doc, targetId);
+                    targetParam?.Expire();
+                    targetParam?.ParentObject?.Expire();
+                }
+            }
+        }
+
         internal static bool RepairReplacedObjectsCanvasOrder(Document doc, IReadOnlyDictionary<Guid, int> replaceIndices)
         {
             if (replaceIndices.Count == 0)
@@ -516,6 +558,14 @@ namespace Rook.Gh2
             foreach (var obj in movedObjects)
             {
                 doc.Objects.Remove(obj);
+                if (obj is Grasshopper2.SpecialObjects.GroupObject && obj.Document != null)
+                {
+                    foreach (var fam in obj.EntireFamily)
+                    {
+                        fam.Document = null;
+                    }
+                    obj.Document = null;
+                }
             }
 
             foreach (var (obj, targetIdx) in resolved)
