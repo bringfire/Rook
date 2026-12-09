@@ -1222,7 +1222,7 @@ async def test_gh_set_script_pins_multi_rename_in_one_call(monkeypatch, patched_
 async def test_gh_set_script_pins_no_op_rename_preserves_current_name(monkeypatch, patched_server):
     """Gap #4 — `current_name == name` is valid and idempotent. The payload
     must still carry `current_name` because the C# handler uses it as the
-    lookup key for wire re-attachment (see `GrasshopperHandler.cs:1262-1265`);
+    lookup key for wire re-attachment (see `GrasshopperHandler.Scripts.cs :: ScriptParams`);
     dropping it in the no-op case would break reconnection.
     """
     fake_call_rhino, _ = _make_component_mock(
