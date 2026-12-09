@@ -307,3 +307,35 @@ def test_ambiguous_multi_account_same_origin_requires_disambiguation(tmp_path: P
         user_email="two@example.com",
     )
     assert picked.user_id == "uid-2"
+
+
+def test_migration_dedup_retains_new_token_regardless_of_order(tmp_path: Path) -> None:
+    old_rec = _account_json(
+        url="https://legacy.speckle.systems",
+        user_id="uid-mig",
+        email="mig@example.com",
+        token="tok-obsolete-old",
+        is_default=True,
+        migration={"movedTo": "https://app.speckle.systems"},
+    )
+    new_rec = _account_json(
+        url="https://app.speckle.systems",
+        user_id="uid-mig",
+        email="mig@example.com",
+        token="tok-fresh-new",
+        is_default=True,
+        migration={"movedFrom": "https://legacy.speckle.systems"},
+    )
+
+    for order_name, rows in (
+        ("old_then_new", [("01_old", old_rec), ("02_new", new_rec)]),
+        ("new_then_old", [("01_new", new_rec), ("02_old", old_rec)]),
+    ):
+        ud = tmp_path / order_name
+        _write_accounts_db(ud / "Speckle" / "Accounts.db", rows)
+        res = resolve_accounts(env={"SPECKLE_USERDATA_PATH": str(ud)})
+        assert len(res["accounts"]) == 1
+        acct = res["accounts"][0]
+        assert acct.canonical_origin == "https://app.speckle.systems"
+        assert acct.token == "tok-fresh-new"
+        assert acct.migrated_from_origin == "https://legacy.speckle.systems"

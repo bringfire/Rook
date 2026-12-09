@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import math
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from .client import SpeckleClientError
 from .paths import assert_contained_regular_file
@@ -170,6 +172,18 @@ def _quote_ident(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
+def _eav_value_expr_for_filter(filt: StructuredFilter) -> str:
+    """Choose the EAV column expression from all operand values (not outer list type)."""
+    samples = list(filt.value) if filt.op in ("in", "between") else [filt.value]
+    if samples and all(isinstance(v, bool) for v in samples):
+        return "e.value_boolean"
+    if samples and all(
+        isinstance(v, (int, float)) and not isinstance(v, bool) for v in samples
+    ):
+        return "e.value_double"
+    return "COALESCE(e.value_string, CAST(e.value_double AS VARCHAR), CAST(e.value_boolean AS VARCHAR))"
+
+
 def _compile_scalar_predicate(expr_sql: str, op: str, value: Any) -> tuple[str, list[Any]]:
     if op == "eq":
         return f"{expr_sql} = ?", [value]
@@ -193,32 +207,56 @@ def _compile_scalar_predicate(expr_sql: str, op: str, value: Any) -> tuple[str, 
     raise SpeckleClientError("invalid_query", f"Unsupported operator {op!r}")
 
 
+def _rendered_mcp_row_bytes(row: Mapping[str, Any], *, indent_spaces: int = 4) -> int:
+    """Measure exact ASCII-escaped indented JSON byte length matching server.py `_format_tool_result`."""
+    dumped = json.dumps(row, indent=2, default=str, ensure_ascii=True)
+    line_count = dumped.count("\n") + 1
+    return len(dumped.encode("ascii")) + (indent_spaces * line_count) + 2
+
+
+def _check_deadline(deadline: float, timeout_seconds: float) -> None:
+    if time.monotonic() >= deadline:
+        raise SpeckleClientError(
+            "query_timeout",
+            f"DuckDB query exceeded {timeout_seconds:.1f}s deadline",
+            retryable=True,
+        )
+
+
 def _fetch_bounded_rows(
     cursor: Any,
     *,
     limit: int,
     max_bytes: int,
+    envelope_overhead_bytes: int = 0,
+    deadline: float | None = None,
+    timeout_seconds: float = DEFAULT_DUCKDB_TIMEOUT_SECONDS,
+    project_row: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], bool, str | None]:
-    """Stream rows via `fetchmany`, strictly enforcing `limit` and `max_bytes` on every row."""
+    """Stream rows via `fetchmany`, enforcing `limit`, exact rendered `max_bytes`, and deadline."""
     col_names = [d[0] for d in cursor.description]
     kept: list[dict[str, Any]] = []
-    used = 2  # []
+    used = envelope_overhead_bytes + (4 if envelope_overhead_bytes > 0 else 20)
     truncated = False
     truncated_reason: str | None = None
 
     while True:
+        if deadline is not None:
+            _check_deadline(deadline, timeout_seconds)
         batch = cursor.fetchmany(50)
         if not batch:
             break
         for raw_row in batch:
+            if deadline is not None:
+                _check_deadline(deadline, timeout_seconds)
             if len(kept) >= limit:
                 truncated = True
                 truncated_reason = "row_limit"
                 return kept, truncated, truncated_reason
             row = dict(zip(col_names, raw_row))
-            encoded_len = (
-                len(json.dumps(row, default=str, ensure_ascii=False).encode("utf-8")) + 1
-            )
+            if project_row is not None:
+                row = project_row(row)
+            encoded_len = _rendered_mcp_row_bytes(row)
             if used + encoded_len > max_bytes:
                 truncated = True
                 truncated_reason = (
@@ -236,13 +274,14 @@ def _truncate_rows_to_bytes(
     *,
     limit: int,
     max_bytes: int,
+    envelope_overhead_bytes: int = 0,
 ) -> tuple[list[dict[str, Any]], bool, str | None]:
     kept: list[dict[str, Any]] = []
-    used = 2
+    used = envelope_overhead_bytes + (4 if envelope_overhead_bytes > 0 else 20)
     for row in rows:
         if len(kept) >= limit:
             return kept, True, "row_limit"
-        encoded_len = len(json.dumps(row, default=str, ensure_ascii=False).encode("utf-8")) + 1
+        encoded_len = _rendered_mcp_row_bytes(row)
         if used + encoded_len > max_bytes:
             reason = "row_exceeds_max_response_bytes" if not kept else "byte_limit"
             return kept, True, reason
@@ -259,28 +298,30 @@ def _table_map(manifest: Mapping[str, Any]) -> dict[str, str]:
     return out
 
 
-def _execute_with_deadline(
+def _execute_sql(
     conn: Any,
     sql: str,
     params: Sequence[Any],
     *,
+    deadline: float,
     timeout_seconds: float,
 ) -> Any:
-    timer = threading.Timer(timeout_seconds, conn.interrupt)
-    timer.daemon = True
-    timer.start()
+    _check_deadline(deadline, timeout_seconds)
     try:
-        return conn.execute(sql, list(params))
+        cur = conn.execute(sql, list(params))
     except Exception as exc:
-        if "interrupt" in str(exc).lower():
+        if "interrupt" in str(exc).lower() or time.monotonic() >= deadline:
             raise SpeckleClientError(
                 "query_timeout",
                 f"DuckDB query exceeded {timeout_seconds:.1f}s deadline",
                 retryable=True,
             ) from exc
-        raise
-    finally:
-        timer.cancel()
+        raise SpeckleClientError(
+            "invalid_query",
+            f"DuckDB query failed ({type(exc).__name__})",
+        ) from exc
+    _check_deadline(deadline, timeout_seconds)
+    return cur
 
 
 def query_parquet_bundle(
@@ -292,6 +333,7 @@ def query_parquet_bundle(
     columns: Sequence[str] | None = None,
     limit: int = DEFAULT_QUERY_LIMIT,
     max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
+    envelope_overhead_bytes: int = 0,
     timeout_seconds: float = DEFAULT_DUCKDB_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     """Query a cached `speckle-bundle-spec` 1.5.0 bundle via locked DuckDB."""
@@ -330,6 +372,11 @@ def query_parquet_bundle(
         shard_paths, cache_root=bundle_dir
     )
     shard_by_table = dict(zip((*required_for_dataset, *optional_type_tables), canonical_shards))
+
+    deadline = time.monotonic() + max(0.05, float(timeout_seconds))
+    deadline_timer = threading.Timer(max(0.05, float(timeout_seconds)), conn.interrupt)
+    deadline_timer.daemon = True
+    deadline_timer.start()
 
     try:
         if dataset in {"objects", "properties"}:
@@ -403,9 +450,14 @@ def query_parquet_bundle(
                     f"{where_sql} ORDER BY o.object_index, p.path LIMIT ?"
                 )
                 params = [shard_by_table["objects"], shard_by_table["paths"], *eav_params, *where_params, clamped_limit + 1]
-                cur = _execute_with_deadline(conn, sql, params, timeout_seconds=timeout_seconds)
+                cur = _execute_sql(conn, sql, params, deadline=deadline, timeout_seconds=timeout_seconds)
                 rows, truncated, truncated_reason = _fetch_bounded_rows(
-                    cur, limit=clamped_limit, max_bytes=max_response_bytes
+                    cur,
+                    limit=clamped_limit,
+                    max_bytes=max_response_bytes,
+                    envelope_overhead_bytes=envelope_overhead_bytes,
+                    deadline=deadline,
+                    timeout_seconds=timeout_seconds,
                 )
                 return {
                     "readerFormat": "parquet_v4",
@@ -433,15 +485,7 @@ def query_parquet_bundle(
                     where_parts.append(pred_sql)
                     where_params.extend(pvals)
                 else:
-                    val_expr = (
-                        "e.value_double"
-                        if isinstance(f.value, (int, float)) and not isinstance(f.value, bool)
-                        else (
-                            "e.value_boolean"
-                            if isinstance(f.value, bool)
-                            else "COALESCE(e.value_string, CAST(e.value_double AS VARCHAR), CAST(e.value_boolean AS VARCHAR))"
-                        )
-                    )
+                    val_expr = _eav_value_expr_for_filter(f)
                     pred_sql, pvals = _compile_scalar_predicate(val_expr, f.op, f.value)
                     where_parts.append(
                         "EXISTS (SELECT 1 FROM all_eav e JOIN paths p ON p.path_index = e.path_index "
@@ -459,47 +503,134 @@ def query_parquet_bundle(
                 f"FROM objs o{where_sql} ORDER BY o.object_index LIMIT ?"
             )
             obj_params = [shard_by_table["objects"], shard_by_table["paths"], *eav_params, *where_params, clamped_limit + 1]
-            cur = _execute_with_deadline(conn, obj_sql, obj_params, timeout_seconds=timeout_seconds)
-            obj_rows, obj_truncated, obj_trunc_reason = _fetch_bounded_rows(
-                cur, limit=clamped_limit, max_bytes=max_response_bytes
+            cur = _execute_sql(conn, obj_sql, obj_params, deadline=deadline, timeout_seconds=timeout_seconds)
+
+            col_projection = list(columns) if columns else None
+            extra_prop_cols = (
+                [c for c in col_projection if c not in {"bundleRowId", "applicationId"}]
+                if col_projection is not None
+                else None
             )
 
-            if obj_rows:
-                matched_ids = [int(r["bundleRowId"]) for r in obj_rows]
-                placeholders = ", ".join("?" for _ in matched_ids)
-                prop_sql = (
-                    "WITH paths AS (SELECT path_index, path FROM read_parquet(?)), "
-                    f"all_eav AS ({eav_cte}) "
-                    "SELECT e.object_index, p.path, e.value_string, e.value_double, e.value_boolean, e.unit "
-                    "FROM all_eav e JOIN paths p ON p.path_index = e.path_index "
-                    f"WHERE e.object_index IN ({placeholders})"
+            # Identity-only projection needs zero EAV property enrichment
+            if extra_prop_cols is not None and not extra_prop_cols:
+                obj_rows, obj_truncated, obj_trunc_reason = _fetch_bounded_rows(
+                    cur,
+                    limit=clamped_limit,
+                    max_bytes=max_response_bytes,
+                    envelope_overhead_bytes=envelope_overhead_bytes,
+                    deadline=deadline,
+                    timeout_seconds=timeout_seconds,
+                    project_row=lambda r: {c: r.get(c) for c in col_projection},
                 )
-                prop_params = [shard_by_table["paths"], *eav_params, *matched_ids]
-                pcur = _execute_with_deadline(conn, prop_sql, prop_params, timeout_seconds=timeout_seconds)
-                props_by_obj: dict[int, dict[str, Any]] = {oid: {} for oid in matched_ids}
+            else:
+                # Fetch bounded identity candidates, then stream sorted EAV enrichment under the single budget/deadline
+                cand_rows: list[dict[str, Any]] = []
+                obj_truncated = False
+                obj_trunc_reason: str | None = None
                 while True:
-                    batch = pcur.fetchmany(200)
+                    _check_deadline(deadline, timeout_seconds)
+                    batch = cur.fetchmany(50)
                     if not batch:
                         break
-                    for oid, ppath, v_str, v_dbl, v_bool, v_unit in batch:
-                        val = v_str if v_str is not None else (v_dbl if v_dbl is not None else v_bool)
-                        props_by_obj[int(oid)][str(ppath)] = val
-                        if v_unit is not None and str(ppath) == "units":
-                            props_by_obj[int(oid)]["units"] = v_unit
+                    for raw_row in batch:
+                        if len(cand_rows) >= clamped_limit:
+                            obj_truncated = True
+                            obj_trunc_reason = "row_limit"
+                            break
+                        cand_rows.append({"bundleRowId": raw_row[0], "applicationId": raw_row[1]})
+                    if obj_truncated:
+                        break
 
-                enriched: list[dict[str, Any]] = []
-                for r in obj_rows:
-                    oid = int(r["bundleRowId"])
-                    merged = {**props_by_obj.get(oid, {}), **r}
-                    if columns:
-                        merged = {c: merged.get(c) for c in columns}
-                    enriched.append(merged)
-                obj_rows, byte_trunc, byte_reason = _truncate_rows_to_bytes(
-                    enriched, limit=clamped_limit, max_bytes=max_response_bytes
-                )
-                if byte_trunc:
-                    obj_truncated = True
-                    obj_trunc_reason = byte_reason
+                if not cand_rows:
+                    obj_rows = []
+                else:
+                    matched_ids = [int(r["bundleRowId"]) for r in cand_rows]
+                    placeholders = ", ".join("?" for _ in matched_ids)
+                    path_filter_sql = ""
+                    extra_params: list[Any] = []
+                    if extra_prop_cols:
+                        path_placeholders = ", ".join("?" for _ in extra_prop_cols)
+                        path_filter_sql = f" AND p.path IN ({path_placeholders})"
+                        extra_params.extend(extra_prop_cols)
+
+                    prop_sql = (
+                        "WITH paths AS (SELECT path_index, path FROM read_parquet(?)), "
+                        f"all_eav AS ({eav_cte}) "
+                        "SELECT e.object_index, p.path, e.value_string, e.value_double, e.value_boolean, e.unit "
+                        "FROM all_eav e JOIN paths p ON p.path_index = e.path_index "
+                        f"WHERE e.object_index IN ({placeholders}){path_filter_sql} "
+                        "ORDER BY e.object_index, p.path"
+                    )
+                    prop_params = [shard_by_table["paths"], *eav_params, *matched_ids, *extra_params]
+                    pcur = _execute_sql(conn, prop_sql, prop_params, deadline=deadline, timeout_seconds=timeout_seconds)
+
+                    obj_rows = []
+                    used_bytes = envelope_overhead_bytes + (4 if envelope_overhead_bytes > 0 else 20)
+                    pos = 0
+                    cur_props: dict[str, Any] = {}
+                    prop_count_for_cur = 0
+                    budget_exhausted = False
+
+                    def _emit_object(cand: dict[str, Any], props: dict[str, Any]) -> bool:
+                        nonlocal used_bytes, obj_truncated, obj_trunc_reason
+                        merged = {**props, **cand}
+                        if col_projection is not None:
+                            merged = {c: merged.get(c) for c in col_projection}
+                        item_bytes = _rendered_mcp_row_bytes(merged)
+                        if used_bytes + item_bytes > max_response_bytes:
+                            obj_truncated = True
+                            obj_trunc_reason = (
+                                "row_exceeds_max_response_bytes" if not obj_rows else "byte_limit"
+                            )
+                            return False
+                        obj_rows.append(merged)
+                        used_bytes += item_bytes
+                        return True
+
+                    while not budget_exhausted:
+                        _check_deadline(deadline, timeout_seconds)
+                        pbatch = pcur.fetchmany(100)
+                        if not pbatch:
+                            break
+                        for raw_oid, ppath, v_str, v_dbl, v_bool, v_unit in pbatch:
+                            _check_deadline(deadline, timeout_seconds)
+                            oid = int(raw_oid)
+                            while pos < len(cand_rows) and int(cand_rows[pos]["bundleRowId"]) < oid:
+                                if not _emit_object(cand_rows[pos], cur_props):
+                                    budget_exhausted = True
+                                    break
+                                cur_props = {}
+                                prop_count_for_cur = 0
+                                pos += 1
+                            if budget_exhausted or pos >= len(cand_rows):
+                                budget_exhausted = True
+                                break
+                            if int(cand_rows[pos]["bundleRowId"]) != oid:
+                                continue
+                            val = v_str if v_str is not None else (v_dbl if v_dbl is not None else v_bool)
+                            cur_props[str(ppath)] = val
+                            if v_unit is not None and str(ppath) == "units":
+                                cur_props["units"] = v_unit
+                            prop_count_for_cur += 1
+                            if prop_count_for_cur % 25 == 0:
+                                preview = {**cur_props, **cand_rows[pos]}
+                                if col_projection is not None:
+                                    preview = {c: preview.get(c) for c in col_projection}
+                                if used_bytes + _rendered_mcp_row_bytes(preview) > max_response_bytes:
+                                    obj_truncated = True
+                                    obj_trunc_reason = (
+                                        "row_exceeds_max_response_bytes" if not obj_rows else "byte_limit"
+                                    )
+                                    budget_exhausted = True
+                                    break
+
+                    while not budget_exhausted and pos < len(cand_rows):
+                        _check_deadline(deadline, timeout_seconds)
+                        if not _emit_object(cand_rows[pos], cur_props):
+                            break
+                        cur_props = {}
+                        pos += 1
 
             return {
                 "readerFormat": "parquet_v4",
@@ -551,9 +682,14 @@ def query_parquet_bundle(
                 f"{where_sql} LIMIT ?"
             )
             params = [shard_by_table["relations"], shard_by_table["rel_types"], *where_params, clamped_limit + 1]
-            cur = _execute_with_deadline(conn, sql, params, timeout_seconds=timeout_seconds)
+            cur = _execute_sql(conn, sql, params, deadline=deadline, timeout_seconds=timeout_seconds)
             rows, truncated, truncated_reason = _fetch_bounded_rows(
-                cur, limit=clamped_limit, max_bytes=max_response_bytes
+                cur,
+                limit=clamped_limit,
+                max_bytes=max_response_bytes,
+                envelope_overhead_bytes=envelope_overhead_bytes,
+                deadline=deadline,
+                timeout_seconds=timeout_seconds,
             )
             return {
                 "readerFormat": "parquet_v4",
@@ -590,9 +726,14 @@ def query_parquet_bundle(
         where_sql = (" WHERE " + " AND ".join(where_parts)) if where_parts else ""
         sql = f"SELECT {select_sql} FROM read_parquet(?){where_sql} ORDER BY id LIMIT ?"
         params = [shard_by_table["nodes"], *where_params, clamped_limit + 1]
-        cur = _execute_with_deadline(conn, sql, params, timeout_seconds=timeout_seconds)
+        cur = _execute_sql(conn, sql, params, deadline=deadline, timeout_seconds=timeout_seconds)
         rows, truncated, truncated_reason = _fetch_bounded_rows(
-            cur, limit=clamped_limit, max_bytes=max_response_bytes
+            cur,
+            limit=clamped_limit,
+            max_bytes=max_response_bytes,
+            envelope_overhead_bytes=envelope_overhead_bytes,
+            deadline=deadline,
+            timeout_seconds=timeout_seconds,
         )
         return {
             "readerFormat": "parquet_v4",
@@ -606,7 +747,116 @@ def query_parquet_bundle(
             "truncatedReason": truncated_reason,
         }
     finally:
+        deadline_timer.cancel()
         conn.close()
+
+
+_STRUCTURAL_LEGACY_KEYS = frozenset(
+    {"id", "speckleType", "speckle_type", "applicationId", "bbox", "displayValue", "children", "__closure"}
+)
+
+
+def _flatten_legacy_props(
+    mapping: Mapping[str, Any],
+    *,
+    prefix: str = "",
+    out: dict[str, Any],
+    depth: int = 0,
+    max_depth: int = 5,
+) -> None:
+    if depth >= max_depth:
+        return
+    for key, value in mapping.items():
+        if depth == 0 and key in _STRUCTURAL_LEGACY_KEYS:
+            continue
+        full_key = f"{prefix}.{key}" if prefix else str(key)
+        if isinstance(value, Mapping):
+            _flatten_legacy_props(
+                value, prefix=full_key, out=out, depth=depth + 1, max_depth=max_depth
+            )
+        elif not isinstance(value, list):
+            if full_key not in out:
+                out[full_key] = value
+
+
+def _vec3(mapping: Any) -> tuple[float, float, float] | None:
+    if not isinstance(mapping, Mapping):
+        return None
+    if not {"x", "y", "z"} <= set(mapping):
+        return None
+    try:
+        return float(mapping["x"]), float(mapping["y"]), float(mapping["z"])
+    except (TypeError, ValueError):
+        return None
+
+
+def _norm_vec3(v: tuple[float, float, float]) -> tuple[float, float, float] | None:
+    length = math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+    if length <= 1e-12:
+        return None
+    return v[0] / length, v[1] / length, v[2] / length
+
+
+def _interval(mapping: Any) -> tuple[float, float] | None:
+    if not isinstance(mapping, Mapping):
+        return None
+    if "start" not in mapping or "end" not in mapping:
+        return None
+    try:
+        s, e = float(mapping["start"]), float(mapping["end"])
+    except (TypeError, ValueError):
+        return None
+    return (s, e) if s <= e else (e, s)
+
+
+def _decode_legacy_bbox(bbox: Mapping[str, Any]) -> dict[str, float] | None:
+    min_pt = _vec3(bbox.get("min"))
+    max_pt = _vec3(bbox.get("max"))
+    if min_pt is not None and max_pt is not None:
+        return {
+            "minX": min(min_pt[0], max_pt[0]),
+            "minY": min(min_pt[1], max_pt[1]),
+            "minZ": min(min_pt[2], max_pt[2]),
+            "maxX": max(min_pt[0], max_pt[0]),
+            "maxY": max(min_pt[1], max_pt[1]),
+            "maxZ": max(min_pt[2], max_pt[2]),
+        }
+
+    # Decode Speckle `Objects.Geometry.Box` (`basePlane` + `xSize`/`ySize`/`zSize` intervals)
+    plane = bbox.get("basePlane")
+    xs = _interval(bbox.get("xSize"))
+    ys = _interval(bbox.get("ySize"))
+    zs = _interval(bbox.get("zSize"))
+    if isinstance(plane, Mapping) and xs is not None and ys is not None and zs is not None:
+        origin = _vec3(plane.get("origin"))
+        xdir = _vec3(plane.get("xdir"))
+        ydir = _vec3(plane.get("ydir"))
+        normal = _vec3(plane.get("normal"))
+        if origin is not None and xdir is not None and ydir is not None and normal is not None:
+            ux = _norm_vec3(xdir)
+            uy = _norm_vec3(ydir)
+            uz = _norm_vec3(normal)
+            if ux is not None and uy is not None and uz is not None:
+                corners: list[tuple[float, float, float]] = []
+                for dx in xs:
+                    for dy in ys:
+                        for dz in zs:
+                            corners.append(
+                                (
+                                    origin[0] + dx * ux[0] + dy * uy[0] + dz * uz[0],
+                                    origin[1] + dx * ux[1] + dy * uy[1] + dz * uz[1],
+                                    origin[2] + dx * ux[2] + dy * uy[2] + dz * uz[2],
+                                )
+                            )
+                return {
+                    "minX": min(c[0] for c in corners),
+                    "minY": min(c[1] for c in corners),
+                    "minZ": min(c[2] for c in corners),
+                    "maxX": max(c[0] for c in corners),
+                    "maxY": max(c[1] for c in corners),
+                    "maxZ": max(c[2] for c in corners),
+                }
+    return None
 
 
 def flatten_legacy_object_tree(root_object: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -629,20 +879,14 @@ def flatten_legacy_object_tree(root_object: Mapping[str, Any]) -> list[dict[str,
             "speckleType": node.get("speckleType") or data.get("speckle_type") or "",
             "applicationId": data.get("applicationId") or node.get("applicationId"),
         }
-        for key, value in data.items():
-            if key not in row and not isinstance(value, (list, dict)):
-                row[key] = value
+        _flatten_legacy_props(data, out=row)
         bbox = data.get("bbox")
         if isinstance(bbox, Mapping):
-            min_pt = bbox.get("min") if isinstance(bbox.get("min"), Mapping) else {}
-            max_pt = bbox.get("max") if isinstance(bbox.get("max"), Mapping) else {}
-            if {"x", "y", "z"} <= set(min_pt) and {"x", "y", "z"} <= set(max_pt):
-                row["minX"] = float(min_pt["x"])
-                row["minY"] = float(min_pt["y"])
-                row["minZ"] = float(min_pt["z"])
-                row["maxX"] = float(max_pt["x"])
-                row["maxY"] = float(max_pt["y"])
-                row["maxZ"] = float(max_pt["z"])
+            decoded = _decode_legacy_bbox(bbox)
+            if decoded is not None:
+                row.update(decoded)
+            else:
+                row["_unsupportedBbox"] = True
         rows.append(row)
 
         children = node.get("children")
@@ -700,6 +944,7 @@ def query_legacy_objects(
     columns: Sequence[str] | None = None,
     limit: int = DEFAULT_QUERY_LIMIT,
     max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
+    envelope_overhead_bytes: int = 0,
 ) -> dict[str, Any]:
     """Run structured filters over a legacy GraphQL object tree."""
     if dataset != "objects":
@@ -710,17 +955,27 @@ def query_legacy_objects(
     clamped_limit = max(1, min(int(limit), MAX_QUERY_LIMIT))
     parsed_filters = parse_structured_filters(filters)
     flattened = flatten_legacy_object_tree(root_object)
+    has_bbox_filter = any(f.op == "bbox_intersects" for f in parsed_filters)
+    if has_bbox_filter and any(item.get("_unsupportedBbox") for item in flattened):
+        raise SpeckleClientError(
+            "unsupported_query",
+            "Legacy payload contains unsupported bbox structure for bbox_intersects",
+        )
     matched: list[dict[str, Any]] = []
     for item in flattened:
-        if all(_matches_legacy_filter(item, filt) for filt in parsed_filters):
+        clean_item = {k: v for k, v in item.items() if k != "_unsupportedBbox"}
+        if all(_matches_legacy_filter(clean_item, filt) for filt in parsed_filters):
             if columns:
-                matched.append({c: item.get(c) for c in columns})
+                matched.append({c: clean_item.get(c) for c in columns})
             else:
-                matched.append(item)
+                matched.append(clean_item)
 
     source_truncated = bool(root_object.get("childrenTruncated", False))
     rows, byte_or_row_truncated, trunc_reason = _truncate_rows_to_bytes(
-        matched, limit=clamped_limit, max_bytes=max_response_bytes
+        matched,
+        limit=clamped_limit,
+        max_bytes=max_response_bytes,
+        envelope_overhead_bytes=envelope_overhead_bytes,
     )
     truncated = source_truncated or byte_or_row_truncated
     if source_truncated and not trunc_reason:

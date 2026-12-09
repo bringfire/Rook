@@ -37,6 +37,7 @@ class SpeckleAccount:
     token: str = field(repr=False)
     principal_key: str
     migrated_from_origin: str | None = None
+    is_migrated_source: bool = False
 
     def to_public_dict(self) -> dict[str, Any]:
         """Serialize non-secret account metadata (never emits token or tokenPreview)."""
@@ -120,6 +121,7 @@ def _parse_account_record(
         return None, f"{source}: invalid server URL ({exc})"
 
     migrated_from_origin: str | None = None
+    is_migrated_source: bool = False
     migration = server_info.get("migration")
     if isinstance(migration, Mapping):
         moved_from = migration.get("movedFrom")
@@ -133,6 +135,7 @@ def _parse_account_record(
             try:
                 migrated_from_origin = migrated_from_origin or origin
                 origin = normalize_origin(moved_to, env=env)
+                is_migrated_source = True
             except OriginError:
                 pass
 
@@ -151,6 +154,7 @@ def _parse_account_record(
             token=token.strip(),
             principal_key=compute_principal_key(origin, uid),
             migrated_from_origin=migrated_from_origin,
+            is_migrated_source=is_migrated_source,
         ),
         None,
     )
@@ -164,6 +168,39 @@ def _sqlite_ro_uri(db_path: Path) -> str:
     return f"file:/{quote(posix)}?mode=ro"
 
 
+def _merge_desktop_account(
+    accounts_by_key: dict[tuple[str, str], SpeckleAccount],
+    acct: SpeckleAccount,
+    warnings: list[str],
+) -> None:
+    key = (acct.canonical_origin, acct.user_id)
+    existing = accounts_by_key.get(key)
+    if existing is None:
+        accounts_by_key[key] = acct
+        return
+    if existing.is_migrated_source and not acct.is_migrated_source:
+        # Always prefer the live migrated target record over the obsolete movedTo record.
+        merged_from = acct.migrated_from_origin or existing.migrated_from_origin
+        if merged_from != acct.migrated_from_origin:
+            acct = SpeckleAccount(
+                canonical_origin=acct.canonical_origin,
+                user_id=acct.user_id,
+                email=acct.email,
+                name=acct.name,
+                is_default=acct.is_default or existing.is_default,
+                source=acct.source,
+                token=acct.token,
+                principal_key=acct.principal_key,
+                migrated_from_origin=merged_from,
+                is_migrated_source=False,
+            )
+        accounts_by_key[key] = acct
+        return
+    if not existing.is_migrated_source and acct.is_migrated_source:
+        return
+    warnings.append(f"duplicate_account:{acct.canonical_origin}:{acct.user_id}")
+
+
 def load_desktop_accounts(
     userdata_dir: Path | None = None,
     *,
@@ -171,9 +208,8 @@ def load_desktop_accounts(
 ) -> tuple[list[SpeckleAccount], list[str]]:
     """Load Speckle Desktop / connector accounts from Accounts.db and JSON account files."""
     base_dir = userdata_dir if userdata_dir is not None else resolve_speckle_userdata_dir(env)
-    accounts: list[SpeckleAccount] = []
+    accounts_by_key: dict[tuple[str, str], SpeckleAccount] = {}
     warnings: list[str] = []
-    seen_keys: set[tuple[str, str]] = set()
 
     db_path = base_dir / "Accounts.db"
     if db_path.exists():
@@ -190,14 +226,7 @@ def load_desktop_accounts(
                     warnings.append(warn)
                     continue
                 if acct is not None:
-                    key = (acct.canonical_origin, acct.user_id)
-                    if key in seen_keys:
-                        warnings.append(
-                            f"duplicate_account:{acct.canonical_origin}:{acct.user_id}"
-                        )
-                        continue
-                    seen_keys.add(key)
-                    accounts.append(acct)
+                    _merge_desktop_account(accounts_by_key, acct, warnings)
         except sqlite3.Error as exc:
             warnings.append(f"accounts_db_error:{exc}")
         finally:
@@ -224,14 +253,9 @@ def load_desktop_accounts(
             warnings.append(warn)
             continue
         if acct is not None:
-            key = (acct.canonical_origin, acct.user_id)
-            if key in seen_keys:
-                warnings.append(f"duplicate_account:{acct.canonical_origin}:{acct.user_id}")
-                continue
-            seen_keys.add(key)
-            accounts.append(acct)
+            _merge_desktop_account(accounts_by_key, acct, warnings)
 
-    return accounts, warnings
+    return list(accounts_by_key.values()), warnings
 
 
 def resolve_accounts(

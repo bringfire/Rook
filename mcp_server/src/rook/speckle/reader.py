@@ -11,6 +11,7 @@ from typing import Any, Literal, Mapping
 from .client import SpeckleClient, SpeckleClientError, is_bare_file_name
 from .paths import (
     SpecklePathError,
+    assert_contained_path,
     assert_contained_regular_file,
     atomic_write_json,
     ensure_contained_dir,
@@ -46,8 +47,37 @@ _EXACT_BUNDLE_SUFFIXES: tuple[tuple[str, str], ...] = (
 )
 
 REQUIRED_CORE_BUNDLE_TABLES = frozenset(
-    {"objects", "paths", "eav", "nodes", "relations", "rel_types", "meta"}
+    {"objects", "paths", "eav", "nodes", "relations", "rel_types", "node_kinds", "meta"}
 )
+
+
+def _verify_bundle_meta_schema_version(meta_path: Path, bundle_dir: Path) -> str | None:
+    """Inspect `.envelope.meta.parquet` via locked DuckDB and enforce supported major version `1.x`."""
+    from .query import _import_duckdb, open_locked_duckdb
+
+    if _import_duckdb() is None:
+        return None
+    conn, canonical_shards, _ = open_locked_duckdb([meta_path], cache_root=bundle_dir)
+    try:
+        try:
+            row = conn.execute("SELECT schema_version FROM read_parquet(?) LIMIT 1", [canonical_shards[0]]).fetchone()
+        except Exception as exc:
+            raise SpeckleClientError(
+                "incomplete_bundle",
+                f"Bundle meta shard unreadable ({type(exc).__name__})",
+            ) from exc
+    finally:
+        conn.close()
+
+    if not row or not isinstance(row[0], str) or not row[0].strip():
+        raise SpeckleClientError("incomplete_bundle", "Bundle meta shard missing schema_version")
+    ver = row[0].strip()
+    if not ver.startswith("1."):
+        raise SpeckleClientError(
+            "unsupported_format",
+            f"Unsupported bundle schema_version {ver!r}; expected 1.x",
+        )
+    return ver
 
 
 def parse_bundle_reference(value: str | None) -> tuple[str, str, str] | None:
@@ -126,11 +156,14 @@ def load_cached_bundle_manifest(
             f"Access to project {project_id!r} was revoked for this principal",
             status_code=403,
         )
-    bundle_dir = storage.bundle_cache_dir(project_id, model_id, version_id)
+    bundle_dir = assert_contained_path(
+        storage.bundle_cache_dir(project_id, model_id, version_id), storage.speckle_root
+    )
     manifest_path = bundle_dir / "manifest.json"
     if not manifest_path.exists():
         return None
     try:
+        assert_contained_regular_file(manifest_path, storage.speckle_root)
         manifest = read_json_file(manifest_path, bundle_dir)
     except (SpecklePathError, OSError, ValueError) as exc:
         raise SpeckleClientError("incomplete_bundle", f"Cached bundle manifest unreadable: {exc}") from exc
@@ -152,11 +185,13 @@ def load_cached_bundle_manifest(
         return None
 
     seen_tables: set[str] = set()
+    meta_canon_path: Path | None = None
     for shard in shards:
         if not isinstance(shard, Mapping) or not shard.get("path"):
             raise SpeckleClientError("incomplete_bundle", "Cached bundle manifest has malformed shard")
         shard_path = Path(str(shard["path"]))
         try:
+            assert_contained_regular_file(shard_path, storage.speckle_root)
             canon = assert_contained_regular_file(shard_path, bundle_dir)
         except SpecklePathError as exc:
             raise SpeckleClientError(
@@ -175,6 +210,8 @@ def load_cached_bundle_manifest(
         table = str(shard.get("table") or "")
         if table:
             seen_tables.add(table)
+            if table == "meta":
+                meta_canon_path = canon
 
     missing_core = REQUIRED_CORE_BUNDLE_TABLES - seen_tables
     if missing_core:
@@ -182,6 +219,8 @@ def load_cached_bundle_manifest(
             "incomplete_bundle",
             f"Cached bundle missing required core tables: {sorted(missing_core)}",
         )
+    if meta_canon_path is not None:
+        _verify_bundle_meta_schema_version(meta_canon_path, bundle_dir)
     return manifest
 
 
@@ -217,15 +256,19 @@ async def ensure_bundle_cached(
         )
 
     if not force_refresh:
-        cached = load_cached_bundle_manifest(
-            storage, project_id=project_id, model_id=model_id, version_id=version_id
-        )
-        if cached is not None:
-            return cached
+        try:
+            cached = load_cached_bundle_manifest(
+                storage, project_id=project_id, model_id=model_id, version_id=version_id
+            )
+            if cached is not None:
+                return cached
+        except SpeckleClientError as exc:
+            if exc.code != "incomplete_bundle":
+                raise
 
     storage.ensure_dirs()
     bundle_dir = ensure_contained_dir(
-        storage.bundle_cache_dir(project_id, model_id, version_id), storage.cache_dir
+        storage.bundle_cache_dir(project_id, model_id, version_id), storage.speckle_root
     )
 
     files = await client.list_version_artifacts(
@@ -302,6 +345,13 @@ async def ensure_bundle_cached(
             }
         )
 
+    meta_shard = next((s for s in shards if s.get("table") == "meta"), None)
+    bundle_schema_version = (
+        _verify_bundle_meta_schema_version(Path(str(meta_shard["path"])), bundle_dir)
+        if meta_shard is not None
+        else None
+    )
+
     manifest = {
         "principalKey": storage.principal_key,
         "canonicalOrigin": storage.canonical_origin,
@@ -309,8 +359,9 @@ async def ensure_bundle_cached(
         "modelId": model_id,
         "versionId": version_id,
         "referencedObject": meta.get("referencedObject"),
+        "bundleSchemaVersion": bundle_schema_version,
         "cachedAtUtc": datetime.now(timezone.utc).isoformat(),
         "shards": shards,
     }
-    atomic_write_json(bundle_dir / "manifest.json", manifest, bundle_dir)
+    atomic_write_json(bundle_dir / "manifest.json", manifest, storage.speckle_root)
     return manifest

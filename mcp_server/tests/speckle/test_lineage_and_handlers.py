@@ -219,6 +219,10 @@ async def test_online_model_mismatch_status_revocation_filter_and_env_probe(tmp_
             "CREATE TABLE t (rel INTEGER, name VARCHAR, src_ns VARCHAR, dst_ns VARCHAR); "
             "INSERT INTO t VALUES (1, 'IN_MODEL', 'object', 'node')"
         ),
+        "v1.envelope.node_kinds.parquet": _parquet_bytes(
+            "CREATE TABLE t (kind INTEGER, name VARCHAR); "
+            "INSERT INTO t VALUES (1, 'Model')"
+        ),
         "v1.envelope.meta.parquet": _parquet_bytes(
             "CREATE TABLE t (schema_version VARCHAR, produced_by VARCHAR); "
             "INSERT INTO t VALUES ('1.5.0', 'test')"
@@ -313,3 +317,136 @@ async def test_online_model_mismatch_status_revocation_filter_and_env_probe(tmp_
     record_revocation(storage_1, project_id="p1", reason="revoked", status_code=403)
     st_after = await handle_speckle_status({}, env=env, data_root=data_root)
     assert st_after["success"] and st_after["data"]["cachedBundleCount"] == 0
+    assert st_after["data"]["projectAccessState"] == "unverified_offline"
+    assert st_after["data"]["stale"] == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_lineage_conflict_status_identity_check_and_offline_stale_unknown(tmp_path: Path) -> None:
+    userdata_parent = tmp_path / "AppParent"
+    _seed_account(userdata_parent, user_id="uid-1", token="tok-1")
+    data_root = tmp_path / "rook_data"
+    env = {"SPECKLE_USERDATA_PATH": str(userdata_parent)}
+    storage = PrincipalStorage.for_principal(
+        canonical_origin="https://app.speckle.systems", user_id="uid-1", data_root=data_root
+    )
+
+    gr = build_graphroots_computational_record(
+        gh_document_id="gh-1",
+        document_hash="doc-hash",
+        graphroots_document_id="gr-doc",
+        graphroots_version_id="gr-ver",
+        nodes=[],
+        ports=[],
+        edges=[],
+        libraries=[],
+    )
+    write_lineage_sidecar(
+        storage,
+        build_lineage_sidecar(
+            storage=storage,
+            operation_id="op-c",
+            project_id="p1",
+            model_id="m1",
+            version_id="v1",
+            payload_format="graphql_legacy",
+            units="m",
+            graphroots=gr,
+        ),
+    )
+
+    scenario = "conflict"
+
+    def api_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        q = body["query"]
+        if "activeUser { id" in q:
+            return httpx.Response(200, json={"data": {"activeUser": {"id": "uid-WRONG", "email": "x@y.z", "name": "Wrong"}}})
+        if "version(" in q:
+            # Legacy version missing model.id must be rejected!
+            return httpx.Response(200, json={"data": {"project": {"version": {"id": "v-nomodel", "referencedObject": "obj123"}}}})
+        items = []
+        if scenario == "conflict":
+            items = [{"id": "v2", "message": "rook-op:op-c"}]
+        elif scenario == "duplicate":
+            items = [
+                {"id": "v1", "message": "rook-op:op-c"},
+                {"id": "v2", "message": "rook-op:op-c"},
+            ]
+        elif scenario == "missing_marker":
+            items = [{"id": "v1", "message": "manual edit"}]
+        return httpx.Response(
+            200,
+            json={"data": {"project": {"model": {"id": "m1", "versions": {"cursor": None, "items": items}}}}},
+        )
+
+    def factory(acct: SpeckleAccount, st: PrincipalStorage | None) -> SpeckleClient:
+        return SpeckleClient(
+            canonical_origin=acct.canonical_origin,
+            token=acct.token,
+            storage=st,
+            api_transport=httpx.MockTransport(api_handler),
+        )
+
+    # 1. Lineage conflict (sidecar v1 + marker on v2)
+    res_conf = await handle_speckle_lineage(
+        {"project_id": "p1", "model_id": "m1", "operation_id": "op-c", "online": True},
+        env=env,
+        data_root=data_root,
+        client_factory=factory,
+    )
+    assert res_conf["success"] is True
+    assert res_conf["data"]["reconciliationState"] == "conflicting_remote_evidence"
+    assert res_conf["data"]["stale"] == "unknown"
+
+    # 2. Duplicate markers with sidecar
+    scenario = "duplicate"
+    res_dup = await handle_speckle_lineage(
+        {"project_id": "p1", "model_id": "m1", "operation_id": "op-c", "online": True},
+        env=env,
+        data_root=data_root,
+        client_factory=factory,
+    )
+    assert res_dup["success"] is True
+    assert res_dup["data"]["reconciliationState"] == "ambiguous_remote_markers"
+
+    # 3. Recorded version present without operation marker
+    scenario = "missing_marker"
+    res_miss = await handle_speckle_lineage(
+        {"project_id": "p1", "model_id": "m1", "operation_id": "op-c", "online": True},
+        env=env,
+        data_root=data_root,
+        client_factory=factory,
+    )
+    assert res_miss["success"] is True
+    assert res_miss["data"]["reconciliationState"] == "marker_missing_on_recorded_version"
+
+    # 4. Missing model.id on online query version must fail closed
+    res_nomod = await handle_speckle_query(
+        {"project_id": "p1", "model_id": "m1", "version_id": "v-nomodel"},
+        env=env,
+        data_root=data_root,
+        client_factory=factory,
+    )
+    assert res_nomod["success"] is False
+    assert res_nomod["data"]["errorCode"] == "unauthorized"
+
+    # 5. speckle_accounts defaults to probing env account when no Desktop account
+    res_env = await handle_speckle_accounts(
+        {},
+        env={"ROOK_SPECKLE_SERVER": "https://app.speckle.systems", "ROOK_SPECKLE_TOKEN": "tok-env", "SPECKLE_USERDATA_PATH": str(tmp_path / "empty")},
+        client_factory=factory,
+    )
+    assert res_env["success"] is True
+    assert res_env["data"]["accounts"][0]["userId"] == "uid-WRONG"
+    assert res_env["data"]["accounts"][0]["principalKey"] != ""
+
+    # 6. speckle_status(require_online_auth=True) rejects mismatched activeUser.id vs bound uid-1
+    res_mismatch = await handle_speckle_status(
+        {"require_online_auth": True},
+        env=env,
+        data_root=data_root,
+        client_factory=factory,
+    )
+    assert res_mismatch["success"] is False
+    assert res_mismatch["data"]["errorCode"] == "unauthorized"

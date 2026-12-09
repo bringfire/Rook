@@ -40,6 +40,7 @@ def _create_bundle_spec_dir(bundle_dir: Path) -> dict[str, object]:
         "nodes": bundle_dir / "v1.envelope.nodes.parquet",
         "relations": bundle_dir / "v1.envelope.relations.parquet",
         "rel_types": bundle_dir / "v1.envelope.rel_types.parquet",
+        "node_kinds": bundle_dir / "v1.envelope.node_kinds.parquet",
         "meta": bundle_dir / "v1.envelope.meta.parquet",
     }
     _write_table(
@@ -50,7 +51,7 @@ def _create_bundle_spec_dir(bundle_dir: Path) -> dict[str, object]:
     _write_table(
         files["paths"],
         "CREATE TABLE t (path_index INTEGER, path VARCHAR)",
-        [(0, "category"), (1, "level"), (2, "units"), (3, "TypeName")],
+        [(0, "category"), (1, "level"), (2, "units"), (3, "TypeName"), (4, "Width"), (5, "Note")],
     )
     _write_table(
         files["eav"],
@@ -60,8 +61,11 @@ def _create_bundle_spec_dir(bundle_dir: Path) -> dict[str, object]:
             (0, 0, "Structural Columns", None, None, None, None),
             (0, 1, "Level 1", None, None, None, None),
             (0, 2, "m", None, None, None, None),
+            (0, 4, None, 10.0, None, "m", None),
+            (0, 5, "\u03c0" * 600, None, None, None, None),
             (1, 0, "Walls", None, None, None, None),
             (1, 1, "Level 2", None, None, None, None),
+            (1, 4, None, 25.0, None, "m", None),
             (2, 0, "Structural Framing", None, None, None, None),
         ],
     )
@@ -91,6 +95,11 @@ def _create_bundle_spec_dir(bundle_dir: Path) -> dict[str, object]:
         files["rel_types"],
         "CREATE TABLE t (rel INTEGER, name VARCHAR, src_ns VARCHAR, dst_ns VARCHAR)",
         [(1, "IN_LEVEL", "object", "node")],
+    )
+    _write_table(
+        files["node_kinds"],
+        "CREATE TABLE t (kind INTEGER, name VARCHAR)",
+        [(1, "Collection")],
     )
     _write_table(
         files["meta"],
@@ -276,3 +285,114 @@ def test_legacy_dataset_rejection_truncation_and_diff_correctness() -> None:
     assert diff["modified"][0]["boundsChanged"] is True
     assert "centroidDisplacementMeters" not in diff["modified"][0]
     assert diff["modified"][0]["boundsDeltaMeters"]["maxX"] == pytest.approx(1.0)
+
+
+def test_numeric_between_identity_projection_unicode_cap_and_box_diff(tmp_path: Path) -> None:
+    import json
+
+    storage = PrincipalStorage.for_principal(
+        canonical_origin="https://app.speckle.systems", user_id="uid-a", data_root=tmp_path
+    )
+    bundle_dir = storage.bundle_cache_dir("p1", "m1", "v1")
+    manifest = _create_bundle_spec_dir(bundle_dir)
+
+    # 1. Numeric EAV `between` works without DuckDB BinderException
+    num = query_parquet_bundle(
+        manifest,
+        bundle_dir=bundle_dir,
+        dataset="objects",
+        filters=[{"field": "Width", "op": "between", "value": [5, 15]}],
+        columns=["bundleRowId", "applicationId", "Width"],
+    )
+    assert num["count"] == 1
+    assert num["rows"][0]["applicationId"] == "col-1"
+
+    # 2. Identity-only projection returns cleanly even when objects have large Unicode props
+    ident_only = query_parquet_bundle(
+        manifest,
+        bundle_dir=bundle_dir,
+        dataset="objects",
+        columns=["bundleRowId", "applicationId"],
+        max_response_bytes=400,
+    )
+    assert ident_only["count"] == 3
+    assert set(ident_only["rows"][0].keys()) == {"bundleRowId", "applicationId"}
+
+    # 3. Unicode row under 1,100-byte rendered JSON cap is refused cleanly
+    unicode_capped = query_parquet_bundle(
+        manifest,
+        bundle_dir=bundle_dir,
+        dataset="objects",
+        filters=[{"field": "applicationId", "op": "eq", "value": "col-1"}],
+        max_response_bytes=1100,
+    )
+    assert unicode_capped["rows"] == []
+    assert unicode_capped["truncated"] is True
+    assert unicode_capped["truncatedReason"] == "row_exceeds_max_response_bytes"
+
+    # 4. Legacy nested properties, Speckle Box geometry, contentId change, and bundle geometry completeness
+    box_root_v1 = {
+        "id": "root-1",
+        "speckleType": "Speckle.Core.Models.Collection",
+        "data": {"name": "Root"},
+        "children": {
+            "totalCount": 1,
+            "objects": [
+                {
+                    "id": "wall-hash-v1",
+                    "speckleType": "Objects.BuiltElements.Wall",
+                    "data": {
+                        "applicationId": "app-w1",
+                        "units": "m",
+                        "parameters": {"Height": 3.0},
+                        "bbox": {
+                            "basePlane": {
+                                "origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+                                "xdir": {"x": 1.0, "y": 0.0, "z": 0.0},
+                                "ydir": {"x": 0.0, "y": 1.0, "z": 0.0},
+                                "normal": {"x": 0.0, "y": 0.0, "z": 1.0},
+                            },
+                            "xSize": {"start": 0.0, "end": 1.0},
+                            "ySize": {"start": 0.0, "end": 1.0},
+                            "zSize": {"start": 0.0, "end": 1.0},
+                        },
+                    },
+                }
+            ],
+        },
+        "childrenTruncated": False,
+    }
+    box_root_v2 = json.loads(json.dumps(box_root_v1))
+    box_root_v2["children"]["objects"][0]["id"] = "wall-hash-v2"
+    box_root_v2["children"]["objects"][0]["data"]["parameters"]["Height"] = 4.0
+
+    q_box = query_legacy_objects(
+        box_root_v1,
+        filters=[
+            {"field": "parameters.Height", "op": "eq", "value": 3.0},
+            {"op": "bbox_intersects", "min": [0.5, 0.5, 0.5], "max": [2.0, 2.0, 2.0]},
+        ],
+    )
+    assert q_box["count"] == 1
+    assert q_box["rows"][0]["parameters.Height"] == 3.0
+
+    q_v2 = query_legacy_objects(
+        box_root_v2,
+        filters=[{"field": "applicationId", "op": "eq", "value": "app-w1"}],
+    )
+    box_diff = diff_element_sets(q_box["rows"], q_v2["rows"])
+    assert box_diff["summary"]["modifiedCount"] == 1
+    assert box_diff["modified"][0]["propertyDeltas"]["parameters.Height"] == {"base": 3.0, "target": 4.0}
+    assert box_diff["modified"][0]["contentIdChanged"] is True
+    assert box_diff["geometryComparisonState"] == "complete"
+    assert box_diff["definitive"] is True
+
+    # EAV bundle rows without decoded bounds must report incomplete geometry comparison
+    no_geom_diff = diff_element_sets(
+        [{"bundleRowId": 0, "applicationId": "a1", "category": "Walls"}],
+        [{"bundleRowId": 0, "applicationId": "a1", "category": "Walls"}],
+    )
+    assert no_geom_diff["geometryComparisonState"] == "unavailable"
+    assert no_geom_diff["incomplete"] is True
+    assert no_geom_diff["definitive"] is False
+    assert "geometry_not_compared" in no_geom_diff["incompletenessReasons"]
