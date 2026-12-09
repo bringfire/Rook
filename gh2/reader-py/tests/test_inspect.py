@@ -1471,3 +1471,78 @@ def test_large_manifests():
     assert r["manifests"]["agree"] is False
     r = inspect(archive([], reqs=reqs, extra=plugins(lines + lines)))
     assert r["manifests"]["agree"] is True and len(r["manifests"]["plugins_txt"]) == 9000
+
+
+def test_data_from_file_legacy_source_keys_fallback_and_precedence():
+    from pathlib import Path
+    shipped_table = json.loads(
+        (Path(__file__).resolve().parents[2] / "contracts" / "examined-types-table.json").read_text(encoding="utf-8")
+    )
+    limits = h.limits()
+
+    # 1) Legacy SourceA/SourceB only, validated directly against the shipped examined-types-table.json.
+    legacy_bag = bag(entries=(
+        ("ActiveSlot", 2, ival(1)),
+        ("Attr.Bounds", 106, (-h.FLOAT32, h.i32(4) + bytes(16))),
+        PIVOT,
+        ("SourceA", 10, sval(r"C:\legacy\a.ghdata")),
+        ("SourceB", 10, sval("relative_b.ghdata")),
+    ))
+    nomen = h.node("Nomen", sorted([
+        h.string("Chapter", "Params"),
+        h.string("Info", "Load the contents of a Grasshopper data file."),
+        h.string("Name", "Data From File"),
+        h.int32("Rank", 0),
+        h.string("Section", "Util"),
+        h.int32("Slot", 0),
+        h.guid_item("__ioid", "00000000-0000-0000-0000-000000000000"),
+    ], key=h._item_key), [])
+    params = h.node("Parameters", sorted([
+        h.int32("MetaMixingBehaviour", 0),
+        h.guid_item("__ioid", "00000000-0000-0000-0000-000000000000"),
+    ], key=h._item_key), [
+        h.node("in", [h.int32("n", 0)], []),
+        h.node("out", [h.int32("n", 0)], []),
+    ])
+    dff_obj = h.obj(DFF, h.instance(7), [h.int32("Threading", 0)], [legacy_bag, nomen, params])
+    dff_blob = h.blob(0, dff_obj, [
+        h.string("kind", "Grasshopper2.Components.Standard.DataFromFile"),
+        h.string("name", "Data From File"),
+        h.guid_item("pId", "00000000-390c-4df5-8778-eca7227dc7cb"),
+        h.string("pName", "Grasshopper"),
+    ])
+    res = json.loads(reader.inspect(archive([dff_blob]), shipped_table, limits))
+    assert res["declared"] == [{
+        "active_slot": 1,
+        "doc": "",
+        "index": 0,
+        "kind": "data_from_file",
+        "slots": [
+            {"path": r"C:\legacy\a.ghdata", "slot": 0},
+            {"path": "relative_b.ghdata", "slot": 1},
+        ],
+        "type_id": DFF,
+    }]
+
+    # 2) Mixed table check: SlotA overrides SourceA when both exist, while SourceB fills slot 1.
+    mixed_table = json.loads(json.dumps(shipped_table))
+    mixed_bag = bag(entries=(
+        ("ActiveSlot", 2, ival(0)),
+        ("Attr.Bounds", 106, (-h.FLOAT32, h.i32(4) + bytes(16))),
+        PIVOT,
+        ("SlotA", 10, sval("primary_a.ghdata")),
+        ("SourceA", 10, sval("legacy_a.ghdata")),
+        ("SourceB", 10, sval("legacy_b.ghdata")),
+    ))
+    dff_obj_mixed = h.obj(DFF, h.instance(8), [h.int32("Threading", 0)], [mixed_bag, nomen, params])
+    dff_blob_mixed = h.blob(0, dff_obj_mixed, [
+        h.string("kind", "Grasshopper2.Components.Standard.DataFromFile"),
+        h.string("name", "Data From File"),
+        h.guid_item("pId", "00000000-390c-4df5-8778-eca7227dc7cb"),
+        h.string("pName", "Grasshopper"),
+    ])
+    res_mixed = json.loads(reader.inspect(archive([dff_blob_mixed]), mixed_table, limits))
+    assert res_mixed["declared"][0]["slots"] == [
+        {"path": "primary_a.ghdata", "slot": 0},
+        {"path": "legacy_b.ghdata", "slot": 1},
+    ]

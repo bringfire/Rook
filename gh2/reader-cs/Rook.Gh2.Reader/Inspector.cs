@@ -123,6 +123,7 @@ namespace Rook.Gh2.Reader
         public Dictionary<Guid, StoredDocument>? Carried;   // the documents its objects carry, by hash; made when the first is found
         public List<StoredDocument>? Inner;                 // the same, in the order of their carriers
         public List<StoredDocument>? BoundTo;               // for each object that is bound without carrying: the document it is bound to
+        public Guid? InnerHash;                             // InnerDocumentHash of the carrier, null on root
 
         /// <summary>Its place in the list of stored documents (pre-order).</summary>
         public int Order;
@@ -199,10 +200,12 @@ namespace Rook.Gh2.Reader
         private readonly KeyedBag _bag = new KeyedBag();
         private readonly Dictionary<ExaminedType, List<int>[]> _occurrences = new Dictionary<ExaminedType, List<int>[]>();
 
+        private readonly long? _maxExpandedWork;
+
         /// <param name="document">Document.root, parsed; the totals are those of all node entries.</param>
         /// <param name="requirements">What phase 9 made of Requirements.root; null when the archive has none.</param>
         /// <param name="plugins">What phase 9 made of Plugins.txt; null when the archive has none.</param>
-        public Inspector(ExaminedTypesTable table, Limits limits, List<ZipEntry> entries, NodeTable document, TreeTotals totals, ManifestPart? requirements, ManifestPart? plugins)
+        public Inspector(ExaminedTypesTable table, Limits limits, List<ZipEntry> entries, NodeTable document, TreeTotals totals, ManifestPart? requirements, ManifestPart? plugins, long? maxExpandedWork = null)
         {
             _table = table;
             _limits = limits;
@@ -211,11 +214,16 @@ namespace Rook.Gh2.Reader
             _plugins = plugins;
             _totals = totals;
             _t = document;
+            _maxExpandedWork = maxExpandedWork;
         }
 
         private static string Text(ReadOnlySpan<byte> utf8) => Encoding.UTF8.GetString(utf8);
 
         private static readonly List<StoredDocument> NoDocuments = new List<StoredDocument>();
+
+        internal IReadOnlyList<StoredDocument> StoredDocuments => _documents;
+        internal NodeTable Table => _t;
+        internal ManifestPart? RequirementsPart => _requirements;
 
         private StoredCounts _stored;
 
@@ -594,6 +602,7 @@ namespace Rook.Gh2.Reader
                 if (CarrierInScope(hash) != null) throw Refuse.SharedReferenceAmbiguous(k, doc.Path);
                 if (1 > _limits.SharedReferences) throw Refuse.TooManySharedReferences(_limits.SharedReferences);
                 StoredDocument inner = OpenDocument(innerNode, doc.Path + "/" + k.ToString(System.Globalization.CultureInfo.InvariantCulture), nesting);
+                inner.InnerHash = hash;
                 (doc.Carried ??= new Dictionary<Guid, StoredDocument>()).Add(hash, inner);
                 if (!_tooManyDocuments)
                 {
@@ -772,6 +781,12 @@ namespace Rook.Gh2.Reader
             if (_live.Documents > _limits.ExpandedDocuments) throw Refuse.WorkLimitExceeded("expanded_documents", _limits.ExpandedDocuments);
             if (_live.Objects > _limits.ExpandedObjects) throw Refuse.WorkLimitExceeded("expanded_objects", _limits.ExpandedObjects);
             if (_live.Bytes > _limits.ExpandedBytes) throw Refuse.WorkLimitExceeded("expanded_bytes", _limits.ExpandedBytes);
+            if (_maxExpandedWork.HasValue)
+            {
+                long expandedWork = Add(Add(Add(_live.Nodes, _live.Elements), _live.Items), _live.Objects);
+                if (expandedWork > _maxExpandedWork.Value)
+                    throw Refuse.WorkLimitExceeded("expanded_work", _maxExpandedWork.Value);
+            }
         }
 
         // ------------------------------------------------------------------ the result
@@ -1020,12 +1035,12 @@ namespace Rook.Gh2.Reader
             }
             if (kind == "data_from_file")
             {
-                // The stored SlotA (0), SlotB (1), SlotC (2), in that order.
+                // The stored SlotA/SourceA (0), SlotB/SourceB (1), SlotC/SourceC (2), in that order.
                 w.Raw(",\"slots\":["u8);
                 bool first = true;
-                first = WriteSlot(w, obj, "SlotA"u8, 0, first);
-                first = WriteSlot(w, obj, "SlotB"u8, 1, first);
-                WriteSlot(w, obj, "SlotC"u8, 2, first);
+                if (!TryWriteSlot(w, obj, "SlotA"u8, 0, ref first)) TryWriteSlot(w, obj, "SourceA"u8, 0, ref first);
+                if (!TryWriteSlot(w, obj, "SlotB"u8, 1, ref first)) TryWriteSlot(w, obj, "SourceB"u8, 1, ref first);
+                if (!TryWriteSlot(w, obj, "SlotC"u8, 2, ref first)) TryWriteSlot(w, obj, "SourceC"u8, 2, ref first);
                 w.Raw((byte)']');
             }
             if (kind == "shout")
@@ -1193,11 +1208,11 @@ namespace Rook.Gh2.Reader
             w.Null();
         }
 
-        private bool WriteSlot(CanonWriter w, int obj, ReadOnlySpan<byte> key, int slot, bool first)
+        private bool TryWriteSlot(CanonWriter w, int obj, ReadOnlySpan<byte> key, int slot, ref bool first)
         {
-            if (!ReadObjectBag(obj)) return first;
+            if (!ReadObjectBag(obj)) return false;
             int i = _bag.FindItemKey(_t.Data, key);
-            if (i < 0 || _bag.Keys[i].ValueCode != Wire.String) return first;
+            if (i < 0 || _bag.Keys[i].ValueCode != Wire.String) return false;
             if (!first) w.Raw((byte)',');
             w.Raw("{\"path\":"u8);
             int pos = _bag.Keys[i].ValueOff;
@@ -1205,7 +1220,8 @@ namespace Rook.Gh2.Reader
             w.Raw(",\"slot\":"u8);
             w.Number(slot);
             w.Raw((byte)'}');
-            return false;
+            first = false;
+            return true;
         }
     }
 }

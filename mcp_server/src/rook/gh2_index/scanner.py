@@ -59,8 +59,30 @@ def predict_listen_link(
 
     doc_path = listen["doc_path"]
     obj_index = int(listen["obj_index"])
-    active_slot = int(listen["active_slot"])
+    raw_active = listen.get("active_slot")
+    active_slot = None if raw_active is None else int(raw_active)
     listener_name = listen.get("user_name")
+
+    if active_slot is None:
+        return {
+            "source_rel_path": consumer_rel_path,
+            "source_doc": doc_path,
+            "source_index": obj_index,
+            "listener_name": listener_name,
+            "active_slot": None,
+            "basis": "none",
+            "target_raw_path": None,
+            "target_rel_path": None,
+            "target_canonical_key": None,
+            "target_in_project": False,
+            "target_exists": False,
+            "target_trusted_contained": None,
+            "target_trusted_reason": None,
+            "match_status": "no_provider",
+            "match_count": 0,
+            "matched_shouts": [],
+            "witness": "active_slot not declared in archive",
+        }
 
     if active_slot == -1:
         consumer_key = canonical_path_key(consumer_real_path)
@@ -229,11 +251,21 @@ def predict_listen_link(
     }
 
 
-def _collect_ghz_files(project_root: str) -> list[tuple[str, str]]:
-    """Deterministic walk over `project_root` returning `(rel_path, full_path)` for `.ghz` files."""
+def _collect_ghz_files(project_root: str) -> tuple[list[tuple[str, str]], list[dict[str, str]]]:
+    """Deterministic walk over `project_root` returning `(files, walk_errors)`."""
     found: list[tuple[str, str]] = []
+    walk_errors: list[dict[str, str]] = []
     root_len = len(project_root.rstrip("\\/"))
-    for dirpath, dirnames, filenames in os.walk(project_root):
+
+    def _on_walk_error(exc: OSError) -> None:
+        err_path = getattr(exc, "filename", None) or project_root
+        walk_errors.append({
+            "path": str(err_path),
+            "error_kind": type(exc).__name__,
+            "message": str(exc),
+        })
+
+    for dirpath, dirnames, filenames in os.walk(project_root, onerror=_on_walk_error):
         dirnames.sort()
         filenames.sort()
         for fn in filenames:
@@ -242,7 +274,7 @@ def _collect_ghz_files(project_root: str) -> list[tuple[str, str]]:
                 rel = normalize_rel_path(full[root_len:].lstrip("\\/"))
                 found.append((rel, full))
     found.sort(key=lambda item: item[0].lower())
-    return found
+    return found, walk_errors
 
 
 def scan_project(
@@ -266,6 +298,7 @@ def scan_project(
     from rook_gh2_support import containment, resolve  # noqa: PLC0415
 
     table, limits, contract_revision = load_contracts()
+    max_archive_bytes = int(limits.get("limits", {}).get("archive_bytes", {}).get("value", 67108864))
     reg_info = get_or_register_project(project_root, project_id=project_id, storage_root=storage_root)
     pid = reg_info["project_id"]
     real_root = reg_info["project_root"]
@@ -277,7 +310,7 @@ def scan_project(
     trusted_info = load_trusted_roots(storage_root)
     trusted_roots = trusted_info["roots"] if trusted_info["status"] == "configured" else []
 
-    all_paths = _collect_ghz_files(real_root)
+    all_paths, walk_errors = _collect_ghz_files(real_root)
     total_found = len(all_paths)
     unlisted_count = 0
     unlisted_by_reason: dict[str, int] = {}
@@ -292,10 +325,7 @@ def scan_project(
 
     conn = open_db(db_path)
     try:
-        cache_rows = {
-            (row["content_sha256"], row["contract_revision"]): row
-            for row in conn.execute("SELECT * FROM inspection_cache").fetchall()
-        }
+        local_cache: dict[tuple[str, str], dict[str, Any]] = {}
 
         scanned_file_rows: list[dict[str, Any]] = []
         files_by_key: dict[str, dict[str, Any]] = {}
@@ -316,9 +346,32 @@ def scan_project(
             real_file = resolve_real_path(full_path)
             canon_key = canonical_path_key(real_file)
             try:
-                st = os.stat(full_path)
                 with open(full_path, "rb") as fh:
-                    raw = fh.read()
+                    st = os.fstat(fh.fileno())
+                    raw = fh.read(max_archive_bytes + 1)
+                if len(raw) > max_archive_bytes:
+                    reported_size = max(int(st.st_size), len(raw))
+                    status_counts["refused"] += 1
+                    row_dict = {
+                        "rel_path": rel_path,
+                        "real_path": real_file,
+                        "canonical_key": canon_key,
+                        "status": "refused",
+                        "file_size": int(st.st_size),
+                        "mtime_ns": int(st.st_mtime_ns),
+                        "content_sha256": None,
+                        "version_id": None,
+                        "schema_version": None,
+                        "refusal_code": "archive_too_large",
+                        "refusal_cause": f"Archive size >= {reported_size} exceeds archive_bytes limit ({max_archive_bytes}).",
+                        "error_kind": None,
+                        "error_message": None,
+                        "cache_hit": 0,
+                        "inspection_json": None,
+                    }
+                    scanned_file_rows.append(row_dict)
+                    files_by_key[canon_key] = row_dict
+                    continue
             except OSError as exc:
                 status_counts["error"] += 1
                 row_dict = {
@@ -344,7 +397,17 @@ def scan_project(
 
             sha = content_sha256(raw)
             ver_id = uuid5_bytes(ns, raw)
-            cached = None if force_reindex else cache_rows.get((sha, contract_revision))
+            cached = None
+            if not force_reindex:
+                cached = local_cache.get((sha, contract_revision))
+                if cached is None:
+                    db_cached = conn.execute(
+                        "SELECT * FROM inspection_cache WHERE content_sha256 = ? AND contract_revision = ?",
+                        (sha, contract_revision),
+                    ).fetchone()
+                    if db_cached is not None:
+                        cached = dict(db_cached)
+                        local_cache[(sha, contract_revision)] = cached
 
             if cached is not None:
                 cache_hits += 1
@@ -369,7 +432,7 @@ def scan_project(
                 new_cache_entries.append((
                     sha, contract_revision, status, insp_json_text, refusal_code, refusal_cause, scanned_at
                 ))
-                cache_rows[(sha, contract_revision)] = {
+                local_cache[(sha, contract_revision)] = {
                     "content_sha256": sha,
                     "contract_revision": contract_revision,
                     "status": status,
@@ -445,7 +508,8 @@ def scan_project(
                         s_rec["stream_path"],
                     ))
                 elif kind == "listen":
-                    active_slot = int(decl["active_slot"])
+                    raw_active = decl.get("active_slot")
+                    active_slot = None if raw_active is None else int(raw_active)
                     l_rec = {
                         "doc_path": doc_p,
                         "obj_index": idx,
@@ -464,7 +528,7 @@ def scan_project(
                     slot_entries: list[dict[str, Any]] = []
                     for sl in decl.get("slots", []):
                         sl_idx = int(sl["slot"])
-                        is_act = 1 if sl_idx == active_slot else 0
+                        is_act = 1 if (active_slot is not None and sl_idx == active_slot) else 0
                         slot_dict = {"relative": sl.get("relative"), "absolute": sl.get("absolute")}
                         mat = resolve.materialize_slot(slot_dict, ctx)
                         proj_check = containment.check_slot_containment(slot_dict, ctx, [real_root])
@@ -542,14 +606,16 @@ def scan_project(
                     scan_id, project_id, project_root, scanned_at, machine,
                     contract_revision, version_namespace, version_namespace_source,
                     total_files_found, total_files_indexed, unlisted_count, unlisted_by_reason_json,
-                    trusted_roots_status, trusted_roots_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    trusted_roots_status, trusted_roots_json,
+                    walk_errors_count, walk_errors_json, walk_errors_recorded
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     scan_id, pid, real_root, scanned_at, machine,
                     contract_revision, str(ns), ns_source,
                     total_found, len(scanned_file_rows), unlisted_count, json.dumps(unlisted_by_reason, sort_keys=True),
                     trusted_info["status"], json.dumps(trusted_roots),
+                    len(walk_errors), json.dumps(walk_errors), 1,
                 ),
             )
             conn.executemany(
@@ -635,6 +701,7 @@ def scan_project(
             "read": status_counts["read"],
             "refused": status_counts["refused"],
             "error": status_counts["error"],
+            "walk_errors": len(walk_errors),
             "cache_hits": cache_hits,
             "shouts": len(shout_rows),
             "listens": len(listen_rows),
@@ -642,6 +709,7 @@ def scan_project(
             "other_io": len(other_io_rows),
             "predicted_links": len(predicted_rows),
         },
+        "walk_errors": walk_errors,
         "trusted_roots": {
             "status": trusted_info["status"],
             "path": trusted_info["path"],
@@ -655,13 +723,14 @@ def scan_project(
             "scanned_at": scanned_at,
             "machine": machine,
             "known_scope": f"scanned project folder ({len(scanned_file_rows)} of {total_found} .ghz files)",
+            "walk_complete": len(walk_errors) == 0,
             "outside_consumers_known": False,
             "observed_links_available": False,
         },
         "freshness": {
             "scanned_at": scanned_at,
             "machine": machine,
-            "changes_since_scan": "freshly scanned",
+            "changes_since_scan": "freshly scanned" if not walk_errors else "freshly scanned (incomplete directory walk)",
         },
         "unlistedCount": unlisted_count,
         "unlistedByReason": unlisted_by_reason,

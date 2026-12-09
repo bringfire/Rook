@@ -30,6 +30,8 @@ class DispatchContext:
     port: int | None
     call_rhino: Callable[..., Awaitable[dict[str, Any]]]
     record_gh_to_session: Callable[..., None] | None = None
+    verified_instance: dict[str, Any] | None = None
+    discovered_instances: list[dict[str, Any]] | None = None
 
 
 ToolHandler = Callable[[dict[str, Any], DispatchContext], Awaitable[dict[str, Any]]]

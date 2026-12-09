@@ -293,3 +293,86 @@ async def test_get_session_capabilities_dead_after_discovery_race(sessions_dir, 
     assert out["success"] is False
     assert out["data"]["code"] == "rhino_session_dead"
     assert resolved_called["hit"] is False  # never resolved a dead session
+
+
+def test_list_sessions_projects_legacy_rhino8_unknown_and_rhino9_versions(sessions_dir, monkeypatch):
+    # Legacy/untouched Rhino 8 discovery record omits version fields completely.
+    _write_instance(sessions_dir, {
+        "host": "127.0.0.1", "port": 10508, "pluginType": "native",
+        "processId": 8080, "pluginVersion": "1.8.0", "rhinoInside": False,
+    })
+    _write_instance(sessions_dir, {
+        "host": "127.0.0.1", "port": 10509, "pluginType": "native",
+        "processId": 9090, "pluginVersion": "1.8.0", "rhinoInside": False,
+        "rhinoMajorVersion": 9, "rhinoVersion": "9.1",
+    })
+    monkeypatch.setattr(bridge, "_is_pid_alive", lambda pid: True)
+    monkeypatch.setattr(bridge, "_is_port_listening", lambda host, port: True)
+
+    sessions = {s["session"]: s for s in bridge.list_sessions()}
+
+    assert sessions["rhino-8080"]["rhinoMajorVersion"] is None
+    assert sessions["rhino-8080"]["rhinoVersion"] == "unknown"
+    assert sessions["rhino-9090"]["rhinoMajorVersion"] == 9
+    assert sessions["rhino-9090"]["rhinoVersion"] == "9.1"
+
+
+@pytest.mark.parametrize("bad_major,bad_version,exp_major,exp_version", [
+    (True, "", None, "unknown"),
+    ("9", None, None, "unknown"),
+    (-1, "  ", None, "unknown"),
+    (9, None, 9, "9"),
+    (9, " 9.1 ", 9, "9.1"),
+])
+def test_normalize_rhino_version_fields_sanitizes_invalid_values(
+    bad_major, bad_version, exp_major, exp_version
+):
+    major, version = bridge._normalize_rhino_version_fields({
+        "rhinoMajorVersion": bad_major,
+        "rhinoVersion": bad_version,
+    })
+    assert major is exp_major
+    assert version == exp_version
+
+
+@pytest.mark.asyncio
+async def test_get_session_capabilities_projects_host_version_and_fallback(sessions_dir, monkeypatch):
+    _write_instance(sessions_dir, {
+        "host": "127.0.0.1", "port": 10509, "pluginType": "native",
+        "processId": 9191, "rhinoMajorVersion": 9, "rhinoVersion": "9.1",
+    })
+    _write_instance(sessions_dir, {
+        "host": "127.0.0.1", "port": 10508, "pluginType": "native",
+        "processId": 8181,
+    })
+    monkeypatch.setattr(bridge, "_is_pid_alive", lambda pid: True)
+    monkeypatch.setattr(bridge, "_is_port_listening", lambda host, port: True)
+
+    async def fake_resolve(instance, timeout=None):
+        if instance["processId"] == 9191:
+            return {
+                "source": "live", "stale": False, "authoritative": True,
+                "capabilities": {
+                    "rhinoMajorVersion": 9,
+                    "rhinoVersion": "9.1",
+                    "domains": [
+                        {"domainId": "gh2.bridge", "state": "not_loaded", "ready": False}
+                    ],
+                },
+            }
+        # Legacy Rhino 8 capabilities payload omits host version fields.
+        return {"source": "live", "stale": False, "authoritative": True, "capabilities": {"domains": []}}
+
+    monkeypatch.setattr(bridge, "resolve_capabilities", fake_resolve)
+
+    r9 = await bridge.get_session_capabilities("rhino-9191")
+    r8 = await bridge.get_session_capabilities("rhino-8181")
+
+    assert r9["success"] is True
+    assert r9["data"]["rhinoMajorVersion"] == 9
+    assert r9["data"]["rhinoVersion"] == "9.1"
+    assert r9["data"]["capabilities"]["capabilities"]["domains"][0]["domainId"] == "gh2.bridge"
+
+    assert r8["success"] is True
+    assert r8["data"]["rhinoMajorVersion"] is None
+    assert r8["data"]["rhinoVersion"] == "unknown"

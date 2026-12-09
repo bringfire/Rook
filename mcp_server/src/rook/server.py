@@ -131,7 +131,7 @@ from .tool_lifecycle import (
 )
 from .tool_lifecycle_runtime import DispatchOrigin, deny_if_contained
 from .capability_index import build_index, validate_arguments
-from . import artifacts, merge_execution, script_library, targeting, workbench, work_units
+from . import artifacts, handlers as _handlers, merge_execution, script_library, targeting, workbench, work_units
 from .mesh2splat import pipeline as mesh2splat_pipeline
 targeting.initialize_from_environment()
 from .knowledge import query_knowledge, query_knowledge_tiered, record_knowledge, invalidate_condensed_command_cache
@@ -177,6 +177,7 @@ async def call_rhino(
     port: int | None = None,
     process_id: int | None = None,
     timeout: httpx.Timeout | float | None = None,
+    verified_instance: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Project service-owned GH custody into bridge requests."""
     context = current_gh_dispatch_context()
@@ -191,6 +192,7 @@ async def call_rhino(
         port=port,
         process_id=process_id,
         timeout=timeout,
+        verified_instance=verified_instance,
     )
     if context is not None and endpoint.startswith("/gh/"):
         result = observe_gh_document_id(result)
@@ -4210,15 +4212,63 @@ async def _execute_chirp_create(
         )
 
 
+async def _dispatch_gh2_live(
+    endpoint: str,
+    method: str,
+    arguments: dict[str, Any],
+    *,
+    port: int | None = None,
+) -> dict[str, Any]:
+    """Host-gate and forward live Grasshopper 2 requests to Rhino 9+ /gh2/* endpoints."""
+    from .bridge import preflight_gh2_target
+
+    err_result, host_gen, selected_port, selected_instance = preflight_gh2_target(endpoint=endpoint, port=port)
+    if err_result is not None:
+        return err_result
+
+    payload = dict(arguments) if arguments else {}
+    if host_gen and "host_generation_id" not in payload:
+        payload["host_generation_id"] = host_gen
+
+    timeout_ms = payload.get("timeout_ms")
+    if isinstance(timeout_ms, (int, float)) and not isinstance(timeout_ms, bool):
+        clamped_ms = min(105_000.0, max(100.0, float(timeout_ms)))
+        http_timeout: float = max(30.0, clamped_ms / 1000.0 + 15.0)
+    else:
+        http_timeout = 45.0
+
+    return await call_rhino(
+        endpoint,
+        method,
+        payload,
+        port=selected_port,
+        timeout=http_timeout,
+        verified_instance=selected_instance,
+    )
+
+
+_ROUTED_DISPATCH_TARGET: ContextVar[tuple[int | None, dict[str, Any] | None, list[dict[str, Any]] | None]] = ContextVar(
+    "_ROUTED_DISPATCH_TARGET",
+    default=(None, None, None),
+)
+
+
 async def _call_tool_dispatch_with_gh_context(
     name: str,
     arguments: dict[str, Any],
     *,
     context: GhDispatchContext | None,
+    routed_port: int | None = None,
+    verified_instance: dict[str, Any] | None = None,
+    discovered_instances: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    with gh_dispatch_scope(context):
-        result = await _call_tool_dispatch(name, arguments)
-        return project_current_gh_document_id(result, context)
+    token = _ROUTED_DISPATCH_TARGET.set((routed_port, verified_instance, discovered_instances))
+    try:
+        with gh_dispatch_scope(context):
+            result = await _call_tool_dispatch(name, arguments)
+            return project_current_gh_document_id(result, context)
+    finally:
+        _ROUTED_DISPATCH_TARGET.reset(token)
 
 
 async def _finalize_tool_dispatch(
@@ -4275,15 +4325,19 @@ async def _call_tool_dispatch(name: str, arguments: dict[str, Any]) -> dict[str,
         if admission is not None:
             return admission
     # Extract port parameter if present (for multi-instance support)
+    routed_port, verified_instance, discovered_instances = _ROUTED_DISPATCH_TARGET.get()
     port = arguments.pop("port", None) if arguments else None
+    effective_port = port if port is not None else routed_port
 
     _registered_handler = TOOL_HANDLERS.get(name)
     if _registered_handler is not None:
         _ctx = DispatchContext(
             tool_name=_tool_name,
-            port=port,
+            port=effective_port,
             call_rhino=call_rhino,
             record_gh_to_session=_record_gh_to_session,
+            verified_instance=verified_instance,
+            discovered_instances=discovered_instances,
         )
         result = await _registered_handler(arguments, _ctx)
         if isinstance(result, dict):
@@ -6058,6 +6112,52 @@ async def _call_tool_dispatch(name: str, arguments: dict[str, Any]) -> dict[str,
             except Exception as e:
                 result = {"success": False, "data": f"Knowledge reload failed: {str(e)}"}
 
+        case "gh2_status":
+            result = await _dispatch_gh2_live("/gh2/status", "POST", arguments, port=port)
+
+        case "gh2_document":
+            result = await _dispatch_gh2_live("/gh2/document", "POST", arguments, port=port)
+
+        case "gh2_library":
+            result = await _dispatch_gh2_live("/gh2/library", "POST", arguments, port=port)
+
+        case "gh2_snapshot":
+            result = await _dispatch_gh2_live("/gh2/snapshot", "POST", arguments, port=port)
+
+        case "gh2_inspect_output":
+            result = await _dispatch_gh2_live("/gh2/inspect-output", "POST", arguments, port=port)
+
+        case "gh2_errors":
+            result = await _dispatch_gh2_live("/gh2/errors", "POST", arguments, port=port)
+
+        case "gh2_edit":
+            result = await _dispatch_gh2_live("/gh2/edit", "POST", arguments, port=port)
+
+        case "gh2_undo":
+            result = await _dispatch_gh2_live("/gh2/undo", "POST", arguments, port=port)
+
+        case "gh2_create_script":
+            result = await _dispatch_gh2_live("/gh2/create-script", "POST", arguments, port=port)
+
+        case "gh2_update_script":
+            result = await _dispatch_gh2_live("/gh2/update-script", "POST", arguments, port=port)
+
+        case "gh2_bake":
+            from rook.gh2_graphroots.service import dispatch_gh2_bake
+            result = await dispatch_gh2_bake(
+                arguments,
+                port=port,
+                verified_instance=verified_instance,
+                discovered_instances=discovered_instances,
+                call_rhino_fn=call_rhino,
+            )
+
+        case "gh2_reference":
+            result = await _dispatch_gh2_live("/gh2/reference", "POST", arguments, port=port)
+
+        case "gh2_cluster":
+            result = await _dispatch_gh2_live("/gh2/cluster", "POST", arguments, port=port)
+
         case "gh2_project_scan":
             from rook.gh2_index import scan_project
             allowed_keys = {"project_root", "project_id", "force_reindex", "max_files", "storage_root"}
@@ -6073,7 +6173,8 @@ async def _call_tool_dispatch(name: str, arguments: dict[str, Any]) -> dict[str,
                 }
             else:
                 try:
-                    scan_res = scan_project(
+                    scan_res = await asyncio.to_thread(
+                        scan_project,
                         project_root=arguments.get("project_root", ""),
                         project_id=arguments.get("project_id"),
                         storage_root=arguments.get("storage_root"),
@@ -6105,7 +6206,8 @@ async def _call_tool_dispatch(name: str, arguments: dict[str, Any]) -> dict[str,
                 }
             else:
                 try:
-                    q_res = query_project(
+                    q_res = await asyncio.to_thread(
+                        query_project,
                         query=arguments.get("query", ""),
                         project_root=arguments.get("project_root"),
                         project_id=arguments.get("project_id"),
@@ -10830,7 +10932,13 @@ async def call_tool(
         _record_observation(name, arguments, raw_result, (_time.perf_counter() - _t0) * 1000, None)
         return _project_tool_result(raw_result, public_mcp=_public_mcp)
 
-    policy = targeting.policy_for_tool(name)
+    eff_policy = targeting.resolve_effective_policy(name, arguments)
+    if eff_policy.validation_error is not None:
+        return _project_tool_result(
+            {"success": False, "data": eff_policy.validation_error},
+            public_mcp=_public_mcp,
+        )
+    policy = eff_policy.policy
     explicit_port = arguments.get("port")
     has_explicit_session = "session" in arguments
     explicit_session = arguments.get("session")
@@ -10887,7 +10995,33 @@ async def call_tool(
         explicit_port=explicit_port,
         explicit_session=explicit_session,
         has_explicit_session=has_explicit_session,
+        policy_override=policy,
+        refuse_ambiguous_read=eff_policy.refuse_ambiguous_read,
     )
+    if eff_policy.allow_rhino9_absent_fallback:
+        unselected = (not has_explicit_session and explicit_port is None and targeting.get_panel_target_lock() is None)
+        if not route.success:
+            if route.error == "no_rhino_instance" and unselected:
+                offline_args = dict(arguments)
+                offline_args["_rhino9_fallback_reason"] = "rhino9_not_running"
+                raw_result = await _call_tool_dispatch_with_gh_context(
+                    name,
+                    offline_args,
+                    context=gh_context,
+                )
+                return _project_tool_result(raw_result, public_mcp=_public_mcp)
+            return _project_tool_result(targeting.route_error_result(route), public_mcp=_public_mcp)
+        if route.selection in {"auto", "active"} and unselected:
+            inst_list = [i for i in (route.instances or ([route.instance] if route.instance else [])) if isinstance(i, dict)]
+            if inst_list and all(isinstance(i.get("rhinoMajorVersion"), int) and i["rhinoMajorVersion"] < 9 for i in inst_list):
+                offline_args = dict(arguments)
+                offline_args["_rhino9_fallback_reason"] = "rhino9_unavailable_only_rhino8"
+                raw_result = await _call_tool_dispatch_with_gh_context(
+                    name,
+                    offline_args,
+                    context=gh_context,
+                )
+                return _project_tool_result(raw_result, public_mcp=_public_mcp)
     if not route.success:
         return _project_tool_result(targeting.route_error_result(route), public_mcp=_public_mcp)
     if route.target is None:
@@ -10920,6 +11054,9 @@ async def call_tool(
             name,
             dispatch_arguments,
             context=gh_context,
+            routed_port=route.target.port,
+            verified_instance=route.instance,
+            discovered_instances=route.instances,
         )
     raw_result = targeting.attach_route_metadata(raw_result, route)
     return _project_tool_result(raw_result, public_mcp=_public_mcp)

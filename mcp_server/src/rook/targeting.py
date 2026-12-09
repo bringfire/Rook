@@ -61,6 +61,14 @@ class RhinoToolPolicy:
 
 
 @dataclass(frozen=True)
+class EffectiveToolPolicy:
+    policy: RhinoToolPolicy
+    refuse_ambiguous_read: bool = False
+    allow_rhino9_absent_fallback: bool = False
+    validation_error: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True)
 class PanelTargetLock:
     mode: Literal["panel_locked"]
     host_generation_id: str
@@ -278,6 +286,22 @@ _ALL_KNOWN_TOOLS = {
     "gh_validate_regression",
     "gh_validate_scenarios",
     "gh_wait_for_solve_readiness",
+    "gh2_bake",
+    "gh2_cluster",
+    "gh2_create_script",
+    "gh2_document",
+    "gh2_edit",
+    "gh2_errors",
+    "gh2_graphroots_push",
+    "gh2_graphroots_snapshot",
+    "gh2_inspect_output",
+    "gh2_library",
+    "gh2_provenance",
+    "gh2_reference",
+    "gh2_snapshot",
+    "gh2_status",
+    "gh2_undo",
+    "gh2_update_script",
     "knowledge_query",
     "knowledge_record",
     "metrics_dashboard",
@@ -631,8 +655,10 @@ _RHINO_INDEPENDENT_READ_TOOLS = {
     "gh_pattern_stats",
     "gh_query_observations",
     "gh_query_patterns",
+    "gh2_graphroots_snapshot",
     "gh2_project_scan",
     "gh2_project_query",
+    "gh2_provenance",
     "knowledge_query",
     "metrics_dashboard",
     "metrics_summary",
@@ -662,6 +688,7 @@ _RHINO_INDEPENDENT_MUTATE_TOOLS = {
     "gh_session_end",
     "gh_session_note",
     "gh_start_exploration",
+    "gh2_graphroots_push",
     "knowledge_record",
     "rhino_command_consolidate",
     "rhino_command_experiment",
@@ -685,6 +712,11 @@ _RHINO_READ_TOOLS = {
     "gh_status",
     "gh_structure_query",
     "gh_wait_for_solve_readiness",
+    "gh2_errors",
+    "gh2_inspect_output",
+    "gh2_library",
+    "gh2_snapshot",
+    "gh2_status",
     "rhino_2d_to_3d_jobs",
     "rhino_2d_to_3d_models",
     "rhino_2d_to_3d_result",
@@ -812,6 +844,94 @@ TOOL_POLICIES: dict[str, RhinoToolPolicy] = {
 
 def policy_for_tool(name: str) -> RhinoToolPolicy:
     return TOOL_POLICIES.get(name, UNKNOWN_TOOL_POLICY)
+
+
+def _has_nonempty_value(arguments: dict[str, Any] | Any, key: str) -> bool:
+    if not isinstance(arguments, dict) or key not in arguments:
+        return False
+    val = arguments.get(key)
+    if val is None:
+        return False
+    if isinstance(val, str):
+        return bool(val.strip())
+    return True
+
+
+def resolve_effective_policy(name: str, arguments: dict[str, Any] | Any) -> EffectiveToolPolicy:
+    """Resolve dynamic mode-aware policy & validation for tools with live/offline dual modes."""
+    args = arguments if isinstance(arguments, dict) else {}
+
+    if name == "gh2_graphroots_snapshot":
+        has_doc = _has_nonempty_value(args, "doc_identity")
+        has_path = _has_nonempty_value(args, "path")
+        if has_doc == has_path:
+            return EffectiveToolPolicy(
+                policy=RhinoToolPolicy(False, "read"),
+                validation_error={
+                    "error": "invalid_arguments",
+                    "tool": name,
+                    "message": "Provide exactly one of 'doc_identity' (live Rhino 9) or 'path' (offline .ghz).",
+                },
+            )
+        if has_doc:
+            return EffectiveToolPolicy(
+                policy=RhinoToolPolicy(True, "read"),
+                refuse_ambiguous_read=True,
+            )
+        return EffectiveToolPolicy(policy=RhinoToolPolicy(False, "read"))
+
+    if name == "gh2_graphroots_push":
+        action = str(args.get("action") or "export")
+        if action == "recover_receipt":
+            return EffectiveToolPolicy(
+                policy=RhinoToolPolicy(bool(args.get("recover_live")), "mutate"),
+            )
+        if action != "export":
+            return EffectiveToolPolicy(
+                policy=RhinoToolPolicy(False, "mutate"),
+                validation_error={
+                    "error": "invalid_arguments",
+                    "tool": name,
+                    "message": f"Unsupported action '{action}' (expected 'export' or 'recover_receipt').",
+                },
+            )
+        source_keys = [k for k in ("doc_identity", "path", "snapshot", "snapshot_path") if _has_nonempty_value(args, k)]
+        if len(source_keys) != 1:
+            return EffectiveToolPolicy(
+                policy=RhinoToolPolicy(False, "mutate"),
+                validation_error={
+                    "error": "invalid_arguments",
+                    "tool": name,
+                    "message": "Export requires exactly one source among 'doc_identity', 'path', 'snapshot', or 'snapshot_path'.",
+                },
+            )
+        has_target = (
+            _has_nonempty_value(args, "output_path")
+            or bool(args.get("push_graphql"))
+            or _has_nonempty_value(args, "graphql_url")
+        )
+        if not has_target:
+            return EffectiveToolPolicy(
+                policy=RhinoToolPolicy(False, "mutate"),
+                validation_error={
+                    "error": "missing_destination",
+                    "tool": name,
+                    "message": "Export requires at least one destination ('output_path' and/or 'push_graphql=true' / 'graphql_url').",
+                },
+            )
+        is_live = source_keys[0] == "doc_identity"
+        return EffectiveToolPolicy(policy=RhinoToolPolicy(is_live, "mutate"))
+
+    if name == "gh2_provenance":
+        if bool(args.get("verify_live")):
+            return EffectiveToolPolicy(
+                policy=RhinoToolPolicy(True, "read"),
+                refuse_ambiguous_read=True,
+                allow_rhino9_absent_fallback=True,
+            )
+        return EffectiveToolPolicy(policy=RhinoToolPolicy(False, "read"))
+
+    return EffectiveToolPolicy(policy=policy_for_tool(name))
 
 
 # Non-routed tools never execute against a Rhino session, so a `session` argument
@@ -1078,8 +1198,10 @@ def resolve_tool_route(
     explicit_port: object | None = None,
     explicit_session: object | None = None,
     has_explicit_session: bool = False,
+    policy_override: RhinoToolPolicy | None = None,
+    refuse_ambiguous_read: bool = False,
 ) -> ToolRoute:
-    policy = policy_for_tool(name)
+    policy = policy_override if policy_override is not None else policy_for_tool(name)
     if not policy.requires_rhino:
         return ToolRoute(success=True, selection="none")
 
@@ -1257,7 +1379,7 @@ def resolve_tool_route(
         )
 
     target_instances = [candidate for _, candidate in targets]
-    if policy.risk == "read":
+    if policy.risk == "read" and not refuse_ambiguous_read:
         return ToolRoute(
             success=True,
             target=target,

@@ -197,6 +197,7 @@ _RAW_CLIENT_ALLOWLIST = {
     "mcp_server/tests/test_local_testing_proof.py",   # posts to its own fake slow provider
     "mcp_server/src/rook/bridge.py",                  # the factory itself
     "mcp_server/src/rook/chirp_manager.py",           # Chirp health checks
+    "mcp_server/src/rook/gh2_graphroots/graphql_client.py",  # GraphRootsApi GraphQL client
     "mcp_server/src/rook/server.py",                  # chirp_client (Chirp, not native)
     "mcp_server/src/rook/agent/model_profiles.py",    # provider model listings
     "mcp_server/src/rook/providers/openrouter_catalog.py",

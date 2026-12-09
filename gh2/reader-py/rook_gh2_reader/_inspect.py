@@ -36,7 +36,7 @@ class _Doc:
     """One stored document: the root, or a document a cluster carries."""
 
     __slots__ = ("path", "node", "nesting", "no", "references", "base", "extra", "number",
-                 "height")
+                 "height", "inner_hash")
 
     def __init__(self, path, node, nesting):
         self.path = path
@@ -50,6 +50,7 @@ class _Doc:
         self.extra = None
         self.number = 0                   # its place in the walk's documents (pre-order)
         self.height = 1                   # 1, or 1 + the greatest height it carries or is bound to
+        self.inner_hash = None            # lowercase GUID string on carried inner docs
 
 
 class _Walk:
@@ -320,7 +321,7 @@ _MEMBERS = {
     "image": (("image_uri", b"ImageUri", STRING),),
     "cluster": (),
 }
-_SLOT_KEYS = (b"SlotA", b"SlotB", b"SlotC")
+_SLOT_KEYS = ((b"SlotA", b"SourceA"), (b"SlotB", b"SourceB"), (b"SlotC", b"SourceC"))
 
 
 def _key_pieces(data, bag, key, code):
@@ -350,8 +351,10 @@ def _listen_slots(data, slots):
 def _file_slots(data, bag):
     yield "["
     lead = '{"path":'
-    for slot, key in enumerate(_SLOT_KEYS):
-        held = bag.get(key) if bag is not None else None
+    for slot, (primary_key, legacy_key) in enumerate(_SLOT_KEYS):
+        held = bag.get(primary_key) if bag is not None else None
+        if held is None or held[1] != STRING:
+            held = bag.get(legacy_key) if bag is not None else None
         if held is None or held[1] != STRING:
             continue
         yield lead
@@ -649,6 +652,7 @@ def _object(tree, rows, limits, walk, frames, blob, index):
         if 1 > limits.shared_references:
             raise refusal("too_many_shared_references", limit=limits.shared_references)
         inner = _Doc("%s/%d" % (where, index), inner_nodes[0], doc.nesting + 1)
+        inner.inner_hash = guid_text(wanted, 0)
         frame.carriers[wanted] = inner
         walk.bound[slot] = 2 * len(walk.docs) + 2      # it is the next document entered
         return inner

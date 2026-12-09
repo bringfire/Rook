@@ -446,3 +446,487 @@ def test_shipped_231_rhino9_examples_scan_cleanly(tmp_path):
         "code": "format_version_unsupported",
         "cause": "format version 1 is not supported",
     }]
+
+
+def test_offline_index_project_id_confinement_size_refusal_and_walk_errors(tmp_path, monkeypatch):
+    from rook.gh2_index import scanner
+
+    proj = tmp_path / "proj"
+    data = tmp_path / "data"
+    _write_ghz(proj / "small.ghz", [_build_blob(SHOUT_TYPE, 0, 1, obj_overrides={"UserName": h.string("UserName", "S1")})])
+    (proj / "oversized.ghz").write_bytes(b"X" * 2048)
+
+    # Path traversal in project_id must fail cleanly
+    for bad_id in ("../escape", "sub/proj", "a\\b", ".."):
+        with pytest.raises(ValueError, match="Invalid project_id"):
+            scan_project(str(proj), project_id=bad_id, storage_root=data)
+
+    # Lower archive_bytes limit in contracts to verify pre-read archive_too_large refusal
+    orig_load = scanner.load_contracts
+
+    def small_limit_contracts():
+        table, limits, rev = orig_load()
+        patched = json.loads(json.dumps(limits))
+        patched["limits"]["archive_bytes"]["value"] = 1024
+        return table, patched, rev
+
+    monkeypatch.setattr(scanner, "load_contracts", small_limit_contracts)
+
+    # Inject a simulated walk OSError via os.walk onerror callback
+    real_walk = os.walk
+
+    def fake_walk(top, *, onerror=None, **_kw):
+        if onerror is not None:
+            onerror(PermissionError(13, "Access is denied", os.path.join(str(top), "restricted")))
+        yield from real_walk(top)
+
+    monkeypatch.setattr(scanner.os, "walk", fake_walk)
+
+    res = scan_project(str(proj), project_id="safe-proj-1", storage_root=data)
+    assert res["counts"]["files_found"] == 2
+    assert res["counts"]["read"] == 1
+    assert res["counts"]["refused"] == 1
+    assert res["counts"]["walk_errors"] == 1
+    assert res["scope"]["walk_complete"] is False
+
+    files_q = query_project(query="files", project_id="safe-proj-1", status="refused", storage_root=data)
+    assert files_q["files"][0]["rel_path"] == "oversized.ghz"
+    assert files_q["files"][0]["refusal"]["code"] == "archive_too_large"
+    assert files_q["scope"]["walk_complete"] is False
+    assert files_q["scope"]["walk_errors_count"] == 1
+
+    # Case-insensitive project_id lookup finds safe-proj-1 and blocks collision on another root
+    files_ci = query_project(query="files", project_id="SAFE-PROJ-1", storage_root=data)
+    assert files_ci["scope"]["project_id"] == "safe-proj-1"
+    other_proj = tmp_path / "proj_other"
+    other_proj.mkdir()
+    with pytest.raises(ValueError, match="already bound"):
+        scan_project(str(other_proj), project_id="SAFE-PROJ-1", storage_root=data)
+
+
+def test_offline_index_nullable_active_slot_in_listen(tmp_path, monkeypatch):
+    from rook.gh2_index import scanner
+
+    proj = tmp_path / "null_slot_proj"
+    data = tmp_path / "data_null"
+    _write_ghz(proj / "c.ghz", [_build_blob(SHOUT_TYPE, 0, 1, obj_overrides={"UserName": h.string("UserName", "S1")})])
+
+    orig_inspect = scanner.inspect_ghz_bytes if hasattr(scanner, "inspect_ghz_bytes") else None
+    del orig_inspect
+
+    # Call reader through a thin wrapper that strips active_slot on one listen declaration
+    real_ensure = scanner.ensure_gh2_imports
+
+    class NullSlotReader:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def inspect(self, raw, table, limits):
+            raw_bytes = self._inner.inspect(raw, table, limits)
+            parsed = json.loads(raw_bytes.decode("utf-8"))
+            parsed.setdefault("declared", []).append({
+                "kind": "listen",
+                "doc": "",
+                "index": 99,
+                "type_id": "2c8d3072-7956-48e0-a502-6c75cb25f92f",
+                "user_name": "NullSlotListener",
+                "active_slot": None,
+                "slots": [],
+            })
+            return json.dumps(parsed).encode("utf-8")
+
+        def __getattr__(self, item):
+            return getattr(self._inner, item)
+
+    def wrapped_ensure():
+        r, s = real_ensure()
+        return NullSlotReader(r), s
+
+    monkeypatch.setattr(scanner, "ensure_gh2_imports", wrapped_ensure)
+    res = scan_project(str(proj), project_id="null-slot", storage_root=data)
+    assert res["counts"]["listens"] == 1
+    assert res["counts"]["predicted_links"] == 1
+
+    reads = query_project(query="declared_reads", project_id="null-slot", storage_root=data)
+    assert reads["declared_reads"][0]["active_slot"] is None
+    links = query_project(query="dependencies", project_id="null-slot", storage_root=data)
+    assert links["dependencies"][0]["active_slot"] is None
+    assert links["dependencies"][0]["match_status"] == "no_provider"
+
+
+def test_offline_index_interrupted_migration_recovery_and_exact_case_precedence(tmp_path):
+    import sqlite3
+    from rook.gh2_index.db import open_db
+    from rook.gh2_index.storage import lookup_project, project_db_path, registry_file, resolve_data_dir
+
+    data = tmp_path / "data_migr"
+    proj_a = tmp_path / "proj_exact"
+    proj_b = tmp_path / "proj_folded"
+    proj_a.mkdir()
+    proj_b.mkdir()
+
+    # Legacy dual-case registry: case-only entry first, exact-case entry second
+    data_dir = resolve_data_dir(data)
+    data_dir.mkdir(parents=True, exist_ok=True)
+    reg_file = registry_file(data_dir)
+    reg_file.write_text(json.dumps({
+        "projects": [
+            {"project_id": "projone", "project_root": str(proj_b), "canonical_key": str(proj_b).lower()},
+            {"project_id": "ProjOne", "project_root": str(proj_a), "canonical_key": str(proj_a).lower()},
+        ]
+    }), encoding="utf-8")
+    hit_exact = lookup_project(project_id="ProjOne", storage_root=data)
+    assert hit_exact is not None and hit_exact["project_id"] == "ProjOne"
+
+    # Build a legacy DB simulating an interrupted v2->v3 rename where rows sit in declared_listens__migr
+    dbp = project_db_path(data_dir, "ProjOne")
+    dbp.parent.mkdir(parents=True, exist_ok=True)
+    raw = sqlite3.connect(str(dbp))
+    raw.execute(
+        """CREATE TABLE scans (
+            scan_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, project_root TEXT NOT NULL,
+            scanned_at TEXT NOT NULL, machine TEXT NOT NULL, contract_revision TEXT NOT NULL,
+            version_namespace TEXT NOT NULL, version_namespace_source TEXT NOT NULL,
+            total_files_found INTEGER NOT NULL, total_files_indexed INTEGER NOT NULL,
+            unlisted_count INTEGER NOT NULL, unlisted_by_reason_json TEXT NOT NULL,
+            trusted_roots_status TEXT NOT NULL, trusted_roots_json TEXT NOT NULL)"""
+    )
+    raw.execute(
+        """CREATE TABLE declared_listens__migr (
+            scan_id TEXT NOT NULL, rel_path TEXT NOT NULL, doc_path TEXT NOT NULL,
+            obj_index INTEGER NOT NULL, type_id TEXT NOT NULL, instance_id TEXT NOT NULL,
+            active_slot INTEGER, user_name TEXT, fallback_name TEXT, cluster_boundary INTEGER,
+            PRIMARY KEY (scan_id, rel_path, doc_path, obj_index))"""
+    )
+    raw.execute(
+        "INSERT INTO scans VALUES ('s1','ProjOne',?,'2026-12-08T00:00:00Z','m1','r1','ns','rook_default',1,1,0,'{}','unconfigured','[]')",
+        (str(proj_a),),
+    )
+    raw.execute(
+        "INSERT INTO declared_listens__migr VALUES ('s1','a.ghz','',0,'2c8d3072-7956-48e0-a502-6c75cb25f92f','inst-1',0,'HistListen',NULL,NULL)"
+    )
+    raw.commit()
+    raw.close()
+
+    conn = open_db(dbp)
+    conn.close()
+
+    reads_hist = query_project(query="declared_reads", project_id="ProjOne", storage_root=data)
+    assert len(reads_hist["declared_reads"]) == 1
+    assert reads_hist["declared_reads"][0]["user_name"] == "HistListen"
+    assert reads_hist["scope"]["walk_complete"] is None
+    assert reads_hist["scope"]["walk_errors_count"] is None
+
+    # M5: Case-only ambiguous lookup without exact match or project_root refuses cleanly
+    with pytest.raises(ValueError, match="Ambiguous project_id"):
+        lookup_project(project_id="PROJONE", storage_root=data)
+    amb_res = query_project(query="declared_reads", project_id="PROJONE", storage_root=data)
+    assert amb_res["success"] is False
+    assert amb_res["error"] == "ambiguous_project_id"
+
+
+def test_v3_two_populated_table_recovery_and_v3_provenance_preserved(tmp_path: Path):
+    import pytest
+    from rook.gh2_index.db import open_db
+    from rook.gh2_index.queries import query_project
+    from rook.gh2_index.scanner import scan_project
+    from rook.gh2_index.storage import get_or_register_project, project_db_path
+
+    data = tmp_path / "data_v5_migr"
+    proj = tmp_path / "proj_migr"
+    proj.mkdir()
+    reg_info = get_or_register_project(str(proj), project_id="v3proj", storage_root=data)
+
+    # Simulate v2->v3 upgrade (scans has walk_errors_count=0/'[]' without walk_errors_recorded)
+    # AND two populated tables: older scan s1 in __migr + newer scan s2 in base table
+    dbp = Path(reg_info["db_path"])
+    dbp.parent.mkdir(parents=True, exist_ok=True)
+    raw = sqlite3.connect(str(dbp))
+    raw.executescript(
+        """
+        CREATE TABLE scans (
+            scan_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, project_root TEXT NOT NULL,
+            scanned_at TEXT NOT NULL, machine TEXT NOT NULL, contract_revision TEXT NOT NULL,
+            version_namespace TEXT NOT NULL, version_namespace_source TEXT NOT NULL,
+            total_files_found INTEGER NOT NULL, total_files_indexed INTEGER NOT NULL,
+            unlisted_count INTEGER NOT NULL, unlisted_by_reason_json TEXT NOT NULL,
+            trusted_roots_status TEXT NOT NULL, trusted_roots_json TEXT NOT NULL,
+            walk_errors_count INTEGER NOT NULL DEFAULT 0,
+            walk_errors_json TEXT NOT NULL DEFAULT '[]'
+        );
+        CREATE TABLE declared_listens (
+            scan_id TEXT NOT NULL, rel_path TEXT NOT NULL, doc_path TEXT NOT NULL,
+            obj_index INTEGER NOT NULL, type_id TEXT NOT NULL, instance_id TEXT NOT NULL,
+            active_slot INTEGER, user_name TEXT, fallback_name TEXT, cluster_boundary INTEGER,
+            PRIMARY KEY (scan_id, rel_path, doc_path, obj_index)
+        );
+        CREATE TABLE declared_listens__migr (
+            scan_id TEXT NOT NULL, rel_path TEXT NOT NULL, doc_path TEXT NOT NULL,
+            obj_index INTEGER NOT NULL, type_id TEXT NOT NULL, instance_id TEXT NOT NULL,
+            active_slot INTEGER, user_name TEXT, fallback_name TEXT, cluster_boundary INTEGER,
+            PRIMARY KEY (scan_id, rel_path, doc_path, obj_index)
+        );
+        CREATE TABLE predicted_links (
+            scan_id TEXT NOT NULL, source_rel_path TEXT NOT NULL, source_doc TEXT NOT NULL,
+            source_index INTEGER NOT NULL, listener_name TEXT, active_slot INTEGER,
+            basis TEXT NOT NULL, target_raw_path TEXT, target_rel_path TEXT,
+            target_canonical_key TEXT, target_in_project INTEGER NOT NULL, target_exists INTEGER NOT NULL,
+            target_trusted_contained INTEGER, target_trusted_reason TEXT,
+            match_status TEXT NOT NULL, match_count INTEGER NOT NULL,
+            matched_shouts_json TEXT NOT NULL, witness TEXT NOT NULL,
+            PRIMARY KEY (scan_id, source_rel_path, source_doc, source_index)
+        );
+        CREATE TABLE predicted_links__migr (
+            scan_id TEXT NOT NULL, source_rel_path TEXT NOT NULL, source_doc TEXT NOT NULL,
+            source_index INTEGER NOT NULL, listener_name TEXT, active_slot INTEGER,
+            basis TEXT NOT NULL, target_raw_path TEXT, target_rel_path TEXT,
+            target_canonical_key TEXT, target_in_project INTEGER NOT NULL, target_exists INTEGER NOT NULL,
+            target_trusted_contained INTEGER, target_trusted_reason TEXT,
+            match_status TEXT NOT NULL, match_count INTEGER NOT NULL,
+            matched_shouts_json TEXT NOT NULL, witness TEXT NOT NULL,
+            PRIMARY KEY (scan_id, source_rel_path, source_doc, source_index)
+        );
+        """
+    )
+    raw.execute(
+        "INSERT INTO scans VALUES ('s1','v3proj',?,'2026-12-08T00:00:00Z','m1','r1','ns','rook_default',1,1,0,'{}','unconfigured','[]',0,'[]')",
+        (str(proj),),
+    )
+    raw.execute(
+        "INSERT INTO scans VALUES ('s2','v3proj',?,'2026-12-08T01:00:00Z','m1','r1','ns','rook_default',1,1,0,'{}','unconfigured','[]',0,'[]')",
+        (str(proj),),
+    )
+    raw.execute(
+        "INSERT INTO declared_listens__migr VALUES ('s1','hist.ghz','',0,'t1','i1',NULL,'HistoricListen',NULL,NULL)"
+    )
+    raw.execute(
+        "INSERT INTO declared_listens VALUES ('s2','recent.ghz','',0,'t1','i2',0,'RecentListen',NULL,NULL)"
+    )
+    raw.execute(
+        "INSERT INTO predicted_links__migr VALUES ('s1','hist.ghz','',0,'HistoricListen',NULL,'none',NULL,NULL,NULL,0,0,NULL,NULL,'missing',0,'[]','w1')"
+    )
+    raw.execute(
+        "INSERT INTO predicted_links VALUES ('s2','recent.ghz','',0,'RecentListen',0,'none',NULL,NULL,NULL,0,0,NULL,NULL,'missing',0,'[]','w2')"
+    )
+    raw.commit()
+    raw.close()
+
+    conn = open_db(dbp)
+    try:
+        listen_scans = {r["scan_id"] for r in conn.execute("SELECT scan_id FROM declared_listens").fetchall()}
+        pred_scans = {r["scan_id"] for r in conn.execute("SELECT scan_id FROM predicted_links").fetchall()}
+        assert listen_scans == {"s1", "s2"}
+        assert pred_scans == {"s1", "s2"}
+        assert conn.execute("SELECT 1 FROM sqlite_master WHERE name='declared_listens__migr'").fetchone() is None
+        assert conn.execute("SELECT 1 FROM sqlite_master WHERE name='predicted_links__migr'").fetchone() is None
+    finally:
+        conn.close()
+
+    # M6: v2->v3->v5 historical (0, '[]') scan still renders walk_complete=None until a real v5 scan runs
+    v3_q = query_project(query="declared_reads", project_id="v3proj", storage_root=data)
+    assert v3_q["scope"]["walk_complete"] is None
+    assert v3_q["scope"]["walk_errors_count"] is None
+
+    scan_project(str(proj), project_id="v3proj", storage_root=data)
+    v5_q = query_project(query="declared_reads", project_id="v3proj", storage_root=data)
+    assert v5_q["scope"]["walk_complete"] is True
+    assert v5_q["scope"]["walk_errors_count"] == 0
+
+    # Conflicting rows on the same PK must raise without dropping either table
+    db_conflict = tmp_path / "conflict.sqlite"
+    rc = sqlite3.connect(str(db_conflict))
+    rc.executescript(
+        """
+        CREATE TABLE declared_listens (
+            scan_id TEXT NOT NULL, rel_path TEXT NOT NULL, doc_path TEXT NOT NULL,
+            obj_index INTEGER NOT NULL, type_id TEXT NOT NULL, instance_id TEXT NOT NULL,
+            active_slot INTEGER, user_name TEXT, fallback_name TEXT, cluster_boundary INTEGER,
+            PRIMARY KEY (scan_id, rel_path, doc_path, obj_index)
+        );
+        CREATE TABLE declared_listens__migr (
+            scan_id TEXT NOT NULL, rel_path TEXT NOT NULL, doc_path TEXT NOT NULL,
+            obj_index INTEGER NOT NULL, type_id TEXT NOT NULL, instance_id TEXT NOT NULL,
+            active_slot INTEGER, user_name TEXT, fallback_name TEXT, cluster_boundary INTEGER,
+            PRIMARY KEY (scan_id, rel_path, doc_path, obj_index)
+        );
+        INSERT INTO declared_listens VALUES ('s1','a.ghz','',0,'t1','i1',0,'BaseName',NULL,NULL);
+        INSERT INTO declared_listens__migr VALUES ('s1','a.ghz','',0,'t1','i1',0,'MigrName',NULL,NULL);
+        """
+    )
+    rc.commit()
+    rc.close()
+    with pytest.raises(RuntimeError, match="conflict"):
+        open_db(db_conflict)
+    check_c = sqlite3.connect(str(db_conflict))
+    try:
+        assert check_c.execute("SELECT user_name FROM declared_listens").fetchone()[0] == "BaseName"
+        assert check_c.execute("SELECT user_name FROM declared_listens__migr").fetchone()[0] == "MigrName"
+    finally:
+        check_c.close()
+
+
+def _build_legacy_dff_ghz_bytes() -> bytes:
+    dff_type = "00000000-304f-4153-94ac-221a9195c40e"
+    entries = (
+        ("ActiveSlot", 2, (h.INT32, h.i32(1))),
+        ("Attr.Bounds", 106, (-h.FLOAT32, h.i32(4) + bytes(16))),
+        ("Attr.Pivot", 102, (-h.FLOAT32, h.i32(2) + bytes(8))),
+        ("SourceA", 10, (h.STRING, h.text(r"C:\legacy\a.ghdata"))),
+        ("SourceB", 10, (h.STRING, h.text("relative_b.ghdata"))),
+    )
+    bag_items = (
+        [h.int32("Count", len(entries))]
+        + [h.string("Key", k, index=i) for i, (k, _, _) in enumerate(entries)]
+        + [h.int32("Typ", t, index=i) for i, (_, t, _) in enumerate(entries)]
+        + [h.item("Val", v[0], v[1], index=i) for i, (_, _, v) in enumerate(entries)]
+    )
+    custom_values = h.node("CustomValues", sorted(bag_items, key=h._item_key), [])
+    nomen = h.node(
+        "Nomen",
+        sorted(
+            [
+                h.string("Chapter", "Params"),
+                h.string("Info", "Load the contents of a Grasshopper data file."),
+                h.string("Name", "Data From File"),
+                h.int32("Rank", 0),
+                h.string("Section", "Util"),
+                h.int32("Slot", 0),
+                h.guid_item("__ioid", "00000000-0000-0000-0000-000000000000"),
+            ],
+            key=h._item_key,
+        ),
+        [],
+    )
+    parameters = h.node(
+        "Parameters",
+        sorted([h.int32("MetaMixingBehaviour", 0), h.guid_item("__ioid", "00000000-0000-0000-0000-000000000000")], key=h._item_key),
+        [h.node("in", [h.int32("n", 0)], []), h.node("out", [h.int32("n", 0)], [])],
+    )
+    dff_obj = h.obj(dff_type, h.instance(7), [h.int32("Threading", 0)], [custom_values, nomen, parameters])
+    dff_blob = h.blob(
+        0,
+        dff_obj,
+        [
+            h.string("kind", "Grasshopper2.Components.Standard.DataFromFile"),
+            h.string("name", "Data From File"),
+            h.guid_item("pId", "00000000-390c-4df5-8778-eca7227dc7cb"),
+            h.string("pName", "Grasshopper"),
+        ],
+    )
+    return h.ghz(h.document([dff_blob]))
+
+
+def test_legacy_dff_parity_and_stale_refusal_cache_invalidation(tmp_path: Path):
+    import hashlib
+    import subprocess
+    from rook.gh2_index.contracts import ensure_gh2_imports, load_contracts
+    from rook.gh2_index.storage import project_db_path
+
+    reader, _ = ensure_gh2_imports()
+    table, limits, rev_key = load_contracts()
+    assert table["revision"] == "5"
+    assert rev_key.startswith("table:5:")
+
+    raw = _build_legacy_dff_ghz_bytes()
+    py_bytes = reader.inspect(raw, table, limits)
+    parsed = json.loads(py_bytes.decode("utf-8"))
+    assert parsed["declared"][0]["active_slot"] == 1
+    assert parsed["declared"][0]["slots"] == [
+        {"path": r"C:\legacy\a.ghdata", "slot": 0},
+        {"path": "relative_b.ghdata", "slot": 1},
+    ]
+
+    cli_exe = _GH2_DIR / "reader-cs" / "Rook.Gh2.Reader.Cli" / "bin" / "Release" / "net8.0" / "Rook.Gh2.Reader.Cli.exe"
+    if cli_exe.is_file():
+        probe = tmp_path / "legacy_probe.ghz"
+        probe.write_bytes(raw)
+        cs_out = subprocess.check_output(
+            [
+                str(cli_exe),
+                "inspect",
+                str(probe),
+                "--table",
+                str(_GH2_DIR / "contracts" / "examined-types-table.json"),
+                "--limits",
+                str(_GH2_DIR / "contracts" / "limits.json"),
+            ]
+        )
+        assert cs_out == py_bytes
+
+    # Pre-seed old unhashed revision refusal cache row (as from v6 table:4) and verify ordinary rescan misses cache
+    proj = tmp_path / "legacy_proj"
+    proj.mkdir()
+    (proj / "legacy.ghz").write_bytes(raw)
+    data = tmp_path / "storage"
+    db_path = project_db_path(data, "legacy_proj_id")
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    c = open_db(db_path)
+    try:
+        c.execute(
+            """
+            INSERT INTO inspection_cache (
+                content_sha256, contract_revision, status, inspection_json,
+                refusal_code, refusal_cause, cached_at
+            ) VALUES (?, ?, 'refused', NULL, 'examined_field_unexpected', 'old table:4 refusal', '2026-01-01T00:00:00Z')
+            """,
+            (hashlib.sha256(raw).hexdigest(), "table:4|limits:2|schema:rook.gh2.inspection/2"),
+        )
+        c.commit()
+    finally:
+        c.close()
+
+    res = scan_project(str(proj), project_id="legacy_proj_id", storage_root=data, force_reindex=False)
+    assert res["counts"]["cache_hits"] == 0
+    assert res["counts"]["read"] == 1
+    assert res["counts"]["refused"] == 0
+    assert res["counts"]["other_io"] == 1
+    assert res["contract_revision"] == rev_key
+    c_verify = open_db(db_path)
+    try:
+        rows = c_verify.execute(
+            "SELECT kind, payload_json FROM declared_other_io WHERE scan_id = ?",
+            (res["scan_id"],),
+        ).fetchall()
+        assert len(rows) == 1
+        assert rows[0]["kind"] == "data_from_file"
+        payload = json.loads(rows[0]["payload_json"])
+        assert payload["active_slot"] == 1
+        assert payload["slots"] == [
+            {"path": r"C:\legacy\a.ghdata", "slot": 0},
+            {"path": "relative_b.ghdata", "slot": 1},
+        ]
+    finally:
+        c_verify.close()
+
+
+def test_mcp_gh2_project_scan_and_query_run_via_to_thread(monkeypatch):
+    import asyncio
+    import threading
+    from rook import server
+    import rook.gh2_index as gh2_index
+
+    monkeypatch.setenv("ROOK_MCP_TOOL_PROFILE", "full")
+    recorded_threads: list[tuple[str, bool]] = []
+
+    async def exercise():
+        loop_thread_id = threading.get_ident()
+
+        def fake_scan(**kwargs):
+            recorded_threads.append(("scan", threading.get_ident() != loop_thread_id))
+            return {"project_id": "p", "counts": {"read": 0}}
+
+        def fake_query(**kwargs):
+            recorded_threads.append(("query", threading.get_ident() != loop_thread_id))
+            return {"success": True, "matches": []}
+
+        monkeypatch.setattr(gh2_index, "scan_project", fake_scan)
+        monkeypatch.setattr(gh2_index, "query_project", fake_query)
+
+        scan_res = await server.call_tool("gh2_project_scan", {"project_root": "."})
+        query_res = await server.call_tool("gh2_project_query", {"query": "Shout", "project_root": "."})
+        return scan_res, query_res
+
+    scan_res, query_res = asyncio.run(exercise())
+    assert json.loads(scan_res[0].text)["project_id"] == "p"
+    assert json.loads(query_res[0].text)["matches"] == []
+    assert recorded_threads == [("scan", True), ("query", True)]

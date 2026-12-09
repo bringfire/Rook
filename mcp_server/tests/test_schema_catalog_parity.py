@@ -15,7 +15,7 @@ def test_builtin_schemas_have_unique_names_and_exact_rc_inventory():
     builtin = build_builtin_tool_schemas()
     names = [tool.name for tool in builtin]
     assert len(names) == len(set(names))
-    assert len(builtin) == 447
+    assert len(builtin) == 463
 
     rc_names = {tool.name for tool in CONTAINED_RC_TOOLS}
     assert rc_names == ROADCREATOR_TOOL_NAMES

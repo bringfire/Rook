@@ -1203,6 +1203,29 @@ void CRookServer::RegisterRoutes()
     m_server->Post("/bim/run-transaction", Rook::Handlers::HandleBimRunTransaction);
     m_server->Post("/bim/transaction-receipt", Rook::Handlers::HandleBimTransactionReceipt);
 
+    // Grasshopper 2 (Rhino 9+): public native /gh2/* routes proxy through an
+    // optional isolated net8.0 callback (RookRegisterGh2Bridge, ABI v1). Native
+    // injects the "op" discriminator route-side and forwards the JSON body.
+    m_server->Get("/gh2/status", Rook::Handlers::HandleGh2Status);
+    m_server->Post("/gh2/status", Rook::Handlers::HandleGh2Status);
+    m_server->Post("/gh2/document", Rook::Handlers::HandleGh2Document);
+    m_server->Post("/gh2/library", Rook::Handlers::HandleGh2Library);
+    m_server->Post("/gh2/snapshot", Rook::Handlers::HandleGh2Snapshot);
+    m_server->Post("/gh2/inspect-output", Rook::Handlers::HandleGh2InspectOutput);
+    m_server->Post("/gh2/errors", Rook::Handlers::HandleGh2Errors);
+    m_server->Post("/gh2/edit", Rook::Handlers::HandleGh2Edit);
+    m_server->Post("/gh2/undo", Rook::Handlers::HandleGh2Undo);
+    m_server->Post("/gh2/create-script", Rook::Handlers::HandleGh2CreateScript);
+    m_server->Post("/gh2/update-script", Rook::Handlers::HandleGh2UpdateScript);
+    m_server->Post("/gh2/bake", Rook::Handlers::HandleGh2Bake);
+    m_server->Post("/gh2/reference", Rook::Handlers::HandleGh2Reference);
+    m_server->Post("/gh2/cluster", Rook::Handlers::HandleGh2Cluster);
+    if (RhinoApp().ExeVersion() >= 9)
+    {
+        m_server->Post("/gh2/graphroots-snapshot", Rook::Handlers::HandleGh2GraphRootsSnapshot);
+        m_server->Post("/gh2/provenance-check", Rook::Handlers::HandleGh2ProvenanceCheck);
+    }
+
     // CAD (Rhino.Inside.AutoCAD): public native /cad/* routes proxy through a
     // single managed cad_dispatch callback (ABI v19). Native injects the op
     // discriminator route-side and forwards the remaining JSON opaquely.
@@ -2265,6 +2288,25 @@ nlohmann::json Domain(
     return domain;
 }
 
+int GetRhinoHostMajorVersion()
+{
+    return RhinoApp().ExeVersion();
+}
+
+int GetRhinoHostServiceRelease()
+{
+    return RhinoApp().ExeServiceRelease();
+}
+
+std::string GetRhinoHostVersionString(int major, int sr)
+{
+    if (major <= 0)
+        return "unknown";
+    if (sr < 0)
+        return std::to_string(major);
+    return std::to_string(major) + "." + std::to_string(sr);
+}
+
 nlohmann::json BuildRookCapabilitiesDocument(
     int port,
     const DiscoveryRootInfo& /*rootInfo*/,
@@ -2273,6 +2315,9 @@ nlohmann::json BuildRookCapabilitiesDocument(
 {
     const DWORD pid = ::GetCurrentProcessId();
     const bool rhinoInside = CRookNativePlugin::IsRhinoInside();
+    const int rhinoMajorVersion = GetRhinoHostMajorVersion();
+    const int rhinoServiceRelease = GetRhinoHostServiceRelease();
+    const std::string rhinoVersion = GetRhinoHostVersionString(rhinoMajorVersion, rhinoServiceRelease);
     const bool ghCoreReady = Rook::Handlers::HasGrasshopperCoreRegistration();
     const bool visionReady = Rook::Handlers::HasVisionDispatchRegistration();
     const bool bimDispatchReady = Rook::Handlers::HasBimDispatchRegistration();
@@ -2297,6 +2342,43 @@ nlohmann::json BuildRookCapabilitiesDocument(
         ghCoreReady ? "grasshopper_core_callbacks_registered" : "grasshopper_core_callbacks_not_registered", !ghCoreReady, "native_bridge_callback_registration",
         nlohmann::json::array(), StringArray({ "status", "document", "query", "mutate" }), StringArray({ "GET /gh/status" }),
         nlohmann::json::array({ Evidence("callback", "grasshopperCore", ghCoreReady) }), CompanionEvidenceFor(companionStatus, "gh.bridge")));
+    if (rhinoMajorVersion > 0 && rhinoMajorVersion < 9)
+    {
+        domains.push_back(Domain("gh2.bridge", "not_supported", false, "blocked_by_host", false,
+            "requires_rhino_9", false, "native_host_state",
+            nlohmann::json::array(), StringArray({ "status", "document", "library", "snapshot", "inspect_output", "errors", "edit", "undo", "create_script", "update_script", "bake", "reference", "cluster" }),
+            StringArray({ "GET /capabilities" }),
+            nlohmann::json::array({ Evidence("host", "rhinoMajorVersion", rhinoMajorVersion), Evidence("host", "rhinoVersion", rhinoVersion) }),
+            CompanionEvidenceFor(companionStatus, "gh2.bridge")));
+    }
+    else if (rhinoMajorVersion >= 9)
+    {
+        const bool gh2BridgeReady = Rook::Handlers::IsGh2BridgeRegistered();
+        domains.push_back(Domain("gh2.bridge",
+            gh2BridgeReady ? "present" : "unknown",
+            gh2BridgeReady,
+            gh2BridgeReady ? "ready" : "not_loaded",
+            gh2BridgeReady,
+            gh2BridgeReady ? "gh2_bridge_registered" : "gh2_bridge_not_registered",
+            !gh2BridgeReady,
+            gh2BridgeReady ? "gh2_status_route" : "native_bridge_callback_registration",
+            gh2BridgeReady
+                ? StringArray({ "GET /gh2/status", "POST /gh2/status", "POST /gh2/document", "POST /gh2/library", "POST /gh2/snapshot", "POST /gh2/inspect-output", "POST /gh2/errors", "POST /gh2/edit", "POST /gh2/undo", "POST /gh2/create-script", "POST /gh2/update-script", "POST /gh2/bake", "POST /gh2/reference", "POST /gh2/cluster", "POST /gh2/graphroots-snapshot", "POST /gh2/provenance-check" })
+                : nlohmann::json::array(),
+            StringArray({ "status", "document", "library", "snapshot", "inspect_output", "errors", "edit", "undo", "create_script", "update_script", "bake", "reference", "cluster", "graphroots_snapshot", "provenance_check" }),
+            gh2BridgeReady ? StringArray({ "GET /gh2/status" }) : StringArray({ "GET /capabilities" }),
+            nlohmann::json::array({ Evidence("host", "rhinoMajorVersion", rhinoMajorVersion), Evidence("host", "rhinoVersion", rhinoVersion), Evidence("callback", "gh2Bridge", gh2BridgeReady) }),
+            CompanionEvidenceFor(companionStatus, "gh2.bridge")));
+    }
+    else
+    {
+        domains.push_back(Domain("gh2.bridge", "unknown", false, "unknown", false,
+            "host_version_unknown", false, "native_host_state",
+            nlohmann::json::array(), StringArray({ "status", "document", "library", "snapshot", "inspect_output", "errors", "edit", "undo", "create_script", "update_script", "bake", "reference", "cluster" }),
+            StringArray({ "GET /capabilities" }),
+            nlohmann::json::array({ Evidence("host", "rhinoVersion", rhinoVersion) }),
+            CompanionEvidenceFor(companionStatus, "gh2.bridge")));
+    }
     domains.push_back(Domain("gh.canvas", "unknown", ghCoreReady, ghCoreReady ? "unknown" : "not_loaded", false,
         ghCoreReady ? "canvas_state_requires_gh_status" : "grasshopper_core_callbacks_not_registered", true, "gh_status_route",
         StringArray({ "GET /gh/status", "GET /gh/document", "GET /gh/query" }), StringArray({ "canvas_status", "canvas_query", "canvas_mutation" }), StringArray({ "GET /gh/status" }),
@@ -2418,6 +2500,9 @@ nlohmann::json BuildRookCapabilitiesDocument(
     document["pluginType"] = "native";
     document["pluginVersion"] = kRookNativePluginVersion;
     document["rhinoInside"] = rhinoInside;
+    document["rhinoMajorVersion"] = rhinoMajorVersion > 0 ? nlohmann::json(rhinoMajorVersion) : nlohmann::json(nullptr);
+    document["rhinoServiceRelease"] = rhinoMajorVersion > 0 ? nlohmann::json(rhinoServiceRelease) : nlohmann::json(nullptr);
+    document["rhinoVersion"] = rhinoVersion;
     document["domains"] = domains;
     return document;
 }
@@ -2489,6 +2574,12 @@ void CRookServer::WriteDiscoveryFile()
         info["startTime"] = MakeLocalTimestamp();
         info["pluginVersion"] = kRookNativePluginVersion;
         info["rhinoInside"] = CRookNativePlugin::IsRhinoInside();
+        const int rhinoMajorVersion = GetRhinoHostMajorVersion();
+        const int rhinoServiceRelease = GetRhinoHostServiceRelease();
+        const std::string rhinoVersion = GetRhinoHostVersionString(rhinoMajorVersion, rhinoServiceRelease);
+        info["rhinoMajorVersion"] = rhinoMajorVersion > 0 ? nlohmann::json(rhinoMajorVersion) : nlohmann::json(nullptr);
+        info["rhinoServiceRelease"] = rhinoMajorVersion > 0 ? nlohmann::json(rhinoServiceRelease) : nlohmann::json(nullptr);
+        info["rhinoVersion"] = rhinoVersion;
         const auto ghRoutes = GetNativeGrasshopperRoutes();
         const bool callbackBridgeReady = Rook::Handlers::HasGrasshopperBridgeRegistration();
         const auto companionStatus = ReadCompanionRuntimeStatus(rootInfo, pid);
