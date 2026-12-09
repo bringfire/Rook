@@ -152,7 +152,9 @@ namespace Sample
     {
         [Obsolete(""ignored above blank line"")]
 
-        [System.Diagnostics.CodeAnalysis.SuppressMessage(""A"", ""B"")]
+        [System.Diagnostics.CodeAnalysis.SuppressMessage(
+            ""A"",
+            ""B"")]
         [System.Runtime.CompilerServices.MethodImpl(0)]
         public ApiResponse Target(string arg)
         {

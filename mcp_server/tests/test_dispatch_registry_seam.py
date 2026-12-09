@@ -283,6 +283,92 @@ def test_external_mcp_ignores_unwired_bridge_routes_and_unimported_handlers(
     assert set(ev2.names) == {"inline_only"}
 
 
+def test_external_mcp_rejects_name_restricted_and_dead_lookups_and_type_checking_imports(
+    tmp_path, monkeypatch
+):
+    server_file = tmp_path / "server.py"
+    server_file.write_text(
+        "from typing import TYPE_CHECKING\n"
+        "from .handlers import load\n"
+        "if TYPE_CHECKING:\n"
+        "    from .handlers import typing_only\n"
+        "\n"
+        "async def _call_tool_dispatch(name, arguments):\n"
+        "    if name == 'rhino_ping':\n"
+        "        r = MCP_BRIDGE_ROUTES.get(name)\n"
+        "        if r is not None:\n"
+        "            return await dispatch_mcp_bridge_route(r, arguments, None, None)\n"
+        "    dead_h = TOOL_HANDLERS.get(name)\n"
+        "    match name:\n"
+        "        case 'inline_only':\n"
+        "            return 1\n",
+        encoding="utf-8",
+    )
+    handlers_dir = tmp_path / "handlers"
+    handlers_dir.mkdir()
+    (handlers_dir / "load.py").write_text(
+        "from . import staged\n"
+        "@register_handler('load_tool')\n"
+        "async def h(args, ctx): return {}\n",
+        encoding="utf-8",
+    )
+    (handlers_dir / "staged.py").write_text(
+        "@register_handler('staged_tool')\n"
+        "async def h(args, ctx): return {}\n",
+        encoding="utf-8",
+    )
+    (handlers_dir / "typing_only.py").write_text(
+        "@register_handler('typing_tool')\n"
+        "async def h(args, ctx): return {}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "mcp_bridge_routes.py").write_text(
+        "MCP_BRIDGE_ROUTES = {'rhino_ping': object(), 'other_route': object()}\n",
+        encoding="utf-8",
+    )
+
+    class _Spec:
+        origin = str(server_file)
+
+    monkeypatch.setattr(
+        "rook.agent.external_mcp.importlib.util.find_spec",
+        lambda name: _Spec(),
+    )
+
+    # Restricted bridge lookup & dead handler lookup must NOT credit bridge routes or handlers.
+    ev_restricted = collect_wire_dispatch_evidence("synthetic.server.restricted")
+    assert set(ev_restricted.names) == {"inline_only"}
+
+    # When both dispatch paths are genuinely wired, transitive runtime imports credit
+    # `staged`, while `if TYPE_CHECKING:` (`typing_only`) stays excluded.
+    server_file.write_text(
+        "from typing import TYPE_CHECKING\n"
+        "from .handlers import load\n"
+        "if TYPE_CHECKING:\n"
+        "    from .handlers import typing_only\n"
+        "\n"
+        "async def _call_tool_dispatch(name, arguments):\n"
+        "    h = TOOL_HANDLERS.get(name)\n"
+        "    if h is not None:\n"
+        "        return await h(arguments, None)\n"
+        "    r = MCP_BRIDGE_ROUTES.get(name)\n"
+        "    if r is not None:\n"
+        "        return await dispatch_mcp_bridge_route(r, arguments, None, None)\n"
+        "    match name:\n"
+        "        case 'inline_only':\n"
+        "            return 1\n",
+        encoding="utf-8",
+    )
+    ev_wired = collect_wire_dispatch_evidence("synthetic.server.transitive")
+    assert set(ev_wired.names) == {
+        "inline_only",
+        "load_tool",
+        "staged_tool",
+        "rhino_ping",
+        "other_route",
+    }
+
+
 @pytest.mark.asyncio
 async def test_late_registration_refreshes_capability_index(isolated_registry):
     server._reset_capability_index_cache()

@@ -97,16 +97,68 @@ namespace Rook.Tests.Handlers
                 if (prevLineEnd < 0 || source[prevLineEnd] == '\n' || source[prevLineEnd] == '\r')
                     break;
 
-                var prevLineStart = FindLineStart(source, prevLineEnd);
-                var lineText = source.Substring(prevLineStart, prevLineEnd - prevLineStart + 1).Trim();
-                if (!lineText.StartsWith("[", StringComparison.Ordinal))
+                var attrStart = FindAttributeBlockStartBackward(source, prevLineEnd);
+                if (attrStart < 0)
                     break;
 
-                headerStart = prevLineStart;
-                cursor = prevLineStart;
+                headerStart = attrStart;
+                cursor = attrStart;
             }
 
             return headerStart;
+        }
+
+        private static int FindAttributeBlockStartBackward(string source, int lineEnd)
+        {
+            var lineStart = FindLineStart(source, lineEnd);
+            var trimmed = source.Substring(lineStart, lineEnd - lineStart + 1).Trim();
+            if (!trimmed.EndsWith("]", StringComparison.Ordinal))
+                return -1;
+
+            var balance = CountBracketsOutsideLiterals(source, lineStart, lineEnd);
+            if (balance == 0 && trimmed.StartsWith("[", StringComparison.Ordinal))
+                return lineStart;
+            if (balance >= 0)
+                return -1;
+
+            var cursor = lineStart;
+            while (cursor > 0 && balance < 0)
+            {
+                var prevEnd = cursor - 1;
+                if (prevEnd >= 0 && source[prevEnd] == '\n')
+                    prevEnd--;
+                if (prevEnd >= 0 && source[prevEnd] == '\r')
+                    prevEnd--;
+                if (prevEnd < 0 || source[prevEnd] == '\n' || source[prevEnd] == '\r')
+                    return -1;
+
+                var prevStart = FindLineStart(source, prevEnd);
+                balance += CountBracketsOutsideLiterals(source, prevStart, prevEnd);
+                cursor = prevStart;
+
+                if (balance == 0)
+                {
+                    var opener = source.Substring(prevStart, prevEnd - prevStart + 1).Trim();
+                    return opener.StartsWith("[", StringComparison.Ordinal) ? prevStart : -1;
+                }
+            }
+
+            return -1;
+        }
+
+        private static int CountBracketsOutsideLiterals(string source, int start, int endInclusive)
+        {
+            var balance = 0;
+            for (var i = start; i <= endInclusive; i++)
+            {
+                if (TrySkipNonCode(source, ref i))
+                    continue;
+                if (source[i] == '[')
+                    balance++;
+                else if (source[i] == ']')
+                    balance--;
+            }
+            return balance;
         }
 
         private static int FindLineStart(string source, int index)

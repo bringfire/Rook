@@ -231,105 +231,225 @@ def _find_dispatch_function(tree: ast.AST) -> ast.AST | None:
     return None
 
 
-def _dispatch_references_symbol(func: ast.AST, symbol_name: str) -> bool:
-    """Return True if `func` references `symbol_name` as a variable or attribute."""
-    for sub in ast.walk(func):
-        if isinstance(sub, ast.Name) and sub.id == symbol_name:
-            return True
-        if isinstance(sub, ast.Attribute) and sub.attr == symbol_name:
-            return True
+def _expr_references_name(expr: ast.AST, var_name: str = "name") -> bool:
+    return any(isinstance(sub, ast.Name) and sub.id == var_name for sub in ast.walk(expr))
+
+
+def _iter_unconditional_dispatch_stmts(stmts: list[ast.stmt]):
+    """Yield leaf statements in `_call_tool_dispatch` not gated on restricting `name`."""
+    for stmt in stmts:
+        if isinstance(stmt, ast.If):
+            if _expr_references_name(stmt.test, "name"):
+                continue
+            yield from _iter_unconditional_dispatch_stmts(stmt.body)
+            yield from _iter_unconditional_dispatch_stmts(stmt.orelse)
+        elif isinstance(stmt, (ast.Try, ast.With, ast.AsyncWith)):
+            yield from _iter_unconditional_dispatch_stmts(getattr(stmt, "body", []))
+            for h in getattr(stmt, "handlers", []):
+                yield from _iter_unconditional_dispatch_stmts(h.body)
+            yield from _iter_unconditional_dispatch_stmts(getattr(stmt, "orelse", []))
+            yield from _iter_unconditional_dispatch_stmts(getattr(stmt, "finalbody", []))
+        elif isinstance(stmt, (ast.Match, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        else:
+            yield stmt
+
+
+def _is_symbol_ref(node: ast.AST, symbol_name: str) -> bool:
+    return (isinstance(node, ast.Name) and node.id == symbol_name) or (
+        isinstance(node, ast.Attribute) and node.attr == symbol_name
+    )
+
+
+def _is_table_lookup_on_name(expr: ast.AST, table_name: str) -> bool:
+    """Match `<table_name>.get(name)` or `<table_name>[name]`."""
+    if (
+        isinstance(expr, ast.Call)
+        and isinstance(expr.func, ast.Attribute)
+        and expr.func.attr == "get"
+        and _is_symbol_ref(expr.func.value, table_name)
+        and len(expr.args) >= 1
+        and isinstance(expr.args[0], ast.Name)
+        and expr.args[0].id == "name"
+    ):
+        return True
+    if (
+        isinstance(expr, ast.Subscript)
+        and _is_symbol_ref(expr.value, table_name)
+        and isinstance(expr.slice, ast.Name)
+        and expr.slice.id == "name"
+    ):
+        return True
     return False
 
 
+def _extract_lookup_var(stmt: ast.stmt, table_name: str) -> str | None:
+    """If `stmt` assigns `<var> = <table_name>.get(name)` / `[name]`, return `<var>`."""
+    if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+        if _is_table_lookup_on_name(stmt.value, table_name):
+            return stmt.targets[0].id
+    elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.value is not None:
+        if _is_table_lookup_on_name(stmt.value, table_name):
+            return stmt.target.id
+    return None
+
+
 def _has_bridge_route_dispatch(server_tree: ast.AST) -> bool:
-    """Return True if `_call_tool_dispatch` reads `MCP_BRIDGE_ROUTES` and calls `dispatch_mcp_bridge_route`."""
+    """Return True if `_call_tool_dispatch` looks up `MCP_BRIDGE_ROUTES` by `name` and feeds `dispatch_mcp_bridge_route`."""
     func = _find_dispatch_function(server_tree)
-    if func is None or not _dispatch_references_symbol(func, "MCP_BRIDGE_ROUTES"):
+    if func is None:
         return False
-    for sub in ast.walk(func):
-        if isinstance(sub, ast.Call):
-            callee = sub.func
-            callee_name = (
-                callee.id
-                if isinstance(callee, ast.Name)
-                else (callee.attr if isinstance(callee, ast.Attribute) else None)
-            )
-            if callee_name == "dispatch_mcp_bridge_route":
-                return True
+
+    route_vars: set[str] = set()
+    for stmt in _iter_unconditional_dispatch_stmts(func.body):
+        var = _extract_lookup_var(stmt, "MCP_BRIDGE_ROUTES")
+        if var is not None:
+            route_vars.add(var)
+        for sub in ast.walk(stmt):
+            if isinstance(sub, ast.Call) and _is_symbol_ref(sub.func, "dispatch_mcp_bridge_route") and sub.args:
+                first_arg = sub.args[0]
+                if isinstance(first_arg, ast.Name) and first_arg.id in route_vars:
+                    return True
+                if _is_table_lookup_on_name(first_arg, "MCP_BRIDGE_ROUTES"):
+                    return True
     return False
 
 
 def _has_tool_handlers_dispatch(server_tree: ast.AST) -> bool:
-    """Return True if `_call_tool_dispatch` dispatches through `TOOL_HANDLERS`."""
+    """Return True if `_call_tool_dispatch` looks up `TOOL_HANDLERS` by `name` and invokes the handler."""
     func = _find_dispatch_function(server_tree)
     if func is None:
         return False
-    return _dispatch_references_symbol(func, "TOOL_HANDLERS")
+
+    handler_vars: set[str] = set()
+    for stmt in _iter_unconditional_dispatch_stmts(func.body):
+        var = _extract_lookup_var(stmt, "TOOL_HANDLERS")
+        if var is not None:
+            handler_vars.add(var)
+        for sub in ast.walk(stmt):
+            if isinstance(sub, ast.Call):
+                if isinstance(sub.func, ast.Name) and sub.func.id in handler_vars:
+                    return True
+                if _is_table_lookup_on_name(sub.func, "TOOL_HANDLERS"):
+                    return True
+    return False
 
 
-def _extract_handler_stems_from_tree(tree: ast.AST, *, in_handlers_pkg: bool) -> tuple[set[str], bool]:
-    """Return `(imported_handler_stems, package_imported)` from imports in `tree`."""
-    stems: set[str] = set()
-    package_imported = False
+def _is_type_checking_guard(test: ast.expr) -> bool:
+    if isinstance(test, ast.Name) and test.id == "TYPE_CHECKING":
+        return True
+    if isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING":
+        return True
+    return isinstance(test, ast.Constant) and test.value is False
 
-    def _stem_after_handlers(mod: str) -> str | None:
-        if mod.startswith("handlers."):
-            return mod[len("handlers.") :].split(".", 1)[0]
-        if ".handlers." in mod:
-            return mod.split(".handlers.", 1)[1].split(".", 1)[0]
-        return None
 
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom):
-            mod = node.module or ""
-            if in_handlers_pkg and node.level >= 1:
-                if mod == "":
-                    for alias in node.names:
-                        if alias.name != "*":
-                            stems.add(alias.name.split(".", 1)[0])
-                else:
-                    stems.add(mod.split(".", 1)[0])
-                continue
-            if mod == "handlers" or mod.endswith(".handlers"):
-                package_imported = True
-                for alias in node.names:
-                    if alias.name != "*":
-                        stems.add(alias.name.split(".", 1)[0])
+def _iter_runtime_import_nodes(stmts: list[ast.stmt]):
+    """Yield top-level/startup `Import` and `ImportFrom` nodes (excluding `TYPE_CHECKING` and defs)."""
+    for stmt in stmts:
+        if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+            yield stmt
+        elif isinstance(stmt, ast.If):
+            if _is_type_checking_guard(stmt.test):
+                yield from _iter_runtime_import_nodes(stmt.orelse)
+            elif isinstance(stmt.test, ast.Constant) and stmt.test.value is True:
+                yield from _iter_runtime_import_nodes(stmt.body)
             else:
-                stem = _stem_after_handlers(mod)
-                if stem:
-                    package_imported = True
-                    stems.add(stem)
-                elif mod == "" and any(alias.name == "handlers" for alias in node.names):
-                    package_imported = True
-        elif isinstance(node, ast.Import):
-            for alias in node.names:
-                name = alias.name
-                if name == "handlers" or name.endswith(".handlers"):
-                    package_imported = True
-                else:
-                    stem = _stem_after_handlers(name)
-                    if stem:
-                        package_imported = True
-                        stems.add(stem)
+                yield from _iter_runtime_import_nodes(stmt.body)
+                yield from _iter_runtime_import_nodes(stmt.orelse)
+        elif isinstance(stmt, (ast.Try, ast.With, ast.AsyncWith)):
+            yield from _iter_runtime_import_nodes(getattr(stmt, "body", []))
+            for h in getattr(stmt, "handlers", []):
+                yield from _iter_runtime_import_nodes(h.body)
+            yield from _iter_runtime_import_nodes(getattr(stmt, "orelse", []))
+            yield from _iter_runtime_import_nodes(getattr(stmt, "finalbody", []))
 
-    return stems, package_imported
+
+def _resolve_local_modules(pkg_dir: str, rel_parts: tuple[str, ...]) -> list[tuple[tuple[str, ...], str, tuple[str, ...]]]:
+    """Resolve `rel_parts` inside `pkg_dir` to `(module_key, file_path, current_pkg)` candidates."""
+    results: list[tuple[tuple[str, ...], str, tuple[str, ...]]] = []
+    if not rel_parts:
+        init_path = os.path.join(pkg_dir, "__init__.py")
+        if os.path.isfile(init_path):
+            results.append((("__init__",), init_path, ()))
+        return results
+
+    init_path = os.path.join(pkg_dir, *rel_parts, "__init__.py")
+    if os.path.isfile(init_path):
+        results.append(((*rel_parts, "__init__"), init_path, rel_parts))
+    mod_path = os.path.join(pkg_dir, *rel_parts[:-1], f"{rel_parts[-1]}.py")
+    if os.path.isfile(mod_path):
+        results.append((rel_parts, mod_path, rel_parts[:-1]))
+    return results
 
 
 def _collect_imported_handler_modules(server_tree: ast.AST, pkg_dir: str) -> set[str]:
-    """Collect `<pkg>/handlers/*.py` module stems statically imported by `server_tree`."""
-    stems, package_imported = _extract_handler_stems_from_tree(server_tree, in_handlers_pkg=False)
-    init_path = os.path.join(pkg_dir, "handlers", "__init__.py")
-    if package_imported and os.path.isfile(init_path):
-        stems.add("__init__")
+    """Collect `<pkg>/handlers/*.py` module stems reachable via startup imports from `server_tree`."""
+    root_pkg = os.path.basename(os.path.abspath(pkg_dir))
+    handler_stems: set[str] = set()
+    visited_keys: set[tuple[str, ...]] = set()
+    queue: list[tuple[tuple[str, ...], tuple[str, ...], ast.AST]] = [(("__server__",), (), server_tree)]
+
+    def _normalize_abs_parts(parts: tuple[str, ...]) -> tuple[str, ...] | None:
+        if not parts:
+            return None
+        if parts[0] == root_pkg:
+            return parts[1:]
+        if os.path.isdir(os.path.join(pkg_dir, parts[0])) or os.path.isfile(os.path.join(pkg_dir, f"{parts[0]}.py")):
+            return parts
+        return None
+
+    def _enqueue_parts(parts: tuple[str, ...], include_parents: bool = True) -> None:
+        if include_parents:
+            for k in range(1, len(parts)):
+                for cand in _resolve_local_modules(pkg_dir, parts[:k]):
+                    _enqueue_resolved(cand)
+        for cand in _resolve_local_modules(pkg_dir, parts):
+            _enqueue_resolved(cand)
+
+    def _enqueue_resolved(resolved: tuple[tuple[str, ...], str, tuple[str, ...]]) -> None:
+        mod_key, file_path, cur_pkg = resolved
+        if mod_key[0] == "handlers" and len(mod_key) >= 2:
+            handler_stems.add(mod_key[1] if len(mod_key) > 2 else mod_key[-1])
+        if mod_key in visited_keys:
+            return
+        visited_keys.add(mod_key)
         try:
-            with open(init_path, encoding="utf-8") as handle:
-                init_tree = ast.parse(handle.read())
-            init_stems, _ = _extract_handler_stems_from_tree(init_tree, in_handlers_pkg=True)
-            stems.update(init_stems)
+            with open(file_path, encoding="utf-8") as handle:
+                sub_tree = ast.parse(handle.read())
         except (OSError, SyntaxError):
-            pass
-    return stems
+            return
+        queue.append((mod_key, cur_pkg, sub_tree))
+
+    while queue:
+        _, cur_pkg, tree = queue.pop(0)
+        if not isinstance(tree, ast.Module):
+            continue
+        for node in _iter_runtime_import_nodes(tree.body):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    norm = _normalize_abs_parts(tuple(alias.name.split(".")))
+                    if norm:
+                        _enqueue_parts(norm)
+            elif isinstance(node, ast.ImportFrom):
+                mod_parts = tuple(node.module.split(".")) if node.module else ()
+                if node.level >= 1:
+                    up = node.level - 1
+                    if up > len(cur_pkg):
+                        continue
+                    base = cur_pkg[: len(cur_pkg) - up]
+                    target_parts = base + mod_parts
+                else:
+                    norm = _normalize_abs_parts(mod_parts)
+                    if norm is None:
+                        continue
+                    target_parts = norm
+                if target_parts:
+                    _enqueue_parts(target_parts)
+                for alias in node.names:
+                    if alias.name != "*":
+                        _enqueue_parts((*target_parts, alias.name.split(".", 1)[0]), include_parents=False)
+
+    return handler_stems
 
 
 def _harvest_companion_dispatch_names(pkg_dir: str, server_tree: ast.AST) -> set[str]:
