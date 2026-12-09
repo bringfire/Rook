@@ -37,6 +37,42 @@ namespace Rook.Gh2.Reader
         }
 
         /// <summary>
+        /// Runs every R1 phase (1–10 + manifests) and returns deterministic canonical topology JSON
+        /// (<c>schema: "rook.gh2.topology/1"</c>) without executing any plugin code.
+        /// </summary>
+        public static InspectionOutcome ExtractTopology(Stream archive, ExaminedTypesTable table, Limits limits)
+        {
+            if (archive == null) throw new ArgumentNullException(nameof(archive));
+            if (table == null) throw new ArgumentNullException(nameof(table));
+            if (limits == null) throw new ArgumentNullException(nameof(limits));
+            return RunTopology(archive, table, limits, null);
+        }
+
+        /// <summary>
+        /// Topology extraction overload with an optional aggregate expanded-work cap.
+        /// </summary>
+        public static InspectionOutcome ExtractTopology(Stream archive, ExaminedTypesTable table, Limits limits, long? maxExpandedWork)
+        {
+            if (archive == null) throw new ArgumentNullException(nameof(archive));
+            if (table == null) throw new ArgumentNullException(nameof(table));
+            if (limits == null) throw new ArgumentNullException(nameof(limits));
+            return RunTopology(archive, table, limits, maxExpandedWork);
+        }
+
+        internal static Refusal? WriteTopologyTo(Stream archive, ExaminedTypesTable table, Limits limits, Stream output)
+        {
+            try
+            {
+                ExecuteTopology(archive, table, limits, output);
+                return null;
+            }
+            catch (RefusalException refusal)
+            {
+                return new Refusal(refusal.Code, refusal.Cause);
+            }
+        }
+
+        /// <summary>
         /// The tree form of contract/canonical-form.md §3, applying phases 1 to 7 only: objects, manifests and work are not judged.
         /// </summary>
         public static InspectionOutcome Tree(Stream archive, Limits limits)
@@ -87,6 +123,37 @@ namespace Rook.Gh2.Reader
         /// phase is reached, if no earlier check has refused the file by then. The order of refusals is therefore
         /// that of the format description, whatever the order of the work.
         /// </summary>
+        private static InspectionOutcome RunTopology(Stream archive, ExaminedTypesTable table, Limits limits, long? maxExpandedWork = null)
+        {
+            try
+            {
+                return InspectionOutcome.Read(ExecuteTopology(archive, table, limits, null, maxExpandedWork));
+            }
+            catch (RefusalException refusal)
+            {
+                return InspectionOutcome.Refused(new Refusal(refusal.Code, refusal.Cause));
+            }
+        }
+
+        private static byte[] ExecuteTopology(Stream archive, ExaminedTypesTable table, Limits limits, Stream? sink, long? maxExpandedWork = null)
+        {
+            long resultLimit = Math.Min(limits.ResultBytes, (long)Array.MaxLength);
+
+            ReadArchive(archive, inspect: true, limits, sink, resultLimit, out ArchiveRead? read);
+            if (read!.FileLength >= LargeArchive) GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+
+            NodeTable document = TreeParser.Parse(read.Buffer, (int)read.Document.UncompressedSize, limits, new TreeTotals(), read.Document.NodeCount);
+            var inspector = new Inspector(table, limits, read.Entries, document, read.Totals, read.Requirements, read.Plugins, maxExpandedWork);
+            inspector.CheckDocuments();
+            if (read.Requirements?.Refusal != null) throw read.Requirements.Refusal;
+            if (read.Plugins?.Refusal != null) throw read.Plugins.Refusal;
+            inspector.CheckWork();
+            if (read.ResultTooLong) throw Refuse.WorkLimitExceeded("result_bytes", resultLimit);
+
+            var extractor = new TopologyExtractor(inspector, read.FileHash, read.FileLength);
+            return Emit(resultLimit, sink, w => extractor.Write(w));
+        }
+
         private static byte[] Execute(Stream archive, ExaminedTypesTable? table, Limits limits, Stream? sink, long? maxExpandedWork = null)
         {
             // One array holds a result, so no output longer than an array is ever accepted, whatever the limit says.

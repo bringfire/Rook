@@ -1,0 +1,37 @@
+{
+  "schema": "rook.graphroots.uuid5_vectors/1",
+  "namespaces": {
+    "documentVersion": "65ba840b-4fc0-4ec0-86d4-cf9226b23895",
+    "clusterVersion": "e375a37e-75cd-4384-9506-ba3ff670a199"
+  },
+  "cases": [
+    {
+      "name": "doc_ascii",
+      "namespace": "65ba840b-4fc0-4ec0-86d4-cf9226b23895",
+      "kind": "utf8",
+      "input": "hello-gh2",
+      "expected": "f6c87a5b-56ca-5b89-861f-757920b5c54a"
+    },
+    {
+      "name": "doc_utf8",
+      "namespace": "65ba840b-4fc0-4ec0-86d4-cf9226b23895",
+      "kind": "utf8",
+      "input": "α-test-μ",
+      "expected": "73678d17-8b37-55bf-b8f1-326bd7ab226b"
+    },
+    {
+      "name": "cluster_empty",
+      "namespace": "e375a37e-75cd-4384-9506-ba3ff670a199",
+      "kind": "utf8",
+      "input": "",
+      "expected": "a13a6e41-f422-53af-a42c-5ebb0c187c39"
+    },
+    {
+      "name": "cluster_raw_bytes",
+      "namespace": "e375a37e-75cd-4384-9506-ba3ff670a199",
+      "kind": "hex",
+      "inputHex": "0001fffe",
+      "expected": "a90ce97a-5a3c-5c3a-8a69-148f3a454d91"
+    }
+  ]
+}

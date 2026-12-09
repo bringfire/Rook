@@ -3033,5 +3033,19 @@ void HandleGh2Cluster(const httplib::Request& req, httplib::Response& res)
         ForwardGh2Dispatch(res, "cluster", body);
 }
 
+void HandleGh2GraphRootsSnapshot(const httplib::Request& req, httplib::Response& res)
+{
+    nlohmann::json body;
+    if (ParseGh2PostBody(req, res, "graphroots_snapshot", body))
+        ForwardGh2Dispatch(res, "graphroots_snapshot", body);
+}
+
+void HandleGh2ProvenanceCheck(const httplib::Request& req, httplib::Response& res)
+{
+    nlohmann::json body;
+    if (ParseGh2PostBody(req, res, "provenance_check", body))
+        ForwardGh2Dispatch(res, "provenance_check", body);
+}
+
 } // namespace Handlers
 } // namespace Rook

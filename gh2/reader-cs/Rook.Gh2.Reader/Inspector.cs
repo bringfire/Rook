@@ -123,6 +123,7 @@ namespace Rook.Gh2.Reader
         public Dictionary<Guid, StoredDocument>? Carried;   // the documents its objects carry, by hash; made when the first is found
         public List<StoredDocument>? Inner;                 // the same, in the order of their carriers
         public List<StoredDocument>? BoundTo;               // for each object that is bound without carrying: the document it is bound to
+        public Guid? InnerHash;                             // InnerDocumentHash of the carrier, null on root
 
         /// <summary>Its place in the list of stored documents (pre-order).</summary>
         public int Order;
@@ -219,6 +220,10 @@ namespace Rook.Gh2.Reader
         private static string Text(ReadOnlySpan<byte> utf8) => Encoding.UTF8.GetString(utf8);
 
         private static readonly List<StoredDocument> NoDocuments = new List<StoredDocument>();
+
+        internal IReadOnlyList<StoredDocument> StoredDocuments => _documents;
+        internal NodeTable Table => _t;
+        internal ManifestPart? RequirementsPart => _requirements;
 
         private StoredCounts _stored;
 
@@ -597,6 +602,7 @@ namespace Rook.Gh2.Reader
                 if (CarrierInScope(hash) != null) throw Refuse.SharedReferenceAmbiguous(k, doc.Path);
                 if (1 > _limits.SharedReferences) throw Refuse.TooManySharedReferences(_limits.SharedReferences);
                 StoredDocument inner = OpenDocument(innerNode, doc.Path + "/" + k.ToString(System.Globalization.CultureInfo.InvariantCulture), nesting);
+                inner.InnerHash = hash;
                 (doc.Carried ??= new Dictionary<Guid, StoredDocument>()).Add(hash, inner);
                 if (!_tooManyDocuments)
                 {

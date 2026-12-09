@@ -110,6 +110,15 @@ namespace Rook.Gh2
         public Grasshopper2.Undo.Node? LastUndoCursor { get; set; }
         public bool RepairingReplaceOrder { get; set; }
         public bool ReferencesReconciled { get; set; }
+        public string? LastKnownFileBytesSha256 { get; set; }
+        public Guid? LastKnownFileVersionId { get; set; }
+        public string? LastKnownFilePath { get; set; }
+
+        public void ClearFileBytesBasis()
+        {
+            LastKnownFileBytesSha256 = null;
+            LastKnownFileVersionId = null;
+        }
 
         public TrackedDocRecord(Guid identity, Document doc)
         {

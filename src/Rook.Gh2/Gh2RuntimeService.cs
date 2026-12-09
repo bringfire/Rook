@@ -708,6 +708,7 @@ namespace Rook.Gh2
                 if (rec.RookMutationDepth == 0)
                 {
                     rec.Epoch++;
+                    rec.ClearFileBytesBasis();
                     rec.LastExternalMutationUtc = DateTimeOffset.UtcNow;
                 }
             }
@@ -742,6 +743,10 @@ namespace Rook.Gh2
                     if (!ignoreAsInternal)
                     {
                         rec.Epoch++;
+                        if (eventName != "SolutionStarted" || doc.Modifications != rec.LastModifications || doc.Hash != rec.LastHash)
+                        {
+                            rec.ClearFileBytesBasis();
+                        }
                         rec.LastExternalMutationUtc = DateTimeOffset.UtcNow;
                     }
                     if (eventName == "SolutionStarted")
@@ -1749,6 +1754,7 @@ namespace Rook.Gh2
                         if (mutated)
                         {
                             rec.Epoch++;
+                            rec.ClearFileBytesBasis();
                         }
 
                         epoch = rec.Epoch;

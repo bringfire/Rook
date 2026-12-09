@@ -18,6 +18,8 @@ namespace Rook.Gh2
         public DateTimeOffset? CompletedUtc { get; set; }
         public CancellationTokenSource Cts { get; } = new();
         public object? Extra { get; set; }
+        public string? ExecutionId { get; set; }
+        public bool? ReceiptComplete { get; set; }
 
         public Gh2OperationRecord(string operationId, string op, Guid? docIdentity)
         {
@@ -36,7 +38,9 @@ namespace Rook.Gh2
             Message,
             StartedUtc.ToString("O"),
             CompletedUtc?.ToString("O"),
-            Extra);
+            Extra,
+            ExecutionId,
+            ReceiptComplete);
     }
 
     public sealed record Gh2OperationSummary(
@@ -49,7 +53,9 @@ namespace Rook.Gh2
         string? Message,
         string StartedUtc,
         string? CompletedUtc,
-        object? Extra = null);
+        object? Extra = null,
+        string? ExecutionId = null,
+        bool? ReceiptComplete = null);
 
     /// <summary>
     /// Thread-safe registry separating strict active capacity (cap = 4 so the 8-worker
@@ -71,10 +77,32 @@ namespace Rook.Gh2
             get { lock (_sync) return _active.Count; }
         }
 
-        public bool TryReserve(string op, Guid? docIdentity, out Gh2OperationRecord? record)
+        public bool TryReserve(string op, Guid? docIdentity, out Gh2OperationRecord? record) =>
+            TryReserveWithExecutionId(op, docIdentity, executionId: null, out record, out _);
+
+        public bool TryReserveWithExecutionId(
+            string op,
+            Guid? docIdentity,
+            string? executionId,
+            out Gh2OperationRecord? record,
+            out Gh2OperationSummary? existingInFlight)
         {
             lock (_sync)
             {
+                existingInFlight = null;
+                if (!string.IsNullOrWhiteSpace(executionId))
+                {
+                    foreach (var activeRec in _active.Values)
+                    {
+                        if (string.Equals(activeRec.ExecutionId, executionId, StringComparison.OrdinalIgnoreCase))
+                        {
+                            existingInFlight = activeRec.ToSummary();
+                            record = null;
+                            return false;
+                        }
+                    }
+                }
+
                 if (_active.Count >= MaxActiveOperations)
                 {
                     record = null;
@@ -82,9 +110,50 @@ namespace Rook.Gh2
                 }
 
                 var id = Guid.NewGuid().ToString("D");
-                record = new Gh2OperationRecord(id, op, docIdentity);
+                record = new Gh2OperationRecord(id, op, docIdentity)
+                {
+                    ExecutionId = executionId,
+                };
                 _active[id] = record;
                 return true;
+            }
+        }
+
+        public void SetReceiptStatus(string operationId, string? executionId, bool? receiptComplete)
+        {
+            if (string.IsNullOrWhiteSpace(operationId))
+            {
+                return;
+            }
+
+            lock (_sync)
+            {
+                if (_active.TryGetValue(operationId, out var activeRec))
+                {
+                    if (!string.IsNullOrWhiteSpace(executionId)) activeRec.ExecutionId = executionId;
+                    if (receiptComplete.HasValue) activeRec.ReceiptComplete = receiptComplete.Value;
+                    return;
+                }
+
+                if (_completedById.TryGetValue(operationId, out var done))
+                {
+                    var updated = done with
+                    {
+                        ExecutionId = !string.IsNullOrWhiteSpace(executionId) ? executionId : done.ExecutionId,
+                        ReceiptComplete = receiptComplete ?? done.ReceiptComplete,
+                    };
+                    _completedById[operationId] = updated;
+                    var node = _completed.First;
+                    while (node != null)
+                    {
+                        if (string.Equals(node.Value.OperationId, operationId, StringComparison.Ordinal))
+                        {
+                            node.Value = updated;
+                            break;
+                        }
+                        node = node.Next;
+                    }
+                }
             }
         }
 
@@ -120,7 +189,15 @@ namespace Rook.Gh2
             }
         }
 
-        public void Complete(string operationId, string state, bool editCommitted, string? solveState = null, string? message = null, object? extra = null)
+        public void Complete(
+            string operationId,
+            string state,
+            bool editCommitted,
+            string? solveState = null,
+            string? message = null,
+            object? extra = null,
+            string? executionId = null,
+            bool? receiptComplete = null)
         {
             lock (_sync)
             {
@@ -135,6 +212,8 @@ namespace Rook.Gh2
                 if (solveState != null) rec.SolveState = solveState;
                 if (message != null) rec.Message = message;
                 if (extra != null) rec.Extra = extra;
+                if (!string.IsNullOrWhiteSpace(executionId)) rec.ExecutionId = executionId;
+                if (receiptComplete.HasValue) rec.ReceiptComplete = receiptComplete.Value;
                 rec.CompletedUtc = DateTimeOffset.UtcNow;
 
                 var summary = rec.ToSummary();

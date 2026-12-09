@@ -32,12 +32,14 @@ namespace Rook.Gh2
         private readonly Gh2RuntimeService _runtime;
         private readonly Gh2OperationRegistry _ops;
         private readonly Gh2BakeLedger _bakeLedger = new();
+        private readonly Gh2ExecutionReceiptStore _receiptStore;
 
         public Gh2Handlers(Gh2PolicyGuard policy, Gh2RuntimeService runtime, Gh2OperationRegistry ops)
         {
             _policy = policy;
             _runtime = runtime;
             _ops = ops;
+            _receiptStore = new Gh2ExecutionReceiptStore(_policy.ResolveDataDirectory());
             _runtime.OnExternalUndoRepair = RepairExternalReplaceUndo;
         }
 
@@ -91,11 +93,13 @@ namespace Rook.Gh2
                 "bake" => HandleBake(req, maxCapacityBytes, expectedRhinoSerial),
                 "reference" => HandleReference(req, maxCapacityBytes, expectedRhinoSerial),
                 "cluster" => HandleCluster(req, maxCapacityBytes, expectedRhinoSerial),
+                "graphroots_snapshot" => HandleGraphRootsSnapshot(req, hostGen, maxCapacityBytes, expectedRhinoSerial),
+                "provenance_check" => HandleProvenanceCheck(req, hostGen, maxCapacityBytes, expectedRhinoSerial),
                 _ => Gh2Responses.Error(
                     400,
                     "unknown_gh2_op",
                     $"Unsupported GH2 operation '{op}'.",
-                    "Use one of: status, document, library, snapshot, inspect_output, errors, edit, undo, create_script, update_script, bake, reference, cluster."),
+                    "Use one of: status, document, library, snapshot, inspect_output, errors, edit, undo, create_script, update_script, bake, reference, cluster, graphroots_snapshot, provenance_check."),
             };
         }
 

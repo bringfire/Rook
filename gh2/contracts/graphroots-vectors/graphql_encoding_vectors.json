@@ -1,0 +1,190 @@
+{
+  "schema": "rook.graphroots.graphql_encoding_vectors/1",
+  "portableSnapshot": {
+    "documents": [
+      {
+        "documentId": "doc-1",
+        "versionId": "11111111-1111-5111-8111-111111111111",
+        "origin": "grasshopper",
+        "fileName": "test.ghz",
+        "isNested": false,
+        "extensions": {
+          "gh2.majorVersion": 2,
+          "gh2.tags": [],
+          "gh2.omittedNull": null
+        }
+      }
+    ],
+    "nodes": [
+      {
+        "documentId": "doc-1",
+        "versionId": "11111111-1111-5111-8111-111111111111",
+        "nodeId": "node-1",
+        "origin": "grasshopper",
+        "typeId": "type-1",
+        "name": "Cluster",
+        "kind": "Cluster",
+        "locked": false,
+        "x": 10.5,
+        "y": 20.5,
+        "extensions": {
+          "gh.clusterVersionId": "22222222-2222-5222-8222-222222222222"
+        }
+      },
+      {
+        "documentId": "doc-1",
+        "versionId": "11111111-1111-5111-8111-111111111111",
+        "nodeId": "node-2",
+        "origin": "grasshopper",
+        "typeId": "type-2",
+        "name": "Python 3 Script",
+        "kind": "Operator",
+        "source": "a = 1",
+        "language": "python"
+      }
+    ],
+    "ports": [
+      {
+        "documentId": "doc-1",
+        "versionId": "11111111-1111-5111-8111-111111111111",
+        "nodeId": "node-1",
+        "portId": "port-1",
+        "name": "Out",
+        "direction": "Out",
+        "access": "tree"
+      },
+      {
+        "documentId": "doc-1",
+        "versionId": "11111111-1111-5111-8111-111111111111",
+        "nodeId": "node-2",
+        "portId": "port-2",
+        "name": "In",
+        "direction": "Both",
+        "access": "item"
+      }
+    ],
+    "edges": [
+      {
+        "documentId": "doc-1",
+        "versionId": "11111111-1111-5111-8111-111111111111",
+        "sourcePortId": "port-1",
+        "targetPortId": "port-2",
+        "sourceName": "Out",
+        "targetName": "In",
+        "extensions": {
+          "gh2.wireOrder": 0
+        }
+      }
+    ],
+    "groupMemberships": [],
+    "nests": [],
+    "libraries": [],
+    "libraryVersions": [],
+    "nodeTypes": [
+      {
+        "origin": "grasshopper",
+        "typeId": "type-1",
+        "name": "Cluster"
+      },
+      {
+        "origin": "grasshopper",
+        "typeId": "type-2",
+        "name": "Python 3 Script"
+      }
+    ],
+    "usedBy": []
+  },
+  "expectedGraphQlInput": {
+    "documents": [
+      {
+        "documentId": "doc-1",
+        "versionId": "11111111-1111-5111-8111-111111111111",
+        "origin": "GRASSHOPPER",
+        "fileName": "test.ghz",
+        "isNested": false,
+        "extensions": [
+          { "key": "gh2.majorVersion", "equals": 2 },
+          { "key": "gh2.tags", "equals": [] }
+        ]
+      }
+    ],
+    "nodes": [
+      {
+        "documentId": "doc-1",
+        "versionId": "11111111-1111-5111-8111-111111111111",
+        "nodeId": "node-1",
+        "origin": "GRASSHOPPER",
+        "typeId": "type-1",
+        "name": "Cluster",
+        "kind": "CLUSTER",
+        "locked": false,
+        "x": 10.5,
+        "y": 20.5,
+        "extensions": [
+          { "key": "gh.clusterVersionId", "equals": "22222222-2222-5222-8222-222222222222" }
+        ]
+      },
+      {
+        "documentId": "doc-1",
+        "versionId": "11111111-1111-5111-8111-111111111111",
+        "nodeId": "node-2",
+        "origin": "GRASSHOPPER",
+        "typeId": "type-2",
+        "name": "Python 3 Script",
+        "kind": "OPERATOR",
+        "source": "a = 1",
+        "language": "python"
+      }
+    ],
+    "ports": [
+      {
+        "documentId": "doc-1",
+        "versionId": "11111111-1111-5111-8111-111111111111",
+        "nodeId": "node-1",
+        "portId": "port-1",
+        "name": "Out",
+        "direction": "OUT",
+        "access": "tree"
+      },
+      {
+        "documentId": "doc-1",
+        "versionId": "11111111-1111-5111-8111-111111111111",
+        "nodeId": "node-2",
+        "portId": "port-2",
+        "name": "In",
+        "direction": "BOTH",
+        "access": "item"
+      }
+    ],
+    "edges": [
+      {
+        "documentId": "doc-1",
+        "versionId": "11111111-1111-5111-8111-111111111111",
+        "sourcePortId": "port-1",
+        "targetPortId": "port-2",
+        "sourceName": "Out",
+        "targetName": "In",
+        "extensions": [
+          { "key": "gh2.wireOrder", "equals": 0 }
+        ]
+      }
+    ],
+    "groupMemberships": [],
+    "nests": [],
+    "libraries": [],
+    "libraryVersions": [],
+    "nodeTypes": [
+      {
+        "origin": "GRASSHOPPER",
+        "typeId": "type-1",
+        "name": "Cluster"
+      },
+      {
+        "origin": "GRASSHOPPER",
+        "typeId": "type-2",
+        "name": "Python 3 Script"
+      }
+    ],
+    "usedBy": []
+  }
+}

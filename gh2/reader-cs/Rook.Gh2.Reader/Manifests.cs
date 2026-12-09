@@ -1,8 +1,17 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Text;
 
 namespace Rook.Gh2.Reader
 {
+    internal sealed record RequirementPluginRecord(
+        bool Core,
+        Guid Id,
+        string Name,
+        IReadOnlyList<Guid> ObjectTypeIds,
+        string Version);
+
     /// <summary>
     /// What phase 9 makes of one manifest (format description §8). A manifest is read while its entry's bytes are at
     /// hand, which is before phase 9's turn: so a refusal is kept here and raised when phase 9 is reached, and what
@@ -22,6 +31,9 @@ namespace Rook.Gh2.Reader
         /// <summary>The ids the manifest names; null when <see cref="TooLong"/>.</summary>
         public HashSet<Guid>? Ids;
 
+        /// <summary>Parsed Requirements.root plugin descriptors; null when not Requirements.root, <see cref="TooLong"/>, or refused.</summary>
+        public List<RequirementPluginRecord>? PluginRecords;
+
         /// <summary>True when the array alone is longer than the room the result has: the result will be refused for its length.</summary>
         public bool TooLong;
 
@@ -34,6 +46,7 @@ namespace Rook.Gh2.Reader
             _held = new ChunkSink();
             Json = new CanonWriter(_held, room, 4096);
             Ids = new HashSet<Guid>();
+            PluginRecords = new List<RequirementPluginRecord>();
         }
 
         /// <summary>The manifest is read to its end: the array is complete.</summary>
@@ -50,6 +63,7 @@ namespace Rook.Gh2.Reader
             Json = null;
             _held = null;
             Ids = null;
+            PluginRecords = null;
             TooLong = true;
         }
 
@@ -60,6 +74,7 @@ namespace Rook.Gh2.Reader
             Json = null;
             _held = null;
             Ids = null;
+            PluginRecords = null;
         }
     }
 
@@ -151,7 +166,22 @@ namespace Rook.Gh2.Reader
                     w.Raw("],\"version\":"u8);
                     TreeValue.WriteVersion(w, d.Slice(versionOff, 16));
                     w.Raw((byte)'}');
-                    part.Ids!.Add(new Guid(d.Slice(idOff, 16)));
+                    var pluginGuid = new Guid(d.Slice(idOff, 16));
+                    part.Ids!.Add(pluginGuid);
+                    if (part.PluginRecords != null)
+                    {
+                        int np = nameOff;
+                        int nameLen = Wire.ReadLength(d, ref np);
+                        string pluginName = Encoding.UTF8.GetString(d.Slice(np, nameLen));
+                        var objTypes = new Guid[objects];
+                        for (int g = 0; g < objects; g++)
+                        {
+                            objTypes[g] = new Guid(d.Slice(objectsOff + 16 * g, 16));
+                        }
+                        var verSpan = d.Slice(versionOff, 16);
+                        string pluginVer = string.Create(null, $"{BinaryPrimitives.ReadInt32LittleEndian(verSpan.Slice(0, 4))}.{BinaryPrimitives.ReadInt32LittleEndian(verSpan.Slice(4, 4))}.{BinaryPrimitives.ReadInt32LittleEndian(verSpan.Slice(8, 4))}.{BinaryPrimitives.ReadInt32LittleEndian(verSpan.Slice(12, 4))}");
+                        part.PluginRecords.Add(new RequirementPluginRecord(core, pluginGuid, pluginName, objTypes, pluginVer));
+                    }
                 }
                 catch (RefusalException)
                 {

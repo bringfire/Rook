@@ -1220,6 +1220,11 @@ void CRookServer::RegisterRoutes()
     m_server->Post("/gh2/bake", Rook::Handlers::HandleGh2Bake);
     m_server->Post("/gh2/reference", Rook::Handlers::HandleGh2Reference);
     m_server->Post("/gh2/cluster", Rook::Handlers::HandleGh2Cluster);
+    if (RhinoApp().ExeVersion() >= 9)
+    {
+        m_server->Post("/gh2/graphroots-snapshot", Rook::Handlers::HandleGh2GraphRootsSnapshot);
+        m_server->Post("/gh2/provenance-check", Rook::Handlers::HandleGh2ProvenanceCheck);
+    }
 
     // CAD (Rhino.Inside.AutoCAD): public native /cad/* routes proxy through a
     // single managed cad_dispatch callback (ABI v19). Native injects the op
@@ -2356,9 +2361,9 @@ nlohmann::json BuildRookCapabilitiesDocument(
             !gh2BridgeReady,
             gh2BridgeReady ? "gh2_status_route" : "native_bridge_callback_registration",
             gh2BridgeReady
-                ? StringArray({ "GET /gh2/status", "POST /gh2/status", "POST /gh2/document", "POST /gh2/library", "POST /gh2/snapshot", "POST /gh2/inspect-output", "POST /gh2/errors", "POST /gh2/edit", "POST /gh2/undo", "POST /gh2/create-script", "POST /gh2/update-script", "POST /gh2/bake", "POST /gh2/reference", "POST /gh2/cluster" })
+                ? StringArray({ "GET /gh2/status", "POST /gh2/status", "POST /gh2/document", "POST /gh2/library", "POST /gh2/snapshot", "POST /gh2/inspect-output", "POST /gh2/errors", "POST /gh2/edit", "POST /gh2/undo", "POST /gh2/create-script", "POST /gh2/update-script", "POST /gh2/bake", "POST /gh2/reference", "POST /gh2/cluster", "POST /gh2/graphroots-snapshot", "POST /gh2/provenance-check" })
                 : nlohmann::json::array(),
-            StringArray({ "status", "document", "library", "snapshot", "inspect_output", "errors", "edit", "undo", "create_script", "update_script", "bake", "reference", "cluster" }),
+            StringArray({ "status", "document", "library", "snapshot", "inspect_output", "errors", "edit", "undo", "create_script", "update_script", "bake", "reference", "cluster", "graphroots_snapshot", "provenance_check" }),
             gh2BridgeReady ? StringArray({ "GET /gh2/status" }) : StringArray({ "GET /capabilities" }),
             nlohmann::json::array({ Evidence("host", "rhinoMajorVersion", rhinoMajorVersion), Evidence("host", "rhinoVersion", rhinoVersion), Evidence("callback", "gh2Bridge", gh2BridgeReady) }),
             CompanionEvidenceFor(companionStatus, "gh2.bridge")));

@@ -17,6 +17,7 @@ using Grasshopper2.Undo;
 using Grasshopper2.Undo.Actions;
 using GrasshopperIO;
 using Rhino;
+using Rook.Gh2.GraphRoots;
 using Rook.Gh2.Support;
 using EtoPointF = Eto.Drawing.PointF;
 using IoDirectory = System.IO.Directory;
@@ -354,6 +355,13 @@ namespace Rook.Gh2
                             var serial = _runtime.GetActiveRhinoDocSerialOnUiThread();
                             var docIdStr = openedDoc.Identity.ToString("D");
                             var livePath = openedDoc.File.HasPath ? openedDoc.File.Path : check.CanonicalPath;
+                            if (!string.IsNullOrWhiteSpace(check.CanonicalPath) && IoFile.Exists(check.CanonicalPath))
+                            {
+                                var openedBytes = IoFile.ReadAllBytes(check.CanonicalPath);
+                                rec.LastKnownFileBytesSha256 = check.ContentSha256 ?? CanonicalVersionHasher.Sha256Hex(openedBytes);
+                                rec.LastKnownFileVersionId = CanonicalVersionHasher.FromFileBytes(openedBytes);
+                                rec.LastKnownFilePath = livePath ?? check.CanonicalPath;
+                            }
 
                             var effectiveMax = Math.Min(Gh2Responses.MaxAllowedBytes, maxCapacityBytes > 0 ? maxCapacityBytes : Gh2Responses.MaxAllowedBytes);
                             const int receiptItemCap = 64;
@@ -571,6 +579,15 @@ namespace Rook.Gh2
                             if (action == "save") Interlocked.Exchange(ref committedFlag, 1);
                             savedEpoch = rec.Epoch;
                             var fullSaved = IoPath.GetFullPath(effectivePath);
+                            var savedBytes = IoFile.ReadAllBytes(fullSaved);
+                            var savedSha256 = CanonicalVersionHasher.Sha256Hex(savedBytes);
+                            var savedVersionId = CanonicalVersionHasher.FromFileBytes(savedBytes);
+                            if (action == "save")
+                            {
+                                rec.LastKnownFileBytesSha256 = savedSha256;
+                                rec.LastKnownFileVersionId = savedVersionId;
+                                rec.LastKnownFilePath = fullSaved;
+                            }
                             var liveDocFilePath = doc.File.HasPath ? doc.File.Path : null;
                             var serial = _runtime.GetActiveRhinoDocSerialOnUiThread();
                             var docGuidStr = doc.Identity.ToString("D");
@@ -590,7 +607,9 @@ namespace Rook.Gh2
                                     custodyMode = rec.LastKnownCustodyMode,
                                     k1SchemaVersion = 1,
                                     liveKey = BuildLiveKey(hostGen, serial, docGuidStr, rec.Epoch),
-                                    documentLocator = BuildDocumentLocator(locatorPath, null, rec.LastKnownCustodyMode),
+                                    documentLocator = BuildDocumentLocator(locatorPath, action == "save" ? savedSha256 : null, rec.LastKnownCustodyMode),
+                                    savedCopyVersionId = action == "save_copy" ? savedVersionId.ToString("D") : null,
+                                    savedCopySha256 = action == "save_copy" ? savedSha256 : null,
                                 },
                                 compactDataFactory: () => new
                                 {
