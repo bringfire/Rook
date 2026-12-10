@@ -944,6 +944,10 @@ namespace Rook.Tests.Handlers
             var reference = artifactStore.Create(
                 VisionHandler.ArtifactKindGeneratedImage,
                 new[] { new BlobInput(ImageMediaRoles.Image, pngBytes, "png") });
+            var gifBytes = new byte[] { 0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x02, 0x00, 0x03, 0x00 };
+            var gifArtifact = artifactStore.Create(
+                VisionHandler.ArtifactKindImportedImage,
+                new[] { new BlobInput(ImageMediaRoles.Image, gifBytes, "gif") });
 
             ImageJobStartRequest? captured = null;
             var manager = new StubImageJobManager
@@ -1021,6 +1025,17 @@ namespace Rook.Tests.Handlers
                 }
                 """);
             AssertFail(mixed, GenerationErrorCode.InvalidRequest, expectedHttp: 400);
+
+            // 5. Rejects GIF media on Gemini in image_generate_start.
+            var gifGeminiSubmit = await handler.DispatchAsync($$"""
+                {
+                  "op": "image_generate_start",
+                  "model": "gemini-3.1-flash-image-preview",
+                  "prompt": "edit this",
+                  "media": [{"semantic_role": "primary_image", "artifact_id": "{{gifArtifact.Id:D}}", "artifact_role": "image"}]
+                }
+                """);
+            AssertFail(gifGeminiSubmit, GenerationErrorCode.InvalidRequest, expectedHttp: 400);
         }
 
         [Fact]
@@ -1110,6 +1125,30 @@ namespace Rook.Tests.Handlers
                 }
                 """);
             AssertFail(gifFalNano, GenerationErrorCode.InvalidRequest, expectedHttp: 400);
+
+            // GIF rejected by Gemini (primary and reference) in both image_estimate and image_generate_start.
+            var gifGeminiEstimate = handler.DispatchOffUi($$"""
+                {
+                  "op": "image_estimate",
+                  "model": "gemini-3.1-flash-image-preview",
+                  "prompt": "edit this",
+                  "media": [{"semantic_role": "primary_image", "artifact_id": "{{gifArtifact.Id:D}}", "artifact_role": "image"}]
+                }
+                """);
+            AssertFail(gifGeminiEstimate, GenerationErrorCode.InvalidRequest, expectedHttp: 400);
+
+            var gifGeminiRefEstimate = handler.DispatchOffUi($$"""
+                {
+                  "op": "image_estimate",
+                  "model": "gemini-3.1-flash-image-preview",
+                  "prompt": "edit this",
+                  "media": [
+                    {"semantic_role": "primary_image", "artifact_id": "{{primary.Id:D}}", "artifact_role": "image"},
+                    {"semantic_role": "reference_image", "artifact_id": "{{gifArtifact.Id:D}}", "artifact_role": "image"}
+                  ]
+                }
+                """);
+            AssertFail(gifGeminiRefEstimate, GenerationErrorCode.InvalidRequest, expectedHttp: 400);
 
             // fal-ai/flux/schnell returns real pricing bounds from FalFluxSchnellPricingModel.
             var fluxEstimate = handler.DispatchOffUi("""

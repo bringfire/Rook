@@ -592,8 +592,15 @@ namespace Rook.Tests.Services.Vision.Fal
             files.Save();
             AssertInvalid(files.Compile());
 
-            // Reject estimated_per_output on status="available"
+            // Allow estimated_per_output on status="disabled"
             pricing["rates"]![0]!["min_rate_usd"] = 0.05m;
+            files.Definition["status"] = "disabled";
+            files.Save();
+            var disabled = files.Compile();
+            Assert.NotNull(disabled.Catalog);
+            Assert.Empty(disabled.Diagnostics);
+
+            // Reject estimated_per_output on status="available"
             files.Definition["status"] = "available";
             files.Save();
             AssertInvalid(files.Compile());

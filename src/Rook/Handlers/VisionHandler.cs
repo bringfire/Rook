@@ -1004,8 +1004,10 @@ namespace Rook.Handlers
                     return ImageGenerationWorkItemResult.Fail(Fail(sourceError.Message));
                 }
             }
-            else if (string.Equals(resolvedModel.ProviderName, Services.Vision.Image.Fal.FalImageCapabilities.ProviderName, StringComparison.Ordinal)
+            else if ((string.Equals(resolvedModel.ProviderName, Services.Vision.Image.Fal.FalImageCapabilities.ProviderName, StringComparison.Ordinal)
                 && ImageRoutingCodec.IsFalModel(resolvedModel.ModelId))
+                || string.Equals(resolvedModel.ProviderName, Services.Vision.Image.Gemini.GeminiImageCapabilities.ProviderName, StringComparison.Ordinal)
+                || string.Equals(resolvedModel.ProviderName, "vertex_ai", StringComparison.Ordinal))
             {
                 foreach (var item in mediaResolution.Resolved!.Values)
                 {
@@ -2264,8 +2266,7 @@ namespace Rook.Handlers
                     "Unsupported or unrecognized image format; expected PNG, JPEG, WebP, or GIF.");
             }
 
-            if (!ImageDimensions.TryRead(bytes, mimeType, out var dimensions)
-                || !ImageDimensions.HasValidStructure(bytes, mimeType))
+            if (!ImageDimensions.TryRead(bytes, mimeType, out var dimensions))
             {
                 throw new ArgumentException(
                     "Image file is truncated or structurally incomplete; expected a valid PNG, JPEG, WebP, or GIF image.");
@@ -2276,6 +2277,12 @@ namespace Rook.Handlers
             {
                 throw new ArgumentException(
                     $"Image dimensions exceed maximum supported import resolution ({maxImportImagePixels} pixels).");
+            }
+
+            if (!ImageDimensions.HasValidStructure(bytes, mimeType))
+            {
+                throw new ArgumentException(
+                    "Image file is truncated or structurally incomplete; expected a valid PNG, JPEG, WebP, or GIF image.");
             }
 
             ValidateDecodedImageFrame(bytes, mimeType, dimensions);

@@ -122,7 +122,7 @@ Omitted `pricing` means **unavailable for new paid admission**, never zero or in
 | `fixed_per_output` | `output` | No quantity/dimension members. Quantity is one output. |
 | `per_output_second` | `second` | Required `quantity_field: "request.duration_seconds"`, whose minimum is positive. |
 | `per_output_megapixel` | `megapixel` | Exactly one of `dimensions` or positive decimal `max_megapixels` (conservative bound). |
-| `estimated_per_output` | `output` | Experimental definitions only (`"status": "experimental"`). Rates declare nonnegative `min_rate_usd <= rate_usd` and emit `pricing_basis: "variable_estimate"` on snapshots/quotes for variable token-billed endpoints without a published hard cap. |
+| `estimated_per_output` | `output` | Experimental or disabled definitions only (`"status": "experimental"` or `"disabled"`). Rates declare nonnegative `min_rate_usd <= rate_usd` and emit `pricing_basis: "variable_estimate"` on snapshots/quotes for variable token-billed endpoints without a published hard cap. |
 
 `dimensions` contains exactly `field` (declared enum qualified name) and `values`, an object covering every enum choice exactly. Each value contains only positive integer `width` and `height`, each at most 65,536. No dimension inference from model names or free-form resolution strings occurs.
 

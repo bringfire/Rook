@@ -14,9 +14,40 @@ namespace Rook.Services.Vision.Image
         private static readonly Guid PixelFormat32bppBgra = new("6FDDC324-4E03-4BFE-B185-3D77768DC90F");
         private const int WicCodecNotFound = unchecked((int)0x88982F50);
 
-        internal static bool Validate(byte[] bytes, ImageDimensions expected, out string? error)
+        internal static bool Validate(byte[] bytes, ImageDimensions expected, out string? error) =>
+            Validate(bytes, expected, DecodeWithWic, out error);
+
+        internal static bool Validate(
+            byte[] bytes,
+            ImageDimensions expected,
+            Action<byte[], ImageDimensions> decodeAction,
+            out string? error)
         {
             error = null;
+            try
+            {
+                decodeAction(bytes, expected);
+                return true;
+            }
+            catch (COMException ex) when (ex.ErrorCode == WicCodecNotFound)
+            {
+                error = "Windows WebP codec is unavailable; WebP pixel data could not be validated.";
+                return false;
+            }
+            catch (COMException)
+            {
+                error = "Image pixel data could not be decoded.";
+                return false;
+            }
+            catch (InvalidOperationException ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+
+        private static void DecodeWithWic(byte[] bytes, ImageDimensions expected)
+        {
             IWICImagingFactory? factory = null;
             IWICBitmapDecoder? decoder = null;
             IWICBitmapFrameDecode? frame = null;
@@ -28,24 +59,21 @@ namespace Rook.Services.Vision.Image
             {
                 var hr = CreateStreamOnHGlobal(IntPtr.Zero, true, out stream);
                 if (hr < 0 || stream is null)
-                    return true;
+                    throw new InvalidOperationException("Windows WebP decoder stream could not be initialized.");
 
                 stream.Write(bytes, bytes.Length, IntPtr.Zero);
                 stream.Seek(0, 0, IntPtr.Zero);
 
                 var factoryType = Type.GetTypeFromCLSID(ClsidWicImagingFactory);
                 if (factoryType is null)
-                    return true;
+                    throw new InvalidOperationException("Windows WIC imaging factory is unavailable; WebP pixel data could not be validated.");
 
                 factory = (IWICImagingFactory)Activator.CreateInstance(factoryType)!;
                 factory.CreateDecoderFromStream(stream, IntPtr.Zero, 1, out decoder);
                 decoder.GetFrame(0, out frame);
                 frame.GetSize(out var w, out var h);
                 if (w != (uint)expected.Width || h != (uint)expected.Height)
-                {
-                    error = "Image pixel data dimensions do not match its header.";
-                    return false;
-                }
+                    throw new InvalidOperationException("Image pixel data dimensions do not match its header.");
 
                 // Convert to 32bppBGRA and copy the first row (1-row WICRect) to force
                 // full VP8/VP8L frame decode without allocating a giant full-frame managed buffer.
@@ -57,17 +85,6 @@ namespace Rook.Services.Vision.Image
                 var stride = checked((uint)expected.Width * 4u);
                 rowBuffer = Marshal.AllocHGlobal(checked((int)stride));
                 converter.CopyPixels(ref rect, stride, stride, rowBuffer);
-                return true;
-            }
-            catch (COMException ex) when (ex.ErrorCode == WicCodecNotFound)
-            {
-                // Host without Windows WebP codec falls back to structural RIFF/VP8L validation.
-                return true;
-            }
-            catch (COMException)
-            {
-                error = "Image pixel data could not be decoded.";
-                return false;
             }
             finally
             {

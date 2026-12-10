@@ -525,8 +525,8 @@ namespace Rook.Services.Vision.Fal.Models
         {
             Closed(pricing, p, "strategy", "unit", "revision", "rates", "rounding", "source", "reviewed_on", "quantity_field", "dimensions", "max_megapixels");
             string strategy = Text(pricing, "strategy", p); OneOf(strategy, At(p, "strategy"), "fixed_per_output", "per_output_second", "per_output_megapixel", "estimated_per_output");
-            if (strategy == "estimated_per_output" && status != "experimental")
-                Fail(At(p, "strategy"), "estimated_per_output pricing is only permitted on experimental definitions.");
+            if (strategy == "estimated_per_output" && status != "experimental" && status != "disabled")
+                Fail(At(p, "strategy"), "estimated_per_output pricing is only permitted on experimental or disabled definitions.");
             OneOf(Text(pricing, "unit", p), At(p, "unit"), (strategy == "fixed_per_output" || strategy == "estimated_per_output") ? "output" : strategy == "per_output_second" ? "second" : "megapixel");
             Text(pricing, "revision", p); Url(Text(pricing, "source", p), At(p, "source")); Date(Text(pricing, "reviewed_on", p), At(p, "reviewed_on"));
             OneOf(Text(pricing, "rounding", p), At(p, "rounding"), "none", "ceil_unit");

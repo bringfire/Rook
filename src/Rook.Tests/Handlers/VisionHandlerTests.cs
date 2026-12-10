@@ -194,9 +194,9 @@ namespace Rook.Tests.Handlers
             try
             {
                 var inputPath = Path.Combine(root, "input.png");
-                File.WriteAllBytes(inputPath, new byte[] { 9, 8, 7 });
+                File.WriteAllBytes(inputPath, new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A });
                 var referencePath = Path.Combine(root, "reference.png");
-                File.WriteAllBytes(referencePath, new byte[] { 6, 5, 4 });
+                File.WriteAllBytes(referencePath, new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A });
 
                 var artifactStore = new ArtifactStore(Path.Combine(root, "artifacts"));
                 var secrets = new VisionSecretStore(new RookSettingsStore(settingsPath));
@@ -634,7 +634,7 @@ namespace Rook.Tests.Handlers
             try
             {
                 var inputPath = Path.Combine(root, "input.png");
-                File.WriteAllBytes(inputPath, new byte[] { 9, 8, 7 });
+                File.WriteAllBytes(inputPath, new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A });
 
                 var provider = new JobFakeImageProvider
                 {
@@ -1455,6 +1455,46 @@ namespace Rook.Tests.Handlers
                 fs.SetLength(VisionHandler.MaxImportImageBytes + 1);
             }
             Assert.False(handler.DispatchOffUi($$"""{"op":"import_image","file_path":"{{JsonEncodedText.Encode(bigPath)}}"}""").Success);
+
+            // Oversized dimensions (12000 x 8000 = 96M pixels > 67,108,864 limit) rejected from IHDR before IDAT inflation
+            var hugeHeaderPng = Path.Combine(dir, "huge-header.png");
+            File.WriteAllBytes(hugeHeaderPng, new byte[]
+            {
+                0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+                0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+                0x00, 0x00, 0x2E, 0xE0, // width: 12000
+                0x00, 0x00, 0x1F, 0x40, // height: 8000
+                0x08, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+            });
+            var hugeResp = handler.DispatchOffUi($$"""{"op":"import_image","file_path":"{{JsonEncodedText.Encode(hugeHeaderPng)}}"}""");
+            Assert.False(hugeResp.Success);
+            Assert.Contains("exceed maximum supported import resolution", hugeResp.Data?.ToString() ?? string.Empty);
+        }
+
+        [Fact]
+        public void WicWebpValidator_FailsClosedWhenCodecUnavailableOrDecodeFails()
+        {
+            var dims = new Rook.Services.Vision.Image.ImageDimensions(2, 2);
+            var dummy = new byte[] { 0x52, 0x49, 0x46, 0x46 };
+
+            var codecOk = Rook.Services.Vision.Image.WicWebpValidator.Validate(
+                dummy,
+                dims,
+                (_, _) => throw new System.Runtime.InteropServices.COMException("Missing codec", unchecked((int)0x88982F50)),
+                out var codecError);
+            Assert.False(codecOk);
+            Assert.NotNull(codecError);
+            Assert.Contains("codec", codecError!, StringComparison.OrdinalIgnoreCase);
+
+            var decodeOk = Rook.Services.Vision.Image.WicWebpValidator.Validate(
+                dummy,
+                dims,
+                (_, _) => throw new System.Runtime.InteropServices.COMException("Corrupt pixel data", unchecked((int)0x88982F72)),
+                out var decodeError);
+            Assert.False(decodeOk);
+            Assert.NotNull(decodeError);
+            Assert.Contains("could not be decoded", decodeError!, StringComparison.OrdinalIgnoreCase);
         }
 
         // ─── Reveal artifact file ───────────────────────────────────────
