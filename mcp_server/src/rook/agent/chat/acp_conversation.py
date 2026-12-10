@@ -10,7 +10,7 @@ import shutil
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 
 from acp.schema import ImageContentBlock, TextContentBlock
 
@@ -36,11 +36,15 @@ from .acp_storage import (
     WorkingDirectoryUnavailable,
     validate_prime_session_header,
 )
+from .prime_daemon import PrimeDaemonGeneration, PrimeDaemonManager
+from .win32_job_launcher import drain_pending_job_spawns
 from .prime_runtime import (
     PrimeRuntimeContract,
     RuntimeCatalog,
+    RuntimeUnavailable,
     build_prime_argv,
     build_prime_child_env,
+    build_prime_v2_env,
     build_configuration_env,
     supports_configuration,
     build_rook_mcp_server,
@@ -57,6 +61,14 @@ class ConversationError(RuntimeError):
     def __init__(self, conversation_id: str) -> None:
         self.conversation_id = conversation_id
         super().__init__(f"{self.code}: {conversation_id}")
+
+
+class _ManagerShuttingDown(RuntimeUnavailable):
+    pass
+
+
+class _DaemonGenerationExited(RuntimeUnavailable):
+    pass
 
 
 class ConversationNotOpen(ConversationError):
@@ -115,6 +127,7 @@ class ConversationView:
 class CloseResult:
     outcome: Literal["clean", "unclean", "interrupted"]
     child_exit_observed: bool
+    worker_exit_confirmed: bool = field(default=True, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -220,16 +233,82 @@ class PreparedDirectAcpLaunch:
         )
 
 
+@dataclass(frozen=True)
+class PreparedV2AcpLaunch:
+    contract: PrimeRuntimeContract
+    association: ProvisionalAssociation | ConversationAssociation
+    reopen: bool
+    base_environment: Mapping[str, str]
+    daemon_manager: PrimeDaemonManager | None
+
+    async def start(
+        self,
+        claim: OpenClaim,
+        *,
+        launch_generation: int,
+    ) -> OwnedAcpProcess:
+        try:
+            if self.daemon_manager is None:
+                raise RuntimeUnavailable("private daemon manager is unavailable")
+            admit_configuration_storage(self.daemon_manager.data_root / "prime-config")
+            daemon_gen = await self.daemon_manager.ensure_running(self.contract)
+            argv = build_prime_argv(
+                self.contract,
+                Path(self.association.session_path),
+                None if self.reopen else self.association.requested_initial_model,
+                None if self.reopen else self.association.requested_initial_reasoning,
+                self.reopen,
+                daemon_socket=daemon_gen.daemon_socket,
+            )
+            environment = build_prime_v2_env(
+                self.base_environment,
+                self.contract,
+                data_root=self.daemon_manager.data_root,
+                daemon_state_dir=daemon_gen.daemon_state_dir,
+                daemon_cache_dir=daemon_gen.daemon_cache_dir,
+                daemon_socket=daemon_gen.daemon_socket,
+            )
+            launch = PrimeLaunch(
+                argv=argv,
+                environment=environment,
+                cwd=Path(self.association.working_directory),
+                schema_version=2,
+                daemon_generation_id=daemon_gen.generation_id,
+            )
+        except BaseException:
+            claim.release_no_child_created()
+            raise
+        return await OwnedAcpProcess.start(
+            launch,
+            claim,
+            launch_generation=launch_generation,
+        )
+
+
 class DirectAcpProcessFactory:
-    def __init__(self, base_environment: Mapping[str, str]) -> None:
+    def __init__(
+        self,
+        base_environment: Mapping[str, str],
+        *,
+        daemon_manager: PrimeDaemonManager | None = None,
+    ) -> None:
         self._base_environment = dict(base_environment)
+        self._daemon_manager = daemon_manager
 
     def prepare(
         self,
         contract: PrimeRuntimeContract,
         association: ProvisionalAssociation | ConversationAssociation,
         reopen: bool,
-    ) -> PreparedDirectAcpLaunch:
+    ) -> PreparedDirectAcpLaunch | PreparedV2AcpLaunch:
+        if contract.schema_version == 2:
+            return PreparedV2AcpLaunch(
+                contract=contract,
+                association=association,
+                reopen=reopen,
+                base_environment=self._base_environment,
+                daemon_manager=self._daemon_manager,
+            )
         argv = build_prime_argv(
             contract,
             Path(association.session_path),
@@ -257,15 +336,35 @@ class AcpConversationManager:
         cache: PresentationCache,
         *,
         target_available: Callable[[RookBinding], bool | Awaitable[bool]] | None = None,
+        daemon_manager: PrimeDaemonManager | None = None,
     ) -> None:
         self.store = store
         self._runtime_catalog = runtime_catalog
         self._process_factory = process_factory
         self._cache_root = cache.root
         self._target_available = target_available or (lambda _binding: True)
+        self._daemon_manager = daemon_manager
         self._resident: dict[str, ResidentConversation] = {}
+        self._inflight_launches: set[asyncio.Future[None]] = set()
+        self._inflight_retirements: set[asyncio.Task[Any]] = set()
+        self._exited_daemon_generations: set[int] = set()
+        self._shutting_down = False
         self._launch_generation = itertools.count(1)
         self._admission_lock = asyncio.Lock()
+        if self._daemon_manager is not None:
+            self._daemon_manager.register_exit_callback(self._handle_daemon_exit)
+
+    def _begin_launch(self) -> asyncio.Future[None]:
+        if self._shutting_down:
+            raise _ManagerShuttingDown("chat service is shutting down")
+        token: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self._inflight_launches.add(token)
+        return token
+
+    def _finish_launch(self, token: asyncio.Future[None]) -> None:
+        self._inflight_launches.discard(token)
+        if not token.done():
+            token.set_result(None)
 
     async def create(self, request: CreateConversationRequest) -> ConversationView:
         available = await self._binding_available(request.binding)
@@ -294,11 +393,19 @@ class AcpConversationManager:
             )
         prepared = self._process_factory.prepare(contract, provisional, False)
         claim = OpenClaim.acquire(self.store.paths.claims_root, provisional.session_path)
-        generation = next(self._launch_generation)
-        process = await self._launch_process(prepared, contract, provisional, claim, generation)
-        resident = ResidentConversation(provisional, contract, claim, process, generation)
-        await self._publish_resident(resident)
-        return self._view(resident, available)
+        try:
+            launch_token = self._begin_launch()
+        except BaseException:
+            claim.release_no_child_created()
+            raise
+        try:
+            generation = next(self._launch_generation)
+            process = await self._launch_process(prepared, contract, provisional, claim, generation)
+            resident = ResidentConversation(provisional, contract, claim, process, generation)
+            await self._publish_resident(resident)
+            return self._view(resident, available)
+        finally:
+            self._finish_launch(launch_token)
 
     async def reopen(self, conversation_id: str) -> ConversationView:
         session_path = self.store.locate_session(conversation_id)
@@ -315,36 +422,62 @@ class AcpConversationManager:
             )
             prepared = self._process_factory.prepare(contract, association, True)
             available = await self._binding_available(association.binding)
+            launch_token = self._begin_launch()
         except BaseException:
             claim.release_no_child_created()
             raise
-        generation = next(self._launch_generation)
-        process = await self._launch_process(prepared, contract, association, claim, generation)
-        resident = ResidentConversation(association, contract, claim, process, generation)
-        await self._publish_resident(resident)
-        return self._view(resident, available)
+        try:
+            generation = next(self._launch_generation)
+            process = await self._launch_process(prepared, contract, association, claim, generation)
+            resident = ResidentConversation(association, contract, claim, process, generation)
+            await self._publish_resident(resident)
+            return self._view(resident, available)
+        finally:
+            self._finish_launch(launch_token)
 
     async def _publish_resident(self, resident: ResidentConversation) -> None:
         try:
             await self._insert_resident(resident)
-        except BaseException:
-            cleanup = asyncio.create_task(self._discard_unpublished_resident(resident))
+        except BaseException as exc:
+            daemon_exited = isinstance(exc, _DaemonGenerationExited)
+            cleanup = self._track_inflight(
+                asyncio.create_task(
+                    self._discard_unpublished_resident(resident, send_close=not daemon_exited)
+                )
+            )
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await asyncio.shield(cleanup)
             raise
 
     async def _insert_resident(self, resident: ResidentConversation) -> None:
         async with self._admission_lock:
+            launch = getattr(resident.process, "launch", None)
+            if getattr(launch, "schema_version", 1) == 2:
+                gen_id = getattr(launch, "daemon_generation_id", None)
+                daemon_dead = gen_id in self._exited_daemon_generations or (
+                    self._daemon_manager is not None
+                    and hasattr(self._daemon_manager, "is_generation_id_live")
+                    and not self._daemon_manager.is_generation_id_live(resident.contract.runtime_id, gen_id)
+                )
+                if daemon_dead:
+                    raise _DaemonGenerationExited("private daemon generation exited before publication")
+            if self._shutting_down:
+                raise _ManagerShuttingDown("chat service is shutting down")
             self._resident[resident.association.conversation_id] = resident
             resident.transport_watch = asyncio.create_task(self._watch_transport_failure(resident))
 
-    async def _discard_unpublished_resident(self, resident: ResidentConversation) -> None:
+    async def _discard_unpublished_resident(
+        self,
+        resident: ResidentConversation,
+        *,
+        send_close: bool = True,
+    ) -> None:
         async with self._admission_lock:
             current = self._resident.get(resident.association.conversation_id)
             if current is resident:
                 self._resident.pop(resident.association.conversation_id)
         await self._stop_transport_watch(resident)
-        await resident.process.retire(send_close=True)
+        await resident.process.retire(send_close=send_close)
 
     async def _watch_transport_failure(self, resident: ResidentConversation) -> None:
         try:
@@ -368,6 +501,11 @@ class AcpConversationManager:
         with contextlib.suppress(asyncio.CancelledError, Exception):
             await watch
 
+    def _track_inflight(self, task: asyncio.Task[Any]) -> asyncio.Task[Any]:
+        self._inflight_retirements.add(task)
+        task.add_done_callback(self._inflight_retirements.discard)
+        return task
+
     async def _launch_process(
         self,
         prepared: PreparedAcpProcessLaunch,
@@ -388,7 +526,7 @@ class AcpConversationManager:
             )
             return process
         except BaseException:
-            cleanup = asyncio.create_task(process.retire(send_close=False))
+            cleanup = self._track_inflight(asyncio.create_task(process.retire(send_close=False)))
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await asyncio.shield(cleanup)
             raise
@@ -586,9 +724,44 @@ class AcpConversationManager:
         await self._stop_transport_watch(resident)
         return resident
 
+    async def _stop_and_retire(
+        self,
+        resident: ResidentConversation,
+        *,
+        release_claim: bool = True,
+    ) -> CloseResult:
+        await self._stop_transport_watch(resident)
+        return await self._retire_detached_once(resident, release_claim=release_claim)
+
+    async def _stop_and_retire_direct(
+        self,
+        resident: ResidentConversation,
+        *,
+        send_close: bool,
+    ) -> None:
+        await self._stop_transport_watch(resident)
+        await resident.process.retire(send_close=send_close)
+
+    async def _stop_and_delete_live_resident(self, resident: ResidentConversation) -> DeleteResult:
+        await self._stop_transport_watch(resident)
+        return await self._delete_live_resident(resident)
+
     async def close(self, conversation_id: str) -> CloseResult:
-        resident = await self.detach_resident_for_retirement(conversation_id)
-        return await self._retire_detached(resident)
+        async with self._admission_lock:
+            resident = self._resident.pop(conversation_id, None)
+            if resident is None:
+                raise ConversationNotOpen(conversation_id)
+            if resident.retirement_task is None:
+                resident.retirement_task = self._track_inflight(
+                    asyncio.create_task(self._stop_and_retire(resident, release_claim=True))
+                )
+            task = resident.retirement_task
+        result = await asyncio.shield(task)
+        if getattr(getattr(resident.process, "launch", None), "schema_version", 1) == 2 and (
+            not result.child_exit_observed or not getattr(result, "worker_exit_confirmed", False)
+        ):
+            raise SessionRecoveryRequired()
+        return result
 
     async def _retire_detached(
         self,
@@ -597,8 +770,10 @@ class AcpConversationManager:
         release_claim: bool = True,
     ) -> CloseResult:
         if resident.retirement_task is None:
-            resident.retirement_task = asyncio.create_task(
-                self._retire_detached_once(resident, release_claim=release_claim)
+            resident.retirement_task = self._track_inflight(
+                asyncio.create_task(
+                    self._retire_detached_once(resident, release_claim=release_claim)
+                )
             )
         return await asyncio.shield(resident.retirement_task)
 
@@ -622,7 +797,11 @@ class AcpConversationManager:
                     send_close=False,
                     release_claim=release_claim,
                 )
-                return CloseResult("interrupted", result.child_exit_observed)
+                return CloseResult(
+                    "interrupted",
+                    result.child_exit_observed,
+                    getattr(result, "worker_exit_confirmed", result.child_exit_observed),
+                )
             except Exception:
                 allow_session_close = False
             else:
@@ -631,7 +810,36 @@ class AcpConversationManager:
             send_close=allow_session_close,
             release_claim=release_claim,
         )
-        return CloseResult("clean" if result.clean else "unclean", result.child_exit_observed)
+        return CloseResult(
+            "clean" if result.clean else "unclean",
+            result.child_exit_observed,
+            getattr(result, "worker_exit_confirmed", result.child_exit_observed),
+        )
+
+    async def _handle_daemon_exit(self, generation: PrimeDaemonGeneration) -> None:
+        tasks: list[asyncio.Task[CloseResult]] = []
+        async with self._admission_lock:
+            self._exited_daemon_generations.add(generation.generation_id)
+            affected = [
+                (cid, resident)
+                for cid, resident in self._resident.items()
+                if getattr(getattr(resident.process, "launch", None), "daemon_generation_id", None)
+                == generation.generation_id
+            ]
+            for cid, resident in affected:
+                self._resident.pop(cid, None)
+                resident.process.transport_failure.set()
+                if resident.active_prompt is not None:
+                    resident.active_prompt.request_cancel("daemon_exited")
+                if resident.retirement_task is None:
+                    resident.retirement_task = self._track_inflight(
+                        asyncio.create_task(self._stop_and_retire(resident, release_claim=False))
+                    )
+                tasks.append(resident.retirement_task)
+        await asyncio.gather(
+            *(asyncio.shield(task) for task in tasks),
+            return_exceptions=True,
+        )
 
     async def _retire_if_current(self, resident: ResidentConversation, *, send_close: bool) -> None:
         async with self._admission_lock:
@@ -639,17 +847,23 @@ class AcpConversationManager:
             if current is not resident:
                 return
             self._resident.pop(resident.association.conversation_id)
-        await self._stop_transport_watch(resident)
-        await resident.process.retire(send_close=send_close)
+            task = self._track_inflight(
+                asyncio.create_task(self._stop_and_retire_direct(resident, send_close=send_close))
+            )
+        await asyncio.shield(task)
 
     async def delete(self, conversation_id: str) -> DeleteResult:
+        deletion_task: asyncio.Task[DeleteResult] | None = None
         async with self._admission_lock:
-            live = conversation_id in self._resident
-        if live:
-            resident = await self.detach_resident_for_retirement(conversation_id)
-            if resident.deletion_task is None:
-                resident.deletion_task = asyncio.create_task(self._delete_live_resident(resident))
-            return await asyncio.shield(resident.deletion_task)
+            resident = self._resident.pop(conversation_id, None)
+            if resident is not None:
+                if resident.deletion_task is None:
+                    resident.deletion_task = self._track_inflight(
+                        asyncio.create_task(self._stop_and_delete_live_resident(resident))
+                    )
+                deletion_task = resident.deletion_task
+        if deletion_task is not None:
+            return await asyncio.shield(deletion_task)
         else:
             session_path = self.store.locate_session(conversation_id)
             claim = OpenClaim.acquire(self.store.paths.claims_root, session_path)
@@ -672,7 +886,7 @@ class AcpConversationManager:
 
     async def _delete_live_resident(self, resident: ResidentConversation) -> DeleteResult:
         close_result = await self._retire_detached(resident, release_claim=False)
-        if not close_result.child_exit_observed:
+        if not close_result.child_exit_observed or not getattr(close_result, "worker_exit_confirmed", False):
             raise SessionRecoveryRequired()
         return self._delete_owned_association(
             resident.association,
@@ -715,19 +929,37 @@ class AcpConversationManager:
             return False
 
     async def shutdown(self) -> tuple[CloseResult, ...]:
+        self._shutting_down = True
+        tasks: list[asyncio.Task[CloseResult]] = []
+        detached: tuple[ResidentConversation, ...]
         async with self._admission_lock:
+            self._shutting_down = True
             detached = tuple(self._resident.values())
             self._resident.clear()
-        for resident in detached:
-            await self._stop_transport_watch(resident)
+            for resident in detached:
+                if resident.retirement_task is None:
+                    resident.retirement_task = self._track_inflight(
+                        asyncio.create_task(self._stop_and_retire(resident, release_claim=True))
+                    )
+                tasks.append(resident.retirement_task)
         outcomes = await asyncio.gather(
-            *(self._retire_detached(resident) for resident in detached),
+            *(asyncio.shield(task) for task in tasks),
             return_exceptions=True,
         )
+        while self._inflight_launches or self._inflight_retirements:
+            pending = (*tuple(self._inflight_launches), *tuple(self._inflight_retirements))
+            await asyncio.gather(*pending, return_exceptions=True)
+        await drain_pending_job_spawns()
+        if self._daemon_manager is not None:
+            await self._daemon_manager.shutdown()
         return tuple(
             outcome
             if isinstance(outcome, CloseResult)
-            else CloseResult("unclean", bool(getattr(resident.process, "child_exit_observed", False)))
+            else CloseResult(
+                "unclean",
+                bool(getattr(resident.process, "child_exit_observed", False)),
+                bool(getattr(resident.process, "worker_exit_confirmed", False)),
+            )
             for resident, outcome in zip(detached, outcomes, strict=True)
         )
 

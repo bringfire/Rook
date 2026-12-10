@@ -244,6 +244,8 @@ namespace Rook.Tests.UI.Chat
                 ensureUnderGate);
             Assert.Contains("StartProcess(manifest);", ensureUnderGate);
             Assert.Contains("FileName = manifest.PythonPath", startProcess);
+            Assert.Contains("--rhino-process-start-utc", startProcess);
+            Assert.Contains("ToFileTimeUtc()", startProcess);
             Assert.Contains("ShouldStartChatService(", startProcess);
             Assert.DoesNotContain("DiscoverPython()", startProcess);
             Assert.DoesNotContain("DiscoverManagedVenvPython()", startProcess);

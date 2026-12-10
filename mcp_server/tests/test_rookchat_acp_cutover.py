@@ -148,6 +148,18 @@ FORBIDDEN_TEXT_CASES = (
         for symbol in ("psutil.process_iter", "CreateToolhelp32Snapshot", "kill-by-name")
     ),
     (
+        "csharp-daemon-flag",
+        "src/Rook/UI/Chat/Legacy.cs",
+        'const string Arg = "--daemon-socket";\n',
+        "daemon_topology",
+    ),
+    (
+        "csharp-daemon-socket",
+        "src/Rook/UI/Chat/Legacy.cs",
+        'const string Field = "daemonSocket";\n',
+        "daemon_topology",
+    ),
+    (
         "csharp-acp-pascal",
         "src/Rook/UI/Chat/Legacy.cs",
         "using AgentClientProtocol;\n",
@@ -283,6 +295,22 @@ def test_cutover_scanner_preserves_non_chat_provider_consumers(tmp_path: Path) -
         "mcp_server/src/rook/learning/agent.py",
         "CLAUDE = 'claude'\nLITELLM = 'litellm'\nDSPY = 'dspy'\nCHIRP = 'chirp'\n",
     )
+
+    assert module.scan(tmp_path) == []
+
+
+def test_cutover_scanner_allows_v2_prime_daemon_socket_flag(tmp_path: Path) -> None:
+    module = load_verifier()
+    for relative in (
+        "mcp_server/src/rook/agent/chat/prime_runtime.py",
+        "mcp_server/src/rook/agent/chat/prime_daemon.py",
+        "mcp_server/src/rook/agent/chat/acp_conversation.py",
+    ):
+        write(
+            tmp_path,
+            relative,
+            'argv = ["prime-agent.exe", "--mode", "daemon", "--daemon-socket", str(daemon_socket)]\n',
+        )
 
     assert module.scan(tmp_path) == []
 

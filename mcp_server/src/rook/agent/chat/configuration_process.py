@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import subprocess
 from dataclasses import dataclass
@@ -11,6 +12,9 @@ from pathlib import Path
 from . import configuration_protocol as wire
 from .configuration_storage import ConfigurationStorageRefused, admit_configuration_storage
 from .prime_runtime import PrimeRuntimeContract, build_configuration_argv, build_configuration_env
+from .win32_job_launcher import spawn_job_scoped_process_async
+
+_DEFAULT_CREATE_SUBPROCESS_EXEC = asyncio.create_subprocess_exec
 
 OPERATION_SECONDS = {operation: (20.0 if operation in wire.READ_OPERATIONS else 600.0 if operation == "oauth.connect" else 30.0)
                      for operation in wire.OPERATIONS}
@@ -55,6 +59,7 @@ class PrimeConfigurationOperation:
         self._spawn: asyncio.Task | None = None
         self._tasks: list[asyncio.Task] = []
         self._deadline = 0.0
+        self._finished = False
 
     @property
     def cleanup_deadline(self) -> float | None:
@@ -175,10 +180,22 @@ class PrimeConfigurationOperation:
             self._stop("stderr_failed", trusted=False)
 
     def _adopt_spawn(self, task: asyncio.Task) -> None:
+        if task.cancelled():
+            self._stop("spawn_failed", trusted=False)
+            return
         try:
-            self.process = task.result()
+            proc = task.result()
         except BaseException:
             self._stop("spawn_failed", trusted=False)
+            return
+        if self._finished:
+            with contextlib.suppress(Exception):
+                proc.terminate()
+            if hasattr(proc, "close"):
+                with contextlib.suppress(Exception):
+                    proc.close()
+            return
+        self.process = proc
 
     async def run(self, emit) -> ConfigurationSettlement:
         wire.require(not self._running)
@@ -189,11 +206,20 @@ class PrimeConfigurationOperation:
             if self._cancelled:
                 raise wire.ConfigurationError("cancelled")
             admit_configuration_storage(Path(self.environment["PRIME_AGENT_CODING_AGENT_DIR"]))
-            flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
-            self._spawn = asyncio.create_task(asyncio.create_subprocess_exec(
-                *self.argv, cwd=self.cwd, env=self.environment, stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, **flags,
-            ))
+            if os.name == "nt" and asyncio.create_subprocess_exec is _DEFAULT_CREATE_SUBPROCESS_EXEC:
+                self._spawn = asyncio.create_task(spawn_job_scoped_process_async(
+                    self.argv,
+                    cwd=self.cwd,
+                    env=self.environment,
+                    capture_stdio=True,
+                    loop=loop,
+                ))
+            else:
+                flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+                self._spawn = asyncio.create_task(asyncio.create_subprocess_exec(
+                    *self.argv, cwd=self.cwd, env=self.environment, stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, **flags,
+                ))
             self._spawn.add_done_callback(self._adopt_spawn)
             async with asyncio.timeout_at(self._deadline):
                 interrupted = asyncio.create_task(self._interrupt.wait())
@@ -272,6 +298,11 @@ class PrimeConfigurationOperation:
                     self.process.stdin.close()
                 except Exception:
                     self._stop("cleanup_failed", trusted=False)
+            if hasattr(self.process, "close"):
+                try:
+                    self.process.close()
+                except Exception:
+                    self._stop("cleanup_failed", trusted=False)
         self.begin.input.clear()
         self._pending = None
         settled = (self._spawn is None or self._spawn.done()) and all(task.done() for task in self._tasks)
@@ -290,4 +321,5 @@ class PrimeConfigurationOperation:
             self._stop("child_exit_failed")
         if self.result is None and self.failure_code is None:
             self._stop("missing_result", trusted=False)
+        self._finished = True
         return ConfigurationSettlement(self.result, code, "exited" if settled else "unconfirmed", self.failure_code)

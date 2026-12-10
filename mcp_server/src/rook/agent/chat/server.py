@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import json
 import logging
 import os
@@ -392,6 +393,8 @@ def _ndjson(payload: dict[str, object]) -> bytes:
 
 
 async def handle_health(request: web.Request) -> web.Response:
+    configuration = request.app[CONFIGURATION_KEY]
+    configuration_available = bool(configuration and await asyncio.to_thread(configuration.available))
     return web.json_response(
         {
             "service": {
@@ -404,7 +407,7 @@ async def handle_health(request: web.Request) -> web.Response:
                 "rhinoProcessId": request.app[_RHINO_PROCESS_ID_KEY],
             },
             "runtime": {"available": request.app[_RUNTIME_AVAILABLE_KEY]},
-            "configurationAvailable": bool(request.app[CONFIGURATION_KEY] and request.app[CONFIGURATION_KEY].available()),
+            "configurationAvailable": configuration_available,
             "authentication": {"owner": "Prime", "disclosure": "Prime-managed"},
         }
     )
@@ -736,8 +739,17 @@ async def start_chat_server(
     if manager is None:
         from .service_main import build_acp_manager, build_configuration_service
 
-        manager, runtime_available = build_acp_manager(prime_base_environment or {})
-        configuration = build_configuration_service(prime_base_environment or {})
+        manager, runtime_available = build_acp_manager(
+            prime_base_environment or {},
+            rhino_process_id=rhino_process_id,
+        )
+        cfg_kwargs = (
+            {"catalog": manager._runtime_catalog}
+            if "catalog" in inspect.signature(build_configuration_service).parameters
+            and getattr(manager, "_runtime_catalog", None) is not None
+            else {}
+        )
+        configuration = build_configuration_service(prime_base_environment or {}, **cfg_kwargs)
     else:
         runtime_available = True
         configuration = None

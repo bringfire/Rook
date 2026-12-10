@@ -1412,10 +1412,11 @@ namespace Rook.UI.Chat
 
             try
             {
+                var rhinoStartUtc = Process.GetCurrentProcess().StartTime.ToFileTimeUtc();
                 var psi = new ProcessStartInfo
                 {
                     FileName = manifest.PythonPath,
-                    Arguments = $"-m {manifest.Module} --port 0 --owner {manifest.Owner} --rhino-process-id {CurrentRhinoProcessId}",
+                    Arguments = $"-m {manifest.Module} --port 0 --owner {manifest.Owner} --rhino-process-id {CurrentRhinoProcessId} --rhino-process-start-utc {rhinoStartUtc}",
                     WorkingDirectory = manifest.WorkingDirectory,
                     UseShellExecute = true,
                     WindowStyle = ProcessWindowStyle.Hidden,
