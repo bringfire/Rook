@@ -68,6 +68,21 @@ namespace Rook.Handlers
             [In] double[] target);
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int SetViewportNoHistoryWithSnapshotDelegate(
+            ulong snapshotHandle,
+            uint docSerial,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string? viewportIdUtf8,
+            int projectionKind,
+            [In] double[] location,
+            [In] double[] direction,
+            [In] double[] up,
+            [In] double[] frustum,
+            double axialTargetDistance,
+            double lensMm,
+            int hasTarget,
+            [In] double[] target);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate ulong PushViewportSnapshotNoHistoryDelegate(
             uint docSerial,
             [MarshalAs(UnmanagedType.LPUTF8Str)] string? viewportIdUtf8);
@@ -77,6 +92,7 @@ namespace Rook.Handlers
 
         private static readonly object NativeSync = new();
         private static SetViewportNoHistoryDelegate? _cachedSetViewportNoHistory;
+        private static SetViewportNoHistoryWithSnapshotDelegate? _cachedSetViewportNoHistoryWithSnapshot;
         private static PushViewportSnapshotNoHistoryDelegate? _cachedPushSnapshot;
         private static PopViewportSnapshotNoHistoryDelegate? _cachedPopSnapshot;
 
@@ -447,49 +463,33 @@ namespace Rook.Handlers
             if (fn == null)
                 return false;
 
-            int projKind = vpInfo.IsTwoPointPerspectiveProjection
-                ? 1
-                : (vpInfo.IsParallelProjection ? 2 : 0);
-            var loc = vpInfo.CameraLocation;
-            var dir = vpInfo.CameraDirection;
-            var up = vpInfo.CameraUp;
-            dir.Unitize();
-            up.Unitize();
-
-            double lens = IsFinite(vpInfo.Camera35mmLensLength) && vpInfo.Camera35mmLensLength > 0.0
-                ? vpInfo.Camera35mmLensLength
-                : 50.0;
-            double axialDist = target.HasValue
-                ? Vector3d.Multiply(target.Value - loc, dir)
-                : 0.0;
-            if (!IsFinite(axialDist) || axialDist <= 1e-6)
-                axialDist = Math.Max(1e-3, 0.5 * (vpInfo.FrustumNear + vpInfo.FrustumFar));
-
-            var targetArr = target.HasValue
-                ? new[] { target.Value.X, target.Value.Y, target.Value.Z }
-                : new[] { 0.0, 0.0, 0.0 };
+            if (!PrepareNativeViewportArgs(
+                    vpInfo, target,
+                    out var projKind, out var locArr, out var dirArr, out var upArr,
+                    out var frustumArr, out var axialDist, out var lens, out var targetArr))
+            {
+                error = "Failed preparing camera projection arguments.";
+                return false;
+            }
 
             int rc = fn(
                 docSerial,
                 viewportId,
                 projKind,
-                new[] { loc.X, loc.Y, loc.Z },
-                new[] { dir.X, dir.Y, dir.Z },
-                new[] { up.X, up.Y, up.Z },
-                new[]
-                {
-                    vpInfo.FrustumLeft,
-                    vpInfo.FrustumRight,
-                    vpInfo.FrustumBottom,
-                    vpInfo.FrustumTop,
-                    vpInfo.FrustumNear,
-                    vpInfo.FrustumFar,
-                },
+                locArr,
+                dirArr,
+                upArr,
+                frustumArr,
                 axialDist,
                 lens,
                 target.HasValue ? 1 : 0,
                 targetArr);
 
+            if (rc == -2)
+            {
+                error = "Target viewport or layout detail projection/camera is locked.";
+                return false;
+            }
             if (rc != 1)
             {
                 error = "RookNative_SetViewportNoHistory failed applying camera projection without history.";
@@ -498,19 +498,128 @@ namespace Rook.Handlers
             return true;
         }
 
+        internal static bool TrySetViewportNoHistoryWithSnapshot(
+            ulong snapshotHandle,
+            uint docSerial,
+            string? viewportId,
+            ViewportInfo vpInfo,
+            Point3d? target,
+            out string? error)
+        {
+            error = null;
+            if (snapshotHandle == 0)
+            {
+                error = "Snapshot handle must be non-zero for temporary live viewport mutation.";
+                return false;
+            }
+
+            var fn = ResolveNativeSetterWithSnapshot(out error);
+            if (fn == null)
+                return false;
+
+            if (!PrepareNativeViewportArgs(
+                    vpInfo, target,
+                    out var projKind, out var locArr, out var dirArr, out var upArr,
+                    out var frustumArr, out var axialDist, out var lens, out var targetArr))
+            {
+                error = "Failed preparing camera projection arguments.";
+                return false;
+            }
+
+            int rc = fn(
+                snapshotHandle,
+                docSerial,
+                viewportId,
+                projKind,
+                locArr,
+                dirArr,
+                upArr,
+                frustumArr,
+                axialDist,
+                lens,
+                target.HasValue ? 1 : 0,
+                targetArr);
+
+            if (rc != 1)
+            {
+                error = "RookNative_SetViewportNoHistoryWithSnapshot failed applying camera projection without history.";
+                return false;
+            }
+            return true;
+        }
+
+        private static bool PrepareNativeViewportArgs(
+            ViewportInfo vpInfo,
+            Point3d? target,
+            out int projKind,
+            out double[] locArr,
+            out double[] dirArr,
+            out double[] upArr,
+            out double[] frustumArr,
+            out double axialDist,
+            out double lens,
+            out double[] targetArr)
+        {
+            projKind = vpInfo.IsTwoPointPerspectiveProjection
+                ? 1
+                : (vpInfo.IsParallelProjection ? 2 : 0);
+            var loc = vpInfo.CameraLocation;
+            var dir = vpInfo.CameraDirection;
+            var up = vpInfo.CameraUp;
+            dir.Unitize();
+            up.Unitize();
+
+            lens = IsFinite(vpInfo.Camera35mmLensLength) && vpInfo.Camera35mmLensLength > 0.0
+                ? vpInfo.Camera35mmLensLength
+                : 50.0;
+            axialDist = target.HasValue
+                ? Vector3d.Multiply(target.Value - loc, dir)
+                : 0.0;
+            if (!IsFinite(axialDist) || axialDist <= 1e-6)
+                axialDist = Math.Max(1e-3, 0.5 * (vpInfo.FrustumNear + vpInfo.FrustumFar));
+
+            locArr = new[] { loc.X, loc.Y, loc.Z };
+            dirArr = new[] { dir.X, dir.Y, dir.Z };
+            upArr = new[] { up.X, up.Y, up.Z };
+            frustumArr = new[]
+            {
+                vpInfo.FrustumLeft,
+                vpInfo.FrustumRight,
+                vpInfo.FrustumBottom,
+                vpInfo.FrustumTop,
+                vpInfo.FrustumNear,
+                vpInfo.FrustumFar,
+            };
+            targetArr = target.HasValue
+                ? new[] { target.Value.X, target.Value.Y, target.Value.Z }
+                : new[] { 0.0, 0.0, 0.0 };
+            return true;
+        }
+
         internal static bool TryResolveTargetViewport(
             RhinoDoc doc,
             string? viewId,
             out Rhino.Display.RhinoView? view,
             out Rhino.Display.RhinoViewport? viewport)
+            => TryResolveTargetViewport(doc, viewId, out view, out viewport, out _);
+
+        internal static bool TryResolveTargetViewport(
+            RhinoDoc doc,
+            string? viewId,
+            out Rhino.Display.RhinoView? view,
+            out Rhino.Display.RhinoViewport? viewport,
+            out Rhino.DocObjects.DetailViewObject? detailObject)
         {
             view = null;
             viewport = null;
+            detailObject = null;
 
             if (string.IsNullOrWhiteSpace(viewId))
             {
                 view = doc.Views.ActiveView;
                 viewport = view?.ActiveViewport;
+                if (view is Rhino.Display.RhinoPageView activePage && !activePage.PageIsActive)
+                    detailObject = activePage.ActiveDetail;
                 return view != null && viewport != null;
             }
 
@@ -523,6 +632,8 @@ namespace Rook.Handlers
                     {
                         view = v;
                         viewport = v.ActiveViewport;
+                        if (v is Rhino.Display.RhinoPageView page && !page.PageIsActive)
+                            detailObject = page.ActiveDetail;
                         return true;
                     }
                 }
@@ -533,12 +644,6 @@ namespace Rook.Handlers
                 foreach (var v in doc.Views)
                 {
                     if (v == null) continue;
-                    if (v.ActiveViewport.Id == vpGuid || v.MainViewport.Id == vpGuid)
-                    {
-                        view = v;
-                        viewport = v.ActiveViewport.Id == vpGuid ? v.ActiveViewport : v.MainViewport;
-                        return true;
-                    }
 
                     if (v is Rhino.Display.RhinoPageView page)
                     {
@@ -547,14 +652,30 @@ namespace Rook.Handlers
                         {
                             foreach (var detail in details)
                             {
-                                if (detail?.Viewport != null && detail.Viewport.Id == vpGuid)
+                                if (detail?.Viewport != null && (detail.Viewport.Id == vpGuid || detail.Id == vpGuid))
                                 {
                                     view = page;
                                     viewport = detail.Viewport;
+                                    detailObject = detail;
                                     return true;
                                 }
                             }
                         }
+
+                        if (page.MainViewport.Id == vpGuid)
+                        {
+                            view = page;
+                            viewport = page.MainViewport;
+                            detailObject = null;
+                            return true;
+                        }
+                    }
+                    else if (v.ActiveViewport.Id == vpGuid || v.MainViewport.Id == vpGuid)
+                    {
+                        view = v;
+                        viewport = v.ActiveViewport.Id == vpGuid ? v.ActiveViewport : v.MainViewport;
+                        detailObject = null;
+                        return true;
                     }
                 }
             }
@@ -666,6 +787,34 @@ namespace Rook.Handlers
 
                 _cachedSetViewportNoHistory = Marshal.GetDelegateForFunctionPointer<SetViewportNoHistoryDelegate>(proc);
                 return _cachedSetViewportNoHistory;
+            }
+        }
+
+        private static SetViewportNoHistoryWithSnapshotDelegate? ResolveNativeSetterWithSnapshot(out string? error)
+        {
+            error = null;
+            lock (NativeSync)
+            {
+                if (_cachedSetViewportNoHistoryWithSnapshot != null)
+                    return _cachedSetViewportNoHistoryWithSnapshot;
+
+                const uint GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT = 0x00000002;
+                if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, "RookNative.rhp", out var module)
+                    || module == IntPtr.Zero)
+                {
+                    error = "RookNative.rhp is not loaded in this process.";
+                    return null;
+                }
+
+                var proc = GetProcAddress(module, "RookNative_SetViewportNoHistoryWithSnapshot");
+                if (proc == IntPtr.Zero)
+                {
+                    error = "RookNative_SetViewportNoHistoryWithSnapshot export is missing from loaded RookNative.rhp.";
+                    return null;
+                }
+
+                _cachedSetViewportNoHistoryWithSnapshot = Marshal.GetDelegateForFunctionPointer<SetViewportNoHistoryWithSnapshotDelegate>(proc);
+                return _cachedSetViewportNoHistoryWithSnapshot;
             }
         }
     }

@@ -88,7 +88,12 @@ namespace Rook.Handlers
                 return new ApiResponse { Success = false, Data = "No active document." };
             }
 
-            if (!CameraOverrideHelper.TryResolveTargetViewport(doc, request.ViewId, out var view, out var targetViewport)
+            if (!CameraOverrideHelper.TryResolveTargetViewport(
+                    doc,
+                    request.ViewId,
+                    out var view,
+                    out var targetViewport,
+                    out var targetDetail)
                 || view == null || targetViewport == null)
             {
                 if (!string.IsNullOrEmpty(request.ViewId))
@@ -109,6 +114,11 @@ namespace Rook.Handlers
             var savedCPlane = targetViewport.GetConstructionPlane();
             var savedViewName = targetViewport.Name;
             var savedDisplayMode = targetViewport.DisplayMode;
+            bool savedLockedProjection = targetViewport.LockedProjection;
+            var targetPageView = view as RhinoPageView;
+            bool savedPageWasActive = targetPageView?.PageIsActive ?? false;
+            Guid savedActiveDetailId = targetPageView?.ActiveDetailId ?? Guid.Empty;
+            bool activeDetailChanged = false;
 
             string resolvedViewName = targetViewport.Name;
             string resolvedDisplayMode =
@@ -120,6 +130,67 @@ namespace Rook.Handlers
             string captureBackend = "tier3";
             bool liveViewportMutated = false;
             ulong nativeSnapshotHandle = 0;
+
+            bool EnsurePinnedPageFocus(out string? focusErr)
+            {
+                focusErr = null;
+                if (targetPageView == null)
+                    return true;
+
+                if (targetDetail != null)
+                {
+                    if (targetPageView.ActiveDetailId != targetDetail.Id)
+                    {
+                        if (!targetPageView.SetActiveDetail(targetDetail.Id))
+                        {
+                            focusErr = "Failed activating pinned layout detail viewport.";
+                            return false;
+                        }
+                        activeDetailChanged = true;
+                    }
+                }
+                else if (!targetPageView.PageIsActive)
+                {
+                    targetPageView.SetPageAsActive();
+                    activeDetailChanged = true;
+                }
+                return true;
+            }
+
+            Bitmap? CaptureTargetBitmap(Size size, out string backend)
+            {
+                if (targetDetail != null)
+                {
+                    backend = "draw_to_bitmap_detail";
+                    Bitmap? detailBmp;
+                    Interlocked.Increment(ref ActiveCaptureCount);
+                    try
+                    {
+                        detailBmp = DisplayPipeline.DrawToBitmap(targetViewport, size.Width, size.Height);
+                    }
+                    finally
+                    {
+                        Interlocked.Decrement(ref ActiveCaptureCount);
+                    }
+                    if (detailBmp == null || detailBmp.Width != size.Width || detailBmp.Height != size.Height)
+                    {
+                        detailBmp?.Dispose();
+                        return null;
+                    }
+                    return detailBmp;
+                }
+
+                backend = "tier3";
+                Interlocked.Increment(ref ActiveCaptureCount);
+                try
+                {
+                    return view.CaptureToBitmap(size);
+                }
+                finally
+                {
+                    Interlocked.Decrement(ref ActiveCaptureCount);
+                }
+            }
 
             try
             {
@@ -229,7 +300,8 @@ namespace Rook.Handlers
                             };
                         }
 
-                        if (!CameraOverrideHelper.TrySetViewportNoHistory(
+                        if (!CameraOverrideHelper.TrySetViewportNoHistoryWithSnapshot(
+                                nativeSnapshotHandle,
                                 doc.RuntimeSerialNumber,
                                 targetViewportIdStr,
                                 vpInfo,
@@ -248,8 +320,15 @@ namespace Rook.Handlers
                         if (targetMode != null && targetViewport.DisplayMode?.Id != targetMode.Id)
                             targetViewport.DisplayMode = targetMode;
 
-                        if (view is RhinoPageView pageView && !ReferenceEquals(targetViewport, pageView.MainViewport))
-                            pageView.SetActiveDetail(targetViewport.Id);
+                        if (!EnsurePinnedPageFocus(out var focusErr))
+                        {
+                            return new ApiResponse
+                            {
+                                Success = false,
+                                HttpStatus = 422,
+                                Data = focusErr ?? "Failed activating pinned layout detail.",
+                            };
+                        }
 
                         view.Redraw();
 
@@ -262,16 +341,16 @@ namespace Rook.Handlers
                         clipFar = actualLiveInfo.FrustumFar;
                         resolvedDisplayMode = targetViewport.DisplayMode?.EnglishName ?? resolvedDisplayMode;
 
-                        Interlocked.Increment(ref ActiveCaptureCount);
-                        try
+                        bitmap = CaptureTargetBitmap(captureSize, out captureBackend);
+                        if (bitmap == null && targetDetail != null)
                         {
-                            bitmap = view.CaptureToBitmap(captureSize);
+                            return new ApiResponse
+                            {
+                                Success = false,
+                                HttpStatus = 422,
+                                Data = "Pinned layout detail viewport could not be rendered directly.",
+                            };
                         }
-                        finally
-                        {
-                            Interlocked.Decrement(ref ActiveCaptureCount);
-                        }
-                        captureBackend = "tier3";
                     }
                 }
                 else
@@ -283,14 +362,31 @@ namespace Rook.Handlers
 
                     if (needsLiveMutation)
                     {
-                        CameraOverrideHelper.TryPushViewportSnapshotNoHistory(
-                            doc.RuntimeSerialNumber,
-                            targetViewportIdStr,
-                            out nativeSnapshotHandle,
-                            out _);
+                        if (!CameraOverrideHelper.TryPushViewportSnapshotNoHistory(
+                                doc.RuntimeSerialNumber,
+                                targetViewportIdStr,
+                                out nativeSnapshotHandle,
+                                out var snapErr))
+                        {
+                            return new ApiResponse
+                            {
+                                Success = false,
+                                HttpStatus = 500,
+                                Data = snapErr ?? "Failed snapshotting live viewport before temporary mutation.",
+                            };
+                        }
+                        if (!EnsurePinnedPageFocus(out var focusErr))
+                        {
+                            return new ApiResponse
+                            {
+                                Success = false,
+                                HttpStatus = 422,
+                                Data = focusErr ?? "Failed activating pinned layout detail.",
+                            };
+                        }
                         liveViewportMutated = true;
 
-                        var resolvedView = ApplyViewName(doc, view, request.ViewName);
+                        var resolvedView = ApplyViewName(doc, view, targetViewport, request.ViewName);
                         if (!string.IsNullOrEmpty(resolvedView))
                             resolvedViewName = resolvedView!;
 
@@ -305,6 +401,11 @@ namespace Rook.Handlers
                             targetViewport.ZoomExtents();
                             view.Redraw();
                         }
+                    }
+                    else if (targetPageView != null && targetDetail == null && !targetPageView.PageIsActive)
+                    {
+                        EnsurePinnedPageFocus(out _);
+                        view.Redraw();
                     }
 
                     if (request.RaytracedConverge && runningRaytraced)
@@ -325,14 +426,15 @@ namespace Rook.Handlers
 
                     resolvedDisplayMode = targetViewport.DisplayMode?.EnglishName ?? resolvedDisplayMode;
 
-                    Interlocked.Increment(ref ActiveCaptureCount);
-                    try
+                    bitmap = CaptureTargetBitmap(captureSize, out captureBackend);
+                    if (bitmap == null && targetDetail != null)
                     {
-                        bitmap = view.CaptureToBitmap(captureSize);
-                    }
-                    finally
-                    {
-                        Interlocked.Decrement(ref ActiveCaptureCount);
+                        return new ApiResponse
+                        {
+                            Success = false,
+                            HttpStatus = 422,
+                            Data = "Pinned layout detail viewport could not be rendered directly.",
+                        };
                     }
                 }
 
@@ -394,15 +496,12 @@ namespace Rook.Handlers
                 {
                     try
                     {
-                        if (nativeSnapshotHandle == 0
-                            || !CameraOverrideHelper.TryPopViewportSnapshotNoHistory(nativeSnapshotHandle))
+                        bool popped = nativeSnapshotHandle != 0
+                            && CameraOverrideHelper.TryPopViewportSnapshotNoHistory(nativeSnapshotHandle);
+                        if (!popped)
                         {
-                            if (!CameraOverrideHelper.TrySetViewportNoHistory(
-                                    doc.RuntimeSerialNumber,
-                                    targetViewportIdStr,
-                                    savedProjection,
-                                    savedTarget,
-                                    out _))
+                            RhinoApp.WriteLine("Rook: Native viewport snapshot pop failed during Tier 3 restore.");
+                            if (!savedLockedProjection)
                             {
                                 targetViewport.SetViewProjection(savedProjection, false);
                                 targetViewport.SetCameraTarget(savedTarget, false);
@@ -441,11 +540,27 @@ namespace Rook.Handlers
                         }
                     }
                     catch { /* swallow */ }
-                    try { view.Redraw(); } catch { /* swallow */ }
                 }
                 else if (nativeSnapshotHandle != 0)
                 {
                     CameraOverrideHelper.TryPopViewportSnapshotNoHistory(nativeSnapshotHandle);
+                }
+
+                if (activeDetailChanged && targetPageView != null)
+                {
+                    try
+                    {
+                        if (savedPageWasActive)
+                            targetPageView.SetPageAsActive();
+                        else if (savedActiveDetailId != Guid.Empty)
+                            targetPageView.SetActiveDetail(savedActiveDetailId);
+                    }
+                    catch { /* swallow */ }
+                }
+
+                if (liveViewportMutated || activeDetailChanged)
+                {
+                    try { view.Redraw(); } catch { /* swallow */ }
                 }
             }
         }
@@ -655,27 +770,39 @@ namespace Rook.Handlers
             Rhino.Display.RhinoView view,
             string? requestedViewName,
             bool updateConstructionPlane = true)
+            => ApplyViewName(doc, view, view.ActiveViewport, requestedViewName, updateConstructionPlane);
+
+        internal static string? ApplyViewName(
+            RhinoDoc doc,
+            Rhino.Display.RhinoView view,
+            Rhino.Display.RhinoViewport targetViewport,
+            string? requestedViewName,
+            bool updateConstructionPlane = true)
         {
             if (string.IsNullOrWhiteSpace(requestedViewName))
-                return view.ActiveViewport.Name;
+                return targetViewport.Name;
 
             var viewName = requestedViewName!.Trim();
-            var currentName = view.ActiveViewport.Name;
+            var currentName = targetViewport.Name;
             if (!string.IsNullOrEmpty(currentName)
                 && string.Equals(currentName, viewName, StringComparison.OrdinalIgnoreCase))
             {
                 return currentName;
             }
-            if (TrySetStandardView(view, viewName, updateConstructionPlane)
-                || TryRestoreNamedView(doc, view, viewName, cameraOnly: !updateConstructionPlane))
+            if (TrySetStandardView(view, targetViewport, viewName, updateConstructionPlane)
+                || TryRestoreNamedView(doc, view, targetViewport, viewName, cameraOnly: !updateConstructionPlane))
             {
                 return viewName;
             }
-            return view.ActiveViewport.Name;
+            return targetViewport.Name;
         }
 
         private static bool TryRestoreNamedView(
-            RhinoDoc doc, Rhino.Display.RhinoView view, string viewName, bool cameraOnly = false)
+            RhinoDoc doc,
+            Rhino.Display.RhinoView view,
+            Rhino.Display.RhinoViewport targetViewport,
+            string viewName,
+            bool cameraOnly = false)
         {
             var namedViews = doc.NamedViews;
             for (int i = 0; i < namedViews.Count; i++)
@@ -685,12 +812,12 @@ namespace Rook.Handlers
                 {
                     if (cameraOnly && namedViews[i]?.Viewport is { } namedVp)
                     {
-                        view.ActiveViewport.SetViewProjection(namedVp, true);
-                        view.ActiveViewport.SetCameraLocations(namedVp.TargetPoint, namedVp.CameraLocation);
+                        targetViewport.SetViewProjection(namedVp, true);
+                        targetViewport.SetCameraLocations(namedVp.TargetPoint, namedVp.CameraLocation);
                     }
                     else
                     {
-                        namedViews.Restore(i, view.ActiveViewport);
+                        namedViews.Restore(i, targetViewport);
                     }
                     view.Redraw();
                     return true;
@@ -701,6 +828,7 @@ namespace Rook.Handlers
 
         private static bool TrySetStandardView(
             Rhino.Display.RhinoView view,
+            Rhino.Display.RhinoViewport targetViewport,
             string viewName,
             bool updateConstructionPlane = true)
         {
@@ -710,31 +838,31 @@ namespace Rook.Handlers
             switch (viewName.ToLowerInvariant())
             {
                 case "top":
-                    view.ActiveViewport.SetProjection(
+                    targetViewport.SetProjection(
                         DefinedViewportProjection.Top, null, updateConstructionPlane);
                     break;
                 case "bottom":
-                    view.ActiveViewport.SetProjection(
+                    targetViewport.SetProjection(
                         DefinedViewportProjection.Bottom, null, updateConstructionPlane);
                     break;
                 case "front":
-                    view.ActiveViewport.SetProjection(
+                    targetViewport.SetProjection(
                         DefinedViewportProjection.Front, null, updateConstructionPlane);
                     break;
                 case "back":
-                    view.ActiveViewport.SetProjection(
+                    targetViewport.SetProjection(
                         DefinedViewportProjection.Back, null, updateConstructionPlane);
                     break;
                 case "left":
-                    view.ActiveViewport.SetProjection(
+                    targetViewport.SetProjection(
                         DefinedViewportProjection.Left, null, updateConstructionPlane);
                     break;
                 case "right":
-                    view.ActiveViewport.SetProjection(
+                    targetViewport.SetProjection(
                         DefinedViewportProjection.Right, null, updateConstructionPlane);
                     break;
                 case "perspective":
-                    view.ActiveViewport.SetProjection(
+                    targetViewport.SetProjection(
                         DefinedViewportProjection.Perspective, null, updateConstructionPlane);
                     break;
                 default:

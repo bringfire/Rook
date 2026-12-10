@@ -129,7 +129,8 @@ namespace Rook.GhMedia.Imaging
                     var path = imagePaths[i];
                     if (!cellCache.TryGetValue(path, out var thumbCell))
                     {
-                        using var decoded = ImageCodecHelper.DecodeFileTo32bppArgbBitmap(path);
+                        using var decoded = ImageCodecHelper.DecodeScaledFileTo32bppArgbBitmap(
+                            path, Math.Max(layout.CellWidth, layout.CellHeight));
                         thumbCell = ScaleContainToCell(decoded, layout.CellWidth, layout.CellHeight);
                         cellCache[path] = thumbCell;
                     }

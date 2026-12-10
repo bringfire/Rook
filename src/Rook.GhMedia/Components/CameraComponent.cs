@@ -213,7 +213,34 @@ namespace Rook.GhMedia.Components
                 return;
             }
 
-            var viewId = view.RuntimeSerialNumber.ToString(CultureInfo.InvariantCulture);
+            var targetVp = view.ActiveViewport;
+            if (targetVp == null)
+            {
+                AddRuntimeMessage(GH_RuntimeMessageLevel.Warning, $"LiveDrive target viewport '{_pilotTargetView ?? "<active>"}' not found.");
+                return;
+            }
+
+            if (view is Rhino.Display.RhinoPageView pageView
+                && pageView.ActiveDetail is { } activeDetail
+                && (activeDetail.IsLocked || activeDetail.Viewport.LockedProjection))
+            {
+                AddRuntimeMessage(GH_RuntimeMessageLevel.Warning, "LiveDrive skipped: target layout detail is locked.");
+                return;
+            }
+
+            using (var targetInfo = new Rhino.DocObjects.ViewportInfo(targetVp))
+            {
+                if (targetVp.LockedProjection
+                    || targetInfo.IsCameraLocationLocked
+                    || targetInfo.IsCameraDirectionLocked
+                    || targetInfo.IsCameraUpLocked)
+                {
+                    AddRuntimeMessage(GH_RuntimeMessageLevel.Warning, "LiveDrive skipped: target viewport projection or camera is locked.");
+                    return;
+                }
+            }
+
+            var viewId = targetVp.Id.ToString("D");
             using (NativeViewportBridge.EnterLiveDriveWrite())
             {
                 if (!NativeViewportBridge.TryApplyCameraNoHistory(doc.RuntimeSerialNumber, viewId, _pilotCamera, out var err))
@@ -223,7 +250,7 @@ namespace Rook.GhMedia.Components
                 }
                 view.Redraw();
             }
-            NativeViewportBridge.NotifyLiveDriveSettled(doc.RuntimeSerialNumber, view.ActiveViewport.Id);
+            NativeViewportBridge.NotifyLiveDriveSettled(doc.RuntimeSerialNumber, targetVp.Id);
         }
 
         public override void DrawViewportWires(IGH_PreviewArgs args)

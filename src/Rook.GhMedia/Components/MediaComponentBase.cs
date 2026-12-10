@@ -638,6 +638,8 @@ namespace Rook.GhMedia.Components
                 return;
             }
 
+            var previewIdentity = $"{selected.RecipeHash}|{selected.ArtifactId:D}";
+
             if (!string.IsNullOrWhiteSpace(selected.PreviewImagePath))
             {
                 RuntimeState.EnsureThumbnailLoadedAsync(
@@ -647,7 +649,8 @@ namespace Rook.GhMedia.Components
                     {
                         if (!_disposed)
                             OnDisplayExpired(false);
-                    });
+                    },
+                    contentIdentity: previewIdentity);
                 return;
             }
 
@@ -684,7 +687,8 @@ namespace Rook.GhMedia.Components
                                 {
                                     if (!_disposed)
                                         OnDisplayExpired(false);
-                                });
+                                },
+                                contentIdentity: previewIdentity);
                         }
                         else
                         {

@@ -1597,36 +1597,149 @@ namespace Rook.Handlers
             }
 
             var viewName = GetStringArg(args, "view") ?? GetStringArg(args, "view_name");
-            // Match ViewportHandler.CaptureTier3: operate on ActiveView and apply viewName
-            // (already-in-view -> standard projection -> NamedView -> active fallback).
-            var view = doc.Views.ActiveView;
-            if (view == null)
+            var viewId = GetStringArg(args, "view_id");
+            if (!CameraOverrideHelper.TryResolveTargetViewport(
+                    doc,
+                    viewId,
+                    out var view,
+                    out var targetViewport,
+                    out var targetDetail)
+                || view == null || targetViewport == null)
             {
+                if (!string.IsNullOrWhiteSpace(viewId))
+                {
+                    return new ApiResponse
+                    {
+                        Success = false,
+                        HttpStatus = 400,
+                        Data = "Requested viewport or detail is no longer available.",
+                    };
+                }
                 return Fail("No active view available.");
             }
 
-            var savedProjection = new Rhino.DocObjects.ViewportInfo(view.ActiveViewport);
-            var savedTarget = view.ActiveViewport.CameraTarget;
-            var savedCPlane = view.ActiveViewport.GetConstructionPlane();
-            var savedViewName = view.ActiveViewport.Name;
+            var targetViewportIdStr = targetViewport.Id.ToString("D");
+            var targetPageView = view as Rhino.Display.RhinoPageView;
+            bool savedPageWasActive = targetPageView?.PageIsActive ?? false;
+            Guid savedActiveDetailId = targetPageView?.ActiveDetailId ?? Guid.Empty;
+            bool activeDetailChanged = false;
+            var savedViewName = targetViewport.Name;
+            ulong nativeSnapshotHandle = 0;
+            bool liveViewportMutated = false;
+
+            bool EnsurePinnedPageFocus(out string? focusErr)
+            {
+                focusErr = null;
+                if (targetPageView == null)
+                    return true;
+
+                if (targetDetail != null)
+                {
+                    if (targetPageView.ActiveDetailId != targetDetail.Id)
+                    {
+                        if (!targetPageView.SetActiveDetail(targetDetail.Id))
+                        {
+                            focusErr = "Failed activating pinned layout detail viewport.";
+                            return false;
+                        }
+                        activeDetailChanged = true;
+                    }
+                }
+                else if (!targetPageView.PageIsActive)
+                {
+                    targetPageView.SetPageAsActive();
+                    activeDetailChanged = true;
+                }
+                return true;
+            }
+
             DepthMapResult depth;
             try
             {
-                ViewportHandler.ApplyViewName(doc, view, viewName, updateConstructionPlane: false);
-                depth = DepthMapGenerator.GenerateDepthMap(view, maxEdge, targetSize);
+                bool viewNeedsChange = !string.IsNullOrWhiteSpace(viewName)
+                    && !string.Equals(targetViewport.Name, viewName!.Trim(), StringComparison.OrdinalIgnoreCase);
+
+                if (viewNeedsChange)
+                {
+                    if (!CameraOverrideHelper.TryPushViewportSnapshotNoHistory(
+                            doc.RuntimeSerialNumber,
+                            targetViewportIdStr,
+                            out nativeSnapshotHandle,
+                            out var snapErr))
+                    {
+                        return new ApiResponse
+                        {
+                            Success = false,
+                            HttpStatus = 500,
+                            Data = snapErr ?? "Failed snapshotting live viewport before depth capture.",
+                        };
+                    }
+                    if (!EnsurePinnedPageFocus(out var focusErr))
+                    {
+                        return new ApiResponse
+                        {
+                            Success = false,
+                            HttpStatus = 422,
+                            Data = focusErr ?? "Failed activating pinned layout detail.",
+                        };
+                    }
+                    liveViewportMutated = true;
+                    ViewportHandler.ApplyViewName(doc, view, targetViewport, viewName, updateConstructionPlane: false);
+                }
+                else if (targetPageView != null)
+                {
+                    if (!EnsurePinnedPageFocus(out var focusErr))
+                    {
+                        return new ApiResponse
+                        {
+                            Success = false,
+                            HttpStatus = 422,
+                            Data = focusErr ?? "Failed activating pinned layout detail.",
+                        };
+                    }
+                    view.Redraw();
+                }
+
+                depth = DepthMapGenerator.GenerateDepthMap(
+                    view,
+                    maxEdge,
+                    targetSize,
+                    targetViewport,
+                    isDetailViewport: targetDetail != null);
             }
             finally
             {
-                try
+                if (nativeSnapshotHandle != 0)
                 {
-                    view.ActiveViewport.SetViewProjection(savedProjection, false);
-                    view.ActiveViewport.SetCameraTarget(savedTarget, false);
-                    view.ActiveViewport.SetConstructionPlane(savedCPlane);
-                    if (!string.IsNullOrEmpty(savedViewName))
-                        view.ActiveViewport.Name = savedViewName;
-                    view.Redraw();
+                    try { CameraOverrideHelper.TryPopViewportSnapshotNoHistory(nativeSnapshotHandle); } catch { }
                 }
-                catch { }
+
+                if (liveViewportMutated)
+                {
+                    try
+                    {
+                        if (!string.IsNullOrEmpty(savedViewName) && targetViewport.Name != savedViewName)
+                            targetViewport.Name = savedViewName;
+                    }
+                    catch { }
+                }
+
+                if (activeDetailChanged && targetPageView != null)
+                {
+                    try
+                    {
+                        if (savedPageWasActive)
+                            targetPageView.SetPageAsActive();
+                        else if (savedActiveDetailId != Guid.Empty)
+                            targetPageView.SetActiveDetail(savedActiveDetailId);
+                    }
+                    catch { }
+                }
+
+                if (liveViewportMutated || activeDetailChanged)
+                {
+                    try { view.Redraw(); } catch { }
+                }
             }
 
             using var depthOwner = depth;
@@ -1650,6 +1763,7 @@ namespace Rook.Handlers
                 ["width"] = depthOwner.Width,
                 ["height"] = depthOwner.Height,
                 ["max_edge"] = maxEdge,
+                ["view_id"] = targetViewportIdStr,
             };
             if (!string.IsNullOrWhiteSpace(viewName))
                 metadata["view_name"] = viewName!.Trim();

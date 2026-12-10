@@ -126,6 +126,7 @@ namespace Rook.GhMedia.Components
         private readonly Dictionary<GH_Path, int> _branchCameraCounters = new();
 
         private long _captureRevision = 1;
+        private string _capturedDocKey = "no-doc";
         private uint? _capturedDocSerial;
         private string? _capturedViewId;
         private string? _capturedHostDisplayMode;
@@ -138,6 +139,17 @@ namespace Rook.GhMedia.Components
                 "RookView",
                 "Captures a Rhino viewport (with optional detached Camera, native Z-buffer depth, and multi-mode Passes) into Rook's ArtifactStore.")
         {
+        }
+
+        internal RecipeCacheStore? TestCacheStoreOverride { get; set; }
+        protected override RecipeCacheStore CacheStore => TestCacheStoreOverride ?? base.CacheStore;
+
+        internal void RunTestSolvePass(IEnumerable<IGH_DataAccess> iterations)
+        {
+            BeforeSolveInstance();
+            foreach (var da in iterations)
+                SolveInstance(da);
+            AfterSolveInstance();
         }
 
         public override Guid ComponentGuid => new("3E7C8F92-45C4-4A84-9F1A-200000000011");
@@ -272,7 +284,7 @@ namespace Rook.GhMedia.Components
             _solvedTokens.Clear();
             _branchCameraCounters.Clear();
             _frozenReplayIndex = 0;
-            (_capturedDocSerial, _capturedViewId, _capturedHostDisplayMode) = SnapshotActiveDocAndView();
+            (_capturedDocKey, _capturedDocSerial, _capturedViewId, _capturedHostDisplayMode) = SnapshotActiveDocAndView();
             HasValidationError = false;
             HasStaleOrUncachedWork = false;
             PendingUncachedItemCount = 0;
@@ -311,6 +323,9 @@ namespace Rook.GhMedia.Components
                 var frozenPasses = new GH_Structure<ImageTokenGoo>();
                 if (slot == null)
                 {
+                    DA.SetData(0, null);
+                    DA.SetData(1, null);
+                    DA.SetData(2, string.Empty);
                     DA.SetData(3, "Frozen (no cached item for slot)");
                     DA.SetDataTree(4, frozenPasses);
                     return;
@@ -345,6 +360,11 @@ namespace Rook.GhMedia.Components
                 return;
             }
 
+            // Reserve positional slot up front so a validation early-return leaves a null hole
+            // instead of shifting subsequent valid iterations left on Freeze replay.
+            int slotIndex = _currentSlots.Count;
+            _currentSlots.Add(null);
+
             var sourcePath = DA.ParameterTargetPath(0) ?? new GH_Path(0);
             int camIdx = _branchCameraCounters.TryGetValue(sourcePath, out int prevCount) ? prevCount : 0;
             _branchCameraCounters[sourcePath] = camIdx + 1;
@@ -365,6 +385,9 @@ namespace Rook.GhMedia.Components
                 {
                     HasValidationError = true;
                     AddRuntimeMessage(GH_RuntimeMessageLevel.Error, "No active Rhino document for Camera override.");
+                    DA.SetData(0, null);
+                    DA.SetData(1, null);
+                    DA.SetData(2, string.Empty);
                     DA.SetData(3, "No active doc");
                     DA.SetDataTree(4, iterPasses);
                     return;
@@ -376,6 +399,9 @@ namespace Rook.GhMedia.Components
             {
                 HasValidationError = true;
                 AddRuntimeMessage(GH_RuntimeMessageLevel.Error, modeErr!);
+                DA.SetData(0, null);
+                DA.SetData(1, null);
+                DA.SetData(2, string.Empty);
                 DA.SetData(3, ShortError(modeErr!));
                 DA.SetDataTree(4, iterPasses);
                 return;
@@ -390,6 +416,9 @@ namespace Rook.GhMedia.Components
                 {
                     HasValidationError = true;
                     AddRuntimeMessage(GH_RuntimeMessageLevel.Error, extraErr!);
+                    DA.SetData(0, null);
+                    DA.SetData(1, null);
+                    DA.SetData(2, string.Empty);
                     DA.SetData(3, ShortError(extraErr!));
                     DA.SetDataTree(4, iterPasses);
                     return;
@@ -397,9 +426,9 @@ namespace Rook.GhMedia.Components
                 extraModesResolved.Add((rawExtra.Trim(), resolvedExtra!));
             }
 
-            var docKey = GetDocumentScopeKey();
-            // Include post-aspect + post-B_doc-clip hash in recipe keys whenever Camera is connected.
-            var viewKey = camera != null ? $"cam:{expectedAppliedCameraHash}" : (viewName ?? "<active>");
+            var docKey = _capturedDocKey;
+            // Include post-aspect + post-B_doc-clip hash for Camera overrides, or pinned viewport UUID otherwise.
+            var viewKey = BuildViewScopeKey(camera, expectedAppliedCameraHash, viewName, _capturedViewId);
             var imgHash = ComputeCaptureRecipeHash("capture_viewport", docKey, viewKey, resolvedPrimaryMode, width, height, _captureRevision);
 
             string? depthHash = includeDepth
@@ -461,9 +490,9 @@ namespace Rook.GhMedia.Components
 
             var materializedPasses = passTokens.Select(t => t is { IsMaterialized: true } ? t : null).ToList();
             bool anySlotMaterialized = imgToken.IsMaterialized || depthToken?.IsMaterialized == true || materializedPasses.Any(p => p != null);
-            _currentSlots.Add(anySlotMaterialized && imgToken.IsMaterialized
+            _currentSlots[slotIndex] = anySlotMaterialized && imgToken.IsMaterialized
                 ? new FrozenCaptureSlotV2(sourcePath.Indices, camIdx, imgToken, depthToken?.IsMaterialized == true ? depthToken : null, materializedPasses)
-                : null);
+                : null;
 
             if (missingImg || missingDepth || missingExtras > 0)
             {
@@ -561,7 +590,7 @@ namespace Rook.GhMedia.Components
         {
             var forceRecapture = _forceDirectRecapture;
             _forceDirectRecapture = false;
-            var docKey = GetDocumentScopeKey();
+            var docKey = _capturedDocKey;
             var docSerial = _capturedDocSerial;
             var viewId = _capturedViewId;
             var rev = _captureRevision;
@@ -592,9 +621,7 @@ namespace Rook.GhMedia.Components
                 {
                     ct.ThrowIfCancellationRequested();
 
-                    var viewKey = spec.Camera != null
-                        ? $"cam:{spec.ExpectedAppliedCameraHash}"
-                        : (spec.ViewName ?? "<active>");
+                    var viewKey = BuildViewScopeKey(spec.Camera, spec.ExpectedAppliedCameraHash, spec.ViewName, viewId);
                     var camDto = spec.Camera?.ToCameraSpecDto();
                     bool verifyCam = spec.Camera != null;
 
@@ -722,7 +749,7 @@ namespace Rook.GhMedia.Components
             RuntimeState.StatusText = "Captured";
         }
 
-        private string ComputeCaptureRecipeHash(
+        internal string ComputeCaptureRecipeHash(
             string op,
             string docKey,
             string viewKey,
@@ -764,7 +791,11 @@ namespace Rook.GhMedia.Components
                     resolvedEnglish = fallbackHostMode;
                     return true;
                 }
-                return fallbackHostMode != null || string.IsNullOrWhiteSpace(modeName);
+                if (string.IsNullOrWhiteSpace(modeName))
+                    return true;
+
+                error = "Cannot resolve 'current' display mode without an active host viewport.";
+                return false;
             }
 
             var trimmed = modeName!.Trim();
@@ -792,36 +823,39 @@ namespace Rook.GhMedia.Components
             return true;
         }
 
-        private static (uint? DocSerial, string? ViewId, string? HostDisplayMode) SnapshotActiveDocAndView()
+        internal static string BuildViewScopeKey(
+            CameraToken? camera,
+            string? expectedAppliedCameraHash,
+            string? viewName,
+            string? viewId)
         {
-            try
-            {
-                var doc = RhinoDoc.ActiveDoc;
-                if (doc == null) return (null, null, null);
-                var vp = doc.Views.ActiveView?.ActiveViewport;
-                if (vp == null) return (doc.RuntimeSerialNumber, null, null);
-                var dm = vp.DisplayMode;
-                var dmName = dm == null ? null : (string.IsNullOrWhiteSpace(dm.EnglishName) ? dm.LocalName : dm.EnglishName);
-                return (doc.RuntimeSerialNumber, vp.Id.ToString("D"), dmName);
-            }
-            catch
-            {
-                return (null, null, null);
-            }
+            if (camera != null)
+                return $"cam:{expectedAppliedCameraHash}";
+
+            var vpSuffix = string.IsNullOrWhiteSpace(viewId) ? "<active>" : viewId!.Trim();
+            if (!string.IsNullOrWhiteSpace(viewName))
+                return $"view:{viewName!.Trim()}|vp:{vpSuffix}";
+
+            return $"active:{vpSuffix}";
         }
 
-        private static string GetDocumentScopeKey()
+        private static (string DocKey, uint? DocSerial, string? ViewId, string? HostDisplayMode) SnapshotActiveDocAndView()
         {
             try
             {
                 var doc = RhinoDoc.ActiveDoc;
-                if (doc != null)
-                    return $"{doc.RuntimeSerialNumber}:{doc.Path ?? doc.Name ?? "untitled"}";
+                if (doc == null) return ("no-doc", null, null, null);
+                var docKey = $"{doc.RuntimeSerialNumber}:{doc.Path ?? doc.Name ?? "untitled"}";
+                var vp = doc.Views.ActiveView?.ActiveViewport;
+                if (vp == null) return (docKey, doc.RuntimeSerialNumber, null, null);
+                var dm = vp.DisplayMode;
+                var dmName = dm == null ? null : (string.IsNullOrWhiteSpace(dm.EnglishName) ? dm.LocalName : dm.EnglishName);
+                return (docKey, doc.RuntimeSerialNumber, vp.Id.ToString("D"), dmName);
             }
             catch
             {
+                return ("no-doc", null, null, null);
             }
-            return "no-doc";
         }
     }
 }

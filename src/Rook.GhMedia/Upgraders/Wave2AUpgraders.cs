@@ -21,6 +21,12 @@ namespace Rook.GhMedia.Upgraders
             targetParam.DataMapping = sourceParam.DataMapping;
             targetParam.Reverse = sourceParam.Reverse;
             targetParam.Simplify = sourceParam.Simplify;
+
+            if (sourceParam is Grasshopper.Kernel.Parameters.IGH_ExpressionParameter srcExpr
+                && targetParam is Grasshopper.Kernel.Parameters.IGH_ExpressionParameter dstExpr)
+            {
+                dstExpr.Expression = srcExpr.Expression;
+            }
         }
 
         public static void CopyPersistentData(IGH_Param sourceParam, IGH_Param targetParam)
@@ -44,13 +50,20 @@ namespace Rook.GhMedia.Upgraders
                 return;
             }
 
-            if (srcTree.IsEmpty)
-            {
+            var clearMethod = dstTree.GetType().GetMethod(
+                "Clear",
+                BindingFlags.Instance | BindingFlags.Public,
+                null,
+                Type.EmptyTypes,
+                null);
+            if (clearMethod != null)
+                clearMethod.Invoke(dstTree, null);
+            else
                 dstTree.ClearData();
-                return;
-            }
 
-            dstTree.ClearData();
+            if (srcTree.IsEmpty)
+                return;
+
             var gooType = dstType.GetGenericArguments()[0];
             var appendMethod = dstTree.GetType().GetMethod(
                 "Append",
@@ -77,8 +90,18 @@ namespace Rook.GhMedia.Upgraders
 
                 foreach (var item in list)
                 {
+                    if (item == null)
+                    {
+                        appendMethod.Invoke(dstTree, new object?[] { null, branchCopy });
+                        continue;
+                    }
+
                     object? duplicated = item is IGH_Goo goo ? goo.Duplicate() : item;
-                    if (duplicated != null && gooType.IsInstanceOfType(duplicated))
+                    if (duplicated == null)
+                    {
+                        appendMethod.Invoke(dstTree, new object?[] { null, branchCopy });
+                    }
+                    else if (gooType.IsInstanceOfType(duplicated))
                     {
                         appendMethod.Invoke(dstTree, new[] { duplicated, branchCopy });
                     }
@@ -108,12 +131,25 @@ namespace Rook.GhMedia.Upgraders
             if (target is not ViewportCaptureComponent legacy || document == null)
                 return null;
 
+            var v2 = UpgradeCore(legacy);
+            int index = document.Objects.IndexOf(legacy);
+            document.RemoveObject(legacy, false);
+            document.AddObject(v2, false, index >= 0 ? index : document.ObjectCount);
+            return v2;
+        }
+
+        internal static ViewportCaptureComponentV2 UpgradeCore(ViewportCaptureComponent legacy)
+        {
             var v2 = new ViewportCaptureComponentV2();
             v2.CreateAttributes();
             v2.Attributes.Pivot = legacy.Attributes.Pivot;
             v2.NickName = legacy.NickName;
             v2.Locked = legacy.Locked;
             v2.Hidden = legacy.Hidden;
+            v2.PrincipalParameterIndex = legacy.PrincipalParameterIndex >= 0
+                && legacy.PrincipalParameterIndex < v2.Params.Input.Count
+                ? legacy.PrincipalParameterIndex
+                : -1;
 
             var snap = legacy.GetUpgradeSnapshot();
             v2.ApplyUpgradedState(
@@ -138,9 +174,6 @@ namespace Rook.GhMedia.Upgraders
                 GH_UpgradeUtil.MigrateRecipients(legacy.Params.Output[i], v2.Params.Output[i]);
             }
 
-            int index = document.Objects.IndexOf(legacy);
-            document.RemoveObject(legacy, false);
-            document.AddObject(v2, false, index >= 0 ? index : document.ObjectCount);
             return v2;
         }
     }
@@ -156,12 +189,25 @@ namespace Rook.GhMedia.Upgraders
             if (target is not GeometricMaskComponent legacy || document == null)
                 return null;
 
+            var v2 = UpgradeCore(legacy);
+            int index = document.Objects.IndexOf(legacy);
+            document.RemoveObject(legacy, false);
+            document.AddObject(v2, false, index >= 0 ? index : document.ObjectCount);
+            return v2;
+        }
+
+        internal static GeometricMaskComponentV2 UpgradeCore(GeometricMaskComponent legacy)
+        {
             var v2 = new GeometricMaskComponentV2();
             v2.CreateAttributes();
             v2.Attributes.Pivot = legacy.Attributes.Pivot;
             v2.NickName = legacy.NickName;
             v2.Locked = legacy.Locked;
             v2.Hidden = legacy.Hidden;
+            v2.PrincipalParameterIndex = legacy.PrincipalParameterIndex >= 0
+                && legacy.PrincipalParameterIndex < v2.Params.Input.Count
+                ? legacy.PrincipalParameterIndex
+                : -1;
 
             var snap = legacy.GetUpgradeSnapshot();
             v2.ApplyUpgradedState(
@@ -185,9 +231,6 @@ namespace Rook.GhMedia.Upgraders
                 GH_UpgradeUtil.MigrateRecipients(legacy.Params.Output[i], v2.Params.Output[i]);
             }
 
-            int index = document.Objects.IndexOf(legacy);
-            document.RemoveObject(legacy, false);
-            document.AddObject(v2, false, index >= 0 ? index : document.ObjectCount);
             return v2;
         }
     }

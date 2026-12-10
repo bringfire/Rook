@@ -131,5 +131,31 @@ namespace Rook.Tests.Handlers
             Assert.Equal("2.400000e-05", CameraOverrideHelper.FormatCanonicalDouble(2.4e-5));
             Assert.Equal("0.000000e+00", CameraOverrideHelper.FormatCanonicalDouble(-0.0));
         }
+
+        [Fact]
+        public void ClipBoundsPolicy_CustomRenderMeshExtensionChangesClipPlanesAndCameraHash()
+        {
+            // Mirrors C++ CRhinoDoc::BoundingBox(false, true, true) vs RhinoCommon BoundingBoxVisible:
+            // if custom render meshes are excluded in one path and included in another, bbFar diverges.
+            double minNear = 1e-3;
+            double baseBbNear = 10.0;
+            double baseBbFar = 100.0;
+            double displacedMeshBbFar = 160.0;
+
+            double clipNear = Math.Max(minNear, baseBbNear * 0.99);
+            double clipFarBase = Math.Max(baseBbFar * 1.01, clipNear * 1.05);
+            double clipFarWithCustomMesh = Math.Max(displacedMeshBbFar * 1.01, clipNear * 1.05);
+
+            Assert.True(clipFarWithCustomMesh > clipFarBase);
+
+            var baseHash = CameraOverrideHelper.ComputeAppliedCameraHash(
+                "perspective", 0, 0, 10, 0, 1, 0, 0, 0, 1,
+                -1, 1, -1, 1, clipNear, clipFarBase);
+            var meshHash = CameraOverrideHelper.ComputeAppliedCameraHash(
+                "perspective", 0, 0, 10, 0, 1, 0, 0, 0, 1,
+                -1, 1, -1, 1, clipNear, clipFarWithCustomMesh);
+
+            Assert.NotEqual(baseHash, meshHash);
+        }
     }
 }

@@ -181,6 +181,11 @@ namespace Rook.GhMedia.Camera
                 hasTarget,
                 target);
 
+            if (rc == -2)
+            {
+                error = "LiveDrive skipped: target viewport or detail projection/camera is locked.";
+                return false;
+            }
             if (rc != 1)
             {
                 error = "RookNative_SetViewportNoHistory failed applying viewport state without UndoView history.";

@@ -54,17 +54,19 @@ namespace Rook.Services.Vision
         /// </summary>
         /// <param name="view">Rhino view to capture from.</param>
         /// <param name="maxEdge">Maximum edge length; larger viewports scale down.</param>
-        public static DepthMapResult GenerateDepthMap(RhinoView view, int maxEdge = 1024, Size? targetSize = null)
+        public static DepthMapResult GenerateDepthMap(
+            RhinoView view,
+            int maxEdge = 1024,
+            Size? targetSize = null,
+            RhinoViewport? targetViewport = null,
+            bool isDetailViewport = false)
         {
             if (view == null)
             {
                 return new DepthMapResult(null, "none", 0, 0);
             }
 
-            var vp = view.ActiveViewport;
-
-            // Snapshot full viewport projection BEFORE any mutation.
-            var savedProjection = new Rhino.DocObjects.ViewportInfo(vp);
+            var vp = targetViewport ?? view.ActiveViewport;
             var savedDisplayMode = vp.DisplayMode;
 
             Size captureSize;
@@ -76,14 +78,29 @@ namespace Rook.Services.Vision
             }
             else
             {
-                var size = view.Bounds.Size;
+                var size = isDetailViewport ? vp.Size : view.Bounds.Size;
                 var scale = Math.Min(
-                    maxEdge / (float)size.Width,
-                    maxEdge / (float)size.Height);
+                    maxEdge / (float)Math.Max(1, size.Width),
+                    maxEdge / (float)Math.Max(1, size.Height));
                 scale = Math.Min(scale, 1.0f); // never upscale
                 captureSize = new Size(
                     Math.Max(1, (int)(size.Width * scale)),
                     Math.Max(1, (int)(size.Height * scale)));
+            }
+
+            Bitmap? CaptureTarget()
+            {
+                if (isDetailViewport)
+                {
+                    var detailBmp = DisplayPipeline.DrawToBitmap(vp, captureSize.Width, captureSize.Height);
+                    if (detailBmp == null || detailBmp.Width != captureSize.Width || detailBmp.Height != captureSize.Height)
+                    {
+                        detailBmp?.Dispose();
+                        return null;
+                    }
+                    return detailBmp;
+                }
+                return view.CaptureToBitmap(captureSize);
             }
 
             string resolvedMode = "fallback";
@@ -98,7 +115,7 @@ namespace Rook.Services.Vision
                     view.Redraw();
                     resolvedMode = "Arctic";
 
-                    using var capture = view.CaptureToBitmap(captureSize);
+                    using var capture = CaptureTarget();
                     if (capture != null)
                     {
                         var gray = ConvertToGrayscale(capture);
@@ -108,7 +125,7 @@ namespace Rook.Services.Vision
                 }
 
                 // Fallback: capture current view and convert to grayscale.
-                using var fallbackCapture = view.CaptureToBitmap(captureSize);
+                using var fallbackCapture = CaptureTarget();
                 if (fallbackCapture != null)
                 {
                     var gray = ConvertToGrayscale(fallbackCapture);
@@ -120,22 +137,7 @@ namespace Rook.Services.Vision
             }
             finally
             {
-                // Full state restore, matching ViewportHandler.CaptureTier3.
-                // SetViewProjection alone is insufficient — see PR #94
-                // commit 8408764 for the target-restore gotcha.
-                try
-                {
-                    vp.SetViewProjection(savedProjection, true);
-                    vp.SetCameraLocations(
-                        savedProjection.TargetPoint,
-                        savedProjection.CameraLocation);
-                }
-                catch (Exception ex)
-                {
-                    RhinoApp.WriteLine(
-                        $"Rook Vision: depth-map projection restore failed: {ex.Message}");
-                }
-
+                // Restore only DisplayMode (camera/projection are never mutated by DepthMapGenerator).
                 try
                 {
                     if (savedDisplayMode != null && vp.DisplayMode?.Id != savedDisplayMode.Id)

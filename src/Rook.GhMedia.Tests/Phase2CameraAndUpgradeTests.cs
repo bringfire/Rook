@@ -9,6 +9,7 @@ using Rhino.Geometry;
 using Rook.GhMedia.Camera;
 using Rook.GhMedia.Client;
 using Rook.GhMedia.Components;
+using Rook.GhMedia.Execution;
 using Rook.GhMedia.Masking;
 using Rook.GhMedia.Tokens;
 using Rook.GhMedia.Upgraders;
@@ -258,6 +259,251 @@ namespace Rook.GhMedia.Tests
             Assert.Equal(art0, slots[0]!.Image.ArtifactId);
             Assert.Null(slots[1]);
             Assert.Equal(art2, slots[2]!.Image.ArtifactId);
+        }
+
+        [Fact]
+        public void RealUpgradeMethod_PreservesExpressionPrincipalIndexAndExactSparseTreeInDocument()
+        {
+            // 1) Test ViewportCaptureUpgrader.UpgradeCore + wire migration + Write/Read reopen
+            var legacyView = new ViewportCaptureComponent();
+            legacyView.CreateAttributes();
+            legacyView.PrincipalParameterIndex = 2; // Width
+            var legacyWidth = (Param_Integer)legacyView.Params.Input[2];
+            legacyWidth.DataMapping = GH_DataMapping.Flatten;
+            legacyWidth.Reverse = true;
+            legacyWidth.Simplify = true;
+            ((IGH_ExpressionParameter)legacyWidth).Expression = "x*2";
+            legacyWidth.PersistentData.Clear();
+            var sparsePath = new GH_Path(1, 2);
+            legacyWidth.PersistentData.EnsurePath(sparsePath);
+            legacyWidth.PersistentData.Append(new GH_Integer(768), sparsePath);
+            legacyWidth.PersistentData.Append(null!, sparsePath);
+            legacyWidth.PersistentData.Append(new GH_Integer(512), sparsePath);
+
+            var sourceHeight = new Param_Integer();
+            legacyView.Params.Input[3].AddSource(sourceHeight);
+            var recipientOut = new Param_GenericObject();
+            recipientOut.AddSource(legacyView.Params.Output[0]);
+
+            var v2View = ViewportCaptureUpgrader.UpgradeCore(legacyView);
+            Assert.Equal(2, v2View.PrincipalParameterIndex);
+            var v2Width = Assert.IsType<Param_Integer>(v2View.Params.Input[2]);
+            Assert.Equal("x*2", ((IGH_ExpressionParameter)v2Width).Expression);
+            Assert.Equal(GH_DataMapping.Flatten, v2Width.DataMapping);
+            Assert.True(v2Width.Reverse);
+            Assert.True(v2Width.Simplify);
+            Assert.Contains(sourceHeight, v2View.Params.Input[3].Sources);
+            Assert.Contains(v2View.Params.Output[0], recipientOut.Sources);
+
+            // Exact topology: only {1;2}, no stale default {0} branch, and null item preserved at index 1.
+            Assert.Single(v2Width.PersistentData.Paths);
+            Assert.Equal(sparsePath, v2Width.PersistentData.Paths[0]);
+            var v2Branch = v2Width.PersistentData.get_Branch(sparsePath);
+            Assert.Equal(3, v2Branch.Count);
+            Assert.Equal(768, ((GH_Integer)v2Branch[0]!).Value);
+            Assert.Null(v2Branch[1]);
+            Assert.Equal(512, ((GH_Integer)v2Branch[2]!).Value);
+
+            var viewArchive = new GH_LooseChunk("V2Archive");
+            Assert.True(v2View.Write(viewArchive));
+            var reopenedView = new ViewportCaptureComponentV2();
+            reopenedView.CreateAttributes();
+            Assert.True(reopenedView.Read(viewArchive));
+            var reopenedWidth = Assert.IsType<Param_Integer>(reopenedView.Params.Input[2]);
+            Assert.Equal("x*2", ((IGH_ExpressionParameter)reopenedWidth).Expression);
+            Assert.Equal(2, reopenedView.PrincipalParameterIndex);
+            Assert.Single(reopenedWidth.PersistentData.Paths);
+            Assert.Null(reopenedWidth.PersistentData.get_Branch(sparsePath)[1]);
+
+            // 2) Test GeometricMaskUpgrader.UpgradeCore (Height is Input[5])
+            var legacyMask = new GeometricMaskComponent();
+            legacyMask.CreateAttributes();
+            legacyMask.PrincipalParameterIndex = 5; // Height
+            var legacyMaskHeight = (Param_Integer)legacyMask.Params.Input[5];
+            ((IGH_ExpressionParameter)legacyMaskHeight).Expression = "x+64";
+            legacyMaskHeight.PersistentData.Clear();
+            legacyMaskHeight.PersistentData.Append(new GH_Integer(512), sparsePath);
+
+            var v2Mask = GeometricMaskUpgrader.UpgradeCore(legacyMask);
+            Assert.Equal(5, v2Mask.PrincipalParameterIndex);
+            var v2MaskHeight = Assert.IsType<Param_Integer>(v2Mask.Params.Input[5]);
+            Assert.Equal("x+64", ((IGH_ExpressionParameter)v2MaskHeight).Expression);
+            Assert.Single(v2MaskHeight.PersistentData.Paths);
+            Assert.Equal(sparsePath, v2MaskHeight.PersistentData.Paths[0]);
+        }
+
+        [Fact]
+        public void BuildViewScopeKey_IsolatesCameraLessActiveDetailIds()
+        {
+            var detailA = Guid.NewGuid().ToString("D");
+            var detailB = Guid.NewGuid().ToString("D");
+
+            var keyA = ViewportCaptureComponentV2.BuildViewScopeKey(null, null, null, detailA);
+            var keyB = ViewportCaptureComponentV2.BuildViewScopeKey(null, null, null, detailB);
+            var namedA = ViewportCaptureComponentV2.BuildViewScopeKey(null, null, "Front", detailA);
+            var namedB = ViewportCaptureComponentV2.BuildViewScopeKey(null, null, "Front", detailB);
+
+            Assert.NotEqual(keyA, keyB);
+            Assert.NotEqual(namedA, namedB);
+        }
+
+        [Fact]
+        public void ViewportCaptureV2_FailedFirstSlot_PreservesPositionalHoleUnderFreeze()
+        {
+            var tempCacheFile = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"rook-slot-cache-{Guid.NewGuid():N}.json");
+            try
+            {
+                var isolatedCache = new RecipeCacheStore(tempCacheFile);
+                var comp = new ViewportCaptureComponentV2 { TestCacheStoreOverride = isolatedCache };
+                var validViewKey = ViewportCaptureComponentV2.BuildViewScopeKey(null, null, null, null);
+                var validHash = comp.ComputeCaptureRecipeHash("capture_viewport", "no-doc", validViewKey, null, 1024, 1024, 1L);
+                var secondArtifactId = Guid.NewGuid();
+                isolatedCache.Put(validHash, new MediaToken(MediaKind.Image, validHash, secondArtifactId, Role: "image"));
+
+                comp.CreateAttributes();
+
+                // Pass 1: slot 0 has invalid "current" display mode (fails validation without RhinoDoc);
+                // slot 1 has empty display mode (resolves cleanly & matches cached secondArtifactId).
+                var da0 = new FakeDataAccess(iteration: 0, new Dictionary<int, object?>
+                {
+                    [1] = "current",
+                    [2] = 1024,
+                    [3] = 1024,
+                    [4] = false,
+                    [5] = false,
+                    [6] = false,
+                });
+                var da1 = new FakeDataAccess(iteration: 1, new Dictionary<int, object?>
+                {
+                    [1] = string.Empty,
+                    [2] = 1024,
+                    [3] = 1024,
+                    [4] = false,
+                    [5] = false,
+                    [6] = false,
+                });
+
+                comp.RunTestSolvePass(new[] { da0, da1 });
+                Assert.True(comp.HasValidationError);
+
+                // Pass 2: Freeze=true replay. Slot 0 must remain null; slot 1 must emit secondArtifactId (not shifted to 0).
+                var frozenDa0 = new FakeDataAccess(iteration: 0, new Dictionary<int, object?>
+                {
+                    [1] = "current",
+                    [2] = 1024,
+                    [3] = 1024,
+                    [4] = false,
+                    [5] = false,
+                    [6] = true,
+                });
+                var frozenDa1 = new FakeDataAccess(iteration: 1, new Dictionary<int, object?>
+                {
+                    [1] = string.Empty,
+                    [2] = 1024,
+                    [3] = 1024,
+                    [4] = false,
+                    [5] = false,
+                    [6] = true,
+                });
+
+                comp.RunTestSolvePass(new[] { frozenDa0, frozenDa1 });
+
+                Assert.Null(frozenDa0.Outputs[0]);
+                Assert.Equal(string.Empty, frozenDa0.Outputs[2]);
+                Assert.Equal("Frozen (no cached item for slot)", frozenDa0.Outputs[3]);
+
+                var replayedToken = Assert.IsType<ImageTokenGoo>(frozenDa1.Outputs[0]).Value;
+                Assert.NotNull(replayedToken);
+                Assert.Equal(secondArtifactId, replayedToken!.ArtifactId);
+                Assert.Equal(secondArtifactId.ToString("D"), frozenDa1.Outputs[2]);
+                Assert.Equal("Frozen", frozenDa1.Outputs[3]);
+            }
+            finally
+            {
+                try { if (System.IO.File.Exists(tempCacheFile)) System.IO.File.Delete(tempCacheFile); } catch { }
+            }
+        }
+
+        private sealed class FakeDataAccess : IGH_DataAccess
+        {
+            private readonly Dictionary<int, object?> _inputs;
+            public Dictionary<int, object?> Outputs { get; } = new();
+            public int Iteration { get; }
+
+            public FakeDataAccess(int iteration, Dictionary<int, object?> inputs)
+            {
+                Iteration = iteration;
+                _inputs = inputs;
+            }
+
+            public void IncrementIteration() { }
+            public void DisableGapLogic() { }
+            public void DisableGapLogic(int paramIndex) { }
+            public void AbortComponentSolution() { }
+            public GH_Path ParameterTargetPath(int paramIndex) => new(0);
+            public int ParameterTargetIndex(int paramIndex) => Iteration;
+
+            public bool GetData<T>(int index, ref T destination)
+            {
+                if (_inputs.TryGetValue(index, out var val) && val is T typed)
+                {
+                    destination = typed;
+                    return true;
+                }
+                return false;
+            }
+
+            public bool GetData<T>(string name, ref T destination) => false;
+            public bool GetDataList<T>(int index, List<T> list) => false;
+            public bool GetDataList<T>(string name, List<T> list) => false;
+
+            public bool GetDataTree<T>(int index, out GH_Structure<T> tree) where T : IGH_Goo
+            {
+                tree = new GH_Structure<T>();
+                return false;
+            }
+
+            public bool GetDataTree<T>(string name, out GH_Structure<T> tree) where T : IGH_Goo
+            {
+                tree = new GH_Structure<T>();
+                return false;
+            }
+
+            public bool SetData(int paramIndex, object? data)
+            {
+                Outputs[paramIndex] = data;
+                return true;
+            }
+
+            public bool SetData(int paramIndex, object? data, int itemIndexOverride)
+            {
+                Outputs[paramIndex] = data;
+                return true;
+            }
+
+            public bool SetData(string paramName, object? data) => true;
+            public bool SetDataList(int paramIndex, System.Collections.IEnumerable data) => true;
+            public bool SetDataList(int paramIndex, System.Collections.IEnumerable data, int listIndexOverride) => true;
+            public bool SetDataList(string paramName, System.Collections.IEnumerable data) => true;
+
+            public bool SetDataTree(int paramIndex, Grasshopper.Kernel.Data.IGH_DataTree tree)
+            {
+                Outputs[paramIndex] = tree;
+                return true;
+            }
+
+            public bool SetDataTree(int paramIndex, IGH_Structure tree)
+            {
+                Outputs[paramIndex] = tree;
+                return true;
+            }
+
+            public bool BlitData<Q>(int paramIndex, GH_Structure<Q> tree, bool overwrite) where Q : IGH_Goo => true;
+            public int Util_CountNullRefs<T>(List<T> L) => 0;
+            public int Util_CountNonNullRefs<T>(List<T> L) => L.Count;
+            public int Util_FirstNonNullItem<T>(List<T> L) => 0;
+            public bool Util_EnsureNonNullCount<T>(List<T> L, int N) => true;
+            public List<T> Util_RemoveNullRefs<T>(List<T> L) => L;
         }
     }
 }

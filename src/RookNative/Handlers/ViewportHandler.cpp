@@ -373,16 +373,9 @@ std::mutex g_snapshotMutex;
 uint64_t g_nextSnapshotHandle = 1;
 std::unordered_map<uint64_t, NativeViewportSnapshot> g_snapshots;
 
-} // namespace
-
-} // namespace Handlers
-} // namespace Rook
-
-// Exported C helper for managed live-viewport apply/restore without pushing UndoView history.
-// Must be invoked on Rhino's main UI thread. Returns 1 on success, 0 on failure.
-extern "C" __declspec(dllexport) int RookNative_SetViewportNoHistory(
-    unsigned int docSerial,
-    const char* viewportIdUtf8,
+// Return codes: 1 = applied, 0 = invalid state/SetVP failed, -2 = refused because locked and !allowUnlock.
+int SetViewportNoHistoryCore(
+    CRhinoViewport* pVp,
     int projectionKind,
     const double location[3],
     const double direction[3],
@@ -391,45 +384,9 @@ extern "C" __declspec(dllexport) int RookNative_SetViewportNoHistory(
     double axialTargetDistance,
     double lensMm,
     int hasTarget,
-    const double target[3])
+    const double target[3],
+    bool allowUnlock)
 {
-    if (!RhinoIsMainThread())
-        return 0;
-
-    if (!Rook::Handlers::IsFinite3(location)
-        || !Rook::Handlers::IsFinite3(direction)
-        || !Rook::Handlers::IsFinite3(up)
-        || frustum == nullptr
-        || !std::isfinite(axialTargetDistance) || !(axialTargetDistance > 0.0)
-        || !std::isfinite(lensMm) || !(lensMm > 0.0))
-    {
-        return 0;
-    }
-
-    for (int i = 0; i < 6; ++i)
-    {
-        if (!std::isfinite(frustum[i]))
-            return 0;
-    }
-
-    if (hasTarget != 0 && !Rook::Handlers::IsFinite3(target))
-        return 0;
-
-    if (!(frustum[0] < frustum[1])
-        || !(frustum[2] < frustum[3])
-        || !(frustum[4] > 0.0)
-        || !(frustum[4] < frustum[5]))
-    {
-        return 0;
-    }
-
-    CRhinoDoc* pDoc = (docSerial > 0)
-        ? CRhinoDoc::FromRuntimeSerialNumber(docSerial)
-        : RhinoApp().ActiveDoc();
-    if (!pDoc)
-        return 0;
-
-    CRhinoViewport* pVp = Rook::Handlers::ResolveViewportForNoHistory(pDoc, viewportIdUtf8);
     if (!pVp)
         return 0;
 
@@ -498,19 +455,195 @@ extern "C" __declspec(dllexport) int RookNative_SetViewportNoHistory(
             return 0;
     }
 
-    // Only unlock after validation succeeded.
     CRhinoViewport& vp = *pVp;
-    vp.m_v.m_bLockedProjection = false;
-    vp.m_v.m_vp.UnlockCamera();
-    vp.m_v.m_vp.UnlockFrustumSymmetry();
+    const bool isLocked = vp.m_v.m_bLockedProjection
+        || vp.m_v.m_vp.CameraLocationIsLocked()
+        || vp.m_v.m_vp.CameraDirectionIsLocked()
+        || vp.m_v.m_vp.CameraUpIsLocked();
+    if (!allowUnlock && isLocked)
+        return -2;
+
+    // Save prior projection and lock flags so failed SetVP leaves locks untouched.
+    const bool prevLockedProj = vp.m_v.m_bLockedProjection;
+    const ON_Viewport prevOnVp = vp.m_v.m_vp;
+
+    if (allowUnlock)
+    {
+        vp.m_v.m_bLockedProjection = false;
+        vp.m_v.m_vp.UnlockCamera();
+        vp.m_v.m_vp.UnlockFrustumSymmetry();
+    }
+    else if (std::fabs(frustum[0] + frustum[1]) > 1e-6 || std::fabs(frustum[2] + frustum[3]) > 1e-6)
+    {
+        vp.m_v.m_vp.UnlockFrustumSymmetry();
+    }
 
     if (!vp.SetVP(onVp, FALSE, FALSE))
+    {
+        vp.m_v.m_vp = prevOnVp;
+        vp.m_v.m_bLockedProjection = prevLockedProj;
         return 0;
+    }
 
     if (hasTarget != 0)
         vp.SetTarget(ON_3dPoint(target[0], target[1], target[2]), FALSE);
 
     return 1;
+}
+
+} // namespace
+
+} // namespace Handlers
+} // namespace Rook
+
+// Exported C helper for managed live-viewport apply/restore without pushing UndoView history.
+// Refuses to unlock locked viewports/details (returns -2); use WithSnapshot for temporary overrides.
+extern "C" __declspec(dllexport) int RookNative_SetViewportNoHistory(
+    unsigned int docSerial,
+    const char* viewportIdUtf8,
+    int projectionKind,
+    const double location[3],
+    const double direction[3],
+    const double up[3],
+    const double frustum[6],
+    double axialTargetDistance,
+    double lensMm,
+    int hasTarget,
+    const double target[3])
+{
+    if (!RhinoIsMainThread())
+        return 0;
+
+    if (!Rook::Handlers::IsFinite3(location)
+        || !Rook::Handlers::IsFinite3(direction)
+        || !Rook::Handlers::IsFinite3(up)
+        || frustum == nullptr
+        || !std::isfinite(axialTargetDistance) || !(axialTargetDistance > 0.0)
+        || !std::isfinite(lensMm) || !(lensMm > 0.0))
+    {
+        return 0;
+    }
+
+    for (int i = 0; i < 6; ++i)
+    {
+        if (!std::isfinite(frustum[i]))
+            return 0;
+    }
+
+    if (hasTarget != 0 && !Rook::Handlers::IsFinite3(target))
+        return 0;
+
+    if (!(frustum[0] < frustum[1])
+        || !(frustum[2] < frustum[3])
+        || !(frustum[4] > 0.0)
+        || !(frustum[4] < frustum[5]))
+    {
+        return 0;
+    }
+
+    CRhinoDoc* pDoc = (docSerial > 0)
+        ? CRhinoDoc::FromRuntimeSerialNumber(docSerial)
+        : RhinoApp().ActiveDoc();
+    if (!pDoc)
+        return 0;
+
+    CRhinoViewport* pVp = Rook::Handlers::ResolveViewportForNoHistory(pDoc, viewportIdUtf8);
+    if (!pVp)
+        return 0;
+
+    return Rook::Handlers::SetViewportNoHistoryCore(
+        pVp,
+        projectionKind,
+        location,
+        direction,
+        up,
+        frustum,
+        axialTargetDistance,
+        lensMm,
+        hasTarget,
+        target,
+        false);
+}
+
+// Exported C helper gated by a live RookNative snapshot handle so temporary camera overrides
+// may unlock and override a locked detail only after full rollback state has been captured.
+extern "C" __declspec(dllexport) int RookNative_SetViewportNoHistoryWithSnapshot(
+    uint64_t snapshotHandle,
+    unsigned int docSerial,
+    const char* viewportIdUtf8,
+    int projectionKind,
+    const double location[3],
+    const double direction[3],
+    const double up[3],
+    const double frustum[6],
+    double axialTargetDistance,
+    double lensMm,
+    int hasTarget,
+    const double target[3])
+{
+    if (!RhinoIsMainThread() || snapshotHandle == 0)
+        return 0;
+
+    if (!Rook::Handlers::IsFinite3(location)
+        || !Rook::Handlers::IsFinite3(direction)
+        || !Rook::Handlers::IsFinite3(up)
+        || frustum == nullptr
+        || !std::isfinite(axialTargetDistance) || !(axialTargetDistance > 0.0)
+        || !std::isfinite(lensMm) || !(lensMm > 0.0))
+    {
+        return 0;
+    }
+
+    for (int i = 0; i < 6; ++i)
+    {
+        if (!std::isfinite(frustum[i]))
+            return 0;
+    }
+
+    if (hasTarget != 0 && !Rook::Handlers::IsFinite3(target))
+        return 0;
+
+    if (!(frustum[0] < frustum[1])
+        || !(frustum[2] < frustum[3])
+        || !(frustum[4] > 0.0)
+        || !(frustum[4] < frustum[5]))
+    {
+        return 0;
+    }
+
+    CRhinoDoc* pDoc = (docSerial > 0)
+        ? CRhinoDoc::FromRuntimeSerialNumber(docSerial)
+        : RhinoApp().ActiveDoc();
+    if (!pDoc)
+        return 0;
+
+    CRhinoViewport* pVp = Rook::Handlers::ResolveViewportForNoHistory(pDoc, viewportIdUtf8);
+    if (!pVp)
+        return 0;
+
+    {
+        std::lock_guard<std::mutex> lock(Rook::Handlers::g_snapshotMutex);
+        auto it = Rook::Handlers::g_snapshots.find(snapshotHandle);
+        if (it == Rook::Handlers::g_snapshots.end()
+            || it->second.docSerial != pDoc->RuntimeSerialNumber()
+            || it->second.viewportId != pVp->ViewportId())
+        {
+            return 0;
+        }
+    }
+
+    return Rook::Handlers::SetViewportNoHistoryCore(
+        pVp,
+        projectionKind,
+        location,
+        direction,
+        up,
+        frustum,
+        axialTargetDistance,
+        lensMm,
+        hasTarget,
+        target,
+        true);
 }
 
 extern "C" __declspec(dllexport) uint64_t RookNative_PushViewportSnapshotNoHistory(
@@ -566,6 +699,8 @@ extern "C" __declspec(dllexport) int RookNative_PopViewportSnapshotNoHistory(uin
         return 0;
 
     // Restore projection/locks/view-scale cleanly without pushing UndoView history.
+    const bool prevLockedProj = pVp->m_v.m_bLockedProjection;
+    const ON_Viewport prevOnVp = pVp->m_v.m_vp;
     const bool lockedProj = snap.savedView.m_bLockedProjection;
     pVp->m_v.m_bLockedProjection = false;
     pVp->m_v.m_vp.UnlockCamera();
@@ -578,6 +713,11 @@ extern "C" __declspec(dllexport) int RookNative_PopViewportSnapshotNoHistory(uin
         pVp->m_v.m_bLockedProjection = lockedProj;
         if (snap.savedTarget.IsValid())
             pVp->SetTarget(snap.savedTarget, FALSE);
+    }
+    else
+    {
+        pVp->m_v.m_vp = prevOnVp;
+        pVp->m_v.m_bLockedProjection = prevLockedProj;
     }
     return ok ? 1 : 0;
 }

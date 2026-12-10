@@ -19,6 +19,7 @@
 
 #include "stdafx.h"
 #include "Handlers/VisionHandler.h"
+#include "Handlers/CameraCanonicalFormat.h"
 #include "Handlers/GrasshopperProxyHandler.h"
 #include "Infrastructure/JsonHelpers.h"
 #include "Infrastructure/RouteDiagnostics.h"
@@ -502,72 +503,6 @@ std::string Sha256HexLower(const std::string& input)
     return hex;
 }
 
-int64_t RoundHalfToEvenInt64(double x)
-{
-    const double fl = std::floor(x);
-    const double frac = x - fl;
-    int64_t i = static_cast<int64_t>(fl);
-    if (frac > 0.5 || (frac == 0.5 && (i & 1LL) != 0))
-        ++i;
-    return i;
-}
-
-std::string FormatCanonicalDouble(double v)
-{
-    if (!std::isfinite(v) || std::fabs(v) < 1e-12 || v == 0.0)
-        return "0.000000e+00";
-
-    const bool neg = v < 0.0;
-    const double a = std::fabs(v);
-    int exp = static_cast<int>(std::floor(std::log10(a)));
-    int64_t mant = RoundHalfToEvenInt64(a * std::pow(10.0, static_cast<double>(6 - exp)));
-    if (mant >= 10000000LL)
-    {
-        ++exp;
-        mant = 1000000LL;
-    }
-    else if (mant < 1000000LL)
-    {
-        --exp;
-        mant = RoundHalfToEvenInt64(a * std::pow(10.0, static_cast<double>(6 - exp)));
-        if (mant >= 10000000LL)
-        {
-            ++exp;
-            mant = 1000000LL;
-        }
-    }
-
-    const int64_t lead = mant / 1000000LL;
-    const int64_t frac = mant % 1000000LL;
-    const int absExp = std::abs(exp);
-    char buf[48] = {};
-    // Build pure ASCII without locale-dependent decimal separators.
-    std::string out;
-    out.reserve(16);
-    if (neg) out.push_back('-');
-    out.push_back(static_cast<char>('0' + lead));
-    out.push_back('.');
-    int64_t div = 100000LL;
-    for (int i = 0; i < 6; ++i)
-    {
-        out.push_back(static_cast<char>('0' + ((frac / div) % 10LL)));
-        div /= 10LL;
-    }
-    out.push_back('e');
-    out.push_back(exp >= 0 ? '+' : '-');
-    if (absExp < 10)
-    {
-        out.push_back('0');
-        out.push_back(static_cast<char>('0' + absExp));
-    }
-    else
-    {
-        out += std::to_string(absExp);
-    }
-    (void)buf;
-    return out;
-}
-
 std::string ComputeAppliedCameraHash(const ON_Viewport& vp)
 {
     std::string proj = "perspective";
@@ -771,9 +706,10 @@ bool ApplyCameraSpecAndClipToViewport(
         return false;
     }
 
-    // Shared clipping bounds policy: visible document bounding box B_doc only.
+    // Shared clipping bounds policy: visible document bounding box B_doc
+    // (non-tight, include custom render meshes, include curves), matching RhinoDoc.Objects.BoundingBoxVisible.
     const double minNear = (std::max)(1e-3, 1e-4 * spec.axialTargetDistance);
-    const ON_BoundingBox& bDoc = pDoc->BoundingBox(false, false, true);
+    const ON_BoundingBox& bDoc = pDoc->BoundingBox(false, true, true);
     double bbNear = 0.0, bbFar = 0.0;
     double clipNear = minNear;
     double clipFar = (std::max)(minNear * 1000.0, spec.axialTargetDistance * 10.0);

@@ -278,6 +278,14 @@ namespace Rook.GhMedia.Tests
             var widePath = Path.Combine(_tempDir, "wide5000.png");
             CreateSolidPng(widePath, 5000, 100, Color.Orange);
 
+            var probed = ImageCodecHelper.ReadImageDimensions(widePath);
+            Assert.Equal((5000, 100), probed);
+
+            var pngBytes = File.ReadAllBytes(widePath);
+            using var scaled = ImageCodecHelper.DecodeScaledTo32bppArgbBitmap(pngBytes, maxEdge: 512, ".png");
+            Assert.Equal(512, scaled.Width);
+            Assert.Equal(10, scaled.Height);
+
             using var sheet = ContactSheetBuilder.BuildFromPaths(
                 new[] { widePath, widePath },
                 new[] { "Wide 1", "Wide 2" },
@@ -288,6 +296,158 @@ namespace Rook.GhMedia.Tests
             Assert.True(sheet.Width <= 4096);
             Assert.True(sheet.Height <= 4096);
             Assert.Equal(10 + 2 * 512 + 2 * 10, sheet.Width);
+        }
+
+        [Fact]
+        public void ImageCodecHelper_RejectsOversizedPngHeaderBeforePixelDecode()
+        {
+            // Valid 1-bit grayscale compressed 10000x10000 PNG (100 MP > 67,108,864 pixel ceiling).
+            var oversizedPng = CreateValidOversized1BitPng(10000, 10000);
+
+            var exFull = Assert.Throws<InvalidOperationException>(() =>
+                ImageCodecHelper.DecodeTo32bppArgbBitmap(oversizedPng, ".png"));
+            Assert.Contains("exceed maximum decode limit", exFull.Message, StringComparison.OrdinalIgnoreCase);
+
+            var exScaled = Assert.Throws<InvalidOperationException>(() =>
+                ImageCodecHelper.DecodeScaledTo32bppArgbBitmap(oversizedPng, 512, ".png"));
+            Assert.Contains("exceed maximum decode limit", exScaled.Message, StringComparison.OrdinalIgnoreCase);
+        }
+
+        [Fact]
+        public async Task MediaBlobResolver_PrefersExplicitMaterializedArtifactIdOverSharedRecipeCache()
+        {
+            var pathA = Path.Combine(_tempDir, "artifactA.png");
+            var pathB = Path.Combine(_tempDir, "artifactB.png");
+            CreateSolidPng(pathA, 4, 4, Color.Red);
+            CreateSolidPng(pathB, 4, 4, Color.Blue);
+
+            var artifactA = Guid.NewGuid();
+            var artifactB = Guid.NewGuid();
+            const string sharedRecipe = "shared-recipe-hash-xyz";
+
+            var cache = new RecipeCacheStore(Path.Combine(_tempDir, "shared-cache.json"));
+            cache.Put(sharedRecipe, new MediaToken(MediaKind.Image, sharedRecipe, ArtifactId: artifactB, Role: "image", FilePath: pathB));
+
+            var strippedFrozenA = new MediaToken(MediaKind.Image, sharedRecipe, ArtifactId: artifactA, Role: "image");
+            var client = new MapArtifactClient(new Dictionary<Guid, string>
+            {
+                [artifactA] = pathA,
+                [artifactB] = pathB,
+            });
+
+            var resolved = await MediaBlobResolver.ResolveMediaInputAsync(strippedFrozenA, client, cache, CancellationToken.None);
+            Assert.Equal(artifactA, resolved.ArtifactId);
+            Assert.Equal(pathA, resolved.BlobPath);
+        }
+
+        [Fact]
+        public async Task MediaNodeRuntimeState_RefreshesThumbnailWhenFileReplacedAtSamePathWithNewIdentity()
+        {
+            var imgPath = Path.Combine(_tempDir, "inplace.png");
+            CreateSolidPng(imgPath, 16, 16, Color.FromArgb(255, 240, 20, 20));
+
+            using var state = new MediaNodeRuntimeState();
+            var firstDone = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            state.EnsureThumbnailLoadedAsync(imgPath, a => a(), () => firstDone.TrySetResult(true), contentIdentity: "digest-v1");
+            await firstDone.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            var thumb1 = state.GetThumbnailForUiThread();
+            Assert.NotNull(thumb1);
+            var px1 = thumb1!.GetPixel(8, 8);
+            Assert.True(px1.R > 200 && px1.B < 50);
+
+            // Replace the exact same file path in-place with blue pixels and update content identity.
+            CreateSolidPng(imgPath, 16, 16, Color.FromArgb(255, 20, 20, 240));
+            var secondDone = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            state.EnsureThumbnailLoadedAsync(imgPath, a => a(), () => secondDone.TrySetResult(true), contentIdentity: "digest-v2");
+            await secondDone.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            var thumb2 = state.GetThumbnailForUiThread();
+            Assert.NotNull(thumb2);
+            var px2 = thumb2!.GetPixel(8, 8);
+            Assert.True(px2.B > 200 && px2.R < 50);
+        }
+
+        private sealed class MapArtifactClient : IRookMediaClient
+        {
+            private readonly Dictionary<Guid, string> _paths;
+            public MapArtifactClient(Dictionary<Guid, string> paths) => _paths = paths;
+            public Task<ArtifactEnvelopeDto> GetArtifactAsync(Guid artifactId, CancellationToken ct = default)
+                => Task.FromResult(new ArtifactEnvelopeDto(
+                    artifactId,
+                    "imported_image",
+                    _paths[artifactId],
+                    new Dictionary<string, string>(StringComparer.Ordinal) { ["image"] = _paths[artifactId] },
+                    Array.Empty<Guid>(),
+                    new Dictionary<string, string?>()));
+            public Task<ArtifactEnvelopeDto> CaptureViewportAsync(ViewportCaptureRequestDto request, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<ArtifactEnvelopeDto> CaptureDepthAsync(DepthCaptureRequestDto request, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<ArtifactEnvelopeDto> ImportImageArtifactAsync(byte[] imageBytes, string kind = "mask", string role = "image", IReadOnlyList<Guid>? parentIds = null, IReadOnlyDictionary<string, object?>? metadata = null, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<ArtifactEnvelopeDto> ImportImageFromPathAsync(string filePath, string kind = "imported_image", IReadOnlyDictionary<string, object?>? metadata = null, string? expectedSha256 = null, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<IReadOnlyList<string>> ListImageModelsAsync(CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<MediaEstimateDto> EstimateImageAsync(ImageEstimateRequestDto request, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<JobSubmitDto> StartImageJobAsync(ImageJobStartRequestDto request, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<JobStatusDto> GetImageJobStatusAsync(Guid jobId, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<JobResultDto> GetImageJobResultAsync(Guid jobId, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task CancelImageJobAsync(Guid jobId, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<IReadOnlyList<string>> ListVideoModelsAsync(CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<MediaEstimateDto> EstimateVideoAsync(VideoEstimateRequestDto request, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<JobSubmitDto> StartVideoJobAsync(VideoJobStartRequestDto request, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<JobStatusDto> GetVideoJobStatusAsync(Guid jobId, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<JobResultDto> GetVideoJobResultAsync(Guid jobId, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task CancelVideoJobAsync(Guid jobId, CancellationToken ct = default) => throw new NotImplementedException();
+        }
+
+        private static byte[] CreateValidOversized1BitPng(uint width, uint height)
+        {
+            byte[] idatPayload;
+            using (var idatMs = new MemoryStream())
+            {
+                using (var z = new System.IO.Compression.ZLibStream(idatMs, System.IO.Compression.CompressionLevel.Fastest, leaveOpen: true))
+                {
+                    int rowBytes = 1 + (int)((width + 7) / 8);
+                    var zeroRow = new byte[rowBytes];
+                    for (uint y = 0; y < height; y++)
+                        z.Write(zeroRow, 0, rowBytes);
+                }
+                idatPayload = idatMs.ToArray();
+            }
+
+            using var ms = new MemoryStream();
+            ms.Write(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 });
+            WritePngChunk(ms, "IHDR"u8, new byte[]
+            {
+                (byte)(width >> 24), (byte)(width >> 16), (byte)(width >> 8), (byte)width,
+                (byte)(height >> 24), (byte)(height >> 16), (byte)(height >> 8), (byte)height,
+                1, 0, 0, 0, 0, // 1-bit grayscale
+            });
+            WritePngChunk(ms, "IDAT"u8, idatPayload);
+            WritePngChunk(ms, "IEND"u8, ReadOnlySpan<byte>.Empty);
+            return ms.ToArray();
+        }
+
+        private static void WritePngChunk(Stream s, ReadOnlySpan<byte> type, ReadOnlySpan<byte> data)
+        {
+            var len = (uint)data.Length;
+            s.Write(new[] { (byte)(len >> 24), (byte)(len >> 16), (byte)(len >> 8), (byte)len });
+            s.Write(type);
+            s.Write(data);
+            uint crc = 0xFFFFFFFFu;
+            crc = UpdateCrc32(crc, type);
+            crc = UpdateCrc32(crc, data);
+            crc ^= 0xFFFFFFFFu;
+            s.Write(new[] { (byte)(crc >> 24), (byte)(crc >> 16), (byte)(crc >> 8), (byte)crc });
+        }
+
+        private static uint UpdateCrc32(uint crc, ReadOnlySpan<byte> bytes)
+        {
+            foreach (byte b in bytes)
+            {
+                crc ^= b;
+                for (int k = 0; k < 8; k++)
+                    crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xEDB88320u : (crc >> 1);
+            }
+            return crc;
         }
 
         private sealed class StubMediaClient : IRookMediaClient

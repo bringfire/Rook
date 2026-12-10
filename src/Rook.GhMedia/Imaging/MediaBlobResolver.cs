@@ -32,12 +32,31 @@ namespace Rook.GhMedia.Imaging
 
             string requestedRole = string.IsNullOrWhiteSpace(token.Role) ? "image" : token.Role;
 
-            // 1) Prefer freshly materialized cascade entry in RecipeCacheStore so parent IDs
-            //    and role paths reflect upstream Run results even when captured pre-Run.
+            // 1) An explicit materialized ArtifactId (e.g. from a Frozen or saved token) always takes precedence
+            //    so RecipeCacheStore entries for a different artifact sharing the same recipe never substitute IDs/pixels.
+            if (token.ArtifactId is { } explicitId && explicitId != Guid.Empty)
+            {
+                string? directPath = TryGetExistingPath(token, requestedRole);
+                if (directPath != null)
+                    return new ResolvedMediaInput(explicitId, directPath, requestedRole);
+
+                if (cacheStore.TryGet(token.RecipeHash, out var matchingCache)
+                    && matchingCache != null
+                    && matchingCache.Token.ArtifactId == explicitId)
+                {
+                    string? cachedPath = TryGetExistingPath(matchingCache.Token, requestedRole);
+                    if (cachedPath != null)
+                        return new ResolvedMediaInput(explicitId, cachedPath, requestedRole);
+                }
+
+                return await ResolveFromArtifactEndpointAsync(explicitId, requestedRole, client, ct).ConfigureAwait(false);
+            }
+
+            // 2) Planned/unmaterialized token: resolve newly materialized cascade output from RecipeCacheStore.
             if (cacheStore.TryGet(token.RecipeHash, out var cached) && cached != null)
             {
                 var mat = cached.Token;
-                Guid? matId = mat.ArtifactId is { } mid && mid != Guid.Empty ? mid : token.ArtifactId;
+                Guid? matId = mat.ArtifactId is { } mid && mid != Guid.Empty ? mid : null;
                 string? matPath = TryGetExistingPath(mat, requestedRole);
                 if (matPath != null)
                     return new ResolvedMediaInput(matId, matPath, requestedRole);
@@ -46,14 +65,10 @@ namespace Rook.GhMedia.Imaging
                     return await ResolveFromArtifactEndpointAsync(fetchId, requestedRole, client, ct).ConfigureAwait(false);
             }
 
-            // 2) Direct path on token itself for requested role.
-            string? directPath = TryGetExistingPath(token, requestedRole);
-            if (directPath != null)
-                return new ResolvedMediaInput(token.ArtifactId, directPath, requestedRole);
-
-            // 3) Rehydrate stripped token from ArtifactStore by ArtifactId.
-            if (token.ArtifactId is { } id && id != Guid.Empty)
-                return await ResolveFromArtifactEndpointAsync(id, requestedRole, client, ct).ConfigureAwait(false);
+            // 3) Direct un-materialized preview/file path on planned token itself.
+            string? unmaterializedPath = TryGetExistingPath(token, requestedRole);
+            if (unmaterializedPath != null)
+                return new ResolvedMediaInput(null, unmaterializedPath, requestedRole);
 
             throw new InvalidOperationException(
                 $"Full-resolution '{requestedRole}' blob for recipe [{token.RecipeHash[..Math.Min(8, token.RecipeHash.Length)]}] is unavailable on disk. Re-run upstream nodes first.");
