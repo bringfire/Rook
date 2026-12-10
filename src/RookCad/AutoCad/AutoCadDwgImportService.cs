@@ -1297,295 +1297,292 @@ namespace RookCad.AutoCad
                     },
                 };
 
-                // 1. Build File3dm in staging
-            using (var file3dm = new File3dm())
-            {
-                file3dm.Settings.ModelUnitSystem = scene.TargetRhinoUnit;
-                file3dm.Strings.SetString("rook_cad_bundle_id", bundleId);
-
-                var existingSolid = file3dm.AllHatchPatterns.FindName("Solid");
-                if (existingSolid == null)
+                // 1. Build headless RhinoDoc in memory and export staged .3dm (preserves TextEntity.TextIsWrapped + FormatWidth cleanly)
+                using (var doc3dm = RhinoDoc.CreateHeadless(null))
                 {
-                    file3dm.AllHatchPatterns.Add(HatchPattern.Defaults.Solid);
-                    existingSolid = file3dm.AllHatchPatterns.FindName("Solid");
-                }
-
-                var solidPatternIdx = existingSolid?.Index ?? 0;
-
-                var layerIndices = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-                foreach (var lyrInfo in scene.Layers.Values.OrderBy(l => l.RhinoLayer.Length))
-                {
-                    var idx = EnsureFile3dmLayer(file3dm, lyrInfo.RhinoLayer, lyrInfo.Color);
-                    layerIndices[lyrInfo.RhinoLayer] = idx;
-                }
-
-                var idefIndices = new Dictionary<string, int>(StringComparer.Ordinal);
-                var idefGuids = new Dictionary<string, Guid>(StringComparer.Ordinal);
-                if (!request.ExplodeBlocks)
-                {
-                    foreach (var def in TopoSortBlockDefs(scene.BlockDefs))
-                    {
-                        var memberGeoms = new List<GeometryBase>(def.Members.Count);
-                        var memberAttrs = new List<ObjectAttributes>(def.Members.Count);
-                        foreach (var m in def.Members)
-                        {
-                            GeometryBase? g = null;
-                            if (m.BlockCacheKey != null && idefGuids.TryGetValue(m.BlockCacheKey, out var childIdefGuid))
-                            {
-                                g = new InstanceReferenceGeometry(childIdefGuid, m.InsertTransform);
-                            }
-                            else if (m.Geometry != null)
-                            {
-                                g = m.Geometry.Duplicate();
-                                if (g is RhinoGeom.Hatch hh)
-                                {
-                                    hh.PatternIndex = solidPatternIdx;
-                                }
-                            }
-
-                            if (g == null)
-                            {
-                                continue;
-                            }
-
-                            var ma = new ObjectAttributes();
-                            if (layerIndices.TryGetValue(m.RhinoLayer, out var mIdx))
-                            {
-                                ma.LayerIndex = mIdx;
-                            }
-
-                            ma.ColorSource = ObjectColorSource.ColorFromObject;
-                            ma.ObjectColor = m.EffectiveColor;
-                            if (m.IsHiddenDefinitionMember)
-                            {
-                                ma.Visible = false;
-                            }
-
-                            ApplyUserStringsToAttributes(ma, m.BuildRhinoUserStrings());
-                            memberGeoms.Add(g);
-                            memberAttrs.Add(ma);
-                        }
-
-                        var idefCountBefore = file3dm.AllInstanceDefinitions.Count;
-                        file3dm.AllInstanceDefinitions.Add(def.UniqueRhinoName, $"Imported from {scene.RootSource}", Point3d.Origin, memberGeoms, memberAttrs);
-                        var addedDef = file3dm.AllInstanceDefinitions.FindName(def.UniqueRhinoName);
-                        idefIndices[def.CacheKey] = addedDef?.Index ?? idefCountBefore;
-                        if (addedDef != null)
-                        {
-                            idefGuids[def.CacheKey] = addedDef.Id;
-                        }
-                    }
-                }
-
-                foreach (var item in scene.TopLevelItems)
-                {
-                    var attrs = new ObjectAttributes();
-                    if (layerIndices.TryGetValue(item.RhinoLayer, out var lyrIdx))
-                    {
-                        attrs.LayerIndex = lyrIdx;
-                    }
-
-                    attrs.ColorSource = ObjectColorSource.ColorFromObject;
-                    attrs.ObjectColor = item.EffectiveColor;
-                    ApplyUserStringsToAttributes(attrs, item.BuildRhinoUserStrings());
-
-                    Guid addedId;
-                    if (item.BlockCacheKey != null && idefIndices.TryGetValue(item.BlockCacheKey, out var idefIdx))
-                    {
-                        addedId = file3dm.Objects.AddInstanceObject(idefIdx, item.InsertTransform, attrs);
-                    }
-                    else if (item.Geometry != null)
-                    {
-                        var g = item.Geometry.Duplicate();
-                        switch (g)
-                        {
-                            case Curve c:
-                                addedId = file3dm.Objects.AddCurve(c, attrs);
-                                break;
-                            case RhinoGeom.Hatch hh:
-                                hh.PatternIndex = solidPatternIdx;
-                                addedId = file3dm.Objects.AddHatch(hh, attrs);
-                                break;
-                            case RhinoGeom.Point p:
-                                addedId = file3dm.Objects.AddPoint(p.Location, attrs);
-                                break;
-                            case TextEntity t:
-                                addedId = file3dm.Objects.AddText(
-                                    t.PlainText ?? string.Empty,
-                                    t.Plane,
-                                    t.TextHeight > 0 ? t.TextHeight : 1.0,
-                                    t.Font?.FamilyName ?? "Arial",
-                                    t.IsAllBold(),
-                                    t.IsAllItalic(),
-                                    t.Justification,
-                                    attrs);
-                                if (addedId != Guid.Empty &&
-                                    t.TextIsWrapped &&
-                                    t.FormatWidth > 0 &&
-                                    file3dm.Objects.FindId(addedId)?.Geometry is TextEntity writtenText)
-                                {
-                                    writtenText.TextIsWrapped = true;
-                                    writtenText.FormatWidth = t.FormatWidth;
-                                }
-
-                                break;
-                            case Mesh m:
-                                addedId = file3dm.Objects.AddMesh(m, attrs);
-                                break;
-                            case Brep b:
-                                addedId = file3dm.Objects.AddBrep(b, attrs);
-                                break;
-                            default:
-                                addedId = file3dm.Objects.Add(g, attrs);
-                                break;
-                        }
-                    }
-                    else
-                    {
-                        continue;
-                    }
-
-                    if (addedId == Guid.Empty)
+                    if (doc3dm == null)
                     {
                         return FailAndRecord(
                             opId,
                             CadApiResponse.Fail(
                                 CadErrorCode.InternalError,
-                                $"File3dm failed to add object for '{item.EntityKey}'.",
+                                "RhinoDoc.CreateHeadless returned null during standalone .3dm staging.",
                                 500,
                                 retryable: false,
                                 outcome: "not_committed"),
                             "not_committed");
                     }
 
-                    addedTopGuids.Add(addedId);
-                    RecordImportedItem(addedId, item, sidecarRecords, summaryRecords, request.MaxReturnedItems);
-                }
+                    doc3dm.AdjustModelUnitSystem(scene.TargetRhinoUnit, false);
+                    doc3dm.Strings.SetString("rook_cad_bundle_id", bundleId);
 
-                if (!file3dm.Write(staged3dmPath, version: 7))
-                {
-                    return FailAndRecord(
-                        opId,
-                        CadApiResponse.Fail(
-                            CadErrorCode.InternalError,
-                            $"File3dm.Write failed for staged file '{staged3dmPath}'.",
-                            500,
-                            retryable: false,
-                            outcome: "not_committed"),
-                        "not_committed");
-                }
-            }
+                    var headlessJournal = new List<LiveJournalEntry>();
+                    var solidPatternIdx = EnsureLiveSolidHatchPattern(doc3dm, headlessJournal);
 
-            // 2. Compute SHA-256 and run strict File3dm.Read verification + 1:1 GUID bijection audit
-            sha256 = ComputeSha256Hex(staged3dmPath);
-            using (var readBack = File3dm.Read(staged3dmPath))
-            {
-                if (readBack == null)
-                {
-                    return FailAndRecord(
-                        opId,
-                        CadApiResponse.Fail(
-                            CadErrorCode.DwgVerificationFailed,
-                            $"File3dm.Read failed verification readback for '{staged3dmPath}'.",
-                            422,
-                            retryable: false,
-                            outcome: "not_committed"),
-                        "not_committed");
-                }
-
-                var rbBundleId = readBack.Strings.GetValue("rook_cad_bundle_id");
-                if (!string.Equals(rbBundleId, bundleId, StringComparison.Ordinal))
-                {
-                    return FailAndRecord(
-                        opId,
-                        CadApiResponse.Fail(
-                            CadErrorCode.DwgVerificationFailed,
-                            $"File3dm verification bundleId mismatch: expected '{bundleId}', observed '{rbBundleId}'.",
-                            422,
-                            retryable: false,
-                            outcome: "not_committed"),
-                        "not_committed");
-                }
-
-                var idefMemberIds = new HashSet<Guid>();
-                foreach (var idef in readBack.AllInstanceDefinitions)
-                {
-                    foreach (var mid in idef.GetObjectIds())
+                    var layerIndices = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var lyrInfo in scene.Layers.Values.OrderBy(l => l.RhinoLayer.Length))
                     {
-                        idefMemberIds.Add(mid);
-                    }
-                }
+                        if (!EnsureLiveLayer(doc3dm, lyrInfo.RhinoLayer, lyrInfo.Color, headlessJournal, out var lyrIdx, out var lyrErr))
+                        {
+                            throw new InvalidOperationException(lyrErr ?? $"Failed to create/find Rhino layer '{lyrInfo.RhinoLayer}'.");
+                        }
 
-                var readBackTopGuids = new HashSet<Guid>();
-                foreach (var obj in readBack.Objects)
-                {
-                    if (obj.Attributes.IsInstanceDefinitionObject || idefMemberIds.Contains(obj.Attributes.ObjectId))
-                    {
-                        continue;
+                        doc3dm.Layers[lyrIdx].Color = lyrInfo.Color;
+                        layerIndices[lyrInfo.RhinoLayer] = lyrIdx;
                     }
 
-                    if (!readBackTopGuids.Add(obj.Attributes.ObjectId))
+                    var idefIndices = new Dictionary<string, int>(StringComparer.Ordinal);
+                    var idefGuids = new Dictionary<string, Guid>(StringComparer.Ordinal);
+                    if (!request.ExplodeBlocks)
+                    {
+                        foreach (var def in TopoSortBlockDefs(scene.BlockDefs))
+                        {
+                            var memberGeoms = new List<GeometryBase>(def.Members.Count);
+                            var memberAttrs = new List<ObjectAttributes>(def.Members.Count);
+                            foreach (var m in def.Members)
+                            {
+                                GeometryBase? g = null;
+                                if (m.BlockCacheKey != null && idefGuids.TryGetValue(m.BlockCacheKey, out var childIdefGuid))
+                                {
+                                    g = new InstanceReferenceGeometry(childIdefGuid, m.InsertTransform);
+                                }
+                                else if (m.Geometry != null)
+                                {
+                                    g = m.Geometry.Duplicate();
+                                    if (g is RhinoGeom.Hatch hh)
+                                    {
+                                        hh.PatternIndex = solidPatternIdx;
+                                    }
+                                }
+
+                                if (g == null)
+                                {
+                                    continue;
+                                }
+
+                                var ma = new ObjectAttributes();
+                                if (layerIndices.TryGetValue(m.RhinoLayer, out var mIdx))
+                                {
+                                    ma.LayerIndex = mIdx;
+                                }
+
+                                ma.ColorSource = ObjectColorSource.ColorFromObject;
+                                ma.ObjectColor = m.EffectiveColor;
+                                if (m.IsHiddenDefinitionMember)
+                                {
+                                    ma.Visible = false;
+                                }
+
+                                ApplyUserStringsToAttributes(ma, m.BuildRhinoUserStrings());
+                                memberGeoms.Add(g);
+                                memberAttrs.Add(ma);
+                            }
+
+                            var newDefIdx = doc3dm.InstanceDefinitions.Add(
+                                def.UniqueRhinoName,
+                                $"Imported from {scene.RootSource}",
+                                Point3d.Origin,
+                                memberGeoms,
+                                memberAttrs);
+                            if (newDefIdx < 0)
+                            {
+                                throw new InvalidOperationException($"Failed to create headless Rhino InstanceDefinition '{def.UniqueRhinoName}'.");
+                            }
+
+                            idefIndices[def.CacheKey] = newDefIdx;
+                            idefGuids[def.CacheKey] = doc3dm.InstanceDefinitions[newDefIdx].Id;
+                        }
+                    }
+
+                    foreach (var item in scene.TopLevelItems)
+                    {
+                        var hasBlockDef = item.BlockCacheKey != null && idefIndices.ContainsKey(item.BlockCacheKey);
+                        if (!hasBlockDef && item.Geometry == null)
+                        {
+                            continue;
+                        }
+
+                        var addedId = AddItemToLiveRhino(doc3dm, item, layerIndices, idefIndices, solidPatternIdx);
+                        if (addedId == Guid.Empty)
+                        {
+                            return FailAndRecord(
+                                opId,
+                                CadApiResponse.Fail(
+                                    CadErrorCode.InternalError,
+                                    $"Headless RhinoDoc failed to add object for '{item.EntityKey}'.",
+                                    500,
+                                    retryable: false,
+                                    outcome: "not_committed"),
+                                "not_committed");
+                        }
+
+                        addedTopGuids.Add(addedId);
+                        RecordImportedItem(addedId, item, sidecarRecords, summaryRecords, request.MaxReturnedItems);
+                    }
+
+                    var writeOptions = new FileWriteOptions
+                    {
+                        FileVersion = 7,
+                        SuppressDialogBoxes = true,
+                        SuppressAllInput = true,
+                        UpdateDocumentPath = false,
+                        WriteGeometryOnly = false,
+                        WriteUserData = true,
+                    };
+                    if (!doc3dm.Write3dmFile(staged3dmPath, writeOptions))
                     {
                         return FailAndRecord(
                             opId,
                             CadApiResponse.Fail(
-                                CadErrorCode.DwgVerificationFailed,
-                                $"File3dm verification detected duplicate top-level GUID '{obj.Attributes.ObjectId:D}'.",
-                                422,
+                                CadErrorCode.InternalError,
+                                $"RhinoDoc.Write3dmFile failed for staged file '{staged3dmPath}'.",
+                                500,
                                 retryable: false,
                                 outcome: "not_committed"),
                             "not_committed");
                     }
                 }
 
-                var sidecarGuids = new HashSet<Guid>();
-                foreach (var rec in sidecarRecords)
+                // 2. Compute SHA-256 and run strict File3dm.Read verification + 1:1 GUID bijection audit
+                sha256 = ComputeSha256Hex(staged3dmPath);
+                try
                 {
-                    if (!Guid.TryParse(rec.RhinoObjectId, out var g) || !sidecarGuids.Add(g))
+                    using (var readBack = File3dm.Read(staged3dmPath))
                     {
-                        return FailAndRecord(
-                            opId,
-                            CadApiResponse.Fail(
-                                CadErrorCode.DwgVerificationFailed,
-                                $"Sidecar verification detected invalid/duplicate GUID '{rec.RhinoObjectId}'.",
-                                422,
-                                retryable: false,
-                                outcome: "not_committed"),
-                            "not_committed");
+                        if (readBack == null)
+                        {
+                            return FailAndRecord(
+                                opId,
+                                CadApiResponse.Fail(
+                                    CadErrorCode.DwgVerificationFailed,
+                                    $"File3dm.Read failed verification readback for '{staged3dmPath}'.",
+                                    422,
+                                    retryable: false,
+                                    outcome: "not_committed"),
+                                "not_committed");
+                        }
+
+                        var rbBundleId = readBack.Strings.GetValue("rook_cad_bundle_id");
+                        if (!string.Equals(rbBundleId, bundleId, StringComparison.Ordinal))
+                        {
+                            return FailAndRecord(
+                                opId,
+                                CadApiResponse.Fail(
+                                    CadErrorCode.DwgVerificationFailed,
+                                    $"File3dm verification bundleId mismatch: expected '{bundleId}', observed '{rbBundleId}'.",
+                                    422,
+                                    retryable: false,
+                                    outcome: "not_committed"),
+                                "not_committed");
+                        }
+
+                        var idefMemberIds = new HashSet<Guid>();
+                        foreach (var idef in readBack.AllInstanceDefinitions)
+                        {
+                            foreach (var mid in idef.GetObjectIds())
+                            {
+                                idefMemberIds.Add(mid);
+                            }
+                        }
+
+                        var readBackTopGuids = new HashSet<Guid>();
+                        foreach (var obj in readBack.Objects)
+                        {
+                            if (obj.Attributes.IsInstanceDefinitionObject || idefMemberIds.Contains(obj.Attributes.ObjectId))
+                            {
+                                continue;
+                            }
+
+                            if (!readBackTopGuids.Add(obj.Attributes.ObjectId))
+                            {
+                                return FailAndRecord(
+                                    opId,
+                                    CadApiResponse.Fail(
+                                        CadErrorCode.DwgVerificationFailed,
+                                        $"File3dm verification detected duplicate top-level GUID '{obj.Attributes.ObjectId:D}'.",
+                                        422,
+                                        retryable: false,
+                                        outcome: "not_committed"),
+                                    "not_committed");
+                            }
+                        }
+
+                        var sidecarGuids = new HashSet<Guid>();
+                        foreach (var rec in sidecarRecords)
+                        {
+                            if (!Guid.TryParse(rec.RhinoObjectId, out var g) || !sidecarGuids.Add(g))
+                            {
+                                return FailAndRecord(
+                                    opId,
+                                    CadApiResponse.Fail(
+                                        CadErrorCode.DwgVerificationFailed,
+                                        $"Sidecar verification detected invalid/duplicate GUID '{rec.RhinoObjectId}'.",
+                                        422,
+                                        retryable: false,
+                                        outcome: "not_committed"),
+                                    "not_committed");
+                            }
+                        }
+
+                        if (readBackTopGuids.Count != sidecarGuids.Count || !readBackTopGuids.SetEquals(sidecarGuids))
+                        {
+                            return FailAndRecord(
+                                opId,
+                                CadApiResponse.Fail(
+                                    CadErrorCode.DwgVerificationFailed,
+                                    $"File3dm 1:1 GUID bijection audit failed: topLevel3dm={readBackTopGuids.Count}, sidecar={sidecarGuids.Count}.",
+                                    422,
+                                    retryable: false,
+                                    outcome: "not_committed"),
+                                "not_committed");
+                        }
                     }
                 }
-
-                if (readBackTopGuids.Count != sidecarGuids.Count || !readBackTopGuids.SetEquals(sidecarGuids))
+                catch (Exception readBackEx) when (!(readBackEx is CadResourceLimitException))
                 {
                     return FailAndRecord(
                         opId,
                         CadApiResponse.Fail(
                             CadErrorCode.DwgVerificationFailed,
-                            $"File3dm 1:1 GUID bijection audit failed: topLevel3dm={readBackTopGuids.Count}, sidecar={sidecarGuids.Count}.",
+                            $"File3dm.Read verification failed for '{staged3dmPath}': {readBackEx.Message}",
                             422,
                             retryable: false,
                             outcome: "not_committed"),
                         "not_committed");
                 }
-            }
 
-            // 3. Stage & parse-validate sidecar JSON on sidecar volume
-            observedUtc = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture);
-            var sidecarDoc = BuildSidecarDocument(
-                bundleId,
-                sha256,
-                opId,
-                "standalone_3dm",
-                scene,
-                rhinoSerial: null,
-                sidecarRecords,
-                observedUtc);
+                // 3. Stage & parse-validate sidecar JSON on sidecar volume
+                observedUtc = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+                var sidecarDoc = BuildSidecarDocument(
+                    bundleId,
+                    sha256,
+                    opId,
+                    "standalone_3dm",
+                    scene,
+                    rhinoSerial: null,
+                    sidecarRecords,
+                    observedUtc);
 
-            var sidecarJson = JsonSerializer.Serialize(sidecarDoc, SidecarJsonOptions);
-            File.WriteAllText(stagedSidecarPath, sidecarJson, new UTF8Encoding(false));
-            using (JsonDocument.Parse(File.ReadAllText(stagedSidecarPath, Encoding.UTF8)))
-            {
-            }
+                var sidecarJson = JsonSerializer.Serialize(sidecarDoc, SidecarJsonOptions);
+                File.WriteAllText(stagedSidecarPath, sidecarJson, new UTF8Encoding(false));
+                try
+                {
+                    using (JsonDocument.Parse(File.ReadAllText(stagedSidecarPath, Encoding.UTF8)))
+                    {
+                    }
+                }
+                catch (Exception jsonVerifyEx) when (!(jsonVerifyEx is CadResourceLimitException))
+                {
+                    return FailAndRecord(
+                        opId,
+                        CadApiResponse.Fail(
+                            CadErrorCode.DwgVerificationFailed,
+                            $"Sidecar JSON verification failed for '{stagedSidecarPath}': {jsonVerifyEx.Message}",
+                            422,
+                            retryable: false,
+                            outcome: "not_committed"),
+                        "not_committed");
+                }
 
             // 4. Write pre-swap recovery manifest BEFORE Swap 1 (with populated initial observations)
             RecordSwapObservations(swapPlans);
@@ -1919,34 +1916,6 @@ namespace RookCad.AutoCad
 
             layerIndex = currentIdx;
             return layerIndex >= 0;
-        }
-
-        private static int EnsureFile3dmLayer(File3dm file3dm, string fullPath, System.Drawing.Color color)
-        {
-            var segments = fullPath.Split(new[] { "::" }, StringSplitOptions.RemoveEmptyEntries);
-            if (segments.Length == 0)
-            {
-                return 0;
-            }
-
-            var parentId = Guid.Empty;
-            var lastIdx = 0;
-            for (var i = 0; i < segments.Length; i++)
-            {
-                var found = file3dm.AllLayers.FindName(segments[i], parentId);
-                if (found != null)
-                {
-                    lastIdx = found.Index;
-                    parentId = found.Id;
-                    continue;
-                }
-
-                var lyrColor = i == segments.Length - 1 ? color : System.Drawing.Color.Black;
-                lastIdx = file3dm.AllLayers.AddLayer(segments[i], lyrColor, parentId);
-                parentId = file3dm.AllLayers.FindIndex(lastIdx).Id;
-            }
-
-            return lastIdx;
         }
 
         private static Dictionary<(string RootSource, string EntityKey), List<RhinoObject>> IndexLiveObjectsByIdentity(RhinoDoc doc)

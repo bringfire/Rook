@@ -1117,7 +1117,7 @@ namespace RookCad.AutoCad
             }
 
             // Step 2 & Step 3: Check CAD rook_rhino_id (all member origins) against same-root Rhino rook_cad_rhino_origin_id imports
-            var rhinoByRootOrigin = new Dictionary<(string Root, string Origin), List<DiffSideItem>>();
+            var rhinoByRootOrigin = new Dictionary<(string Root, string Origin), HashSet<DiffSideItem>>();
             foreach (var r in rhinoItems)
             {
                 if (string.IsNullOrEmpty(r.RootSource))
@@ -1128,20 +1128,18 @@ namespace RookCad.AutoCad
                 foreach (var origin in GetOriginIds(r))
                 {
                     var key = (r.RootSource!.ToLowerInvariant(), origin.ToLowerInvariant());
-                    if (!rhinoByRootOrigin.TryGetValue(key, out var list))
+                    if (!rhinoByRootOrigin.TryGetValue(key, out var set))
                     {
-                        list = new List<DiffSideItem>();
-                        rhinoByRootOrigin[key] = list;
+                        set = new HashSet<DiffSideItem>();
+                        rhinoByRootOrigin[key] = set;
                     }
 
-                    if (!list.Contains(r))
-                    {
-                        list.Add(r);
-                    }
+                    set.Add(r);
                 }
             }
 
             var reportedCoexistence = new HashSet<(string Root, string Origin)>();
+            var checkedCoexistence = new HashSet<(string Root, string Origin)>();
             var cadWithOrigin = cadItems.Where(c => !string.IsNullOrEmpty(c.RootSource) && GetOriginIds(c).Count > 0).ToList();
             foreach (var cItem in cadWithOrigin)
             {
@@ -1152,7 +1150,8 @@ namespace RookCad.AutoCad
                     if (!Guid.TryParse(origin, out var masterGuid) ||
                         !pairedMasterByGuid.TryGetValue(masterGuid, out var matchedMaster) ||
                         !rhinoByRootOrigin.TryGetValue((rootLower, originLower), out var importedCopies) ||
-                        importedCopies.Count == 0)
+                        importedCopies.Count == 0 ||
+                        !checkedCoexistence.Add((rootLower, originLower)))
                     {
                         continue;
                     }
@@ -1189,7 +1188,29 @@ namespace RookCad.AutoCad
             }
 
             // Step 2: Remaining unmatched CAD with rootSource + OriginRhinoId matched via O(N+M) origin-bucket BFS
-            var cadByRootOrigin = new Dictionary<(string Root, string Origin), List<DiffSideItem>>();
+            var remRhinoByRootOrigin = new Dictionary<(string Root, string Origin), HashSet<DiffSideItem>>();
+            foreach (var r in rhinoItems)
+            {
+                if (usedRhino.Contains(r) || string.IsNullOrEmpty(r.RootSource))
+                {
+                    continue;
+                }
+
+                var rootLower = r.RootSource!.ToLowerInvariant();
+                foreach (var origin in GetOriginIds(r))
+                {
+                    var key = (rootLower, origin.ToLowerInvariant());
+                    if (!remRhinoByRootOrigin.TryGetValue(key, out var set))
+                    {
+                        set = new HashSet<DiffSideItem>();
+                        remRhinoByRootOrigin[key] = set;
+                    }
+
+                    set.Add(r);
+                }
+            }
+
+            var cadByRootOrigin = new Dictionary<(string Root, string Origin), HashSet<DiffSideItem>>();
             var remCadList = new List<DiffSideItem>();
             foreach (var c in cadWithOrigin)
             {
@@ -1203,13 +1224,13 @@ namespace RookCad.AutoCad
                 foreach (var origin in GetOriginIds(c))
                 {
                     var key = (rootLower, origin.ToLowerInvariant());
-                    if (!cadByRootOrigin.TryGetValue(key, out var list))
+                    if (!cadByRootOrigin.TryGetValue(key, out var set))
                     {
-                        list = new List<DiffSideItem>();
-                        cadByRootOrigin[key] = list;
+                        set = new HashSet<DiffSideItem>();
+                        cadByRootOrigin[key] = set;
                     }
 
-                    list.Add(c);
+                    set.Add(c);
                 }
             }
 
@@ -1225,8 +1246,8 @@ namespace RookCad.AutoCad
                 var hasAnyRhinoMatch = false;
                 foreach (var origin in GetOriginIds(cStart))
                 {
-                    if (rhinoByRootOrigin.TryGetValue((startRootLower, origin.ToLowerInvariant()), out var matches) &&
-                        matches.Any(rr => !usedRhino.Contains(rr)))
+                    var originKey = (startRootLower, origin.ToLowerInvariant());
+                    if (!visitedOriginKeys.Contains(originKey) && remRhinoByRootOrigin.ContainsKey(originKey))
                     {
                         hasAnyRhinoMatch = true;
                         break;
@@ -1257,8 +1278,7 @@ namespace RookCad.AutoCad
                         foreach (var origin in GetOriginIds(curC))
                         {
                             var originKey = (curRootLower, origin.ToLowerInvariant());
-                            if (!rhinoByRootOrigin.TryGetValue(originKey, out var rMatches) ||
-                                !rMatches.Any(rr => !usedRhino.Contains(rr)) ||
+                            if (!remRhinoByRootOrigin.TryGetValue(originKey, out var rMatches) ||
                                 !visitedOriginKeys.Add(originKey))
                             {
                                 continue;
@@ -1267,7 +1287,7 @@ namespace RookCad.AutoCad
                             keyLabel ??= origin;
                             foreach (var rr in rMatches)
                             {
-                                if (!usedRhino.Contains(rr) && seenR.Add(rr))
+                                if (seenR.Add(rr))
                                 {
                                     qR.Enqueue(rr);
                                 }
@@ -1315,11 +1335,11 @@ namespace RookCad.AutoCad
                                 }
                             }
 
-                            if (rhinoByRootOrigin.TryGetValue(originKey, out var rPeers))
+                            if (remRhinoByRootOrigin.TryGetValue(originKey, out var rPeers))
                             {
                                 foreach (var peerR in rPeers)
                                 {
-                                    if (!usedRhino.Contains(peerR) && seenR.Add(peerR))
+                                    if (seenR.Add(peerR))
                                     {
                                         qR.Enqueue(peerR);
                                     }
