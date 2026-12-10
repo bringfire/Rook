@@ -2311,7 +2311,7 @@ namespace RookCad.AutoCad
                 Direction = new AcadGeom.Vector3d(xDir.X, xDir.Y, xDir.Z),
                 Attachment = AutoCadSlice4aHelpers.MapRhinoTextJustification(textEnt.Justification),
                 TextHeight = Math.Max(1e-6, textEnt.TextHeight * effScale * lengthScale),
-                Width = textEnt.FormatWidth > 0.0 ? textEnt.FormatWidth * effScale * lengthScale : 0.0,
+                Width = (textEnt.TextIsWrapped && textEnt.FormatWidth > 0.0) ? textEnt.FormatWidth * effScale * lengthScale : 0.0,
                 Contents = AutoCadSlice4aHelpers.EncodeLiteralMTextContents(textEnt.PlainText),
             };
 

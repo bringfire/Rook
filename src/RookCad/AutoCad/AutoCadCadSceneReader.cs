@@ -602,7 +602,7 @@ namespace RookCad.AutoCad
                 error = CadApiResponse.Fail(
                     CadErrorCode.DwgUnreadable,
                     $"Failed to read AutoCAD drawing '{sourcePath}': {ex.Message}",
-                    500,
+                    422,
                     retryable: false,
                     outcome: "not_committed");
                 snapshot = null;
@@ -1028,6 +1028,7 @@ namespace RookCad.AutoCad
                             // Emit visible (or all) non-constant AttributeReferences when exploding
                             foreach (ObjectId attId in bref.AttributeCollection)
                             {
+                                budget.IncrementEntity();
                                 if (attId.IsNull || tr.GetObject(attId, OpenMode.ForRead) is not AttributeReference attRef || attRef.IsErased)
                                 {
                                     continue;
@@ -1712,7 +1713,7 @@ namespace RookCad.AutoCad
             {
                 var first = snapshot.UnsupportedItems.FirstOrDefault();
                 error = CadApiResponse.Fail(
-                    CadErrorCode.InvalidRequest,
+                    CadErrorCode.UnsupportedGeometry,
                     $"Encountered {snapshot.UnsupportedTotalCount} unsupported CAD entity(ies); first: '{first?.EntityType}' ({first?.EntityKey}) reason='{first?.Reason}'.",
                     422,
                     retryable: false,
@@ -2396,6 +2397,7 @@ namespace RookCad.AutoCad
                     };
                     if (mtext.Width > 1e-9)
                     {
+                        te.TextIsWrapped = true;
                         te.FormatWidth = mtext.Width * Math.Max(1e-4, scaleW);
                     }
 

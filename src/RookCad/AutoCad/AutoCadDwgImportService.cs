@@ -1485,9 +1485,9 @@ namespace RookCad.AutoCad
                     return FailAndRecord(
                         opId,
                         CadApiResponse.Fail(
-                            CadErrorCode.InternalError,
+                            CadErrorCode.DwgVerificationFailed,
                             $"File3dm.Read failed verification readback for '{staged3dmPath}'.",
-                            500,
+                            422,
                             retryable: false,
                             outcome: "not_committed"),
                         "not_committed");
@@ -1499,9 +1499,9 @@ namespace RookCad.AutoCad
                     return FailAndRecord(
                         opId,
                         CadApiResponse.Fail(
-                            CadErrorCode.InternalError,
+                            CadErrorCode.DwgVerificationFailed,
                             $"File3dm verification bundleId mismatch: expected '{bundleId}', observed '{rbBundleId}'.",
-                            500,
+                            422,
                             retryable: false,
                             outcome: "not_committed"),
                         "not_committed");
@@ -1529,9 +1529,9 @@ namespace RookCad.AutoCad
                         return FailAndRecord(
                             opId,
                             CadApiResponse.Fail(
-                                CadErrorCode.InternalError,
+                                CadErrorCode.DwgVerificationFailed,
                                 $"File3dm verification detected duplicate top-level GUID '{obj.Attributes.ObjectId:D}'.",
-                                500,
+                                422,
                                 retryable: false,
                                 outcome: "not_committed"),
                             "not_committed");
@@ -1546,9 +1546,9 @@ namespace RookCad.AutoCad
                         return FailAndRecord(
                             opId,
                             CadApiResponse.Fail(
-                                CadErrorCode.InternalError,
+                                CadErrorCode.DwgVerificationFailed,
                                 $"Sidecar verification detected invalid/duplicate GUID '{rec.RhinoObjectId}'.",
-                                500,
+                                422,
                                 retryable: false,
                                 outcome: "not_committed"),
                             "not_committed");
@@ -1560,9 +1560,9 @@ namespace RookCad.AutoCad
                     return FailAndRecord(
                         opId,
                         CadApiResponse.Fail(
-                            CadErrorCode.InternalError,
+                            CadErrorCode.DwgVerificationFailed,
                             $"File3dm 1:1 GUID bijection audit failed: topLevel3dm={readBackTopGuids.Count}, sidecar={sidecarGuids.Count}.",
-                            500,
+                            422,
                             retryable: false,
                             outcome: "not_committed"),
                         "not_committed");

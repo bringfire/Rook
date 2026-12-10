@@ -699,6 +699,7 @@ namespace RookCad.AutoCad
             };
             if (te.TextIsWrapped && te.FormatWidth > 0)
             {
+                detached.TextIsWrapped = true;
                 detached.FormatWidth = te.FormatWidth;
             }
 
@@ -1187,52 +1188,52 @@ namespace RookCad.AutoCad
                 }
             }
 
-            // Step 2: Remaining unmatched CAD with rootSource + OriginRhinoId matched via connected components across ALL member origins
-            var remCadToImported = new Dictionary<DiffSideItem, HashSet<DiffSideItem>>();
-            var remImportedToCad = new Dictionary<DiffSideItem, HashSet<DiffSideItem>>();
-            var pairOriginLabel = new Dictionary<DiffSideItem, string>();
-            foreach (var c in cadWithOrigin.Where(c => !usedCad.Contains(c)))
+            // Step 2: Remaining unmatched CAD with rootSource + OriginRhinoId matched via O(N+M) origin-bucket BFS
+            var cadByRootOrigin = new Dictionary<(string Root, string Origin), List<DiffSideItem>>();
+            var remCadList = new List<DiffSideItem>();
+            foreach (var c in cadWithOrigin)
             {
+                if (usedCad.Contains(c))
+                {
+                    continue;
+                }
+
+                remCadList.Add(c);
                 var rootLower = c.RootSource!.ToLowerInvariant();
                 foreach (var origin in GetOriginIds(c))
                 {
-                    if (!rhinoByRootOrigin.TryGetValue((rootLower, origin.ToLowerInvariant()), out var matches))
+                    var key = (rootLower, origin.ToLowerInvariant());
+                    if (!cadByRootOrigin.TryGetValue(key, out var list))
                     {
-                        continue;
+                        list = new List<DiffSideItem>();
+                        cadByRootOrigin[key] = list;
                     }
 
-                    foreach (var rImp in matches)
-                    {
-                        if (usedRhino.Contains(rImp))
-                        {
-                            continue;
-                        }
-
-                        if (!remCadToImported.TryGetValue(c, out var rSet))
-                        {
-                            rSet = new HashSet<DiffSideItem>();
-                            remCadToImported[c] = rSet;
-                        }
-
-                        rSet.Add(rImp);
-                        if (!remImportedToCad.TryGetValue(rImp, out var cSet))
-                        {
-                            cSet = new HashSet<DiffSideItem>();
-                            remImportedToCad[rImp] = cSet;
-                        }
-
-                        cSet.Add(c);
-                        if (!pairOriginLabel.ContainsKey(c))
-                        {
-                            pairOriginLabel[c] = origin;
-                        }
-                    }
+                    list.Add(c);
                 }
             }
 
-            foreach (var cStart in remCadToImported.Keys)
+            var visitedOriginKeys = new HashSet<(string Root, string Origin)>();
+            foreach (var cStart in remCadList)
             {
                 if (usedCad.Contains(cStart))
+                {
+                    continue;
+                }
+
+                var startRootLower = cStart.RootSource!.ToLowerInvariant();
+                var hasAnyRhinoMatch = false;
+                foreach (var origin in GetOriginIds(cStart))
+                {
+                    if (rhinoByRootOrigin.TryGetValue((startRootLower, origin.ToLowerInvariant()), out var matches) &&
+                        matches.Any(rr => !usedRhino.Contains(rr)))
+                    {
+                        hasAnyRhinoMatch = true;
+                        break;
+                    }
+                }
+
+                if (!hasAnyRhinoMatch)
                 {
                     continue;
                 }
@@ -1242,29 +1243,85 @@ namespace RookCad.AutoCad
                 var seenC = new HashSet<DiffSideItem> { cStart };
                 var seenR = new HashSet<DiffSideItem>();
                 var qC = new Queue<DiffSideItem>();
+                var qR = new Queue<DiffSideItem>();
                 qC.Enqueue(cStart);
+                string? keyLabel = null;
 
-                while (qC.Count > 0)
+                while (qC.Count > 0 || qR.Count > 0)
                 {
-                    var curC = qC.Dequeue();
-                    compC.Add(curC);
-                    if (remCadToImported.TryGetValue(curC, out var rSet))
+                    while (qC.Count > 0)
                     {
-                        foreach (var rr in rSet)
+                        var curC = qC.Dequeue();
+                        compC.Add(curC);
+                        var curRootLower = curC.RootSource!.ToLowerInvariant();
+                        foreach (var origin in GetOriginIds(curC))
                         {
-                            if (!seenR.Add(rr))
+                            var originKey = (curRootLower, origin.ToLowerInvariant());
+                            if (!rhinoByRootOrigin.TryGetValue(originKey, out var rMatches) ||
+                                !rMatches.Any(rr => !usedRhino.Contains(rr)) ||
+                                !visitedOriginKeys.Add(originKey))
                             {
                                 continue;
                             }
 
-                            compR.Add(rr);
-                            if (remImportedToCad.TryGetValue(rr, out var cSet))
+                            keyLabel ??= origin;
+                            foreach (var rr in rMatches)
                             {
-                                foreach (var nextC in cSet)
+                                if (!usedRhino.Contains(rr) && seenR.Add(rr))
+                                {
+                                    qR.Enqueue(rr);
+                                }
+                            }
+
+                            if (cadByRootOrigin.TryGetValue(originKey, out var cPeers))
+                            {
+                                foreach (var peerC in cPeers)
+                                {
+                                    if (seenC.Add(peerC))
+                                    {
+                                        qC.Enqueue(peerC);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    while (qR.Count > 0)
+                    {
+                        var curR = qR.Dequeue();
+                        compR.Add(curR);
+                        if (string.IsNullOrEmpty(curR.RootSource))
+                        {
+                            continue;
+                        }
+
+                        var rRootLower = curR.RootSource!.ToLowerInvariant();
+                        foreach (var origin in GetOriginIds(curR))
+                        {
+                            var originKey = (rRootLower, origin.ToLowerInvariant());
+                            if (!visitedOriginKeys.Add(originKey))
+                            {
+                                continue;
+                            }
+
+                            if (cadByRootOrigin.TryGetValue(originKey, out var cMatches))
+                            {
+                                foreach (var nextC in cMatches)
                                 {
                                     if (seenC.Add(nextC))
                                     {
                                         qC.Enqueue(nextC);
+                                    }
+                                }
+                            }
+
+                            if (rhinoByRootOrigin.TryGetValue(originKey, out var rPeers))
+                            {
+                                foreach (var peerR in rPeers)
+                                {
+                                    if (!usedRhino.Contains(peerR) && seenR.Add(peerR))
+                                    {
+                                        qR.Enqueue(peerR);
                                     }
                                 }
                             }
@@ -1274,7 +1331,7 @@ namespace RookCad.AutoCad
 
                 foreach (var r in compR) usedRhino.Add(r);
                 foreach (var c in compC) usedCad.Add(c);
-                var keyStr = pairOriginLabel.TryGetValue(compC[0], out var lbl) ? lbl : (compC[0].OriginRhinoId ?? compC[0].ItemId);
+                var keyStr = keyLabel ?? compC[0].OriginRhinoId ?? compC[0].ItemId;
 
                 if (compC.Count > 1 || compR.Count > 1)
                 {
@@ -2131,6 +2188,7 @@ namespace RookCad.AutoCad
                 }
             }
 
+            var matchedUnsupRefs = new HashSet<CadUnsupportedEntityRef>();
             foreach (var r in rhinoItems)
             {
                 if (usedRhino.Contains(r))
@@ -2170,6 +2228,7 @@ namespace RookCad.AutoCad
 
                 if (matchedUnsup != null)
                 {
+                    matchedUnsupRefs.Add(matchedUnsup);
                     CadImportDiffHelpers.ResolveGroupEffectiveOwnership(
                         GetEffectiveLayers(r),
                         !string.IsNullOrEmpty(matchedUnsup.CadLayer) ? new[] { matchedUnsup.CadLayer } : Array.Empty<string>(),
@@ -2341,6 +2400,56 @@ namespace RookCad.AutoCad
                     CadArea = c.Area,
                     CadAreaStatus = c.AreaStatus,
                     CadText = c.Text,
+                });
+            }
+
+            foreach (var u in scene.UnsupportedEntityRefs)
+            {
+                if (matchedUnsupRefs.Contains(u))
+                {
+                    continue;
+                }
+
+                CadImportDiffHelpers.ResolveGroupEffectiveOwnership(
+                    Array.Empty<string?>(),
+                    !string.IsNullOrEmpty(u.CadLayer) ? new[] { u.CadLayer } : Array.Empty<string>(),
+                    ownership,
+                    out var uOwner,
+                    out var uHasConflict,
+                    out var uConflOwners);
+                if (string.Equals(uOwner, "ignored", StringComparison.OrdinalIgnoreCase))
+                {
+                    summary.IgnoredCount++;
+                    continue;
+                }
+
+                if (uHasConflict)
+                {
+                    summary.OwnershipConflictCount++;
+                    findings.Add(new CadDiffFinding
+                    {
+                        Kind = "ownership_conflict",
+                        Authority = "conflict",
+                        Key = u.RookRhinoId ?? u.EntityKey,
+                        Owner = "conflict",
+                        CadEntityKey = u.EntityKey,
+                        CadLayer = u.CadLayer,
+                        ConflictingOwners = uConflOwners,
+                        Reasons = new[] { $"CAD unsupported entity layer '{u.CadLayer}' has conflicting ownership." },
+                    });
+                    continue;
+                }
+
+                summary.MeasurementUnavailableCount++;
+                findings.Add(new CadDiffFinding
+                {
+                    Kind = "measurement_unavailable",
+                    Authority = MapOwnerToAuthority(uOwner),
+                    Key = u.RookRhinoId ?? u.EntityKey,
+                    Owner = uOwner,
+                    CadEntityKey = u.EntityKey,
+                    CadLayer = u.CadLayer,
+                    Reasons = new[] { $"cad_entity_translation_unsupported:{u.Reason}" },
                 });
             }
         }
