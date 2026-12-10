@@ -464,6 +464,7 @@ BRIDGE_ROUTES: Dict[str, Tuple[str, str]] = {
     "rhino_generate_image": ("/vision/image/jobs", "POST"),
     "rhino_image_estimate": ("/vision/image/estimate", "POST"),
     "rhino_image_models": ("/vision/image/models", "GET"),
+    "rhino_vision_import_image": ("/vision/artifacts/import-image", "POST"),
     "rhino_render_video":   ("/vision/video/jobs", "POST"),
     "rhino_video_estimate": ("/vision/video/estimate", "POST"),
     "rhino_video_models":   ("/vision/video/models", "GET"),

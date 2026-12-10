@@ -49,6 +49,38 @@ namespace Rook.Tests.Services.Vision.Fal
         }
 
         [Fact]
+        public void Shared_ordered_array_media_pointer_places_primary_first_then_ordered_references()
+        {
+            using var f = new CatalogFiles();
+            f.Operation["operation_id"] = "image_to_image";
+            f.Operation["media"] = JsonNode.Parse("""
+            [{"role":"reference_image","min_count":0,"max_count":4,"ordered":true,"preparation":"validated_original","transport":"fal_upload","payload":{"pointer":"/image_urls","conversion":"ordered_array"}},
+             {"role":"primary_image","min_count":1,"max_count":1,"ordered":false,"preparation":"validated_original","transport":"fal_upload","payload":{"pointer":"/image_urls","conversion":"ordered_array"}}]
+            """);
+            f.Save();
+            var binding = FalModelNormalizerTests.Binding(f);
+            var adapter = new FalAdapterRegistry().Resolve(binding.AdapterId, 1);
+
+            // Primary only -> 1-element array.
+            var primaryOnly = new FalModelNormalizer().Normalize(binding, new FalModelInput(new JsonObject { ["prompt"] = "draw" }, media: new[] { Media("primary_image", 0) }));
+            Assert.True(primaryOnly.Success);
+            var primaryPayload = adapter.BuildPayload(primaryOnly.Request!, new[] { new FalPreparedMedia("primary_image", 0, "https://v3.fal.media/primary.png") });
+            Assert.Equal(new[] { "https://v3.fal.media/primary.png" }, primaryPayload["image_urls"]!.AsArray().Select(n => n!.GetValue<string>()));
+
+            // Primary + ordered references -> [primary, ref0, ref1] even when reference_image precedes primary_image in JSON.
+            var withRefs = new FalModelNormalizer().Normalize(binding, new FalModelInput(new JsonObject { ["prompt"] = "draw" }, media: new[] { Media("reference_image", 1), Media("primary_image", 0), Media("reference_image", 0) }));
+            Assert.True(withRefs.Success);
+            var combinedPayload = adapter.BuildPayload(withRefs.Request!, new[] {
+                new FalPreparedMedia("reference_image", 1, "https://v3.fal.media/ref2.png"),
+                new FalPreparedMedia("primary_image", 0, "https://v3.fal.media/primary.png"),
+                new FalPreparedMedia("reference_image", 0, "https://v3.fal.media/ref1.png"),
+            });
+            Assert.Equal(
+                new[] { "https://v3.fal.media/primary.png", "https://v3.fal.media/ref1.png", "https://v3.fal.media/ref2.png" },
+                combinedPayload["image_urls"]!.AsArray().Select(n => n!.GetValue<string>()));
+        }
+
+        [Fact]
         public void Numeric_values_remain_exact_through_payload_and_descriptor_serialization()
         {
             using var f = new CatalogFiles(); var field = f.Operation["fields"]![4]!.AsObject(); field["max"] = 1000000000; field.Remove("step"); f.Save();

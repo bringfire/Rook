@@ -43,7 +43,7 @@ namespace Rook.Tests.Services.Vision.Generation
         public async Task GenerateAsync_withoutEitherKey_projectsMissingFalWithGeminiFallbackReceipt()
         {
             var inputPath = Path.Combine(_tempDir, "input.png");
-            File.WriteAllBytes(inputPath, new byte[] { 9, 8, 7 });
+            File.WriteAllBytes(inputPath, new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A });
 
             var handler = NewHandler();
             var args = ParseArgs($$"""

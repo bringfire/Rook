@@ -103,5 +103,37 @@ namespace Rook.Tests.Services.Vision.Fal
             Assert.Equal(JsonValueKind.String, rate.GetValueKind());
             Assert.Equal("0.00000001", rate.GetValue<string>());
         }
+
+        [Fact]
+        public void Estimated_per_output_projects_variable_min_max_range_and_quote_basis()
+        {
+            using var files = new CatalogFiles();
+            files.Operation["pricing"]!["strategy"] = "estimated_per_output";
+            files.Operation["pricing"]!["rates"] = JsonNode.Parse("[{\"selectors\":{},\"min_rate_usd\":0.05,\"rate_usd\":0.30}]");
+            files.Save();
+
+            var model = files.Compile().Catalog!.Definitions[0];
+            var binding = model.Operations[0];
+            var request = new FalModelNormalizer().Normalize(binding, new FalModelInput(new JsonObject { ["prompt"] = "draw" }, null)).Request!;
+
+            var priced = new FalDeclarativePricing().Estimate(request);
+            Assert.True(priced.Success);
+            Assert.Equal("variable_estimate", priced.Pricing!.PricingBasis);
+            Assert.Equal(0.05m, priced.Pricing.EstimateMinUsd);
+            Assert.Equal(0.30m, priced.Pricing.EstimateMaxUsd);
+
+            var projected = new FalDeclarativePricing().ForImage(model, new FalAdapterRegistry()).Estimate(
+                new Rook.Services.Vision.Image.ImageGenerationRequest(
+                    model.ModelId, "draw", "", "", 1, null, new FalModelOptions(new FalModelInput(new JsonObject { ["prompt"] = "draw" }, null), "text_to_image")),
+                new Rook.Services.Vision.Image.ImageCapability(model.ModelId, model.DisplayName, model.Status, Array.Empty<string>(), Array.Empty<string>(), 0, false, true));
+            Assert.True(projected.Success);
+            Assert.False(projected.Estimate!.IsExact);
+            Assert.Equal(0.05m, projected.Estimate.Min);
+            Assert.Equal(0.30m, projected.Estimate.Max);
+
+            var quote = new FalQuote(new JsonObject(), priced.Pricing).ToJson();
+            Assert.Equal("variable_estimate", quote["pricing_basis"]!.GetValue<string>());
+            Assert.Equal("variable_estimate", quote["pricing"]!["pricing_basis"]!.GetValue<string>());
+        }
     }
 }

@@ -114,14 +114,16 @@ namespace Rook.Tests.Services.Vision.Replicate
         public async Task UploadFileAsync_posts_multipart_to_files_endpoint()
         {
             string? multipart = null;
+            string? outerContentType = null;
             var handler = new TestHttpMessageHandler
             {
                 OnSend = req =>
                 {
                     multipart = req.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+                    outerContentType = req.Content.Headers.ContentType!.ToString();
                     Assert.Equal(HttpMethod.Post, req.Method);
                     Assert.Equal("https://api.replicate.com/v1/files", req.RequestUri!.ToString());
-                    Assert.Equal("Token", req.Headers.Authorization!.Scheme);
+                    Assert.Equal("Bearer", req.Headers.Authorization!.Scheme);
                     Assert.Equal("r8_token", req.Headers.Authorization.Parameter);
                     Assert.Equal("multipart/form-data", req.Content.Headers.ContentType!.MediaType);
 
@@ -148,12 +150,47 @@ namespace Rook.Tests.Services.Vision.Replicate
             Assert.Equal(
                 "https://api.replicate.com/v1/files/file-1/content",
                 uploaded.FileUrl.ToString());
-            Assert.Contains("name=content", multipart);
-            Assert.Contains("filename=source.png", multipart);
+            Assert.StartsWith("multipart/form-data; boundary=RookReplicate", outerContentType);
+            Assert.DoesNotContain("\"", outerContentType);
+            Assert.Contains("name=\"content\"", multipart);
+            Assert.Contains("filename=\"source.png\"", multipart);
+            Assert.DoesNotContain("filename*=", multipart);
             Assert.Contains("Content-Type: image/png", multipart);
-            Assert.Contains("name=metadata", multipart);
+            Assert.Contains("name=\"metadata\"", multipart);
             Assert.Contains("Content-Type: application/json", multipart);
+            Assert.DoesNotContain("charset=utf-8", multipart);
             Assert.Contains("{\"rook_usage\":\"flux2_input\"}", multipart);
+        }
+
+        [Fact]
+        public async Task UploadFileAsync_sanitizes_unsafe_filename_characters()
+        {
+            string? multipart = null;
+            var handler = new TestHttpMessageHandler
+            {
+                OnSend = req =>
+                {
+                    multipart = req.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent(
+                            "{\"id\":\"file-1\",\"urls\":{\"get\":\"https://api.replicate.com/v1/files/file-1/content\"}}",
+                            Encoding.UTF8,
+                            "application/json"),
+                    };
+                },
+            };
+            var client = new ReplicateApiClient(new HttpClient(handler));
+
+            await client.UploadFileAsync(
+                "r8_token",
+                "C:\\dir\\bad\"name\r\n;x.png",
+                new byte[] { 1, 2, 3 },
+                "image/png",
+                "{}",
+                CancellationToken.None);
+
+            Assert.Contains("filename=\"badnamex.png\"", multipart);
         }
 
         [Fact]

@@ -30,14 +30,29 @@ namespace Rook.Services.Vision.Fal.Models
                 else if (field.Payload.Conversion == "enum_lookup") mapped = field.Payload.Lookup![value!.GetValue<string>()]!.DeepClone();
                 Write(payload, field.Payload.Pointer, mapped);
             }
-            foreach (var definition in request.Binding.Media)
+            foreach (var group in request.Binding.Media.GroupBy(d => d.Payload.Pointer, StringComparer.Ordinal))
             {
-                var items = media.Where(m => m.Role == definition.Role).OrderBy(m => m.Ordinal).ToArray();
-                if (items.Length == 0) continue;
-                JsonNode value = definition.Payload.Conversion == "ordered_array"
-                    ? new JsonArray(items.Select(m => (JsonNode?)JsonValue.Create(m.TransportValue)).ToArray())
-                    : JsonValue.Create(items.Single().TransportValue)!;
-                Write(payload, definition.Payload.Pointer, value);
+                var definitions = group.ToArray();
+                if (definitions.Length == 1)
+                {
+                    var definition = definitions[0];
+                    var items = media.Where(m => m.Role == definition.Role).OrderBy(m => m.Ordinal).ToArray();
+                    if (items.Length == 0) continue;
+                    JsonNode value = definition.Payload.Conversion == "ordered_array"
+                        ? new JsonArray(items.Select(m => (JsonNode?)JsonValue.Create(m.TransportValue)).ToArray())
+                        : JsonValue.Create(items.Single().TransportValue)!;
+                    Write(payload, group.Key, value);
+                }
+                else
+                {
+                    // Compiler ensures shared media pointers only combine primary_image and reference_image ordered_array roles.
+                    var combined = definitions
+                        .OrderBy(d => d.Role == "primary_image" ? 0 : 1)
+                        .SelectMany(d => media.Where(m => m.Role == d.Role).OrderBy(m => m.Ordinal))
+                        .ToArray();
+                    if (combined.Length == 0) continue;
+                    Write(payload, group.Key, new JsonArray(combined.Select(m => (JsonNode?)JsonValue.Create(m.TransportValue)).ToArray()));
+                }
             }
             foreach (var constant in request.Binding.Constants) Write(payload, constant.Pointer, constant.Value);
             return payload;

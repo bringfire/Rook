@@ -1219,6 +1219,9 @@ void CRookServer::RegisterRoutes()
     m_server->Post("/vision/artifacts/consume-approved", [](const httplib::Request& req, httplib::Response& res) {
         Rook::Handlers::HandleVisionConsumeApproved(req, res);
     });
+    m_server->Post("/vision/artifacts/import-image", [](const httplib::Request& req, httplib::Response& res) {
+        Rook::Handlers::HandleVisionImportImage(req, res);
+    });
     m_server->Post(R"(/vision/artifacts/([^/]+)/approve)", [](const httplib::Request& req, httplib::Response& res) {
         Rook::Handlers::HandleVisionApproveArtifact(req, res);
     });

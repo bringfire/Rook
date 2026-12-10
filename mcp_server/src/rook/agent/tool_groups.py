@@ -218,6 +218,7 @@ TOOL_GROUPS: Dict[str, List[str]] = {
         "rhino_vision_artifacts", "rhino_vision_get_artifact",
         "rhino_vision_approve", "rhino_vision_delete_artifact",
         "rhino_vision_consume_approved",
+        "rhino_vision_import_image",
     ],
     # Read-only subset: excludes render_view (spends API quota),
     # enhance_prompt (spends API quota), capture_depth (writes an

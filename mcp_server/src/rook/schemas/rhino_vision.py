@@ -9,15 +9,14 @@ VISION_CAPTURE_AND_3D_TOOLS: tuple[Tool, ...] = (
     Tool(
         name="rhino_render_view",
         description=(
-            "Generate a styled image of the current Rhino view via "
-            "Gemini / Nano Banana. Takes a prompt and an input image "
-            "file path (typically a prior capture from rhino_viewport "
-            "or rhino_capture_depth). Returns an artifact_id handle "
-            "plus file_path to the generated PNG — the agent fetches "
-            "full detail via rhino_vision_get_artifact when needed. "
-            "Requires a Gemini API key persisted via the Vision "
-            "settings; fails cleanly otherwise. Prompt limit 16 KB, "
-            "per-image limit 10 MB, aggregate limit 15 MB raw."
+            "Synchronous shortcut to generate a styled image of a Rhino view "
+            "using an image-to-image sync model (Gemini / fal Nano Banana). "
+            "Prompt-only sync models (such as FLUX Schnell) and full model "
+            "switching across all registered models (including GPT Image 2.6, "
+            "FLUX 2, GPT Image 2 Edit, etc.) and batch local-file workflows use "
+            "rhino_vision_import_image + rhino_image_models + "
+            "rhino_image_estimate + rhino_generate_image. "
+            "Prompt limit 16 KB, per-image limit 10 MB, aggregate limit 15 MB raw."
         ),
         inputSchema={
             "type": "object",
@@ -29,7 +28,7 @@ VISION_CAPTURE_AND_3D_TOOLS: tuple[Tool, ...] = (
                     "items": {"type": "string"},
                     "description": "Optional reference images (max 8, each <= 10 MB, aggregate with primary <= 15 MB).",
                 },
-                "model": {"type": "string", "description": "Gemini model override (default: the service's current default)."},
+                "model": {"type": "string", "description": "Sync image model id or short alias (e.g. 'nano-banana-2', 'nano-banana-pro', 'fal-ai/nano-banana-2'). Call rhino_image_models to inspect all models."},
                 "resolution": {"type": "string", "description": "Output resolution: '1K', '2K', or '4K' (default '1K')."},
                 "aspect_ratio": {"type": "string", "description": "Output aspect ratio, e.g. '1:1', '16:9' (default '1:1')."},
                 "port": {"type": "integer", "description": "Specific Rhino port to target (multi-instance support)."},
@@ -180,6 +179,27 @@ VISION_CAPTURE_AND_3D_TOOLS: tuple[Tool, ...] = (
                 "port": {"type": "integer", "description": "Specific Rhino port to target."},
             },
             "required": [],
+        },
+    ),
+    Tool(
+        name="rhino_vision_import_image",
+        description=(
+            "Import a local image file (PNG, JPEG, WebP, or GIF, <= 30 MiB) "
+            "into the Vision artifact store with kind='imported_image' and "
+            "blob role='image'. Returns artifact_id and stored file_path so "
+            "batch scripts and agents can pass local images via media "
+            "artifact references to rhino_image_estimate, rhino_generate_image, "
+            "rhino_render_video, and rhino_2d_to_3d_submit."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "file_path": {"type": "string", "description": "Absolute path to a local PNG, JPEG, WebP, or GIF file (<= 30 MiB)."},
+                "label": {"type": "string", "description": "Optional short label stored in artifact metadata (max 256 chars)."},
+                "note": {"type": "string", "description": "Optional note stored in artifact metadata (max 2000 chars)."},
+                "port": {"type": "integer", "description": "Specific Rhino port to target."},
+            },
+            "required": ["file_path"],
         },
     ),
     Tool(
@@ -374,7 +394,13 @@ VISION_CAPTURE_AND_3D_TOOLS: tuple[Tool, ...] = (
 VISION_GENERATION_TOOLS: tuple[Tool, ...] = (
     Tool(
         name="rhino_image_models",
-        description="List registered image models and operation descriptors, including typed fields, options, media roles, pricing availability and catalog_diagnostics. Configured models use the image-job contract.",
+        description=(
+            "List all registered image models (both built-in and JSON-configured "
+            "fal.ai models), including capability descriptors, typed operations, "
+            "options, media roles, requires_quote_confirmation, pricing "
+            "availability, and catalog_diagnostics. Use this before "
+            "rhino_image_estimate / rhino_generate_image to switch models cleanly."
+        ),
         inputSchema={
             "type": "object",
             "properties": {
@@ -385,7 +411,13 @@ VISION_GENERATION_TOOLS: tuple[Tool, ...] = (
     ),
     Tool(
         name="rhino_image_estimate",
-        description="Estimate an image job without submitting to a provider. Select fields and options from rhino_image_models. Configured quotes return quote_fingerprint and max_estimated_cost_usd for confirmation.",
+        description=(
+            "Validate and estimate an image job without submitting to a provider. "
+            "Works across all models from rhino_image_models. Models with "
+            "requires_quote_confirmation=true return quote_fingerprint and "
+            "max_estimated_cost_usd required for rhino_generate_image; legacy "
+            "models validate fields/media dry-run and return requires_quote_confirmation=false."
+        ),
         inputSchema={
             "type": "object",
             "properties": {
@@ -397,9 +429,9 @@ VISION_GENERATION_TOOLS: tuple[Tool, ...] = (
                 "duration_seconds": {"type": "number", "minimum": -1000000000, "maximum": 1000000000, "description": "Duration only when declared by the operation."},
                 "seed": {"type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991, "description": "Seed when declared by the operation."},
                 "options": {"type": "object", "description": "Typed scalar options from the operation descriptor. Defaults and requiredness are validated by managed code."},
-                "media": {"type": "array", "items": {"type": "object"}, "description": "Ordered artifact references: {semantic_role, artifact_id, artifact_role}. No paths, URLs or inline bytes."},
+                "media": {"type": "array", "items": {"type": "object"}, "description": "Ordered artifact references: {semantic_role, artifact_id, artifact_role}. Use semantic_role='primary_image' (and optional 'reference_image') with artifact_role='image' from rhino_vision_import_image or captures. No paths, URLs or inline bytes."},
                 "quote_fingerprint": {"type": "string", "description": "Configured quote fingerprint from rhino_image_estimate; required for configured submission."},
-                "max_estimated_cost_usd": {"type": "number", "minimum": 0, "maximum": 1000000000, "description": "Authorized USD ceiling from the confirmed quote; managed validates exact precision."},
+                "max_estimated_cost_usd": {"type": "number", "minimum": 0, "maximum": 1000000000, "description": "Confirmed USD estimate amount from the quote; managed validates exact precision (for variable token-billed experimental models with pricing_basis='variable_estimate', actual provider charges may exceed this confirmation amount)."},
                 "port": {"type": "integer", "description": "Specific Rhino port to target."},
             },
             "required": ["model"],
@@ -407,7 +439,16 @@ VISION_GENERATION_TOOLS: tuple[Tool, ...] = (
     ),
     Tool(
         name="rhino_generate_image",
-        description="Submit an asynchronous image job. Configured models require quote_fingerprint and max_estimated_cost_usd from a confirmed rhino_image_estimate. Returns job_id and state; poll rhino_image_status then rhino_image_result. Legacy rhino_render_view remains available.",
+        description=(
+            "Submit an asynchronous image job for any model from rhino_image_models "
+            "(Nano Banana, GPT Image 2.6, FLUX 2, GPT Image 2 Edit, etc.). Pass "
+            "source images uniformly via media ([{semantic_role:'primary_image', "
+            "artifact_id, artifact_role:'image'}]; import local files first with "
+            "rhino_vision_import_image). Models with requires_quote_confirmation=true "
+            "require quote_fingerprint and max_estimated_cost_usd from "
+            "rhino_image_estimate. Returns job_id and state; poll "
+            "rhino_image_status then rhino_image_result."
+        ),
         inputSchema={
             "type": "object",
             "properties": {
@@ -419,9 +460,9 @@ VISION_GENERATION_TOOLS: tuple[Tool, ...] = (
                 "duration_seconds": {"type": "number", "minimum": -1000000000, "maximum": 1000000000, "description": "Duration only when declared by the operation."},
                 "seed": {"type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991, "description": "Seed when declared by the operation."},
                 "options": {"type": "object", "description": "Typed scalar options from the operation descriptor. Defaults and requiredness are validated by managed code."},
-                "media": {"type": "array", "items": {"type": "object"}, "description": "Ordered artifact references: {semantic_role, artifact_id, artifact_role}. No paths, URLs or inline bytes."},
-                "quote_fingerprint": {"type": "string", "description": "Configured quote fingerprint from rhino_image_estimate; required for configured submission."},
-                "max_estimated_cost_usd": {"type": "number", "minimum": 0, "maximum": 1000000000, "description": "Authorized USD ceiling from the confirmed quote; managed validates exact precision."},
+                "media": {"type": "array", "items": {"type": "object"}, "description": "Ordered artifact references: {semantic_role, artifact_id, artifact_role}. Use semantic_role='primary_image' (and optional 'reference_image') with artifact_role='image'. No paths, URLs or inline bytes."},
+                "quote_fingerprint": {"type": "string", "description": "Configured quote fingerprint from rhino_image_estimate; required when requires_quote_confirmation=true."},
+                "max_estimated_cost_usd": {"type": "number", "minimum": 0, "maximum": 1000000000, "description": "Confirmed USD estimate amount from the quote; managed validates exact precision (for variable token-billed experimental models with pricing_basis='variable_estimate', actual provider charges may exceed this confirmation amount)."},
                 "port": {"type": "integer", "description": "Specific Rhino port to target."},
             },
             "required": ["model"],

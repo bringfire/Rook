@@ -68,6 +68,12 @@ void HandleVisionDeleteArtifact(const httplib::Request& req, httplib::Response& 
 // Returns {artifact: {...} | null}.
 void HandleVisionConsumeApproved(const httplib::Request& req, httplib::Response& res);
 
+// POST /vision/artifacts/import-image — Import a local image file
+// (PNG/JPEG/WebP/GIF, <= 30 MiB) into the Vision artifact store under
+// kind "imported_image" and blob role "image". Returns the artifact
+// envelope with artifact_id and stored file_path.
+void HandleVisionImportImage(const httplib::Request& req, httplib::Response& res);
+
 // POST /vision/director/publish-video — Thin proxy to managed
 // publish_director_video. Native owns transport only; Python owns
 // Director publish validation and managed owns artifact safety.

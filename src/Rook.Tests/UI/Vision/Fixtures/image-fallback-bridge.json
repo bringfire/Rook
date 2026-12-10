@@ -8,6 +8,7 @@
           "provider_name": "gemini",
           "pricing_source": "gemini-per-token-by-modality-stub",
           "submission_mode": "sync",
+          "requires_quote_confirmation": false,
           "credential_availability": "missing_required_secret",
           "credential_message": "Missing required credential: Gemini API key.",
           "capability": {
@@ -57,6 +58,7 @@
           "provider_name": "gemini",
           "pricing_source": "gemini-per-token-by-modality-stub",
           "submission_mode": "sync",
+          "requires_quote_confirmation": false,
           "credential_availability": "missing_required_secret",
           "credential_message": "Missing required credential: Gemini API key.",
           "capability": {
@@ -105,6 +107,7 @@
           "provider_name": "fal",
           "pricing_source": "fal-nano-banana-unavailable-2026-10-12",
           "submission_mode": "sync",
+          "requires_quote_confirmation": false,
           "credential_availability": "available_but_unverified",
           "credential_message": null,
           "capability": {
@@ -148,6 +151,7 @@
           "provider_name": "fal",
           "pricing_source": "fal-nano-banana-unavailable-2026-10-12",
           "submission_mode": "sync",
+          "requires_quote_confirmation": false,
           "credential_availability": "available_but_unverified",
           "credential_message": null,
           "capability": {
@@ -186,6 +190,7 @@
           "provider_name": "fal",
           "pricing_source": "fal-ai/flux/schnell-megapixel-2026-04-29",
           "submission_mode": "sync",
+          "requires_quote_confirmation": false,
           "credential_availability": "available_but_unverified",
           "credential_message": null,
           "capability": {
@@ -216,6 +221,7 @@
           "provider_name": "fal",
           "pricing_source": "fal-openai-gpt-image-2-edit-2026-05-05",
           "submission_mode": "async_image_job",
+          "requires_quote_confirmation": false,
           "credential_availability": "available_but_unverified",
           "credential_message": null,
           "capability": {
@@ -294,6 +300,7 @@
           "provider_name": "gemini",
           "pricing_source": "gemini-per-token-by-modality-stub",
           "submission_mode": "sync",
+          "requires_quote_confirmation": false,
           "credential_availability": "missing_required_secret",
           "credential_message": "Missing required credential: Gemini API key.",
           "capability": {
@@ -343,6 +350,7 @@
           "provider_name": "gemini",
           "pricing_source": "gemini-per-token-by-modality-stub",
           "submission_mode": "sync",
+          "requires_quote_confirmation": false,
           "credential_availability": "missing_required_secret",
           "credential_message": "Missing required credential: Gemini API key.",
           "capability": {
@@ -391,6 +399,7 @@
           "provider_name": "fal",
           "pricing_source": "fal-nano-banana-unavailable-2026-10-12",
           "submission_mode": "sync",
+          "requires_quote_confirmation": false,
           "credential_availability": "missing_required_secret",
           "credential_message": "Missing required credential: fal.ai API key.",
           "capability": {
@@ -434,6 +443,7 @@
           "provider_name": "fal",
           "pricing_source": "fal-nano-banana-unavailable-2026-10-12",
           "submission_mode": "sync",
+          "requires_quote_confirmation": false,
           "credential_availability": "missing_required_secret",
           "credential_message": "Missing required credential: fal.ai API key.",
           "capability": {
@@ -472,6 +482,7 @@
           "provider_name": "fal",
           "pricing_source": "fal-ai/flux/schnell-megapixel-2026-04-29",
           "submission_mode": "sync",
+          "requires_quote_confirmation": false,
           "credential_availability": "missing_required_secret",
           "credential_message": "Missing required credential: fal.ai API key.",
           "capability": {
@@ -502,6 +513,7 @@
           "provider_name": "fal",
           "pricing_source": "fal-openai-gpt-image-2-edit-2026-05-05",
           "submission_mode": "async_image_job",
+          "requires_quote_confirmation": false,
           "credential_availability": "missing_required_secret",
           "credential_message": "Missing required credential: fal.ai API key.",
           "capability": {
@@ -562,6 +574,7 @@
           "provider_name": "gemini",
           "pricing_source": "gemini-per-token-by-modality-stub",
           "submission_mode": "sync",
+          "requires_quote_confirmation": false,
           "credential_availability": "available_but_unverified",
           "credential_message": null,
           "capability": {
@@ -611,6 +624,7 @@
           "provider_name": "gemini",
           "pricing_source": "gemini-per-token-by-modality-stub",
           "submission_mode": "sync",
+          "requires_quote_confirmation": false,
           "credential_availability": "available_but_unverified",
           "credential_message": null,
           "capability": {
@@ -659,6 +673,7 @@
           "provider_name": "fal",
           "pricing_source": "fal-nano-banana-unavailable-2026-10-12",
           "submission_mode": "sync",
+          "requires_quote_confirmation": false,
           "credential_availability": "available_but_unverified",
           "credential_message": null,
           "capability": {
@@ -702,6 +717,7 @@
           "provider_name": "fal",
           "pricing_source": "fal-nano-banana-unavailable-2026-10-12",
           "submission_mode": "sync",
+          "requires_quote_confirmation": false,
           "credential_availability": "available_but_unverified",
           "credential_message": null,
           "capability": {
@@ -740,6 +756,7 @@
           "provider_name": "fal",
           "pricing_source": "fal-ai/flux/schnell-megapixel-2026-04-29",
           "submission_mode": "sync",
+          "requires_quote_confirmation": false,
           "credential_availability": "available_but_unverified",
           "credential_message": null,
           "capability": {
@@ -770,6 +787,7 @@
           "provider_name": "fal",
           "pricing_source": "fal-openai-gpt-image-2-edit-2026-05-05",
           "submission_mode": "async_image_job",
+          "requires_quote_confirmation": false,
           "credential_availability": "available_but_unverified",
           "credential_message": null,
           "capability": {

@@ -812,6 +812,404 @@ namespace Rook.Tests.Handlers
             Assert.Contains("redacted", payload, StringComparison.OrdinalIgnoreCase);
         }
 
+        [Fact]
+        public void ListImageModels_ExposesRequiresQuoteConfirmationForLegacyAndConfigured()
+        {
+            using var temp = TempDir.Create();
+            var catalog = new Rook.Services.Vision.Fal.Models.FalCatalogCompiler().Compile(
+                Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "Rook", "Services", "Vision", "Fal", "Models"),
+                VisionProviderRegistrations.GetLegacyModelIds()).Catalog!;
+            var executor = new Rook.Services.Vision.Fal.FalConfiguredExecutor(new Rook.Services.Vision.Fal.FalApiClient(), () => null);
+            var adapters = new Rook.Services.Vision.Fal.Models.FalAdapterRegistry();
+            var registry = new DefaultImageProviderRegistry(
+                VisionProviderRegistrations.CreateImageRegistrations(
+                    () => null, () => null, () => null, null, catalog, executor, adapters),
+                catalog);
+            var visionHandler = new VisionHandler(
+                new ArtifactStore(Path.Combine(temp.Path, "artifacts")),
+                new InMemoryGenerationSecretStore(),
+                new PromptEnhancer(),
+                new ViewportHandler(),
+                registry);
+
+            var response = visionHandler.ListImageModels(new Dictionary<string, JsonElement>());
+            Assert.True(response.Success, JsonSerializer.Serialize(response.Data));
+            var data = AssertDataDict(response);
+            var models = Assert.IsType<List<Dictionary<string, object?>>>(data["models"]);
+
+            var nano = models.Single(m => (string?)m["model_id"] == GeminiImageCapabilities.NanoBanana2);
+            Assert.Equal(false, nano["requires_quote_confirmation"]);
+
+            var gpt2Edit = models.Single(m => (string?)m["model_id"] == "openai/gpt-image-2/edit");
+            Assert.Equal(false, gpt2Edit["requires_quote_confirmation"]);
+
+            var gpt26Flare = models.Single(m => (string?)m["model_id"] == "openai/gpt-image-2.6/flare");
+            Assert.Equal(true, gpt26Flare["requires_quote_confirmation"]);
+        }
+
+        [Fact]
+        public void DispatchOffUi_Estimate_ValidatesLegacyModelsWithoutQuoteConfirmation()
+        {
+            using var temp = TempDir.Create();
+            var artifactStore = new ArtifactStore(Path.Combine(temp.Path, "artifacts"));
+            var pngBytes = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00 };
+            var primary = artifactStore.Create(
+                VisionHandler.ArtifactKindCapturedViewport,
+                new[] { new BlobInput(ImageMediaRoles.Image, pngBytes, "png") });
+
+            var visionHandler = new VisionHandler(
+                artifactStore,
+                new InMemoryGenerationSecretStore(),
+                new PromptEnhancer(),
+                new ViewportHandler());
+            var handler = new ImageJobOpHandler(new StubImageJobManager(), visionHandler);
+
+            // Legacy sync-backed model (nano-banana-2) succeeds dry-run estimate with requires_quote_confirmation=false.
+            var nanoEstimate = handler.DispatchOffUi($$"""
+                {
+                  "op": "image_estimate",
+                  "model": "nano-banana-2",
+                  "prompt": "sunlit concrete facade",
+                  "resolution": "1K",
+                  "aspect_ratio": "1:1",
+                  "media": [{"semantic_role": "primary_image", "artifact_id": "{{primary.Id:D}}", "artifact_role": "image"}]
+                }
+                """);
+            AssertOk(nanoEstimate);
+            var nanoData = AssertDataDict(nanoEstimate);
+            Assert.Equal(false, nanoData["requires_quote_confirmation"]);
+            Assert.Equal("unavailable", nanoData["pricing_status"]);
+            Assert.Equal(true, nanoData["valid"]);
+            Assert.Equal(GeminiImageCapabilities.NanoBanana2, nanoData["model"]);
+
+            // Legacy async image-to-image model (openai/gpt-image-2/edit) succeeds with media array.
+            var gptEstimate = handler.DispatchOffUi($$"""
+                {
+                  "op": "image_estimate",
+                  "model": "openai/gpt-image-2/edit",
+                  "prompt": "make warmer",
+                  "media": [{"semantic_role": "primary_image", "artifact_id": "{{primary.Id:D}}", "artifact_role": "image"}]
+                }
+                """);
+            AssertOk(gptEstimate);
+            var gptData = AssertDataDict(gptEstimate);
+            Assert.Equal(false, gptData["requires_quote_confirmation"]);
+            Assert.Equal("openai/gpt-image-2/edit", gptData["model"]);
+
+            // Invalid resolution fails cleanly with 400.
+            var badRes = handler.DispatchOffUi($$"""
+                {
+                  "op": "image_estimate",
+                  "model": "nano-banana-2",
+                  "prompt": "test",
+                  "resolution": "99K",
+                  "media": [{"semantic_role": "primary_image", "artifact_id": "{{primary.Id:D}}", "artifact_role": "image"}]
+                }
+                """);
+            Assert.False(badRes.Success);
+            Assert.Equal(400, badRes.HttpStatus);
+
+            // Missing required primary_image on image-to-image-only model fails with 400.
+            var missingPrimary = handler.DispatchOffUi("""
+                {
+                  "op": "image_estimate",
+                  "model": "openai/gpt-image-2/edit",
+                  "prompt": "test"
+                }
+                """);
+            AssertFail(missingPrimary, GenerationErrorCode.InvalidRequest, expectedHttp: 400);
+
+            // Unknown model fails with 400 model_unavailable.
+            var unknown = handler.DispatchOffUi("""
+                {
+                  "op": "image_estimate",
+                  "model": "does/not/exist",
+                  "prompt": "test"
+                }
+                """);
+            Assert.False(unknown.Success);
+            Assert.Equal(400, unknown.HttpStatus);
+            Assert.Equal("model_unavailable", AssertDataDict(unknown)["code"]);
+        }
+
+        [Fact]
+        public async Task DispatchAsync_Start_AcceptsMediaArrayForLegacyModelsAndRejectsMixing()
+        {
+            using var temp = TempDir.Create();
+            var artifactStore = new ArtifactStore(Path.Combine(temp.Path, "artifacts"));
+            var pngBytes = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00 };
+            var primary = artifactStore.Create(
+                VisionHandler.ArtifactKindCapturedViewport,
+                new[] { new BlobInput(ImageMediaRoles.Image, pngBytes, "png") });
+            var reference = artifactStore.Create(
+                VisionHandler.ArtifactKindGeneratedImage,
+                new[] { new BlobInput(ImageMediaRoles.Image, pngBytes, "png") });
+            var gifBytes = new byte[] { 0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x02, 0x00, 0x03, 0x00 };
+            var gifArtifact = artifactStore.Create(
+                VisionHandler.ArtifactKindImportedImage,
+                new[] { new BlobInput(ImageMediaRoles.Image, gifBytes, "gif") });
+
+            ImageJobStartRequest? captured = null;
+            var manager = new StubImageJobManager
+            {
+                SubmitImpl = (request, _) =>
+                {
+                    captured = request;
+                    return ImageJobSubmitResult.Ok(SampleJobId, ImageJobState.Queued);
+                },
+            };
+            var visionHandler = new VisionHandler(
+                artifactStore,
+                new InMemoryGenerationSecretStore(),
+                new PromptEnhancer(),
+                new ViewportHandler());
+            var handler = new ImageJobOpHandler(manager, visionHandler);
+
+            // 1. Legacy openai/gpt-image-2/edit accepts media array with primary_image.
+            var gptStart = await handler.DispatchAsync($$"""
+                {
+                  "op": "image_generate_start",
+                  "model": "openai/gpt-image-2/edit",
+                  "prompt": "convert to timber facade",
+                  "media": [{"semantic_role": "primary_image", "artifact_id": "{{primary.Id:D}}", "artifact_role": "image"}]
+                }
+                """);
+            AssertOk(gptStart);
+            Assert.NotNull(captured);
+            Assert.Equal("openai/gpt-image-2/edit", captured!.Request.Model);
+            Assert.Contains(captured.ResolvedMedia, kvp => kvp.Key.Role == ImageMediaRoles.InputImage);
+            Assert.Equal(new[] { primary.Id }, captured.ParentArtifactIds);
+
+            // 2. Legacy nano-banana-2 accepts media array with primary_image + reference_image.
+            captured = null;
+            var nanoStart = await handler.DispatchAsync($$"""
+                {
+                  "op": "image_generate_start",
+                  "model": "nano-banana-2",
+                  "prompt": "match style of reference",
+                  "resolution": "1K",
+                  "media": [
+                    {"semantic_role": "primary_image", "artifact_id": "{{primary.Id:D}}", "artifact_role": "image"},
+                    {"semantic_role": "reference_image", "artifact_id": "{{reference.Id:D}}", "artifact_role": "image"}
+                  ]
+                }
+                """);
+            AssertOk(nanoStart);
+            Assert.NotNull(captured);
+            Assert.Equal(GeminiImageCapabilities.NanoBanana2, captured!.Request.Model);
+            Assert.Single(captured.Request.ReferenceImages!);
+            Assert.Equal(new[] { primary.Id, reference.Id }, captured.ParentArtifactIds);
+
+            // 3. Legacy nano-banana-2 allows prompt-only text-to-image via image_generate_start.
+            captured = null;
+            var nanoT2I = await handler.DispatchAsync("""
+                {
+                  "op": "image_generate_start",
+                  "model": "nano-banana-2",
+                  "prompt": "sunlit courtyard",
+                  "resolution": "1K",
+                  "aspect_ratio": "1:1"
+                }
+                """);
+            AssertOk(nanoT2I);
+            Assert.Empty(captured!.ResolvedMedia);
+
+            // 4. Rejects combining media with legacy input_image_path.
+            var mixed = await handler.DispatchAsync($$"""
+                {
+                  "op": "image_generate_start",
+                  "model": "nano-banana-2",
+                  "prompt": "test",
+                  "input_image_path": "C:\\temp\\input.png",
+                  "media": [{"semantic_role": "primary_image", "artifact_id": "{{primary.Id:D}}", "artifact_role": "image"}]
+                }
+                """);
+            AssertFail(mixed, GenerationErrorCode.InvalidRequest, expectedHttp: 400);
+
+            // 5. Rejects GIF media on Gemini in image_generate_start.
+            var gifGeminiSubmit = await handler.DispatchAsync($$"""
+                {
+                  "op": "image_generate_start",
+                  "model": "gemini-3.1-flash-image-preview",
+                  "prompt": "edit this",
+                  "media": [{"semantic_role": "primary_image", "artifact_id": "{{gifArtifact.Id:D}}", "artifact_role": "image"}]
+                }
+                """);
+            AssertFail(gifGeminiSubmit, GenerationErrorCode.InvalidRequest, expectedHttp: 400);
+        }
+
+        [Fact]
+        public void DispatchOffUi_Estimate_ValidatesOperationsUnsupportedFieldsMimeAndLegacyPricing()
+        {
+            using var temp = TempDir.Create();
+            var artifactStore = new ArtifactStore(Path.Combine(temp.Path, "artifacts"));
+            var pngBytes = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00 };
+            var gifBytes = new byte[] { 0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x02, 0x00, 0x03, 0x00 };
+            var primary = artifactStore.Create(
+                VisionHandler.ArtifactKindCapturedViewport,
+                new[] { new BlobInput(ImageMediaRoles.Image, pngBytes, "png") });
+            var gifArtifact = artifactStore.Create(
+                VisionHandler.ArtifactKindImportedImage,
+                new[] { new BlobInput(ImageMediaRoles.Image, gifBytes, "gif") });
+
+            var manager = new StubImageJobManager();
+            var visionHandler = new VisionHandler(
+                artifactStore,
+                new InMemoryGenerationSecretStore(),
+                new PromptEnhancer(),
+                new ViewportHandler());
+            var handler = new ImageJobOpHandler(manager, visionHandler);
+
+            // Explicit operation=image_to_image without primary_image fails even when model supports text_to_image.
+            var missingPrimaryForI2I = handler.DispatchOffUi("""
+                {
+                  "op": "image_estimate",
+                  "model": "nano-banana-2",
+                  "operation": "image_to_image",
+                  "prompt": "test"
+                }
+                """);
+            AssertFail(missingPrimaryForI2I, GenerationErrorCode.InvalidRequest, expectedHttp: 400);
+
+            // Explicit operation=text_to_image with primary_image fails.
+            var mediaWithT2I = handler.DispatchOffUi($$"""
+                {
+                  "op": "image_estimate",
+                  "model": "nano-banana-2",
+                  "operation": "text_to_image",
+                  "prompt": "test",
+                  "media": [{"semantic_role": "primary_image", "artifact_id": "{{primary.Id:D}}", "artifact_role": "image"}]
+                }
+                """);
+            AssertFail(mediaWithT2I, GenerationErrorCode.InvalidRequest, expectedHttp: 400);
+
+            // Unsupported seed and duration_seconds fields fail cleanly.
+            var withSeed = handler.DispatchOffUi("""
+                {
+                  "op": "image_estimate",
+                  "model": "nano-banana-2",
+                  "prompt": "test",
+                  "seed": 42
+                }
+                """);
+            AssertFail(withSeed, GenerationErrorCode.InvalidRequest, expectedHttp: 400);
+
+            var withDuration = handler.DispatchOffUi("""
+                {
+                  "op": "image_estimate",
+                  "model": "nano-banana-2",
+                  "prompt": "test",
+                  "duration_seconds": 5
+                }
+                """);
+            AssertFail(withDuration, GenerationErrorCode.InvalidRequest, expectedHttp: 400);
+
+            // GIF rejected by openai/gpt-image-2/edit in image_estimate.
+            var gifGptEdit = handler.DispatchOffUi($$"""
+                {
+                  "op": "image_estimate",
+                  "model": "openai/gpt-image-2/edit",
+                  "prompt": "edit this",
+                  "media": [{"semantic_role": "primary_image", "artifact_id": "{{gifArtifact.Id:D}}", "artifact_role": "image"}]
+                }
+                """);
+            AssertFail(gifGptEdit, GenerationErrorCode.InvalidRequest, expectedHttp: 400);
+
+            // GIF rejected by fal-ai/nano-banana-2 in image_estimate.
+            var gifFalNano = handler.DispatchOffUi($$"""
+                {
+                  "op": "image_estimate",
+                  "model": "fal-ai/nano-banana-2",
+                  "prompt": "edit this",
+                  "media": [{"semantic_role": "primary_image", "artifact_id": "{{gifArtifact.Id:D}}", "artifact_role": "image"}]
+                }
+                """);
+            AssertFail(gifFalNano, GenerationErrorCode.InvalidRequest, expectedHttp: 400);
+
+            // GIF rejected by Gemini (primary and reference) in both image_estimate and image_generate_start.
+            var gifGeminiEstimate = handler.DispatchOffUi($$"""
+                {
+                  "op": "image_estimate",
+                  "model": "gemini-3.1-flash-image-preview",
+                  "prompt": "edit this",
+                  "media": [{"semantic_role": "primary_image", "artifact_id": "{{gifArtifact.Id:D}}", "artifact_role": "image"}]
+                }
+                """);
+            AssertFail(gifGeminiEstimate, GenerationErrorCode.InvalidRequest, expectedHttp: 400);
+
+            var gifGeminiRefEstimate = handler.DispatchOffUi($$"""
+                {
+                  "op": "image_estimate",
+                  "model": "gemini-3.1-flash-image-preview",
+                  "prompt": "edit this",
+                  "media": [
+                    {"semantic_role": "primary_image", "artifact_id": "{{primary.Id:D}}", "artifact_role": "image"},
+                    {"semantic_role": "reference_image", "artifact_id": "{{gifArtifact.Id:D}}", "artifact_role": "image"}
+                  ]
+                }
+                """);
+            AssertFail(gifGeminiRefEstimate, GenerationErrorCode.InvalidRequest, expectedHttp: 400);
+
+            // fal-ai/flux/schnell returns real pricing bounds from FalFluxSchnellPricingModel.
+            var fluxEstimate = handler.DispatchOffUi("""
+                {
+                  "op": "image_estimate",
+                  "model": "fal-ai/flux/schnell",
+                  "prompt": "sunlit courtyard"
+                }
+                """);
+            AssertOk(fluxEstimate);
+            var fluxData = AssertDataDict(fluxEstimate);
+            Assert.Equal("available", fluxData["pricing_status"]);
+            Assert.Equal("USD", fluxData["currency"]);
+            Assert.Equal(0.003m, fluxData["estimated_min_cost_usd"]);
+            Assert.Equal(0.006m, fluxData["estimated_max_cost_usd"]);
+            Assert.Equal(0.006m, fluxData["max_estimated_cost_usd"]);
+            Assert.Equal(false, fluxData["requires_quote_confirmation"]);
+
+            // image_estimate rejects raw filesystem path fields for read-only safety.
+            var rawInputPathEstimate = handler.DispatchOffUi("""
+                {
+                  "op": "image_estimate",
+                  "model": "nano-banana-2",
+                  "prompt": "test",
+                  "input_image_path": "C:\\temp\\input.png"
+                }
+                """);
+            AssertFail(rawInputPathEstimate, GenerationErrorCode.InvalidRequest, expectedHttp: 400);
+
+            var rawRefPathsEstimate = handler.DispatchOffUi("""
+                {
+                  "op": "image_estimate",
+                  "model": "nano-banana-2",
+                  "prompt": "test",
+                  "reference_image_paths": ["C:\\temp\\ref.png"]
+                }
+                """);
+            AssertFail(rawRefPathsEstimate, GenerationErrorCode.InvalidRequest, expectedHttp: 400);
+
+            // Replicate black-forest-labs/flux-2-pro rejects oversized 4000x3000 source (> 9,000,000 px) in image_estimate.
+            var oversizedPng = new byte[]
+            {
+                0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+                0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+                0x00, 0x00, 0x0F, 0xA0, 0x00, 0x00, 0x0B, 0xB8,
+                0x08, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            };
+            var oversizedArtifact = artifactStore.Create(
+                VisionHandler.ArtifactKindImportedImage,
+                new[] { new BlobInput(ImageMediaRoles.Image, oversizedPng, "png") });
+            var flux2ProOversized = handler.DispatchOffUi($$"""
+                {
+                  "op": "image_estimate",
+                  "model": "black-forest-labs/flux-2-pro",
+                  "prompt": "make brighter",
+                  "media": [{"semantic_role": "primary_image", "artifact_id": "{{oversizedArtifact.Id:D}}", "artifact_role": "image"}]
+                }
+                """);
+            AssertFail(flux2ProOversized, GenerationErrorCode.InvalidRequest, expectedHttp: 400);
+        }
+
         private static VisionHandler NewVisionHandler() => new();
 
         private static VisionHandler NewVisionHandlerWithImageProvider(

@@ -99,7 +99,7 @@ namespace Rook.Services.Vision.Fal
                 FalPricingSnapshot? pricing = null;
                 if (json["pricing"] is JsonObject p)
                 {
-                    Closed(p, "unit", "revision", "source", "quantity_min", "quantity_max", "rate_usd", "estimate_min_usd", "estimate_max_usd");
+                    Closed(p, "unit", "revision", "source", "quantity_min", "quantity_max", "rate_usd", "estimate_min_usd", "estimate_max_usd", "pricing_basis");
                     pricing = FalPricingSnapshot.FromJson(p);
                 }
                 FalCancellationSnapshot? cancellation = null;

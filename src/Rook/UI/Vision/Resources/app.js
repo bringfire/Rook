@@ -135,7 +135,12 @@ async function generateConfiguredImage(form, studio) {
     setGenerating(btn,text,spinner,true);
     try {
         const quote = await form.estimate('image_estimate');
-        if (!quote || !window.confirm(`${configuredPriceLabel(quote)}\nConfirm this maximum estimated cost and generate?`)) return;
+        if (!quote) return;
+        const isVariable = quote.pricing_basis === 'variable_estimate' || quote.pricing?.pricing_basis === 'variable_estimate';
+        const confirmPrompt = isVariable
+            ? `${configuredPriceLabel(quote)}\nThis model is token-billed by fal; final charges may exceed this confirmation amount. Generate anyway?`
+            : `${configuredPriceLabel(quote)}\nConfirm this maximum estimated cost and generate?`;
+        if (!window.confirm(confirmPrompt)) return;
         const args = form.confirmedRequest();
         // Confirmation is single-use; another click requires a fresh estimate.
         form.invalidate();
@@ -160,6 +165,12 @@ function configuredOperations(model) {
 function configuredPriceLabel(quote) {
     const p = quote.pricing || {};
     const min = p.estimate_min_usd, max = p.estimate_max_usd;
+    const variable = p.pricing_basis === 'variable_estimate' || quote.pricing_basis === 'variable_estimate';
+    if (variable) {
+        return min === undefined || max === undefined
+            ? `Est. USD $${quote.max_estimated_cost_usd} (variable token billing)`
+            : `Est. USD $${min}${String(min) === String(max) ? '' : ` – $${max}`} (variable token billing · confirmation $${quote.max_estimated_cost_usd})`;
+    }
     return min === undefined || max === undefined ? `Maximum USD $${quote.max_estimated_cost_usd}`
         : `USD $${min}${String(min) === String(max) ? '' : ` – $${max}`} · Maximum $${quote.max_estimated_cost_usd}`;
 }

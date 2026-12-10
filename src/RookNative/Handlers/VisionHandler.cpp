@@ -408,6 +408,11 @@ void HandleVisionConsumeApproved(const httplib::Request& req, httplib::Response&
     DispatchVisionOp(req, res, "POST /vision/artifacts/consume-approved", "consume_approved");
 }
 
+void HandleVisionImportImage(const httplib::Request& req, httplib::Response& res)
+{
+    DispatchVisionOp(req, res, "POST /vision/artifacts/import-image", "import_image");
+}
+
 void HandleVisionDirectorPublishVideo(const httplib::Request& req, httplib::Response& res)
 {
     DispatchVisionOp(req, res, "POST /vision/director/publish-video", "publish_director_video");

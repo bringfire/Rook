@@ -129,6 +129,8 @@ namespace Rook.Handlers
         public const string ArtifactKindEnhancedPrompt = "enhanced_prompt";
         public const string ArtifactKindDepthMap = "depth_map";
         public const string ArtifactKindCapturedViewport = "captured_viewport";
+        public const string ArtifactKindImportedImage = "imported_image";
+        internal const long MaxImportImageBytes = 31_457_280; // 30 MiB
 
         // Thumbnail dimensions used by `open_image_picker` to keep the
         // bridge response under the 1 MB response-buffer ceiling.
@@ -350,6 +352,7 @@ namespace Rook.Handlers
                         $"op '{op}' must be routed through the async dispatcher, not the sync dispatcher."),
                     "list_artifacts" or "get_artifact" or "approve_artifact"
                         or "delete_artifact" or "consume_approved"
+                        or "import_image"
                         or "publish_director_video"
                         or "set_api_key" or "get_settings_overview"
                         or "set_provider_secret" or "clear_provider_secret"
@@ -416,6 +419,7 @@ namespace Rook.Handlers
                     "approve_artifact" => ApproveArtifact(args),
                     "delete_artifact" => DeleteArtifact(args),
                     "consume_approved" => ConsumeApproved(args),
+                    "import_image" => ImportImage(args),
                     "publish_director_video" => PublishDirectorVideo(args),
                     "set_api_key" => SetApiKey(args),
                     "set_provider_secret" => SetProviderSecret(args),
@@ -505,6 +509,7 @@ namespace Rook.Handlers
                         $"op '{op}' must be routed through the sync dispatcher, not the async dispatcher."),
                     "list_artifacts" or "get_artifact" or "approve_artifact"
                         or "delete_artifact" or "consume_approved"
+                        or "import_image"
                         or "publish_director_video"
                         or "set_api_key" or "get_settings_overview"
                         or "set_provider_secret" or "clear_provider_secret"
@@ -718,22 +723,105 @@ namespace Rook.Handlers
                     Data = new Dictionary<string, object?> { ["code"] = "image_job_required", ["field"] = "model", ["message"] = "Use image_estimate and confirmed image_generate_start for this model." }
                 });
             var prompt = RequireString(args, "prompt", MaxPromptLength);
+            if (args.TryGetValue("seed", out var seedEl)
+                && seedEl.ValueKind != JsonValueKind.Null
+                && seedEl.ValueKind != JsonValueKind.Undefined)
+            {
+                throw new ArgumentException("Field 'seed' is not supported by this image model.");
+            }
+            if (args.TryGetValue("duration_seconds", out var durationEl)
+                && durationEl.ValueKind != JsonValueKind.Null
+                && durationEl.ValueKind != JsonValueKind.Undefined)
+            {
+                throw new ArgumentException("Field 'duration_seconds' is not supported by image models.");
+            }
+            string? requestedOperation = null;
+            if (args.TryGetValue("operation", out var operationEl)
+                && operationEl.ValueKind != JsonValueKind.Null
+                && operationEl.ValueKind != JsonValueKind.Undefined)
+            {
+                if (operationEl.ValueKind != JsonValueKind.String)
+                    throw new ArgumentException("'operation' must be a string.");
+                requestedOperation = operationEl.GetString()!.Trim();
+                if (requestedOperation is not ("text_to_image" or "image_to_image"))
+                {
+                    throw new ArgumentException(
+                        $"Unsupported operation '{requestedOperation}'; expected 'text_to_image' or 'image_to_image'.");
+                }
+            }
             var mediaLimits = MediaLimitsForModel(resolvedModel);
 
+            var hasMediaField = args.TryGetValue("media", out var mediaEl);
             var hasInputArtifactField =
                 args.TryGetValue("input_image", out var inputArtifactEl);
             JsonElement inputImageEl = default;
             var hasLegacyInputImageField =
                 !hasInputArtifactField
                 && args.TryGetValue("input_image_path", out inputImageEl);
+            var hasArtifactReferencesField =
+                args.TryGetValue("reference_images", out var artifactRefsEl);
+            JsonElement refsEl = default;
+            var hasLegacyReferencesField =
+                !hasArtifactReferencesField
+                && args.TryGetValue("reference_image_paths", out refsEl);
+
+            if (hasMediaField && (hasInputArtifactField || hasLegacyInputImageField
+                || hasArtifactReferencesField || hasLegacyReferencesField))
+            {
+                return ImageGenerationWorkItemResult.Fail(
+                    Fail("Cannot combine 'media' with legacy input_image or reference_image fields."));
+            }
+
             var hasInputImage = false;
             var allowPromptOnly = options.AllowPromptOnlyAsyncTextToImage
-                && resolvedModel.SubmissionMode == ImageSubmissionMode.AsyncImageJob
                 && resolvedModel.Capability.SupportsTextToImage;
+            if (string.Equals(requestedOperation, "text_to_image", StringComparison.Ordinal))
+            {
+                if (!resolvedModel.Capability.SupportsTextToImage)
+                {
+                    return ImageGenerationWorkItemResult.Fail(
+                        Fail("Selected image model does not support text_to_image."));
+                }
+                if (!options.AllowPromptOnlyAsyncTextToImage)
+                {
+                    return ImageGenerationWorkItemResult.Fail(
+                        Fail("Synchronous view rendering requires an input image and does not support 'text_to_image'."));
+                }
+            }
+            else if (string.Equals(requestedOperation, "image_to_image", StringComparison.Ordinal))
+            {
+                if (!resolvedModel.Capability.SupportsImageToImage)
+                {
+                    return ImageGenerationWorkItemResult.Fail(
+                        Fail("Selected image model does not support image_to_image."));
+                }
+                allowPromptOnly = false;
+            }
 
             long aggregateBytes = 0;
             MediaRef? inputRef = null;
-            if (hasInputArtifactField)
+            IReadOnlyList<MediaRef>? referenceRefs = null;
+            if (hasMediaField)
+            {
+                var parsedMedia = ParseLegacyMediaEntries(mediaEl);
+                inputRef = parsedMedia.InputRef;
+                hasInputImage = inputRef is not null;
+                if (parsedMedia.ReferenceRefs.Count > 0)
+                {
+                    if (resolvedModel.Capability.MaxReferenceImages == 0)
+                    {
+                        return ImageGenerationWorkItemResult.Fail(
+                            Fail("Selected image model does not support reference images."));
+                    }
+                    if (parsedMedia.ReferenceRefs.Count > resolvedModel.Capability.MaxReferenceImages)
+                    {
+                        throw new ArgumentException(
+                            $"media reference_image count exceeds the limit of {resolvedModel.Capability.MaxReferenceImages}.");
+                    }
+                    referenceRefs = parsedMedia.ReferenceRefs;
+                }
+            }
+            else if (hasInputArtifactField)
             {
                 inputRef = ParseImageArtifactMediaRef(
                     inputArtifactEl,
@@ -756,7 +844,9 @@ namespace Rook.Handlers
             if (!hasInputImage && !allowPromptOnly)
             {
                 return ImageGenerationWorkItemResult.Fail(
-                    Fail("Missing or non-string field 'input_image_path'."));
+                    Fail(hasMediaField
+                        ? "Missing required 'primary_image' entry in 'media'."
+                        : "Missing or non-string field 'input_image_path'."));
             }
 
             var resolution = string.IsNullOrWhiteSpace(resolutionInput)
@@ -774,21 +864,14 @@ namespace Rook.Handlers
                     Fail("Selected image model does not support source image input."));
             }
 
-            var hasArtifactReferencesField =
-                args.TryGetValue("reference_images", out var artifactRefsEl);
-            JsonElement refsEl = default;
-            var hasLegacyReferencesField =
-                !hasArtifactReferencesField
-                && args.TryGetValue("reference_image_paths", out refsEl);
-
-            if (hasArtifactReferencesField
+            if (!hasMediaField && hasArtifactReferencesField
                 && resolvedModel.Capability.MaxReferenceImages == 0)
             {
                 return ImageGenerationWorkItemResult.Fail(
                     Fail("Selected image model does not support reference_images."));
             }
 
-            if (hasLegacyReferencesField
+            if (!hasMediaField && hasLegacyReferencesField
                 && resolvedModel.Capability.MaxReferenceImages == 0)
             {
                 return ImageGenerationWorkItemResult.Fail(
@@ -799,7 +882,7 @@ namespace Rook.Handlers
             // to enforce the active model's aggregate byte cap. Base64 expansion happens
             // downstream — we cap BEFORE encoding to avoid exceeding
             // Gemini's practical inline-payload limit.
-            if (hasLegacyInputImageField && hasInputImage)
+            if (!hasMediaField && hasLegacyInputImageField && hasInputImage)
             {
                 var inputImagePath = inputImageEl.GetString()!;
                 if (!File.Exists(inputImagePath))
@@ -818,8 +901,7 @@ namespace Rook.Handlers
                 inputRef = MediaRef.ForPath(inputImagePath, ImageMediaRoles.InputImage);
             }
 
-            IReadOnlyList<MediaRef>? referenceRefs = null;
-            if (hasArtifactReferencesField)
+            if (!hasMediaField && hasArtifactReferencesField)
             {
                 if (artifactRefsEl.ValueKind != JsonValueKind.Array)
                     throw new ArgumentException("'reference_images' must be an array.");
@@ -875,7 +957,23 @@ namespace Rook.Handlers
                 referenceRefs = list;
             }
 
-            var optionsResult = resolvedModel.OptionsCodec.Deserialize(new JsonObject());
+            if (string.Equals(requestedOperation, "text_to_image", StringComparison.Ordinal)
+                && (hasInputImage || (referenceRefs is { Count: > 0 })))
+            {
+                return ImageGenerationWorkItemResult.Fail(
+                    Fail("Operation 'text_to_image' cannot include input_image or reference_image media."));
+            }
+
+            var optionsJson = new JsonObject();
+            if (args.TryGetValue("options", out var optionsEl)
+                && optionsEl.ValueKind != JsonValueKind.Null
+                && optionsEl.ValueKind != JsonValueKind.Undefined)
+            {
+                if (optionsEl.ValueKind != JsonValueKind.Object)
+                    throw new ArgumentException("'options' must be a JSON object.");
+                optionsJson = JsonNode.Parse(optionsEl.GetRawText())!.AsObject();
+            }
+            var optionsResult = resolvedModel.OptionsCodec.Deserialize(optionsJson);
             if (!optionsResult.Success || optionsResult.Options is null)
             {
                 return ImageGenerationWorkItemResult.Fail(
@@ -897,6 +995,30 @@ namespace Rook.Handlers
                         ?? "Image media resolution failed."));
             }
 
+            if (string.Equals(resolvedModel.ModelId, Services.Vision.Image.Fal.FalImageCapabilities.GptImage2Edit, StringComparison.Ordinal))
+            {
+                var sourcePayload = Services.Vision.Image.Fal.FalGptImage2EditSourcePayload.FromResolvedMedia(
+                    mediaResolution.Resolved!);
+                if (sourcePayload.Error is { } sourceError)
+                {
+                    return ImageGenerationWorkItemResult.Fail(Fail(sourceError.Message));
+                }
+            }
+            else if ((string.Equals(resolvedModel.ProviderName, Services.Vision.Image.Fal.FalImageCapabilities.ProviderName, StringComparison.Ordinal)
+                && ImageRoutingCodec.IsFalModel(resolvedModel.ModelId))
+                || string.Equals(resolvedModel.ProviderName, Services.Vision.Image.Gemini.GeminiImageCapabilities.ProviderName, StringComparison.Ordinal)
+                || string.Equals(resolvedModel.ProviderName, "vertex_ai", StringComparison.Ordinal))
+            {
+                foreach (var item in mediaResolution.Resolved!.Values)
+                {
+                    if (!ImageMimeDetector.IsPngJpegOrWebp(item.MimeType))
+                    {
+                        return ImageGenerationWorkItemResult.Fail(
+                            Fail($"Model '{resolvedModel.ModelId}' only supports PNG, JPEG, or WebP media; got '{item.MimeType}'."));
+                    }
+                }
+            }
+
             var imageRequest = new ImageGenerationRequest(
                 Model: resolvedModel.ModelId,
                 Prompt: prompt,
@@ -905,6 +1027,18 @@ namespace Rook.Handlers
                 NumberOfImages: 1,
                 ReferenceImages: referenceRefs,
                 Options: optionsResult.Options);
+
+            if (resolvedModel.Provider is ReplicateImageProvider
+                && string.Equals(resolvedModel.ModelId, ReplicateImageCapabilities.Flux2Pro, StringComparison.Ordinal))
+            {
+                var replicateSource = ReplicateImageSourcePayload.FromResolvedMedia(
+                    imageRequest,
+                    mediaResolution.Resolved!);
+                if (replicateSource.Error is { } replicateError)
+                {
+                    return ImageGenerationWorkItemResult.Fail(Fail(replicateError.Message));
+                }
+            }
 
             var validation = resolvedModel.OptionsCodec.Validate(
                 imageRequest, imageRequest.Options, resolvedModel.Capability);
@@ -1049,6 +1183,82 @@ namespace Rook.Handlers
             }
 
             return MediaRef.ForArtifact(artifactId, runtimeRole);
+        }
+
+        private static (MediaRef? InputRef, List<MediaRef> ReferenceRefs) ParseLegacyMediaEntries(
+            JsonElement mediaEl)
+        {
+            if (mediaEl.ValueKind != JsonValueKind.Array)
+                throw new ArgumentException("'media' must be a JSON array.");
+
+            MediaRef? inputRef = null;
+            var referenceRefs = new List<MediaRef>();
+            var index = 0;
+            foreach (var entry in mediaEl.EnumerateArray())
+            {
+                var path = $"media[{index}]";
+                if (entry.ValueKind != JsonValueKind.Object)
+                    throw new ArgumentException($"'{path}' must be a JSON object.");
+
+                foreach (var prop in entry.EnumerateObject())
+                {
+                    if (prop.Name is not ("semantic_role" or "artifact_id" or "artifact_role"))
+                        throw new ArgumentException($"'{path}' contains unsupported property '{prop.Name}'.");
+                }
+
+                string? semanticRole = null;
+                if (entry.TryGetProperty("semantic_role", out var srEl)
+                    && srEl.ValueKind == JsonValueKind.String)
+                {
+                    semanticRole = srEl.GetString();
+                }
+                if (string.IsNullOrWhiteSpace(semanticRole))
+                    throw new ArgumentException($"'{path}.semantic_role' is required and must be a string.");
+
+                string? rawId = null;
+                if (entry.TryGetProperty("artifact_id", out var idEl)
+                    && idEl.ValueKind == JsonValueKind.String)
+                {
+                    rawId = idEl.GetString();
+                }
+                if (string.IsNullOrEmpty(rawId)
+                    || !Guid.TryParseExact(rawId, "D", out var artifactId)
+                    || artifactId == Guid.Empty)
+                {
+                    throw new ArgumentException($"'{path}.artifact_id' must be a non-empty GUID in 'D' format.");
+                }
+
+                if (entry.TryGetProperty("artifact_role", out var arEl)
+                    && arEl.ValueKind != JsonValueKind.Undefined
+                    && arEl.ValueKind != JsonValueKind.Null)
+                {
+                    if (arEl.ValueKind != JsonValueKind.String
+                        || !string.Equals(arEl.GetString(), ImageMediaRoles.Image, StringComparison.Ordinal))
+                    {
+                        throw new ArgumentException($"'{path}.artifact_role' must be 'image' for this model.");
+                    }
+                }
+
+                if (string.Equals(semanticRole, "primary_image", StringComparison.Ordinal))
+                {
+                    if (inputRef is not null)
+                        throw new ArgumentException("Duplicate 'primary_image' entry in 'media'.");
+                    inputRef = MediaRef.ForArtifact(artifactId, ImageMediaRoles.InputImage);
+                }
+                else if (string.Equals(semanticRole, "reference_image", StringComparison.Ordinal))
+                {
+                    referenceRefs.Add(MediaRef.ForArtifact(artifactId, ImageMediaRoles.ReferenceImage));
+                }
+                else
+                {
+                    throw new ArgumentException(
+                        $"'{path}.semantic_role' must be 'primary_image' or 'reference_image', got '{semanticRole}'.");
+                }
+
+                index++;
+            }
+
+            return (inputRef, referenceRefs);
         }
 
         // ─── op: enhance_prompt (async) ─────────────────────────────────
@@ -1972,6 +2182,246 @@ namespace Rook.Handlers
             });
         }
 
+        // ─── op: import_image (off-UI) ──────────────────────────────────
+
+        internal ApiResponse ImportImage(Dictionary<string, JsonElement> args)
+        {
+            var rawPath = RequireString(args, "file_path", 4096);
+            if (!IsFullyQualifiedLocalPath(rawPath))
+            {
+                throw new ArgumentException("'file_path' must be an absolute local path.");
+            }
+
+            string fullPath;
+            try
+            {
+                fullPath = Path.GetFullPath(rawPath);
+            }
+            catch (Exception ex) when (ex is NotSupportedException or PathTooLongException)
+            {
+                throw new ArgumentException("'file_path' is not a valid local path.", ex);
+            }
+
+            if (!IsFullyQualifiedLocalPath(fullPath))
+            {
+                throw new ArgumentException("'file_path' must be an absolute local path.");
+            }
+
+            var driveRoot = Path.GetPathRoot(fullPath);
+            if (string.IsNullOrEmpty(driveRoot)
+                || new DriveInfo(driveRoot).DriveType == DriveType.Network)
+            {
+                throw new ArgumentException("Network drives are not permitted for local image import.");
+            }
+
+            RejectImportReparsePoints(fullPath);
+
+            if (Directory.Exists(fullPath))
+                throw new ArgumentException("'file_path' must point to a file, not a directory.");
+
+            if (!File.Exists(fullPath))
+                throw new ArgumentException($"Image file not found: '{rawPath}'.");
+
+            byte[] bytes;
+            using (var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                if (stream.CanSeek)
+                {
+                    if (stream.Length <= 0)
+                        throw new ArgumentException("Image file is empty.");
+                    if (stream.Length > MaxImportImageBytes)
+                    {
+                        throw new ArgumentException(
+                            $"Image file exceeds maximum import size of {MaxImportImageBytes} bytes ({stream.Length} bytes).");
+                    }
+                }
+
+                using var memory = new MemoryStream();
+                var buffer = new byte[8192];
+                int read;
+                while (memory.Length <= MaxImportImageBytes
+                    && (read = stream.Read(
+                        buffer,
+                        0,
+                        (int)Math.Min(buffer.Length, (MaxImportImageBytes + 1) - memory.Length))) > 0)
+                {
+                    memory.Write(buffer, 0, read);
+                }
+
+                if (memory.Length == 0)
+                    throw new ArgumentException("Image file is empty.");
+                if (memory.Length > MaxImportImageBytes)
+                {
+                    throw new ArgumentException(
+                        $"Image file exceeds maximum import size of {MaxImportImageBytes} bytes.");
+                }
+
+                bytes = memory.ToArray();
+            }
+
+            var mimeType = ImageMimeDetector.Detect(bytes, fullPath);
+            if (mimeType is not ("image/png" or "image/jpeg" or "image/webp" or "image/gif"))
+            {
+                throw new ArgumentException(
+                    "Unsupported or unrecognized image format; expected PNG, JPEG, WebP, or GIF.");
+            }
+
+            if (!ImageDimensions.TryRead(bytes, mimeType, out var dimensions))
+            {
+                throw new ArgumentException(
+                    "Image file is truncated or structurally incomplete; expected a valid PNG, JPEG, WebP, or GIF image.");
+            }
+
+            const long maxImportImagePixels = 67_108_864L;
+            if (dimensions.PixelCount > maxImportImagePixels)
+            {
+                throw new ArgumentException(
+                    $"Image dimensions exceed maximum supported import resolution ({maxImportImagePixels} pixels).");
+            }
+
+            if (!ImageDimensions.HasValidStructure(bytes, mimeType))
+            {
+                throw new ArgumentException(
+                    "Image file is truncated or structurally incomplete; expected a valid PNG, JPEG, WebP, or GIF image.");
+            }
+
+            ValidateDecodedImageFrame(bytes, mimeType, dimensions);
+
+            string? label = null;
+            if (args.TryGetValue("label", out var labelEl)
+                && labelEl.ValueKind != JsonValueKind.Null
+                && labelEl.ValueKind != JsonValueKind.Undefined)
+            {
+                if (labelEl.ValueKind != JsonValueKind.String)
+                    throw new ArgumentException("'label' must be a string.");
+                label = labelEl.GetString();
+                if (string.IsNullOrWhiteSpace(label))
+                    throw new ArgumentException("'label' must be non-empty when provided.");
+                if (label!.Length > 256)
+                    throw new ArgumentException("'label' exceeds maximum length of 256.");
+            }
+
+            string? note = null;
+            if (args.TryGetValue("note", out var noteEl)
+                && noteEl.ValueKind != JsonValueKind.Null
+                && noteEl.ValueKind != JsonValueKind.Undefined)
+            {
+                if (noteEl.ValueKind != JsonValueKind.String)
+                    throw new ArgumentException("'note' must be a string.");
+                note = noteEl.GetString();
+                if (string.IsNullOrWhiteSpace(note))
+                    throw new ArgumentException("'note' must be non-empty when provided.");
+                if (note!.Length > 2000)
+                    throw new ArgumentException("'note' exceeds maximum length of 2000.");
+            }
+
+            var metadata = new Dictionary<string, JsonNode?>
+            {
+                ["mime_type"] = mimeType,
+                ["byte_size"] = bytes.LongLength,
+                ["source_filename"] = Path.GetFileName(fullPath),
+                ["imported_at"] = DateTimeOffset.UtcNow.ToString("o", System.Globalization.CultureInfo.InvariantCulture),
+                ["width"] = dimensions.Width,
+                ["height"] = dimensions.Height,
+            };
+            if (label is not null) metadata["label"] = label;
+            if (note is not null) metadata["note"] = note;
+
+            var blob = new BlobInput(ImageMediaRoles.Image, bytes, ExtensionForMime(mimeType));
+            var artifact = _artifactStore.Create(
+                kind: ArtifactKindImportedImage,
+                blobs: new[] { blob },
+                parentIds: null,
+                metadata: metadata);
+
+            return Ok(ArtifactEnvelope(artifact));
+        }
+
+        private static bool IsFullyQualifiedLocalPath(string? path)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+                return false;
+
+            var value = path!;
+            if (value.StartsWith(@"\\", StringComparison.Ordinal) || value.StartsWith("//", StringComparison.Ordinal))
+                return false;
+
+            return value.Length >= 3
+                && ((value[0] >= 'A' && value[0] <= 'Z') || (value[0] >= 'a' && value[0] <= 'z'))
+                && value[1] == ':'
+                && (value[2] == '\\' || value[2] == '/');
+        }
+
+        private static void RejectImportReparsePoints(string fullPath)
+        {
+            var root = Path.GetPathRoot(fullPath);
+            if (string.IsNullOrEmpty(root))
+                throw new ArgumentException("'file_path' must be an absolute local path.");
+
+            var current = root!.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                + Path.DirectorySeparatorChar;
+            FileAttributes rootAttrs;
+            try { rootAttrs = File.GetAttributes(current); }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { rootAttrs = 0; }
+            if ((rootAttrs & FileAttributes.ReparsePoint) != 0)
+                throw new ArgumentException("Reparse points are not permitted in imported image paths.");
+
+            var relative = fullPath.Substring(root.Length);
+            var parts = relative.Split(
+                new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar },
+                StringSplitOptions.RemoveEmptyEntries);
+            foreach (var part in parts)
+            {
+                current = Path.Combine(current, part);
+                FileAttributes attrs;
+                try { attrs = File.GetAttributes(current); }
+                catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return; }
+                if ((attrs & FileAttributes.ReparsePoint) != 0)
+                    throw new ArgumentException("Reparse points are not permitted in imported image paths.");
+            }
+        }
+
+        private static void ValidateDecodedImageFrame(
+            byte[] bytes,
+            string mimeType,
+            ImageDimensions expected)
+        {
+            if (string.Equals(mimeType, "image/webp", StringComparison.Ordinal))
+            {
+                if (!WicWebpValidator.Validate(bytes, expected, out var webpError))
+                {
+                    throw new ArgumentException(
+                        webpError ?? "Image pixel data could not be decoded.");
+                }
+                return;
+            }
+
+            int decodedWidth;
+            int decodedHeight;
+            try
+            {
+                using var ms = new MemoryStream(bytes, writable: false);
+                using var img = System.Drawing.Image.FromStream(
+                    ms,
+                    useEmbeddedColorManagement: false,
+                    validateImageData: true);
+                decodedWidth = img.Width;
+                decodedHeight = img.Height;
+            }
+            catch (Exception ex) when (ex is ArgumentException
+                or System.Runtime.InteropServices.ExternalException
+                or OutOfMemoryException)
+            {
+                throw new ArgumentException("Image pixel data could not be decoded.", ex);
+            }
+
+            if (decodedWidth != expected.Width || decodedHeight != expected.Height)
+            {
+                throw new ArgumentException(
+                    "Image pixel data dimensions do not match its header.");
+            }
+        }
+
         // ─── op: set_api_key (off-UI) ───────────────────────────────────
 
         /// <summary>
@@ -2305,6 +2755,9 @@ namespace Rook.Handlers
                 ["pricing_source"] = descriptor.PricingSource,
                 ["submission_mode"] =
                     ImageSubmissionModeToString(descriptor.SubmissionMode),
+                ["requires_quote_confirmation"] = descriptor.Operations != null
+                    || (_imageProviderRegistry.TryResolve(descriptor.ModelId, out var resolvedModel)
+                        && resolvedModel.Provider is IConfiguredGenerationProvider),
                 ["credential_availability"] =
                     CredentialAvailabilityToString(credentialStatus.Availability),
                 ["credential_message"] = credentialStatus.Message,

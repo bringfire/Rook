@@ -96,6 +96,7 @@ namespace Rook.InternalBridge
                 "approve_artifact",
                 "delete_artifact",
                 "consume_approved",
+                "import_image",
                 // Image model discovery and shared asynchronous jobs.
                 "list_image_models",
                 ImageJobOpHandler.OpEstimate,
@@ -1999,6 +2000,7 @@ namespace Rook.InternalBridge
                 case "approve_artifact":
                 case "delete_artifact":
                 case "consume_approved":
+                case "import_image":
                     // Off-UI sync path — disk-only artifact-store ops.
                     // Runs on the threadpool so a large store scan or
                     // recursive delete doesn't starve the Rhino UI thread.

@@ -289,6 +289,39 @@ namespace Rook.Tests.Services.Vision.Fal
         }
 
         [Fact]
+        public void Image_to_image_allows_shared_ordered_array_media_pointer_and_rejects_conflicts()
+        {
+            using var files = new CatalogFiles();
+            files.Set("/operations/0/operation_id", JsonValue.Create("image_to_image"));
+            files.Set("/operations/0/media", JsonNode.Parse("""
+            [{"role":"primary_image","min_count":1,"max_count":1,"ordered":false,"preparation":"validated_original","transport":"fal_upload","payload":{"pointer":"/image_urls","conversion":"ordered_array"}},
+             {"role":"reference_image","min_count":0,"max_count":4,"ordered":true,"preparation":"validated_original","transport":"fal_upload","payload":{"pointer":"/image_urls","conversion":"ordered_array"}}]
+            """));
+            Assert.Empty(files.Compile().Diagnostics);
+
+            // Sharing a pointer with a constant or scalar field still fails admission.
+            files.Set("/operations/0/constants/0/pointer", JsonValue.Create("/image_urls"));
+            AssertInvalid(files.Compile());
+
+            // Sharing a pointer with an identity media role still fails admission.
+            using var conflictFiles = new CatalogFiles();
+            conflictFiles.Set("/operations/0/operation_id", JsonValue.Create("image_to_image"));
+            conflictFiles.Set("/operations/0/media", JsonNode.Parse("""
+            [{"role":"primary_image","min_count":1,"max_count":1,"ordered":false,"preparation":"validated_original","transport":"fal_upload","payload":{"pointer":"/image_urls","conversion":"identity"}},
+             {"role":"reference_image","min_count":0,"max_count":4,"ordered":true,"preparation":"validated_original","transport":"fal_upload","payload":{"pointer":"/image_urls","conversion":"ordered_array"}}]
+            """));
+            AssertInvalid(conflictFiles.Compile());
+
+            // Video primary_image still rejects ordered_array.
+            using var videoFiles = new CatalogFiles(CatalogFiles.VideoJson);
+            videoFiles.Set("/operations/0/operation_id", JsonValue.Create("image_to_video"));
+            videoFiles.Set("/operations/0/media", JsonNode.Parse("""
+            [{"role":"primary_image","min_count":1,"max_count":1,"ordered":false,"preparation":"validated_original","transport":"fal_upload","payload":{"pointer":"/image_urls","conversion":"ordered_array"}}]
+            """));
+            AssertInvalid(videoFiles.Compile());
+        }
+
+        [Fact]
         public void Boundary_sized_valid_catalogs_are_not_rejected()
         {
             using var files = new CatalogFiles();
@@ -538,6 +571,45 @@ namespace Rook.Tests.Services.Vision.Fal
             files.Set("/operations/0/result/mime_pointer", JsonValue.Create("/metadata/content_type")); AssertInvalid(files.Compile());
             files.Set("/operations/0/result/collection_pointer", JsonValue.Create("/images"));
             files.Set("/operations/0/result/url_pointer", JsonValue.Create("/url")); AssertInvalid(files.Compile());
+        }
+
+        [Fact]
+        public void Estimated_per_output_pricing_is_restricted_to_experimental_and_ordered_min_max_rates()
+        {
+            using var files = new CatalogFiles();
+            var pricing = files.Operation["pricing"]!.AsObject();
+            pricing["strategy"] = "estimated_per_output";
+            pricing["rates"] = JsonNode.Parse("[{\"selectors\":{},\"min_rate_usd\":0.05,\"rate_usd\":0.30}]");
+            files.Save();
+            var valid = files.Compile();
+            Assert.NotNull(valid.Catalog);
+            Assert.Empty(valid.Diagnostics);
+            Assert.Equal(0.05m, valid.Catalog!.Definitions[0].Operations[0].Pricing!.Rates[0].MinRateUsd);
+            Assert.Equal(0.30m, valid.Catalog.Definitions[0].Operations[0].Pricing!.Rates[0].RateUsd);
+
+            // Reject min_rate_usd > rate_usd
+            pricing["rates"]![0]!["min_rate_usd"] = 0.35m;
+            files.Save();
+            AssertInvalid(files.Compile());
+
+            // Allow estimated_per_output on status="disabled"
+            pricing["rates"]![0]!["min_rate_usd"] = 0.05m;
+            files.Definition["status"] = "disabled";
+            files.Save();
+            var disabled = files.Compile();
+            Assert.NotNull(disabled.Catalog);
+            Assert.Empty(disabled.Diagnostics);
+
+            // Reject estimated_per_output on status="available"
+            files.Definition["status"] = "available";
+            files.Save();
+            AssertInvalid(files.Compile());
+
+            // Reject min_rate_usd on fixed_per_output
+            files.Definition["status"] = "experimental";
+            pricing["strategy"] = "fixed_per_output";
+            files.Save();
+            AssertInvalid(files.Compile());
         }
 
         internal static void AssertInvalid(FalCatalogLoadResult result, string? message = null)
