@@ -302,5 +302,112 @@ namespace Rook.Tests.Handlers
             Assert.Equal(128, img.Width);
             Assert.Equal(128, img.Height);
         }
+        [Fact]
+        public void ImportImageArtifact_ImportedImageWithCompositeOrContactSheetSource_ReturnsArtifactId()
+        {
+            var handler = CreateHandler(out _);
+            var parentId = Guid.NewGuid();
+            var png = CreateValidBitmapBytes(ImageFormat.Png, 16, 16);
+
+            foreach (var source in new[] { "gh_composite", "gh_contact_sheet" })
+            {
+                var body = JsonSerializer.Serialize(new
+                {
+                    op = "import_image_artifact",
+                    image_base64 = Convert.ToBase64String(png),
+                    kind = "imported_image",
+                    role = "image",
+                    parent_ids = new[] { parentId.ToString("D") },
+                    metadata = new { source, cell_count = 4 },
+                });
+
+                var resp = handler.DispatchOffUi(body);
+                Assert.True(resp.Success);
+                var data = Assert.IsType<Dictionary<string, object?>>(resp.Data);
+                Assert.Equal("imported_image", data["kind"]);
+                Assert.True(Guid.TryParseExact(Assert.IsType<string>(data["artifact_id"]), "D", out _));
+            }
+        }
+
+        [Fact]
+        public void ImportImage_RejectsStaleExpectedSha256WithConflict409()
+        {
+            var handler = CreateHandler(out _);
+            var imgPath = Path.Combine(_tempRoot, "changed.png");
+            File.WriteAllBytes(imgPath, CreateValidBitmapBytes(ImageFormat.Png, 8, 8));
+
+            var body = JsonSerializer.Serialize(new
+            {
+                op = "import_image",
+                file_path = imgPath,
+                expected_sha256 = new string('0', 64),
+            });
+
+            var resp = handler.DispatchOffUi(body);
+            Assert.False(resp.Success);
+            Assert.Equal(409, resp.HttpStatus);
+        }
+
+        [Fact]
+        public void CaptureDepth_WithCameraAndRequireZBufferFalse_StillReturns422WhenNativeUnavailable()
+        {
+            var handler = CreateHandler(out _);
+            var body = JsonSerializer.Serialize(new
+            {
+                op = "capture_depth",
+                width = 512,
+                height = 512,
+                require_zbuffer = false,
+                camera = new
+                {
+                    projection = "perspective",
+                    location = new[] { 0.0, -10.0, 2.0 },
+                    direction = new[] { 0.0, 1.0, 0.0 },
+                    up = new[] { 0.0, 0.0, 1.0 },
+                    frustum = new[] { -0.24, 0.24, -0.24, 0.24, 1.0, 100.0 },
+                    axial_target_distance = 10.0,
+                    lens_mm = 50.0,
+                },
+            });
+
+            var resp = handler.Dispatch(body);
+            Assert.False(resp.Success);
+            Assert.Equal(422, resp.HttpStatus);
+        }
+
+        [Fact]
+        public void ImportImage_ForwardsClientMetadataWithoutOverwritingServerFields()
+        {
+            var handler = CreateHandler(out var store);
+            var imgPath = Path.Combine(_tempRoot, "meta_test.png");
+            var pngBytes = CreateValidBitmapBytes(ImageFormat.Png, 8, 8);
+            File.WriteAllBytes(imgPath, pngBytes);
+
+            var body = JsonSerializer.Serialize(new
+            {
+                op = "import_image",
+                file_path = imgPath,
+                metadata = new
+                {
+                    source = "gh_load_image",
+                    content_sha256 = "abc123",
+                    width = 9999, // must NOT overwrite server-verified width=8
+                    mime_type = "text/plain", // must NOT overwrite server-verified image/png
+                },
+            });
+
+            var resp = handler.DispatchOffUi(body);
+            Assert.True(resp.Success);
+
+            var data = Assert.IsType<Dictionary<string, object?>>(resp.Data);
+            var artifactIdStr = Assert.IsType<string>(data["artifact_id"]);
+            Assert.True(Guid.TryParseExact(artifactIdStr, "D", out var artifactId));
+            var stored = store.Get(artifactId);
+            Assert.NotNull(stored);
+            Assert.Equal("gh_load_image", stored!.Metadata["source"]?.GetValue<string>());
+            Assert.Equal("abc123", stored.Metadata["content_sha256"]?.GetValue<string>());
+            Assert.Equal("8", stored.Metadata["width"]?.ToJsonString());
+            Assert.Equal("image/png", stored.Metadata["mime_type"]?.GetValue<string>());
+        }
     }
 }

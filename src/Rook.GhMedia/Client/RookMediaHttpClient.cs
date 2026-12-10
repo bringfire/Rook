@@ -63,6 +63,16 @@ namespace Rook.GhMedia.Client
             if (request.Height is > 0) body["height"] = request.Height.Value;
             if (request.ZoomExtents.HasValue) body["zoom_extents"] = request.ZoomExtents.Value;
             if (request.DocumentSerialNumber.HasValue) body["documentSerialNumber"] = request.DocumentSerialNumber.Value;
+            if (!string.IsNullOrWhiteSpace(request.ViewId)) body["view_id"] = request.ViewId;
+            if (request.Camera != null)
+            {
+                body["camera"] = SerializeCameraSpec(request.Camera);
+                body["prefer_detached_draw"] = request.PreferDetachedDraw ?? true;
+            }
+            else if (request.PreferDetachedDraw.HasValue)
+            {
+                body["prefer_detached_draw"] = request.PreferDetachedDraw.Value;
+            }
 
             var data = await PostJsonAsync("vision/capture-viewport", body, ct).ConfigureAwait(false);
             return ParseArtifactEnvelope(data);
@@ -76,8 +86,63 @@ namespace Rook.GhMedia.Client
             if (request.Width is > 0) body["width"] = request.Width.Value;
             if (request.Height is > 0) body["height"] = request.Height.Value;
             if (request.DocumentSerialNumber.HasValue) body["documentSerialNumber"] = request.DocumentSerialNumber.Value;
+            if (!string.IsNullOrWhiteSpace(request.ViewId)) body["view_id"] = request.ViewId;
+            if (request.Camera != null) body["camera"] = SerializeCameraSpec(request.Camera);
+            if (request.RequireZBuffer) body["require_zbuffer"] = true;
 
             var data = await PostJsonAsync("vision/capture-depth", body, ct).ConfigureAwait(false);
+            return ParseArtifactEnvelope(data);
+        }
+
+        private static JsonObject SerializeCameraSpec(CameraSpecDto camera)
+        {
+            static JsonArray ToArray(double[] values)
+            {
+                var arr = new JsonArray();
+                foreach (var v in values) arr.Add(v);
+                return arr;
+            }
+
+            return new JsonObject
+            {
+                ["projection"] = camera.Projection,
+                ["location"] = ToArray(camera.Location),
+                ["direction"] = ToArray(camera.Direction),
+                ["up"] = ToArray(camera.Up),
+                ["frustum"] = ToArray(camera.Frustum),
+                ["axial_target_distance"] = camera.AxialTargetDistance,
+                ["lens_mm"] = camera.LensMm,
+            };
+        }
+
+        public async Task<ArtifactEnvelopeDto> ImportImageFromPathAsync(
+            string filePath,
+            string kind = "imported_image",
+            IReadOnlyDictionary<string, object?>? metadata = null,
+            string? expectedSha256 = null,
+            CancellationToken ct = default)
+        {
+            if (string.IsNullOrWhiteSpace(filePath))
+                throw new ArgumentException("File path cannot be empty.", nameof(filePath));
+
+            var body = new JsonObject
+            {
+                ["file_path"] = filePath,
+                ["kind"] = kind,
+            };
+
+            if (!string.IsNullOrWhiteSpace(expectedSha256))
+                body["expected_sha256"] = expectedSha256!.Trim();
+
+            if (metadata is { Count: > 0 })
+            {
+                var metaObj = new JsonObject();
+                foreach (var kvp in metadata)
+                    metaObj[kvp.Key] = kvp.Value == null ? null : JsonSerializer.SerializeToNode(kvp.Value);
+                body["metadata"] = metaObj;
+            }
+
+            var data = await PostJsonAsync("vision/artifacts/import-image", body, ct).ConfigureAwait(false);
             return ParseArtifactEnvelope(data);
         }
 

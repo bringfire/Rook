@@ -40,6 +40,12 @@ namespace Rook.GhMedia.Components
         }
 
         public override Guid ComponentGuid => new("3E7C8F92-45C4-4A84-9F1A-200000000002");
+        public override GH_Exposure Exposure => GH_Exposure.hidden;
+
+        internal (bool IsFrozenButton, IReadOnlyList<MediaToken?> FrozenTokens, float? CardW, float? CardH) GetUpgradeSnapshot()
+            => (IsFrozenByButton, FrozenTokens.Select(StripTokenPathsKeepRoleKeys).ToList(),
+                (m_attributes as UI.MediaComponentAttributes)?.CardWidth,
+                (m_attributes as UI.MediaComponentAttributes)?.CardHeight);
 
         protected override void RegisterInputParams(GH_InputParamManager pManager)
         {
@@ -299,6 +305,19 @@ namespace Rook.GhMedia.Components
         {
             var snapshot = _pendingSpecs.ToList();
             return ct => ExecuteSnapshotAsync(snapshot, ct);
+        }
+
+        public override NodeExecutionPlan CaptureScopedExecutionPlan(IReadOnlySet<string>? requiredOutputKeys)
+        {
+            var selected = requiredOutputKeys == null
+                ? _pendingSpecs.ToList()
+                : _pendingSpecs.Where(s => requiredOutputKeys.Contains(s.RecipeHash)).ToList();
+            return new NodeExecutionPlan(
+                ct => ExecuteSnapshotAsync(selected, ct),
+                selected.Count,
+                0m,
+                0,
+                selected.Count > 0 ? string.Join("|", selected.Select(s => s.RecipeHash)) : null);
         }
 
         public override Task ExecuteNodeAsync(CancellationToken ct)

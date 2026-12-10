@@ -28,7 +28,7 @@ namespace Rook.GhMedia.Execution
     public sealed class MediaNodeRuntimeState : IDisposable
     {
         private Bitmap? _thumbnail;
-        private string? _loadedThumbPath;
+        private string? _loadedThumbIdentity;
         private int _thumbLoadVersion;
         private volatile bool _disposed;
 
@@ -69,7 +69,8 @@ namespace Rook.GhMedia.Execution
         public void EnsureThumbnailLoadedAsync(
             string? imagePath,
             Action<Action> invokeOnUiThread,
-            Action onUpdated)
+            Action onUpdated,
+            string? contentIdentity = null)
         {
             if (_disposed) return;
 
@@ -81,8 +82,8 @@ namespace Rook.GhMedia.Execution
                     if (_disposed || version != Volatile.Read(ref _thumbLoadVersion))
                         return;
 
-                    bool hadPreview = _thumbnail != null || _loadedThumbPath != null;
-                    _loadedThumbPath = null;
+                    bool hadPreview = _thumbnail != null || _loadedThumbIdentity != null;
+                    _loadedThumbIdentity = null;
                     _thumbnail?.Dispose();
                     _thumbnail = null;
                     if (hadPreview)
@@ -91,7 +92,11 @@ namespace Rook.GhMedia.Execution
                 return;
             }
 
-            if (string.Equals(_loadedThumbPath, imagePath, StringComparison.OrdinalIgnoreCase))
+            string thumbIdentity = string.IsNullOrWhiteSpace(contentIdentity)
+                ? imagePath!
+                : $"{imagePath}|{contentIdentity}";
+
+            if (string.Equals(_loadedThumbIdentity, thumbIdentity, StringComparison.OrdinalIgnoreCase))
             {
                 // Invalidate any slower in-flight load (e.g. rapid A -> B -> A paging before B finishes).
                 Interlocked.Increment(ref _thumbLoadVersion);
@@ -107,11 +112,8 @@ namespace Rook.GhMedia.Execution
                     if (!File.Exists(imagePath))
                         return;
 
-                    // Read bytes into MemoryStream so we never hold a file lock on ArtifactStore blobs.
-                    var bytes = File.ReadAllBytes(imagePath);
-                    using var ms = new MemoryStream(bytes);
-                    using var raw = Image.FromStream(ms, useEmbeddedColorManagement: false, validateImageData: true);
-                    loaded = DownscaleToThumbnail(raw, maxEdge: 512);
+                    loaded = Rook.GhMedia.Imaging.ImageCodecHelper.DecodeScaledFileTo32bppArgbBitmap(
+                        imagePath!, maxEdge: 512);
                 }
                 catch
                 {
@@ -127,27 +129,12 @@ namespace Rook.GhMedia.Execution
                         return;
                     }
 
-                    _loadedThumbPath = imagePath;
+                    _loadedThumbIdentity = thumbIdentity;
                     _thumbnail?.Dispose();
                     _thumbnail = loaded;
                     onUpdated();
                 });
             });
-        }
-
-        private static Bitmap DownscaleToThumbnail(Image src, int maxEdge)
-        {
-            double scale = Math.Min((double)maxEdge / src.Width, (double)maxEdge / src.Height);
-            int w = scale < 1.0 && scale > 0 ? Math.Max(1, (int)Math.Round(src.Width * scale)) : src.Width;
-            int h = scale < 1.0 && scale > 0 ? Math.Max(1, (int)Math.Round(src.Height * scale)) : src.Height;
-
-            var dst = new Bitmap(w, h);
-            using var g = Graphics.FromImage(dst);
-            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-            g.SmoothingMode = SmoothingMode.HighQuality;
-            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-            g.DrawImage(src, 0, 0, w, h);
-            return dst;
         }
 
         public void Dispose()
@@ -156,7 +143,7 @@ namespace Rook.GhMedia.Execution
             Interlocked.Increment(ref _thumbLoadVersion);
             _thumbnail?.Dispose();
             _thumbnail = null;
-            _loadedThumbPath = null;
+            _loadedThumbIdentity = null;
         }
     }
 }

@@ -17,6 +17,8 @@ namespace Rook.GhMedia.Components
     {
         private sealed record PendingVideoSpec(
             string RecipeHash,
+            string MaterializedCacheKey,
+            string ParentSignature,
             string Prompt,
             string Model,
             string Mode,
@@ -25,7 +27,8 @@ namespace Rook.GhMedia.Components
             string AspectRatio,
             MediaToken? StartFrame,
             MediaToken? EndFrame,
-            IReadOnlyList<MediaToken> ReferenceFrames);
+            IReadOnlyList<MediaToken> ReferenceFrames,
+            string? LegacyV1RecipeHash = null);
 
         private readonly List<PendingVideoSpec> _pendingSpecs = new();
         private readonly List<MediaToken> _solvedTokens = new();
@@ -42,6 +45,7 @@ namespace Rook.GhMedia.Components
         }
 
         public override Guid ComponentGuid => new("3E7C8F92-45C4-4A84-9F1A-200000000004");
+        public override bool IsPaidGenerationNode => true;
 
         public override decimal? EstimatedPendingCostUsd
         {
@@ -51,7 +55,7 @@ namespace Rook.GhMedia.Components
                 bool any = false;
                 foreach (var spec in _pendingSpecs)
                 {
-                    if (_estimateCache.TryGetValue(spec.RecipeHash, out var est) && est.HasValue)
+                    if (_estimateCache.TryGetValue(spec.MaterializedCacheKey, out var est) && est.HasValue)
                     {
                         sum += est.Value;
                         any = true;
@@ -68,7 +72,7 @@ namespace Rook.GhMedia.Components
                 int unknown = 0;
                 foreach (var spec in _pendingSpecs)
                 {
-                    if (!_estimateCache.TryGetValue(spec.RecipeHash, out var est) || !est.HasValue)
+                    if (!_estimateCache.TryGetValue(spec.MaterializedCacheKey, out var est) || !est.HasValue)
                         unknown++;
                 }
                 return unknown;
@@ -239,7 +243,7 @@ namespace Rook.GhMedia.Components
             if (endTok != null) upstream.Add(endTok);
             upstream.AddRange(refs);
 
-            var recipeHash = RecipeHasher.Compute("video_generate", new Dictionary<string, object?>
+            var recipeParams = new Dictionary<string, object?>
             {
                 ["prompt"] = prompt?.Trim() ?? string.Empty,
                 ["model"] = model,
@@ -247,24 +251,34 @@ namespace Rook.GhMedia.Components
                 ["duration"] = duration,
                 ["resolution"] = resolution,
                 ["aspect_ratio"] = aspectRatio,
-            }, upstream);
+            };
+            var recipeHash = RecipeHasher.Compute("video_generate", recipeParams, upstream);
+            var legacyV1Hash = upstream.Count == 0
+                ? RecipeHasher.ComputeLegacyV1("video_generate", recipeParams, upstream)
+                : null;
+
+            var (parentSig, allMaterialized) = ResolveInputParentSignature(upstream);
+            var materializedCacheKey = RecipeHasher.ComputeMaterializedCacheKey(recipeHash, parentSig);
 
             RuntimeState.ModelBadge = model;
 
-            if (CacheStore.TryGet(recipeHash, out var cached) && cached != null)
+            if (allMaterialized
+                && TryGetValidatedCachedEntry(recipeHash, materializedCacheKey, parentSig, allowLegacyUnparentedHit: upstream.Count == 0, out var cached, legacyV1Hash)
+                && cached != null)
             {
-                _solvedTokens.Add(cached.Token);
-                _positionalTokens.Add(cached.Token);
-                EmitVideoOutputs(DA, cached.Token, IsFrozen ? "Frozen" : "Cached");
+                var hitToken = cached.Token with { RecipeHash = recipeHash, ExpectedCacheKey = null };
+                _solvedTokens.Add(hitToken);
+                _positionalTokens.Add(hitToken);
+                EmitVideoOutputs(DA, hitToken, IsFrozen ? "Frozen" : "Cached");
                 return;
             }
 
-            var spec = new PendingVideoSpec(recipeHash, prompt?.Trim() ?? string.Empty, model, mode, duration, resolution, aspectRatio, startTok, endTok, refs);
+            var spec = new PendingVideoSpec(recipeHash, materializedCacheKey, parentSig, prompt?.Trim() ?? string.Empty, model, mode, duration, resolution, aspectRatio, startTok, endTok, refs, legacyV1Hash);
             _pendingSpecs.Add(spec);
             HasStaleOrUncachedWork = true;
             PendingUncachedItemCount = _pendingSpecs.Count;
 
-            var planned = new MediaToken(MediaKind.Video, recipeHash, Role: "video", ModelId: model, Summary: "Unmaterialized Video");
+            var planned = new MediaToken(MediaKind.Video, recipeHash, Role: "video", ModelId: model, Summary: "Unmaterialized Video", ExpectedCacheKey: materializedCacheKey);
             _solvedTokens.Add(planned);
             _positionalTokens.Add(null);
 
@@ -360,29 +374,61 @@ namespace Rook.GhMedia.Components
         }
 
         protected override string? GetCurrentFailureSignature()
-            => string.Join("|", _pendingSpecs.Select(s => s.RecipeHash));
+            => string.Join("|", _pendingSpecs.Select(s => s.MaterializedCacheKey));
 
         public override IReadOnlyCollection<string> PendingOutputRecipeHashes
-            => _pendingSpecs.Select(s => s.RecipeHash).ToArray();
+            => _pendingSpecs.Select(s => s.MaterializedCacheKey).ToArray();
 
-        protected override IReadOnlyCollection<string>? ConsumedUpstreamRecipeHashes =>
-            _pendingSpecs
+        protected override IReadOnlyCollection<string>? ConsumedUpstreamRecipeHashes
+            => GetConsumedUpstreamRecipeHashes(null);
+
+        public override IReadOnlyCollection<string>? GetConsumedUpstreamRecipeHashes(IReadOnlySet<string>? requiredOutputKeys = null)
+            => SelectSpecs(requiredOutputKeys)
                 .SelectMany(s => new[] { s.StartFrame, s.EndFrame }.Concat(s.ReferenceFrames))
                 .Where(t => t != null && !t.IsMaterialized)
-                .Select(t => t!.RecipeHash)
+                .Select(t => t!.GetPlannedCacheLookupKey())
                 .Distinct(StringComparer.Ordinal)
                 .ToArray();
 
+        private List<PendingVideoSpec> SelectSpecs(IReadOnlySet<string>? requiredOutputKeys)
+            => requiredOutputKeys == null
+                ? _pendingSpecs.ToList()
+                : _pendingSpecs.Where(s => requiredOutputKeys.Contains(s.MaterializedCacheKey)).ToList();
+
+        public override NodeExecutionPlan CaptureScopedExecutionPlan(IReadOnlySet<string>? requiredOutputKeys)
+        {
+            var selected = SelectSpecs(requiredOutputKeys);
+            if (selected.Count == 0)
+                return new NodeExecutionPlan(_ => Task.CompletedTask, 0, 0m, 0, null);
+
+            decimal cost = 0m;
+            int unknown = 0;
+            foreach (var s in selected)
+            {
+                if (_estimateCache.TryGetValue(s.MaterializedCacheKey, out var est) && est.HasValue)
+                    cost += est.Value;
+                else
+                    unknown++;
+            }
+
+            return new NodeExecutionPlan(
+                ct => ExecuteSnapshotAsync(selected, ct),
+                selected.Count,
+                cost,
+                unknown,
+                string.Join("|", selected.Select(s => s.MaterializedCacheKey)));
+        }
+
         private void ScheduleEstimateIfNeeded(PendingVideoSpec spec)
         {
-            if (_estimateCache.ContainsKey(spec.RecipeHash))
+            if (_estimateCache.ContainsKey(spec.MaterializedCacheKey))
                 return;
             if (spec.StartFrame is { IsMaterialized: false }
                 || spec.EndFrame is { IsMaterialized: false }
                 || spec.ReferenceFrames.Any(r => !r.IsMaterialized))
                 return;
 
-            if (!_estimateCache.TryAdd(spec.RecipeHash, null))
+            if (!_estimateCache.TryAdd(spec.MaterializedCacheKey, null))
                 return;
 
             _ = Task.Run(async () =>
@@ -411,7 +457,7 @@ namespace Rook.GhMedia.Components
 
                     if (est.Supported && (est.MaximumEstimatedCostUsd ?? est.DollarsUsd) is { } cost)
                     {
-                        _estimateCache[spec.RecipeHash] = cost;
+                        _estimateCache[spec.MaterializedCacheKey] = cost;
                         RhinoApp.InvokeOnUiThread(() =>
                         {
                             if (OnPingDocument() != null)
@@ -451,21 +497,53 @@ namespace Rook.GhMedia.Components
             {
                 ct.ThrowIfCancellationRequested();
 
-                await CacheStore.RunCoalescedAsync(spec.RecipeHash, async () =>
+                RuntimeState.StatusText = "Estimating video...";
+
+                var startRef = await ResolveLatestArtifactRefAsync(spec.StartFrame, ct).ConfigureAwait(false);
+                var endRef = await ResolveLatestArtifactRefAsync(spec.EndFrame, ct).ConfigureAwait(false);
+                var refDtos = new List<ArtifactRefDto>();
+                foreach (var rf in spec.ReferenceFrames)
                 {
-                    if (CacheStore.TryGet(spec.RecipeHash, out _))
+                    var dto = await ResolveLatestArtifactRefAsync(rf, ct).ConfigureAwait(false);
+                    if (dto != null) refDtos.Add(dto);
+                }
+
+                var parentParts = new List<(Guid? ArtifactId, string? Role)>();
+                if (spec.StartFrame != null)
+                    parentParts.Add((startRef?.ArtifactId, startRef?.Role));
+                if (spec.EndFrame != null)
+                    parentParts.Add((endRef?.ArtifactId, endRef?.Role));
+                foreach (var r in refDtos)
+                    parentParts.Add((r.ArtifactId, r.Role));
+
+                var actualParentSig = RecipeHasher.ComputeParentSignature(parentParts);
+                var actualCacheKey = RecipeHasher.ComputeMaterializedCacheKey(spec.RecipeHash, actualParentSig);
+
+                await CacheStore.RunCoalescedAsync(actualCacheKey, async () =>
+                {
+                    if (CacheStore.TryGet(actualCacheKey, out var existing) && existing != null)
+                    {
+                        if (!string.Equals(spec.MaterializedCacheKey, actualCacheKey, StringComparison.Ordinal))
+                            CacheStore.PutTransientAlias(spec.MaterializedCacheKey, existing.Token, actualParentSig);
                         return;
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(spec.LegacyV1RecipeHash)
+                        && TryGetValidatedCachedEntry(
+                            spec.RecipeHash,
+                            actualCacheKey,
+                            actualParentSig,
+                            allowLegacyUnparentedHit: true,
+                            out var legacyHit,
+                            spec.LegacyV1RecipeHash)
+                        && legacyHit != null)
+                    {
+                        if (!string.Equals(spec.MaterializedCacheKey, actualCacheKey, StringComparison.Ordinal))
+                            CacheStore.PutTransientAlias(spec.MaterializedCacheKey, legacyHit.Token, actualParentSig);
+                        return;
+                    }
 
                     RuntimeState.StatusText = "Estimating video...";
-
-                    var startRef = await ResolveLatestArtifactRefAsync(spec.StartFrame, ct).ConfigureAwait(false);
-                    var endRef = await ResolveLatestArtifactRefAsync(spec.EndFrame, ct).ConfigureAwait(false);
-                    var refDtos = new List<ArtifactRefDto>();
-                    foreach (var rf in spec.ReferenceFrames)
-                    {
-                        var dto = await ResolveLatestArtifactRefAsync(rf, ct).ConfigureAwait(false);
-                        if (dto != null) refDtos.Add(dto);
-                    }
 
                     var estimate = await MediaClient.EstimateVideoAsync(new VideoEstimateRequestDto(
                         Model: spec.Model,
@@ -481,7 +559,8 @@ namespace Rook.GhMedia.Components
                     decimal? quotedCost = estimate.MaximumEstimatedCostUsd ?? estimate.DollarsUsd;
                     if (quotedCost.HasValue)
                     {
-                        _estimateCache[spec.RecipeHash] = quotedCost;
+                        _estimateCache[actualCacheKey] = quotedCost;
+                        _estimateCache[spec.MaterializedCacheKey] = quotedCost;
                         RuntimeState.EstimatedCostUsd = quotedCost;
                     }
 
@@ -525,13 +604,23 @@ namespace Rook.GhMedia.Components
                             estimatedCostUsd: quotedCost,
                             summary: $"{spec.DurationSeconds}s {spec.Mode}");
 
-                        CacheStore.Put(spec.RecipeHash, token);
+                        CacheStore.Put(actualCacheKey, token, actualParentSig);
+                        if (!string.Equals(spec.MaterializedCacheKey, actualCacheKey, StringComparison.Ordinal))
+                            CacheStore.PutTransientAlias(spec.MaterializedCacheKey, token, actualParentSig);
+                        CacheStore.Put(spec.RecipeHash, token, actualParentSig);
                     }
                     finally
                     {
                         SetActiveJobId(null);
                     }
                 }).ConfigureAwait(false);
+
+                if (!string.Equals(spec.MaterializedCacheKey, actualCacheKey, StringComparison.Ordinal)
+                    && CacheStore.TryGet(actualCacheKey, out var scopedEntry)
+                    && scopedEntry != null)
+                {
+                    CacheStore.PutTransientAlias(spec.MaterializedCacheKey, scopedEntry.Token, actualParentSig);
+                }
             }
 
             RuntimeState.Phase = MediaNodePhase.Cached;
@@ -570,7 +659,7 @@ namespace Rook.GhMedia.Components
 
             MediaToken resolvedToken = token;
             if (!resolvedToken.IsMaterialized
-                && CacheStore.TryGet(token.RecipeHash, out var cached)
+                && CacheStore.TryGetForExecution(token.GetPlannedCacheLookupKey(), out var cached)
                 && cached?.Token.IsMaterialized == true)
             {
                 resolvedToken = cached.Token;

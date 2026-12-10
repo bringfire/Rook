@@ -17,13 +17,16 @@ namespace Rook.GhMedia.Components
     {
         private sealed record PendingImageSpec(
             string RecipeHash,
+            string MaterializedCacheKey,
+            string ParentSignature,
             string Prompt,
             string Model,
             string? Resolution,
             string? AspectRatio,
             int? Seed,
             MediaToken? InputToken,
-            IReadOnlyList<MediaToken> ReferenceTokens);
+            IReadOnlyList<MediaToken> ReferenceTokens,
+            string? LegacyV1RecipeHash = null);
 
         private readonly List<PendingImageSpec> _pendingSpecs = new();
         private readonly List<MediaToken> _solvedTokens = new();
@@ -40,6 +43,7 @@ namespace Rook.GhMedia.Components
         }
 
         public override Guid ComponentGuid => new("3E7C8F92-45C4-4A84-9F1A-200000000003");
+        public override bool IsPaidGenerationNode => true;
 
         public override decimal? EstimatedPendingCostUsd
         {
@@ -49,7 +53,7 @@ namespace Rook.GhMedia.Components
                 bool any = false;
                 foreach (var spec in _pendingSpecs)
                 {
-                    if (_estimateCache.TryGetValue(spec.RecipeHash, out var est) && est.HasValue)
+                    if (_estimateCache.TryGetValue(spec.MaterializedCacheKey, out var est) && est.HasValue)
                     {
                         sum += est.Value;
                         any = true;
@@ -66,7 +70,7 @@ namespace Rook.GhMedia.Components
                 int unknown = 0;
                 foreach (var spec in _pendingSpecs)
                 {
-                    if (!_estimateCache.TryGetValue(spec.RecipeHash, out var est) || !est.HasValue)
+                    if (!_estimateCache.TryGetValue(spec.MaterializedCacheKey, out var est) || !est.HasValue)
                         unknown++;
                 }
                 return unknown;
@@ -237,41 +241,52 @@ namespace Rook.GhMedia.Components
             if (inputToken != null) upstreamList.Add(inputToken);
             upstreamList.AddRange(extraRefs);
 
-            var recipeHash = RecipeHasher.Compute("image_generate", new Dictionary<string, object?>
+            var recipeParams = new Dictionary<string, object?>
             {
                 ["prompt"] = prompt.Trim(),
                 ["model"] = resolvedModel,
                 ["aspect_ratio"] = aspectRatio,
                 ["resolution"] = resolution,
                 ["seed"] = effectiveSeed,
-            }, upstreamList);
+            };
+            var recipeHash = RecipeHasher.Compute("image_generate", recipeParams, upstreamList);
+            var legacyV1Hash = upstreamList.Count == 0
+                ? RecipeHasher.ComputeLegacyV1("image_generate", recipeParams, upstreamList)
+                : null;
+
+            var (parentSig, allMaterialized) = ResolveInputParentSignature(upstreamList);
+            var materializedCacheKey = RecipeHasher.ComputeMaterializedCacheKey(recipeHash, parentSig);
 
             RuntimeState.ModelBadge = resolvedModel;
 
-            if (CacheStore.TryGet(recipeHash, out var cached) && cached != null)
+            if (allMaterialized
+                && TryGetValidatedCachedEntry(recipeHash, materializedCacheKey, parentSig, allowLegacyUnparentedHit: upstreamList.Count == 0, out var cached, legacyV1Hash)
+                && cached != null)
             {
-                _solvedTokens.Add(cached.Token);
-                _positionalTokens.Add(cached.Token);
-                DA.SetData(0, new ImageTokenGoo(cached.Token));
-                DA.SetData(1, cached.Token.ArtifactId?.ToString("D") ?? string.Empty);
-                DA.SetData(2, cached.Token.EstimatedCostUsd is { } c ? $"${c:0.000}" : string.Empty);
+                var hitToken = cached.Token with { RecipeHash = recipeHash, ExpectedCacheKey = null };
+                _solvedTokens.Add(hitToken);
+                _positionalTokens.Add(hitToken);
+                DA.SetData(0, new ImageTokenGoo(hitToken));
+                DA.SetData(1, hitToken.ArtifactId?.ToString("D") ?? string.Empty);
+                DA.SetData(2, hitToken.EstimatedCostUsd is { } c ? $"${c:0.000}" : string.Empty);
                 DA.SetData(3, IsFrozen ? "Frozen" : "Cached");
                 return;
             }
 
-            var spec = new PendingImageSpec(recipeHash, prompt.Trim(), resolvedModel, resolution, aspectRatio, effectiveSeed, inputToken, extraRefs);
+            var spec = new PendingImageSpec(recipeHash, materializedCacheKey, parentSig, prompt.Trim(), resolvedModel, resolution, aspectRatio, effectiveSeed, inputToken, extraRefs, legacyV1Hash);
             _pendingSpecs.Add(spec);
             HasStaleOrUncachedWork = true;
             PendingUncachedItemCount = _pendingSpecs.Count;
 
-            _estimateCache.TryGetValue(recipeHash, out var cachedEstimate);
+            _estimateCache.TryGetValue(materializedCacheKey, out var cachedEstimate);
 
             var planned = new MediaToken(
                 MediaKind.Image,
                 recipeHash,
                 ModelId: resolvedModel,
                 EstimatedCostUsd: cachedEstimate,
-                Summary: "Unmaterialized");
+                Summary: "Unmaterialized",
+                ExpectedCacheKey: materializedCacheKey);
             _solvedTokens.Add(planned);
             _positionalTokens.Add(null);
 
@@ -335,27 +350,59 @@ namespace Rook.GhMedia.Components
         }
 
         protected override string? GetCurrentFailureSignature()
-            => string.Join("|", _pendingSpecs.Select(s => s.RecipeHash));
+            => string.Join("|", _pendingSpecs.Select(s => s.MaterializedCacheKey));
 
         public override IReadOnlyCollection<string> PendingOutputRecipeHashes
-            => _pendingSpecs.Select(s => s.RecipeHash).ToArray();
+            => _pendingSpecs.Select(s => s.MaterializedCacheKey).ToArray();
 
-        protected override IReadOnlyCollection<string>? ConsumedUpstreamRecipeHashes =>
-            _pendingSpecs
+        protected override IReadOnlyCollection<string>? ConsumedUpstreamRecipeHashes
+            => GetConsumedUpstreamRecipeHashes(null);
+
+        public override IReadOnlyCollection<string>? GetConsumedUpstreamRecipeHashes(IReadOnlySet<string>? requiredOutputKeys = null)
+            => SelectSpecs(requiredOutputKeys)
                 .SelectMany(s => new[] { s.InputToken }.Concat(s.ReferenceTokens))
                 .Where(t => t != null && !t.IsMaterialized)
-                .Select(t => t!.RecipeHash)
+                .Select(t => t!.GetPlannedCacheLookupKey())
                 .Distinct(StringComparer.Ordinal)
                 .ToArray();
 
+        private List<PendingImageSpec> SelectSpecs(IReadOnlySet<string>? requiredOutputKeys)
+            => requiredOutputKeys == null
+                ? _pendingSpecs.ToList()
+                : _pendingSpecs.Where(s => requiredOutputKeys.Contains(s.MaterializedCacheKey)).ToList();
+
+        public override NodeExecutionPlan CaptureScopedExecutionPlan(IReadOnlySet<string>? requiredOutputKeys)
+        {
+            var selected = SelectSpecs(requiredOutputKeys);
+            if (selected.Count == 0)
+                return new NodeExecutionPlan(_ => Task.CompletedTask, 0, 0m, 0, null);
+
+            decimal cost = 0m;
+            int unknown = 0;
+            foreach (var s in selected)
+            {
+                if (_estimateCache.TryGetValue(s.MaterializedCacheKey, out var est) && est.HasValue)
+                    cost += est.Value;
+                else
+                    unknown++;
+            }
+
+            return new NodeExecutionPlan(
+                ct => ExecuteSnapshotAsync(selected, ct),
+                selected.Count,
+                cost,
+                unknown,
+                string.Join("|", selected.Select(s => s.MaterializedCacheKey)));
+        }
+
         private void ScheduleEstimateIfNeeded(PendingImageSpec spec)
         {
-            if (_estimateCache.ContainsKey(spec.RecipeHash))
+            if (_estimateCache.ContainsKey(spec.MaterializedCacheKey))
                 return;
             if (spec.InputToken is { IsMaterialized: false } || spec.ReferenceTokens.Any(r => !r.IsMaterialized))
                 return;
 
-            if (!_estimateCache.TryAdd(spec.RecipeHash, null))
+            if (!_estimateCache.TryAdd(spec.MaterializedCacheKey, null))
                 return;
 
             _ = Task.Run(async () =>
@@ -373,7 +420,7 @@ namespace Rook.GhMedia.Components
 
                     if (est.Supported && (est.MaximumEstimatedCostUsd ?? est.DollarsUsd) is { } cost)
                     {
-                        _estimateCache[spec.RecipeHash] = cost;
+                        _estimateCache[spec.MaterializedCacheKey] = cost;
                         RhinoApp.InvokeOnUiThread(() =>
                         {
                             if (OnPingDocument() != null)
@@ -413,16 +460,43 @@ namespace Rook.GhMedia.Components
             {
                 ct.ThrowIfCancellationRequested();
                 var spec = specs[i];
+                var inputRef = ResolveLatestArtifactRef(spec.InputToken);
+                var refDtos = spec.ReferenceTokens.Select(ResolveLatestArtifactRef).Where(r => r != null).Cast<ArtifactRefDto>().ToList();
 
-                await CacheStore.RunCoalescedAsync(spec.RecipeHash, async () =>
+                var parentParts = new List<(Guid? ArtifactId, string? Role)>();
+                if (spec.InputToken != null)
+                    parentParts.Add((inputRef?.ArtifactId, inputRef?.Role));
+                foreach (var r in refDtos)
+                    parentParts.Add((r.ArtifactId, r.Role));
+
+                var actualParentSig = RecipeHasher.ComputeParentSignature(parentParts);
+                var actualCacheKey = RecipeHasher.ComputeMaterializedCacheKey(spec.RecipeHash, actualParentSig);
+
+                await CacheStore.RunCoalescedAsync(actualCacheKey, async () =>
                 {
-                    if (CacheStore.TryGet(spec.RecipeHash, out _))
+                    if (CacheStore.TryGet(actualCacheKey, out var existing) && existing != null)
+                    {
+                        if (!string.Equals(spec.MaterializedCacheKey, actualCacheKey, StringComparison.Ordinal))
+                            CacheStore.PutTransientAlias(spec.MaterializedCacheKey, existing.Token, actualParentSig);
                         return;
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(spec.LegacyV1RecipeHash)
+                        && TryGetValidatedCachedEntry(
+                            spec.RecipeHash,
+                            actualCacheKey,
+                            actualParentSig,
+                            allowLegacyUnparentedHit: true,
+                            out var legacyHit,
+                            spec.LegacyV1RecipeHash)
+                        && legacyHit != null)
+                    {
+                        if (!string.Equals(spec.MaterializedCacheKey, actualCacheKey, StringComparison.Ordinal))
+                            CacheStore.PutTransientAlias(spec.MaterializedCacheKey, legacyHit.Token, actualParentSig);
+                        return;
+                    }
 
                     RuntimeState.StatusText = specs.Count > 1 ? $"Running {i + 1}/{specs.Count}..." : "Generating...";
-
-                    var inputRef = ResolveLatestArtifactRef(spec.InputToken);
-                    var refDtos = spec.ReferenceTokens.Select(ResolveLatestArtifactRef).Where(r => r != null).Cast<ArtifactRefDto>().ToList();
 
                     var estimate = await MediaClient.EstimateImageAsync(new ImageEstimateRequestDto(
                         Model: spec.Model,
@@ -436,7 +510,8 @@ namespace Rook.GhMedia.Components
                     decimal? quotedCost = estimate.MaximumEstimatedCostUsd ?? estimate.DollarsUsd;
                     if (quotedCost.HasValue)
                     {
-                        _estimateCache[spec.RecipeHash] = quotedCost;
+                        _estimateCache[actualCacheKey] = quotedCost;
+                        _estimateCache[spec.MaterializedCacheKey] = quotedCost;
                         RuntimeState.EstimatedCostUsd = quotedCost;
                     }
 
@@ -476,13 +551,23 @@ namespace Rook.GhMedia.Components
                             estimatedCostUsd: quotedCost,
                             summary: spec.Prompt.Length > 40 ? spec.Prompt[..37] + "..." : spec.Prompt);
 
-                        CacheStore.Put(spec.RecipeHash, token);
+                        CacheStore.Put(actualCacheKey, token, actualParentSig);
+                        if (!string.Equals(spec.MaterializedCacheKey, actualCacheKey, StringComparison.Ordinal))
+                            CacheStore.PutTransientAlias(spec.MaterializedCacheKey, token, actualParentSig);
+                        CacheStore.Put(spec.RecipeHash, token, actualParentSig);
                     }
                     finally
                     {
                         SetActiveJobId(null);
                     }
                 }).ConfigureAwait(false);
+
+                if (!string.Equals(spec.MaterializedCacheKey, actualCacheKey, StringComparison.Ordinal)
+                    && CacheStore.TryGet(actualCacheKey, out var scopedEntry)
+                    && scopedEntry != null)
+                {
+                    CacheStore.PutTransientAlias(spec.MaterializedCacheKey, scopedEntry.Token, actualParentSig);
+                }
             }
 
             RuntimeState.Phase = MediaNodePhase.Cached;
@@ -518,7 +603,7 @@ namespace Rook.GhMedia.Components
         {
             if (token == null) return null;
             if (token.IsMaterialized) return ToRefDto(token);
-            if (CacheStore.TryGet(token.RecipeHash, out var cached) && cached?.Token.IsMaterialized == true)
+            if (CacheStore.TryGetForExecution(token.GetPlannedCacheLookupKey(), out var cached) && cached?.Token.IsMaterialized == true)
             {
                 var resolved = cached.Token.WithRole(token.Role);
                 return ToRefDto(resolved);

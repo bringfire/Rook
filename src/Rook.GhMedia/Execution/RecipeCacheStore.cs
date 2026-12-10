@@ -14,7 +14,8 @@ namespace Rook.GhMedia.Execution
     public sealed record CachedMediaEntry(
         string RecipeHash,
         MediaToken Token,
-        DateTimeOffset CachedAtUtc);
+        DateTimeOffset CachedAtUtc,
+        string? ParentSignature = null);
 
     /// <summary>
     /// Thread- and cross-process-safe RecipeHash -> MediaToken cache backed by
@@ -28,13 +29,54 @@ namespace Rook.GhMedia.Execution
 
         public static RecipeCacheStore Shared => _shared.Value;
 
+        private sealed class TransientAliasScope
+        {
+            public readonly ConcurrentDictionary<(RecipeCacheStore Store, string Key), CachedMediaEntry> Entries = new();
+        }
+
+        private sealed class ScopePopper : IDisposable
+        {
+            private readonly TransientAliasScope _scope;
+            private readonly TransientAliasScope? _previous;
+            private int _disposed;
+
+            public ScopePopper(TransientAliasScope scope, TransientAliasScope? previous)
+            {
+                _scope = scope;
+                _previous = previous;
+            }
+
+            public void Dispose()
+            {
+                if (Interlocked.Exchange(ref _disposed, 1) != 0)
+                    return;
+                _scope.Entries.Clear();
+                if (ReferenceEquals(_activeAliasScope.Value, _scope))
+                    _activeAliasScope.Value = _previous;
+            }
+        }
+
+        private static readonly AsyncLocal<TransientAliasScope?> _activeAliasScope = new();
+
         private readonly string _filePath;
         private readonly string _mutexName;
         private readonly object _ioLock = new();
         private readonly ConcurrentDictionary<string, CachedMediaEntry> _entries =
             new(StringComparer.Ordinal);
+        // Execution-only provisional aliases mapping planned keys (including |planned: ancestors) to freshly materialized
+        // artifacts within an active cascade; never persisted or read during solve-time cache-hit checks.
+        private readonly ConcurrentDictionary<string, CachedMediaEntry> _unscopedTransientAliases =
+            new(StringComparer.Ordinal);
         private readonly ConcurrentDictionary<string, Lazy<Task>> _inFlight =
             new(StringComparer.Ordinal);
+
+        public static IDisposable BeginTransientAliasScope()
+        {
+            var prev = _activeAliasScope.Value;
+            var scope = new TransientAliasScope();
+            _activeAliasScope.Value = scope;
+            return new ScopePopper(scope, prev);
+        }
 
         public RecipeCacheStore(string? overrideFilePath = null)
         {
@@ -62,6 +104,68 @@ namespace Rook.GhMedia.Execution
 
         public bool TryGet(string recipeHash, out CachedMediaEntry? entry)
             => TryGet(recipeHash, verifyFilesExist: true, out entry);
+
+        public bool TryGetForExecution(string recipeHash, out CachedMediaEntry? entry)
+        {
+            if (TryGet(recipeHash, out entry) && entry != null)
+                return true;
+
+            if (!string.IsNullOrWhiteSpace(recipeHash))
+            {
+                var scope = _activeAliasScope.Value;
+                if (scope != null
+                    && scope.Entries.TryGetValue((this, recipeHash), out entry)
+                    && entry != null)
+                {
+                    if (IsBackingMediaPresent(entry.Token))
+                        return true;
+
+                    scope.Entries.TryRemove((this, recipeHash), out _);
+                }
+                else if (scope == null
+                    && _unscopedTransientAliases.TryGetValue(recipeHash, out entry)
+                    && entry != null)
+                {
+                    if (IsBackingMediaPresent(entry.Token))
+                        return true;
+
+                    _unscopedTransientAliases.TryRemove(recipeHash, out _);
+                }
+            }
+
+            entry = null;
+            return false;
+        }
+
+        public void PutTransientAlias(string provisionalKey, MediaToken token, string? parentSignature = null)
+        {
+            if (string.IsNullOrWhiteSpace(provisionalKey) || token == null)
+                return;
+
+            var normalized = string.IsNullOrWhiteSpace(token.RecipeHash)
+                ? token with { RecipeHash = provisionalKey }
+                : token;
+            var aliasEntry = new CachedMediaEntry(
+                provisionalKey,
+                normalized,
+                DateTimeOffset.UtcNow,
+                parentSignature);
+
+            var scope = _activeAliasScope.Value;
+            if (scope != null)
+                scope.Entries[(this, provisionalKey)] = aliasEntry;
+            else
+                _unscopedTransientAliases[provisionalKey] = aliasEntry;
+        }
+
+        public void ClearTransientAliases()
+        {
+            var scope = _activeAliasScope.Value;
+            if (scope != null)
+                scope.Entries.Clear();
+            else
+                _unscopedTransientAliases.Clear();
+        }
 
         public bool TryGet(string recipeHash, bool verifyFilesExist, out CachedMediaEntry? entry)
         {
@@ -97,15 +201,17 @@ namespace Rook.GhMedia.Execution
             return true;
         }
 
-        public void Put(string recipeHash, MediaToken token)
+        public void Put(string recipeHash, MediaToken token, string? parentSignature = null)
         {
             if (string.IsNullOrWhiteSpace(recipeHash))
                 throw new ArgumentException("RecipeHash must be non-empty.", nameof(recipeHash));
             if (token == null)
                 throw new ArgumentNullException(nameof(token));
 
-            var normalized = token with { RecipeHash = recipeHash };
-            var entry = new CachedMediaEntry(recipeHash, normalized, DateTimeOffset.UtcNow);
+            var normalized = string.IsNullOrWhiteSpace(token.RecipeHash)
+                ? token with { RecipeHash = recipeHash }
+                : token;
+            var entry = new CachedMediaEntry(recipeHash, normalized, DateTimeOffset.UtcNow, parentSignature);
             _entries[recipeHash] = entry;
             MergeAndSaveToDisk(upserts: new[] { entry }, removals: null);
         }

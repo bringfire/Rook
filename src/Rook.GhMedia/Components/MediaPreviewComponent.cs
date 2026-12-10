@@ -66,10 +66,15 @@ namespace Rook.GhMedia.Components
                 if (!TryExtractMediaToken(goo, out var tok) || tok == null)
                     continue;
 
-                // Refresh planned tokens from CacheStore if upstream just materialized.
-                if (!tok.IsMaterialized && CacheStore.TryGet(tok.RecipeHash, out var cached) && cached?.Token.IsMaterialized == true)
+                // Refresh planned tokens from CacheStore only if the requested role exists on the cached artifact,
+                // preserving incoming scheduling RecipeHash and clearing any stale ExpectedCacheKey.
+                if (!tok.IsMaterialized
+                    && CacheStore.TryGet(tok.GetPlannedCacheLookupKey(), out var cached)
+                    && cached?.Token.IsMaterialized == true
+                    && (string.Equals(tok.Role, cached.Token.Role, StringComparison.Ordinal) || cached.Token.HasRole(tok.Role)))
                 {
-                    tok = cached.Token.WithRole(tok.Role, tok.Kind);
+                    tok = (cached.Token with { RecipeHash = tok.RecipeHash, ExpectedCacheKey = null })
+                        .WithRole(tok.Role, tok.Kind);
                 }
 
                 _accumulatedTokens.Add(tok);

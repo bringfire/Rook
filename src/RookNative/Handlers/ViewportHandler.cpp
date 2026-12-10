@@ -11,6 +11,7 @@
 #include "stdafx.h"
 #include "Handlers/ViewportHandler.h"
 #include "Handlers/GrasshopperProxyHandler.h"
+#include "Handlers/ViewportLockPolicy.h"
 #include "Infrastructure/JsonHelpers.h"
 #include "Infrastructure/RouteDiagnostics.h"
 #include "Models/DocumentHelpers.h"
@@ -19,8 +20,12 @@
 
 #include <filesystem>
 #include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <mutex>
 #include <sstream>
 #include <iomanip>
+#include <unordered_map>
 
 namespace fs = std::filesystem;
 
@@ -302,5 +307,534 @@ void HandleViewport(const httplib::Request& req, httplib::Response& res)
     }
 }
 
+namespace {
+
+bool IsFinite3(const double* v)
+{
+    return v != nullptr && std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]);
+}
+
+bool IsAllDigitsAscii(const char* s)
+{
+    if (!s || !*s) return false;
+    for (const unsigned char* p = reinterpret_cast<const unsigned char*>(s); *p; ++p)
+    {
+        if (*p < '0' || *p > '9') return false;
+    }
+    return true;
+}
+
+CRhinoViewport* ResolveViewportForNoHistoryByUuid(CRhinoDoc* pDoc, const ON_UUID& targetUuid)
+{
+    if (!pDoc || ON_UuidIsNil(targetUuid))
+        return nullptr;
+
+    CRhinoViewport* pById = CRhinoViewport::FromViewportId(targetUuid);
+    if (pById && pById->DocumentRuntimeSerialNumber() == pDoc->RuntimeSerialNumber())
+        return pById;
+
+    if (const CRhinoDetailViewObject* pDetail = CRhinoDetailViewObject::Cast(pDoc->LookupObject(targetUuid)))
+        return &const_cast<CRhinoDetailViewObject*>(pDetail)->Viewport();
+
+    return nullptr;
+}
+
+CRhinoViewport* ResolveViewportForNoHistory(CRhinoDoc* pDoc, const char* viewportIdUtf8)
+{
+    if (!pDoc) return nullptr;
+    if (!viewportIdUtf8 || !*viewportIdUtf8)
+    {
+        CRhinoView* pActive = pDoc->ActiveView();
+        return pActive ? &pActive->ActiveViewport() : nullptr;
+    }
+
+    if (IsAllDigitsAscii(viewportIdUtf8))
+    {
+        try
+        {
+            const unsigned long sn = std::stoul(viewportIdUtf8);
+            if (sn > 0 && sn <= UINT_MAX)
+            {
+                CRhinoView* pBySn = CRhinoView::FromRuntimeSerialNumber(static_cast<unsigned int>(sn));
+                if (pBySn && pBySn->DocumentRuntimeSerialNumber() == pDoc->RuntimeSerialNumber())
+                    return &pBySn->ActiveViewport();
+            }
+        }
+        catch (...)
+        {
+        }
+    }
+
+    const ON_wString wId = Utf8ToWide(viewportIdUtf8);
+    const ON_UUID targetUuid = ON_UuidFromString(static_cast<const wchar_t*>(wId));
+    return ResolveViewportForNoHistoryByUuid(pDoc, targetUuid);
+}
+
+struct NativeViewportSnapshot
+{
+    unsigned int docSerial = 0;
+    ON_UUID viewportId = ON_nil_uuid;
+    ON_3dmView savedView;
+    ON_3dPoint savedTarget = ON_3dPoint::UnsetPoint;
+    bool pendingRecovery = false;
+};
+
+std::mutex g_snapshotMutex;
+uint64_t g_nextSnapshotHandle = 1;
+std::unordered_map<uint64_t, NativeViewportSnapshot> g_snapshots;
+
+// Return codes: 1 = applied, 0 = invalid state/SetVP failed, -2 = refused because locked and !allowUnlock.
+int SetViewportNoHistoryCore(
+    CRhinoViewport* pVp,
+    int projectionKind,
+    const double location[3],
+    const double direction[3],
+    const double up[3],
+    const double frustum[6],
+    double axialTargetDistance,
+    double lensMm,
+    int hasTarget,
+    const double target[3],
+    bool allowUnlock)
+{
+    if (!pVp)
+        return 0;
+
+    ON_3dVector dirVec(direction[0], direction[1], direction[2]);
+    ON_3dVector upVec(up[0], up[1], up[2]);
+    if (!dirVec.Unitize() || !upVec.Unitize())
+        return 0;
+    if (ON_CrossProduct(dirVec, upVec).Length() <= 1e-6)
+        return 0;
+
+    ON_Viewport onVp;
+    int pl = 0, pr = 100, pb = 100, pt = 0, pn = 0, pf = 1;
+    if (pVp->VP().GetScreenPort(&pl, &pr, &pb, &pt, &pn, &pf))
+        onVp.SetScreenPort(pl, pr, pb, pt, pn, pf);
+
+    auto setCameraBasis = [](ON_Viewport& targetVp, const ON_3dVector& d, const ON_3dVector& u) -> bool {
+        ON_3dVector curDir = targetVp.CameraDirection();
+        ON_3dVector curUp = targetVp.CameraUp();
+        if (curDir.Unitize() && curUp.Unitize() && std::fabs(ON_DotProduct(d, curUp)) > 0.9)
+        {
+            ON_3dVector safeUp = ON_CrossProduct(curDir, d);
+            if (!safeUp.Unitize())
+            {
+                safeUp = ON_CrossProduct(curDir, std::fabs(curDir.x) < 0.9 ? ON_3dVector::XAxis : ON_3dVector::YAxis);
+                safeUp.Unitize();
+            }
+            if (!targetVp.SetCameraUp(safeUp))
+                return false;
+        }
+        return targetVp.SetCameraDirection(d) && targetVp.SetCameraUp(u);
+    };
+
+    const ON_3dPoint camLoc(location[0], location[1], location[2]);
+    if (!onVp.SetCameraLocation(camLoc)
+        || !setCameraBasis(onVp, dirVec, upVec)
+        || !onVp.SetFrustum(frustum[0], frustum[1], frustum[2], frustum[3], frustum[4], frustum[5]))
+    {
+        return 0;
+    }
+
+    bool projOk = false;
+    switch (projectionKind)
+    {
+    case 0: // perspective
+        projOk = onVp.ChangeToPerspectiveProjection(axialTargetDistance, false, lensMm);
+        break;
+    case 1: // two_point
+        projOk = onVp.ChangeToTwoPointPerspectiveProjection(axialTargetDistance, upVec, lensMm);
+        break;
+    case 2: // parallel
+        projOk = onVp.ChangeToParallelProjection(false);
+        break;
+    default:
+        return 0;
+    }
+
+    if (!projOk)
+        return 0;
+
+    if (!onVp.SetCameraLocation(camLoc)
+        || !setCameraBasis(onVp, dirVec, upVec)
+        || !onVp.SetFrustum(frustum[0], frustum[1], frustum[2], frustum[3], frustum[4], frustum[5]))
+    {
+        return 0;
+    }
+
+    if (!onVp.IsValidCamera() || !onVp.IsValidFrustum())
+        return 0;
+    if (projectionKind == 1 && !onVp.IsTwoPointPerspectiveProjection())
+        return 0;
+    if (projectionKind == 2 && !onVp.IsParallelProjection())
+        return 0;
+
+    double checkF[6] = {};
+    if (!onVp.GetFrustum(&checkF[0], &checkF[1], &checkF[2], &checkF[3], &checkF[4], &checkF[5]))
+        return 0;
+    for (int i = 0; i < 6; ++i)
+    {
+        const double tol = 1e-6 * (1.0 + std::fabs(frustum[i]));
+        if (std::fabs(checkF[i] - frustum[i]) > tol)
+            return 0;
+    }
+
+    CRhinoViewport& vp = *pVp;
+    ViewportLockState curLocks;
+    curLocks.lockedProjection = vp.m_v.m_bLockedProjection;
+    curLocks.locLocked = vp.m_v.m_vp.CameraLocationIsLocked();
+    const ON_3dPoint curLocPt = vp.m_v.m_vp.CameraLocation();
+    curLocks.curLoc[0] = curLocPt.x;
+    curLocks.curLoc[1] = curLocPt.y;
+    curLocks.curLoc[2] = curLocPt.z;
+    curLocks.dirLocked = vp.m_v.m_vp.CameraDirectionIsLocked();
+    const ON_3dVector curDirVec = vp.m_v.m_vp.CameraDirection();
+    curLocks.curDir[0] = curDirVec.x;
+    curLocks.curDir[1] = curDirVec.y;
+    curLocks.curDir[2] = curDirVec.z;
+    curLocks.upLocked = vp.m_v.m_vp.CameraUpIsLocked();
+    const ON_3dVector curUpVec = vp.m_v.m_vp.CameraUp();
+    curLocks.curUp[0] = curUpVec.x;
+    curLocks.curUp[1] = curUpVec.y;
+    curLocks.curUp[2] = curUpVec.z;
+    curLocks.lrSymLocked = vp.m_v.m_vp.FrustumIsLeftRightSymmetric();
+    curLocks.tbSymLocked = vp.m_v.m_vp.FrustumIsTopBottomSymmetric();
+
+    const double unitDirArr[3] = { dirVec.x, dirVec.y, dirVec.z };
+    const double unitUpArr[3] = { upVec.x, upVec.y, upVec.z };
+
+    if (!allowUnlock)
+    {
+        if (!IsLiveDriveCompatibleWithLocks(curLocks, projectionKind, location, unitDirArr, unitUpArr, frustum))
+            return -2;
+
+        // Preserve exact locked camera vectors before setting lock flags so rounding noise
+        // accepted within tolerance never nudges a location-, direction-, or up-locked camera.
+        if (curLocks.locLocked)
+        {
+            onVp.SetCameraLocation(curLocPt);
+            onVp.SetCameraLocationLock(true);
+        }
+        if (curLocks.dirLocked)
+        {
+            onVp.SetCameraDirection(curDirVec);
+            onVp.SetCameraDirectionLock(true);
+        }
+        if (curLocks.upLocked)
+        {
+            onVp.SetCameraUp(curUpVec);
+            onVp.SetCameraUpLock(true);
+        }
+        if (curLocks.lrSymLocked) onVp.SetFrustumLeftRightSymmetry(true);
+        if (curLocks.tbSymLocked) onVp.SetFrustumTopBottomSymmetry(true);
+
+        if (!onVp.IsValidCamera() || !onVp.IsValidFrustum())
+            return -2;
+        if (projectionKind == 0 && (!onVp.IsPerspectiveProjection() || onVp.IsTwoPointPerspectiveProjection()))
+            return -2;
+        if (projectionKind == 1 && !onVp.IsTwoPointPerspectiveProjection())
+            return -2;
+        if (projectionKind == 2 && !onVp.IsParallelProjection())
+            return -2;
+    }
+
+    // Save prior projection and lock flags so failed SetVP leaves locks untouched.
+    const bool prevLockedProj = vp.m_v.m_bLockedProjection;
+    const ON_Viewport prevOnVp = vp.m_v.m_vp;
+
+    if (allowUnlock)
+    {
+        vp.m_v.m_bLockedProjection = false;
+        vp.m_v.m_vp.UnlockCamera();
+        vp.m_v.m_vp.UnlockFrustumSymmetry();
+    }
+
+    if (!vp.SetVP(onVp, FALSE, FALSE))
+    {
+        vp.m_v.m_vp = prevOnVp;
+        vp.m_v.m_bLockedProjection = prevLockedProj;
+        return 0;
+    }
+
+    if (hasTarget != 0)
+        vp.SetTarget(ON_3dPoint(target[0], target[1], target[2]), FALSE);
+
+    return 1;
+}
+
+} // namespace
+
 } // namespace Handlers
 } // namespace Rook
+
+// Exported C helper for managed live-viewport apply/restore without pushing UndoView history.
+// Refuses to unlock locked viewports/details (returns -2); use WithSnapshot for temporary overrides.
+extern "C" __declspec(dllexport) int RookNative_SetViewportNoHistory(
+    unsigned int docSerial,
+    const char* viewportIdUtf8,
+    int projectionKind,
+    const double location[3],
+    const double direction[3],
+    const double up[3],
+    const double frustum[6],
+    double axialTargetDistance,
+    double lensMm,
+    int hasTarget,
+    const double target[3])
+{
+    if (!RhinoIsMainThread())
+        return 0;
+
+    if (!Rook::Handlers::IsFinite3(location)
+        || !Rook::Handlers::IsFinite3(direction)
+        || !Rook::Handlers::IsFinite3(up)
+        || frustum == nullptr
+        || !std::isfinite(axialTargetDistance) || !(axialTargetDistance > 0.0)
+        || !std::isfinite(lensMm) || !(lensMm > 0.0))
+    {
+        return 0;
+    }
+
+    for (int i = 0; i < 6; ++i)
+    {
+        if (!std::isfinite(frustum[i]))
+            return 0;
+    }
+
+    if (hasTarget != 0 && !Rook::Handlers::IsFinite3(target))
+        return 0;
+
+    if (!(frustum[0] < frustum[1])
+        || !(frustum[2] < frustum[3])
+        || !(frustum[4] > 0.0)
+        || !(frustum[4] < frustum[5]))
+    {
+        return 0;
+    }
+
+    CRhinoDoc* pDoc = (docSerial > 0)
+        ? CRhinoDoc::FromRuntimeSerialNumber(docSerial)
+        : RhinoApp().ActiveDoc();
+    if (!pDoc)
+        return 0;
+
+    CRhinoViewport* pVp = Rook::Handlers::ResolveViewportForNoHistory(pDoc, viewportIdUtf8);
+    if (!pVp)
+        return 0;
+
+    return Rook::Handlers::SetViewportNoHistoryCore(
+        pVp,
+        projectionKind,
+        location,
+        direction,
+        up,
+        frustum,
+        axialTargetDistance,
+        lensMm,
+        hasTarget,
+        target,
+        false);
+}
+
+// Exported C helper gated by a live RookNative snapshot handle so temporary camera overrides
+// may unlock and override a locked detail only after full rollback state has been captured.
+extern "C" __declspec(dllexport) int RookNative_SetViewportNoHistoryWithSnapshot(
+    uint64_t snapshotHandle,
+    unsigned int docSerial,
+    const char* viewportIdUtf8,
+    int projectionKind,
+    const double location[3],
+    const double direction[3],
+    const double up[3],
+    const double frustum[6],
+    double axialTargetDistance,
+    double lensMm,
+    int hasTarget,
+    const double target[3])
+{
+    if (!RhinoIsMainThread() || snapshotHandle == 0)
+        return 0;
+
+    if (!Rook::Handlers::IsFinite3(location)
+        || !Rook::Handlers::IsFinite3(direction)
+        || !Rook::Handlers::IsFinite3(up)
+        || frustum == nullptr
+        || !std::isfinite(axialTargetDistance) || !(axialTargetDistance > 0.0)
+        || !std::isfinite(lensMm) || !(lensMm > 0.0))
+    {
+        return 0;
+    }
+
+    for (int i = 0; i < 6; ++i)
+    {
+        if (!std::isfinite(frustum[i]))
+            return 0;
+    }
+
+    if (hasTarget != 0 && !Rook::Handlers::IsFinite3(target))
+        return 0;
+
+    if (!(frustum[0] < frustum[1])
+        || !(frustum[2] < frustum[3])
+        || !(frustum[4] > 0.0)
+        || !(frustum[4] < frustum[5]))
+    {
+        return 0;
+    }
+
+    CRhinoDoc* pDoc = (docSerial > 0)
+        ? CRhinoDoc::FromRuntimeSerialNumber(docSerial)
+        : RhinoApp().ActiveDoc();
+    if (!pDoc)
+        return 0;
+
+    CRhinoViewport* pVp = Rook::Handlers::ResolveViewportForNoHistory(pDoc, viewportIdUtf8);
+    if (!pVp)
+        return 0;
+
+    {
+        std::lock_guard<std::mutex> lock(Rook::Handlers::g_snapshotMutex);
+        auto it = Rook::Handlers::g_snapshots.find(snapshotHandle);
+        if (it == Rook::Handlers::g_snapshots.end()
+            || it->second.docSerial != pDoc->RuntimeSerialNumber()
+            || it->second.viewportId != pVp->ViewportId())
+        {
+            return 0;
+        }
+    }
+
+    return Rook::Handlers::SetViewportNoHistoryCore(
+        pVp,
+        projectionKind,
+        location,
+        direction,
+        up,
+        frustum,
+        axialTargetDistance,
+        lensMm,
+        hasTarget,
+        target,
+        true);
+}
+
+extern "C" __declspec(dllexport) uint64_t RookNative_PushViewportSnapshotNoHistory(
+    unsigned int docSerial,
+    const char* viewportIdUtf8)
+{
+    if (!RhinoIsMainThread())
+        return 0;
+
+    CRhinoDoc* pDoc = (docSerial > 0)
+        ? CRhinoDoc::FromRuntimeSerialNumber(docSerial)
+        : RhinoApp().ActiveDoc();
+    if (!pDoc)
+        return 0;
+
+    CRhinoViewport* pVp = Rook::Handlers::ResolveViewportForNoHistory(pDoc, viewportIdUtf8);
+    if (!pVp)
+        return 0;
+
+    const unsigned int resolvedDocSerial = pDoc->RuntimeSerialNumber();
+    const ON_UUID resolvedVpId = pVp->ViewportId();
+
+    std::lock_guard<std::mutex> lock(Rook::Handlers::g_snapshotMutex);
+    // Reuse an existing unrecovered original snapshot for this viewport rather than
+    // capturing the already-mutated temporary camera as the new rollback baseline.
+    for (const auto& kv : Rook::Handlers::g_snapshots)
+    {
+        if (kv.second.pendingRecovery
+            && kv.second.docSerial == resolvedDocSerial
+            && kv.second.viewportId == resolvedVpId)
+        {
+            return kv.first;
+        }
+    }
+
+    Rook::Handlers::NativeViewportSnapshot snap;
+    snap.docSerial = resolvedDocSerial;
+    snap.viewportId = resolvedVpId;
+    snap.savedView = pVp->View();
+    snap.savedTarget = pVp->Target();
+
+    const uint64_t handle = Rook::Handlers::g_nextSnapshotHandle++;
+    Rook::Handlers::g_snapshots.emplace(handle, std::move(snap));
+    return handle;
+}
+
+extern "C" __declspec(dllexport) int RookNative_PopViewportSnapshotNoHistory(uint64_t handle)
+{
+    if (!RhinoIsMainThread() || handle == 0)
+        return 0;
+
+    Rook::Handlers::NativeViewportSnapshot snap;
+    {
+        std::lock_guard<std::mutex> lock(Rook::Handlers::g_snapshotMutex);
+        auto it = Rook::Handlers::g_snapshots.find(handle);
+        if (it == Rook::Handlers::g_snapshots.end())
+            return -1;
+        // Copy snapshot without erasing yet so failed SetVP retains it for retry/recovery.
+        snap = it->second;
+    }
+
+    CRhinoDoc* pDoc = CRhinoDoc::FromRuntimeSerialNumber(snap.docSerial);
+    CRhinoViewport* pVp = Rook::Handlers::ResolveViewportForNoHistoryByUuid(pDoc, snap.viewportId);
+    if (!pDoc || !pVp)
+    {
+        std::lock_guard<std::mutex> lock(Rook::Handlers::g_snapshotMutex);
+        Rook::Handlers::g_snapshots.erase(handle);
+        return -1;
+    }
+
+    // Restore projection/locks/view-scale cleanly without pushing UndoView history.
+    pVp->m_v.m_bLockedProjection = false;
+    pVp->m_v.m_vp.UnlockCamera();
+    pVp->m_v.m_vp.UnlockFrustumSymmetry();
+
+    const bool ok = pVp->SetVP(snap.savedView.m_vp, FALSE, FALSE);
+    if (ok)
+    {
+        pVp->m_v.m_vp = snap.savedView.m_vp;
+        pVp->m_v.m_bLockedProjection = snap.savedView.m_bLockedProjection;
+        if (snap.savedTarget.IsValid())
+            pVp->SetTarget(snap.savedTarget, FALSE);
+
+        std::lock_guard<std::mutex> lock(Rook::Handlers::g_snapshotMutex);
+        Rook::Handlers::g_snapshots.erase(handle);
+        return 1;
+    }
+
+    // Rollback failed: restore original pre-override lock flags (never post-override locks)
+    // and mark the snapshot pendingRecovery so a subsequent capture/retry reuses it.
+    pVp->m_v.m_bLockedProjection = snap.savedView.m_bLockedProjection;
+    pVp->m_v.m_vp.SetCameraLocationLock(snap.savedView.m_vp.CameraLocationIsLocked());
+    pVp->m_v.m_vp.SetCameraDirectionLock(snap.savedView.m_vp.CameraDirectionIsLocked());
+    pVp->m_v.m_vp.SetCameraUpLock(snap.savedView.m_vp.CameraUpIsLocked());
+    pVp->m_v.m_vp.SetFrustumLeftRightSymmetry(snap.savedView.m_vp.FrustumIsLeftRightSymmetric());
+    pVp->m_v.m_vp.SetFrustumTopBottomSymmetry(snap.savedView.m_vp.FrustumIsTopBottomSymmetric());
+    {
+        std::lock_guard<std::mutex> lock(Rook::Handlers::g_snapshotMutex);
+        auto it = Rook::Handlers::g_snapshots.find(handle);
+        if (it != Rook::Handlers::g_snapshots.end())
+            it->second.pendingRecovery = true;
+    }
+    return 0;
+}
+
+extern "C" __declspec(dllexport) void RookNative_DiscardViewportSnapshot(uint64_t handle)
+{
+    if (handle == 0)
+        return;
+    std::lock_guard<std::mutex> lock(Rook::Handlers::g_snapshotMutex);
+    auto it = Rook::Handlers::g_snapshots.find(handle);
+    if (it != Rook::Handlers::g_snapshots.end() && !it->second.pendingRecovery)
+        Rook::Handlers::g_snapshots.erase(it);
+}
+
+extern "C" __declspec(dllexport) void RookNative_AcknowledgeViewportRecovery(uint64_t handle)
+{
+    if (handle == 0)
+        return;
+    std::lock_guard<std::mutex> lock(Rook::Handlers::g_snapshotMutex);
+    Rook::Handlers::g_snapshots.erase(handle);
+}

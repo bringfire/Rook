@@ -1546,6 +1546,7 @@ namespace Rook.Handlers
                 var nativeMeta = new Dictionary<string, JsonNode?>
                 {
                     ["resolved_mode"] = "zbuffer_metric",
+                    ["depth_source"] = "zbuffer_metric",
                     ["width"] = nativeBmp.Width,
                     ["height"] = nativeBmp.Height,
                     ["max_edge"] = maxEdge,
@@ -1560,6 +1561,12 @@ namespace Rook.Handlers
                     nativeMeta["units"] = units;
                 if (GetBoolArg(args, "native_depth_invert") is { } invertVal)
                     nativeMeta["orientation"] = invertVal ? "near_white_far_black" : "near_black_far_white";
+                if (GetStringArg(args, "native_depth_applied_camera_hash") is { Length: > 0 } depthCamHash)
+                    nativeMeta["applied_camera_hash"] = depthCamHash;
+                if (args.TryGetValue("native_depth_clip_near", out var cnEl) && cnEl.TryGetDouble(out var cnVal))
+                    nativeMeta["clip_near"] = cnVal;
+                if (args.TryGetValue("native_depth_clip_far", out var cfEl) && cfEl.TryGetDouble(out var cfVal))
+                    nativeMeta["clip_far"] = cfVal;
                 var resolvedView = GetStringArg(args, "native_depth_resolved_view") ?? GetStringArg(args, "view") ?? GetStringArg(args, "view_name");
                 if (!string.IsNullOrWhiteSpace(resolvedView))
                     nativeMeta["view_name"] = resolvedView!.Trim();
@@ -1573,6 +1580,16 @@ namespace Rook.Handlers
                 return Ok(ArtifactEnvelope(nativeArtifact));
             }
 
+            if (GetBoolArg(args, "require_zbuffer") == true || args.ContainsKey("camera"))
+            {
+                return new ApiResponse
+                {
+                    Success = false,
+                    HttpStatus = 422,
+                    Data = "Native CRhinoZBuffer depth capture is required for aligned camera passes and was unavailable.",
+                };
+            }
+
             var doc = DocumentContext.GetDocument();
             if (doc == null)
             {
@@ -1580,44 +1597,191 @@ namespace Rook.Handlers
             }
 
             var viewName = GetStringArg(args, "view") ?? GetStringArg(args, "view_name");
-            // Match ViewportHandler.CaptureTier3: operate on ActiveView and apply viewName
-            // (already-in-view -> standard projection -> NamedView -> active fallback).
-            var view = doc.Views.ActiveView;
-            if (view == null)
+            var viewId = GetStringArg(args, "view_id");
+            if (!CameraOverrideHelper.TryResolveTargetViewport(
+                    doc,
+                    viewId,
+                    out var view,
+                    out var resolvedViewport,
+                    out var targetDetail)
+                || view == null || resolvedViewport == null)
             {
+                if (!string.IsNullOrWhiteSpace(viewId))
+                {
+                    return new ApiResponse
+                    {
+                        Success = false,
+                        HttpStatus = 400,
+                        Data = "Requested viewport or detail is no longer available.",
+                    };
+                }
                 return Fail("No active view available.");
             }
 
-            var savedProjection = new Rhino.DocObjects.ViewportInfo(view.ActiveViewport);
-            var savedCPlane = view.ActiveViewport.GetConstructionPlane();
-            var savedViewName = view.ActiveViewport.Name;
-            DepthMapResult depth;
+            var targetPageView = view as Rhino.Display.RhinoPageView;
+            bool savedPageWasActive = targetPageView?.PageIsActive ?? false;
+            Guid savedActiveDetailId = targetPageView?.ActiveDetailId ?? Guid.Empty;
+            bool activeDetailChanged = false;
+            var targetViewport = resolvedViewport;
+            string targetViewportIdStr = resolvedViewport.Id.ToString("D");
+            string savedViewName = string.Empty;
+            ulong nativeSnapshotHandle = 0;
+            bool liveViewportMutated = false;
+            bool restoreFailed = false;
+            string? restoreError = null;
+            DepthMapResult? depth = null;
+            ApiResponse? earlyError = null;
+
+            ApiResponse? ExecuteDepthCore()
+            {
+                if (!CameraOverrideHelper.TryActivateAndReacquireTargetViewport(
+                        view,
+                        resolvedViewport,
+                        targetDetail,
+                        out targetViewport,
+                        out activeDetailChanged,
+                        out var focusErr))
+                {
+                    return new ApiResponse
+                    {
+                        Success = false,
+                        HttpStatus = 422,
+                        Data = focusErr ?? "Failed activating pinned layout detail viewport.",
+                    };
+                }
+
+                targetViewportIdStr = targetViewport.Id.ToString("D");
+                savedViewName = targetViewport.Name;
+
+                bool viewNeedsChange = !string.IsNullOrWhiteSpace(viewName)
+                    && !string.Equals(targetViewport.Name, viewName!.Trim(), StringComparison.OrdinalIgnoreCase);
+
+                if (viewNeedsChange)
+                {
+                    if (!CameraOverrideHelper.TryPushViewportSnapshotNoHistory(
+                            doc.RuntimeSerialNumber,
+                            targetViewportIdStr,
+                            out nativeSnapshotHandle,
+                            out var snapErr))
+                    {
+                        return new ApiResponse
+                        {
+                            Success = false,
+                            HttpStatus = 500,
+                            Data = snapErr ?? "Failed snapshotting live viewport before depth capture.",
+                        };
+                    }
+                    liveViewportMutated = true;
+                    ViewportHandler.ApplyViewName(doc, view, targetViewport, viewName, updateConstructionPlane: false);
+                }
+                else if (activeDetailChanged)
+                {
+                    view.Redraw();
+                }
+
+                depth = DepthMapGenerator.GenerateDepthMap(
+                    view,
+                    maxEdge,
+                    targetSize,
+                    targetViewport,
+                    isDetailViewport: targetDetail != null);
+                return null;
+            }
+
             try
             {
-                ViewportHandler.ApplyViewName(doc, view, viewName, updateConstructionPlane: false);
-                depth = DepthMapGenerator.GenerateDepthMap(view, maxEdge, targetSize);
+                earlyError = ExecuteDepthCore();
             }
             finally
             {
-                try
+                if (nativeSnapshotHandle != 0)
                 {
-                    view.ActiveViewport.SetViewProjection(savedProjection, true);
-                    view.ActiveViewport.SetCameraLocations(
-                        savedProjection.TargetPoint,
-                        savedProjection.CameraLocation);
-                    view.ActiveViewport.SetConstructionPlane(savedCPlane);
-                    if (!string.IsNullOrEmpty(savedViewName))
-                        view.ActiveViewport.Name = savedViewName;
-                    view.Redraw();
+                    try
+                    {
+                        int popRc = CameraOverrideHelper.PopViewportSnapshotNoHistory(nativeSnapshotHandle);
+                        if (popRc == 0)
+                            popRc = CameraOverrideHelper.PopViewportSnapshotNoHistory(nativeSnapshotHandle);
+                        if (popRc != 1)
+                        {
+                            if (liveViewportMutated)
+                            {
+                                restoreFailed = true;
+                                restoreError = popRc == -1
+                                    ? "Target viewport closed before live depth capture state could be restored."
+                                    : "Failed restoring live viewport projection and lock state after depth capture.";
+                            }
+                            else if (popRc == 0)
+                            {
+                                // Only unmutated snapshots may be discarded on pop failure; retain recovery state on live mutation.
+                                CameraOverrideHelper.TryDiscardViewportSnapshot(nativeSnapshotHandle);
+                            }
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        if (liveViewportMutated)
+                        {
+                            restoreFailed = true;
+                            restoreError = $"Failed restoring live viewport state after depth capture: {ex.Message}";
+                        }
+                        else
+                        {
+                            CameraOverrideHelper.TryDiscardViewportSnapshot(nativeSnapshotHandle);
+                        }
+                    }
                 }
-                catch { }
+
+                if (liveViewportMutated)
+                {
+                    try
+                    {
+                        if (!string.IsNullOrEmpty(savedViewName) && targetViewport.Name != savedViewName)
+                            targetViewport.Name = savedViewName;
+                    }
+                    catch { }
+                }
+
+                if (activeDetailChanged && targetPageView != null)
+                {
+                    if (!CameraOverrideHelper.TryRestorePageDetailFocus(
+                            targetPageView,
+                            savedPageWasActive,
+                            savedActiveDetailId,
+                            out var focusRestoreErr))
+                    {
+                        restoreFailed = true;
+                        restoreError ??= focusRestoreErr;
+                    }
+                }
+
+                if (liveViewportMutated || activeDetailChanged)
+                {
+                    try { view.Redraw(); } catch { }
+                }
+            }
+
+            if (restoreFailed)
+            {
+                depth?.Dispose();
+                return new ApiResponse
+                {
+                    Success = false,
+                    HttpStatus = 500,
+                    Data = restoreError ?? "Failed restoring live viewport state after depth capture.",
+                };
+            }
+
+            if (earlyError != null)
+            {
+                depth?.Dispose();
+                return earlyError;
             }
 
             using var depthOwner = depth;
-            if (depthOwner.Bitmap == null)
+            if (depthOwner == null || depthOwner.Bitmap == null)
             {
                 return Fail(
-                    $"Depth-map capture produced no bitmap (resolved mode: {depthOwner.ResolvedMode}).");
+                    $"Depth-map capture produced no bitmap (resolved mode: {depthOwner?.ResolvedMode ?? "none"}).");
             }
 
             byte[] pngBytes;
@@ -1630,9 +1794,11 @@ namespace Rook.Handlers
             var metadata = new Dictionary<string, JsonNode?>
             {
                 ["resolved_mode"] = depthOwner.ResolvedMode,
+                ["depth_source"] = "arctic_fallback",
                 ["width"] = depthOwner.Width,
                 ["height"] = depthOwner.Height,
                 ["max_edge"] = maxEdge,
+                ["view_id"] = targetViewportIdStr,
             };
             if (!string.IsNullOrWhiteSpace(viewName))
                 metadata["view_name"] = viewName!.Trim();
@@ -1763,6 +1929,14 @@ namespace Rook.Handlers
                 metadata["view_name"] = JsonValue.Create(vnStr);
             if (data.TryGetValue("displayMode", out var dm) && dm is string dmStr)
                 metadata["display_mode"] = JsonValue.Create(dmStr);
+            if (data.TryGetValue("resolvedDisplayMode", out var rdm) && rdm is string rdmStr)
+                metadata["resolved_display_mode"] = JsonValue.Create(rdmStr);
+            if (data.TryGetValue("appliedCameraHash", out var ach) && ach is string achStr)
+                metadata["applied_camera_hash"] = JsonValue.Create(achStr);
+            if (data.TryGetValue("clipNear", out var cn) && cn is double cnVal)
+                metadata["clip_near"] = JsonValue.Create(cnVal);
+            if (data.TryGetValue("clipFar", out var cf) && cf is double cfVal)
+                metadata["clip_far"] = JsonValue.Create(cfVal);
             if (data.TryGetValue("width", out var w) && w is int wInt)
                 metadata["width"] = JsonValue.Create(wInt);
             if (data.TryGetValue("height", out var h) && h is int hInt)
@@ -1829,6 +2003,9 @@ namespace Rook.Handlers
             CopyBoolArg(args, "zoom_extents", forward, "zoomExtents");
             CopyBoolArg(args, "raytraced_converge", forward, "raytracedConverge");
             CopyIntArg(args, "raytraced_timeout_ms", forward, "raytracedTimeoutMs");
+            if (args.TryGetValue("camera", out var camEl))
+                forward["camera"] = JsonNode.Parse(camEl.GetRawText());
+            CopyBoolArg(args, "prefer_detached_draw", forward, "preferDetachedDraw");
 
             var viewportResp = _viewportHandler.CaptureTier3(forward.ToJsonString());
             if (!viewportResp.Success)
@@ -2727,6 +2904,29 @@ namespace Rook.Handlers
                 bytes = memory.ToArray();
             }
 
+            if (args.TryGetValue("expected_sha256", out var expShaEl)
+                && expShaEl.ValueKind != JsonValueKind.Null
+                && expShaEl.ValueKind != JsonValueKind.Undefined)
+            {
+                if (expShaEl.ValueKind != JsonValueKind.String)
+                    throw new ArgumentException("'expected_sha256' must be a string.");
+                var expectedSha = (expShaEl.GetString() ?? string.Empty).Trim();
+                if (expectedSha.Length > 0)
+                {
+                    using var sha = System.Security.Cryptography.SHA256.Create();
+                    var actualSha = BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", string.Empty).ToLowerInvariant();
+                    if (!string.Equals(actualSha, expectedSha, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return new ApiResponse
+                        {
+                            Success = false,
+                            HttpStatus = 409,
+                            Data = $"Source image changed on disk since solve (expected {expectedSha}, got {actualSha}). Re-solve before importing.",
+                        };
+                    }
+                }
+            }
+
             var mimeType = ImageMimeDetector.Detect(bytes, fullPath);
             if (mimeType is not ("image/png" or "image/jpeg" or "image/webp" or "image/gif"))
             {
@@ -2794,6 +2994,37 @@ namespace Rook.Handlers
             };
             if (label is not null) metadata["label"] = label;
             if (note is not null) metadata["note"] = note;
+
+            if (args.TryGetValue("metadata", out var metaEl)
+                && metaEl.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var prop in metaEl.EnumerateObject())
+                {
+                    if (string.IsNullOrWhiteSpace(prop.Name) || metadata.ContainsKey(prop.Name))
+                        continue;
+
+                    switch (prop.Value.ValueKind)
+                    {
+                        case JsonValueKind.String:
+                            var s = prop.Value.GetString();
+                            if (s != null && s.Length <= 512)
+                                metadata[prop.Name] = s;
+                            break;
+                        case JsonValueKind.Number:
+                            if (prop.Value.TryGetInt64(out var lVal))
+                                metadata[prop.Name] = lVal;
+                            else if (prop.Value.TryGetDouble(out var dVal) && !double.IsNaN(dVal) && !double.IsInfinity(dVal))
+                                metadata[prop.Name] = dVal;
+                            break;
+                        case JsonValueKind.True:
+                            metadata[prop.Name] = true;
+                            break;
+                        case JsonValueKind.False:
+                            metadata[prop.Name] = false;
+                            break;
+                    }
+                }
+            }
 
             var blob = new BlobInput(ImageMediaRoles.Image, bytes, ExtensionForMime(mimeType));
             var artifact = _artifactStore.Create(

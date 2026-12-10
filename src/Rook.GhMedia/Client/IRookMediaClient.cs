@@ -16,6 +16,12 @@ namespace Rook.GhMedia.Client
             IReadOnlyList<Guid>? parentIds = null,
             IReadOnlyDictionary<string, object?>? metadata = null,
             CancellationToken ct = default);
+        Task<ArtifactEnvelopeDto> ImportImageFromPathAsync(
+            string filePath,
+            string kind = "imported_image",
+            IReadOnlyDictionary<string, object?>? metadata = null,
+            string? expectedSha256 = null,
+            CancellationToken ct = default);
         Task<ArtifactEnvelopeDto> GetArtifactAsync(Guid artifactId, CancellationToken ct = default);
 
         Task<IReadOnlyList<string>> ListImageModelsAsync(CancellationToken ct = default);

@@ -15,20 +15,35 @@ namespace Rook.GhMedia.Client
         IReadOnlyList<Guid> ParentIds,
         IReadOnlyDictionary<string, string?> Metadata);
 
+    public sealed record CameraSpecDto(
+        string Projection,
+        double[] Location,
+        double[] Direction,
+        double[] Up,
+        double[] Frustum,
+        double AxialTargetDistance,
+        double LensMm);
+
     public sealed record ViewportCaptureRequestDto(
         string? ViewName = null,
         string? DisplayMode = null,
         int? Width = null,
         int? Height = null,
         bool? ZoomExtents = null,
-        uint? DocumentSerialNumber = null);
+        uint? DocumentSerialNumber = null,
+        string? ViewId = null,
+        CameraSpecDto? Camera = null,
+        bool? PreferDetachedDraw = null);
 
     public sealed record DepthCaptureRequestDto(
         string? ViewName = null,
         int? MaxEdge = null,
         int? Width = null,
         int? Height = null,
-        uint? DocumentSerialNumber = null);
+        uint? DocumentSerialNumber = null,
+        string? ViewId = null,
+        CameraSpecDto? Camera = null,
+        bool RequireZBuffer = false);
 
     public sealed record ImageEstimateRequestDto(
         string Model,
