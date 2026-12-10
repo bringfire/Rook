@@ -8,6 +8,7 @@
 
 #include "Threading/RequestContext.h"
 #include "Models/Snapshots.h"
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -107,6 +108,141 @@ inline CRhinoDoc* ResolveDoc(unsigned int docSn)
     if (!pDoc)
         throw std::runtime_error("No active document");
     return pDoc;
+}
+
+struct StrictDocError : public std::runtime_error
+{
+    std::string code;
+    StrictDocError(std::string codeIn, const std::string& messageIn)
+        : std::runtime_error(messageIn), code(std::move(codeIn))
+    {
+    }
+};
+
+struct StrictDocRequest
+{
+    unsigned int docSn = 0;
+    bool strictDocumentSerial = false;
+    std::string expectedHostGenerationId;
+    std::string parseErrorCode;
+    std::string parseErrorMessage;
+};
+
+// Resolve CRhinoDoc* enforcing Speckle-scoped strict custody when requested.
+// Legacy callers omitting strictDocumentSerial and expectedHostGenerationId
+// keep ResolveDoc() fallback semantics (or preserve positive-serial rejection
+// on /create when requireExistingPositiveSerial=true).
+inline CRhinoDoc* ResolveDocStrict(
+    const StrictDocRequest& spec,
+    const std::string& liveHostGenerationId,
+    bool requireExistingPositiveSerial = false,
+    bool allowActiveDiscoveryWithoutSerial = false)
+{
+    if (!spec.parseErrorCode.empty())
+    {
+        throw StrictDocError(spec.parseErrorCode, spec.parseErrorMessage);
+    }
+
+    if (!spec.expectedHostGenerationId.empty() &&
+        spec.expectedHostGenerationId != liveHostGenerationId)
+    {
+        throw StrictDocError(
+            "host_generation_mismatch",
+            "Expected hostGenerationId '" + spec.expectedHostGenerationId +
+                "' does not match live RookNative listener");
+    }
+
+    if (spec.strictDocumentSerial || (!spec.expectedHostGenerationId.empty() &&
+        !(allowActiveDiscoveryWithoutSerial && spec.docSn == 0)))
+    {
+        if (spec.docSn == 0)
+        {
+            throw StrictDocError(
+                "stale_document_serial",
+                "strictDocumentSerial requires a positive documentSerialNumber");
+        }
+        CRhinoDoc* pDoc = CRhinoDoc::FromRuntimeSerialNumber(spec.docSn);
+        if (!pDoc)
+        {
+            throw StrictDocError(
+                "stale_document_serial",
+                "Requested documentSerialNumber is not open: " + std::to_string(spec.docSn));
+        }
+        return pDoc;
+    }
+
+    if (requireExistingPositiveSerial && spec.docSn > 0)
+    {
+        CRhinoDoc* pDoc = CRhinoDoc::FromRuntimeSerialNumber(spec.docSn);
+        if (!pDoc)
+        {
+            throw StrictDocError(
+                "stale_document_serial",
+                "Requested documentSerialNumber is not open: " + std::to_string(spec.docSn));
+        }
+        return pDoc;
+    }
+
+    return ResolveDoc(spec.docSn);
+}
+
+// Resolve a non-deleted layer index by GUID string, or -1 if invalid/absent.
+inline int FindLayerIndexByUuid(CRhinoDoc* pDoc, const std::string& layerIdStr)
+{
+    if (!pDoc || layerIdStr.empty())
+        return -1;
+    ON_UUID targetId = ON_UuidFromString(layerIdStr.c_str());
+    if (ON_UuidIsNil(targetId))
+        return -1;
+    const int layerCount = pDoc->m_layer_table.LayerCount();
+    for (int i = 0; i < layerCount; ++i)
+    {
+        const CRhinoLayer& layer = pDoc->m_layer_table[i];
+        if (layer.IsDeleted())
+            continue;
+        if (layer.Id() == targetId)
+            return i;
+    }
+    return -1;
+}
+
+// Capture attribute user strings from an object on the main thread,
+// optionally filtered by key prefix and bounded to maxBytes.
+inline std::unordered_map<std::string, std::string> CaptureObjectUserStrings(
+    const CRhinoObject* obj,
+    const std::string& keyPrefix = "",
+    size_t maxBytes = 65536)
+{
+    std::unordered_map<std::string, std::string> out;
+    if (!obj)
+        return out;
+    ON_ClassArray<ON_wString> keys;
+    obj->Attributes().GetUserStringKeys(keys);
+    size_t totalBytes = 0;
+    for (int i = 0; i < keys.Count(); ++i)
+    {
+        const std::string keyUtf8 = WideToUtf8(keys[i]);
+        if (!keyPrefix.empty() &&
+            keyUtf8.compare(0, keyPrefix.size(), keyPrefix) != 0)
+        {
+            continue;
+        }
+        ON_wString val;
+        if (obj->Attributes().GetUserString(keys[i], val))
+        {
+            const std::string valUtf8 = WideToUtf8(val);
+            const size_t entryBytes = keyUtf8.size() + valUtf8.size();
+            if (maxBytes > 0 && totalBytes + entryBytes > maxBytes)
+            {
+                throw StrictDocError(
+                    "user_strings_budget_exceeded",
+                    "Object userStrings exceed maxBytes budget");
+            }
+            totalBytes += entryBytes;
+            out.emplace(keyUtf8, valUtf8);
+        }
+    }
+    return out;
 }
 
 // --- Object type mapping ---

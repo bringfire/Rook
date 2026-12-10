@@ -8,6 +8,7 @@ from rook import server
 from rook.mcp_capability_gateway_contract import MCP_CAPABILITY_GATEWAY_NAMES
 from rook.schemas import build_builtin_tool_schemas
 from rook.schemas.contained_rc import CONTAINED_RC_TOOLS
+from rook.schemas.speckle import PHASE2A_SPECKLE_TOOL_NAMES, SPECKLE_TOOLS
 from rook.tool_lifecycle import ROADCREATOR_TOOL_NAMES
 
 
@@ -15,12 +16,16 @@ def test_builtin_schemas_have_unique_names_and_exact_rc_inventory():
     builtin = build_builtin_tool_schemas()
     names = [tool.name for tool in builtin]
     assert len(names) == len(set(names))
-    assert len(builtin) == 463
+    assert len(builtin) == 473
 
     rc_names = {tool.name for tool in CONTAINED_RC_TOOLS}
     assert rc_names == ROADCREATOR_TOOL_NAMES
     assert len(CONTAINED_RC_TOOLS) == 40
     assert {name for name in names if name.startswith("rc_")} == rc_names
+
+    speckle_names = {tool.name for tool in SPECKLE_TOOLS}
+    assert speckle_names == PHASE2A_SPECKLE_TOOL_NAMES
+    assert len(SPECKLE_TOOLS) == 10
 
 
 @pytest.mark.asyncio

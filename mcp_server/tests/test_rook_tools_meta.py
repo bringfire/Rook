@@ -126,7 +126,8 @@ def test_meta_dispatch_records_target_once_with_origin_meta(monkeypatch):
     assert recorded == [("rhino_instances", "meta")]   # one record, target name, tagged meta
 
 
-def test_readonly_blocked_meta_call_has_no_side_effects(monkeypatch):
+@pytest.mark.parametrize("mutator", ["rhino_create", "speckle_pull_context"])
+def test_readonly_blocked_meta_call_has_no_side_effects(monkeypatch, mutator):
     # Mirror test_blocked_readonly_call_has_no_side_effects for the meta path.
     monkeypatch.setenv("ROOK_MCP_TOOL_PROFILE", "readonly")
     flags = {"observed": False, "dispatched": False}
@@ -134,7 +135,7 @@ def test_readonly_blocked_meta_call_has_no_side_effects(monkeypatch):
     async def _spy(*a, **k): flags["dispatched"] = True; return {"success": True, "data": {}}
     monkeypatch.setattr(server, "_call_tool_dispatch", _spy)
     assert "tool_profile_blocked" in _text("rook_tools_call",
-                                           {"name": "rhino_create", "arguments": {}})
+                                           {"name": mutator, "arguments": {}})
     assert flags == {"observed": False, "dispatched": False}
 
 

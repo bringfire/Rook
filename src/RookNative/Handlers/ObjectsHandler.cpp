@@ -445,18 +445,21 @@ std::vector<std::string> CollectHistoryIds(
 void HandleObjects(const httplib::Request& req, httplib::Response& res)
 {
     // Parse parameters from query string (GET requests use params, not body).
-    std::string layerFilter, typeFilter, nameFilter;
+    std::string layerFilter, layerIdFilter, typeFilter, nameFilter;
     int limit = 100;
     int offset = 0;
-    unsigned int docSn = 0;
     bool includeUnlisted = false;
     bool includeUnlistedValid = true;
+    bool includeUserStrings = false;
+    std::string userStringPrefix;
+    bool userStringPrefixValid = true;
     bool sentIncludeHidden = req.has_param("includeHidden");
 
     // httplib provides parsed query params in req.params
-    if (req.has_param("layer"))  layerFilter = req.get_param_value("layer");
-    if (req.has_param("type"))   typeFilter = req.get_param_value("type");
-    if (req.has_param("name"))   nameFilter = req.get_param_value("name");
+    if (req.has_param("layer"))   layerFilter = req.get_param_value("layer");
+    if (req.has_param("layerId")) layerIdFilter = req.get_param_value("layerId");
+    if (req.has_param("type"))    typeFilter = req.get_param_value("type");
+    if (req.has_param("name"))    nameFilter = req.get_param_value("name");
     if (req.has_param("limit"))
     {
         try { limit = std::stoi(req.get_param_value("limit")); }
@@ -465,11 +468,6 @@ void HandleObjects(const httplib::Request& req, httplib::Response& res)
     if (req.has_param("offset"))
     {
         try { offset = std::stoi(req.get_param_value("offset")); }
-        catch (...) {}
-    }
-    if (req.has_param("documentSerialNumber"))
-    {
-        try { docSn = static_cast<unsigned int>(std::stoul(req.get_param_value("documentSerialNumber"))); }
         catch (...) {}
     }
     // A query-string boolean arrives as text ("true", "True", "1", ...).
@@ -481,6 +479,17 @@ void HandleObjects(const httplib::Request& req, httplib::Response& res)
         else if (!(IEquals(raw, "false") || raw == "0"))
             includeUnlistedValid = false;
     }
+    if (req.has_param("includeUserStrings"))
+    {
+        const std::string raw = req.get_param_value("includeUserStrings");
+        if (IEquals(raw, "true") || raw == "1")
+            includeUserStrings = true;
+    }
+    if (req.has_param("userStringPrefix"))
+        userStringPrefix = req.get_param_value("userStringPrefix");
+
+    StrictDocRequest strictReq = ParseStrictDocRequest(req);
+    const std::string liveGenId = CRookServer::Instance().HostGenerationId();
 
     // Also check JSON body (the C# server converts GET params to body)
     if (!req.body.empty())
@@ -488,19 +497,32 @@ void HandleObjects(const httplib::Request& req, httplib::Response& res)
         auto body = nlohmann::json::parse(req.body, nullptr, false);
         if (!body.is_discarded() && body.is_object())
         {
-            if (layerFilter.empty()) layerFilter = body.value("layer", "");
-            if (typeFilter.empty())  typeFilter = body.value("type", "");
-            if (nameFilter.empty())  nameFilter = body.value("name", "");
+            if (layerFilter.empty())   layerFilter = body.value("layer", "");
+            if (layerIdFilter.empty()) layerIdFilter = body.value("layerId", "");
+            if (typeFilter.empty())    typeFilter = body.value("type", "");
+            if (nameFilter.empty())    nameFilter = body.value("name", "");
             if (body.contains("limit"))  limit = body.value("limit", 100);
             if (body.contains("offset")) offset = body.value("offset", 0);
-            if (body.contains("documentSerialNumber"))
-                docSn = body.value("documentSerialNumber", 0u);
             if (body.contains("includeUnlisted"))
             {
                 if (body["includeUnlisted"].is_boolean())
                     includeUnlisted = body["includeUnlisted"].get<bool>();
                 else
                     includeUnlistedValid = false;
+            }
+            if (body.contains("includeUserStrings") && body["includeUserStrings"].is_boolean())
+                includeUserStrings = body["includeUserStrings"].get<bool>();
+            if (body.contains("userStringPrefix"))
+            {
+                if (body["userStringPrefix"].is_string())
+                {
+                    if (userStringPrefix.empty())
+                        userStringPrefix = body["userStringPrefix"].get<std::string>();
+                }
+                else
+                {
+                    userStringPrefixValid = false;
+                }
             }
             if (body.contains("includeHidden"))
                 sentIncludeHidden = true;
@@ -509,6 +531,16 @@ void HandleObjects(const httplib::Request& req, httplib::Response& res)
 
     limit = (std::max)(1, (std::min)(limit, 500));
     offset = (std::max)(offset, 0);
+
+    if (!userStringPrefixValid)
+    {
+        nlohmann::json err = {
+            {"errorCode", "invalid_input"},
+            {"errorMessage", "'userStringPrefix' must be a string"},
+        };
+        CRookServer::SendErrorData(res, err);
+        return;
+    }
 
     // A malformed opt-in is rejected, not read as false: the caller asked for
     // the wider set and must not get the narrower one without being told.
@@ -558,16 +590,9 @@ void HandleObjects(const httplib::Request& req, httplib::Response& res)
 
     // Capture by value into the dispatch lambda
     auto future = CMainThreadDispatcher::Instance().Dispatch(
-        [layerFilter, typeFilter, nameFilter, limit, offset, docSn, includeUnlisted]() -> ObjectsResult
+        [layerFilter, layerIdFilter, typeFilter, nameFilter, limit, offset, strictReq, liveGenId, includeUnlisted, includeUserStrings, userStringPrefix]() -> ObjectsResult
     {
-        // Resolve document
-        CRhinoDoc* pDoc = nullptr;
-        if (docSn > 0)
-            pDoc = CRhinoDoc::FromRuntimeSerialNumber(docSn);
-        if (!pDoc)
-            pDoc = GetDocument();
-        if (!pDoc)
-            throw std::runtime_error("No active document");
+        CRhinoDoc* pDoc = ResolveDocStrict(strictReq, liveGenId);
 
         ObjectsResult result;
         result.offset = offset;
@@ -578,7 +603,13 @@ void HandleObjects(const httplib::Request& req, httplib::Response& res)
 
         // Resolve layer filter to index (-1 = no filter)
         int filterLayerIdx = -1;
-        if (!layerFilter.empty())
+        if (!layerIdFilter.empty())
+        {
+            filterLayerIdx = FindLayerIndexByUuid(pDoc, layerIdFilter);
+            if (filterLayerIdx < 0)
+                throw std::invalid_argument("Layer ID not found: " + layerIdFilter);
+        }
+        else if (!layerFilter.empty())
         {
             filterLayerIdx = Rook::Infrastructure::ResolveLayerRef(
                 pDoc, layerFilter, "layer").index;
@@ -688,8 +719,27 @@ void HandleObjects(const httplib::Request& req, httplib::Response& res)
         int end = (std::min)(start + limit, result.totalCount);
         result.objects.reserve(end - start);
 
+        size_t totalUserStringsBytes = 0;
+        constexpr size_t kMaxPageUserStringsBytes = 2 * 1024 * 1024;
         for (int i = start; i < end; ++i)
-            result.objects.push_back(CaptureObjectSnapshot(matches[i], pDoc));
+        {
+            ObjectSnapshot snap = CaptureObjectSnapshot(matches[i], pDoc);
+            if (includeUserStrings)
+            {
+                const size_t remaining = (totalUserStringsBytes < kMaxPageUserStringsBytes)
+                    ? (kMaxPageUserStringsBytes - totalUserStringsBytes)
+                    : 0;
+                if (remaining == 0)
+                    throw StrictDocError("user_strings_budget_exceeded", "Page userStrings exceed 2 MiB budget");
+                snap.userStrings = CaptureObjectUserStrings(
+                    matches[i],
+                    userStringPrefix,
+                    (std::min)(static_cast<size_t>(65536), remaining));
+                for (const auto& kv : *snap.userStrings)
+                    totalUserStringsBytes += kv.first.size() + kv.second.size();
+            }
+            result.objects.push_back(std::move(snap));
+        }
 
         return result;
     });
@@ -741,6 +791,13 @@ void HandleObjects(const httplib::Request& req, httplib::Response& res)
         data["objects"] = std::move(objectsArray);
 
         CRookServer::SendSuccess(res, data);
+    }
+    catch (const StrictDocError& ex)
+    {
+        CRookServer::SendErrorData(res, {
+            {"errorCode", ex.code},
+            {"error", ex.what()},
+        });
     }
     catch (const std::exception& ex)
     {

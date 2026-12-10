@@ -15,11 +15,15 @@
 #include "RookServer.h"
 #include "Threading/MainThreadDispatcher.h"
 
+#include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <winhttp.h>
 
@@ -303,6 +307,30 @@ std::string BuildRequestJson(const httplib::Request& req)
     nlohmann::json body = nlohmann::json::object();
     for (const auto& param : req.params)
     {
+        if (param.first == "documentSerialNumber" && !param.second.empty())
+        {
+            bool allDigits = true;
+            for (unsigned char ch : param.second)
+            {
+                if (!std::isdigit(ch))
+                {
+                    allDigits = false;
+                    break;
+                }
+            }
+            if (allDigits)
+            {
+                errno = 0;
+                char* endPtr = nullptr;
+                unsigned long long val = std::strtoull(param.second.c_str(), &endPtr, 10);
+                if (errno == 0 && endPtr == param.second.c_str() + param.second.size() &&
+                    val > 0 && val <= (std::numeric_limits<unsigned int>::max)())
+                {
+                    body[param.first] = static_cast<unsigned int>(val);
+                    continue;
+                }
+            }
+        }
         body[param.first] = param.second;
     }
 
@@ -2302,6 +2330,34 @@ void HandleGrasshopperStatus(const httplib::Request& req, httplib::Response& res
 
 void HandleGrasshopperDocument(const httplib::Request& req, httplib::Response& res)
 {
+    const StrictDocRequest strictReq = ParseStrictDocRequest(req);
+    if (strictReq.strictDocumentSerial || !strictReq.expectedHostGenerationId.empty() || !strictReq.parseErrorCode.empty())
+    {
+        const std::string liveGenId = CRookServer::Instance().HostGenerationId();
+        auto future = CMainThreadDispatcher::Instance().Dispatch([strictReq, liveGenId]() -> bool
+        {
+            (void)ResolveDocStrict(strictReq, liveGenId);
+            return true;
+        });
+        try
+        {
+            (void)future.get();
+        }
+        catch (const StrictDocError& ex)
+        {
+            CRookServer::SendErrorData(res, {
+                {"errorCode", ex.code},
+                {"error", ex.what()},
+            });
+            return;
+        }
+        catch (const std::exception& ex)
+        {
+            CRookServer::SendError(res, ex.what());
+            return;
+        }
+    }
+
     const auto registration = GetGhBridgeRegistrationSnapshot();
     DispatchGrasshopperRoute(req, res, "/gh/document", registration.gh_document);
 }

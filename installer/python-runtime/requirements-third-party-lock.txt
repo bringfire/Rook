@@ -10,6 +10,7 @@
 # Audit remediation: LiteLLM 1.100.4 and pyasn1 0.6.5; official PyPI wheel hashes.
 # LiteLLM 1.100.4 requires boto3, which adds boto3 1.44.8, botocore 1.44.8,
 # jmespath 1.1.0 and s3transfer 0.19.3; official PyPI wheel hashes.
+# Speckle Phase 1 Parquet querying: DuckDB 1.4.3 (no transitive dependencies); official PyPI CPython 3.11 win_amd64 hash.
 # uv is the installer's own tool (bringfire/Rook#595): extracted at install time from
 # this wheel, never installed into a venv. Hash = PyPI's published win_amd64 digest.
 agent-client-protocol==0.12.1 --hash=sha256:aaf3cc301ed87d9e2c4ccb91adfe1cd58784355f6ce7e513f50e7ca2391862ef
@@ -36,6 +37,7 @@ cycler==0.12.1 --hash=sha256:85cef7cff222d8644161529808465972e51340599459b8ac3cc
 diskcache==5.6.3 --hash=sha256:5e31b2d5fbad117cc363ebaf6b689474db18a1f6438bc82358b024abd4c2ca19
 distro==1.9.0 --hash=sha256:7bffd925d65168f85027d8da9af6bddab658135b840670a223589bc0c8ef02b2
 dspy==3.3.1 --hash=sha256:250049f565f52c014609ce2d3ca0de17a6c9449ac961492d61a009aa30dceabf
+duckdb==1.4.3 --hash=sha256:813f189039b46877b5517f1909c7b94a8fe01b4bde2640ab217537ea0fe9b59b
 fastapi==0.141.1 --hash=sha256:bfb91aa2d334c61cb35ba9a116fc123b3d3df31640b801cf57a7a78ec3f603b3
 fastuuid==0.14.0 --hash=sha256:e150eab56c95dc9e3fefc234a0eedb342fac433dacc273cd4d150a5b0871e1fa
 filelock==4.2.4 --hash=sha256:301241438c57936ef93f4243a94f2559022268bfcf9b375a9a72eb0f8db8358e

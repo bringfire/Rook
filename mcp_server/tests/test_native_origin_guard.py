@@ -203,6 +203,7 @@ _RAW_CLIENT_ALLOWLIST = {
     "mcp_server/src/rook/providers/openrouter_catalog.py",
     "mcp_server/src/rook/providers/vertex_backend.py",
     "mcp_server/src/rook/providers/vertex_oauth.py",
+    "mcp_server/src/rook/speckle/client.py",          # Speckle API + presigned artifact clients
     "scripts/lm5p_ollama_think_format_spike.py",      # LLM probes
     "scripts/lm5r_two_pass_publication_probe.py",
     "scripts/lm_worker_two_pass_publication.py",

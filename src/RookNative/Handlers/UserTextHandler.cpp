@@ -379,7 +379,7 @@ void EmitStructuredError(httplib::Response& res,
 
 void HandleUserTextObjectSet(const httplib::Request& req, httplib::Response& res)
 {
-    auto [docSn, body] = ParseBodyAndDocSn(req);
+    const nlohmann::json body = ParseJsonBody(req);
 
     auto invalidInput = [&](const std::string& message) {
         EmitStructuredError(res, "invalid_input", message);
@@ -409,11 +409,13 @@ void HandleUserTextObjectSet(const httplib::Request& req, httplib::Response& res
     }
 
     const bool isNoOp = body["userStrings"].empty();
+    const StrictDocRequest strictReq = ParseStrictDocRequest(req, &body);
+    const std::string liveGenId = CRookServer::Instance().HostGenerationId();
 
     auto future = CMainThreadDispatcher::Instance().Dispatch(
-        [docSn, body, id, isNoOp]() -> WriteResult
+        [strictReq, liveGenId, body, id, isNoOp]() -> WriteResult
     {
-        CRhinoDoc* pDoc = ResolveDoc(docSn);
+        CRhinoDoc* pDoc = ResolveDocStrict(strictReq, liveGenId);
         const CRhinoObject* obj = LookupObjectStrict(id, pDoc);
 
         // Declared-no-op path: empty userStrings means the caller is
@@ -475,6 +477,10 @@ void HandleUserTextObjectSet(const httplib::Request& req, httplib::Response& res
     {
         EmitStructuredError(res, ex.code.c_str(), ex.message);
     }
+    catch (const StrictDocError& ex)
+    {
+        EmitStructuredError(res, ex.code.c_str(), ex.what());
+    }
     catch (const std::invalid_argument& ex)
     {
         invalidInput(ex.what());
@@ -489,7 +495,7 @@ void HandleUserTextObjectSet(const httplib::Request& req, httplib::Response& res
 
 void HandleUserTextObjectGet(const httplib::Request& req, httplib::Response& res)
 {
-    auto [docSn, body] = ParseBodyAndDocSn(req);
+    const nlohmann::json body = ParseJsonBody(req);
 
     auto invalidInput = [&](const std::string& message) {
         EmitStructuredError(res, "invalid_input", message);
@@ -506,10 +512,13 @@ void HandleUserTextObjectGet(const httplib::Request& req, httplib::Response& res
         return;
     }
 
+    const StrictDocRequest strictReq = ParseStrictDocRequest(req, &body);
+    const std::string liveGenId = CRookServer::Instance().HostGenerationId();
+
     auto future = CMainThreadDispatcher::Instance().Dispatch(
-        [docSn, id]() -> WriteResult
+        [strictReq, liveGenId, id]() -> WriteResult
     {
-        CRhinoDoc* pDoc = ResolveDoc(docSn);
+        CRhinoDoc* pDoc = ResolveDocStrict(strictReq, liveGenId);
         const CRhinoObject* obj = LookupObjectStrict(id, pDoc);
 
         WriteResult wr;
@@ -532,6 +541,10 @@ void HandleUserTextObjectGet(const httplib::Request& req, httplib::Response& res
     {
         EmitStructuredError(res, ex.code.c_str(), ex.message);
     }
+    catch (const StrictDocError& ex)
+    {
+        EmitStructuredError(res, ex.code.c_str(), ex.what());
+    }
     catch (const std::invalid_argument& ex)
     {
         invalidInput(ex.what());
@@ -546,7 +559,9 @@ void HandleUserTextObjectGet(const httplib::Request& req, httplib::Response& res
 
 void HandleUserTextDocumentSet(const httplib::Request& req, httplib::Response& res)
 {
-    auto [docSn, body] = ParseBodyAndDocSn(req);
+    const nlohmann::json body = ParseJsonBody(req);
+    const StrictDocRequest strictReq = ParseStrictDocRequest(req, &body);
+    const std::string liveGenId = CRookServer::Instance().HostGenerationId();
 
     auto invalidInput = [&](const std::string& message) {
         EmitStructuredError(res, "invalid_input", message);
@@ -580,9 +595,9 @@ void HandleUserTextDocumentSet(const httplib::Request& req, httplib::Response& r
     const bool isNoOp = body["userStrings"].empty();
 
     auto future = CMainThreadDispatcher::Instance().Dispatch(
-        [docSn, body, isNoOp]() -> WriteResult
+        [strictReq, liveGenId, body, isNoOp]() -> WriteResult
     {
-        CRhinoDoc* pDoc = ResolveDoc(docSn);
+        CRhinoDoc* pDoc = ResolveDocStrict(strictReq, liveGenId);
 
         // Declared-no-op path: empty userStrings returns the current
         // persisted map without mutation. Skip UndoScope and Redraw so
@@ -633,6 +648,10 @@ void HandleUserTextDocumentSet(const httplib::Request& req, httplib::Response& r
     {
         EmitStructuredError(res, ex.code.c_str(), ex.message);
     }
+    catch (const StrictDocError& ex)
+    {
+        EmitStructuredError(res, ex.code.c_str(), ex.what());
+    }
     catch (const std::invalid_argument& ex)
     {
         invalidInput(ex.what());
@@ -671,7 +690,9 @@ void HandleUserTextDocumentSet(const httplib::Request& req, httplib::Response& r
 
 void HandleUserTextObjectDelete(const httplib::Request& req, httplib::Response& res)
 {
-    auto [docSn, body] = ParseBodyAndDocSn(req);
+    const nlohmann::json body = ParseJsonBody(req);
+    const StrictDocRequest strictReq = ParseStrictDocRequest(req, &body);
+    const std::string liveGenId = CRookServer::Instance().HostGenerationId();
 
     auto invalidInput = [&](const std::string& message) {
         EmitStructuredError(res, "invalid_input", message);
@@ -702,9 +723,9 @@ void HandleUserTextObjectDelete(const httplib::Request& req, httplib::Response& 
     const bool isNoOp = requestedUnique.empty();
 
     auto future = CMainThreadDispatcher::Instance().Dispatch(
-        [docSn, id, requestedUnique, isNoOp]() -> WriteResult
+        [strictReq, liveGenId, id, requestedUnique, isNoOp]() -> WriteResult
     {
-        CRhinoDoc* pDoc = ResolveDoc(docSn);
+        CRhinoDoc* pDoc = ResolveDocStrict(strictReq, liveGenId);
         const CRhinoObject* obj = LookupObjectStrict(id, pDoc);
 
         // Declared-no-op: empty keys means "report current state." Skip
@@ -810,6 +831,10 @@ void HandleUserTextObjectDelete(const httplib::Request& req, httplib::Response& 
     {
         EmitStructuredError(res, ex.code.c_str(), ex.message);
     }
+    catch (const StrictDocError& ex)
+    {
+        EmitStructuredError(res, ex.code.c_str(), ex.what());
+    }
     catch (const std::invalid_argument& ex)
     {
         invalidInput(ex.what());
@@ -846,7 +871,9 @@ void HandleUserTextObjectDelete(const httplib::Request& req, httplib::Response& 
 
 void HandleUserTextDocumentDelete(const httplib::Request& req, httplib::Response& res)
 {
-    auto [docSn, body] = ParseBodyAndDocSn(req);
+    const nlohmann::json body = ParseJsonBody(req);
+    const StrictDocRequest strictReq = ParseStrictDocRequest(req, &body);
+    const std::string liveGenId = CRookServer::Instance().HostGenerationId();
 
     auto invalidInput = [&](const std::string& message) {
         EmitStructuredError(res, "invalid_input", message);
@@ -881,9 +908,9 @@ void HandleUserTextDocumentDelete(const httplib::Request& req, httplib::Response
     const bool isNoOp = requestedUnique.empty();
 
     auto future = CMainThreadDispatcher::Instance().Dispatch(
-        [docSn, requestedUnique, isNoOp]() -> WriteResult
+        [strictReq, liveGenId, requestedUnique, isNoOp]() -> WriteResult
     {
-        CRhinoDoc* pDoc = ResolveDoc(docSn);
+        CRhinoDoc* pDoc = ResolveDocStrict(strictReq, liveGenId);
 
         if (isNoOp)
         {
@@ -966,6 +993,10 @@ void HandleUserTextDocumentDelete(const httplib::Request& req, httplib::Response
     {
         EmitStructuredError(res, ex.code.c_str(), ex.message);
     }
+    catch (const StrictDocError& ex)
+    {
+        EmitStructuredError(res, ex.code.c_str(), ex.what());
+    }
     catch (const std::invalid_argument& ex)
     {
         invalidInput(ex.what());
@@ -980,15 +1011,14 @@ void HandleUserTextDocumentDelete(const httplib::Request& req, httplib::Response
 
 void HandleUserTextDocumentGet(const httplib::Request& req, httplib::Response& res)
 {
-    auto [docSn, body] = ParseBodyAndDocSn(req);
-    (void)body;  // document-get takes no input fields; body accepted
-                 // but unused (empty body and `{}` both work per
-                 // ParseBodyAndDocSn normalization).
+    const nlohmann::json body = ParseJsonBody(req);
+    const StrictDocRequest strictReq = ParseStrictDocRequest(req, &body);
+    const std::string liveGenId = CRookServer::Instance().HostGenerationId();
 
     auto future = CMainThreadDispatcher::Instance().Dispatch(
-        [docSn]() -> WriteResult
+        [strictReq, liveGenId]() -> WriteResult
     {
-        CRhinoDoc* pDoc = ResolveDoc(docSn);
+        CRhinoDoc* pDoc = ResolveDocStrict(strictReq, liveGenId);
 
         WriteResult wr;
         wr.success = true;
@@ -1007,6 +1037,10 @@ void HandleUserTextDocumentGet(const httplib::Request& req, httplib::Response& r
     catch (const StructuredError& ex)
     {
         EmitStructuredError(res, ex.code.c_str(), ex.message);
+    }
+    catch (const StrictDocError& ex)
+    {
+        EmitStructuredError(res, ex.code.c_str(), ex.what());
     }
     catch (const std::exception& ex)
     {

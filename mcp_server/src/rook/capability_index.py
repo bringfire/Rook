@@ -86,7 +86,7 @@ _DOMAIN_PREFIXES = (  # longest-prefix wins
     ("rhino_video_", "video"), ("rhino_2d_to_3d_", "vision"),
     ("rookbim_", "bim"), ("rookcad_", "cad"), ("scene_", "scene"), ("rc_", "rc"), ("road_", "rc"),
     ("gh2_", "gh2"), ("gh_", "gh"), ("rhino_", "rhino"), ("knowledge_", "knowledge"),
-    ("session_", "session"), ("rook_tools_", "meta"),
+    ("session_", "session"), ("speckle_", "speckle"), ("rook_tools_", "meta"),
 )
 
 

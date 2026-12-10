@@ -97,6 +97,15 @@ def get_panel_target_lock() -> PanelTargetLock | None:
     return _PANEL_TARGET_LOCK
 
 
+def get_panel_custody_defaults() -> tuple[str | None, int | None]:
+    lock = _PANEL_TARGET_LOCK
+    if lock is None:
+        return (None, None)
+    gen = str(lock.host_generation_id or "").strip() or None
+    sn = lock.document_serial_number if isinstance(lock.document_serial_number, int) and lock.document_serial_number > 0 else None
+    return (gen, sn)
+
+
 def get_panel_target_config_error() -> dict[str, Any] | None:
     return None if _PANEL_TARGET_CONFIG_ERROR is None else dict(_PANEL_TARGET_CONFIG_ERROR)
 
@@ -610,6 +619,16 @@ _ALL_KNOWN_TOOLS = {
     "session_list",
     "run_library_script",
     "script_library_search",
+    "speckle_accounts",
+    "speckle_diff",
+    "speckle_lineage",
+    "speckle_models",
+    "speckle_projects",
+    "speckle_pull_context",
+    "speckle_query",
+    "speckle_session_inspect",
+    "speckle_status",
+    "speckle_versions",
 }
 
 _META_TOOLS = {
@@ -670,6 +689,14 @@ _RHINO_INDEPENDENT_READ_TOOLS = {
     "scene_object_semantic_context",
     "scene_relationship_profile",
     "scene_semantic_relationships",
+    "speckle_accounts",
+    "speckle_diff",
+    "speckle_lineage",
+    "speckle_models",
+    "speckle_projects",
+    "speckle_query",
+    "speckle_status",
+    "speckle_versions",
 }
 
 _RHINO_INDEPENDENT_MUTATE_TOOLS = {
@@ -800,6 +827,7 @@ _RHINO_READ_TOOLS = {
     "session_current",
     "session_history",
     "session_list",
+    "speckle_session_inspect",
 }
 
 _ROOKBIM_SELECTION_MUTATE_TOOLS = {

@@ -143,6 +143,7 @@ private:
     void HandleCommand(const httplib::Request& req, httplib::Response& res);
     void HandleExecute(const httplib::Request& req, httplib::Response& res);
     void HandleCreate(const httplib::Request& req, httplib::Response& res);
+    void HandleCreateWithBody(const httplib::Request& req, const std::string& rawBody, httplib::Response& res);
     void HandleDelete(const httplib::Request& req, httplib::Response& res);
     void HandleTransform(const httplib::Request& req, httplib::Response& res);
     void HandleCopy(const httplib::Request& req, httplib::Response& res);

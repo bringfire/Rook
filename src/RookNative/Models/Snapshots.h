@@ -48,6 +48,7 @@ struct ObjectSnapshot {
     std::optional<ColorSnapshot> color;  // Only set when ColorSource == FromObject
     std::string blockName;           // Non-empty only for InstanceReference (selection only)
     std::string blockDefinitionId;   // Non-empty only for InstanceReference (selection only)
+    std::optional<std::unordered_map<std::string, std::string>> userStrings;
 };
 
 // --- Geometry type-specific details (for GET /geometry) ---
@@ -223,6 +224,7 @@ struct LayerSnapshot {
 
 struct DocumentSnapshot {
     unsigned int documentSerialNumber = 0;
+    std::string hostGenerationId;
     std::string name;
     std::string path;
     std::string units;         // "Millimeters", "Meters", etc.

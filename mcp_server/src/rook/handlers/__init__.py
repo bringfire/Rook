@@ -1,5 +1,7 @@
 """Strangler Fig extracted domain tool handlers."""
 
-from . import gh2_graphroots
+from __future__ import annotations
 
-__all__ = ["gh2_graphroots"]
+from . import gh2_graphroots, speckle as speckle
+
+__all__ = ["gh2_graphroots", "speckle"]
