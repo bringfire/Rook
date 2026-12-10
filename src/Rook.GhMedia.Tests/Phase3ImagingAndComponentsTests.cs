@@ -1364,6 +1364,7 @@ namespace Rook.GhMedia.Tests
                     foreach (var item in seq)
                     {
                         if (item is T typed) list.Add(typed);
+                        else if (item == null && default(T) == null) list.Add(default!);
                     }
                     return list.Count > 0;
                 }
@@ -1971,6 +1972,37 @@ namespace Rook.GhMedia.Tests
             Assert.Null(comp.LastErrorMessage);
             Assert.Equal(MediaNodePhase.Cached, sheet.RuntimeState.Phase);
             Assert.Null(sheet.LastErrorMessage);
+        }
+
+        [Fact]
+        public void ContactSheet_MissingLeadingImageToken_PreservesOriginalLabelAlignment()
+        {
+            var tokB = new MediaToken(MediaKind.Image, "sheet-tok-b", ArtifactId: Guid.NewGuid(), Role: "image");
+
+            string SolveSheet(object?[] images, string[] labels)
+            {
+                var comp = new ContactSheetComponent { TestUiDispatcherOverride = a => a() };
+                comp.CreateAttributes();
+                var da = new ListDataAccess(new Dictionary<int, object?>
+                {
+                    [0] = images,
+                    [1] = 2,
+                    [2] = labels,
+                    [3] = 4,
+                    [4] = 64,
+                    [5] = false,
+                    [6] = false,
+                });
+                comp.RunTestSolvePass(new[] { da });
+                return Assert.IsType<ImageTokenGoo>(da.Outputs[0]).Value!.RecipeHash;
+            }
+
+            var holeWithLabelsAB = SolveSheet(new object?[] { null, new ImageTokenGoo(tokB) }, new[] { "A", "B" });
+            var singleWithLabelB = SolveSheet(new object?[] { new ImageTokenGoo(tokB) }, new[] { "B" });
+            var singleWithLabelA = SolveSheet(new object?[] { new ImageTokenGoo(tokB) }, new[] { "A" });
+
+            Assert.Equal(singleWithLabelB, holeWithLabelsAB);
+            Assert.NotEqual(singleWithLabelA, holeWithLabelsAB);
         }
 
         private sealed class DeferredFailArtifactClient : IRookMediaClient

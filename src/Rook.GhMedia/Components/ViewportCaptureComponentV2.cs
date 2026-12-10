@@ -102,6 +102,7 @@ namespace Rook.GhMedia.Components
             string ImageHash,
             string? DepthHash,
             string? ViewName,
+            string? RequestedDisplayMode,
             string? ResolvedDisplayMode,
             int Width,
             int Height,
@@ -133,6 +134,10 @@ namespace Rook.GhMedia.Components
         private bool _forceDirectRecapture;
         private int _frozenReplayIndex;
 
+        internal Func<(string DocKey, uint? DocSerial, string? ViewId, string? HostDisplayMode)>? TestActiveDocAndViewSnapshotOverride { get; set; }
+
+        internal void TriggerDirectRunRefreshForTest() => OnDirectRunRequested();
+
         public ViewportCaptureComponentV2()
             : base(
                 "Rook Viewport Capture",
@@ -147,7 +152,7 @@ namespace Rook.GhMedia.Components
         internal void ApplyUpgradedState(
             long captureRevision,
             bool isFrozenButton,
-            IReadOnlyList<(MediaToken Image, MediaToken? Depth)?> legacyFrozenPairs,
+            IReadOnlyList<(MediaToken? Image, MediaToken? Depth)?> legacyFrozenPairs,
             float? cardW,
             float? cardH)
         {
@@ -158,7 +163,7 @@ namespace Rook.GhMedia.Components
             for (int i = 0; i < legacyFrozenPairs.Count; i++)
             {
                 var pair = legacyFrozenPairs[i];
-                if (pair == null)
+                if (pair == null || (pair.Value.Image == null && pair.Value.Depth == null))
                 {
                     _frozenSlots.Add(null);
                     baseFrozenTokens.Add(null);
@@ -258,6 +263,7 @@ namespace Rook.GhMedia.Components
         {
             if (!IsFrozen)
             {
+                (_capturedDocKey, _capturedDocSerial, _capturedViewId, _capturedHostDisplayMode) = GetActiveDocAndViewSnapshot();
                 _captureRevision = Math.Max(_captureRevision + 1, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
                 _forceDirectRecapture = true;
                 HasStaleOrUncachedWork = true;
@@ -273,7 +279,7 @@ namespace Rook.GhMedia.Components
             _solvedTokens.Clear();
             _branchCameraCounters.Clear();
             _frozenReplayIndex = 0;
-            (_capturedDocKey, _capturedDocSerial, _capturedViewId, _capturedHostDisplayMode) = SnapshotActiveDocAndView();
+            (_capturedDocKey, _capturedDocSerial, _capturedViewId, _capturedHostDisplayMode) = GetActiveDocAndViewSnapshot();
             HasValidationError = false;
             HasStaleOrUncachedWork = false;
             PendingUncachedItemCount = 0;
@@ -299,7 +305,7 @@ namespace Rook.GhMedia.Components
             DA.GetData(4, ref includeDepth);
             DA.GetData(5, ref run);
             DA.GetData(6, ref freezeInput);
-            DA.GetData(7, ref camGoo);
+            bool hasCamData = DA.GetData(7, ref camGoo);
             DA.GetDataList(8, extraModeInputs);
 
             SetFrozenFromPin(freezeInput);
@@ -380,7 +386,22 @@ namespace Rook.GhMedia.Components
             width = Math.Clamp(width, 100, 4000);
             height = Math.Clamp(height, 100, 4000);
 
-            var camera = camGoo?.Value;
+            var camera = hasCamData ? camGoo?.Value : null;
+            if (Params.Input[7].SourceCount > 0 && camera == null)
+            {
+                HasValidationError = true;
+                SetNodeError(null, "Missing Camera");
+                AddRuntimeMessage(
+                    GH_RuntimeMessageLevel.Error,
+                    "Camera wire is connected but produced no valid CameraToken. Refusing to fall back to active viewport optics.");
+                DA.SetData(0, null);
+                DA.SetData(1, null);
+                DA.SetData(2, string.Empty);
+                DA.SetData(3, "Missing Camera");
+                DA.SetDataTree(4, iterPasses);
+                return;
+            }
+
             string? expectedAppliedCameraHash = null;
             if (camera != null)
             {
@@ -472,6 +493,7 @@ namespace Rook.GhMedia.Components
                 imgHash,
                 depthHash,
                 viewName,
+                displayMode,
                 resolvedPrimaryMode,
                 width,
                 height,
@@ -612,6 +634,7 @@ namespace Rook.GhMedia.Components
             var docKey = _capturedDocKey;
             var docSerial = _capturedDocSerial;
             var viewId = _capturedViewId;
+            var hostDisplayMode = _capturedHostDisplayMode;
             var rev = _captureRevision;
 
             var selected = new List<PendingCaptureSpec>(_allSpecs.Count);
@@ -634,9 +657,47 @@ namespace Rook.GhMedia.Components
                 if (specCount == 0)
                     continue;
 
+                var effectiveResolvedMode = spec.ResolvedDisplayMode;
+                var effectiveExpectedCamHash = spec.ExpectedAppliedCameraHash;
+                var effectiveImgHash = spec.ImageHash;
+                var effectiveDepthHash = wantDepth ? spec.DepthHash : null;
+
+                if (forceRecapture)
+                {
+                    if (string.IsNullOrWhiteSpace(spec.RequestedDisplayMode)
+                        || string.Equals(spec.RequestedDisplayMode.Trim(), "current", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (!TryResolveDisplayMode(spec.RequestedDisplayMode, hostDisplayMode, out effectiveResolvedMode, out var modeErr))
+                            throw new InvalidOperationException(modeErr ?? "Cannot resolve display mode for active host viewport.");
+                    }
+
+                    if (spec.Camera != null)
+                    {
+                        var activeDoc = RhinoDoc.ActiveDoc;
+                        if (activeDoc != null)
+                            effectiveExpectedCamHash = RhinoCameraProjector.ComputeExpectedAppliedCameraHash(activeDoc, spec.Camera, spec.Width, spec.Height);
+                    }
+
+                    var refreshedViewKey = BuildViewScopeKey(spec.Camera, effectiveExpectedCamHash, spec.ViewName, viewId);
+                    effectiveImgHash = ComputeCaptureRecipeHash("capture_viewport", docKey, refreshedViewKey, effectiveResolvedMode, spec.Width, spec.Height, rev);
+                    effectiveDepthHash = wantDepth
+                        ? ComputeCaptureRecipeHash("capture_depth", docKey, refreshedViewKey, "zbuffer_metric", spec.Width, spec.Height, rev)
+                        : null;
+                    selectedExtras = selectedExtras
+                        .Select(p => p with
+                        {
+                            RecipeHash = ComputeCaptureRecipeHash("capture_viewport", docKey, refreshedViewKey, p.ResolvedEnglishMode, spec.Width, spec.Height, rev),
+                        })
+                        .ToList();
+                }
+
                 totalItems += specCount;
                 selected.Add(spec with
                 {
+                    ImageHash = effectiveImgHash,
+                    DepthHash = effectiveDepthHash,
+                    ResolvedDisplayMode = effectiveResolvedMode,
+                    ExpectedAppliedCameraHash = effectiveExpectedCamHash,
                     IncludeDepth = wantDepth,
                     NeedsImageCapture = wantImg,
                     NeedsDepthCapture = wantDepth,
@@ -901,6 +962,11 @@ namespace Rook.GhMedia.Components
 
             return $"active:{vpSuffix}";
         }
+
+        private (string DocKey, uint? DocSerial, string? ViewId, string? HostDisplayMode) GetActiveDocAndViewSnapshot()
+            => TestActiveDocAndViewSnapshotOverride != null
+                ? TestActiveDocAndViewSnapshotOverride()
+                : SnapshotActiveDocAndView();
 
         private static (string DocKey, uint? DocSerial, string? ViewId, string? HostDisplayMode) SnapshotActiveDocAndView()
         {

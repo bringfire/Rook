@@ -163,11 +163,15 @@ namespace Rook.GhMedia.Components
             }
 
             var tokens = new List<MediaToken>(imgGoos.Count);
-            foreach (var goo in imgGoos)
+            var alignedLabels = new List<string?>(imgGoos.Count);
+            for (int i = 0; i < imgGoos.Count; i++)
             {
-                if (TryExtractMediaToken(goo, out var tok) && tok != null)
+                if (TryExtractMediaToken(imgGoos[i], out var tok) && tok != null)
                 {
                     tokens.Add(tok);
+                    alignedLabels.Add(i < labelInputs.Count && !string.IsNullOrWhiteSpace(labelInputs[i])
+                        ? labelInputs[i].Trim()
+                        : null);
                     if (!tok.IsMaterialized)
                         _consumedUpstreamHashes.Add(tok.GetPlannedCacheLookupKey());
                 }
@@ -207,10 +211,6 @@ namespace Rook.GhMedia.Components
                 DA.SetData(2, RuntimeState.StatusText);
                 return;
             }
-
-            var alignedLabels = new List<string?>(tokens.Count);
-            for (int i = 0; i < tokens.Count; i++)
-                alignedLabels.Add(i < labelInputs.Count && !string.IsNullOrWhiteSpace(labelInputs[i]) ? labelInputs[i].Trim() : null);
 
             // Preserve repeated cells and exact cell order in RecipeHash.
             var recipeHash = RecipeHasher.Compute("contact_sheet", new Dictionary<string, object?>

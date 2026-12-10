@@ -26,7 +26,7 @@ namespace Rook.GhMedia.Components
             bool NeedsImageCapture,
             bool NeedsDepthCapture);
 
-        private sealed record FrozenCapturePair(MediaToken Image, MediaToken? Depth);
+        private sealed record FrozenCapturePair(MediaToken? Image, MediaToken? Depth);
 
         private readonly List<PendingCaptureSpec> _allSpecs = new();
         private readonly List<FrozenCapturePair?> _currentPairs = new();
@@ -48,23 +48,23 @@ namespace Rook.GhMedia.Components
         public override Guid ComponentGuid => new("3E7C8F92-45C4-4A84-9F1A-200000000001");
         public override GH_Exposure Exposure => GH_Exposure.hidden;
 
-        internal (bool IsFrozenButton, long CaptureRevision, IReadOnlyList<(MediaToken Image, MediaToken? Depth)?> FrozenPairs, float? CardW, float? CardH) GetUpgradeSnapshot()
+        internal (bool IsFrozenButton, long CaptureRevision, IReadOnlyList<(MediaToken? Image, MediaToken? Depth)?> FrozenPairs, float? CardW, float? CardH) GetUpgradeSnapshot()
         {
             var baseState = CaptureBaseUpgradeState();
-            IReadOnlyList<(MediaToken Image, MediaToken? Depth)?> pairs;
+            IReadOnlyList<(MediaToken? Image, MediaToken? Depth)?> pairs;
             if (_frozenPairs.Count > 0)
             {
                 pairs = _frozenPairs
-                    .Select(p => p == null
-                        ? ((MediaToken Image, MediaToken? Depth)?)null
-                        : (StripTokenPathsKeepRoleKeys(p.Image)!, StripTokenPathsKeepRoleKeys(p.Depth)))
+                    .Select(p => (p == null || (p.Image == null && p.Depth == null))
+                        ? ((MediaToken? Image, MediaToken? Depth)?)null
+                        : (StripTokenPathsKeepRoleKeys(p.Image), StripTokenPathsKeepRoleKeys(p.Depth)))
                     .ToList();
             }
             else
             {
                 pairs = baseState.FrozenTokensSnapshot
                     .Select(t => t == null
-                        ? ((MediaToken Image, MediaToken? Depth)?)null
+                        ? ((MediaToken? Image, MediaToken? Depth)?)null
                         : (t, (MediaToken?)null))
                     .ToList();
             }
@@ -74,10 +74,10 @@ namespace Rook.GhMedia.Components
         public override bool Write(GH_IWriter writer)
         {
             writer.SetInt64("RookMedia_CaptureRevision", _captureRevision);
-            var safePairs = _frozenPairs.Select(p => p == null
+            var safePairs = _frozenPairs.Select(p => (p == null || (p.Image == null && p.Depth == null))
                 ? null
                 : new FrozenCapturePair(
-                    StripTokenPathsKeepRoleKeys(p.Image)!,
+                    StripTokenPathsKeepRoleKeys(p.Image),
                     StripTokenPathsKeepRoleKeys(p.Depth))).ToList();
             writer.SetString("RookMedia_FrozenPairsJson", JsonSerializer.Serialize(safePairs));
             return base.Write(writer);
@@ -98,10 +98,10 @@ namespace Rook.GhMedia.Components
                     {
                         foreach (var p in parsed)
                         {
-                            _frozenPairs.Add(p == null
+                            _frozenPairs.Add((p == null || (p.Image == null && p.Depth == null))
                                 ? null
                                 : new FrozenCapturePair(
-                                    StripTokenPathsKeepRoleKeys(p.Image)!,
+                                    StripTokenPathsKeepRoleKeys(p.Image),
                                     StripTokenPathsKeepRoleKeys(p.Depth)));
                         }
                     }
@@ -184,18 +184,37 @@ namespace Rook.GhMedia.Components
             {
                 var idx = _frozenReplayIndex++;
                 var pair = idx < _frozenPairs.Count ? _frozenPairs[idx] : null;
-                if (pair == null)
+                if (pair == null || (pair.Image == null && pair.Depth == null))
                 {
+                    DA.SetData(0, null);
+                    DA.SetData(1, null);
+                    DA.SetData(2, string.Empty);
                     DA.SetData(3, "Frozen (no cached item for slot)");
                     return;
                 }
 
-                _solvedTokens.Add(pair.Image);
-                if (pair.Depth != null) _solvedTokens.Add(pair.Depth);
+                if (pair.Image != null)
+                {
+                    _solvedTokens.Add(pair.Image);
+                    DA.SetData(0, new ImageTokenGoo(pair.Image));
+                    DA.SetData(2, pair.Image.ArtifactId?.ToString("D") ?? string.Empty);
+                }
+                else
+                {
+                    DA.SetData(0, null);
+                    DA.SetData(2, string.Empty);
+                }
 
-                DA.SetData(0, new ImageTokenGoo(pair.Image));
-                if (pair.Depth != null) DA.SetData(1, new ImageTokenGoo(pair.Depth));
-                DA.SetData(2, pair.Image.ArtifactId?.ToString("D") ?? string.Empty);
+                if (pair.Depth != null)
+                {
+                    _solvedTokens.Add(pair.Depth);
+                    DA.SetData(1, new ImageTokenGoo(pair.Depth));
+                }
+                else
+                {
+                    DA.SetData(1, null);
+                }
+
                 DA.SetData(3, "Frozen");
                 return;
             }
@@ -249,7 +268,11 @@ namespace Rook.GhMedia.Components
                 _solvedTokens.Add(depthToken);
             }
 
-            _currentPairs.Add(imgToken.IsMaterialized ? new FrozenCapturePair(imgToken, depthToken?.IsMaterialized == true ? depthToken : null) : null);
+            var frozenImg = imgToken.IsMaterialized ? imgToken : null;
+            var frozenDepth = depthToken?.IsMaterialized == true ? depthToken : null;
+            _currentPairs.Add((frozenImg != null || frozenDepth != null)
+                ? new FrozenCapturePair(frozenImg, frozenDepth)
+                : null);
 
             if (missingImg || missingDepth)
             {

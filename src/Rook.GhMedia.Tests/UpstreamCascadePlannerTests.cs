@@ -2,8 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using Grasshopper.Kernel;
+using Grasshopper.Kernel.Data;
+using Grasshopper.Kernel.Types;
 using Rook.GhMedia.Components;
 using Rook.GhMedia.Execution;
+using Rook.GhMedia.Tokens;
 using Xunit;
 
 namespace Rook.GhMedia.Tests
@@ -574,6 +578,105 @@ namespace Rook.GhMedia.Tests
 
             Assert.Throws<InvalidOperationException>(() =>
                 UpstreamCascadePlanner.BuildPlan(targetConsumingBroken));
+        }
+
+        [Fact]
+        public void BuildPlan_SingleProducerWithValidAndInvalidPaths_AllowsScopedValidBranchAndBlocksUnrestrictedRun()
+        {
+            var tmpCache = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"rook_single_split_cache_{Guid.NewGuid():N}.json");
+            var tmpImg = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"rook_single_split_img_{Guid.NewGuid():N}.png");
+            var missingImg = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"rook_missing_{Guid.NewGuid():N}.png");
+            try
+            {
+                using (var bmp = new System.Drawing.Bitmap(8, 8))
+                {
+                    bmp.Save(tmpImg, System.Drawing.Imaging.ImageFormat.Png);
+                }
+
+                var loadImg = new Components.LoadImageComponent
+                {
+                    TestCacheStoreOverride = new RecipeCacheStore(tmpCache),
+                    TestUiDispatcherOverride = a => a(),
+                };
+                loadImg.CreateAttributes();
+
+                var daValid = new TestItemDataAccess(new Dictionary<int, object?> { [0] = tmpImg });
+                var daInvalid = new TestItemDataAccess(new Dictionary<int, object?> { [0] = missingImg });
+                loadImg.RunTestSolvePass(new[] { daValid, daInvalid });
+
+                Assert.True(loadImg.HasValidationError);
+                var validHash = Assert.Single(loadImg.PendingOutputRecipeHashes);
+
+                // Direct Run on LoadImageComponent itself must remain blocked (empty plan),
+                // and an unrestricted downstream consumer must throw.
+                Assert.Empty(UpstreamCascadePlanner.BuildPlan(loadImg).Steps);
+                var targetAllBranches = new FakeExecutableNode
+                {
+                    DisplayName = "target-all-branches",
+                    Upstream = { loadImg },
+                    ConsumedHashes = null,
+                };
+                Assert.Throws<InvalidOperationException>(() => UpstreamCascadePlanner.BuildPlan(targetAllBranches));
+
+                // Downstream consumer demanding only the valid branch proceeds cleanly.
+                var target = new FakeExecutableNode
+                {
+                    DisplayName = "target-valid-branch",
+                    Upstream = { loadImg },
+                    ConsumedHashes = new[] { validHash },
+                };
+
+                var plan = UpstreamCascadePlanner.BuildPlan(target);
+                Assert.Equal(2, plan.ExecutionOrder.Count);
+                Assert.Contains(loadImg, plan.ExecutionOrder);
+                Assert.Equal(1, plan.Steps[0].UncachedItems);
+            }
+            finally
+            {
+                try { System.IO.File.Delete(tmpCache); } catch { }
+                try { System.IO.File.Delete(tmpImg); } catch { }
+            }
+        }
+
+        private sealed class TestItemDataAccess : IGH_DataAccess
+        {
+            private readonly Dictionary<int, object?> _inputs;
+            public TestItemDataAccess(Dictionary<int, object?> inputs) => _inputs = inputs;
+            public void IncrementIteration() { }
+            public void DisableGapLogic() { }
+            public void DisableGapLogic(int paramIndex) { }
+            public void AbortComponentSolution() { }
+            public GH_Path ParameterTargetPath(int paramIndex) => new(0);
+            public int ParameterTargetIndex(int paramIndex) => 0;
+            public int Iteration => 0;
+            public bool GetData<T>(int index, ref T destination)
+            {
+                if (_inputs.TryGetValue(index, out var val) && val is T typed)
+                {
+                    destination = typed;
+                    return true;
+                }
+                return false;
+            }
+            public bool GetData<T>(string name, ref T destination) => false;
+            public bool GetDataList<T>(int index, List<T> list) => false;
+            public bool GetDataList<T>(string name, List<T> list) => false;
+            public bool GetDataTree<T>(int index, out GH_Structure<T> tree) where T : IGH_Goo { tree = new GH_Structure<T>(); return false; }
+            public bool GetDataTree<T>(string name, out GH_Structure<T> tree) where T : IGH_Goo { tree = new GH_Structure<T>(); return false; }
+            public bool SetData(int paramIndex, object? data) => true;
+            public bool SetData(int paramIndex, object? data, int itemIndexOverride) => true;
+            public bool SetData(string paramName, object? data) => true;
+            public bool SetDataList(int paramIndex, System.Collections.IEnumerable data) => true;
+            public bool SetDataList(int paramIndex, System.Collections.IEnumerable data, int listIndexOverride) => true;
+            public bool SetDataList(string paramName, System.Collections.IEnumerable data) => true;
+            public bool SetDataTree(int paramIndex, Grasshopper.Kernel.Data.IGH_DataTree tree) => true;
+            public bool SetDataTree(int paramIndex, IGH_Structure tree) => true;
+            public bool BlitData<Q>(int paramIndex, GH_Structure<Q> tree, bool overwrite) where Q : IGH_Goo => true;
+            public int Util_CountNullRefs<T>(List<T> L) => 0;
+            public int Util_CountNonNullRefs<T>(List<T> L) => L.Count;
+            public int Util_FirstNonNullItem<T>(List<T> L) => 0;
+            public bool Util_EnsureNonNullCount<T>(List<T> L, int N) => true;
+            public List<T> Util_RemoveNullRefs<T>(List<T> L) => L;
         }
     }
 }

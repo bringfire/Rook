@@ -20,6 +20,7 @@ namespace Rook.GhMedia.Execution
         bool SupportsRunAndFreeze => true;
         bool IsDisposed => false;
         bool HasValidationError => false;
+        bool HasValidationErrorForOutputs(IReadOnlySet<string>? requiredOutputKeys) => HasValidationError;
         bool HasStaleOrUncachedWork { get; }
         int PendingUncachedItemCount { get; }
         decimal? EstimatedPendingCostUsd { get; }
@@ -313,7 +314,7 @@ namespace Rook.GhMedia.Execution
             {
                 if (!requiredKeysByNode.TryGetValue(node.NodeId, out var requiredOutputs))
                     continue;
-                if (node.HasValidationError)
+                if (node.HasValidationErrorForOutputs(requiredOutputs))
                     throw new InvalidOperationException($"Upstream node '{node.DisplayName}' has a validation error.");
                 if (!node.HasStaleOrUncachedWork)
                     continue;

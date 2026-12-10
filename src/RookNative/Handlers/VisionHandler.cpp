@@ -826,6 +826,15 @@ void PreserveSourceVisibilityContext(CRhinoViewport& captureViewport, ON_UUID so
         captureViewport.m_v.m_vp.ChangeViewportId(sourceViewportId);
 }
 
+struct ScopedDetachedViewportId
+{
+    CRhinoViewport& vp;
+    ~ScopedDetachedViewportId()
+    {
+        vp.m_v.m_vp.ChangeViewportId(ON_nil_uuid);
+    }
+};
+
 bool ResolveDetachedHostContext(
     CRhinoDoc* pDoc,
     const std::string& viewIdStr,
@@ -1088,6 +1097,8 @@ bool TryPopulateNativeZBufferDepth(
 
             const ON_UUID visibilityViewportId = ResolveVisibilityViewportId(pSourceVp, pHostVp);
             PreserveSourceVisibilityContext(captureViewport, visibilityViewportId);
+            // Armed before pipeline allocation so any early return clears the borrowed viewport UUID before ~CRhinoViewport.
+            ScopedDetachedViewportId visibilityIdGuard{ captureViewport };
 
             captureViewport.m_v.m_bLockedProjection = false;
             captureViewport.m_v.m_vp.UnlockCamera();
@@ -1100,7 +1111,6 @@ bool TryPopulateNativeZBufferDepth(
                 ~ScopedDetachedPipeline()
                 {
                     vp.AttachPipeline(nullptr);
-                    vp.m_v.m_vp.ChangeViewportId(ON_nil_uuid);
                 }
             };
 
@@ -1787,6 +1797,8 @@ extern "C" __declspec(dllexport) int RookNative_CaptureDetachedRgb(
     if (!captureViewport.ParentView())
         return -1;
     Rook::Handlers::PreserveSourceVisibilityContext(captureViewport, visibilityViewportId);
+    // Armed before display-attribute lookup and pipeline allocation so any early return clears the borrowed UUID.
+    Rook::Handlers::ScopedDetachedViewportId visibilityIdGuard{ captureViewport };
 
     captureViewport.m_v.m_bLockedProjection = false;
     captureViewport.m_v.m_vp.UnlockCamera();
@@ -1818,7 +1830,6 @@ extern "C" __declspec(dllexport) int RookNative_CaptureDetachedRgb(
         ~ScopedDetachedRgbPipeline()
         {
             vp.AttachPipeline(nullptr);
-            vp.m_v.m_vp.ChangeViewportId(ON_nil_uuid);
         }
     };
 

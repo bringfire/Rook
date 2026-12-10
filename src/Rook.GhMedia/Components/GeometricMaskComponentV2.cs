@@ -279,7 +279,7 @@ namespace Rook.GhMedia.Components
             DA.GetData(8, ref invert);
             DA.GetData(9, ref run);
             DA.GetData(10, ref freezeInput);
-            DA.GetData(11, ref camGoo);
+            bool hasCamData = DA.GetData(11, ref camGoo);
 
             SetFrozenFromPin(freezeInput);
             RecordRunPinInSolve(run);
@@ -305,7 +305,22 @@ namespace Rook.GhMedia.Components
             width = Math.Clamp(width, 100, 4000);
             height = Math.Clamp(height, 100, 4000);
             viewName = string.IsNullOrWhiteSpace(viewName) ? null : viewName!.Trim();
-            var camera = camGoo?.Value;
+            var camera = hasCamData ? camGoo?.Value : null;
+            if (Params.Input[11].SourceCount > 0 && camera == null)
+            {
+                if (_slotHandles.TryRemove(slotIndex, out var oldHandle))
+                    oldHandle.CancelAndDispose();
+                _positionalTokens.Add(null);
+                HasValidationError = true;
+                SetNodeError(null, "Missing Camera");
+                AddRuntimeMessage(
+                    GH_RuntimeMessageLevel.Error,
+                    "Camera wire is connected but produced no valid CameraToken. Refusing to fall back to active viewport optics.");
+                DA.SetData(0, null);
+                DA.SetData(1, string.Empty);
+                DA.SetData(2, "Missing Camera");
+                return;
+            }
 
             ProjectedMaskGeometry projected;
             try

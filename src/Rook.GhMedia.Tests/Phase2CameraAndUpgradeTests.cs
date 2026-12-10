@@ -218,7 +218,7 @@ namespace Rook.GhMedia.Tests
             Assert.True(legacyBaseOnly.Read(baseOnlyChunk));
             var snapFallback = legacyBaseOnly.GetUpgradeSnapshot();
             Assert.Equal(2, snapFallback.FrozenPairs.Count);
-            Assert.Equal(artFallback, snapFallback.FrozenPairs[0]!.Value.Image.ArtifactId);
+            Assert.Equal(artFallback, snapFallback.FrozenPairs[0]!.Value.Image!.ArtifactId);
             Assert.Null(snapFallback.FrozenPairs[1]);
 
             // Verify ViewportCaptureComponentV2 & GeometricMaskComponentV2 pin counts (9/5 and 12/3),
@@ -237,7 +237,7 @@ namespace Rook.GhMedia.Tests
             v2View.ApplyUpgradedState(
                 captureRevision: 42L,
                 isFrozenButton: true,
-                legacyFrozenPairs: new (MediaToken Image, MediaToken? Depth)?[]
+                legacyFrozenPairs: new (MediaToken? Image, MediaToken? Depth)?[]
                 {
                     (new MediaToken(MediaKind.Image, "h0", art0), null),
                     null,
@@ -928,6 +928,50 @@ namespace Rook.GhMedia.Tests
 
                 Assert.Equal(0, client.ViewportCaptureCalls);
                 Assert.Equal(1, client.DepthCaptureCalls);
+
+                // Re-solve V1 so cached depth token populates frozen pair despite unmaterialized Image, then Freeze.
+                var daAfter = new FakeDataAccess(0, new Dictionary<int, object?>
+                {
+                    [2] = 256,
+                    [3] = 256,
+                    [4] = true,
+                    [5] = false,
+                    [6] = false,
+                });
+                v1.RunTestSolvePass(new[] { daAfter });
+
+                var daFrozen = new FakeDataAccess(0, new Dictionary<int, object?>
+                {
+                    [2] = 256,
+                    [3] = 256,
+                    [4] = true,
+                    [5] = false,
+                    [6] = true, // Freeze = true
+                });
+                v1.RunTestSolvePass(new[] { daFrozen });
+
+                Assert.Null(daFrozen.Outputs[0]);
+                var replayedDepth = Assert.IsType<ImageTokenGoo>(daFrozen.Outputs[1]).Value;
+                Assert.NotNull(replayedDepth);
+                Assert.True(replayedDepth!.IsMaterialized);
+                Assert.Equal("Frozen", daFrozen.Outputs[3]);
+
+                // Upgrade V1 -> V2 must preserve depth-only frozen slot too.
+                var upgraded = ViewportCaptureUpgrader.UpgradeCore(v1);
+                var daV2Frozen = new FakeDataAccess(0, new Dictionary<int, object?>
+                {
+                    [2] = 256,
+                    [3] = 256,
+                    [4] = true,
+                    [5] = false,
+                    [6] = true,
+                });
+                upgraded.RunTestSolvePass(new[] { daV2Frozen });
+                Assert.Null(daV2Frozen.Outputs[0]);
+                var v2Depth = Assert.IsType<ImageTokenGoo>(daV2Frozen.Outputs[1]).Value;
+                Assert.NotNull(v2Depth);
+                Assert.Equal(replayedDepth.ArtifactId, v2Depth!.ArtifactId);
+                Assert.Equal("Frozen", daV2Frozen.Outputs[3]);
             }
             finally
             {
@@ -936,25 +980,136 @@ namespace Rook.GhMedia.Tests
             }
         }
 
+        [Fact]
+        public async Task ViewportCaptureV2_DirectRunAfterViewportSwitch_RefreshesTargetViewportAndHitsCacheOnResolve()
+        {
+            var cachePath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"rook_v2_switch_{Guid.NewGuid():N}.json");
+            var dummyPng = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"rook_v2_switch_{Guid.NewGuid():N}.png");
+            try
+            {
+                System.IO.File.WriteAllBytes(dummyPng, new byte[] { 137, 80, 78, 71 });
+                var store = new RecipeCacheStore(cachePath);
+                var client = new DepthArcticFallbackStubClient(dummyPng);
+                (string DocKey, uint? DocSerial, string? ViewId, string? HostDisplayMode) activeSnapshot =
+                    ("doc:1", 1u, "vp-detail-A", "Shaded");
+
+                var comp = new ViewportCaptureComponentV2
+                {
+                    TestCacheStoreOverride = store,
+                    TestMediaClientOverride = client,
+                    TestUiDispatcherOverride = a => a(),
+                    TestActiveDocAndViewSnapshotOverride = () => activeSnapshot,
+                };
+                comp.CreateAttributes();
+
+                FakeDataAccess SolveOnce()
+                {
+                    var da = new FakeDataAccess(0, new Dictionary<int, object?>
+                    {
+                        [2] = 256,
+                        [3] = 256,
+                        [4] = false,
+                        [5] = false,
+                        [6] = false,
+                    });
+                    comp.RunTestSolvePass(new[] { da });
+                    return da;
+                }
+
+                // Initial solve with Detail A active, then switch to Detail B without a new GH solve.
+                SolveOnce();
+                activeSnapshot = ("doc:1", 1u, "vp-detail-B", "Rendered");
+
+                comp.TriggerDirectRunRefreshForTest();
+                var plan = comp.CaptureScopedExecutionPlan(null);
+                Assert.Equal(1, plan.UncachedItems);
+                await plan.ExecuteSnapshotAsync(CancellationToken.None);
+
+                Assert.NotNull(client.LastViewportRequest);
+                Assert.Equal("vp-detail-B", client.LastViewportRequest!.ViewId);
+                Assert.Equal("Rendered", client.LastViewportRequest.DisplayMode);
+
+                // Subsequent solve with Detail B active must hit cache immediately.
+                var daAfter = SolveOnce();
+                Assert.False(comp.HasStaleOrUncachedWork);
+                Assert.Equal("Captured", daAfter.Outputs[3]);
+            }
+            finally
+            {
+                try { System.IO.File.Delete(cachePath); } catch { }
+                try { System.IO.File.Delete(dummyPng); } catch { }
+            }
+        }
+
+        [Fact]
+        public void ConnectedEmptyCameraWire_RefusesViewportFallback_InRookViewV2AndRookMaskV2()
+        {
+            var camSource = new CameraTokenParam();
+            camSource.CreateAttributes();
+
+            var viewV2 = new ViewportCaptureComponentV2 { TestUiDispatcherOverride = a => a() };
+            viewV2.CreateAttributes();
+            viewV2.Params.Input[7].AddSource(camSource);
+
+            var viewDa = new FakeDataAccess(0, new Dictionary<int, object?>
+            {
+                [2] = 256,
+                [3] = 256,
+                [4] = false,
+                [5] = false,
+                [6] = false,
+            });
+            viewV2.RunTestSolvePass(new[] { viewDa });
+            Assert.True(viewV2.HasValidationError);
+            Assert.Empty(viewV2.PendingOutputRecipeHashes);
+            Assert.Null(viewDa.Outputs[0]);
+            Assert.Equal("Missing Camera", viewDa.Outputs[3]);
+
+            var maskV2 = new GeometricMaskComponentV2 { TestUiDispatcherOverride = a => a() };
+            maskV2.CreateAttributes();
+            maskV2.Params.Input[11].AddSource(camSource);
+
+            var maskDa = new FakeDataAccess(0, new Dictionary<int, object?>
+            {
+                [4] = 256,
+                [5] = 256,
+                [6] = 0,
+                [7] = 0,
+                [8] = false,
+                [9] = false,
+                [10] = false,
+            });
+            maskV2.RunTestSolvePass(new[] { maskDa });
+            Assert.True(maskV2.HasValidationError);
+            Assert.Empty(maskV2.PendingOutputRecipeHashes);
+            Assert.Null(maskDa.Outputs[0]);
+            Assert.Equal("Missing Camera", maskDa.Outputs[2]);
+        }
+
         private sealed class DepthArcticFallbackStubClient : Client.IRookMediaClient
         {
             private readonly string _pngPath;
             public bool LastRequireZBuffer { get; private set; }
             public int ViewportCaptureCalls { get; private set; }
             public int DepthCaptureCalls { get; private set; }
+            public Client.ViewportCaptureRequestDto? LastViewportRequest { get; private set; }
 
             public DepthArcticFallbackStubClient(string pngPath) => _pngPath = pngPath;
 
             public Task<Client.ArtifactEnvelopeDto> CaptureViewportAsync(Client.ViewportCaptureRequestDto request, CancellationToken ct = default)
             {
                 ViewportCaptureCalls++;
+                LastViewportRequest = request;
                 return Task.FromResult(new Client.ArtifactEnvelopeDto(
                     Guid.NewGuid(),
                     "viewport_capture",
                     _pngPath,
                     new Dictionary<string, string>(StringComparer.Ordinal) { ["image"] = _pngPath },
                     Array.Empty<Guid>(),
-                    new Dictionary<string, string?>()));
+                    new Dictionary<string, string?>
+                    {
+                        ["resolved_display_mode"] = request.DisplayMode ?? "Shaded",
+                    }));
             }
 
             public Task<Client.ArtifactEnvelopeDto> CaptureDepthAsync(Client.DepthCaptureRequestDto request, CancellationToken ct = default)

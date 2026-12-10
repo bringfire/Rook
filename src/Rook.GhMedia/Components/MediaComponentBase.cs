@@ -83,6 +83,28 @@ namespace Rook.GhMedia.Components
         public bool IsFrozen => _isFrozenByButton || _isFrozenByPin;
         public bool IsDisposed => _disposed;
         public virtual bool HasValidationError { get; protected set; }
+
+        public virtual bool HasValidationErrorForOutputs(IReadOnlySet<string>? requiredOutputKeys)
+        {
+            if (!HasValidationError)
+                return false;
+            if (requiredOutputKeys == null)
+                return true;
+            if (requiredOutputKeys.Count == 0)
+                return false;
+
+            var pending = PendingOutputRecipeHashes;
+            if (pending.Count == 0)
+                return true;
+
+            var pendingSet = pending as HashSet<string> ?? new HashSet<string>(pending, StringComparer.Ordinal);
+            foreach (var key in requiredOutputKeys)
+            {
+                if (!pendingSet.Contains(key))
+                    return true;
+            }
+            return false;
+        }
         public virtual bool HasStaleOrUncachedWork { get; protected set; }
         public virtual int PendingUncachedItemCount { get; protected set; }
         public virtual decimal? EstimatedPendingCostUsd => RuntimeState.EstimatedCostUsd;
