@@ -504,9 +504,9 @@ def test_scope_bound_gateway_retains_canonical_targeting_transformations(
     monkeypatch.setattr(
         server.targeting,
         "resolve_tool_route",
-        lambda *_args, **_kwargs: SimpleNamespace(
+        lambda *_args, **_kwargs: server.targeting.ToolRoute(
             success=True,
-            target=SimpleNamespace(port=9950, process_id=7101),
+            target=server.targeting.InstanceRef(port=9950, process_id=7101),
             document_serial_number=42,
         ),
     )
