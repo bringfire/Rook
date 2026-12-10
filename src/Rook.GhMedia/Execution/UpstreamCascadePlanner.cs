@@ -219,9 +219,6 @@ namespace Rook.GhMedia.Execution
                     return;
                 }
 
-                if (node.HasValidationError)
-                    throw new InvalidOperationException($"Upstream node '{node.DisplayName}' has a validation error.");
-
                 if (!visiting.Add(node.NodeId))
                     throw new InvalidOperationException($"Cycle detected in Rook media graph at '{node.DisplayName}'.");
 
@@ -316,6 +313,8 @@ namespace Rook.GhMedia.Execution
             {
                 if (!requiredKeysByNode.TryGetValue(node.NodeId, out var requiredOutputs))
                     continue;
+                if (node.HasValidationError)
+                    throw new InvalidOperationException($"Upstream node '{node.DisplayName}' has a validation error.");
                 if (!node.HasStaleOrUncachedWork)
                     continue;
 

@@ -1844,5 +1844,187 @@ namespace Rook.GhMedia.Tests
             Assert.Equal(MediaNodePhase.Error, tallSheet.RuntimeState.Phase);
             Assert.False(string.IsNullOrWhiteSpace(tallSheet.LastErrorMessage));
         }
+
+        [Fact]
+        public async Task CompositeAndContactSheet_SwitchingSlotToCachedRecipeBeforePreviewFails_DoesNotMarkCachedSolveErrored()
+        {
+            var cache = new RecipeCacheStore(Path.Combine(_tempDir, "race-cache.json"));
+            var outDir = Path.Combine(_tempDir, "race-out");
+            Directory.CreateDirectory(outDir);
+
+            var cachedPath = Path.Combine(_tempDir, "race_cached.png");
+            var ovPath = Path.Combine(_tempDir, "race_ov.png");
+            CreateSolidPng(cachedPath, 8, 8, Color.White);
+            CreateSolidPng(ovPath, 8, 8, Color.Black);
+
+            var slowFailId = Guid.NewGuid();
+            var cachedId = Guid.NewGuid();
+            var ovId = Guid.NewGuid();
+            var failStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseFail = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            var client = new DeferredFailArtifactClient(
+                new Dictionary<Guid, string> { [cachedId] = cachedPath, [ovId] = ovPath },
+                slowFailId,
+                failStarted,
+                releaseFail);
+
+            var tokSlowBad = new MediaToken(MediaKind.Image, "race-bad", ArtifactId: slowFailId, Role: "image");
+            var tokGood = new MediaToken(MediaKind.Image, "race-good", ArtifactId: cachedId, Role: "image", FilePath: cachedPath);
+            var tokOv = new MediaToken(MediaKind.Image, "race-ov", ArtifactId: ovId, Role: "image", FilePath: ovPath);
+
+            // 1) CompositeComponent: pre-cache Good+Ov+Normal, start slow failing preview on slot 0, switch slot 0 to cached before failure lands.
+            var compCachedSig = RecipeHasher.ComputeParentSignature(new (Guid?, string?)[] { (cachedId, "image"), (ovId, "image"), (null, "null") });
+            var compGoodRecipe = RecipeHasher.Compute("composite", new Dictionary<string, object?>
+            {
+                ["blend_mode"] = "Normal",
+                ["opacity"] = 1.0,
+                ["fit_mode"] = "Cover",
+            }, new MediaToken?[] { tokGood, tokOv, null });
+            var compGoodKey = RecipeHasher.ComputeMaterializedCacheKey(compGoodRecipe, compCachedSig);
+            cache.Put(compGoodKey, new MediaToken(MediaKind.Image, compGoodRecipe, ArtifactId: cachedId, Role: "image", FilePath: cachedPath), compCachedSig);
+
+            var comp = new CompositeComponent { TestCacheStoreOverride = cache, TestMediaClientOverride = client, TestUiDispatcherOverride = a => a() };
+            comp.CreateAttributes();
+            comp.RunTestSolvePass(new[]
+            {
+                new ListDataAccess(new Dictionary<int, object?>
+                {
+                    [0] = new ImageTokenGoo(tokSlowBad),
+                    [1] = new ImageTokenGoo(tokOv),
+                    [3] = "Normal",
+                    [4] = 1.0,
+                    [5] = "Cover",
+                    [6] = false,
+                    [7] = false,
+                })
+            });
+            Assert.True(await failStarted.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+
+            // Switch slot 0 to the cached recipe BEFORE releasing the slow failure.
+            comp.RunTestSolvePass(new[]
+            {
+                new ListDataAccess(new Dictionary<int, object?>
+                {
+                    [0] = new ImageTokenGoo(tokGood),
+                    [1] = new ImageTokenGoo(tokOv),
+                    [3] = "Normal",
+                    [4] = 1.0,
+                    [5] = "Cover",
+                    [6] = false,
+                    [7] = false,
+                })
+            });
+
+            // 2) ContactSheetComponent: repeat same scenario cleanly.
+            var sheetFailStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var sheetClient = new DeferredFailArtifactClient(
+                new Dictionary<Guid, string> { [cachedId] = cachedPath },
+                slowFailId,
+                sheetFailStarted,
+                releaseFail);
+
+            var sheetCachedSig = RecipeHasher.ComputeParentSignature(new (Guid?, string?)[] { (cachedId, "image") });
+            var sheetGoodRecipe = RecipeHasher.Compute("contact_sheet", new Dictionary<string, object?>
+            {
+                ["columns"] = 1,
+                ["padding"] = 0,
+                ["cell_width"] = 64,
+                ["labels"] = new string?[] { null },
+            }, new MediaToken?[] { tokGood });
+            var sheetGoodKey = RecipeHasher.ComputeMaterializedCacheKey(sheetGoodRecipe, sheetCachedSig);
+            cache.Put(sheetGoodKey, new MediaToken(MediaKind.Image, sheetGoodRecipe, ArtifactId: cachedId, Role: "image", FilePath: cachedPath), sheetCachedSig);
+
+            var sheet = new ContactSheetComponent { TestCacheStoreOverride = cache, TestMediaClientOverride = sheetClient, TestUiDispatcherOverride = a => a() };
+            sheet.CreateAttributes();
+            sheet.RunTestSolvePass(new[]
+            {
+                new ListDataAccess(new Dictionary<int, object?>
+                {
+                    [0] = new[] { new ImageTokenGoo(tokSlowBad) },
+                    [1] = 1,
+                    [3] = 0,
+                    [4] = 64,
+                    [5] = false,
+                    [6] = false,
+                })
+            });
+            Assert.True(await sheetFailStarted.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+
+            sheet.RunTestSolvePass(new[]
+            {
+                new ListDataAccess(new Dictionary<int, object?>
+                {
+                    [0] = new[] { new ImageTokenGoo(tokGood) },
+                    [1] = 1,
+                    [3] = 0,
+                    [4] = 64,
+                    [5] = false,
+                    [6] = false,
+                })
+            });
+
+            releaseFail.TrySetResult(true);
+            await Task.Delay(50);
+
+            Assert.Equal(MediaNodePhase.Cached, comp.RuntimeState.Phase);
+            Assert.Null(comp.LastErrorMessage);
+            Assert.Equal(MediaNodePhase.Cached, sheet.RuntimeState.Phase);
+            Assert.Null(sheet.LastErrorMessage);
+        }
+
+        private sealed class DeferredFailArtifactClient : IRookMediaClient
+        {
+            private readonly Dictionary<Guid, string> _paths;
+            private readonly Guid _failId;
+            private readonly TaskCompletionSource<bool> _started;
+            private readonly TaskCompletionSource<bool> _release;
+
+            public DeferredFailArtifactClient(
+                Dictionary<Guid, string> paths,
+                Guid failId,
+                TaskCompletionSource<bool> started,
+                TaskCompletionSource<bool> release)
+            {
+                _paths = paths;
+                _failId = failId;
+                _started = started;
+                _release = release;
+            }
+
+            public async Task<ArtifactEnvelopeDto> GetArtifactAsync(Guid artifactId, CancellationToken ct = default)
+            {
+                if (artifactId == _failId)
+                {
+                    _started.TrySetResult(true);
+                    await _release.Task.ConfigureAwait(false);
+                    throw new InvalidOperationException("deferred preview failure");
+                }
+                return new ArtifactEnvelopeDto(
+                    artifactId,
+                    "imported_image",
+                    _paths[artifactId],
+                    new Dictionary<string, string>(StringComparer.Ordinal) { ["image"] = _paths[artifactId] },
+                    Array.Empty<Guid>(),
+                    new Dictionary<string, string?>());
+            }
+
+            public Task<ArtifactEnvelopeDto> CaptureViewportAsync(ViewportCaptureRequestDto request, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<ArtifactEnvelopeDto> CaptureDepthAsync(DepthCaptureRequestDto request, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<ArtifactEnvelopeDto> ImportImageArtifactAsync(byte[] imageBytes, string kind = "mask", string role = "image", IReadOnlyList<Guid>? parentIds = null, IReadOnlyDictionary<string, object?>? metadata = null, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<ArtifactEnvelopeDto> ImportImageFromPathAsync(string filePath, string kind = "imported_image", IReadOnlyDictionary<string, object?>? metadata = null, string? expectedSha256 = null, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<IReadOnlyList<string>> ListImageModelsAsync(CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<MediaEstimateDto> EstimateImageAsync(ImageEstimateRequestDto request, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<JobSubmitDto> StartImageJobAsync(ImageJobStartRequestDto request, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<JobStatusDto> GetImageJobStatusAsync(Guid jobId, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<JobResultDto> GetImageJobResultAsync(Guid jobId, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task CancelImageJobAsync(Guid jobId, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<IReadOnlyList<string>> ListVideoModelsAsync(CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<MediaEstimateDto> EstimateVideoAsync(VideoEstimateRequestDto request, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<JobSubmitDto> StartVideoJobAsync(VideoJobStartRequestDto request, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<JobStatusDto> GetVideoJobStatusAsync(Guid jobId, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<JobResultDto> GetVideoJobResultAsync(Guid jobId, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task CancelVideoJobAsync(Guid jobId, CancellationToken ct = default) => throw new NotImplementedException();
+        }
     }
 }

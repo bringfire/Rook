@@ -141,7 +141,8 @@ namespace Rook.GhMedia.Components
                 _captureRevision = Math.Max(_captureRevision + 1, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
                 _forceDirectRecapture = true;
                 HasStaleOrUncachedWork = true;
-                PendingUncachedItemCount = Math.Max(1, _allSpecs.Count);
+                PendingUncachedItemCount = Math.Max(1, _allSpecs.Sum(s =>
+                    1 + (s.IncludeDepth && s.DepthHash != null ? 1 : 0)));
             }
         }
 
@@ -335,26 +336,37 @@ namespace Rook.GhMedia.Components
             var docKey = GetDocumentScopeKey();
             var docSerial = _capturedDocSerial;
             var rev = _captureRevision;
-            var selected = requiredOutputKeys == null
-                ? _allSpecs.ToList()
-                : _allSpecs.Where(s =>
-                    requiredOutputKeys.Contains(s.ImageHash)
-                    || (s.IncludeDepth && s.DepthHash != null && requiredOutputKeys.Contains(s.DepthHash))).ToList();
-            int count = selected.Sum(s =>
+            var selected = new List<PendingCaptureSpec>(_allSpecs.Count);
+            int count = 0;
+
+            foreach (var s in _allSpecs)
             {
                 bool wantImg = (requiredOutputKeys == null || requiredOutputKeys.Contains(s.ImageHash))
                     && (forceRecapture || s.NeedsImageCapture);
                 bool wantDepth = s.IncludeDepth && s.DepthHash != null
                     && (requiredOutputKeys == null || requiredOutputKeys.Contains(s.DepthHash))
                     && (forceRecapture || s.NeedsDepthCapture);
-                return (wantImg ? 1 : 0) + (wantDepth ? 1 : 0);
-            });
+                if (!wantImg && !wantDepth)
+                    continue;
+
+                count += (wantImg ? 1 : 0) + (wantDepth ? 1 : 0);
+                selected.Add(s with
+                {
+                    IncludeDepth = wantDepth,
+                    NeedsImageCapture = wantImg,
+                    NeedsDepthCapture = wantDepth,
+                });
+            }
+
+            if (count == 0)
+                return new NodeExecutionPlan(_ => Task.CompletedTask, 0, 0m, 0, null);
+
             return new NodeExecutionPlan(
                 ct => ExecuteSnapshotAsync(selected, docKey, docSerial, rev, forceRecapture, ct),
                 count,
                 0m,
                 0,
-                selected.Count > 0 ? string.Join("|", selected.Select(s => s.ImageHash + ":" + (s.DepthHash ?? ""))) : null);
+                string.Join("|", selected.Select(s => s.ImageHash + ":" + (s.DepthHash ?? ""))));
         }
 
         public override Task ExecuteNodeAsync(CancellationToken ct)
@@ -405,25 +417,28 @@ namespace Rook.GhMedia.Components
                         : spec.DepthHash)
                     : null;
 
-                await CacheStore.RunCoalescedAsync(imgHash, async () =>
+                if (spec.NeedsImageCapture || forceRecapture)
                 {
-                    if (!forceRecapture && CacheStore.TryGet(imgHash, out _))
-                        return;
+                    await CacheStore.RunCoalescedAsync(imgHash, async () =>
+                    {
+                        if (!forceRecapture && CacheStore.TryGet(imgHash, out _))
+                            return;
 
-                    var viewportEnv = await MediaClient.CaptureViewportAsync(
-                        new ViewportCaptureRequestDto(spec.ViewName, spec.DisplayMode, spec.Width, spec.Height, DocumentSerialNumber: docSerial),
-                        ct).ConfigureAwait(false);
+                        var viewportEnv = await MediaClient.CaptureViewportAsync(
+                            new ViewportCaptureRequestDto(spec.ViewName, spec.DisplayMode, spec.Width, spec.Height, DocumentSerialNumber: docSerial),
+                            ct).ConfigureAwait(false);
 
-                    var imgToken = MediaToken.FromArtifactEnvelope(
-                        viewportEnv,
-                        MediaKind.Image,
-                        imgHash,
-                        primaryRole: "image",
-                        summary: $"Viewport {spec.Width}x{spec.Height}");
-                    CacheStore.Put(imgHash, imgToken);
-                }).ConfigureAwait(false);
+                        var imgToken = MediaToken.FromArtifactEnvelope(
+                            viewportEnv,
+                            MediaKind.Image,
+                            imgHash,
+                            primaryRole: "image",
+                            summary: $"Viewport {spec.Width}x{spec.Height}");
+                        CacheStore.Put(imgHash, imgToken);
+                    }).ConfigureAwait(false);
+                }
 
-                if (spec.IncludeDepth && depthHash != null)
+                if (spec.IncludeDepth && depthHash != null && (spec.NeedsDepthCapture || forceRecapture))
                 {
                     await CacheStore.RunCoalescedAsync(depthHash, async () =>
                     {

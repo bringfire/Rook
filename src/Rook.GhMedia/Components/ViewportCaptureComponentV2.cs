@@ -892,10 +892,10 @@ namespace Rook.GhMedia.Components
             string? viewName,
             string? viewId)
         {
-            if (camera != null)
-                return $"cam:{expectedAppliedCameraHash}";
-
             var vpSuffix = string.IsNullOrWhiteSpace(viewId) ? "<active>" : viewId!.Trim();
+            if (camera != null)
+                return $"cam:{expectedAppliedCameraHash}|vp:{vpSuffix}";
+
             if (!string.IsNullOrWhiteSpace(viewName))
                 return $"view:{viewName!.Trim()}|vp:{vpSuffix}";
 

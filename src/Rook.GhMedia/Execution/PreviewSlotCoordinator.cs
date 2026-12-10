@@ -101,6 +101,12 @@ namespace Rook.GhMedia.Execution
             }, CancellationToken.None);
         }
 
+        public void CancelSlot(int slotIndex)
+        {
+            if (_slots.TryRemove(slotIndex, out var slot))
+                slot.CancelAndDispose();
+        }
+
         public void PruneTrailingSlots(int activeSlotCount)
         {
             foreach (var key in _slots.Keys.ToArray())

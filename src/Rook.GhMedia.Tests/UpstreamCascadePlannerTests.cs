@@ -36,7 +36,9 @@ namespace Rook.GhMedia.Tests
             public bool CompletedNotified { get; private set; }
             public int AttachedHandleCount => _attachedHandles.Count;
 
+            public IReadOnlyCollection<string>? ConsumedHashes { get; set; }
             public IReadOnlyCollection<string> PendingOutputRecipeHashes => PendingHashes;
+            public IReadOnlyCollection<string>? GetConsumedUpstreamRecipeHashes(IReadOnlySet<string>? requiredOutputKeys = null) => ConsumedHashes;
             public string? CaptureFailureSignature() => CurrentFailureSignature;
             public IReadOnlyList<IRookExecutableNode> GetUpstreamDependencies() => Upstream;
             public Guid? GetActiveJobIdSnapshot() => SimulatedActiveJobId;
@@ -534,6 +536,44 @@ namespace Rook.GhMedia.Tests
                 try { System.IO.File.Delete(tmpB); } catch { }
                 try { System.IO.File.Delete(tmpCache); } catch { }
             }
+        }
+
+        [Fact]
+        public void BuildPlan_UnusedBranchWithValidationError_DoesNotBlockValidCascade()
+        {
+            var validBranch = new FakeExecutableNode
+            {
+                DisplayName = "valid-branch",
+                PendingHashes = { "key-valid" },
+            };
+            var brokenBranch = new FakeExecutableNode
+            {
+                DisplayName = "broken-branch",
+                HasValidationError = true,
+                PendingHashes = { "key-broken" },
+            };
+
+            var targetConsumingValidOnly = new FakeExecutableNode
+            {
+                DisplayName = "target-valid-only",
+                Upstream = { validBranch, brokenBranch },
+                ConsumedHashes = new[] { "key-valid" },
+            };
+
+            var plan = UpstreamCascadePlanner.BuildPlan(targetConsumingValidOnly);
+            Assert.Equal(2, plan.ExecutionOrder.Count);
+            Assert.Contains(validBranch, plan.ExecutionOrder);
+            Assert.DoesNotContain(brokenBranch, plan.ExecutionOrder);
+
+            var targetConsumingBroken = new FakeExecutableNode
+            {
+                DisplayName = "target-broken",
+                Upstream = { validBranch, brokenBranch },
+                ConsumedHashes = new[] { "key-broken" },
+            };
+
+            Assert.Throws<InvalidOperationException>(() =>
+                UpstreamCascadePlanner.BuildPlan(targetConsumingBroken));
         }
     }
 }

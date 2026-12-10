@@ -156,6 +156,7 @@ namespace Rook.GhMedia.Components
 
             if (IsFrozen && FrozenTokens.Count > 0)
             {
+                InvalidatePreviewSlot(slotIndex);
                 var idx = _frozenReplayIndex++;
                 var replay = idx < FrozenTokens.Count ? FrozenTokens[idx] : null;
                 if (replay == null)
@@ -184,6 +185,7 @@ namespace Rook.GhMedia.Components
             }
             catch (Exception ex)
             {
+                InvalidatePreviewSlot(slotIndex);
                 _positionalTokens.Add(null);
                 HasValidationError = true;
                 SetNodeError(null, ShortError(ex.Message));
@@ -212,6 +214,7 @@ namespace Rook.GhMedia.Components
                 && TryGetValidatedCachedEntry(recipeHash, materializedCacheKey, parentSig, allowLegacyUnparentedHit: false, out var cached)
                 && cached != null)
             {
+                InvalidatePreviewSlot(slotIndex);
                 var hitToken = cached.Token with { RecipeHash = recipeHash, ExpectedCacheKey = null };
                 _solvedTokens.Add(hitToken);
                 _positionalTokens.Add(hitToken);
@@ -249,12 +252,17 @@ namespace Rook.GhMedia.Components
             string statusOut = "Preview (click Run to import)";
             if (_failedPreviewKeys.TryGetValue(materializedCacheKey, out var priorPreviewError))
             {
+                _previewCoordinator.CancelSlot(slotIndex);
                 AddRuntimeMessage(GH_RuntimeMessageLevel.Error, priorPreviewError);
                 statusOut = ShortError(priorPreviewError);
             }
             else if (existingPreview == null && inputsHaveArtifactOrFile)
             {
                 ScheduleOffThreadPreview(slotIndex, spec, previewPath);
+            }
+            else
+            {
+                _previewCoordinator.CancelSlot(slotIndex);
             }
 
             DA.SetData(0, new ImageTokenGoo(planned));
@@ -357,6 +365,13 @@ namespace Rook.GhMedia.Components
 
         public override Task ExecuteNodeAsync(CancellationToken ct)
             => CaptureExecutionSnapshot()(ct);
+
+        private void InvalidatePreviewSlot(int slotIndex)
+        {
+            _activePreviewSlotKeys.TryRemove(slotIndex, out _);
+            _previewTasksBySlot.TryRemove(slotIndex, out _);
+            _previewCoordinator.CancelSlot(slotIndex);
+        }
 
         private void ScheduleOffThreadPreview(int slotIndex, PendingCompositeSpec spec, string previewPath)
         {

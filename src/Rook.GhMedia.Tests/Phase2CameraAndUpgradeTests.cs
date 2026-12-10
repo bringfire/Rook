@@ -872,24 +872,94 @@ namespace Rook.GhMedia.Tests
             }
         }
 
+        [Fact]
+        public void ViewportCaptureV2_BuildViewScopeKey_CameraOverrideIncludesViewportId()
+        {
+            var cam = CameraToken.Create(
+                CameraProjection.Perspective,
+                new Vec3(10, -20, 5),
+                new Vec3(0, 1, 0),
+                new Vec3(0, 0, 1),
+                -0.1, 0.1, -0.1, 0.1, 0.1, 100.0,
+                20.0, 35.0);
+
+            var keyA = ViewportCaptureComponentV2.BuildViewScopeKey(cam, cam.Hash, null, "detail-guid-A");
+            var keyB = ViewportCaptureComponentV2.BuildViewScopeKey(cam, cam.Hash, null, "detail-guid-B");
+            var keyMissing = ViewportCaptureComponentV2.BuildViewScopeKey(cam, cam.Hash, null, null);
+
+            Assert.NotEqual(keyA, keyB);
+            Assert.Contains("detail-guid-A", keyA, StringComparison.Ordinal);
+            Assert.Contains("detail-guid-B", keyB, StringComparison.Ordinal);
+            Assert.Contains("<active>", keyMissing, StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public async Task ViewportCaptureV1_DepthOnlyDemand_SkipsPrimaryRgbCapture()
+        {
+            var cachePath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"rook_v1_depth_{Guid.NewGuid():N}.json");
+            var dummyPng = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"rook_v1_img_{Guid.NewGuid():N}.png");
+            try
+            {
+                System.IO.File.WriteAllBytes(dummyPng, new byte[] { 137, 80, 78, 71 });
+                var store = new RecipeCacheStore(cachePath);
+                var client = new DepthArcticFallbackStubClient(dummyPng);
+                var v1 = new ViewportCaptureComponent
+                {
+                    TestCacheStoreOverride = store,
+                    TestMediaClientOverride = client,
+                    TestUiDispatcherOverride = a => a(),
+                };
+                v1.CreateAttributes();
+
+                var da = new FakeDataAccess(0, new Dictionary<int, object?>
+                {
+                    [2] = 256,
+                    [3] = 256,
+                    [4] = true, // IncludeDepth
+                    [5] = false,
+                    [6] = false,
+                });
+                v1.RunTestSolvePass(new[] { da });
+                var depthToken = Assert.IsType<ImageTokenGoo>(da.Outputs[1]).Value!;
+
+                var scoped = v1.CaptureScopedExecutionPlan(new HashSet<string>(new[] { depthToken.RecipeHash }, StringComparer.Ordinal));
+                Assert.Equal(1, scoped.UncachedItems);
+                await scoped.ExecuteSnapshotAsync(CancellationToken.None);
+
+                Assert.Equal(0, client.ViewportCaptureCalls);
+                Assert.Equal(1, client.DepthCaptureCalls);
+            }
+            finally
+            {
+                try { System.IO.File.Delete(cachePath); } catch { }
+                try { System.IO.File.Delete(dummyPng); } catch { }
+            }
+        }
+
         private sealed class DepthArcticFallbackStubClient : Client.IRookMediaClient
         {
             private readonly string _pngPath;
             public bool LastRequireZBuffer { get; private set; }
+            public int ViewportCaptureCalls { get; private set; }
+            public int DepthCaptureCalls { get; private set; }
 
             public DepthArcticFallbackStubClient(string pngPath) => _pngPath = pngPath;
 
             public Task<Client.ArtifactEnvelopeDto> CaptureViewportAsync(Client.ViewportCaptureRequestDto request, CancellationToken ct = default)
-                => Task.FromResult(new Client.ArtifactEnvelopeDto(
+            {
+                ViewportCaptureCalls++;
+                return Task.FromResult(new Client.ArtifactEnvelopeDto(
                     Guid.NewGuid(),
                     "viewport_capture",
                     _pngPath,
                     new Dictionary<string, string>(StringComparer.Ordinal) { ["image"] = _pngPath },
                     Array.Empty<Guid>(),
                     new Dictionary<string, string?>()));
+            }
 
             public Task<Client.ArtifactEnvelopeDto> CaptureDepthAsync(Client.DepthCaptureRequestDto request, CancellationToken ct = default)
             {
+                DepthCaptureCalls++;
                 LastRequireZBuffer = request.RequireZBuffer;
                 return Task.FromResult(new Client.ArtifactEnvelopeDto(
                     Guid.NewGuid(),
