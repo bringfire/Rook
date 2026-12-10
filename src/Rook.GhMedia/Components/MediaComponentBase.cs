@@ -87,6 +87,7 @@ namespace Rook.GhMedia.Components
         public virtual int PendingUncachedItemCount { get; protected set; }
         public virtual decimal? EstimatedPendingCostUsd => RuntimeState.EstimatedCostUsd;
         public virtual int UnknownCostItemCount => 0;
+        public virtual bool IsPaidGenerationNode => false;
         public virtual IReadOnlyCollection<string> PendingOutputRecipeHashes => Array.Empty<string>();
         protected virtual IReadOnlyCollection<string>? ConsumedUpstreamRecipeHashes => null;
         public string? CaptureFailureSignature() => GetCurrentFailureSignature();

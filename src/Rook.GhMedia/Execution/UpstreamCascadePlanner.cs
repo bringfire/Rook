@@ -17,6 +17,7 @@ namespace Rook.GhMedia.Execution
         int PendingUncachedItemCount { get; }
         decimal? EstimatedPendingCostUsd { get; }
         int UnknownCostItemCount => 0;
+        bool IsPaidGenerationNode => false;
         IReadOnlyCollection<string> PendingOutputRecipeHashes => Array.Empty<string>();
         string? CaptureFailureSignature() => null;
         IReadOnlyList<IRookExecutableNode> GetUpstreamDependencies();
@@ -152,10 +153,13 @@ namespace Rook.GhMedia.Execution
         IReadOnlyList<CascadeStep> Steps,
         int TotalUncachedItems,
         decimal TotalEstimatedCostUsd,
-        int TotalUnknownCostItems)
+        int TotalUnknownCostItems,
+        int TotalPaidUncachedItems = 0)
     {
-        public bool RequiresBatchConfirmation(int threshold = UpstreamCascadePlanner.DefaultBatchGuardThreshold)
-            => TotalUncachedItems > threshold;
+        public bool RequiresBatchConfirmation(
+            int threshold = UpstreamCascadePlanner.DefaultBatchGuardThreshold,
+            int localThreshold = UpstreamCascadePlanner.DefaultLocalBatchGuardThreshold)
+            => TotalPaidUncachedItems > threshold || TotalUncachedItems > localThreshold;
     }
 
     /// <summary>
@@ -166,6 +170,7 @@ namespace Rook.GhMedia.Execution
     public static class UpstreamCascadePlanner
     {
         public const int DefaultBatchGuardThreshold = 4;
+        public const int DefaultLocalBatchGuardThreshold = 20;
 
         public static CascadePlan BuildPlan(IRookExecutableNode target)
         {
@@ -178,6 +183,7 @@ namespace Rook.GhMedia.Execution
                     Array.Empty<CascadeStep>(),
                     0,
                     0m,
+                    0,
                     0);
             }
 
@@ -233,14 +239,17 @@ namespace Rook.GhMedia.Execution
             int totalItems = 0;
             decimal totalCost = 0m;
             int totalUnknown = 0;
+            int totalPaidItems = 0;
             foreach (var step in steps)
             {
                 totalItems += step.UncachedItems;
                 totalCost += step.EstimatedCostUsd;
                 totalUnknown += step.UnknownCostItems;
+                if (step.Node.IsPaidGenerationNode || step.EstimatedCostUsd > 0m || step.UnknownCostItems > 0)
+                    totalPaidItems += step.UncachedItems;
             }
 
-            return new CascadePlan(ordered, steps, totalItems, totalCost, totalUnknown);
+            return new CascadePlan(ordered, steps, totalItems, totalCost, totalUnknown, totalPaidItems);
         }
 
         internal static IReadOnlyList<IRookExecutableNode> FilterDependenciesByConsumedHashes(
@@ -274,13 +283,14 @@ namespace Rook.GhMedia.Execution
             Func<CascadePlan, bool>? confirmBatch,
             int batchGuardThreshold = DefaultBatchGuardThreshold,
             CascadeCancellationHandle? cascadeHandle = null,
-            CancellationToken ct = default)
+            CancellationToken ct = default,
+            int localBatchGuardThreshold = DefaultLocalBatchGuardThreshold)
         {
             if (plan == null) throw new ArgumentNullException(nameof(plan));
             if (plan.Steps.Count == 0)
                 return;
 
-            if (plan.RequiresBatchConfirmation(batchGuardThreshold))
+            if (plan.RequiresBatchConfirmation(batchGuardThreshold, localBatchGuardThreshold))
             {
                 var approved = confirmBatch?.Invoke(plan) ?? false;
                 if (!approved)

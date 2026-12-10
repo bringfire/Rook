@@ -23,6 +23,7 @@ namespace Rook.GhMedia.Tests
             public int PendingUncachedItemCount { get; init; } = 1;
             public decimal? EstimatedPendingCostUsd { get; init; }
             public int UnknownCostItemCount { get; init; }
+            public bool IsPaidGenerationNode { get; init; }
             public List<IRookExecutableNode> Upstream { get; } = new();
             public List<string> PendingHashes { get; } = new();
             public string? CurrentFailureSignature { get; set; }
@@ -138,6 +139,50 @@ namespace Rook.GhMedia.Tests
 
             await Assert.ThrowsAsync<OperationCanceledException>(() =>
                 UpstreamCascadePlanner.ExecutePlanAsync(plan, confirmBatch: _ => false));
+        }
+
+        [Fact]
+        public async Task BatchGuard_AllowsUpTo20FreeLocalItemsWithoutPrompt_AndGuardsPaidOrOver20()
+        {
+            // 5 free local items across 3 nodes (matches multi-pass RookView -> Composite -> ContactSheet): no prompt
+            var localView = new FakeExecutableNode { DisplayName = "view", PendingUncachedItemCount = 3 };
+            var localComp = new FakeExecutableNode { DisplayName = "comp", PendingUncachedItemCount = 1 };
+            localComp.Upstream.Add(localView);
+            var localSheet = new FakeExecutableNode { DisplayName = "sheet", PendingUncachedItemCount = 1 };
+            localSheet.Upstream.Add(localComp);
+
+            var localPlan5 = UpstreamCascadePlanner.BuildPlan(localSheet);
+            Assert.Equal(5, localPlan5.TotalUncachedItems);
+            Assert.Equal(0, localPlan5.TotalPaidUncachedItems);
+            Assert.False(localPlan5.RequiresBatchConfirmation());
+            await UpstreamCascadePlanner.ExecutePlanAsync(localPlan5, confirmBatch: null);
+
+            // 20 local items allowed; 21 local items triggers batch guard
+            var local20 = new FakeExecutableNode { DisplayName = "local20", PendingUncachedItemCount = 20 };
+            Assert.False(UpstreamCascadePlanner.BuildPlan(local20).RequiresBatchConfirmation());
+
+            var local21 = new FakeExecutableNode { DisplayName = "local21", PendingUncachedItemCount = 21 };
+            var localPlan21 = UpstreamCascadePlanner.BuildPlan(local21);
+            Assert.True(localPlan21.RequiresBatchConfirmation());
+            await Assert.ThrowsAsync<OperationCanceledException>(() =>
+                UpstreamCascadePlanner.ExecutePlanAsync(localPlan21, confirmBatch: _ => false));
+
+            // Paid generation node with 5 items requires confirmation even before cost estimate arrives
+            var paidUnestimated = new FakeExecutableNode { DisplayName = "paid5", PendingUncachedItemCount = 5, IsPaidGenerationNode = true };
+            var paidPlan5 = UpstreamCascadePlanner.BuildPlan(paidUnestimated);
+            Assert.Equal(5, paidPlan5.TotalPaidUncachedItems);
+            Assert.True(paidPlan5.RequiresBatchConfirmation());
+
+            // Mixed cascade: 4 paid + 4 local = 8 total -> no confirmation; 5 paid + 2 local = 7 total -> confirmation
+            var paid4 = new FakeExecutableNode { DisplayName = "paid4", PendingUncachedItemCount = 4, IsPaidGenerationNode = true };
+            var local4 = new FakeExecutableNode { DisplayName = "local4", PendingUncachedItemCount = 4 };
+            local4.Upstream.Add(paid4);
+            Assert.False(UpstreamCascadePlanner.BuildPlan(local4).RequiresBatchConfirmation());
+
+            var paid5 = new FakeExecutableNode { DisplayName = "paid5mix", PendingUncachedItemCount = 5, IsPaidGenerationNode = true };
+            var local2 = new FakeExecutableNode { DisplayName = "local2", PendingUncachedItemCount = 2 };
+            local2.Upstream.Add(paid5);
+            Assert.True(UpstreamCascadePlanner.BuildPlan(local2).RequiresBatchConfirmation());
         }
 
         [Fact]

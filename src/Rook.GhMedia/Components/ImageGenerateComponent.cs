@@ -42,6 +42,7 @@ namespace Rook.GhMedia.Components
         }
 
         public override Guid ComponentGuid => new("3E7C8F92-45C4-4A84-9F1A-200000000003");
+        public override bool IsPaidGenerationNode => true;
 
         public override decimal? EstimatedPendingCostUsd
         {
