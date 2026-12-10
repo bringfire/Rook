@@ -393,5 +393,100 @@ namespace Rook.GhMedia.Tests
             Assert.Contains("\"semantic_role\":\"primary_image\"", jobBody);
             Assert.Contains("\"semantic_role\":\"reference_image\"", jobBody);
         }
+
+        [Fact]
+        public async Task CameraCaptureAndImportFromPath_SerializeCameraAndRequireZBufferFlags()
+        {
+            var camId = Guid.NewGuid();
+            var depthId = Guid.NewGuid();
+            var impId = Guid.NewGuid();
+            var handler = new FakeHttpMessageHandler((req, _) =>
+            {
+                return req.RequestUri!.AbsolutePath switch
+                {
+                    "/vision/capture-viewport" => (HttpStatusCode.OK, JsonSerializer.Serialize(new
+                    {
+                        success = true,
+                        data = new
+                        {
+                            artifact_id = camId.ToString("D"),
+                            kind = "captured_viewport",
+                            file_path = @"C:\data\vp\cam.png",
+                            files = new[] { new { role = "image", path = "cam.png" } },
+                            parent_ids = Array.Empty<string>(),
+                            metadata = new { applied_camera_hash = "abc123", resolved_display_mode = "Arctic" },
+                        }
+                    })),
+                    "/vision/capture-depth" => (HttpStatusCode.OK, JsonSerializer.Serialize(new
+                    {
+                        success = true,
+                        data = new
+                        {
+                            artifact_id = depthId.ToString("D"),
+                            kind = "depth_map",
+                            file_path = @"C:\data\depth\cam_depth.png",
+                            files = new[] { new { role = "image", path = "cam_depth.png" } },
+                            parent_ids = Array.Empty<string>(),
+                            metadata = new { applied_camera_hash = "abc123", depth_source = "zbuffer_metric" },
+                        }
+                    })),
+                    "/vision/artifacts/import-image" => (HttpStatusCode.OK, JsonSerializer.Serialize(new
+                    {
+                        success = true,
+                        data = new
+                        {
+                            artifact_id = impId.ToString("D"),
+                            kind = "imported",
+                            file_path = @"C:\data\imported\ref.png",
+                            files = new[] { new { role = "image", path = "ref.png" } },
+                            parent_ids = Array.Empty<string>(),
+                            metadata = new { content_sha256 = "deadbeef" },
+                        }
+                    })),
+                    _ => (HttpStatusCode.NotFound, "{\"success\":false,\"data\":\"not found\"}"),
+                };
+            });
+
+            var camDto = new CameraSpecDto(
+                Projection: "perspective",
+                Location: new[] { 1.0, -10.0, 2.0 },
+                Direction: new[] { 0.0, 1.0, 0.0 },
+                Up: new[] { 0.0, 0.0, 1.0 },
+                Frustum: new[] { -0.24, 0.24, -0.24, 0.24, 1.0, 100.0 },
+                AxialTargetDistance: 10.0,
+                LensMm: 50.0);
+
+            using var client = new RookMediaHttpClient(new Uri("http://127.0.0.1:50000/"), handler);
+            var vp = await client.CaptureViewportAsync(new ViewportCaptureRequestDto(
+                DisplayMode: "Arctic",
+                Width: 1024,
+                Height: 768,
+                DocumentSerialNumber: 7u,
+                ViewId: "42",
+                Camera: camDto));
+            Assert.Equal("abc123", vp.Metadata["applied_camera_hash"]);
+            Assert.Equal("Arctic", vp.Metadata["resolved_display_mode"]);
+            Assert.Contains("\"view_id\":\"42\"", handler.Requests[0].Body);
+            Assert.Contains("\"camera\":{", handler.Requests[0].Body);
+
+            var depth = await client.CaptureDepthAsync(new DepthCaptureRequestDto(
+                Width: 1024,
+                Height: 768,
+                DocumentSerialNumber: 7u,
+                ViewId: "42",
+                Camera: camDto,
+                RequireZBuffer: true));
+            Assert.Equal("zbuffer_metric", depth.Metadata["depth_source"]);
+            Assert.Contains("\"require_zbuffer\":true", handler.Requests[1].Body);
+            Assert.Contains("\"view_id\":\"42\"", handler.Requests[1].Body);
+            Assert.Contains("\"camera\":{", handler.Requests[1].Body);
+
+            var imported = await client.ImportImageFromPathAsync(
+                @"C:\images\ref.png",
+                kind: "imported",
+                metadata: new Dictionary<string, object?> { ["source"] = "gh_load_image" });
+            Assert.Equal(impId, imported.ArtifactId);
+            Assert.Contains("\"file_path\":\"C:\\\\images\\\\ref.png\"", handler.Requests[2].Body);
+        }
     }
 }

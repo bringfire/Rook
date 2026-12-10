@@ -27,9 +27,12 @@
 #include "Threading/MainThreadDispatcher.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <limits>
 #include <vector>
 
@@ -417,9 +420,386 @@ void EraseUntrustedNativeDepthFields(nlohmann::json& body)
         "native_depth_resolved_view",
         "native_depth_units",
         "native_depth_invert",
+        "native_depth_applied_camera_hash",
+        "native_depth_clip_near",
+        "native_depth_clip_far",
     };
     for (const char* k : kNativeKeys)
         body.erase(k);
+}
+
+std::string Sha256HexLower(const std::string& input)
+{
+    static constexpr uint32_t k[64] = {
+        0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+        0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+        0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+        0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+        0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+        0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+        0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+        0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u
+    };
+    auto rotr = [](uint32_t x, uint32_t n) -> uint32_t { return (x >> n) | (x << (32u - n)); };
+
+    uint32_t state[8] = {
+        0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+        0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u
+    };
+
+    std::vector<uint8_t> msg(input.begin(), input.end());
+    const uint64_t bitLen = static_cast<uint64_t>(msg.size()) * 8ull;
+    msg.push_back(0x80u);
+    while ((msg.size() % 64u) != 56u)
+        msg.push_back(0x00u);
+    for (int i = 7; i >= 0; --i)
+        msg.push_back(static_cast<uint8_t>((bitLen >> (i * 8)) & 0xFFu));
+
+    for (size_t offset = 0; offset < msg.size(); offset += 64u)
+    {
+        uint32_t w[64] = {};
+        for (size_t i = 0; i < 16; ++i)
+        {
+            const size_t idx = offset + i * 4u;
+            w[i] = (static_cast<uint32_t>(msg[idx]) << 24)
+                 | (static_cast<uint32_t>(msg[idx + 1]) << 16)
+                 | (static_cast<uint32_t>(msg[idx + 2]) << 8)
+                 |  static_cast<uint32_t>(msg[idx + 3]);
+        }
+        for (size_t i = 16; i < 64; ++i)
+        {
+            const uint32_t s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
+            const uint32_t s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+        }
+
+        uint32_t a = state[0], b = state[1], c = state[2], d = state[3];
+        uint32_t e = state[4], f = state[5], g = state[6], h = state[7];
+        for (size_t i = 0; i < 64; ++i)
+        {
+            const uint32_t S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+            const uint32_t ch = (e & f) ^ ((~e) & g);
+            const uint32_t temp1 = h + S1 + ch + k[i] + w[i];
+            const uint32_t S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+            const uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+            const uint32_t temp2 = S0 + maj;
+
+            h = g; g = f; f = e; e = d + temp1;
+            d = c; c = b; b = a; a = temp1 + temp2;
+        }
+        state[0] += a; state[1] += b; state[2] += c; state[3] += d;
+        state[4] += e; state[5] += f; state[6] += g; state[7] += h;
+    }
+
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string hex;
+    hex.reserve(64);
+    for (uint32_t word : state)
+    {
+        for (int shift = 28; shift >= 0; shift -= 4)
+            hex.push_back(kHex[(word >> shift) & 0xFu]);
+    }
+    return hex;
+}
+
+std::string FormatCanonicalDouble(double v)
+{
+    if (!std::isfinite(v) || std::fabs(v) < 1e-12 || v == 0.0)
+        return "0.000000e+00";
+
+    char buf[64] = {};
+    // MSVC CRT uses 3-digit exponent by default? Normalize e+005 -> e+05 to match .NET invariant e+00!
+    std::snprintf(buf, sizeof(buf), "%.6e", v);
+    std::string raw(buf);
+    const size_t ePos = raw.find('e');
+    if (ePos != std::string::npos && ePos + 2 < raw.size())
+    {
+        std::string expDigits = raw.substr(ePos + 2);
+        while (expDigits.size() > 2 && expDigits[0] == '0')
+            expDigits.erase(0, 1);
+        while (expDigits.size() < 2)
+            expDigits.insert(expDigits.begin(), '0');
+        return raw.substr(0, ePos + 2) + expDigits;
+    }
+    return raw;
+}
+
+std::string ComputeAppliedCameraHash(const ON_Viewport& vp)
+{
+    std::string proj = "perspective";
+    if (vp.IsTwoPointPerspectiveProjection())
+        proj = "two_point";
+    else if (vp.IsParallelProjection())
+        proj = "parallel";
+
+    const ON_3dPoint loc = vp.CameraLocation();
+    ON_3dVector dir = vp.CameraDirection();
+    ON_3dVector up = vp.CameraUp();
+    if (!dir.Unitize() || !up.Unitize())
+        return std::string();
+
+    double L = 0.0, R = 0.0, B = 0.0, T = 0.0, N = 0.0, F = 0.0;
+    if (!vp.GetFrustum(&L, &R, &B, &T, &N, &F))
+        return std::string();
+
+    const std::string canonical = "cam_v1|" + proj + "|"
+        + FormatCanonicalDouble(loc.x) + "," + FormatCanonicalDouble(loc.y) + "," + FormatCanonicalDouble(loc.z) + "|"
+        + FormatCanonicalDouble(dir.x) + "," + FormatCanonicalDouble(dir.y) + "," + FormatCanonicalDouble(dir.z) + "|"
+        + FormatCanonicalDouble(up.x) + "," + FormatCanonicalDouble(up.y) + "," + FormatCanonicalDouble(up.z) + "|"
+        + FormatCanonicalDouble(L) + "," + FormatCanonicalDouble(R) + "," + FormatCanonicalDouble(B) + ","
+        + FormatCanonicalDouble(T) + "," + FormatCanonicalDouble(N) + "," + FormatCanonicalDouble(F);
+    return Sha256HexLower(canonical);
+}
+
+struct NativeCameraSpec
+{
+    std::string projection;
+    std::array<double, 3> location{};
+    std::array<double, 3> direction{};
+    std::array<double, 3> up{};
+    std::array<double, 6> frustum{};
+    double axialTargetDistance = 1.0;
+    double lensMm = 50.0;
+};
+
+template <size_t N>
+bool TryReadFiniteDoubleArray(const nlohmann::json& obj, const char* key, std::array<double, N>& out, std::string& err)
+{
+    if (!obj.contains(key) || !obj[key].is_array() || obj[key].size() != N)
+    {
+        err = std::string("camera.") + key + " must be a numeric array of length " + std::to_string(N) + ".";
+        return false;
+    }
+    for (size_t i = 0; i < N; ++i)
+    {
+        if (!obj[key][i].is_number())
+        {
+            err = std::string("camera.") + key + " entries must be numbers.";
+            return false;
+        }
+        const double v = obj[key][i].get<double>();
+        if (!std::isfinite(v))
+        {
+            err = std::string("camera.") + key + " entries must be finite.";
+            return false;
+        }
+        out[i] = v;
+    }
+    return true;
+}
+
+bool TryParseCameraSpec(const nlohmann::json& body, bool& hasCamera, NativeCameraSpec& outSpec, std::string& outErr)
+{
+    hasCamera = false;
+    if (!body.contains("camera"))
+        return true;
+
+    const auto& cam = body["camera"];
+    if (!cam.is_object())
+    {
+        outErr = "camera must be a JSON object.";
+        return false;
+    }
+
+    if (!cam.contains("projection") || !cam["projection"].is_string())
+    {
+        outErr = "camera.projection must be a string.";
+        return false;
+    }
+    outSpec.projection = ToLowerAscii(cam["projection"].get<std::string>());
+    if (outSpec.projection != "perspective" && outSpec.projection != "two_point" && outSpec.projection != "parallel")
+    {
+        outErr = "camera.projection must be 'perspective', 'two_point', or 'parallel'.";
+        return false;
+    }
+
+    if (!TryReadFiniteDoubleArray(cam, "location", outSpec.location, outErr)
+        || !TryReadFiniteDoubleArray(cam, "direction", outSpec.direction, outErr)
+        || !TryReadFiniteDoubleArray(cam, "up", outSpec.up, outErr)
+        || !TryReadFiniteDoubleArray(cam, "frustum", outSpec.frustum, outErr))
+    {
+        return false;
+    }
+
+    ON_3dVector dir(outSpec.direction[0], outSpec.direction[1], outSpec.direction[2]);
+    ON_3dVector up(outSpec.up[0], outSpec.up[1], outSpec.up[2]);
+    if (!dir.Unitize() || !up.Unitize() || ON_CrossProduct(dir, up).Length() <= 1e-6)
+    {
+        outErr = "camera direction and up vectors must be non-zero and non-collinear.";
+        return false;
+    }
+
+    if (!(outSpec.frustum[0] < outSpec.frustum[1])
+        || !(outSpec.frustum[2] < outSpec.frustum[3])
+        || !(outSpec.frustum[4] > 0.0)
+        || !(outSpec.frustum[4] < outSpec.frustum[5]))
+    {
+        outErr = "camera.frustum requires left < right, bottom < top, and 0 < near < far.";
+        return false;
+    }
+
+    if (!cam.contains("axial_target_distance") || !cam["axial_target_distance"].is_number()
+        || !std::isfinite(cam["axial_target_distance"].get<double>())
+        || !(cam["axial_target_distance"].get<double>() > 0.0))
+    {
+        outErr = "camera.axial_target_distance must be a positive finite number.";
+        return false;
+    }
+    outSpec.axialTargetDistance = cam["axial_target_distance"].get<double>();
+
+    if (!cam.contains("lens_mm") || !cam["lens_mm"].is_number()
+        || !std::isfinite(cam["lens_mm"].get<double>())
+        || !(cam["lens_mm"].get<double>() > 0.0))
+    {
+        outErr = "camera.lens_mm must be a positive finite number.";
+        return false;
+    }
+    outSpec.lensMm = cam["lens_mm"].get<double>();
+
+    hasCamera = true;
+    return true;
+}
+
+bool ApplyCameraSpecAndClipToViewport(
+    CRhinoDoc* pDoc,
+    ON_Viewport& vp,
+    const NativeCameraSpec& spec,
+    int width,
+    int height,
+    double& outClipNear,
+    double& outClipFar,
+    std::string& outErr)
+{
+    if (!pDoc || width <= 0 || height <= 0)
+    {
+        outErr = "Invalid document or capture dimensions.";
+        return false;
+    }
+
+    const double aspect = static_cast<double>(width) / static_cast<double>(height);
+    const double w0 = spec.frustum[1] - spec.frustum[0];
+    const double h0 = spec.frustum[3] - spec.frustum[2];
+    const double cx = 0.5 * (spec.frustum[0] + spec.frustum[1]);
+    const double cy = 0.5 * (spec.frustum[2] + spec.frustum[3]);
+    const double s = (std::min)(w0, h0);
+    const double w = s * (std::max)(1.0, aspect);
+    const double h = s * (std::max)(1.0, 1.0 / aspect);
+    const double l = cx - 0.5 * w;
+    const double r = cx + 0.5 * w;
+    const double b = cy - 0.5 * h;
+    const double t = cy + 0.5 * h;
+    const double n0 = spec.frustum[4];
+    const double f0 = spec.frustum[5];
+
+    ON_3dVector dirVec(spec.direction[0], spec.direction[1], spec.direction[2]);
+    ON_3dVector upVec(spec.up[0], spec.up[1], spec.up[2]);
+    dirVec.Unitize();
+    upVec.Unitize();
+
+    const ON_3dPoint camLoc(spec.location[0], spec.location[1], spec.location[2]);
+    vp = ON_Viewport();
+    vp.SetScreenPort(0, width, height, 0, 0, 1);
+
+    if (!vp.SetCameraLocation(camLoc)
+        || !vp.SetCameraDirection(dirVec)
+        || !vp.SetCameraUp(upVec)
+        || !vp.SetFrustum(l, r, b, t, n0, f0))
+    {
+        outErr = "Failed priming camera optics onto ON_Viewport.";
+        return false;
+    }
+
+    bool projOk = false;
+    if (spec.projection == "two_point")
+        projOk = vp.ChangeToTwoPointPerspectiveProjection(spec.axialTargetDistance, upVec, spec.lensMm);
+    else if (spec.projection == "parallel")
+        projOk = vp.ChangeToParallelProjection(false);
+    else
+        projOk = vp.ChangeToPerspectiveProjection(spec.axialTargetDistance, false, spec.lensMm);
+
+    if (!projOk
+        || !vp.SetCameraLocation(camLoc)
+        || !vp.SetCameraDirection(dirVec)
+        || !vp.SetCameraUp(upVec)
+        || !vp.SetFrustum(l, r, b, t, n0, f0))
+    {
+        outErr = "Failed applying camera optics onto ON_Viewport.";
+        return false;
+    }
+
+    // Shared clipping bounds policy: visible document bounding box B_doc only.
+    const double minNear = (std::max)(1e-3, 1e-4 * spec.axialTargetDistance);
+    const ON_BoundingBox& bDoc = pDoc->BoundingBox(false, false, true);
+    double bbNear = 0.0, bbFar = 0.0;
+    double clipNear = minNear;
+    double clipFar = (std::max)(minNear * 1000.0, spec.axialTargetDistance * 10.0);
+    if (bDoc.IsValid() && !bDoc.IsEmpty() && vp.GetBoundingBoxDepth(bDoc, &bbNear, &bbFar) && bbFar > 0.0)
+    {
+        clipNear = (bbNear > minNear) ? bbNear : minNear;
+        clipFar = (std::max)(bbFar * 1.01, (std::max)(clipNear * 100.0, minNear * 100.0));
+        if (!(clipNear < clipFar))
+            clipFar = clipNear * 100.0;
+    }
+
+    if (!vp.SetFrustumNearFar(clipNear, clipFar)
+        || !vp.SetScreenPort(0, width, height, 0, 0, 1)
+        || !vp.IsValidCamera()
+        || !vp.IsValidFrustum())
+    {
+        outErr = "Failed fitting frustum clipping planes to document bounds.";
+        return false;
+    }
+
+    double rl = 0.0, rr = 0.0, rb = 0.0, rt = 0.0, rn = 0.0, rf = 0.0;
+    if (!vp.GetFrustum(&rl, &rr, &rb, &rt, &rn, &rf))
+    {
+        outErr = "Failed reading back clipped frustum.";
+        return false;
+    }
+    outClipNear = rn;
+    outClipFar = rf;
+    return true;
+}
+
+CRhinoView* ResolveDepthHostView(CRhinoDoc* pDoc, const std::string& viewIdStr)
+{
+    if (!pDoc) return nullptr;
+    if (viewIdStr.empty())
+        return pDoc->ActiveView();
+
+    bool allDigits = true;
+    for (unsigned char ch : viewIdStr)
+    {
+        if (ch < '0' || ch > '9') { allDigits = false; break; }
+    }
+    if (allDigits)
+    {
+        try
+        {
+            const unsigned long sn = std::stoul(viewIdStr);
+            if (sn > 0 && sn <= UINT_MAX)
+            {
+                CRhinoView* v = CRhinoView::FromRuntimeSerialNumber(static_cast<unsigned int>(sn));
+                if (v && v->DocumentRuntimeSerialNumber() == pDoc->RuntimeSerialNumber())
+                    return v;
+            }
+        }
+        catch (...) {}
+    }
+
+    const ON_wString wId = Utf8ToWide(viewIdStr);
+    const ON_UUID uuid = ON_UuidFromString(static_cast<const wchar_t*>(wId));
+    if (ON_UuidIsNotNil(uuid))
+    {
+        CRhinoViewIterator it(pDoc->RuntimeSerialNumber());
+        for (CRhinoView* v = it.First(); v != nullptr; v = it.Next())
+        {
+            if (v->ActiveViewport().ViewportId() == uuid)
+                return v;
+        }
+    }
+
+    return nullptr;
 }
 
 double PercentileSortedDouble(const std::vector<double>& sorted, double p)
@@ -527,7 +907,12 @@ bool TryApplyViewForDepth(CRhinoDoc* pDoc, CRhinoViewport& vp, const std::string
     return false;
 }
 
-void TryPopulateNativeZBufferDepth(nlohmann::json& body, uint32_t docSn)
+bool TryPopulateNativeZBufferDepth(
+    nlohmann::json& body,
+    uint32_t docSn,
+    bool hasCamera,
+    const NativeCameraSpec& cameraSpec,
+    std::string& outFailureDetail)
 {
     EraseUntrustedNativeDepthFields(body);
 
@@ -536,6 +921,10 @@ void TryPopulateNativeZBufferDepth(nlohmann::json& body, uint32_t docSn)
         viewName = body["view"].get<std::string>();
     else if (body.contains("view_name") && body["view_name"].is_string())
         viewName = body["view_name"].get<std::string>();
+
+    std::string viewId;
+    if (body.contains("view_id") && body["view_id"].is_string())
+        viewId = body["view_id"].get<std::string>();
 
     int targetW = 0;
     int targetH = 0;
@@ -551,17 +940,17 @@ void TryPopulateNativeZBufferDepth(nlohmann::json& body, uint32_t docSn)
     try
     {
         auto future = CMainThreadDispatcher::Instance().Dispatch(
-            [docSn, viewName, targetW, targetH, invert]() -> nlohmann::json
+            [docSn, viewName, viewId, targetW, targetH, invert, hasCamera, cameraSpec]() -> nlohmann::json
         {
             CRhinoDoc* pDoc = (docSn > 0)
                 ? CRhinoDoc::FromRuntimeSerialNumber(docSn)
                 : RhinoApp().ActiveDoc();
             if (!pDoc)
-                return nlohmann::json::object();
+                return nlohmann::json{ { "__error", "No active Rhino document." } };
 
-            CRhinoView* pView = pDoc->ActiveView();
+            CRhinoView* pView = ResolveDepthHostView(pDoc, viewId);
             if (!pView)
-                return nlohmann::json::object();
+                return nlohmann::json{ { "__error", "Requested depth host viewport is unavailable." } };
 
             CRhinoViewport captureViewport;
             captureViewport.CopyFrom(pView->ActiveViewport(), false, true);
@@ -572,25 +961,46 @@ void TryPopulateNativeZBufferDepth(nlohmann::json& body, uint32_t docSn)
             try
             {
                 std::string resolvedViewName = WideToUtf8(captureViewport.Name());
-                if (!viewName.empty())
-                {
-                    CRhinoViewport scratchVp;
-                    scratchVp.CopyFrom(pView->ActiveViewport(), false, false);
-                    std::string candidateName;
-                    if (TryApplyViewForDepth(pDoc, scratchVp, viewName, candidateName)
-                        && captureViewport.SetVP(scratchVp.VP(), true, false))
-                    {
-                        resolvedViewName = candidateName;
-                    }
-                }
+                double clipNear = 0.0;
+                double clipFar = 0.0;
 
-                if (targetW >= 100 && targetW <= 4000 && targetH >= 100 && targetH <= 4000)
+                if (hasCamera)
                 {
+                    if (targetW < 100 || targetW > 4000 || targetH < 100 || targetH > 4000)
+                        return nlohmann::json{ { "__error", "Aligned camera depth capture requires explicit width and height in [100, 4000]." } };
+
+                    ON_Viewport camVp;
+                    std::string camErr;
+                    if (!ApplyCameraSpecAndClipToViewport(pDoc, camVp, cameraSpec, targetW, targetH, clipNear, clipFar, camErr))
+                        return nlohmann::json{ { "__error", camErr } };
+
                     captureViewport.SetScreenSize(targetW, targetH, false);
-                    ON_Viewport aspectVp = captureViewport.VP();
-                    aspectVp.SetScreenPort(0, targetW, targetH, 0, 0, 1);
-                    aspectVp.SetFrustumAspect(static_cast<double>(targetW) / static_cast<double>(targetH));
-                    captureViewport.SetVP(aspectVp, false, false);
+                    if (!captureViewport.SetVP(camVp, FALSE, FALSE))
+                        return nlohmann::json{ { "__error", "Failed applying detached camera viewport." } };
+                    resolvedViewName = "camera_override";
+                }
+                else
+                {
+                    if (!viewName.empty())
+                    {
+                        CRhinoViewport scratchVp;
+                        scratchVp.CopyFrom(pView->ActiveViewport(), false, false);
+                        std::string candidateName;
+                        if (TryApplyViewForDepth(pDoc, scratchVp, viewName, candidateName)
+                            && captureViewport.SetVP(scratchVp.VP(), true, false))
+                        {
+                            resolvedViewName = candidateName;
+                        }
+                    }
+
+                    if (targetW >= 100 && targetW <= 4000 && targetH >= 100 && targetH <= 4000)
+                    {
+                        captureViewport.SetScreenSize(targetW, targetH, false);
+                        ON_Viewport aspectVp = captureViewport.VP();
+                        aspectVp.SetScreenPort(0, targetW, targetH, 0, 0, 1);
+                        aspectVp.SetFrustumAspect(static_cast<double>(targetW) / static_cast<double>(targetH));
+                        captureViewport.SetVP(aspectVp, false, false);
+                    }
                 }
 
                 CRhinoZBuffer zbuffer(captureViewport);
@@ -608,24 +1018,44 @@ void TryPopulateNativeZBufferDepth(nlohmann::json& body, uint32_t docSn)
                 zbuffer.EnableGroundPlane(false);
 
                 if (!zbuffer.Capture())
-                    return nlohmann::json::object();
+                    return nlohmann::json{ { "__error", "CRhinoZBuffer::Capture() returned false." } };
 
                 const int w = zbuffer.Width();
                 const int h = zbuffer.Height();
                 constexpr size_t kMaxPixels = 16ull * 1024ull * 1024ull;
                 if (w <= 0 || h <= 0 || static_cast<size_t>(w) * static_cast<size_t>(h) > kMaxPixels)
-                    return nlohmann::json::object();
+                    return nlohmann::json{ { "__error", "Invalid Z-buffer dimensions." } };
 
-                ON_Viewport capVp = captureViewport.VP();
-                capVp.SetScreenPort(0, w, h, 0, 0, 1);
+                const ON_4iRect& capRect = zbuffer.CaptureRect();
+                const bool expectExactTarget = hasCamera || (targetW >= 100 && targetH >= 100);
+                if (expectExactTarget
+                    && (w != targetW || h != targetH
+                        || capRect.left != 0 || capRect.top != 0 || capRect.right != targetW || capRect.bottom != targetH))
+                {
+                    return nlohmann::json{ { "__error", "Z-buffer dimensions or capture rect did not match requested full target size." } };
+                }
+
+                // Always read the actual rendered viewport back from zbuffer.VP() for both
+                // direct world unprojection and applied_camera_hash fingerprinting.
+                const ON_Viewport& capVp = zbuffer.VP();
+                if (!capVp.IsValidCamera() || !capVp.IsValidFrustum())
+                    return nlohmann::json{ { "__error", "Captured Z-buffer viewport metadata is invalid." } };
+
+                int pl = 0, pr = 0, pb = 0, pt = 0;
+                if (!capVp.GetScreenPort(&pl, &pr, &pb, &pt, nullptr, nullptr)
+                    || pl != 0 || pr != w || pb != h || pt != 0)
+                {
+                    return nlohmann::json{ { "__error", "Captured Z-buffer screen port did not match (0, W, H, 0)." } };
+                }
+
                 ON_Xform s2w;
                 if (!capVp.GetXform(ON::screen_cs, ON::world_cs, s2w))
-                    return nlohmann::json::object();
+                    return nlohmann::json{ { "__error", "Failed retrieving screen-to-world transform from zbuffer.VP()." } };
 
                 const ON_3dPoint camLoc = capVp.CameraLocation();
                 ON_3dVector camDir = capVp.CameraDirection();
                 if (!camDir.Unitize())
-                    return nlohmann::json::object();
+                    return nlohmann::json{ { "__error", "Invalid camera direction in zbuffer.VP()." } };
 
                 const size_t pixelCount = static_cast<size_t>(w) * static_cast<size_t>(h);
                 std::vector<float> metricDepth(pixelCount, std::numeric_limits<float>::quiet_NaN());
@@ -641,8 +1071,8 @@ void TryPopulateNativeZBufferDepth(nlohmann::json& body, uint32_t docSn)
                             continue;
 
                         const ON_3dPoint world = s2w * ON_3dPoint(
-                            static_cast<double>(x),
-                            static_cast<double>(y),
+                            static_cast<double>(x) + 0.5,
+                            static_cast<double>(y) + 0.5,
                             static_cast<double>(raw));
                         if (!world.IsValid())
                             continue;
@@ -659,7 +1089,7 @@ void TryPopulateNativeZBufferDepth(nlohmann::json& body, uint32_t docSn)
                 }
 
                 if (validDepths.empty())
-                    return nlohmann::json::object();
+                    return nlohmann::json{ { "__error", "Native Z-buffer contained zero valid geometry pixels." } };
 
                 std::sort(validDepths.begin(), validDepths.end());
                 const double nearDepth = PercentileSortedDouble(validDepths, 0.01);
@@ -682,6 +1112,9 @@ void TryPopulateNativeZBufferDepth(nlohmann::json& body, uint32_t docSn)
                     gray[i] = static_cast<uint8_t>((std::max)(0LL, (std::min)(255LL, rounded)));
                 }
 
+                double fn = 0.0, ff = 0.0;
+                capVp.GetFrustum(nullptr, nullptr, nullptr, nullptr, &fn, &ff);
+
                 const ON_3dmUnitsAndTolerances& units = pDoc->Properties().ModelUnitsAndTolerances();
                 nlohmann::json payload;
                 payload["native_depth_gray8_base64"] = EncodeBase64(gray);
@@ -693,24 +1126,41 @@ void TryPopulateNativeZBufferDepth(nlohmann::json& body, uint32_t docSn)
                 payload["native_depth_resolved_view"] = resolvedViewName;
                 payload["native_depth_units"] = WideToUtf8(units.m_unit_system.ToString());
                 payload["native_depth_invert"] = invert;
+                payload["native_depth_applied_camera_hash"] = ComputeAppliedCameraHash(capVp);
+                payload["native_depth_clip_near"] = fn;
+                payload["native_depth_clip_far"] = ff;
                 return payload;
             }
             catch (...)
             {
-                return nlohmann::json::object();
+                return nlohmann::json{ { "__error", "Unexpected exception during native Z-buffer capture." } };
             }
         });
 
         const nlohmann::json payload = future.get();
-        if (payload.is_object() && !payload.empty())
+        if (payload.is_object() && payload.contains("__error"))
+        {
+            outFailureDetail = payload["__error"].get<std::string>();
+            return false;
+        }
+        if (payload.is_object() && !payload.empty() && payload.contains("native_depth_gray8_base64"))
         {
             for (auto it = payload.begin(); it != payload.end(); ++it)
                 body[it.key()] = it.value();
+            return true;
         }
+        outFailureDetail = "Native Z-buffer returned an empty payload.";
+        return false;
+    }
+    catch (const std::exception& ex)
+    {
+        outFailureDetail = ex.what();
+        return false;
     }
     catch (...)
     {
-        // Graceful fallback to managed DepthMapGenerator if Z-buffer dispatch fails.
+        outFailureDetail = "Native Z-buffer dispatch failed.";
+        return false;
     }
 }
 
@@ -741,7 +1191,45 @@ void HandleVisionCaptureDepth(const httplib::Request& req, httplib::Response& re
         return;
     }
 
-    TryPopulateNativeZBufferDepth(body, docSn);
+    bool hasCamera = false;
+    NativeCameraSpec cameraSpec;
+    std::string camErr;
+    if (!TryParseCameraSpec(body, hasCamera, cameraSpec, camErr))
+    {
+        CRookServer::SendError(res, camErr);
+        res.status = 400;
+        res.set_header("X-Rook-Vision-Op", "capture_depth");
+        return;
+    }
+
+    bool requireZBuffer = hasCamera;
+    if (body.contains("require_zbuffer"))
+    {
+        if (!body["require_zbuffer"].is_boolean())
+        {
+            CRookServer::SendError(res, "require_zbuffer must be a boolean.");
+            res.status = 400;
+            res.set_header("X-Rook-Vision-Op", "capture_depth");
+            return;
+        }
+        requireZBuffer = body["require_zbuffer"].get<bool>();
+    }
+
+    std::string zbufErr;
+    const bool zbufOk = TryPopulateNativeZBufferDepth(body, docSn, hasCamera, cameraSpec, zbufErr);
+    if (requireZBuffer && !zbufOk)
+    {
+        nlohmann::json errBody = {
+            { "success", false },
+            { "code", "depth_zbuffer_unavailable" },
+            { "error", zbufErr.empty() ? "Native Z-buffer depth capture failed." : zbufErr }
+        };
+        res.status = 422;
+        res.set_header("X-Rook-Vision-Op", "capture_depth");
+        res.set_content(errBody.dump(), "application/json");
+        return;
+    }
+
     const auto unavailableDiagnostic =
         Rook::Diagnostics::BuildVisionDispatchCallbackUnavailable("POST /vision/capture-depth", "capture_depth");
     ForwardVisionDispatch(res, "capture_depth", body, &unavailableDiagnostic);

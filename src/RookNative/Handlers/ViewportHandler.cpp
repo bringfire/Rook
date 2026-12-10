@@ -19,6 +19,7 @@
 
 #include <filesystem>
 #include <chrono>
+#include <cmath>
 #include <sstream>
 #include <iomanip>
 
@@ -302,5 +303,196 @@ void HandleViewport(const httplib::Request& req, httplib::Response& res)
     }
 }
 
+namespace {
+
+bool IsFinite3(const double* v)
+{
+    return v != nullptr && std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]);
+}
+
+bool IsAllDigitsAscii(const char* s)
+{
+    if (!s || !*s) return false;
+    for (const unsigned char* p = reinterpret_cast<const unsigned char*>(s); *p; ++p)
+    {
+        if (*p < '0' || *p > '9') return false;
+    }
+    return true;
+}
+
+CRhinoView* ResolveViewForNoHistory(CRhinoDoc* pDoc, const char* viewportIdUtf8)
+{
+    if (!pDoc) return nullptr;
+    if (!viewportIdUtf8 || !*viewportIdUtf8)
+        return pDoc->ActiveView();
+
+    if (IsAllDigitsAscii(viewportIdUtf8))
+    {
+        try
+        {
+            const unsigned long sn = std::stoul(viewportIdUtf8);
+            if (sn > 0 && sn <= UINT_MAX)
+            {
+                CRhinoView* pBySn = CRhinoView::FromRuntimeSerialNumber(static_cast<unsigned int>(sn));
+                if (pBySn && pBySn->DocumentRuntimeSerialNumber() == pDoc->RuntimeSerialNumber())
+                    return pBySn;
+            }
+        }
+        catch (...)
+        {
+        }
+    }
+
+    const ON_wString wId = Utf8ToWide(viewportIdUtf8);
+    const ON_UUID targetUuid = ON_UuidFromString(static_cast<const wchar_t*>(wId));
+    if (ON_UuidIsNotNil(targetUuid))
+    {
+        CRhinoViewIterator viewIt(pDoc->RuntimeSerialNumber());
+        for (CRhinoView* pCandidate = viewIt.First(); pCandidate != nullptr; pCandidate = viewIt.Next())
+        {
+            if (pCandidate->ActiveViewport().ViewportId() == targetUuid)
+                return pCandidate;
+        }
+    }
+
+    return nullptr;
+}
+
+} // namespace
+
 } // namespace Handlers
 } // namespace Rook
+
+// Exported C helper for managed live-viewport apply/restore without pushing UndoView history.
+// Must be invoked on Rhino's main UI thread. Returns 1 on success, 0 on failure.
+extern "C" __declspec(dllexport) int RookNative_SetViewportNoHistory(
+    unsigned int docSerial,
+    const char* viewportIdUtf8,
+    int projectionKind,
+    const double location[3],
+    const double direction[3],
+    const double up[3],
+    const double frustum[6],
+    double axialTargetDistance,
+    double lensMm,
+    int hasTarget,
+    const double target[3])
+{
+    if (!RhinoIsMainThread())
+        return 0;
+
+    if (!Rook::Handlers::IsFinite3(location)
+        || !Rook::Handlers::IsFinite3(direction)
+        || !Rook::Handlers::IsFinite3(up)
+        || frustum == nullptr
+        || !std::isfinite(axialTargetDistance) || !(axialTargetDistance > 0.0)
+        || !std::isfinite(lensMm) || !(lensMm > 0.0))
+    {
+        return 0;
+    }
+
+    for (int i = 0; i < 6; ++i)
+    {
+        if (!std::isfinite(frustum[i]))
+            return 0;
+    }
+
+    if (hasTarget != 0 && !Rook::Handlers::IsFinite3(target))
+        return 0;
+
+    if (!(frustum[0] < frustum[1])
+        || !(frustum[2] < frustum[3])
+        || !(frustum[4] > 0.0)
+        || !(frustum[4] < frustum[5]))
+    {
+        return 0;
+    }
+
+    CRhinoDoc* pDoc = (docSerial > 0)
+        ? CRhinoDoc::FromRuntimeSerialNumber(docSerial)
+        : RhinoApp().ActiveDoc();
+    if (!pDoc)
+        return 0;
+
+    CRhinoView* pView = Rook::Handlers::ResolveViewForNoHistory(pDoc, viewportIdUtf8);
+    if (!pView)
+        return 0;
+
+    ON_3dVector dirVec(direction[0], direction[1], direction[2]);
+    ON_3dVector upVec(up[0], up[1], up[2]);
+    if (!dirVec.Unitize() || !upVec.Unitize())
+        return 0;
+    if (ON_CrossProduct(dirVec, upVec).Length() <= 1e-6)
+        return 0;
+
+    ON_Viewport onVp;
+    int pl = 0, pr = 100, pb = 100, pt = 0, pn = 0, pf = 1;
+    if (pView->ActiveViewport().VP().GetScreenPort(&pl, &pr, &pb, &pt, &pn, &pf))
+        onVp.SetScreenPort(pl, pr, pb, pt, pn, pf);
+
+    const ON_3dPoint camLoc(location[0], location[1], location[2]);
+    if (!onVp.SetCameraLocation(camLoc)
+        || !onVp.SetCameraDirection(dirVec)
+        || !onVp.SetCameraUp(upVec)
+        || !onVp.SetFrustum(frustum[0], frustum[1], frustum[2], frustum[3], frustum[4], frustum[5]))
+    {
+        return 0;
+    }
+
+    bool projOk = false;
+    switch (projectionKind)
+    {
+    case 0: // perspective
+        projOk = onVp.ChangeToPerspectiveProjection(axialTargetDistance, false, lensMm);
+        break;
+    case 1: // two_point
+        projOk = onVp.ChangeToTwoPointPerspectiveProjection(axialTargetDistance, upVec, lensMm);
+        break;
+    case 2: // parallel
+        projOk = onVp.ChangeToParallelProjection(false);
+        break;
+    default:
+        return 0;
+    }
+
+    if (!projOk)
+        return 0;
+
+    if (!onVp.SetCameraLocation(camLoc)
+        || !onVp.SetCameraDirection(dirVec)
+        || !onVp.SetCameraUp(upVec)
+        || !onVp.SetFrustum(frustum[0], frustum[1], frustum[2], frustum[3], frustum[4], frustum[5]))
+    {
+        return 0;
+    }
+
+    if (!onVp.IsValidCamera() || !onVp.IsValidFrustum())
+        return 0;
+    if (projectionKind == 1 && !onVp.IsTwoPointPerspectiveProjection())
+        return 0;
+    if (projectionKind == 2 && !onVp.IsParallelProjection())
+        return 0;
+
+    double checkF[6] = {};
+    if (!onVp.GetFrustum(&checkF[0], &checkF[1], &checkF[2], &checkF[3], &checkF[4], &checkF[5]))
+        return 0;
+    for (int i = 0; i < 6; ++i)
+    {
+        const double tol = 1e-6 * (1.0 + std::fabs(frustum[i]));
+        if (std::fabs(checkF[i] - frustum[i]) > tol)
+            return 0;
+    }
+
+    CRhinoViewport& vp = pView->ActiveViewport();
+    vp.m_v.m_bLockedProjection = false;
+    vp.m_v.m_vp.UnlockCamera();
+    vp.m_v.m_vp.UnlockFrustumSymmetry();
+
+    if (!vp.SetVP(onVp, FALSE, FALSE))
+        return 0;
+
+    if (hasTarget != 0)
+        vp.SetTarget(ON_3dPoint(target[0], target[1], target[2]), FALSE);
+
+    return 1;
+}

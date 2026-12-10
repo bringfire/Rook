@@ -56,6 +56,58 @@ namespace Rook.GhMedia.Tests
         }
 
         [Fact]
+        public void RecipeHasher_PreventsTypeNullAndArrayFramingCollisions()
+        {
+            var hashNull = RecipeHasher.Compute("op", new Dictionary<string, object?> { ["v"] = null });
+            var hashNullString = RecipeHasher.Compute("op", new Dictionary<string, object?> { ["v"] = "<null>" });
+            var hashBareNullWord = RecipeHasher.Compute("op", new Dictionary<string, object?> { ["v"] = "null" });
+            Assert.NotEqual(hashNull, hashNullString);
+            Assert.NotEqual(hashNull, hashBareNullWord);
+
+            var arrA = RecipeHasher.Compute("op", new Dictionary<string, object?>
+            {
+                ["items"] = new[] { "a,str:b", "c" },
+            });
+            var arrB = RecipeHasher.Compute("op", new Dictionary<string, object?>
+            {
+                ["items"] = new[] { "a", "b,str:c" },
+            });
+            var arrPipe = RecipeHasher.Compute("op", new Dictionary<string, object?>
+            {
+                ["items"] = new[] { "a|str:1:b", "c" },
+            });
+            var arrPipeSplit = RecipeHasher.Compute("op", new Dictionary<string, object?>
+            {
+                ["items"] = new[] { "a", "str:1:b|c" },
+            });
+            Assert.NotEqual(arrA, arrB);
+            Assert.NotEqual(arrPipe, arrPipeSplit);
+
+            var negZero = RecipeHasher.Compute("op", new Dictionary<string, object?> { ["x"] = -0.0 });
+            var posZero = RecipeHasher.Compute("op", new Dictionary<string, object?> { ["x"] = 0.0 });
+            Assert.Equal(negZero, posZero);
+
+            Assert.Throws<ArgumentException>(() =>
+                RecipeHasher.Compute("op", new Dictionary<string, object?> { ["x"] = double.NaN }));
+            Assert.Throws<ArgumentException>(() =>
+                RecipeHasher.Compute("op", new Dictionary<string, object?> { ["x"] = double.PositiveInfinity }));
+        }
+
+        [Fact]
+        public void FormatCanonicalDouble_PreservesRelativePrecisionForTight500mmFrustum()
+        {
+            // At N=0.001 and 500mm lens under Rhino's 12mm film gate: half = 0.001 * (12 / 500) = 2.4e-5.
+            double exactHalf = 0.001 * (12.0 / 500.0);
+            string formatted = RecipeHasher.FormatCanonicalDouble(exactHalf);
+            Assert.Equal("2.400000e-05", formatted);
+
+            double nonExact = 0.000024123456;
+            double quantized = RecipeHasher.QuantizeCanonicalDouble(nonExact);
+            double relErr = Math.Abs(quantized - nonExact) / nonExact;
+            Assert.True(relErr < 1e-6, $"Expected relative error < 1e-6, got {relErr}");
+        }
+
+        [Fact]
         public void RecipeCacheStore_MergesAcrossInstances_AndEvictsWhenBackingFileDeleted()
         {
             var cachePath = Path.Combine(_tempDir, "cache.json");

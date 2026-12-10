@@ -1,0 +1,472 @@
+#nullable enable
+using System;
+using System.Drawing;
+using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Rhino;
+using Rhino.DocObjects;
+using Rhino.Geometry;
+
+namespace Rook.Handlers
+{
+    internal sealed class CameraOverrideSpec
+    {
+        public string Projection { get; }
+        public int ProjectionKind { get; }
+        public double[] Location { get; }
+        public double[] Direction { get; }
+        public double[] Up { get; }
+        public double[] Frustum { get; }
+        public double AxialTargetDistance { get; }
+        public double LensMm { get; }
+
+        public CameraOverrideSpec(
+            string projection,
+            int projectionKind,
+            double[] location,
+            double[] direction,
+            double[] up,
+            double[] frustum,
+            double axialTargetDistance,
+            double lensMm)
+        {
+            Projection = projection;
+            ProjectionKind = projectionKind;
+            Location = location;
+            Direction = direction;
+            Up = up;
+            Frustum = frustum;
+            AxialTargetDistance = axialTargetDistance;
+            LensMm = lensMm;
+        }
+    }
+
+    internal static class CameraOverrideHelper
+    {
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetModuleHandleExW(uint dwFlags, string lpModuleName, out IntPtr phModule);
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Ansi)]
+        private static extern IntPtr GetProcAddress(IntPtr hModule, string procName);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int SetViewportNoHistoryDelegate(
+            uint docSerial,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string? viewportIdUtf8,
+            int projectionKind,
+            [In] double[] location,
+            [In] double[] direction,
+            [In] double[] up,
+            [In] double[] frustum,
+            double axialTargetDistance,
+            double lensMm,
+            int hasTarget,
+            [In] double[] target);
+
+        private static readonly object NativeSync = new();
+        private static SetViewportNoHistoryDelegate? _cachedSetViewportNoHistory;
+
+        private static bool IsFinite(double v) => !double.IsNaN(v) && !double.IsInfinity(v);
+
+        internal static bool TryParseCameraOverride(
+            JsonElement element,
+            out CameraOverrideSpec? spec,
+            out string? error)
+        {
+            spec = null;
+            error = null;
+
+            if (element.ValueKind != JsonValueKind.Object)
+            {
+                error = "camera must be a JSON object.";
+                return false;
+            }
+
+            if (!element.TryGetProperty("projection", out var projEl) || projEl.ValueKind != JsonValueKind.String)
+            {
+                error = "camera.projection must be a string.";
+                return false;
+            }
+
+            var proj = (projEl.GetString() ?? string.Empty).Trim().ToLowerInvariant();
+            int projKind;
+            switch (proj)
+            {
+                case "perspective":
+                    projKind = 0;
+                    break;
+                case "two_point":
+                    projKind = 1;
+                    break;
+                case "parallel":
+                    projKind = 2;
+                    break;
+                default:
+                    error = "camera.projection must be 'perspective', 'two_point', or 'parallel'.";
+                    return false;
+            }
+
+            if (!TryReadFiniteDoubleArray(element, "location", 3, out var loc, out error)
+                || !TryReadFiniteDoubleArray(element, "direction", 3, out var dir, out error)
+                || !TryReadFiniteDoubleArray(element, "up", 3, out var up, out error)
+                || !TryReadFiniteDoubleArray(element, "frustum", 6, out var frustum, out error))
+            {
+                return false;
+            }
+
+            if (!TryNormalizeVector(dir[0], dir[1], dir[2], out var dx, out var dy, out var dz)
+                || !TryNormalizeVector(up[0], up[1], up[2], out var ux, out var uy, out var uz)
+                || CrossLength(dx, dy, dz, ux, uy, uz) <= 1e-6)
+            {
+                error = "camera direction and up vectors must be non-zero and non-collinear.";
+                return false;
+            }
+
+            if (!(frustum[0] < frustum[1])
+                || !(frustum[2] < frustum[3])
+                || !(frustum[4] > 0.0)
+                || !(frustum[4] < frustum[5]))
+            {
+                error = "camera.frustum requires left < right, bottom < top, and 0 < near < far.";
+                return false;
+            }
+
+            if (!element.TryGetProperty("axial_target_distance", out var targetEl)
+                || targetEl.ValueKind != JsonValueKind.Number
+                || !targetEl.TryGetDouble(out var axialDist)
+                || !IsFinite(axialDist)
+                || !(axialDist > 0.0))
+            {
+                error = "camera.axial_target_distance must be a positive finite number.";
+                return false;
+            }
+
+            if (!element.TryGetProperty("lens_mm", out var lensEl)
+                || lensEl.ValueKind != JsonValueKind.Number
+                || !lensEl.TryGetDouble(out var lensMm)
+                || !IsFinite(lensMm)
+                || !(lensMm > 0.0))
+            {
+                error = "camera.lens_mm must be a positive finite number.";
+                return false;
+            }
+
+            spec = new CameraOverrideSpec(
+                proj,
+                projKind,
+                loc,
+                new[] { dx, dy, dz },
+                new[] { ux, uy, uz },
+                frustum,
+                axialDist,
+                lensMm);
+            return true;
+        }
+
+        private static bool TryReadFiniteDoubleArray(
+            JsonElement obj,
+            string key,
+            int expectedLength,
+            out double[] result,
+            out string? error)
+        {
+            result = Array.Empty<double>();
+            error = null;
+
+            if (!obj.TryGetProperty(key, out var arrEl)
+                || arrEl.ValueKind != JsonValueKind.Array
+                || arrEl.GetArrayLength() != expectedLength)
+            {
+                error = $"camera.{key} must be a numeric array of length {expectedLength}.";
+                return false;
+            }
+
+            var buf = new double[expectedLength];
+            int idx = 0;
+            foreach (var item in arrEl.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Number || !item.TryGetDouble(out var v) || !IsFinite(v))
+                {
+                    error = $"camera.{key} entries must be finite numbers.";
+                    return false;
+                }
+                buf[idx++] = v;
+            }
+
+            result = buf;
+            return true;
+        }
+
+        internal static void AdaptFrustumToAspect(
+            double left, double right, double bottom, double top,
+            int width, int height,
+            out double outLeft, out double outRight, out double outBottom, out double outTop)
+        {
+            double aspect = width / (double)height;
+            double w0 = right - left;
+            double h0 = top - bottom;
+            double cx = 0.5 * (left + right);
+            double cy = 0.5 * (bottom + top);
+
+            double s = Math.Min(w0, h0);
+            double w = s * Math.Max(1.0, aspect);
+            double h = s * Math.Max(1.0, 1.0 / aspect);
+
+            outLeft = cx - 0.5 * w;
+            outRight = cx + 0.5 * w;
+            outBottom = cy - 0.5 * h;
+            outTop = cy + 0.5 * h;
+        }
+
+        internal static ViewportInfo BuildClippedViewportInfo(
+            RhinoDoc doc,
+            CameraOverrideSpec spec,
+            int width,
+            int height,
+            out double clipNear,
+            out double clipFar)
+        {
+            AdaptFrustumToAspect(
+                spec.Frustum[0], spec.Frustum[1], spec.Frustum[2], spec.Frustum[3],
+                width, height,
+                out var l, out var r, out var b, out var t);
+
+            var n0 = spec.Frustum[4];
+            var f0 = spec.Frustum[5];
+            var dir = new Vector3d(spec.Direction[0], spec.Direction[1], spec.Direction[2]);
+            var up = new Vector3d(spec.Up[0], spec.Up[1], spec.Up[2]);
+            dir.Unitize();
+            up.Unitize();
+
+            var loc = new Point3d(spec.Location[0], spec.Location[1], spec.Location[2]);
+            var vpInfo = new ViewportInfo();
+            vpInfo.ScreenPort = new Rectangle(0, 0, width, height);
+
+            if (!vpInfo.SetCameraLocation(loc)
+                || !vpInfo.SetCameraDirection(dir)
+                || !vpInfo.SetCameraUp(up)
+                || !vpInfo.SetFrustum(l, r, b, t, n0, f0))
+            {
+                throw new InvalidOperationException("Failed priming camera override onto ViewportInfo.");
+            }
+
+            bool projOk = spec.ProjectionKind switch
+            {
+                1 => vpInfo.ChangeToTwoPointPerspectiveProjection(spec.AxialTargetDistance, up, spec.LensMm),
+                2 => vpInfo.ChangeToParallelProjection(false),
+                _ => vpInfo.ChangeToPerspectiveProjection(spec.AxialTargetDistance, false, spec.LensMm),
+            };
+
+            if (!projOk
+                || !vpInfo.SetCameraLocation(loc)
+                || !vpInfo.SetCameraDirection(dir)
+                || !vpInfo.SetCameraUp(up)
+                || !vpInfo.SetFrustum(l, r, b, t, n0, f0))
+            {
+                throw new InvalidOperationException("Failed applying camera override onto ViewportInfo.");
+            }
+
+            // Shared clipping bounds policy: visible document bounding box B_doc only.
+            double minNear = Math.Max(1e-3, 1e-4 * spec.AxialTargetDistance);
+            var bDoc = doc.Objects.BoundingBoxVisible;
+            double resolvedNear = minNear;
+            double resolvedFar = Math.Max(minNear * 1000.0, spec.AxialTargetDistance * 10.0);
+            if (bDoc.IsValid
+                && vpInfo.GetBoundingBoxDepth(bDoc, out var bbNear, out var bbFar)
+                && bbFar > 0.0)
+            {
+                resolvedNear = bbNear > minNear ? bbNear : minNear;
+                resolvedFar = Math.Max(bbFar * 1.01, Math.Max(resolvedNear * 100.0, minNear * 100.0));
+                if (!(resolvedNear < resolvedFar))
+                    resolvedFar = resolvedNear * 100.0;
+            }
+
+            if (!vpInfo.SetFrustumNearFar(resolvedNear, resolvedFar) || !vpInfo.IsValidCamera || !vpInfo.IsValidFrustum)
+                throw new InvalidOperationException("Failed fitting frustum clipping planes to document bounds.");
+
+            vpInfo.ScreenPort = new Rectangle(0, 0, width, height);
+            clipNear = vpInfo.FrustumNear;
+            clipFar = vpInfo.FrustumFar;
+            return vpInfo;
+        }
+
+        internal static string FormatCanonicalDouble(double value)
+        {
+            if (!IsFinite(value))
+                throw new ArgumentException("Camera numeric value must be finite.", nameof(value));
+
+            if (Math.Abs(value) < 1e-12 || value == 0.0)
+                return "0.000000e+00";
+
+            return value.ToString("0.000000e+00", CultureInfo.InvariantCulture);
+        }
+
+        internal static string ComputeAppliedCameraHash(ViewportInfo vpInfo)
+        {
+            string proj = vpInfo.IsTwoPointPerspectiveProjection
+                ? "two_point"
+                : (vpInfo.IsParallelProjection ? "parallel" : "perspective");
+
+            var loc = vpInfo.CameraLocation;
+            var dir = vpInfo.CameraDirection;
+            var up = vpInfo.CameraUp;
+            return ComputeAppliedCameraHash(
+                proj,
+                loc.X, loc.Y, loc.Z,
+                dir.X, dir.Y, dir.Z,
+                up.X, up.Y, up.Z,
+                vpInfo.FrustumLeft,
+                vpInfo.FrustumRight,
+                vpInfo.FrustumBottom,
+                vpInfo.FrustumTop,
+                vpInfo.FrustumNear,
+                vpInfo.FrustumFar);
+        }
+
+        internal static string ComputeAppliedCameraHash(
+            string projection,
+            double lx, double ly, double lz,
+            double dx, double dy, double dz,
+            double ux, double uy, double uz,
+            double left, double right, double bottom, double top, double near, double far)
+        {
+            if (!TryNormalizeVector(dx, dy, dz, out var udx, out var udy, out var udz)
+                || !TryNormalizeVector(ux, uy, uz, out var uux, out var uuy, out var uuz))
+                throw new ArgumentException("Camera direction and up vectors must be non-zero.");
+
+            var canonical =
+                $"cam_v1|{projection.Trim().ToLowerInvariant()}|" +
+                $"{FormatCanonicalDouble(lx)},{FormatCanonicalDouble(ly)},{FormatCanonicalDouble(lz)}|" +
+                $"{FormatCanonicalDouble(udx)},{FormatCanonicalDouble(udy)},{FormatCanonicalDouble(udz)}|" +
+                $"{FormatCanonicalDouble(uux)},{FormatCanonicalDouble(uuy)},{FormatCanonicalDouble(uuz)}|" +
+                $"{FormatCanonicalDouble(left)},{FormatCanonicalDouble(right)},{FormatCanonicalDouble(bottom)}," +
+                $"{FormatCanonicalDouble(top)},{FormatCanonicalDouble(near)},{FormatCanonicalDouble(far)}";
+
+            var bytes = Encoding.UTF8.GetBytes(canonical);
+            using var sha = SHA256.Create();
+            var hash = sha.ComputeHash(bytes);
+            return BitConverter.ToString(hash).Replace("-", string.Empty).ToLowerInvariant();
+        }
+
+        private static bool TryNormalizeVector(
+            double x, double y, double z,
+            out double ux, out double uy, out double uz)
+        {
+            ux = uy = uz = 0.0;
+            if (!IsFinite(x) || !IsFinite(y) || !IsFinite(z))
+                return false;
+            double len = Math.Sqrt(x * x + y * y + z * z);
+            if (!IsFinite(len) || len <= 1e-12)
+                return false;
+            ux = x / len;
+            uy = y / len;
+            uz = z / len;
+            return true;
+        }
+
+        private static double CrossLength(
+            double ax, double ay, double az,
+            double bx, double by, double bz)
+        {
+            double cx = ay * bz - az * by;
+            double cy = az * bx - ax * bz;
+            double cz = ax * by - ay * bx;
+            return Math.Sqrt(cx * cx + cy * cy + cz * cz);
+        }
+
+        internal static bool TrySetViewportNoHistory(
+            uint docSerial,
+            string? viewportId,
+            ViewportInfo vpInfo,
+            Point3d? target,
+            out string? error)
+        {
+            error = null;
+            var fn = ResolveNativeSetter(out error);
+            if (fn == null)
+                return false;
+
+            int projKind = vpInfo.IsTwoPointPerspectiveProjection
+                ? 1
+                : (vpInfo.IsParallelProjection ? 2 : 0);
+            var loc = vpInfo.CameraLocation;
+            var dir = vpInfo.CameraDirection;
+            var up = vpInfo.CameraUp;
+            dir.Unitize();
+            up.Unitize();
+
+            double lens = IsFinite(vpInfo.Camera35mmLensLength) && vpInfo.Camera35mmLensLength > 0.0
+                ? vpInfo.Camera35mmLensLength
+                : 50.0;
+            double axialDist = target.HasValue
+                ? Vector3d.Multiply(target.Value - loc, dir)
+                : 0.0;
+            if (!IsFinite(axialDist) || axialDist <= 1e-6)
+                axialDist = Math.Max(1e-3, 0.5 * (vpInfo.FrustumNear + vpInfo.FrustumFar));
+
+            var targetArr = target.HasValue
+                ? new[] { target.Value.X, target.Value.Y, target.Value.Z }
+                : new[] { 0.0, 0.0, 0.0 };
+
+            int rc = fn(
+                docSerial,
+                viewportId,
+                projKind,
+                new[] { loc.X, loc.Y, loc.Z },
+                new[] { dir.X, dir.Y, dir.Z },
+                new[] { up.X, up.Y, up.Z },
+                new[]
+                {
+                    vpInfo.FrustumLeft,
+                    vpInfo.FrustumRight,
+                    vpInfo.FrustumBottom,
+                    vpInfo.FrustumTop,
+                    vpInfo.FrustumNear,
+                    vpInfo.FrustumFar,
+                },
+                axialDist,
+                lens,
+                target.HasValue ? 1 : 0,
+                targetArr);
+
+            if (rc != 1)
+            {
+                error = "RookNative_SetViewportNoHistory failed applying camera projection without history.";
+                return false;
+            }
+            return true;
+        }
+
+        private static SetViewportNoHistoryDelegate? ResolveNativeSetter(out string? error)
+        {
+            error = null;
+            lock (NativeSync)
+            {
+                if (_cachedSetViewportNoHistory != null)
+                    return _cachedSetViewportNoHistory;
+
+                const uint GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT = 0x00000002;
+                if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, "RookNative.rhp", out var module)
+                    || module == IntPtr.Zero)
+                {
+                    error = "RookNative.rhp is not loaded in this process.";
+                    return null;
+                }
+
+                var proc = GetProcAddress(module, "RookNative_SetViewportNoHistory");
+                if (proc == IntPtr.Zero)
+                {
+                    error = "RookNative_SetViewportNoHistory export is missing from loaded RookNative.rhp.";
+                    return null;
+                }
+
+                _cachedSetViewportNoHistory = Marshal.GetDelegateForFunctionPointer<SetViewportNoHistoryDelegate>(proc);
+                return _cachedSetViewportNoHistory;
+            }
+        }
+    }
+}

@@ -1546,6 +1546,7 @@ namespace Rook.Handlers
                 var nativeMeta = new Dictionary<string, JsonNode?>
                 {
                     ["resolved_mode"] = "zbuffer_metric",
+                    ["depth_source"] = "zbuffer_metric",
                     ["width"] = nativeBmp.Width,
                     ["height"] = nativeBmp.Height,
                     ["max_edge"] = maxEdge,
@@ -1560,6 +1561,12 @@ namespace Rook.Handlers
                     nativeMeta["units"] = units;
                 if (GetBoolArg(args, "native_depth_invert") is { } invertVal)
                     nativeMeta["orientation"] = invertVal ? "near_white_far_black" : "near_black_far_white";
+                if (GetStringArg(args, "native_depth_applied_camera_hash") is { Length: > 0 } depthCamHash)
+                    nativeMeta["applied_camera_hash"] = depthCamHash;
+                if (args.TryGetValue("native_depth_clip_near", out var cnEl) && cnEl.TryGetDouble(out var cnVal))
+                    nativeMeta["clip_near"] = cnVal;
+                if (args.TryGetValue("native_depth_clip_far", out var cfEl) && cfEl.TryGetDouble(out var cfVal))
+                    nativeMeta["clip_far"] = cfVal;
                 var resolvedView = GetStringArg(args, "native_depth_resolved_view") ?? GetStringArg(args, "view") ?? GetStringArg(args, "view_name");
                 if (!string.IsNullOrWhiteSpace(resolvedView))
                     nativeMeta["view_name"] = resolvedView!.Trim();
@@ -1571,6 +1578,16 @@ namespace Rook.Handlers
                     metadata: nativeMeta);
 
                 return Ok(ArtifactEnvelope(nativeArtifact));
+            }
+
+            if (GetBoolArg(args, "require_zbuffer") == true)
+            {
+                return new ApiResponse
+                {
+                    Success = false,
+                    HttpStatus = 422,
+                    Data = "Native CRhinoZBuffer depth capture is required for aligned camera passes and was unavailable.",
+                };
             }
 
             var doc = DocumentContext.GetDocument();
@@ -1589,6 +1606,7 @@ namespace Rook.Handlers
             }
 
             var savedProjection = new Rhino.DocObjects.ViewportInfo(view.ActiveViewport);
+            var savedTarget = view.ActiveViewport.CameraTarget;
             var savedCPlane = view.ActiveViewport.GetConstructionPlane();
             var savedViewName = view.ActiveViewport.Name;
             DepthMapResult depth;
@@ -1601,10 +1619,8 @@ namespace Rook.Handlers
             {
                 try
                 {
-                    view.ActiveViewport.SetViewProjection(savedProjection, true);
-                    view.ActiveViewport.SetCameraLocations(
-                        savedProjection.TargetPoint,
-                        savedProjection.CameraLocation);
+                    view.ActiveViewport.SetViewProjection(savedProjection, false);
+                    view.ActiveViewport.SetCameraTarget(savedTarget, false);
                     view.ActiveViewport.SetConstructionPlane(savedCPlane);
                     if (!string.IsNullOrEmpty(savedViewName))
                         view.ActiveViewport.Name = savedViewName;
@@ -1630,6 +1646,7 @@ namespace Rook.Handlers
             var metadata = new Dictionary<string, JsonNode?>
             {
                 ["resolved_mode"] = depthOwner.ResolvedMode,
+                ["depth_source"] = "arctic_fallback",
                 ["width"] = depthOwner.Width,
                 ["height"] = depthOwner.Height,
                 ["max_edge"] = maxEdge,
@@ -1763,6 +1780,14 @@ namespace Rook.Handlers
                 metadata["view_name"] = JsonValue.Create(vnStr);
             if (data.TryGetValue("displayMode", out var dm) && dm is string dmStr)
                 metadata["display_mode"] = JsonValue.Create(dmStr);
+            if (data.TryGetValue("resolvedDisplayMode", out var rdm) && rdm is string rdmStr)
+                metadata["resolved_display_mode"] = JsonValue.Create(rdmStr);
+            if (data.TryGetValue("appliedCameraHash", out var ach) && ach is string achStr)
+                metadata["applied_camera_hash"] = JsonValue.Create(achStr);
+            if (data.TryGetValue("clipNear", out var cn) && cn is double cnVal)
+                metadata["clip_near"] = JsonValue.Create(cnVal);
+            if (data.TryGetValue("clipFar", out var cf) && cf is double cfVal)
+                metadata["clip_far"] = JsonValue.Create(cfVal);
             if (data.TryGetValue("width", out var w) && w is int wInt)
                 metadata["width"] = JsonValue.Create(wInt);
             if (data.TryGetValue("height", out var h) && h is int hInt)
@@ -1829,6 +1854,8 @@ namespace Rook.Handlers
             CopyBoolArg(args, "zoom_extents", forward, "zoomExtents");
             CopyBoolArg(args, "raytraced_converge", forward, "raytracedConverge");
             CopyIntArg(args, "raytraced_timeout_ms", forward, "raytracedTimeoutMs");
+            if (args.TryGetValue("camera", out var camEl))
+                forward["camera"] = JsonNode.Parse(camEl.GetRawText());
 
             var viewportResp = _viewportHandler.CaptureTier3(forward.ToJsonString());
             if (!viewportResp.Success)
