@@ -163,6 +163,7 @@ namespace Rook.Services.Vision.Fal.Models
     {
         private readonly JsonObject _json;
         internal FalRateDefinition(JsonObject json) { _json = (JsonObject)json.DeepClone(); }
+        public decimal? MinRateUsd => FalValues.Decimal(_json, "min_rate_usd");
         public decimal RateUsd => FalValues.Decimal(_json, "rate_usd")!.Value;
         public JsonObject Selectors => _json["selectors"]!.DeepClone().AsObject();
     }

@@ -114,7 +114,7 @@ namespace Rook.Handlers
             {
                 return op switch
                 {
-                    OpEstimate => EstimateConfigured(args),
+                    OpEstimate => Estimate(args),
                     OpStatus => Status(args),
                     OpResult => Result(args),
                     OpList => List(args),
@@ -122,6 +122,14 @@ namespace Rook.Handlers
                         $"op '{op}' must be routed through the async dispatcher, not the off-UI dispatcher."),
                     _ => FailInvalidRequest($"Unknown image job op '{op}'."),
                 };
+            }
+            catch (ArgumentException ex)
+            {
+                return FailInvalidRequest(ex.Message);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return FailInvalidRequest(ex.Message);
             }
             catch (Exception ex)
             {
@@ -173,24 +181,85 @@ namespace Rook.Handlers
         }
         private static ApiResponse Unavailable() => new() { Success = false, HttpStatus = 400,
             Data = new Dictionary<string, object?> { ["code"] = "model_unavailable", ["field"] = "model", ["message"] = "Configured model is unavailable." } };
-        private ApiResponse EstimateConfigured(Dictionary<string, JsonElement> args)
+        private ApiResponse Estimate(Dictionary<string, JsonElement> args)
         {
-            if (!IsConfigured(args)) return Unavailable();
-            var parsed = ParseConfigured(args);
-            if (parsed == null) return Unavailable();
-            if (!parsed.Success) return FalConfiguredRequestParser.Failure(parsed);
-            var request = parsed.Request!;
-            FalMediaSnapshot snapshot;
-            using (var resolved = _visionHandler.ResolveConfiguredImageMedia(request.Media.Select(m => m.Input.Source).Distinct().ToArray()))
+            if (IsConfigured(args))
             {
-                if (!resolved.Success) return Fail(resolved.Error!);
-                snapshot = FalMediaSnapshot.Capture(request, resolved.Resolved!, _configuredResources);
+                var parsed = ParseConfigured(args);
+                if (parsed == null) return Unavailable();
+                if (!parsed.Success) return FalConfiguredRequestParser.Failure(parsed);
+                var request = parsed.Request!;
+                FalMediaSnapshot snapshot;
+                using (var resolved = _visionHandler.ResolveConfiguredImageMedia(request.Media.Select(m => m.Input.Source).Distinct().ToArray()))
+                {
+                    if (!resolved.Success) return Fail(resolved.Error!);
+                    snapshot = FalMediaSnapshot.Capture(request, resolved.Resolved!, _configuredResources);
+                }
+                using (snapshot)
+                {
+                    var quote = new FalQuoteService().Estimate(request, snapshot);
+                    if (!quote.Success) return Fail(quote.Error!);
+                    var payload = quote.Quote!.ToJson();
+                    payload["requires_quote_confirmation"] = true;
+                    return Ok(payload);
+                }
             }
-            using (snapshot)
+
+            var modelInput = GetStringArg(args, "model");
+            if (string.IsNullOrWhiteSpace(modelInput))
+                return Unavailable();
+
+            var model = modelInput!.Trim();
+            if (!_visionHandler.ImageRegistry.TryResolve(model, out var resolvedModel))
             {
-                var quote = new FalQuoteService().Estimate(request, snapshot);
-                return quote.Success ? Ok(quote.Quote!.ToJson()) : Fail(quote.Error!);
+                model = Services.Vision.Image.Gemini.GeminiImageCapabilities.ResolveShortName(modelInput);
+                if (!_visionHandler.ImageRegistry.TryResolve(model, out resolvedModel))
+                    return Unavailable();
             }
+
+            if ((args.TryGetValue("input_image_path", out var rawInputPathEl)
+                    && rawInputPathEl.ValueKind != JsonValueKind.Null
+                    && rawInputPathEl.ValueKind != JsonValueKind.Undefined)
+                || (args.TryGetValue("reference_image_paths", out var rawRefPathsEl)
+                    && rawRefPathsEl.ValueKind != JsonValueKind.Null
+                    && rawRefPathsEl.ValueKind != JsonValueKind.Undefined))
+            {
+                return FailInvalidRequest(
+                    "image_estimate does not accept raw filesystem paths; import images first with rhino_vision_import_image and pass artifact IDs via 'media'.");
+            }
+
+            var workResult = _visionHandler.BuildImageGenerationWorkItem(
+                args,
+                VisionHandler.ImageGenerationWorkItemOptions.AsyncImageJob);
+            if (!workResult.Success)
+                return CoerceFailure(workResult.Failure!);
+
+            var response = new Dictionary<string, object?>
+            {
+                ["model"] = resolvedModel.ModelId,
+                ["provider_name"] = resolvedModel.ProviderName,
+                ["submission_mode"] = resolvedModel.SubmissionMode == ImageSubmissionMode.Sync ? "sync" : "async_image_job",
+                ["requires_quote_confirmation"] = false,
+                ["pricing_status"] = "unavailable",
+                ["pricing_source"] = resolvedModel.PricingModel.PricingSource,
+                ["valid"] = true,
+            };
+
+            var pricingResult = resolvedModel.PricingModel.Estimate(
+                workResult.WorkItem!.Request,
+                resolvedModel.Capability);
+            if (pricingResult.Success
+                && pricingResult.Pricing is { } pricing
+                && pricingResult.Estimate is { Max: > 0m } estimate)
+            {
+                response["pricing_status"] = "available";
+                response["currency"] = pricing.Currency;
+                response["estimated_min_cost_usd"] = estimate.Min;
+                response["estimated_max_cost_usd"] = estimate.Max;
+                response["max_estimated_cost_usd"] = estimate.Max;
+            }
+
+            return Ok(response);
         }
         private async Task<ApiResponse> StartConfiguredAsync(Dictionary<string, JsonElement> args, CancellationToken ct)
         {

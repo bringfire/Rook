@@ -1,1 +1,1 @@
-{ "schema_version": 1, "definitions": ["acceptance-image.json", "acceptance-video.json"] }
+{ "schema_version": 1, "definitions": ["acceptance-image.json", "acceptance-video.json", "gpt-image-2.6-flare.json", "gpt-image-2.6-sunburst.json"] }

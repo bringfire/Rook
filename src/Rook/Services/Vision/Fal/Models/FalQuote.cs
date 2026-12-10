@@ -26,8 +26,18 @@ namespace Rook.Services.Vision.Fal.Models
             candidate["pricing"] = Pricing.ToPublicJson();
             if (candidate["binding"]?["pricing"] is JsonObject bindingPricing)
                 candidate["binding"]!["pricing"] = FalPublicPricing.Project(bindingPricing);
-            return new() { ["quote_fingerprint"] = Fingerprint, ["max_estimated_cost_usd"] = MaximumEstimatedCostUsd,
-                ["currency"] = Currency, ["actual_usd"] = null, ["pricing"] = Pricing.ToPublicJson(), ["candidates"] = new JsonArray(candidate) };
+            var quote = new JsonObject
+            {
+                ["quote_fingerprint"] = Fingerprint,
+                ["max_estimated_cost_usd"] = MaximumEstimatedCostUsd,
+                ["currency"] = Currency,
+                ["actual_usd"] = null,
+                ["pricing"] = Pricing.ToPublicJson(),
+                ["candidates"] = new JsonArray(candidate)
+            };
+            if (Pricing.PricingBasis != "deterministic")
+                quote["pricing_basis"] = Pricing.PricingBasis;
+            return quote;
         }
     }
 

@@ -255,6 +255,7 @@ MCP_BRIDGE_ROUTES: dict[str, McpBridgeRoute] = {
     'rhino_enhance_prompt': McpBridgeRoute('/vision/enhance-prompt', forward_port=True),
     'rhino_capture_depth': McpBridgeRoute('/vision/capture-depth', forward_port=True),
     'rhino_vision_consume_approved': McpBridgeRoute('/vision/artifacts/consume-approved', forward_port=True),
+    'rhino_vision_import_image': McpBridgeRoute('/vision/artifacts/import-image', forward_port=True),
     'rhino_2d_to_3d_submit': McpBridgeRoute('/reconstruction/2d-to-3d/jobs', forward_port=True),
     'rhino_2d_to_3d_remove_background': McpBridgeRoute('/reconstruction/2d-to-3d/background-removals', forward_port=True),
     'rhino_2d_to_3d_assemble_view_set': McpBridgeRoute('/reconstruction/2d-to-3d/view-sets', forward_port=True),

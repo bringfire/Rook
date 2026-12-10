@@ -47,6 +47,7 @@ VISION_TOOL_NAMES = [
     "rhino_vision_approve",
     "rhino_vision_delete_artifact",
     "rhino_vision_consume_approved",
+    "rhino_vision_import_image",
 ]
 
 
@@ -109,6 +110,7 @@ async def test_vision_tool_required_fields_match_native_contract():
         "rhino_vision_approve": {"artifact_id"},
         "rhino_vision_delete_artifact": {"artifact_id"},
         "rhino_vision_consume_approved": set(),
+        "rhino_vision_import_image": {"file_path"},
     }
     for name, want in expected.items():
         got = set(by_name[name].inputSchema.get("required", []))
@@ -165,6 +167,19 @@ async def test_consume_approved_dispatches_post_with_body():
     assert args[0] == "/vision/artifacts/consume-approved"
     assert args[1] == "POST"
     assert args[2] == {"kind": "generated_image"}
+
+
+@pytest.mark.asyncio
+async def test_import_image_dispatches_to_import_image_post():
+    with patch.object(server, "call_rhino", new_callable=AsyncMock) as mock:
+        mock.return_value = {"success": True, "data": {"artifact_id": "X", "kind": "imported_image"}}
+        await server.call_tool(
+            "rhino_vision_import_image", {"file_path": "C:/renders/source.png", "label": "elev"},
+        )
+    args, _ = mock.call_args
+    assert args[0] == "/vision/artifacts/import-image"
+    assert args[1] == "POST"
+    assert args[2] == {"file_path": "C:/renders/source.png", "label": "elev"}
 
 
 # ─── call_tool() dispatch — query-param folding ───────────────────────
@@ -446,6 +461,7 @@ def test_tool_groups_vision_readonly_excludes_mutators():
     mutators = {
         "rhino_render_view", "rhino_enhance_prompt", "rhino_capture_depth",
         "rhino_vision_approve", "rhino_vision_delete_artifact",
+        "rhino_vision_import_image",
         "rhino_generate_image", "rhino_image_cancel",
     }
     assert not (got & mutators), (

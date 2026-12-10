@@ -1,0 +1,462 @@
+{
+  "schema_version": 1,
+  "definition_id": "openai-gpt-image-2.6-sunburst",
+  "revision": "2026-12-08",
+  "model_id": "openai/gpt-image-2.6/sunburst",
+  "display_name": "GPT Image 2.6 Sunburst",
+  "provider": "fal",
+  "status": "experimental",
+  "operations": [
+    {
+      "operation_id": "text_to_image",
+      "endpoint_id": "openai/gpt-image-2.6/sunburst/text-to-image",
+      "lifecycle_root": "openai/gpt-image-2.6",
+      "invocation": "queue",
+      "adapter": {
+        "id": "fal.image.declarative",
+        "version": 1
+      },
+      "fields": [
+        {
+          "key": "prompt",
+          "scope": "request",
+          "type": "string",
+          "required": true,
+          "max_length": 8000,
+          "label": "Prompt",
+          "description": "What the image should show.",
+          "ui": {
+            "group": "basic",
+            "order": 0
+          },
+          "payload": {
+            "pointer": "/prompt",
+            "conversion": "identity"
+          }
+        },
+        {
+          "key": "image_size",
+          "scope": "options",
+          "type": "enum",
+          "values": [
+            "auto",
+            "square_hd",
+            "square",
+            "portrait_4_3",
+            "portrait_16_9",
+            "landscape_4_3",
+            "landscape_16_9"
+          ],
+          "default": "landscape_4_3",
+          "label": "Image size",
+          "description": "Named output preset or auto selection.",
+          "ui": {
+            "group": "basic",
+            "order": 1
+          },
+          "payload": {
+            "pointer": "/image_size",
+            "conversion": "identity"
+          }
+        },
+        {
+          "key": "quality",
+          "scope": "options",
+          "type": "enum",
+          "values": [
+            "auto",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "high",
+          "label": "Quality",
+          "description": "Rendering quality tier. Higher tiers increase fidelity and token cost. This experimental endpoint is token-billed by fal without a published reasoning/input-token cap; quotes show an estimated USD range and confirmation amount, not a guaranteed maximum.",
+          "ui": {
+            "group": "basic",
+            "order": 2
+          },
+          "payload": {
+            "pointer": "/quality",
+            "conversion": "identity"
+          }
+        },
+        {
+          "key": "reasoning_effort",
+          "scope": "options",
+          "type": "enum",
+          "values": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "default": "high",
+          "label": "Reasoning effort",
+          "description": "How much the model plans before rendering.",
+          "ui": {
+            "group": "advanced",
+            "order": 0
+          },
+          "payload": {
+            "pointer": "/reasoning_effort",
+            "conversion": "identity"
+          }
+        },
+        {
+          "key": "background",
+          "scope": "options",
+          "type": "enum",
+          "values": [
+            "auto",
+            "transparent",
+            "opaque"
+          ],
+          "default": "auto",
+          "label": "Background",
+          "description": "Background transparency mode.",
+          "ui": {
+            "group": "advanced",
+            "order": 1
+          },
+          "payload": {
+            "pointer": "/background",
+            "conversion": "identity"
+          }
+        },
+        {
+          "key": "output_format",
+          "scope": "options",
+          "type": "enum",
+          "values": [
+            "png",
+            "jpeg",
+            "webp"
+          ],
+          "default": "png",
+          "label": "Format",
+          "ui": {
+            "group": "advanced",
+            "order": 2
+          },
+          "payload": {
+            "pointer": "/output_format",
+            "conversion": "identity"
+          }
+        }
+      ],
+      "media": [],
+      "constraints": [],
+      "constants": [
+        {
+          "pointer": "/num_images",
+          "value": 1
+        }
+      ],
+      "result": {
+        "role": "generated_image",
+        "mime_family": "image",
+        "collection_pointer": "/images",
+        "cardinality": 1,
+        "url_pointer": "/images/0/url",
+        "mime_pointer": "/images/0/content_type"
+      },
+      "pricing": {
+        "strategy": "estimated_per_output",
+        "unit": "output",
+        "revision": "2026-12-08",
+        "rates": [
+          {
+            "selectors": {
+              "options.quality": "low"
+            },
+            "min_rate_usd": 0.01,
+            "rate_usd": 0.20
+          },
+          {
+            "selectors": {
+              "options.quality": "medium"
+            },
+            "min_rate_usd": 0.03,
+            "rate_usd": 0.25
+          },
+          {
+            "selectors": {
+              "options.quality": "high"
+            },
+            "min_rate_usd": 0.05,
+            "rate_usd": 0.30
+          },
+          {
+            "selectors": {
+              "options.quality": "xhigh"
+            },
+            "min_rate_usd": 0.09,
+            "rate_usd": 0.45
+          },
+          {
+            "selectors": {
+              "options.quality": "max"
+            },
+            "min_rate_usd": 0.14,
+            "rate_usd": 0.85
+          },
+          {
+            "selectors": {
+              "options.quality": "auto"
+            },
+            "min_rate_usd": 0.01,
+            "rate_usd": 0.85
+          }
+        ],
+        "rounding": "none",
+        "source": "https://fal.ai/models/openai/gpt-image-2.6/sunburst/text-to-image/llms.txt",
+        "reviewed_on": "2026-12-08"
+      },
+      "evidence": {
+        "url": "https://fal.ai/models/openai/gpt-image-2.6/sunburst/text-to-image/llms.txt",
+        "reviewed_on": "2026-12-08",
+        "qualification": "unverified"
+      }
+    },
+    {
+      "operation_id": "image_to_image",
+      "endpoint_id": "openai/gpt-image-2.6/sunburst/edit",
+      "lifecycle_root": "openai/gpt-image-2.6",
+      "invocation": "queue",
+      "adapter": {
+        "id": "fal.image.declarative",
+        "version": 1
+      },
+      "fields": [
+        {
+          "key": "prompt",
+          "scope": "request",
+          "type": "string",
+          "required": true,
+          "max_length": 8000,
+          "label": "Prompt",
+          "description": "Edit instruction describing what to change.",
+          "ui": {
+            "group": "basic",
+            "order": 0
+          },
+          "payload": {
+            "pointer": "/prompt",
+            "conversion": "identity"
+          }
+        },
+        {
+          "key": "image_size",
+          "scope": "options",
+          "type": "enum",
+          "values": [
+            "auto",
+            "square_hd",
+            "square",
+            "portrait_4_3",
+            "portrait_16_9",
+            "landscape_4_3",
+            "landscape_16_9"
+          ],
+          "default": "auto",
+          "label": "Image size",
+          "description": "Use auto to infer output size from the input image.",
+          "ui": {
+            "group": "basic",
+            "order": 1
+          },
+          "payload": {
+            "pointer": "/image_size",
+            "conversion": "identity"
+          }
+        },
+        {
+          "key": "quality",
+          "scope": "options",
+          "type": "enum",
+          "values": [
+            "auto",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "high",
+          "label": "Quality",
+          "description": "Rendering quality tier. Higher tiers increase fidelity and token cost. This experimental endpoint is token-billed by fal without a published reasoning/input-token cap; quotes show an estimated USD range and confirmation amount, not a guaranteed maximum.",
+          "ui": {
+            "group": "basic",
+            "order": 2
+          },
+          "payload": {
+            "pointer": "/quality",
+            "conversion": "identity"
+          }
+        },
+        {
+          "key": "reasoning_effort",
+          "scope": "options",
+          "type": "enum",
+          "values": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "default": "high",
+          "label": "Reasoning effort",
+          "description": "How much the model plans before rendering.",
+          "ui": {
+            "group": "advanced",
+            "order": 0
+          },
+          "payload": {
+            "pointer": "/reasoning_effort",
+            "conversion": "identity"
+          }
+        },
+        {
+          "key": "background",
+          "scope": "options",
+          "type": "enum",
+          "values": [
+            "auto",
+            "transparent",
+            "opaque"
+          ],
+          "default": "auto",
+          "label": "Background",
+          "description": "Background transparency mode.",
+          "ui": {
+            "group": "advanced",
+            "order": 1
+          },
+          "payload": {
+            "pointer": "/background",
+            "conversion": "identity"
+          }
+        },
+        {
+          "key": "output_format",
+          "scope": "options",
+          "type": "enum",
+          "values": [
+            "png",
+            "jpeg",
+            "webp"
+          ],
+          "default": "png",
+          "label": "Format",
+          "ui": {
+            "group": "advanced",
+            "order": 2
+          },
+          "payload": {
+            "pointer": "/output_format",
+            "conversion": "identity"
+          }
+        }
+      ],
+      "media": [
+        {
+          "role": "primary_image",
+          "min_count": 1,
+          "max_count": 1,
+          "ordered": false,
+          "preparation": "validated_original",
+          "transport": "fal_upload",
+          "payload": {
+            "pointer": "/image_urls",
+            "conversion": "ordered_array"
+          }
+        },
+        {
+          "role": "reference_image",
+          "min_count": 0,
+          "max_count": 8,
+          "ordered": true,
+          "preparation": "validated_original",
+          "transport": "fal_upload",
+          "payload": {
+            "pointer": "/image_urls",
+            "conversion": "ordered_array"
+          }
+        }
+      ],
+      "constraints": [],
+      "constants": [
+        {
+          "pointer": "/num_images",
+          "value": 1
+        }
+      ],
+      "result": {
+        "role": "generated_image",
+        "mime_family": "image",
+        "collection_pointer": "/images",
+        "cardinality": 1,
+        "url_pointer": "/images/0/url",
+        "mime_pointer": "/images/0/content_type"
+      },
+      "pricing": {
+        "strategy": "estimated_per_output",
+        "unit": "output",
+        "revision": "2026-12-08",
+        "rates": [
+          {
+            "selectors": {
+              "options.quality": "low"
+            },
+            "min_rate_usd": 0.02,
+            "rate_usd": 0.45
+          },
+          {
+            "selectors": {
+              "options.quality": "medium"
+            },
+            "min_rate_usd": 0.04,
+            "rate_usd": 0.50
+          },
+          {
+            "selectors": {
+              "options.quality": "high"
+            },
+            "min_rate_usd": 0.06,
+            "rate_usd": 0.55
+          },
+          {
+            "selectors": {
+              "options.quality": "xhigh"
+            },
+            "min_rate_usd": 0.10,
+            "rate_usd": 0.70
+          },
+          {
+            "selectors": {
+              "options.quality": "max"
+            },
+            "min_rate_usd": 0.15,
+            "rate_usd": 1.10
+          },
+          {
+            "selectors": {
+              "options.quality": "auto"
+            },
+            "min_rate_usd": 0.02,
+            "rate_usd": 1.10
+          }
+        ],
+        "rounding": "none",
+        "source": "https://fal.ai/models/openai/gpt-image-2.6/sunburst/edit/llms.txt",
+        "reviewed_on": "2026-12-08"
+      },
+      "evidence": {
+        "url": "https://fal.ai/models/openai/gpt-image-2.6/sunburst/edit/llms.txt",
+        "reviewed_on": "2026-12-08",
+        "qualification": "unverified"
+      }
+    }
+  ]
+}

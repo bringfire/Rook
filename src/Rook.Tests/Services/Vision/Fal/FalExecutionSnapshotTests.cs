@@ -120,6 +120,37 @@ namespace Rook.Tests.Services.Vision.Fal
             Assert.Equal(9007199254740991L, read.Snapshot.Request.EffectiveRequestFields["seed"]!.GetValue<long>());
         }
 
+        [Fact]
+        public void Roundtrip_preserves_variable_estimate_pricing_snapshot_with_handle()
+        {
+            using var files = new CatalogFiles();
+            files.Operation["invocation"] = "queue";
+            files.Operation["lifecycle_root"] = "fal-ai/synthetic";
+            files.Operation["pricing"]!["strategy"] = "estimated_per_output";
+            files.Operation["pricing"]!["rates"] = JsonNode.Parse("[{\"selectors\":{},\"min_rate_usd\":0.05,\"rate_usd\":0.30}]");
+            files.Save();
+            var binding = files.Compile().Catalog!.GetOperation("synthetic/image", "text_to_image");
+            var request = new FalModelNormalizer().Normalize(binding, new FalModelInput(new JsonObject { ["prompt"] = "draw" })).Request!;
+            using var media = FalMediaSnapshot.Capture(request, new Dictionary<MediaRef, ResolvedMedia>(), new Rook.Services.Vision.Video.Framing.VideoPreparationResources());
+            var pricing = new FalDeclarativePricing().Estimate(request).Pricing!;
+            var handle = new ProviderJobHandle(
+                "req-var-1",
+                new Uri("https://queue.fal.run/fal-ai/synthetic/requests/req-var-1/status"),
+                new Uri("https://queue.fal.run/fal-ai/synthetic/requests/req-var-1"),
+                new Uri("https://queue.fal.run/fal-ai/synthetic/requests/req-var-1/cancel"),
+                "PUT");
+            var snapshot = FalExecutionSnapshot.Create(request, media, pricing).WithDispatchState("accepted", handle);
+            var json = FalExecutionSnapshotCodec.Serialize(snapshot);
+            var read = FalExecutionSnapshotCodec.Deserialize(json);
+            Assert.Null(read.Diagnostic);
+            Assert.NotNull(read.Snapshot);
+            Assert.True(read.CleanupAvailable);
+            Assert.Equal("req-var-1", read.Snapshot!.Handle!.ProviderJobId);
+            Assert.Equal("variable_estimate", read.Snapshot.Pricing!.PricingBasis);
+            Assert.Equal(0.05m, read.Snapshot.Pricing.EstimateMinUsd);
+            Assert.Equal(0.30m, read.Snapshot.Pricing.EstimateMaxUsd);
+        }
+
         [Theory]
         [InlineData("version")]
         [InlineData("hash")]

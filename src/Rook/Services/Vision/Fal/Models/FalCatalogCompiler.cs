@@ -139,7 +139,8 @@ namespace Rook.Services.Vision.Fal.Models
             Id(Text(json, "definition_id", "/"), "/definition_id");
             Text(json, "revision", "/"); Id(Text(json, "model_id", "/"), "/model_id"); Text(json, "display_name", "/");
             OneOf(Text(json, "provider", "/"), "/provider", "fal");
-            OneOf(Text(json, "status", "/"), "/status", "available", "experimental", "disabled");
+            string status = Text(json, "status", "/");
+            OneOf(status, "/status", "available", "experimental", "disabled");
             var operations = Array(json, "operations", "/", 16, true);
             var ids = new HashSet<string>(StringComparer.Ordinal);
             for (int i = 0; i < operations.Count; i++)
@@ -147,12 +148,12 @@ namespace Rook.Services.Vision.Fal.Models
                 string p = "/operations/" + i;
                 var operation = Object(operations[i], p);
                 if (!ids.Add(Text(operation, "operation_id", p))) Fail(At(p, "operation_id"), "Duplicate operation ID.");
-                ValidateOperation(operation, p);
+                ValidateOperation(operation, p, status);
             }
         }
 
         private static readonly string[] CommonFields = { "prompt", "resolution", "aspect_ratio", "duration_seconds", "seed" };
-        private static void ValidateOperation(JsonObject operation, string p)
+        private static void ValidateOperation(JsonObject operation, string p, string status)
         {
             Closed(operation, p, "operation_id", "endpoint_id", "lifecycle_root", "invocation", "adapter", "fields", "media", "constraints", "constants", "result", "pricing", "evidence");
             string id = Text(operation, "operation_id", p);
@@ -184,10 +185,11 @@ namespace Rook.Services.Vision.Fal.Models
             }
             var media = Array(operation, "media", p, 16);
             var roles = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
+            var sharedArrayMediaWriters = new HashSet<string>(StringComparer.Ordinal);
             for (int i = 0; i < media.Count; i++)
             {
                 string mp = At(p, "media/" + i); var role = Object(media[i], mp);
-                ValidateMedia(role, mp, writers, image);
+                ValidateMedia(role, mp, writers, sharedArrayMediaWriters, image, id);
                 if (roles.ContainsKey(Text(role, "role", mp))) Fail(mp, "Duplicate semantic media role.");
                 roles.Add(Text(role, "role", mp), role);
             }
@@ -201,7 +203,7 @@ namespace Rook.Services.Vision.Fal.Models
             }
             ValidateConstraints(Array(operation, "constraints", p, 256), fieldMap, roles, At(p, "constraints"));
             ValidateResult(Object(operation["result"], At(p, "result")), At(p, "result"), image);
-            if (operation.ContainsKey("pricing")) ValidatePricing(Object(operation["pricing"], At(p, "pricing")), fieldMap, At(p, "pricing"));
+            if (operation.ContainsKey("pricing")) ValidatePricing(Object(operation["pricing"], At(p, "pricing")), fieldMap, At(p, "pricing"), status);
             ValidateEvidence(Object(operation["evidence"], At(p, "evidence")), At(p, "evidence"));
         }
 
@@ -280,15 +282,28 @@ namespace Rook.Services.Vision.Fal.Models
             else if (payload.ContainsKey("lookup")) Fail(At(p, "payload/lookup"), "Lookup is only valid for enum_lookup.");
         }
 
-        private static void ValidateMapping(JsonObject mapping, string p, List<string> writers, bool media)
+        private static void ValidateMapping(JsonObject mapping, string p, List<string> writers, bool media, HashSet<string>? sharedArrayMediaWriters = null, bool allowSharedArrayMedia = false)
         {
             Closed(mapping, p, "pointer", "conversion", "lookup");
-            AddWriter(Text(mapping, "pointer", p), At(p, "pointer"), writers);
+            string pointer = Text(mapping, "pointer", p);
+            if (allowSharedArrayMedia && sharedArrayMediaWriters != null)
+            {
+                Pointer(pointer, At(p, "pointer"));
+                if (!sharedArrayMediaWriters.Contains(pointer))
+                {
+                    AddWriter(pointer, At(p, "pointer"), writers);
+                    sharedArrayMediaWriters.Add(pointer);
+                }
+            }
+            else
+            {
+                AddWriter(pointer, At(p, "pointer"), writers);
+            }
             OneOf(Text(mapping, "conversion", p), At(p, "conversion"), media ? new[] { "identity", "ordered_array" } : new[] { "identity", "integer_to_string", "enum_lookup" });
             if (media && mapping.ContainsKey("lookup")) Fail(At(p, "lookup"), "Media cannot declare enum lookups.");
         }
 
-        private static void ValidateMedia(JsonObject media, string p, List<string> writers, bool image)
+        private static void ValidateMedia(JsonObject media, string p, List<string> writers, HashSet<string> sharedArrayMediaWriters, bool image, string operationId)
         {
             Closed(media, p, "role", "min_count", "max_count", "ordered", "preparation", "transport", "max_bytes", "payload");
             string role = Text(media, "role", p); OneOf(role, At(p, "role"), "primary_image", "reference_image", "start_frame", "end_frame");
@@ -300,8 +315,23 @@ namespace Rook.Services.Vision.Fal.Models
             OneOf(Text(media, "preparation", p), At(p, "preparation"), "validated_original");
             OneOf(Text(media, "transport", p), At(p, "transport"), image ? new[] { "fal_upload", "data_uri" } : new[] { "fal_upload" });
             if (media.ContainsKey("max_bytes") && (Integer(media["max_bytes"], At(p, "max_bytes")) <= 0 || Integer(media["max_bytes"], At(p, "max_bytes")) > 31457280)) Fail(At(p, "max_bytes"), "max_bytes must be 1..31457280 (30 MiB conservative Rook catalog ceiling); runtime/provider limits may be lower.");
-            var payload = Object(media["payload"], At(p, "payload")); ValidateMapping(payload, At(p, "payload"), writers, true);
-            if (Text(payload, "conversion", At(p, "payload")) != (role == "reference_image" ? "ordered_array" : "identity")) Fail(At(p, "payload/conversion"), "Media mapping conflicts with semantic role cardinality.");
+            var payload = Object(media["payload"], At(p, "payload"));
+            string conversion = payload.ContainsKey("conversion") && payload["conversion"] is JsonValue cv && cv.GetValueKind() == System.Text.Json.JsonValueKind.String
+                ? cv.GetValue<string>() : "";
+            bool allowSharedArray = operationId == "image_to_image" && (role == "primary_image" || role == "reference_image") && conversion == "ordered_array";
+            ValidateMapping(payload, At(p, "payload"), writers, true, sharedArrayMediaWriters, allowSharedArray);
+            if (role == "reference_image")
+            {
+                if (conversion != "ordered_array") Fail(At(p, "payload/conversion"), "Media mapping conflicts with semantic role cardinality.");
+            }
+            else if (operationId == "image_to_image" && role == "primary_image")
+            {
+                if (conversion != "identity" && conversion != "ordered_array") Fail(At(p, "payload/conversion"), "Media mapping conflicts with semantic role cardinality.");
+            }
+            else if (conversion != "identity")
+            {
+                Fail(At(p, "payload/conversion"), "Media mapping conflicts with semantic role cardinality.");
+            }
         }
 
         private static void ValidateRoles(string id, Dictionary<string, JsonObject> roles, string p)
@@ -491,11 +521,13 @@ namespace Rook.Services.Vision.Fal.Models
                 Fail(p, "Result pointer must traverse exactly the declared collection at index 0, with no other array traversal.");
         }
 
-        private static void ValidatePricing(JsonObject pricing, Dictionary<string, JsonObject> fields, string p)
+        private static void ValidatePricing(JsonObject pricing, Dictionary<string, JsonObject> fields, string p, string status)
         {
             Closed(pricing, p, "strategy", "unit", "revision", "rates", "rounding", "source", "reviewed_on", "quantity_field", "dimensions", "max_megapixels");
-            string strategy = Text(pricing, "strategy", p); OneOf(strategy, At(p, "strategy"), "fixed_per_output", "per_output_second", "per_output_megapixel");
-            OneOf(Text(pricing, "unit", p), At(p, "unit"), strategy == "fixed_per_output" ? "output" : strategy == "per_output_second" ? "second" : "megapixel");
+            string strategy = Text(pricing, "strategy", p); OneOf(strategy, At(p, "strategy"), "fixed_per_output", "per_output_second", "per_output_megapixel", "estimated_per_output");
+            if (strategy == "estimated_per_output" && status != "experimental")
+                Fail(At(p, "strategy"), "estimated_per_output pricing is only permitted on experimental definitions.");
+            OneOf(Text(pricing, "unit", p), At(p, "unit"), (strategy == "fixed_per_output" || strategy == "estimated_per_output") ? "output" : strategy == "per_output_second" ? "second" : "megapixel");
             Text(pricing, "revision", p); Url(Text(pricing, "source", p), At(p, "source")); Date(Text(pricing, "reviewed_on", p), At(p, "reviewed_on"));
             OneOf(Text(pricing, "rounding", p), At(p, "rounding"), "none", "ceil_unit");
             if (strategy == "per_output_second")
@@ -530,8 +562,17 @@ namespace Rook.Services.Vision.Fal.Models
             HashSet<string>? selectorKeys = null;
             for (int i = 0; i < rates.Count; i++)
             {
-                string rp = At(p, "rates/" + i); var rate = Object(rates[i], rp); Closed(rate, rp, "selectors", "rate_usd");
-                if (ExactNumber(rate["rate_usd"], At(rp, "rate_usd")) < 0) Fail(At(rp, "rate_usd"), "Pricing rate cannot be negative.");
+                string rp = At(p, "rates/" + i); var rate = Object(rates[i], rp);
+                if (strategy == "estimated_per_output") Closed(rate, rp, "selectors", "min_rate_usd", "rate_usd");
+                else Closed(rate, rp, "selectors", "rate_usd");
+                decimal maxRate = ExactNumber(rate["rate_usd"], At(rp, "rate_usd"));
+                if (maxRate < 0) Fail(At(rp, "rate_usd"), "Pricing rate cannot be negative.");
+                if (strategy == "estimated_per_output")
+                {
+                    decimal minRate = ExactNumber(rate["min_rate_usd"], At(rp, "min_rate_usd"));
+                    if (minRate < 0) Fail(At(rp, "min_rate_usd"), "Minimum pricing rate cannot be negative.");
+                    if (minRate > maxRate) Fail(At(rp, "min_rate_usd"), "Minimum pricing rate cannot exceed rate_usd.");
+                }
                 var selectors = Object(rate["selectors"], At(rp, "selectors"));
                 var keys = new HashSet<string>(selectors.Select(s => s.Key), StringComparer.Ordinal);
                 if (selectorKeys != null && !selectorKeys.SetEquals(keys)) Fail(At(rp, "selectors"), "All rates must use the same selector keys; wildcard overlap is unsupported.");

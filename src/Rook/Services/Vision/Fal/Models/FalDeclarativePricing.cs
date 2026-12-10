@@ -27,9 +27,15 @@ namespace Rook.Services.Vision.Fal.Models
                     && Value(s.Key) != null && FalModelNormalizer.SameValue(s.Value, Value(s.Key)))).ToArray();
                 if (rates.Length != 1) return FalPricingResult.Fail(Unavailable());
                 decimal min = 1, max = 1;
+                string basis = "deterministic";
                 switch (p.Strategy)
                 {
                     case "fixed_per_output": if (p.Unit != "output") return FalPricingResult.Fail(Unavailable()); break;
+                    case "estimated_per_output":
+                        if (p.Unit != "output" || rates[0].MinRateUsd is not { } minRate || minRate < 0 || minRate > rates[0].RateUsd)
+                            return FalPricingResult.Fail(Unavailable());
+                        basis = "variable_estimate";
+                        break;
                     case "per_output_second":
                         if (p.Unit != "second" || p.QuantityField == null || !FalCanonicalJson.TryExactDecimal(Value(p.QuantityField), out min) || min <= 0)
                             return FalPricingResult.Fail(Unavailable());
@@ -53,8 +59,12 @@ namespace Rook.Services.Vision.Fal.Models
                 else if (p.Rounding != "none") return FalPricingResult.Fail(Unavailable());
                 var rate = rates[0].RateUsd;
                 if (rate < 0) return FalPricingResult.Fail(Unavailable());
-                var snapshot = new FalPricingSnapshot(p.Unit, p.Revision, p.Source, min, max, rate, checked(min * rate), checked(max * rate));
-                if (rate > 0 && (min > 0 && snapshot.EstimateMinUsd == 0 || max > 0 && snapshot.EstimateMaxUsd == 0))
+                var estimateMinUsd = p.Strategy == "estimated_per_output" ? rates[0].MinRateUsd!.Value : checked(min * rate);
+                var estimateMaxUsd = checked(max * rate);
+                var snapshot = new FalPricingSnapshot(p.Unit, p.Revision, p.Source, min, max, rate, estimateMinUsd, estimateMaxUsd, basis);
+                if (rate > 0 && ((p.Strategy != "estimated_per_output" && min > 0 && snapshot.EstimateMinUsd == 0)
+                    || (p.Strategy == "estimated_per_output" && rates[0].MinRateUsd!.Value > 0 && snapshot.EstimateMinUsd == 0)
+                    || (max > 0 && snapshot.EstimateMaxUsd == 0)))
                     return FalPricingResult.Fail(Unavailable());
                 // A quote must have a lossless representable public confirmation ceiling.
                 FalQuote.PublicCeiling(snapshot.EstimateMaxUsd);
@@ -79,7 +89,7 @@ namespace Rook.Services.Vision.Fal.Models
             if (!priced.Success) return PricingResult.Fail(priced.Error!);
             var p = priced.Pricing!;
             return PricingResult.Ok(new Generation.JobPricing("USD", p.RateUsd, p.Unit, p.QuantityMin == p.QuantityMax ? p.QuantityMax : null,
-                p.EstimateMaxUsd, p.Source), new CostEstimate(p.EstimateMinUsd, p.EstimateMaxUsd, p.EstimateMinUsd == p.EstimateMaxUsd, p.Revision));
+                p.EstimateMaxUsd, p.Source), new CostEstimate(p.EstimateMinUsd, p.EstimateMaxUsd, p.PricingBasis == "deterministic" && p.EstimateMinUsd == p.EstimateMaxUsd, p.Revision));
         }
         private abstract class Projection<T, C> : IPricingModel<T, C> where T : GenerationRequest where C : IModelCapability
         {

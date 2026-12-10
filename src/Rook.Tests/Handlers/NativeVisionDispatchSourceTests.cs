@@ -27,6 +27,7 @@ namespace Rook.Tests.Handlers
         [InlineData("HandleVisionCaptureDepth", "\"POST /vision/capture-depth\"", "\"capture_depth\"")]
         [InlineData("HandleVisionDirectorPublishVideo", "\"POST /vision/director/publish-video\"", "\"publish_director_video\"")]
         [InlineData("HandleVisionConsumeApproved", "\"POST /vision/artifacts/consume-approved\"", "\"consume_approved\"")]
+        [InlineData("HandleVisionImportImage", "\"POST /vision/artifacts/import-image\"", "\"import_image\"")]
         [InlineData("HandleVisionApproveArtifact", "\"POST /vision/artifacts/{artifact_id}/approve\"", "\"approve_artifact\"")]
         [InlineData("HandleVisionListArtifacts", "\"GET /vision/artifacts\"", "\"list_artifacts\"")]
         [InlineData("HandleVisionGetArtifact", "\"GET /vision/artifacts/{artifact_id}\"", "\"get_artifact\"")]
