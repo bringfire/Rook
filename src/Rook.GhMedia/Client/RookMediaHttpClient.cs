@@ -64,7 +64,15 @@ namespace Rook.GhMedia.Client
             if (request.ZoomExtents.HasValue) body["zoom_extents"] = request.ZoomExtents.Value;
             if (request.DocumentSerialNumber.HasValue) body["documentSerialNumber"] = request.DocumentSerialNumber.Value;
             if (!string.IsNullOrWhiteSpace(request.ViewId)) body["view_id"] = request.ViewId;
-            if (request.Camera != null) body["camera"] = SerializeCameraSpec(request.Camera);
+            if (request.Camera != null)
+            {
+                body["camera"] = SerializeCameraSpec(request.Camera);
+                body["prefer_detached_draw"] = request.PreferDetachedDraw ?? true;
+            }
+            else if (request.PreferDetachedDraw.HasValue)
+            {
+                body["prefer_detached_draw"] = request.PreferDetachedDraw.Value;
+            }
 
             var data = await PostJsonAsync("vision/capture-viewport", body, ct).ConfigureAwait(false);
             return ParseArtifactEnvelope(data);

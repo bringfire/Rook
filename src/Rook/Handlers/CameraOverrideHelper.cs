@@ -769,9 +769,14 @@ namespace Rook.Handlers
         internal static bool TryGetVisibleDocumentBoundingBox(uint docSerial, out BoundingBox box)
         {
             box = BoundingBox.Empty;
-            var fn = ResolveNativeGetVisibleDocumentBoundingBox();
+            var fn = ResolveNativeGetVisibleDocumentBoundingBox(out var moduleLoaded, out var error);
             if (fn == null)
-                return false;
+            {
+                if (!moduleLoaded)
+                    return false;
+                throw new InvalidOperationException(
+                    error ?? "Loaded RookNative.rhp is missing RookNative_GetVisibleDocumentBoundingBox.");
+            }
 
             var minOut = new double[3];
             var maxOut = new double[3];
@@ -788,7 +793,45 @@ namespace Rook.Handlers
                 box = BoundingBox.Empty;
                 return true;
             }
-            return false;
+            throw new InvalidOperationException(
+                "RookNative_GetVisibleDocumentBoundingBox failed querying visible document bounds on the Rhino main thread.");
+        }
+
+        internal static bool TryRestorePageDetailFocus(
+            Rhino.Display.RhinoPageView pageView,
+            bool savedPageWasActive,
+            Guid savedActiveDetailId,
+            out string? error)
+        {
+            error = null;
+            try
+            {
+                if (savedPageWasActive)
+                {
+                    pageView.SetPageAsActive();
+                    if (!pageView.PageIsActive)
+                    {
+                        error = "Failed restoring page-level active focus on layout view after capture.";
+                        return false;
+                    }
+                    return true;
+                }
+
+                if (savedActiveDetailId != Guid.Empty)
+                {
+                    if (!pageView.SetActiveDetail(savedActiveDetailId) || pageView.ActiveDetailId != savedActiveDetailId)
+                    {
+                        error = "Failed restoring previously active layout detail focus after capture.";
+                        return false;
+                    }
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = $"Failed restoring layout detail focus after capture: {ex.Message}";
+                return false;
+            }
         }
 
         internal static bool IsDetachedProjectionAccepted(
@@ -954,23 +997,34 @@ namespace Rook.Handlers
             }
         }
 
-        private static GetVisibleDocumentBoundingBoxDelegate? ResolveNativeGetVisibleDocumentBoundingBox()
+        private static GetVisibleDocumentBoundingBoxDelegate? ResolveNativeGetVisibleDocumentBoundingBox(
+            out bool moduleLoaded,
+            out string? error)
         {
+            error = null;
             lock (NativeSync)
             {
                 if (_cachedGetVisibleBounds != null)
+                {
+                    moduleLoaded = true;
                     return _cachedGetVisibleBounds;
+                }
 
                 const uint GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT = 0x00000002;
                 if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, "RookNative.rhp", out var module)
                     || module == IntPtr.Zero)
                 {
+                    moduleLoaded = false;
                     return null;
                 }
 
+                moduleLoaded = true;
                 var proc = GetProcAddress(module, "RookNative_GetVisibleDocumentBoundingBox");
                 if (proc == IntPtr.Zero)
+                {
+                    error = "Loaded RookNative.rhp is missing RookNative_GetVisibleDocumentBoundingBox; deploy matching RookNative binary.";
                     return null;
+                }
 
                 _cachedGetVisibleBounds = Marshal.GetDelegateForFunctionPointer<GetVisibleDocumentBoundingBoxDelegate>(proc);
                 return _cachedGetVisibleBounds;

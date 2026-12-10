@@ -395,6 +395,12 @@ namespace Rook.GhMedia.Camera
                 }
             }
 
+            if (requested.ProjectionKind == CameraProjection.Perspective && upLocked && lrSymLocked && !tbSymLocked)
+            {
+                reason = "regular perspective is incompatible with locked up axis and left/right symmetry (two-point locks)";
+                return false;
+            }
+
             return true;
         }
     }

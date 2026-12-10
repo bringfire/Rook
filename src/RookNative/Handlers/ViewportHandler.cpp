@@ -368,6 +368,7 @@ struct NativeViewportSnapshot
     ON_UUID viewportId = ON_nil_uuid;
     ON_3dmView savedView;
     ON_3dPoint savedTarget = ON_3dPoint::UnsetPoint;
+    bool pendingRecovery = false;
 };
 
 std::mutex g_snapshotMutex;
@@ -492,6 +493,8 @@ int SetViewportNoHistoryCore(
         if (curLocks.tbSymLocked) onVp.SetFrustumTopBottomSymmetry(true);
 
         if (!onVp.IsValidCamera() || !onVp.IsValidFrustum())
+            return -2;
+        if (projectionKind == 0 && (!onVp.IsPerspectiveProjection() || onVp.IsTwoPointPerspectiveProjection()))
             return -2;
         if (projectionKind == 1 && !onVp.IsTwoPointPerspectiveProjection())
             return -2;
@@ -695,13 +698,28 @@ extern "C" __declspec(dllexport) uint64_t RookNative_PushViewportSnapshotNoHisto
     if (!pVp)
         return 0;
 
+    const unsigned int resolvedDocSerial = pDoc->RuntimeSerialNumber();
+    const ON_UUID resolvedVpId = pVp->ViewportId();
+
+    std::lock_guard<std::mutex> lock(Rook::Handlers::g_snapshotMutex);
+    // Reuse an existing unrecovered original snapshot for this viewport rather than
+    // capturing the already-mutated temporary camera as the new rollback baseline.
+    for (const auto& kv : Rook::Handlers::g_snapshots)
+    {
+        if (kv.second.pendingRecovery
+            && kv.second.docSerial == resolvedDocSerial
+            && kv.second.viewportId == resolvedVpId)
+        {
+            return kv.first;
+        }
+    }
+
     Rook::Handlers::NativeViewportSnapshot snap;
-    snap.docSerial = pDoc->RuntimeSerialNumber();
-    snap.viewportId = pVp->ViewportId();
+    snap.docSerial = resolvedDocSerial;
+    snap.viewportId = resolvedVpId;
     snap.savedView = pVp->View();
     snap.savedTarget = pVp->Target();
 
-    std::lock_guard<std::mutex> lock(Rook::Handlers::g_snapshotMutex);
     const uint64_t handle = Rook::Handlers::g_nextSnapshotHandle++;
     Rook::Handlers::g_snapshots.emplace(handle, std::move(snap));
     return handle;
@@ -749,13 +767,20 @@ extern "C" __declspec(dllexport) int RookNative_PopViewportSnapshotNoHistory(uin
         return 1;
     }
 
-    // Rollback failed: restore original pre-override lock flags (never post-override locks).
+    // Rollback failed: restore original pre-override lock flags (never post-override locks)
+    // and mark the snapshot pendingRecovery so a subsequent capture/retry reuses it.
     pVp->m_v.m_bLockedProjection = snap.savedView.m_bLockedProjection;
     pVp->m_v.m_vp.SetCameraLocationLock(snap.savedView.m_vp.CameraLocationIsLocked());
     pVp->m_v.m_vp.SetCameraDirectionLock(snap.savedView.m_vp.CameraDirectionIsLocked());
     pVp->m_v.m_vp.SetCameraUpLock(snap.savedView.m_vp.CameraUpIsLocked());
     pVp->m_v.m_vp.SetFrustumLeftRightSymmetry(snap.savedView.m_vp.FrustumIsLeftRightSymmetric());
     pVp->m_v.m_vp.SetFrustumTopBottomSymmetry(snap.savedView.m_vp.FrustumIsTopBottomSymmetric());
+    {
+        std::lock_guard<std::mutex> lock(Rook::Handlers::g_snapshotMutex);
+        auto it = Rook::Handlers::g_snapshots.find(handle);
+        if (it != Rook::Handlers::g_snapshots.end())
+            it->second.pendingRecovery = true;
+    }
     return 0;
 }
 
@@ -764,5 +789,7 @@ extern "C" __declspec(dllexport) void RookNative_DiscardViewportSnapshot(uint64_
     if (handle == 0)
         return;
     std::lock_guard<std::mutex> lock(Rook::Handlers::g_snapshotMutex);
-    Rook::Handlers::g_snapshots.erase(handle);
+    auto it = Rook::Handlers::g_snapshots.find(handle);
+    if (it != Rook::Handlers::g_snapshots.end() && !it->second.pendingRecovery)
+        Rook::Handlers::g_snapshots.erase(it);
 }

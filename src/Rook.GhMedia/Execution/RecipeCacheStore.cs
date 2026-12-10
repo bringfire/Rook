@@ -105,7 +105,9 @@ namespace Rook.GhMedia.Execution
             if (token == null)
                 throw new ArgumentNullException(nameof(token));
 
-            var normalized = token with { RecipeHash = recipeHash };
+            var normalized = string.IsNullOrWhiteSpace(token.RecipeHash)
+                ? token with { RecipeHash = recipeHash }
+                : token;
             var entry = new CachedMediaEntry(recipeHash, normalized, DateTimeOffset.UtcNow, parentSignature);
             _entries[recipeHash] = entry;
             MergeAndSaveToDisk(upserts: new[] { entry }, removals: null);

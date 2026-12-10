@@ -10,6 +10,7 @@ namespace Rook.GhMedia.Execution
         Guid NodeId { get; }
         string DisplayName { get; }
         bool IsFrozen { get; }
+        bool SupportsRunAndFreeze => true;
         bool IsDisposed => false;
         bool HasValidationError => false;
         bool HasStaleOrUncachedWork { get; }

@@ -280,12 +280,38 @@ namespace Rook.GhMedia.Components
 
         private void OnActiveDocumentChanged(object? sender, DocumentEventArgs e)
         {
+            string? reqView;
+            bool trackActive;
+            var newDoc = e?.Document;
             lock (_trackLock)
             {
                 if (_disposed) return;
-                _trackedDocSerial = e?.Document?.RuntimeSerialNumber ?? 0u;
-                _trackedViewportId = e?.Document?.Views?.ActiveView?.ActiveViewport?.Id ?? Guid.Empty;
+                reqView = _requestedViewName;
+                trackActive = _trackingActiveView;
+                _trackedDocSerial = newDoc?.RuntimeSerialNumber ?? 0u;
+                _trackedViewportId = trackActive
+                    ? (newDoc?.Views?.ActiveView?.ActiveViewport?.Id ?? Guid.Empty)
+                    : Guid.Empty;
             }
+
+            if (!trackActive && newDoc != null)
+            {
+                RhinoApp.InvokeOnUiThread(() =>
+                {
+                    Guid resolvedId = Guid.Empty;
+                    if (TryResolveTargetViewport(newDoc, reqView, out _, out _, out var vpId, out var isNamedView, out _)
+                        && !isNamedView)
+                    {
+                        resolvedId = vpId;
+                    }
+                    lock (_trackLock)
+                    {
+                        if (!_disposed && !_trackingActiveView && _trackedDocSerial == newDoc.RuntimeSerialNumber)
+                            _trackedViewportId = resolvedId;
+                    }
+                });
+            }
+
             ScheduleCoalescedCheck();
         }
 
@@ -334,7 +360,7 @@ namespace Rook.GhMedia.Components
 
                 var doc = RhinoDoc.ActiveDoc;
                 if (doc == null
-                    || !TryResolveTargetViewport(doc, requestedView, out var vpInfo, out var resolvedName, out _, out var isNamedView, out _)
+                    || !TryResolveTargetViewport(doc, requestedView, out var vpInfo, out var resolvedName, out var resolvedVpId, out var isNamedView, out _)
                     || isNamedView
                     || !TryBuildCameraTokenFromViewport(vpInfo!, resolvedName, out var latestToken, out _, out _))
                 {
@@ -344,6 +370,15 @@ namespace Rook.GhMedia.Components
                             ExpireSolution(false);
                     });
                     return;
+                }
+
+                lock (_trackLock)
+                {
+                    if (!_disposed && expectedGeneration == _generationId)
+                    {
+                        _trackedDocSerial = doc.RuntimeSerialNumber;
+                        _trackedViewportId = resolvedVpId;
+                    }
                 }
 
                 bool aimChanged = !NullableVecEquals(prevAim, latestToken!.AimTarget);

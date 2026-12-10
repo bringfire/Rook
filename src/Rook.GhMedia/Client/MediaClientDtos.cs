@@ -32,7 +32,8 @@ namespace Rook.GhMedia.Client
         bool? ZoomExtents = null,
         uint? DocumentSerialNumber = null,
         string? ViewId = null,
-        CameraSpecDto? Camera = null);
+        CameraSpecDto? Camera = null,
+        bool? PreferDetachedDraw = null);
 
     public sealed record DepthCaptureRequestDto(
         string? ViewName = null,

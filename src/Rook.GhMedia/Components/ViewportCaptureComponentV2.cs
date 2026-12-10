@@ -141,17 +141,6 @@ namespace Rook.GhMedia.Components
         {
         }
 
-        internal RecipeCacheStore? TestCacheStoreOverride { get; set; }
-        protected override RecipeCacheStore CacheStore => TestCacheStoreOverride ?? base.CacheStore;
-
-        internal void RunTestSolvePass(IEnumerable<IGH_DataAccess> iterations)
-        {
-            BeforeSolveInstance();
-            foreach (var da in iterations)
-                SolveInstance(da);
-            AfterSolveInstance();
-        }
-
         public override Guid ComponentGuid => new("3E7C8F92-45C4-4A84-9F1A-200000000011");
         public override GH_Exposure Exposure => GH_Exposure.primary;
 

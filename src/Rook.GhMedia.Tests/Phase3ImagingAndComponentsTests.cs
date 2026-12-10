@@ -745,6 +745,350 @@ namespace Rook.GhMedia.Tests
             Assert.False(hugeFallbackCalled);
         }
 
+        [Fact]
+        public async Task ImageAndVideoGenerate_SwitchingUpstreamComposite_NeverReusesStaleGeneratedArtifact()
+        {
+            var pathA = Path.Combine(_tempDir, "gen_redA.png");
+            var pathB = Path.Combine(_tempDir, "gen_blueB.png");
+            var pathOv = Path.Combine(_tempDir, "gen_ov.png");
+            CreateSolidPng(pathA, 8, 8, Color.FromArgb(255, 240, 20, 20));
+            CreateSolidPng(pathB, 8, 8, Color.FromArgb(255, 20, 20, 240));
+            CreateSolidPng(pathOv, 8, 8, Color.FromArgb(0, 0, 0, 0));
+
+            var idA = Guid.NewGuid();
+            var idB = Guid.NewGuid();
+            var idOv = Guid.NewGuid();
+            const string sharedBaseRecipe = "gen-shared-base";
+            const string ovRecipe = "gen-ov";
+
+            var cache = new RecipeCacheStore(Path.Combine(_tempDir, "gen-chain-cache.json"));
+            var outDir = Path.Combine(_tempDir, "gen-out");
+            Directory.CreateDirectory(outDir);
+
+            var client = new RecordingGenerativeClient(
+                outDir,
+                new Dictionary<Guid, string> { [idA] = pathA, [idB] = pathB, [idOv] = pathOv });
+
+            var tokB = new MediaToken(MediaKind.Image, sharedBaseRecipe, ArtifactId: idB, Role: "image", FilePath: pathB);
+            var tokA = new MediaToken(MediaKind.Image, sharedBaseRecipe, ArtifactId: idA, Role: "image");
+            var tokOv = new MediaToken(MediaKind.Image, ovRecipe, ArtifactId: idOv, Role: "image", FilePath: pathOv);
+
+            var comp = new CompositeComponent
+            {
+                TestCacheStoreOverride = cache,
+                TestMediaClientOverride = client,
+                TestUiDispatcherOverride = a => a(),
+            };
+            comp.CreateAttributes();
+
+            ListDataAccess SolveComposite(MediaToken baseTok)
+            {
+                var da = new ListDataAccess(new Dictionary<int, object?>
+                {
+                    [0] = new ImageTokenGoo(baseTok),
+                    [1] = new ImageTokenGoo(tokOv),
+                    [3] = "Normal",
+                    [4] = 1.0,
+                    [5] = "Cover",
+                    [6] = false,
+                    [7] = false,
+                });
+                comp.RunTestSolvePass(new[] { da });
+                return da;
+            }
+
+            // Materialize Composite B & Composite A first so both exist with distinct ArtifactIds and same RecipeHash
+            SolveComposite(tokB);
+            await comp.ExecuteNodeAsync(CancellationToken.None);
+            var compMatB = Assert.IsType<ImageTokenGoo>(SolveComposite(tokB).Outputs[0]).Value!;
+
+            SolveComposite(tokA);
+            await comp.ExecuteNodeAsync(CancellationToken.None);
+            var compMatA = Assert.IsType<ImageTokenGoo>(SolveComposite(tokA).Outputs[0]).Value!;
+            Assert.NotEqual(compMatB.ArtifactId, compMatA.ArtifactId);
+
+            // 1) ImageGenerateComponent: cache B, then switch to A -> must NOT return B's generated artifact
+            var imgGen = new ImageGenerateComponent
+            {
+                TestCacheStoreOverride = cache,
+                TestMediaClientOverride = client,
+                TestUiDispatcherOverride = a => a(),
+            };
+            imgGen.CreateAttributes();
+
+            ListDataAccess SolveImgGen(MediaToken src)
+            {
+                var da = new ListDataAccess(new Dictionary<int, object?>
+                {
+                    [0] = "render architectural facade",
+                    [1] = "auto",
+                    [2] = new[] { new ImageTokenGoo(src) },
+                    [7] = false,
+                    [8] = false,
+                });
+                imgGen.RunTestSolvePass(new[] { da });
+                return da;
+            }
+
+            SolveImgGen(compMatB);
+            await imgGen.ExecuteNodeAsync(CancellationToken.None);
+            var imgGenB = Assert.IsType<ImageTokenGoo>(SolveImgGen(compMatB).Outputs[0]).Value!;
+            Assert.NotNull(imgGenB.ArtifactId);
+
+            var imgGenPlanA = Assert.IsType<ImageTokenGoo>(SolveImgGen(compMatA).Outputs[0]).Value!;
+            Assert.Null(imgGenPlanA.ArtifactId);
+            Assert.True(imgGen.HasStaleOrUncachedWork);
+            await imgGen.ExecuteNodeAsync(CancellationToken.None);
+
+            var imgGenA = Assert.IsType<ImageTokenGoo>(SolveImgGen(compMatA).Outputs[0]).Value!;
+            Assert.NotNull(imgGenA.ArtifactId);
+            Assert.NotEqual(imgGenB.ArtifactId, imgGenA.ArtifactId);
+            Assert.Equal(compMatA.ArtifactId, client.LastImageInputId);
+
+            // 2) VideoGenerateComponent: cache B, then switch to A -> must NOT return B's generated video
+            var vidGen = new VideoGenerateComponent
+            {
+                TestCacheStoreOverride = cache,
+                TestMediaClientOverride = client,
+                TestUiDispatcherOverride = a => a(),
+            };
+            vidGen.CreateAttributes();
+
+            ListDataAccess SolveVidGen(MediaToken src)
+            {
+                var da = new ListDataAccess(new Dictionary<int, object?>
+                {
+                    [0] = "camera orbit",
+                    [1] = "fal-ai/veo3.1/fast",
+                    [2] = new ImageTokenGoo(src),
+                    [4] = Array.Empty<IGH_Goo>(),
+                    [5] = 4,
+                    [6] = "16:9",
+                    [7] = "720p",
+                    [8] = false,
+                    [9] = false,
+                });
+                vidGen.RunTestSolvePass(new[] { da });
+                return da;
+            }
+
+            SolveVidGen(compMatB);
+            await vidGen.ExecuteNodeAsync(CancellationToken.None);
+            var vidGenB = Assert.IsType<VideoTokenGoo>(SolveVidGen(compMatB).Outputs[0]).Value!;
+            Assert.NotNull(vidGenB.ArtifactId);
+
+            var vidGenPlanA = Assert.IsType<VideoTokenGoo>(SolveVidGen(compMatA).Outputs[0]).Value!;
+            Assert.Null(vidGenPlanA.ArtifactId);
+            Assert.True(vidGen.HasStaleOrUncachedWork);
+            await vidGen.ExecuteNodeAsync(CancellationToken.None);
+
+            var vidGenA = Assert.IsType<VideoTokenGoo>(SolveVidGen(compMatA).Outputs[0]).Value!;
+            Assert.NotNull(vidGenA.ArtifactId);
+            Assert.NotEqual(vidGenB.ArtifactId, vidGenA.ArtifactId);
+            Assert.Equal(compMatA.ArtifactId, client.LastVideoStartId);
+        }
+
+        [Fact]
+        public async Task CascadeTraversal_WalksThroughMediaPreview_AndDisambiguatesStreamFilterBranches()
+        {
+            var pathA = Path.Combine(_tempDir, "pass_redA.png");
+            var pathB = Path.Combine(_tempDir, "pass_blueB.png");
+            var pathOv = Path.Combine(_tempDir, "pass_ov.png");
+            CreateSolidPng(pathA, 8, 8, Color.FromArgb(255, 240, 20, 20));
+            CreateSolidPng(pathB, 8, 8, Color.FromArgb(255, 20, 20, 240));
+            CreateSolidPng(pathOv, 8, 8, Color.FromArgb(0, 0, 0, 0));
+
+            var idA = Guid.NewGuid();
+            var idB = Guid.NewGuid();
+            var idOv = Guid.NewGuid();
+            const string sharedBase = "pass-shared-base";
+
+            var cache = new RecipeCacheStore(Path.Combine(_tempDir, "pass-cache.json"));
+            var outDir = Path.Combine(_tempDir, "pass-out");
+            Directory.CreateDirectory(outDir);
+            var client = new RecordingImportClient(
+                outDir,
+                new Dictionary<Guid, string> { [idA] = pathA, [idB] = pathB, [idOv] = pathOv });
+
+            var compA = new CompositeComponent { TestCacheStoreOverride = cache, TestMediaClientOverride = client, TestUiDispatcherOverride = a => a() };
+            var compB = new CompositeComponent { TestCacheStoreOverride = cache, TestMediaClientOverride = client, TestUiDispatcherOverride = a => a() };
+            var preview = new MediaPreviewComponent { TestCacheStoreOverride = cache, TestUiDispatcherOverride = a => a() };
+            var filterMux = new Grasshopper.Kernel.Parameters.Param_GenericObject();
+            var sheet = new ContactSheetComponent { TestCacheStoreOverride = cache, TestMediaClientOverride = client, TestUiDispatcherOverride = a => a() };
+
+            compA.CreateAttributes();
+            compB.CreateAttributes();
+            preview.CreateAttributes();
+            filterMux.CreateAttributes();
+            sheet.CreateAttributes();
+
+            // Simulate StreamFilter output param sourcing BOTH compA and compB -> MediaPreview -> ContactSheet
+            filterMux.AddSource(compA.Params.Output[0]);
+            filterMux.AddSource(compB.Params.Output[0]);
+            preview.Params.Input[0].AddSource(filterMux);
+            sheet.Params.Input[0].AddSource(preview.Params.Output[0]);
+
+            var tokA = new MediaToken(MediaKind.Image, sharedBase, ArtifactId: idA, Role: "image", FilePath: pathA);
+            var tokB = new MediaToken(MediaKind.Image, sharedBase, ArtifactId: idB, Role: "image", FilePath: pathB);
+            var tokOv = new MediaToken(MediaKind.Image, "ov-r", ArtifactId: idOv, Role: "image", FilePath: pathOv);
+
+            compA.RunTestSolvePass(new[] { new ListDataAccess(new Dictionary<int, object?> { [0] = new ImageTokenGoo(tokA), [1] = new ImageTokenGoo(tokOv), [3] = "Normal", [4] = 1.0, [5] = "Cover", [6] = false, [7] = false }) });
+            compB.RunTestSolvePass(new[] { new ListDataAccess(new Dictionary<int, object?> { [0] = new ImageTokenGoo(tokB), [1] = new ImageTokenGoo(tokOv), [3] = "Normal", [4] = 1.0, [5] = "Cover", [6] = false, [7] = false }) });
+
+            // compA and compB share identical raw RecipeHash but have different ExpectedCacheKeys
+            var daCompA = new ListDataAccess(new Dictionary<int, object?> { [0] = new ImageTokenGoo(tokA), [1] = new ImageTokenGoo(tokOv), [3] = "Normal", [4] = 1.0, [5] = "Cover", [6] = false, [7] = false });
+            compA.RunTestSolvePass(new[] { daCompA });
+            var plannedA = Assert.IsType<ImageTokenGoo>(daCompA.Outputs[0]).Value!;
+
+            // StreamFilter selected compA only and passed it through MediaPreview into ContactSheet
+            var daPreview = new ListDataAccess(new Dictionary<int, object?> { [0] = new[] { new ImageTokenGoo(plannedA) } });
+            preview.RunTestSolvePass(new[] { daPreview });
+
+            var daSheet = new ListDataAccess(new Dictionary<int, object?>
+            {
+                [0] = new[] { new ImageTokenGoo(plannedA) },
+                [1] = 1, [3] = 4, [4] = 64, [5] = false, [6] = false,
+            });
+            sheet.RunTestSolvePass(new[] { daSheet });
+
+            var plan = UpstreamCascadePlanner.BuildPlan(sheet);
+            Assert.Contains(compA, plan.ExecutionOrder);
+            Assert.Contains(sheet, plan.ExecutionOrder);
+            Assert.DoesNotContain(compB, plan.ExecutionOrder);
+            Assert.DoesNotContain(preview, plan.ExecutionOrder);
+
+            // Execute compA and verify MediaPreview preserves plannedA.RecipeHash when hydrating cached token
+            await compA.ExecuteNodeAsync(CancellationToken.None);
+            var previewAfterDa = new ListDataAccess(new Dictionary<int, object?> { [0] = new[] { new ImageTokenGoo(plannedA) } });
+            preview.RunTestSolvePass(new[] { previewAfterDa });
+            var hydratedList = Assert.IsAssignableFrom<IReadOnlyList<MediaTokenGoo>>(previewAfterDa.Outputs[0]);
+            Assert.Single(hydratedList);
+            Assert.True(hydratedList[0].Value!.IsMaterialized);
+            Assert.Equal(plannedA.RecipeHash, hydratedList[0].Value!.RecipeHash);
+            Assert.Null(hydratedList[0].Value!.ExpectedCacheKey);
+        }
+
+        [Fact]
+        public void ImageCodecHelper_CreateStreamOnHGlobal_EOutOfMemoryThrowsWithoutFallback()
+        {
+            var imgPath = Path.Combine(_tempDir, "hglobal_oom.png");
+            CreateSolidPng(imgPath, 8, 8, Color.Navy);
+            var bytes = File.ReadAllBytes(imgPath);
+            const int eOutOfMemory = unchecked((int)0x8007000E);
+
+            Assert.Throws<OutOfMemoryException>(() =>
+                ImageCodecHelper.ReadDimensionsAndValidatePixelBudget(
+                    bytes,
+                    ".png",
+                    streamHrOverride: () => eOutOfMemory));
+
+            bool fullFallbackCalled = false;
+            Assert.Throws<OutOfMemoryException>(() =>
+                ImageCodecHelper.DecodeScaledTo32bppArgbBitmap(
+                    bytes,
+                    maxEdge: 16,
+                    hintExtension: ".png",
+                    wicDecoderOverride: null,
+                    fullDecoderOverride: (_, _) =>
+                    {
+                        fullFallbackCalled = true;
+                        throw new InvalidOperationException("Fallback must not run on E_OUTOFMEMORY.");
+                    },
+                    streamHrOverride: () => eOutOfMemory));
+            Assert.False(fullFallbackCalled);
+        }
+
+        private sealed class RecordingGenerativeClient : IRookMediaClient
+        {
+            private readonly RecordingImportClient _importClient;
+            private readonly string _outDir;
+            private readonly Dictionary<Guid, string> _generatedPaths = new();
+            public Guid? LastImageInputId { get; private set; }
+            public Guid? LastVideoStartId { get; private set; }
+
+            public RecordingGenerativeClient(string outDir, Dictionary<Guid, string> initialArtifacts)
+            {
+                _outDir = outDir;
+                _importClient = new RecordingImportClient(outDir, initialArtifacts);
+            }
+
+            public Task<ArtifactEnvelopeDto> GetArtifactAsync(Guid artifactId, CancellationToken ct = default)
+            {
+                if (_generatedPaths.TryGetValue(artifactId, out var genPath))
+                {
+                    return Task.FromResult(new ArtifactEnvelopeDto(
+                        artifactId,
+                        "generated_image",
+                        genPath,
+                        new Dictionary<string, string>(StringComparer.Ordinal)
+                        {
+                            ["image"] = genPath,
+                            ["video"] = genPath,
+                            ["poster"] = genPath,
+                            ["end_frame"] = genPath,
+                        },
+                        Array.Empty<Guid>(),
+                        new Dictionary<string, string?>()));
+                }
+                return _importClient.GetArtifactAsync(artifactId, ct);
+            }
+
+            public Task<ArtifactEnvelopeDto> ImportImageArtifactAsync(
+                byte[] imageBytes,
+                string kind = "mask",
+                string role = "image",
+                IReadOnlyList<Guid>? parentIds = null,
+                IReadOnlyDictionary<string, object?>? metadata = null,
+                CancellationToken ct = default)
+                => _importClient.ImportImageArtifactAsync(imageBytes, kind, role, parentIds, metadata, ct);
+
+            public Task<MediaEstimateDto> EstimateImageAsync(ImageEstimateRequestDto request, CancellationToken ct = default)
+                => Task.FromResult(new MediaEstimateDto(true, 0.02m, 0.02m, "q", "e", request.Model));
+
+            public Task<JobSubmitDto> StartImageJobAsync(ImageJobStartRequestDto request, CancellationToken ct = default)
+            {
+                LastImageInputId = request.InputImage?.ArtifactId;
+                var artId = Guid.NewGuid();
+                var path = Path.Combine(_outDir, $"{artId:N}.png");
+                CreateSolidPng(path, 8, 8, Color.Magenta);
+                _generatedPaths[artId] = path;
+                return Task.FromResult(new JobSubmitDto(artId, "queued"));
+            }
+
+            public Task<JobStatusDto> GetImageJobStatusAsync(Guid jobId, CancellationToken ct = default)
+                => Task.FromResult(new JobStatusDto(jobId, "complete", 100.0, "ok", jobId, null));
+
+            public Task<JobResultDto> GetImageJobResultAsync(Guid jobId, CancellationToken ct = default)
+                => Task.FromResult(new JobResultDto(jobId, "complete", jobId, new Dictionary<string, string>()));
+
+            public Task<MediaEstimateDto> EstimateVideoAsync(VideoEstimateRequestDto request, CancellationToken ct = default)
+                => Task.FromResult(new MediaEstimateDto(true, 0.10m, 0.10m, "vq", "ve", request.Model));
+
+            public Task<JobSubmitDto> StartVideoJobAsync(VideoJobStartRequestDto request, CancellationToken ct = default)
+            {
+                LastVideoStartId = request.StartFrame?.ArtifactId;
+                var artId = Guid.NewGuid();
+                var path = Path.Combine(_outDir, $"{artId:N}.png");
+                CreateSolidPng(path, 8, 8, Color.Cyan);
+                _generatedPaths[artId] = path;
+                return Task.FromResult(new JobSubmitDto(artId, "queued"));
+            }
+
+            public Task<JobStatusDto> GetVideoJobStatusAsync(Guid jobId, CancellationToken ct = default)
+                => Task.FromResult(new JobStatusDto(jobId, "complete", 100.0, "ok", jobId, null));
+
+            public Task<JobResultDto> GetVideoJobResultAsync(Guid jobId, CancellationToken ct = default)
+                => Task.FromResult(new JobResultDto(jobId, "complete", jobId, new Dictionary<string, string>()));
+
+            public Task<ArtifactEnvelopeDto> CaptureViewportAsync(ViewportCaptureRequestDto request, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<ArtifactEnvelopeDto> CaptureDepthAsync(DepthCaptureRequestDto request, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<ArtifactEnvelopeDto> ImportImageFromPathAsync(string filePath, string kind = "imported_image", IReadOnlyDictionary<string, object?>? metadata = null, string? expectedSha256 = null, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<IReadOnlyList<string>> ListImageModelsAsync(CancellationToken ct = default) => throw new NotImplementedException();
+            public Task CancelImageJobAsync(Guid jobId, CancellationToken ct = default) => Task.CompletedTask;
+            public Task<IReadOnlyList<string>> ListVideoModelsAsync(CancellationToken ct = default) => throw new NotImplementedException();
+            public Task CancelVideoJobAsync(Guid jobId, CancellationToken ct = default) => Task.CompletedTask;
+        }
+
         private sealed class LineageTrackingMediaClient : IRookMediaClient
         {
             private readonly IRookMediaClient _inner;
@@ -886,8 +1230,8 @@ namespace Rook.GhMedia.Tests
             public bool SetData(int paramIndex, object? data) { Outputs[paramIndex] = data; return true; }
             public bool SetData(int paramIndex, object? data, int itemIndexOverride) { Outputs[paramIndex] = data; return true; }
             public bool SetData(string paramName, object? data) => true;
-            public bool SetDataList(int paramIndex, System.Collections.IEnumerable data) => true;
-            public bool SetDataList(int paramIndex, System.Collections.IEnumerable data, int listIndexOverride) => true;
+            public bool SetDataList(int paramIndex, System.Collections.IEnumerable data) { Outputs[paramIndex] = data; return true; }
+            public bool SetDataList(int paramIndex, System.Collections.IEnumerable data, int listIndexOverride) { Outputs[paramIndex] = data; return true; }
             public bool SetDataList(string paramName, System.Collections.IEnumerable data) => true;
             public bool SetDataTree(int paramIndex, IGH_DataTree tree) { Outputs[paramIndex] = tree; return true; }
             public bool SetDataTree(int paramIndex, IGH_Structure tree) { Outputs[paramIndex] = tree; return true; }

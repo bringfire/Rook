@@ -61,9 +61,19 @@ namespace Rook.GhMedia.Components
         }
 
         internal Action<Action>? TestUiDispatcherOverride { get; set; }
-        protected virtual IRookMediaClient MediaClient => SharedMediaServices.Client;
-        protected virtual RecipeCacheStore CacheStore => RecipeCacheStore.Shared;
+        internal RecipeCacheStore? TestCacheStoreOverride { get; set; }
+        internal IRookMediaClient? TestMediaClientOverride { get; set; }
+        protected virtual IRookMediaClient MediaClient => TestMediaClientOverride ?? SharedMediaServices.Client;
+        protected virtual RecipeCacheStore CacheStore => TestCacheStoreOverride ?? RecipeCacheStore.Shared;
         private Action<Action> UiDispatcher => TestUiDispatcherOverride ?? (action => RhinoApp.InvokeOnUiThread(action));
+
+        internal void RunTestSolvePass(IEnumerable<IGH_DataAccess> iterations)
+        {
+            BeforeSolveInstance();
+            foreach (var da in iterations)
+                SolveInstance(da);
+            AfterSolveInstance();
+        }
 
         public MediaNodeRuntimeState RuntimeState { get; } = new();
         public virtual bool SupportsRunAndFreeze => true;
@@ -257,8 +267,20 @@ namespace Rook.GhMedia.Components
                     var top = src.Attributes?.GetTopLevel?.DocObject;
                     if (top is IRookExecutableNode execNode && execNode.NodeId != NodeId)
                     {
-                        if (seenNodes.Add(execNode.NodeId))
-                            deps.Add(execNode);
+                        if (execNode.SupportsRunAndFreeze)
+                        {
+                            if (seenNodes.Add(execNode.NodeId))
+                                deps.Add(execNode);
+                        }
+                        else if (top is IGH_Component passthroughComp && passthroughComp.InstanceGuid != InstanceGuid)
+                        {
+                            // Walk through passthrough UI nodes (e.g., MediaPreview) to reach executable producers.
+                            foreach (var compInput in passthroughComp.Params.Input)
+                            {
+                                if (compInput != null && visitedParams.Add(compInput.InstanceGuid))
+                                    queue.Enqueue(compInput);
+                            }
+                        }
                     }
                     else if (top is IGH_Component upstreamComp && upstreamComp.InstanceGuid != InstanceGuid)
                     {
@@ -796,6 +818,64 @@ namespace Rook.GhMedia.Components
             }
 
             return true;
+        }
+
+        protected (string ParentSignature, bool AllMaterialized) ResolveInputParentSignature(IEnumerable<MediaToken?> tokens)
+        {
+            var parts = new List<(Guid? ArtifactId, string? Role)>();
+            bool allMaterialized = true;
+            foreach (var tok in tokens)
+            {
+                if (tok == null)
+                {
+                    parts.Add((null, "null"));
+                    continue;
+                }
+
+                var baseRole = string.IsNullOrWhiteSpace(tok.Role) ? "image" : tok.Role;
+                Guid? effectiveId = null;
+                if (tok.ArtifactId is { } explicitId && explicitId != Guid.Empty)
+                {
+                    effectiveId = explicitId;
+                }
+                else if (CacheStore.TryGet(tok.GetPlannedCacheLookupKey(), out var cached)
+                    && cached?.Token.ArtifactId is { } cachedId && cachedId != Guid.Empty)
+                {
+                    effectiveId = cachedId;
+                }
+                else
+                {
+                    allMaterialized = false;
+                }
+
+                string partRole = effectiveId == null && !string.IsNullOrWhiteSpace(tok.ExpectedCacheKey)
+                    ? $"{baseRole}|planned:{tok.ExpectedCacheKey}"
+                    : baseRole;
+                parts.Add((effectiveId, partRole));
+            }
+            return (RecipeHasher.ComputeParentSignature(parts), allMaterialized);
+        }
+
+        protected bool TryGetValidatedCachedEntry(
+            string plannedRecipeHash,
+            string materializedCacheKey,
+            string expectedParentSig,
+            bool allowLegacyUnparentedHit,
+            out CachedMediaEntry? entry)
+        {
+            if (CacheStore.TryGet(materializedCacheKey, out entry) && entry != null)
+                return true;
+
+            if (CacheStore.TryGet(plannedRecipeHash, out entry) && entry != null)
+            {
+                if (string.Equals(entry.ParentSignature, expectedParentSig, StringComparison.Ordinal))
+                    return true;
+                if (allowLegacyUnparentedHit && string.IsNullOrEmpty(entry.ParentSignature))
+                    return true;
+            }
+
+            entry = null;
+            return false;
         }
 
         protected static string ShortError(string msg)

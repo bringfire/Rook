@@ -99,7 +99,10 @@ namespace Rook.GhMedia.Imaging
             }
         }
 
-        private static (int Width, int Height) ReadDimensionsAndValidatePixelBudget(byte[] bytes, string? hintExtension)
+        internal static (int Width, int Height) ReadDimensionsAndValidatePixelBudget(
+            byte[] bytes,
+            string? hintExtension,
+            Func<int>? streamHrOverride = null)
         {
             bool isWebp = IsWebpBytes(bytes) || string.Equals(hintExtension, ".webp", StringComparison.OrdinalIgnoreCase);
 
@@ -112,20 +115,17 @@ namespace Rook.GhMedia.Imaging
 
             try
             {
-                var hr = CreateStreamOnHGlobal(IntPtr.Zero, true, out stream);
-                if (hr >= 0 && stream != null)
+                AllocateWicStream(streamHrOverride, out stream, "probing image dimensions", throwComOnFailure: true);
+                stream!.Write(bytes, bytes.Length, IntPtr.Zero);
+                stream.Seek(0, 0, IntPtr.Zero);
+                var factoryType = Type.GetTypeFromCLSID(ClsidWicImagingFactory);
+                if (factoryType != null)
                 {
-                    stream.Write(bytes, bytes.Length, IntPtr.Zero);
-                    stream.Seek(0, 0, IntPtr.Zero);
-                    var factoryType = Type.GetTypeFromCLSID(ClsidWicImagingFactory);
-                    if (factoryType != null)
-                    {
-                        factory = (IWICImagingFactory)Activator.CreateInstance(factoryType)!;
-                        factory.CreateDecoderFromStream(stream, IntPtr.Zero, WicDecodeMetadataCacheOnDemand, out decoder);
-                        decoder.GetFrame(0, out frame);
-                        frame.GetSize(out w, out h);
-                        gotDims = true;
-                    }
+                    factory = (IWICImagingFactory)Activator.CreateInstance(factoryType)!;
+                    factory.CreateDecoderFromStream(stream, IntPtr.Zero, WicDecodeMetadataCacheOnDemand, out decoder);
+                    decoder.GetFrame(0, out frame);
+                    frame.GetSize(out w, out h);
+                    gotDims = true;
                 }
             }
             catch (OutOfMemoryException)
@@ -139,6 +139,10 @@ namespace Rook.GhMedia.Imaging
             catch (COMException ex) when (ex.ErrorCode == WicCodecNotFound && isWebp)
             {
                 throw new InvalidOperationException("Windows WebP codec is unavailable; install WebP Image Extensions or convert to PNG/JPEG.", ex);
+            }
+            catch (COMException ex) when (isWebp)
+            {
+                throw new InvalidOperationException($"WebP header could not be probed via WIC: {ex.Message}", ex);
             }
             catch (COMException) when (!isWebp)
             {
@@ -257,7 +261,8 @@ namespace Rook.GhMedia.Imaging
             int maxEdge,
             string? hintExtension,
             Func<byte[], int, bool, Bitmap>? wicDecoderOverride,
-            Func<byte[], string?, Bitmap>? fullDecoderOverride = null)
+            Func<byte[], string?, Bitmap>? fullDecoderOverride = null,
+            Func<int>? streamHrOverride = null)
         {
             if (bytes == null || bytes.Length == 0)
                 throw new ArgumentException("Image bytes cannot be empty.", nameof(bytes));
@@ -269,7 +274,7 @@ namespace Rook.GhMedia.Imaging
             {
                 return wicDecoderOverride != null
                     ? wicDecoderOverride(bytes, maxEdge, isWebp)
-                    : DecodeWithWic(bytes, maxEdge, isWebp, wrapComExceptions: false);
+                    : DecodeWithWic(bytes, maxEdge, isWebp, wrapComExceptions: false, streamHrOverride: streamHrOverride);
             }
             catch (COMException ex) when (ex.ErrorCode == HResultOutOfMemory)
             {
@@ -389,7 +394,12 @@ namespace Rook.GhMedia.Imaging
             return distinct;
         }
 
-        private static Bitmap DecodeWithWic(byte[] bytes, int? maxEdge, bool isWebp, bool wrapComExceptions = true)
+        private static Bitmap DecodeWithWic(
+            byte[] bytes,
+            int? maxEdge,
+            bool isWebp,
+            bool wrapComExceptions = true,
+            Func<int>? streamHrOverride = null)
         {
             IWICImagingFactory? factory = null;
             IWICBitmapDecoder? decoder = null;
@@ -400,11 +410,9 @@ namespace Rook.GhMedia.Imaging
 
             try
             {
-                var hr = CreateStreamOnHGlobal(IntPtr.Zero, true, out stream);
-                if (hr < 0 || stream is null)
-                    throw new InvalidOperationException("Windows WIC image stream could not be initialized.");
+                AllocateWicStream(streamHrOverride, out stream, "decoding image", throwComOnFailure: !wrapComExceptions);
 
-                stream.Write(bytes, bytes.Length, IntPtr.Zero);
+                stream!.Write(bytes, bytes.Length, IntPtr.Zero);
                 stream.Seek(0, 0, IntPtr.Zero);
 
                 var factoryType = Type.GetTypeFromCLSID(ClsidWicImagingFactory);
@@ -497,6 +505,36 @@ namespace Rook.GhMedia.Imaging
                 ReleaseCom(factory);
                 ReleaseCom(stream);
             }
+        }
+
+        private static int AllocateWicStream(
+            Func<int>? streamHrOverride,
+            out IStream? stream,
+            string context,
+            bool throwComOnFailure)
+        {
+            int hr;
+            if (streamHrOverride != null)
+            {
+                hr = streamHrOverride();
+                stream = null;
+            }
+            else
+            {
+                hr = CreateStreamOnHGlobal(IntPtr.Zero, true, out stream);
+            }
+
+            if (hr == HResultOutOfMemory)
+                throw new OutOfMemoryException($"OLE stream allocation failed with E_OUTOFMEMORY while {context}.");
+
+            if (hr < 0 || stream is null)
+            {
+                if (throwComOnFailure && hr < 0)
+                    throw new COMException($"Windows WIC image stream could not be initialized (HRESULT 0x{hr:X8}).", hr);
+                throw new InvalidOperationException($"Windows WIC image stream could not be initialized (HRESULT 0x{hr:X8}).");
+            }
+
+            return hr;
         }
 
         private static void ReleaseCom(object? obj)

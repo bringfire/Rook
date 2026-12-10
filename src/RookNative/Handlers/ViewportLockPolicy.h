@@ -88,6 +88,11 @@ inline bool IsLiveDriveCompatibleWithLocks(
             return false;
     }
 
+    // Driving a TwoPoint viewport (up + LR symmetry locked, TB symmetry unlocked) with regular Perspective (0)
+    // reapplies the exact locks that define IsTwoPointPerspectiveProjection(), silently flipping projection kind.
+    if (projectionKind == 0 && cur.upLocked && cur.lrSymLocked && !cur.tbSymLocked)
+        return false;
+
     return true;
 }
 

@@ -401,11 +401,27 @@ namespace Rook.GhMedia.Tests
             reMask.CreateAttributes();
             Assert.True(reMask.Read(rRoot.FindChunk("UpgradedMask")));
 
-            string binaryXml = reopenedArchive.Serialize_Xml();
-            Assert.Contains(sourceHeight.InstanceGuid.ToString(), binaryXml, StringComparison.OrdinalIgnoreCase);
-            Assert.Contains(v2View.Params.Output[0].InstanceGuid.ToString(), binaryXml, StringComparison.OrdinalIgnoreCase);
-            Assert.Contains(maskSource.InstanceGuid.ToString(), binaryXml, StringComparison.OrdinalIgnoreCase);
-            Assert.Contains(v2Mask.Params.Output[0].InstanceGuid.ToString(), binaryXml, StringComparison.OrdinalIgnoreCase);
+            var rRecChunk = rRoot.FindChunk("RecipientOut");
+            Assert.NotNull(rRecChunk);
+            Assert.Equal(1, rRecChunk!.GetInt32("SourceCount"));
+            Assert.Equal(v2View.Params.Output[0].InstanceGuid, rRecChunk.GetGuid("Source", 0));
+
+            var rMaskRecChunk = rRoot.FindChunk("MaskRecipient");
+            Assert.NotNull(rMaskRecChunk);
+            Assert.Equal(1, rMaskRecChunk!.GetInt32("SourceCount"));
+            Assert.Equal(v2Mask.Params.Output[0].InstanceGuid, rMaskRecChunk.GetGuid("Source", 0));
+
+            var viewIn3 = rRoot.FindChunk("UpgradedView").FindChunk("param_input", 3)
+                ?? rRoot.FindChunk("UpgradedView").FindChunk("ParameterData")?.FindChunk("InputParam", 3);
+            Assert.NotNull(viewIn3);
+            Assert.Equal(1, viewIn3!.GetInt32("SourceCount"));
+            Assert.Equal(sourceHeight.InstanceGuid, viewIn3.GetGuid("Source", 0));
+
+            var maskIn4 = rRoot.FindChunk("UpgradedMask").FindChunk("param_input", 4)
+                ?? rRoot.FindChunk("UpgradedMask").FindChunk("ParameterData")?.FindChunk("InputParam", 4);
+            Assert.NotNull(maskIn4);
+            Assert.Equal(1, maskIn4!.GetInt32("SourceCount"));
+            Assert.Equal(maskSource.InstanceGuid, maskIn4.GetGuid("Source", 0));
 
             Assert.Equal("x*2", ((IGH_ExpressionParameter)reView.Params.Input[2]).Expression);
             Assert.Equal(2, reView.PrincipalParameterIndex);
@@ -485,6 +501,18 @@ namespace Rook.GhMedia.Tests
                 upLocked: false, currentUp: default,
                 lrSymLocked: false,
                 tbSymLocked: true,
+                out _));
+
+            // Reverse direction: driving a TwoPoint viewport (upLocked + lrSymLocked, tbSymLocked=false)
+            // with regular Perspective would silently reapply TwoPoint locks and must be rejected.
+            Assert.False(CameraMath.IsLiveDriveCompatibleWithLocks(
+                centeredPersp,
+                lockedProjection: false,
+                locLocked: false, currentLoc: default,
+                dirLocked: false, currentDir: default,
+                upLocked: true, currentUp: upZ,
+                lrSymLocked: true,
+                tbSymLocked: false,
                 out _));
         }
 

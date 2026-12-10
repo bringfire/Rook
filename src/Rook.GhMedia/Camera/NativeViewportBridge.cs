@@ -232,9 +232,14 @@ namespace Rook.GhMedia.Camera
         public static bool TryGetVisibleDocumentBoundingBox(uint docSerial, out BoundingBox box)
         {
             box = BoundingBox.Empty;
-            var fn = ResolveNativeBoundsGetter();
+            var fn = ResolveNativeBoundsGetter(out var moduleLoaded, out var error);
             if (fn == null)
-                return false;
+            {
+                if (!moduleLoaded)
+                    return false;
+                throw new InvalidOperationException(
+                    error ?? "Loaded RookNative.rhp is missing RookNative_GetVisibleDocumentBoundingBox.");
+            }
 
             var minOut = new double[3];
             var maxOut = new double[3];
@@ -251,26 +256,38 @@ namespace Rook.GhMedia.Camera
                 box = BoundingBox.Empty;
                 return true;
             }
-            return false;
+            throw new InvalidOperationException(
+                "RookNative_GetVisibleDocumentBoundingBox failed querying visible document bounds on the Rhino main thread.");
         }
 
-        private static GetVisibleDocumentBoundingBoxDelegate? ResolveNativeBoundsGetter()
+        private static GetVisibleDocumentBoundingBoxDelegate? ResolveNativeBoundsGetter(
+            out bool moduleLoaded,
+            out string? error)
         {
+            error = null;
             lock (Sync)
             {
                 if (_cachedBoundsGetter != null)
+                {
+                    moduleLoaded = true;
                     return _cachedBoundsGetter;
+                }
 
                 const uint GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT = 0x00000002;
                 if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, "RookNative.rhp", out var module)
                     || module == IntPtr.Zero)
                 {
+                    moduleLoaded = false;
                     return null;
                 }
 
+                moduleLoaded = true;
                 var proc = GetProcAddress(module, "RookNative_GetVisibleDocumentBoundingBox");
                 if (proc == IntPtr.Zero)
+                {
+                    error = "Loaded RookNative.rhp is missing RookNative_GetVisibleDocumentBoundingBox; deploy matching RookNative binary.";
                     return null;
+                }
 
                 _cachedBoundsGetter = Marshal.GetDelegateForFunctionPointer<GetVisibleDocumentBoundingBoxDelegate>(proc);
                 return _cachedBoundsGetter;

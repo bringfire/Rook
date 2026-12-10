@@ -468,6 +468,7 @@ namespace Rook.GhMedia.Tests
             Assert.Equal("Arctic", vp.Metadata["resolved_display_mode"]);
             Assert.Contains("\"view_id\":\"42\"", handler.Requests[0].Body);
             Assert.Contains("\"camera\":{", handler.Requests[0].Body);
+            Assert.Contains("\"prefer_detached_draw\":true", handler.Requests[0].Body);
 
             var depth = await client.CaptureDepthAsync(new DepthCaptureRequestDto(
                 Width: 1024,

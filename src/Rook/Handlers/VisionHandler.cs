@@ -1736,14 +1736,15 @@ namespace Rook.Handlers
 
                 if (activeDetailChanged && targetPageView != null)
                 {
-                    try
+                    if (!CameraOverrideHelper.TryRestorePageDetailFocus(
+                            targetPageView,
+                            savedPageWasActive,
+                            savedActiveDetailId,
+                            out var focusRestoreErr))
                     {
-                        if (savedPageWasActive)
-                            targetPageView.SetPageAsActive();
-                        else if (savedActiveDetailId != Guid.Empty)
-                            targetPageView.SetActiveDetail(savedActiveDetailId);
+                        restoreFailed = true;
+                        restoreError ??= focusRestoreErr;
                     }
-                    catch { }
                 }
 
                 if (liveViewportMutated || activeDetailChanged)

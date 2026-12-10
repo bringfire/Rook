@@ -42,19 +42,6 @@ namespace Rook.GhMedia.Components
         {
         }
 
-        internal RecipeCacheStore? TestCacheStoreOverride { get; set; }
-        internal IRookMediaClient? TestMediaClientOverride { get; set; }
-        protected override RecipeCacheStore CacheStore => TestCacheStoreOverride ?? base.CacheStore;
-        protected override IRookMediaClient MediaClient => TestMediaClientOverride ?? base.MediaClient;
-
-        internal void RunTestSolvePass(IEnumerable<IGH_DataAccess> iterations)
-        {
-            BeforeSolveInstance();
-            foreach (var da in iterations)
-                SolveInstance(da);
-            AfterSolveInstance();
-        }
-
         public override Guid ComponentGuid => new("3E7C8F92-45C4-4A84-9F1A-200000000017");
         public override GH_Exposure Exposure => GH_Exposure.primary;
         protected override IReadOnlyCollection<string>? ConsumedUpstreamRecipeHashes => _consumedUpstreamHashes;
@@ -154,7 +141,8 @@ namespace Rook.GhMedia.Components
                 if (TryExtractMediaToken(goo, out var tok) && tok != null)
                 {
                     tokens.Add(tok);
-                    _consumedUpstreamHashes.Add(tok.RecipeHash);
+                    if (!tok.IsMaterialized)
+                        _consumedUpstreamHashes.Add(tok.GetPlannedCacheLookupKey());
                 }
             }
 
@@ -209,7 +197,9 @@ namespace Rook.GhMedia.Components
 
             RuntimeState.ModelBadge = $"{tokens.Count} imgs ({columns} cols)";
 
-            if (allMaterialized && TryGetValidatedCachedEntry(recipeHash, materializedCacheKey, parentSig, out var cached) && cached != null)
+            if (allMaterialized
+                && TryGetValidatedCachedEntry(recipeHash, materializedCacheKey, parentSig, allowLegacyUnparentedHit: false, out var cached)
+                && cached != null)
             {
                 var hitToken = cached.Token with { RecipeHash = recipeHash, ExpectedCacheKey = null };
                 _solvedTokens.Add(hitToken);
@@ -302,7 +292,7 @@ namespace Rook.GhMedia.Components
             => string.Join("|", _pendingSpecs.Select(s => s.MaterializedCacheKey));
 
         public override IReadOnlyCollection<string> PendingOutputRecipeHashes
-            => _pendingSpecs.Select(s => s.RecipeHash).ToArray();
+            => _pendingSpecs.Select(s => s.MaterializedCacheKey).ToArray();
 
         public override Func<CancellationToken, Task> CaptureExecutionSnapshot()
         {
@@ -426,56 +416,6 @@ namespace Rook.GhMedia.Components
 
             using var sheet = ContactSheetBuilder.BuildFromPaths(resolvedPaths, spec.Labels, spec.Columns, spec.Padding, spec.CellWidth, ct);
             return (ImageCodecHelper.EncodePngWithSizeLimit(sheet), distinctParents);
-        }
-
-        private (string ParentSignature, bool AllMaterialized) ResolveInputParentSignature(IEnumerable<MediaToken> tokens)
-        {
-            var parts = new List<(Guid? ArtifactId, string? Role)>();
-            bool allMaterialized = true;
-            foreach (var tok in tokens)
-            {
-                var baseRole = string.IsNullOrWhiteSpace(tok.Role) ? "image" : tok.Role;
-                Guid? effectiveId = null;
-                if (tok.ArtifactId is { } explicitId && explicitId != Guid.Empty)
-                {
-                    effectiveId = explicitId;
-                }
-                else if (CacheStore.TryGet(tok.GetPlannedCacheLookupKey(), out var cached)
-                    && cached?.Token.ArtifactId is { } cachedId && cachedId != Guid.Empty)
-                {
-                    effectiveId = cachedId;
-                }
-                else
-                {
-                    allMaterialized = false;
-                }
-
-                string partRole = effectiveId == null && !string.IsNullOrWhiteSpace(tok.ExpectedCacheKey)
-                    ? $"{baseRole}|planned:{tok.ExpectedCacheKey}"
-                    : baseRole;
-                parts.Add((effectiveId, partRole));
-            }
-            return (RecipeHasher.ComputeParentSignature(parts), allMaterialized);
-        }
-
-        private bool TryGetValidatedCachedEntry(
-            string plannedRecipeHash,
-            string materializedCacheKey,
-            string expectedParentSig,
-            out CachedMediaEntry? entry)
-        {
-            if (CacheStore.TryGet(materializedCacheKey, out entry) && entry != null)
-                return true;
-
-            if (CacheStore.TryGet(plannedRecipeHash, out entry)
-                && entry != null
-                && string.Equals(entry.ParentSignature, expectedParentSig, StringComparison.Ordinal))
-            {
-                return true;
-            }
-
-            entry = null;
-            return false;
         }
 
         private bool HasResolvableSource(MediaToken tok)
