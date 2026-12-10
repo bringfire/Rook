@@ -216,6 +216,7 @@ PUBLIC_READONLY_TOOL_NAMES = frozenset({
     "rookbim_transaction_receipt",
     "rookcad_active_document",
     "rookcad_capture",
+    "rookcad_diff",
     "rookcad_dwg_health",
     "rookcad_entity_info",
     "rookcad_operation_receipt",

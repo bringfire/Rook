@@ -321,6 +321,8 @@ TOOL_GROUPS: Dict[str, List[str]] = {
         "rookcad_manage_xref",
         "rookcad_write_dwg",
         "rookcad_edit_dwg",
+        "rookcad_import_to_rhino",
+        "rookcad_diff",
     ],
     "rookcad_readonly": [
         "rookcad_status",
@@ -329,6 +331,7 @@ TOOL_GROUPS: Dict[str, List[str]] = {
         "rookcad_query_entities",
         "rookcad_entity_info",
         "rookcad_capture",
+        "rookcad_diff",
         "rookcad_dwg_health",
         "rookcad_operation_receipt",
     ],

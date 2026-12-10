@@ -437,4 +437,123 @@ ROOKCAD_TOOLS: tuple[Tool, ...] = (
             "additionalProperties": False,
         },
     ),
+    Tool(
+        name="rookcad_import_to_rhino",
+        description=(
+            "Import geometry, layers, blocks, hatches, annotations, and ROOKCAD XData provenance from an "
+            "AutoCAD DWG/xref scene into either the live Rhino document (two-phase journaled transaction) or "
+            "a standalone .3dm + .sidecar.json verified bundle."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "filePath": {"type": "string", "description": "Local source .dwg path (mutually exclusive with documentKey)."},
+                "documentKey": {"type": "string", "description": "Open AutoCAD drawing documentKey from /cad/status (mutually exclusive with filePath)."},
+                "documentSerialNumber": {"type": "integer", "minimum": 1, "description": "Optional live Rhino document serial number to bind before dispatch."},
+                "outputPath": {"type": "string", "description": "Optional standalone destination .3dm path (when omitted, imports into active live Rhino document)."},
+                "sidecarPath": {"type": "string", "description": "Optional rookcad.sidecar.v1 .json path."},
+                "overwrite": {"type": "boolean", "description": "Allow replacing existing outputPath / sidecarPath (default false)."},
+                "sourceUnits": {"type": "string", "description": "Explicit source unit override (required when DWG INSUNITS is Unitless; supports millimeters..miles and us_survey_feet/inch/yard/mile)."},
+                "targetUnits": {"type": "string", "description": "Optional target length unit for standalone .3dm (millimeters, centimeters, meters, inches, feet, ...)."},
+                "spaces": {
+                    "type": "array",
+                    "items": {"type": "string", "enum": ["model_space", "paper_space", "all_layouts"]},
+                    "description": "CAD spaces to import (default ['model_space']).",
+                },
+                "includeXrefs": {"type": "boolean", "description": "Traverse attached xrefs and top-level overlays safely without FindFile (default true)."},
+                "entityTypes": {"type": "array", "items": {"type": "string"}, "description": "Optional CAD entity type filter."},
+                "layers": {"type": "array", "items": {"type": "string"}, "description": "Optional CAD layer glob filter (MatchesGlob)."},
+                "xdataApp": {"type": "string", "description": "Optional RegApp filter (default ROOKCAD)."},
+                "xdataKey": {"type": "string", "description": "Optional XData key filter within xdataApp."},
+                "layerPolicy": {"type": "string", "enum": ["prefix_root", "preserve"], "description": "Target Rhino layer hierarchy policy (default 'prefix_root')."},
+                "targetRootLayer": {"type": "string", "description": "Root Rhino layer name for 'prefix_root' (default 'RookCad')."},
+                "onExisting": {"type": "string", "enum": ["replace_by_identity", "skip", "duplicate"], "description": "Collision policy for live Rhino re-import (default 'replace_by_identity')."},
+                "explodeBlocks": {"type": "boolean", "description": "Expand block inserts inline instead of preserving InstanceDefinitions (default false)."},
+                "includeInvisibleAttributes": {"type": "boolean", "description": "Include invisible BlockReference attributes (default false)."},
+                "excludeGeneratedHatchBoundaries": {"type": "boolean", "description": "Skip Slice 4A generated/legacy hatch boundary curves (default true)."},
+                "onUnsupportedGeometry": {"type": "string", "enum": ["skip_and_report", "fail"], "description": "Behavior when encountering unsupported CAD entity types (default 'skip_and_report')."},
+                "operationId": {"type": "string", "maxLength": 64, "pattern": "^[A-Za-z0-9._-]+$", "description": "Optional client idempotency key (max 64 chars [A-Za-z0-9._-])."},
+                "maxUnsupportedItems": {"type": "integer", "minimum": 0, "maximum": 1000, "description": "Maximum unsupported geometry items in response (0..1000, default 100)."},
+                "maxReturnedItems": {"type": "integer", "minimum": 0, "maximum": 1000, "description": "Maximum imported record summaries in response (0..1000, default 200)."},
+                "port": {"type": "integer", "description": "Specific Rhino port to target."},
+            },
+            "additionalProperties": False,
+        },
+    ),
+    Tool(
+        name="rookcad_diff",
+        description=(
+            "Read-only structural diff between selected live Rhino geometry and a CAD DWG/open drawing "
+            "(with symmetric split-hatch consolidation, provenance/handle/user_key matching, unit conversion, "
+            "area/text/position tolerances, ownership manifest rules, and incomplete-scope safety guards)."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "documentSerialNumber": {"type": "integer", "minimum": 1, "description": "Optional live Rhino document serial number."},
+                "rhino": {
+                    "type": "object",
+                    "properties": {
+                        "parentLayers": {"type": "array", "items": {"type": "string"}},
+                        "layers": {"type": "array", "items": {"type": "string"}},
+                        "objectIds": {"type": "array", "items": {"type": "string"}},
+                        "includeSublayers": {"type": "boolean"},
+                        "includeHidden": {"type": "boolean"},
+                        "includeLocked": {"type": "boolean"},
+                    },
+                    "additionalProperties": False,
+                },
+                "cad": {
+                    "type": "object",
+                    "properties": {
+                        "filePath": {"type": "string"},
+                        "documentKey": {"type": "string"},
+                        "spaces": {"type": "array", "items": {"type": "string", "enum": ["model_space", "paper_space", "all_layouts"]}},
+                        "includeXrefs": {"type": "boolean"},
+                        "layers": {"type": "array", "items": {"type": "string"}},
+                        "entityTypes": {"type": "array", "items": {"type": "string"}},
+                        "sourceUnits": {"type": "string"},
+                    },
+                    "additionalProperties": False,
+                },
+                "matching": {
+                    "type": "object",
+                    "properties": {
+                        "matchBy": {"type": "string", "enum": ["provenance", "handle", "user_key"]},
+                        "keyName": {"type": "string"},
+                        "rhinoKeyName": {"type": "string"},
+                        "cadKeySource": {"type": "string", "enum": ["auto", "xdata", "attribute"]},
+                        "xdataRegAppName": {"type": "string"},
+                        "groupByKey": {"type": "boolean"},
+                        "excludeLegacyUnstampedHatchBoundaries": {"type": "boolean"},
+                    },
+                    "additionalProperties": False,
+                },
+                "tolerances": {
+                    "type": "object",
+                    "properties": {
+                        "areaRelativeTolerance": {"type": "number", "minimum": 0},
+                        "areaAbsoluteTolerance": {"type": "number", "minimum": 0},
+                        "positionTolerance": {"type": "number", "minimum": 0},
+                        "checkPosition": {"type": "boolean"},
+                        "textCaseSensitive": {"type": "boolean"},
+                        "textNormalizeWhitespace": {"type": "boolean"},
+                    },
+                    "additionalProperties": False,
+                },
+                "ownershipManifest": {
+                    "type": "object",
+                    "properties": {
+                        "layers": {"type": "object", "additionalProperties": {"type": "string", "enum": ["rhino_owned", "dwg_owned", "shared", "ignored"]}},
+                        "defaultOwner": {"type": "string", "enum": ["rhino_owned", "dwg_owned", "shared", "ignored"]},
+                    },
+                    "additionalProperties": False,
+                },
+                "includeMatched": {"type": "boolean", "description": "Include matched pairs in findings[] (default false)."},
+                "maxFindings": {"type": "integer", "minimum": 1, "maximum": 2000, "description": "Maximum findings returned (1..2000, default 200)."},
+                "port": {"type": "integer", "description": "Specific Rhino port to target."},
+            },
+            "additionalProperties": False,
+        },
+    ),
 )

@@ -25,6 +25,7 @@ ROOKCAD_READONLY_ROUTES = {
     "rookcad_capture": ("/cad/capture", "POST", {}),
     "rookcad_dwg_health": ("/cad/dwg-health", "POST", {"filePath": r"C:\proj\A-101.dwg"}),
     "rookcad_operation_receipt": ("/cad/operation-receipt", "POST", {}),
+    "rookcad_diff": ("/cad/diff", "POST", {}),
 }
 
 ROOKCAD_UI_SYNC_ROUTES = {
@@ -42,6 +43,7 @@ ROOKCAD_HOST_MUTATE_ROUTES = {
         "POST",
         {"filePath": r"C:\proj\A-101.dwg", "operations": [{"op": "erase", "handle": "1A4F"}]},
     ),
+    "rookcad_import_to_rhino": ("/cad/import-to-rhino", "POST", {"filePath": r"C:\proj\A-101.dwg"}),
 }
 
 ROOKCAD_ALL_ROUTES = {**ROOKCAD_READONLY_ROUTES, **ROOKCAD_UI_SYNC_ROUTES, **ROOKCAD_HOST_MUTATE_ROUTES}
@@ -299,7 +301,10 @@ def test_readonly_cad_timeout_remains_retryable_request_timeout(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("endpoint", ["/cad/recover-dwg", "/cad/manage-xref", "/cad/write-dwg", "/cad/edit-dwg"])
+@pytest.mark.parametrize(
+    "endpoint",
+    ["/cad/recover-dwg", "/cad/manage-xref", "/cad/write-dwg", "/cad/edit-dwg", "/cad/import-to-rhino"],
+)
 @pytest.mark.parametrize(
     "response_kwargs",
     [
@@ -350,7 +355,10 @@ async def test_mutating_cad_decode_or_json_errors_return_indeterminate_not_retry
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("endpoint", ["/cad/recover-dwg", "/cad/manage-xref", "/cad/write-dwg", "/cad/edit-dwg"])
+@pytest.mark.parametrize(
+    "endpoint",
+    ["/cad/recover-dwg", "/cad/manage-xref", "/cad/write-dwg", "/cad/edit-dwg", "/cad/import-to-rhino"],
+)
 async def test_mutating_cad_injects_operation_id_and_enforces_envelope_and_id_guards(monkeypatch, endpoint):
     import httpx
     from rook import bridge
@@ -459,3 +467,27 @@ async def test_mutating_cad_injects_operation_id_and_enforces_envelope_and_id_gu
         res_forged = await bridge.call_rhino(endpoint, method="POST", data={"operationId": malformed})
         assert res_forged["success"] is False
         assert res_forged["data"]["code"] == "rook_native_mutation_timeout_indeterminate"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name,payload,expected_endpoint,expected_timeout",
+    [
+        ("rookcad_import_to_rhino", {"filePath": r"C:\proj\A-101.dwg"}, "/cad/import-to-rhino", 210.0),
+        ("rookcad_diff", {"cad": {"filePath": r"C:\proj\A-101.dwg"}}, "/cad/diff", 150.0),
+    ],
+)
+async def test_slice4b_routes_forward_explicit_bridge_timeouts(
+    name, payload, expected_endpoint, expected_timeout
+):
+    with patch.object(server, "call_rhino", new_callable=AsyncMock) as mock:
+        mock.return_value = {"success": True, "data": {"ok": True}}
+        await server.call_tool(name, {**payload, "port": 9950})
+        assert mock.call_args.args[0] == expected_endpoint
+        assert mock.call_args.kwargs.get("timeout") == expected_timeout
+
+    with patch.object(tool_dispatcher, "call_rhino", new_callable=AsyncMock) as mock:
+        mock.return_value = {"success": True, "data": {"ok": True}}
+        await tool_dispatcher.ToolDispatcher(port=9950).dispatch(name, payload)
+        assert mock.call_args.args[0] == expected_endpoint
+        assert mock.call_args.kwargs.get("timeout") == expected_timeout

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -1766,7 +1767,14 @@ namespace RookCad.AutoCad
                         else
                         {
                             var memberLayer = rhinoFullPathToCadLayer.GetValueOrDefault(member.RhinoLayerFullPath, "0");
-                            if (!TryEmitNonHatchObject(
+                            if (!TryEmitAttributeDefinitionIfMarked(
+                                db, tr, newBtr, member, memberLayer, cadLayerIds, resolvedTextStyles,
+                                lengthScale, profile.XDataPolicy, targetEncoding, localDraws, warnings, out error))
+                            {
+                                return false;
+                            }
+
+                            if (!IsAttributeDefinitionMarker(member) && !TryEmitNonHatchObject(
                                 db, tr, newBtr, member, memberLayer, cadLayerIds, resolvedTextStyles,
                                 lengthScale, profile.XDataPolicy, targetEncoding, request,
                                 boundaryCurveLookup, localDraws, ref dummyEntCount, ref unsupportedTotal,
@@ -1820,12 +1828,153 @@ namespace RookCad.AutoCad
             insertId = ownerBtr.AppendEntity(br);
             tr.AddNewlyCreatedDBObject(br, true);
 
+            // Populate native AttributeReferences when target BTR defines non-constant tags matching exported attributes.
+            var exportAttrs = ExtractRookCadAttributeEntriesForExport(insertSnap.UserStrings);
+            if (exportAttrs.Count > 0 && tr.GetObject(btrId, OpenMode.ForRead) is BlockTableRecord attrDefBtr)
+            {
+                var defsByTag = new Dictionary<string, List<AttributeDefinition>>(StringComparer.OrdinalIgnoreCase);
+                foreach (ObjectId defObjId in attrDefBtr)
+                {
+                    if (tr.GetObject(defObjId, OpenMode.ForRead) is AttributeDefinition attDef &&
+                        !attDef.IsErased &&
+                        !attDef.Constant &&
+                        !string.IsNullOrEmpty(attDef.Tag))
+                    {
+                        if (!defsByTag.TryGetValue(attDef.Tag, out var dl))
+                        {
+                            dl = new List<AttributeDefinition>();
+                            defsByTag[attDef.Tag] = dl;
+                        }
+
+                        dl.Add(attDef);
+                    }
+                }
+
+                var consumedDefs = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                foreach (var entry in exportAttrs)
+                {
+                    if (entry.IsConstant || string.IsNullOrEmpty(entry.Tag) || !defsByTag.TryGetValue(entry.Tag, out var candidates))
+                    {
+                        continue;
+                    }
+
+                    var occIdx = consumedDefs.TryGetValue(entry.Tag, out var used) ? used : 0;
+                    var attDef = candidates[Math.Min(occIdx, candidates.Count - 1)];
+                    consumedDefs[entry.Tag] = occIdx + 1;
+
+                    var attRef = new AttributeReference();
+                    attRef.SetAttributeFromBlock(attDef, br.BlockTransform);
+                    attRef.TextString = entry.Value ?? string.Empty;
+                    attRef.Invisible = entry.IsInvisible;
+                    br.AttributeCollection.AppendAttribute(attRef);
+                    tr.AddNewlyCreatedDBObject(attRef, true);
+                }
+            }
+
             if (!TryStampObjectXData(db, tr, br, insertSnap, profile.XDataPolicy, targetEncoding, warnings, out var xdErr))
             {
                 error = CadApiResponse.Fail(CadErrorCode.InvalidRequest, xdErr!, 422, retryable: false, outcome: "not_committed");
                 return false;
             }
 
+            return true;
+        }
+
+        private static bool IsAttributeDefinitionMarker(RhinoObjectSnapshot snap) =>
+            snap.UserStrings.Any(kv =>
+                string.Equals(kv.Key, "rook_cad_is_attdef", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(kv.Value, "1", StringComparison.Ordinal));
+
+        private static bool TryEmitAttributeDefinitionIfMarked(
+            Database db,
+            Transaction tr,
+            BlockTableRecord ownerBtr,
+            RhinoObjectSnapshot snap,
+            string targetCadLayer,
+            Dictionary<string, ObjectId> cadLayerIds,
+            Dictionary<string, ObjectId> resolvedTextStyles,
+            double lengthScale,
+            CadWriteXDataPolicy? xdataPolicy,
+            Encoding targetEncoding,
+            List<DrawOrderEntry> drawEntries,
+            List<string> warnings,
+            out CadApiResponse? error)
+        {
+            error = null;
+            if (!IsAttributeDefinitionMarker(snap) || snap.ClonedGeometry is not RhinoGeom.TextEntity te)
+            {
+                return true;
+            }
+
+            string? tag = null;
+            string? prompt = null;
+            var isConstant = false;
+            var isInvisible = false;
+            foreach (var kv in snap.UserStrings)
+            {
+                if (string.Equals(kv.Key, "rook_cad_attdef_tag", StringComparison.OrdinalIgnoreCase)) tag = kv.Value;
+                else if (string.Equals(kv.Key, "rook_cad_attdef_prompt", StringComparison.OrdinalIgnoreCase)) prompt = kv.Value;
+                else if (string.Equals(kv.Key, "rook_cad_attdef_constant", StringComparison.OrdinalIgnoreCase)) isConstant = string.Equals(kv.Value, "1", StringComparison.Ordinal);
+                else if (string.Equals(kv.Key, "rook_cad_attdef_invisible", StringComparison.OrdinalIgnoreCase)) isInvisible = string.Equals(kv.Value, "1", StringComparison.Ordinal);
+            }
+
+            if (string.IsNullOrWhiteSpace(tag))
+            {
+                return true;
+            }
+
+            var pl = te.Plane;
+            var nrm = pl.ZAxis;
+            if (!nrm.Unitize()) nrm = RhinoGeom.Vector3d.ZAxis;
+            var xDir = pl.XAxis;
+            if (!xDir.Unitize()) xDir = RhinoGeom.Vector3d.XAxis;
+            var acadNormal = new AcadGeom.Vector3d(nrm.X, nrm.Y, nrm.Z);
+            var wcsToOcs = AcadGeom.Matrix3d.WorldToPlane(acadNormal);
+            var ocsX = new AcadGeom.Vector3d(xDir.X, xDir.Y, xDir.Z).TransformBy(wcsToOcs);
+            var effScale = te.DimensionScale > 0.0 ? te.DimensionScale : 1.0;
+
+            var attDef = new AttributeDefinition
+            {
+                Position = ScalePt(pl.Origin, lengthScale),
+                Normal = acadNormal,
+                Rotation = Math.Atan2(ocsX.Y, ocsX.X),
+                Height = Math.Max(1e-6, te.TextHeight * effScale * lengthScale),
+                Tag = tag!,
+                Prompt = !string.IsNullOrEmpty(prompt) ? prompt! : tag!,
+                TextString = te.PlainText ?? string.Empty,
+                Constant = isConstant,
+                Invisible = isInvisible,
+            };
+            var faceName = te.Font?.FamilyName ?? string.Empty;
+            if (!string.IsNullOrWhiteSpace(faceName) && resolvedTextStyles.TryGetValue(faceName, out var stId))
+            {
+                attDef.TextStyleId = stId;
+            }
+            else if (resolvedTextStyles.TryGetValue("*", out var wildcardId))
+            {
+                attDef.TextStyleId = wildcardId;
+            }
+            else
+            {
+                attDef.TextStyleId = db.Textstyle;
+            }
+
+            ConfigureEntityCommon(attDef, snap, targetCadLayer, cadLayerIds);
+            var attDefId = ownerBtr.AppendEntity(attDef);
+            tr.AddNewlyCreatedDBObject(attDef, true);
+            if (!TryStampObjectXData(db, tr, attDef, snap, xdataPolicy, targetEncoding, warnings, out var xdErr))
+            {
+                error = CadApiResponse.Fail(CadErrorCode.InvalidRequest, xdErr!, 422, retryable: false, outcome: "not_committed");
+                return false;
+            }
+
+            drawEntries.Add(new DrawOrderEntry
+            {
+                Id = attDefId,
+                LayerName = targetCadLayer,
+                Kind = "text",
+                OrderIndex = snap.OrderIndex,
+            });
             return true;
         }
 
@@ -2269,16 +2418,27 @@ namespace RookCad.AutoCad
                 warnings.Add($"{explicitTier1Reason} Falling back to Tier 2.");
             }
 
+            var splitPartCount = regions.Count;
+            var splitPartIndex = 0;
             foreach (var (regionOuter, regionInners) in regions)
             {
+                var partProv = splitPartCount > 1
+                    ? new[]
+                    {
+                        new KeyValuePair<string, string>("rook_part_index", splitPartIndex.ToString(CultureInfo.InvariantCulture)),
+                        new KeyValuePair<string, string>("rook_part_count", splitPartCount.ToString(CultureInfo.InvariantCulture)),
+                    }
+                    : null;
                 if (!TryEmitSingleRegionAssociativeHatch(
                     db, tr, ownerBtr, obj, rHatch, targetCadLayer, boundaryTargetLayer, cadLayerIds,
                     lengthScale, policy, xdataPolicy, targetEncoding, acadNormal, wcsToOcs, elevation,
                     regionOuter, regionInners, tier1Matches, request, drawEntries,
-                    ref exportedEntities, ref emittedBoundaries, ref unsupportedTotal, unsupportedList, warnings, out error))
+                    ref exportedEntities, ref emittedBoundaries, ref unsupportedTotal, unsupportedList, warnings, out error, partProv))
                 {
                     return false;
                 }
+
+                splitPartIndex++;
             }
 
             return true;
@@ -2310,7 +2470,8 @@ namespace RookCad.AutoCad
             ref int unsupportedTotal,
             List<CadWriteUnsupportedGeometryItem> unsupportedList,
             List<string> warnings,
-            out CadApiResponse? error)
+            out CadApiResponse? error,
+            IReadOnlyList<KeyValuePair<string, string>>? partProvenance = null)
         {
             error = null;
             var createdBoundaryIds = new List<ObjectId>();
@@ -2362,7 +2523,7 @@ namespace RookCad.AutoCad
                         db, tr, ownerBtr, obj, rHatch, targetCadLayer, cadLayerIds, lengthScale,
                         policy, xdataPolicy, targetEncoding, acadNormal, wcsToOcs, elevation,
                         regionOuter, regionInners, request, drawEntries, ref exportedEntities, ref unsupportedTotal,
-                        unsupportedList, warnings, out error);
+                        unsupportedList, warnings, out error, partProvenance);
                 }
 
                 createdBoundaryIds.Add(bId);
@@ -2387,7 +2548,7 @@ namespace RookCad.AutoCad
                             db, tr, ownerBtr, obj, rHatch, targetCadLayer, cadLayerIds, lengthScale,
                             policy, xdataPolicy, targetEncoding, acadNormal, wcsToOcs, elevation,
                             regionOuter, regionInners, request, drawEntries, ref exportedEntities, ref unsupportedTotal,
-                            unsupportedList, warnings, out error);
+                            unsupportedList, warnings, out error, partProvenance);
                     }
 
                     createdBoundaryIds.Add(hId);
@@ -2447,10 +2608,10 @@ namespace RookCad.AutoCad
                     db, tr, ownerBtr, obj, rHatch, targetCadLayer, cadLayerIds, lengthScale,
                     policy, xdataPolicy, targetEncoding, acadNormal, wcsToOcs, elevation,
                     regionOuter, regionInners, request, drawEntries, ref exportedEntities, ref unsupportedTotal,
-                    unsupportedList, warnings, out error);
+                    unsupportedList, warnings, out error, partProvenance);
             }
 
-            if (!TryStampObjectXData(db, tr, hatch, obj, xdataPolicy, targetEncoding, warnings, out var xdErr, policy.BoundaryReferenceKey))
+            if (!TryStampObjectXData(db, tr, hatch, obj, xdataPolicy, targetEncoding, warnings, out var xdErr, policy.BoundaryReferenceKey, partProvenance))
             {
                 error = CadApiResponse.Fail(CadErrorCode.InvalidRequest, xdErr!, 422, retryable: false, outcome: "not_committed");
                 return false;
@@ -2719,6 +2880,16 @@ namespace RookCad.AutoCad
             ConfigureEntityCommon(bEnt, parentHatchSnap, boundaryLayer, cadLayerIds);
             boundaryId = ownerBtr.AppendEntity(bEnt);
             tr.AddNewlyCreatedDBObject(bEnt, true);
+            TryStampObjectXData(
+                db,
+                tr,
+                bEnt,
+                parentHatchSnap,
+                xdataPolicy,
+                targetEncoding,
+                new List<string>(),
+                out _,
+                isGeneratedBoundary: true);
             drawEntry = new DrawOrderEntry
             {
                 Id = boundaryId,
@@ -2754,16 +2925,27 @@ namespace RookCad.AutoCad
             out CadApiResponse? error)
         {
             error = null;
+            var splitPartCount = regions.Count;
+            var splitPartIndex = 0;
             foreach (var (regionOuter, regionInners) in regions)
             {
+                var partProv = splitPartCount > 1
+                    ? new[]
+                    {
+                        new KeyValuePair<string, string>("rook_part_index", splitPartIndex.ToString(CultureInfo.InvariantCulture)),
+                        new KeyValuePair<string, string>("rook_part_count", splitPartCount.ToString(CultureInfo.InvariantCulture)),
+                    }
+                    : null;
                 if (!TryEmitSingleRegionNonAssociativeHatch(
                     db, tr, ownerBtr, obj, rHatch, targetCadLayer, cadLayerIds, lengthScale,
                     policy, xdataPolicy, targetEncoding, acadNormal, wcsToOcs, elevation,
                     regionOuter, regionInners, request, drawEntries, ref exportedEntities, ref unsupportedTotal,
-                    unsupportedList, warnings, out error))
+                    unsupportedList, warnings, out error, partProv))
                 {
                     return false;
                 }
+
+                splitPartIndex++;
             }
 
             return true;
@@ -2792,7 +2974,8 @@ namespace RookCad.AutoCad
             ref int unsupportedTotal,
             List<CadWriteUnsupportedGeometryItem> unsupportedList,
             List<string> warnings,
-            out CadApiResponse? error)
+            out CadApiResponse? error,
+            IReadOnlyList<KeyValuePair<string, string>>? partProvenance = null)
         {
             error = null;
             var hatch = new AcadDb.Hatch
@@ -2835,7 +3018,7 @@ namespace RookCad.AutoCad
                 return RecordOrFailUnsupported(obj, $"hatch_evaluation_failed:{ex.Message}", request, ref unsupportedTotal, unsupportedList, out error);
             }
 
-            if (!TryStampObjectXData(db, tr, hatch, obj, xdataPolicy, targetEncoding, warnings, out var xdErr, policy.BoundaryReferenceKey))
+            if (!TryStampObjectXData(db, tr, hatch, obj, xdataPolicy, targetEncoding, warnings, out var xdErr, policy.BoundaryReferenceKey, partProvenance))
             {
                 error = CadApiResponse.Fail(CadErrorCode.InvalidRequest, xdErr!, 422, retryable: false, outcome: "not_committed");
                 return false;
@@ -3002,7 +3185,9 @@ namespace RookCad.AutoCad
             Encoding targetEncoding,
             List<string> warnings,
             out string? errorMessage,
-            string? internalHatchKey = null)
+            string? internalHatchKey = null,
+            IReadOnlyList<KeyValuePair<string, string>>? extraProvenance = null,
+            bool isGeneratedBoundary = false)
         {
             errorMessage = null;
             var effPolicy = policy ?? new CadWriteXDataPolicy();
@@ -3011,15 +3196,50 @@ namespace RookCad.AutoCad
                 return true;
             }
 
-            var provenance = effPolicy.StampProvenance
-                ? new[]
-                {
-                    new KeyValuePair<string, string>("rook_rhino_id", snap.ObjectId.ToString("D")),
-                    new KeyValuePair<string, string>("rook_rhino_layer", snap.RhinoLayerFullPath),
-                }
-                : null;
+            var provenanceList = new List<KeyValuePair<string, string>>();
+            if (effPolicy.StampProvenance && !isGeneratedBoundary)
+            {
+                provenanceList.Add(new KeyValuePair<string, string>("rook_rhino_id", snap.ObjectId.ToString("D")));
+                provenanceList.Add(new KeyValuePair<string, string>("rook_rhino_layer", snap.RhinoLayerFullPath));
+            }
 
-            var userPairs = effPolicy.IncludeUserText
+            if (isGeneratedBoundary)
+            {
+                provenanceList.Add(new KeyValuePair<string, string>("rook_generated_boundary", "1"));
+            }
+
+            var attrsJson = ExtractRookCadAttributesJsonForExport(snap.UserStrings);
+            if (!string.IsNullOrEmpty(attrsJson))
+            {
+                var enc = targetEncoding ?? Encoding.UTF8;
+                const int maxAttrChunkBytes = 180;
+                if (enc.GetByteCount(attrsJson!) <= maxAttrChunkBytes)
+                {
+                    provenanceList.Add(new KeyValuePair<string, string>("rook_attrs_json", attrsJson!));
+                }
+                else
+                {
+                    var chunks = ChunkStringByMaxBytes(attrsJson!, maxAttrChunkBytes, enc);
+                    provenanceList.Add(new KeyValuePair<string, string>("rook_attrs_json_count", chunks.Count.ToString(CultureInfo.InvariantCulture)));
+                    for (var ci = 0; ci < chunks.Count; ci++)
+                    {
+                        provenanceList.Add(new KeyValuePair<string, string>($"rook_attrs_json_{ci}", chunks[ci]));
+                    }
+                }
+            }
+
+            if (extraProvenance != null && extraProvenance.Count > 0)
+            {
+                provenanceList.AddRange(extraProvenance);
+            }
+            else if (effPolicy.StampProvenance && !isGeneratedBoundary)
+            {
+                TryAppendSplitGroupProvenanceFromUserStrings(snap.UserStrings, provenanceList);
+            }
+
+            var provenance = provenanceList.Count > 0 ? provenanceList : null;
+
+            var userPairs = effPolicy.IncludeUserText && !isGeneratedBoundary
                 ? AutoCadSlice4aHelpers.FilterUserXDataPairs(snap.UserStrings, internalHatchKey)
                 : null;
             var failOnOversized = string.Equals(effPolicy.OnOversizedValue, "fail", StringComparison.Ordinal);
@@ -3036,6 +3256,169 @@ namespace RookCad.AutoCad
                 targetEncoding: targetEncoding,
                 warnings: warnings,
                 out errorMessage);
+        }
+
+        private static void TryAppendSplitGroupProvenanceFromUserStrings(
+            IReadOnlyList<KeyValuePair<string, string>>? userStrings,
+            List<KeyValuePair<string, string>> provenanceList)
+        {
+            if (userStrings == null || userStrings.Count == 0)
+            {
+                return;
+            }
+
+            string? rootSource = null;
+            string? entityKey = null;
+            string? splitGroup = null;
+            string? rhinoOriginId = null;
+            int? partIdx = null;
+            int? partCnt = null;
+
+            foreach (var kv in userStrings)
+            {
+                if (string.Equals(kv.Key, "rook_cad_root_source", StringComparison.OrdinalIgnoreCase))
+                {
+                    rootSource = kv.Value;
+                }
+                else if (string.Equals(kv.Key, "rook_cad_entity_key", StringComparison.OrdinalIgnoreCase))
+                {
+                    entityKey = kv.Value;
+                }
+                else if (string.Equals(kv.Key, "rook_cad_split_group", StringComparison.OrdinalIgnoreCase))
+                {
+                    splitGroup = kv.Value;
+                }
+                else if (string.Equals(kv.Key, "rook_cad_rhino_origin_id", StringComparison.OrdinalIgnoreCase))
+                {
+                    rhinoOriginId = kv.Value;
+                }
+                else if (string.Equals(kv.Key, "rook_cad_part_index", StringComparison.OrdinalIgnoreCase) &&
+                         int.TryParse(kv.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedIdx))
+                {
+                    partIdx = parsedIdx;
+                }
+                else if (string.Equals(kv.Key, "rook_cad_part_count", StringComparison.OrdinalIgnoreCase) &&
+                         int.TryParse(kv.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedCnt))
+                {
+                    partCnt = parsedCnt;
+                }
+            }
+
+            if (string.IsNullOrEmpty(rootSource) ||
+                string.IsNullOrEmpty(entityKey) ||
+                !partIdx.HasValue ||
+                !partCnt.HasValue ||
+                partCnt.Value <= 1 ||
+                partIdx.Value < 0 ||
+                partIdx.Value >= partCnt.Value)
+            {
+                return;
+            }
+
+            var lastColon = entityKey!.LastIndexOf(':');
+            var occPrefix = lastColon > 0 ? entityKey.Substring(0, lastColon).ToLowerInvariant() : "host";
+
+            string effectiveGroup;
+            if (!string.IsNullOrEmpty(splitGroup) && string.Equals(occPrefix, "host", StringComparison.OrdinalIgnoreCase))
+            {
+                effectiveGroup = splitGroup!;
+            }
+            else
+            {
+                string seed;
+                if (!string.IsNullOrEmpty(splitGroup))
+                {
+                    seed = $"sg:{splitGroup}|occ:{occPrefix}";
+                }
+                else if (!string.IsNullOrEmpty(rhinoOriginId))
+                {
+                    seed = $"{rootSource!.ToLowerInvariant()}|occ:{occPrefix}|origin:{rhinoOriginId!.ToLowerInvariant()}";
+                }
+                else
+                {
+                    seed = $"{rootSource!.ToLowerInvariant()}|entity:{entityKey}";
+                }
+
+                using var sha = SHA256.Create();
+                var bytes = sha.ComputeHash(Encoding.UTF8.GetBytes(seed));
+                var sb = new StringBuilder(24);
+                for (var i = 0; i < 12; i++)
+                {
+                    sb.Append(bytes[i].ToString("x2", CultureInfo.InvariantCulture));
+                }
+
+                effectiveGroup = sb.ToString();
+            }
+
+            provenanceList.Add(new KeyValuePair<string, string>("rook_split_group", effectiveGroup));
+            provenanceList.Add(new KeyValuePair<string, string>("rook_part_index", partIdx.Value.ToString(CultureInfo.InvariantCulture)));
+            provenanceList.Add(new KeyValuePair<string, string>("rook_part_count", partCnt.Value.ToString(CultureInfo.InvariantCulture)));
+        }
+
+        private static List<string> ChunkStringByMaxBytes(string value, int maxBytes, Encoding enc)
+        {
+            var chunks = new List<string>();
+            var offset = 0;
+            while (offset < value.Length)
+            {
+                var slice = AutoCadSlice4aHelpers.TruncateToUtf16ScalarBoundaryByBytes(value.Substring(offset), maxBytes, enc);
+                if (string.IsNullOrEmpty(slice))
+                {
+                    // Guard against non-representable/single oversized scalar on strict ANSI fallback
+                    slice = value.Substring(offset, char.IsHighSurrogate(value[offset]) && offset + 1 < value.Length ? 2 : 1);
+                }
+
+                chunks.Add(slice);
+                offset += slice.Length;
+            }
+
+            return chunks;
+        }
+
+        private static List<CadImportAttributeEntry> ExtractRookCadAttributeEntriesForExport(IReadOnlyList<KeyValuePair<string, string>>? userStrings)
+        {
+            if (userStrings == null || userStrings.Count == 0)
+            {
+                return new List<CadImportAttributeEntry>();
+            }
+
+            foreach (var kv in userStrings)
+            {
+                if (string.Equals(kv.Key, "rook_cad_attrs_json", StringComparison.OrdinalIgnoreCase) &&
+                    !string.IsNullOrWhiteSpace(kv.Value) &&
+                    CadImportDiffHelpers.TryDeserializeAttributesJson(kv.Value, out var parsed) &&
+                    parsed.Count > 0)
+                {
+                    return parsed;
+                }
+            }
+
+            var items = new List<CadImportAttributeEntry>();
+            foreach (var kv in userStrings)
+            {
+                if (kv.Key != null && kv.Key.StartsWith("rook_cad_attr_", StringComparison.OrdinalIgnoreCase))
+                {
+                    var tag = kv.Key.Substring("rook_cad_attr_".Length);
+                    if (!string.IsNullOrWhiteSpace(tag))
+                    {
+                        items.Add(new CadImportAttributeEntry
+                        {
+                            Tag = tag,
+                            Value = kv.Value ?? string.Empty,
+                            IsConstant = false,
+                            IsInvisible = false,
+                        });
+                    }
+                }
+            }
+
+            return items;
+        }
+
+        private static string? ExtractRookCadAttributesJsonForExport(IReadOnlyList<KeyValuePair<string, string>>? userStrings)
+        {
+            var entries = ExtractRookCadAttributeEntriesForExport(userStrings);
+            return entries.Count > 0 ? CadImportDiffHelpers.SerializeAttributesJson(entries) : null;
         }
 
         private static bool RecordOrFailUnsupported(

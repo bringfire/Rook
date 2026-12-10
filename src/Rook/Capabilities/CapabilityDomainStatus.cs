@@ -389,6 +389,8 @@ namespace Rook.Capabilities
                     "POST /cad/manage-xref",
                     "POST /cad/write-dwg",
                     "POST /cad/edit-dwg",
+                    "POST /cad/import-to-rhino",
+                    "POST /cad/diff",
                 },
                 operations: new[]
                 {
@@ -407,6 +409,8 @@ namespace Rook.Capabilities
                     "manage_xref",
                     "write_dwg",
                     "edit_dwg",
+                    "import_to_rhino",
+                    "diff",
                 },
                 diagnostics: new[] { "GET /cad/status" },
                 evidence: evidence,

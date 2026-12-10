@@ -454,6 +454,8 @@ BRIDGE_ROUTES: Dict[str, Tuple[str, str]] = {
     "rookcad_manage_xref":        ("/cad/manage-xref", "POST"),
     "rookcad_write_dwg":          ("/cad/write-dwg", "POST"),
     "rookcad_edit_dwg":           ("/cad/edit-dwg", "POST"),
+    "rookcad_import_to_rhino":    ("/cad/import-to-rhino", "POST"),
+    "rookcad_diff":               ("/cad/diff", "POST"),
 
     # --- Vision Video (PR-V4) ---
     # Body-only / no-param tools live here. Path-param tools
@@ -485,6 +487,11 @@ BRIDGE_ROUTES: Dict[str, Tuple[str, str]] = {
     "scene_query":    ("/scene/graph/query", "POST"),
     "scene_classify": ("/scene/graph/classify", "POST"),
     "scene_overlay":  ("/scene/graph/overlay", "POST"),
+}
+
+_BRIDGE_ROUTE_TIMEOUTS: Dict[str, float] = {
+    "rookcad_import_to_rhino": 210.0,
+    "rookcad_diff": 150.0,
 }
 
 
@@ -2096,7 +2103,11 @@ class ToolDispatcher:
                     "_pre_dispatch_failure": True,
                 }
             data = params if params else None
-            result = await call_rhino(endpoint, method, data, port)
+            route_timeout = _BRIDGE_ROUTE_TIMEOUTS.get(name)
+            if route_timeout is not None:
+                result = await call_rhino(endpoint, method, data, port, timeout=route_timeout)
+            else:
+                result = await call_rhino(endpoint, method, data, port)
             if name == "gh_status":
                 result = normalize_gh_status_result(result)
             if name == "gh_edit":
@@ -2182,7 +2193,11 @@ class ToolDispatcher:
         elif name in BRIDGE_ROUTES:
             endpoint, method = BRIDGE_ROUTES[name]
             data = params if params else None
-            result = await call_rhino(endpoint, method, data, port)
+            route_timeout = _BRIDGE_ROUTE_TIMEOUTS.get(name)
+            if route_timeout is not None:
+                result = await call_rhino(endpoint, method, data, port, timeout=route_timeout)
+            else:
+                result = await call_rhino(endpoint, method, data, port)
         else:
             return {"success": False, "data": f"Knowledge-wrapped tool {name} has no route"}
 

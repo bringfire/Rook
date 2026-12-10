@@ -46,6 +46,7 @@ namespace Rook.Cad
         EditOperationFailed,
         LayerNotFound,
         AttributeNotFound,
+        ResourceLimitExceeded,
         InternalError
     }
 
@@ -74,7 +75,7 @@ namespace Rook.Cad
                 CadErrorCode.HostReadOnly => new CadErrorPolicyInfo(false, "not_started", $"Host write policy is read_only. Set {CadWritePolicy.AllowHostWritesEnvVar}=1 to opt in."),
                 CadErrorCode.DocumentMismatch => new CadErrorPolicyInfo(false, "not_started", "Call GET /cad/status to inspect open documentKey values and retry with an open drawing."),
                 CadErrorCode.DocumentNotActive => new CadErrorPolicyInfo(false, "not_started", "Activate the target AutoCAD drawing tab or omit documentKey to act on the active drawing."),
-                CadErrorCode.InvalidPathPolicy => new CadErrorPolicyInfo(false, "not_started", "Provide a rooted local or mapped drive .dwg path (no UNC paths, device prefixes, or symlinks/junctions)."),
+                CadErrorCode.InvalidPathPolicy => new CadErrorPolicyInfo(false, "not_started", "Provide a rooted local path without UNC shares, mapped network drives, device prefixes, alternate data streams, or symlinks/junctions."),
                 CadErrorCode.InvalidRequest => new CadErrorPolicyInfo(false, "not_started", "Check request parameters against the schema and retry."),
                 CadErrorCode.SameFileRequiresInPlace => new CadErrorPolicyInfo(false, "not_started", "Pass inPlace=true without outputPath to recover a file in place."),
                 CadErrorCode.FileNotFound => new CadErrorPolicyInfo(false, "not_started", "Verify the source .dwg file and output parent directory exist."),
@@ -103,6 +104,7 @@ namespace Rook.Cad
                 CadErrorCode.EditOperationFailed => new CadErrorPolicyInfo(false, "not_committed", "Inspect details.operationIndex, details.handle, and details.targetErrorCode; transaction was rolled back cleanly."),
                 CadErrorCode.LayerNotFound => new CadErrorPolicyInfo(false, "not_started", "Verify the requested Rhino layer names exist in the bound Rhino document."),
                 CadErrorCode.AttributeNotFound => new CadErrorPolicyInfo(false, "not_committed", "Verify the block reference attribute tag name before retrying."),
+                CadErrorCode.ResourceLimitExceeded => new CadErrorPolicyInfo(false, "not_committed", "Narrow the requested spaces, layers, or xref scope to stay within traversal resource limits."),
                 CadErrorCode.AutoCadNotIdle => new CadErrorPolicyInfo(true, "not_started", "Finish or cancel the active AutoCAD command, then retry."),
                 CadErrorCode.NoActiveDocument => new CadErrorPolicyInfo(true, "not_started", "Open an active AutoCAD drawing, then retry."),
                 CadErrorCode.LayoutNotActive => new CadErrorPolicyInfo(false, "not_started", "Activate the target AutoCAD layout or omit 'layout' to capture the active view."),
@@ -155,6 +157,7 @@ namespace Rook.Cad
                 CadErrorCode.EditOperationFailed => "edit_operation_failed",
                 CadErrorCode.LayerNotFound => "layer_not_found",
                 CadErrorCode.AttributeNotFound => "attribute_not_found",
+                CadErrorCode.ResourceLimitExceeded => "resource_limit_exceeded",
                 CadErrorCode.InternalError => "internal_error",
                 CadErrorCode.None => "internal_error",
                 _ => "internal_error",
@@ -1464,6 +1467,439 @@ namespace Rook.Cad
         public CadRecoverVerificationInfo Verification { get; set; } = new CadRecoverVerificationInfo();
 
         public CadRecoverXrefReloadInfo XrefReload { get; set; } = new CadRecoverXrefReloadInfo();
+
+        public bool HasWarnings { get; set; }
+
+        public IReadOnlyList<string> Warnings { get; set; } = Array.Empty<string>();
+
+        public string ObservedUtc { get; set; } = string.Empty;
+    }
+
+    // --- Slice 4B DTOs (import_to_rhino + diff) ---
+
+    public sealed class CadImportToRhinoRequest
+    {
+        public string? FilePath { get; set; }
+
+        public string? DocumentKey { get; set; }
+
+        public uint? DocumentSerialNumber { get; set; }
+
+        public string? OutputPath { get; set; }
+
+        public string? SidecarPath { get; set; }
+
+        public bool Overwrite { get; set; }
+
+        public string? SourceUnits { get; set; }
+
+        public string? TargetUnits { get; set; }
+
+        public IReadOnlyList<string>? Spaces { get; set; }
+
+        public bool IncludeXrefs { get; set; } = true;
+
+        public IReadOnlyList<string>? EntityTypes { get; set; }
+
+        public IReadOnlyList<string>? Layers { get; set; }
+
+        public string? XdataApp { get; set; }
+
+        public string? XdataKey { get; set; }
+
+        public string LayerPolicy { get; set; } = "prefix_root";
+
+        public string TargetRootLayer { get; set; } = "RookCad";
+
+        public string OnExisting { get; set; } = "replace_by_identity";
+
+        public bool ExplodeBlocks { get; set; }
+
+        public bool IncludeInvisibleAttributes { get; set; }
+
+        public bool ExcludeGeneratedHatchBoundaries { get; set; } = true;
+
+        public string OnUnsupportedGeometry { get; set; } = "skip_and_report";
+
+        public string? OperationId { get; set; }
+
+        public int MaxUnsupportedItems { get; set; } = 100;
+
+        public int MaxReturnedItems { get; set; } = 200;
+    }
+
+    public sealed class CadIncompleteScopeInfo
+    {
+        public string RootSource { get; set; } = string.Empty;
+
+        public string XrefChain { get; set; } = string.Empty;
+
+        public string InsertionHandleChain { get; set; } = string.Empty;
+
+        public string ReasonCode { get; set; } = string.Empty;
+
+        public string? Path { get; set; }
+    }
+
+    public sealed class CadImportUnsupportedItem
+    {
+        public string EntityKey { get; set; } = string.Empty;
+
+        public string EntityType { get; set; } = string.Empty;
+
+        public string Layer { get; set; } = string.Empty;
+
+        public string Reason { get; set; } = string.Empty;
+    }
+
+    public sealed class CadImportLayerSummary
+    {
+        public string CadLayer { get; set; } = string.Empty;
+
+        public string RhinoLayer { get; set; } = string.Empty;
+
+        public bool InXref { get; set; }
+
+        public string? XrefName { get; set; }
+
+        public int[]? Color { get; set; }
+    }
+
+    public sealed class CadImportRecordSummary
+    {
+        public string RhinoObjectId { get; set; } = string.Empty;
+
+        public string RhinoGeometryType { get; set; } = string.Empty;
+
+        public string RhinoLayer { get; set; } = string.Empty;
+
+        public string EntityKey { get; set; } = string.Empty;
+
+        public int PartIndex { get; set; }
+
+        public int PartCount { get; set; } = 1;
+
+        public string RootSource { get; set; } = string.Empty;
+
+        public string SourceDwgPath { get; set; } = string.Empty;
+
+        public string Handle { get; set; } = string.Empty;
+
+        public string CadEntityType { get; set; } = string.Empty;
+
+        public string CadLayer { get; set; } = string.Empty;
+
+        public string Space { get; set; } = "model_space";
+
+        public bool InXref { get; set; }
+
+        public string? HostXrefName { get; set; }
+
+        public string? BlockName { get; set; }
+
+        public string AreaStatus { get; set; } = "not_applicable";
+
+        public double? Area { get; set; }
+
+        public string? Text { get; set; }
+
+        public double[]? BboxMin { get; set; }
+
+        public double[]? BboxMax { get; set; }
+    }
+
+    public sealed class CadImportToRhinoResponse
+    {
+        public string HostSessionId { get; set; } = string.Empty;
+
+        public string OperationId { get; set; } = string.Empty;
+
+        public string CommitState { get; set; } = "committed";
+
+        public string Mode { get; set; } = "live_rhino";
+
+        public string SourceMode { get; set; } = "file";
+
+        public string? FilePath { get; set; }
+
+        public string? DocumentKey { get; set; }
+
+        public uint? RhinoDocumentSerialNumber { get; set; }
+
+        public string? Model3dmPath { get; set; }
+
+        public string? SidecarPath { get; set; }
+
+        public string? BundleId { get; set; }
+
+        public string? Model3dmSha256 { get; set; }
+
+        public string SourceUnits { get; set; } = string.Empty;
+
+        public string TargetUnits { get; set; } = string.Empty;
+
+        public double UnitScale { get; set; } = 1.0;
+
+        public int ImportedCount { get; set; }
+
+        public int ReplacedCount { get; set; }
+
+        public int SkippedCount { get; set; }
+
+        public int DuplicatedCount { get; set; }
+
+        public int DeletedDuplicatesCount { get; set; }
+
+        public int GeneratedHatchBoundaryCount { get; set; }
+
+        public int UnsupportedCount { get; set; }
+
+        public int UnsupportedReturnedCount { get; set; }
+
+        public bool UnsupportedTruncated { get; set; }
+
+        public int TotalCount { get; set; }
+
+        public int ReturnedCount { get; set; }
+
+        public bool Truncated { get; set; }
+
+        public bool ScopeComplete { get; set; } = true;
+
+        public bool HasWarnings { get; set; }
+
+        public IReadOnlyList<CadIncompleteScopeInfo> IncompleteScopes { get; set; } =
+            Array.Empty<CadIncompleteScopeInfo>();
+
+        public IReadOnlyList<CadImportLayerSummary> Layers { get; set; } =
+            Array.Empty<CadImportLayerSummary>();
+
+        public IReadOnlyList<CadImportRecordSummary> Records { get; set; } =
+            Array.Empty<CadImportRecordSummary>();
+
+        public IReadOnlyList<CadImportUnsupportedItem> UnsupportedGeometry { get; set; } =
+            Array.Empty<CadImportUnsupportedItem>();
+
+        public IReadOnlyList<string> Warnings { get; set; } = Array.Empty<string>();
+
+        public string ObservedUtc { get; set; } = string.Empty;
+    }
+
+    public sealed class CadDiffRhinoSelector
+    {
+        public IReadOnlyList<string>? ParentLayers { get; set; }
+
+        public IReadOnlyList<string>? Layers { get; set; }
+
+        public IReadOnlyList<string>? ObjectIds { get; set; }
+
+        public bool IncludeSublayers { get; set; } = true;
+
+        public bool IncludeHidden { get; set; }
+
+        public bool IncludeLocked { get; set; } = true;
+    }
+
+    public sealed class CadDiffCadSelector
+    {
+        public string? FilePath { get; set; }
+
+        public string? DocumentKey { get; set; }
+
+        public IReadOnlyList<string>? Spaces { get; set; }
+
+        public bool IncludeXrefs { get; set; } = true;
+
+        public IReadOnlyList<string>? Layers { get; set; }
+
+        public IReadOnlyList<string>? EntityTypes { get; set; }
+
+        public string? SourceUnits { get; set; }
+    }
+
+    public sealed class CadDiffMatchingOptions
+    {
+        public string MatchBy { get; set; } = "provenance";
+
+        public string? KeyName { get; set; }
+
+        public string? RhinoKeyName { get; set; }
+
+        public string CadKeySource { get; set; } = "auto";
+
+        public string XdataRegAppName { get; set; } = "ROOKCAD";
+
+        public bool GroupByKey { get; set; }
+
+        public bool ExcludeLegacyUnstampedHatchBoundaries { get; set; } = true;
+    }
+
+    public sealed class CadDiffTolerances
+    {
+        public double AreaRelativeTolerance { get; set; } = 0.001;
+
+        public double AreaAbsoluteTolerance { get; set; } = 0.0001;
+
+        public double PositionTolerance { get; set; } = 0.01;
+
+        public bool CheckPosition { get; set; } = true;
+
+        public bool TextCaseSensitive { get; set; }
+
+        public bool TextNormalizeWhitespace { get; set; } = true;
+    }
+
+    public sealed class CadDiffOwnershipManifest
+    {
+        public IReadOnlyDictionary<string, string>? Layers { get; set; }
+
+        public string DefaultOwner { get; set; } = "shared";
+    }
+
+    public sealed class CadDiffRequest
+    {
+        public uint? DocumentSerialNumber { get; set; }
+
+        public CadDiffRhinoSelector? Rhino { get; set; }
+
+        public CadDiffCadSelector? Cad { get; set; }
+
+        public CadDiffMatchingOptions? Matching { get; set; }
+
+        public CadDiffTolerances? Tolerances { get; set; }
+
+        public CadDiffOwnershipManifest? OwnershipManifest { get; set; }
+
+        public bool IncludeMatched { get; set; }
+
+        public int MaxFindings { get; set; } = 200;
+    }
+
+    public sealed class CadDiffSummary
+    {
+        public int RhinoEvaluatedCount { get; set; }
+
+        public int CadEvaluatedCount { get; set; }
+
+        public int MatchedCount { get; set; }
+
+        public int MismatchCount { get; set; }
+
+        public int MissingInDwgCount { get; set; }
+
+        public int MissingInRhinoCount { get; set; }
+
+        public int DuplicateKeyCount { get; set; }
+
+        public int AmbiguousKeyCount { get; set; }
+
+        public int CoexistenceConflictCount { get; set; }
+
+        public int OwnershipConflictCount { get; set; }
+
+        public int IncompleteSplitHatchCount { get; set; }
+
+        public int MeasurementUnavailableCount { get; set; }
+
+        public int UnverifiedIncompleteScopeCount { get; set; }
+
+        public int UnkeyedRhinoCount { get; set; }
+
+        public int UnkeyedCadCount { get; set; }
+
+        public int IgnoredCount { get; set; }
+
+        public int GeneratedHatchBoundaryCount { get; set; }
+
+        public bool ScopeComplete { get; set; } = true;
+    }
+
+    public sealed class CadDiffFinding
+    {
+        public string Kind { get; set; } = string.Empty;
+
+        public string Authority { get; set; } = string.Empty;
+
+        public string? Key { get; set; }
+
+        public string? Owner { get; set; }
+
+        public string? RhinoObjectId { get; set; }
+
+        public string? RhinoLayer { get; set; }
+
+        public string? RhinoType { get; set; }
+
+        public string? CadEntityKey { get; set; }
+
+        public string? CadLayer { get; set; }
+
+        public string? CadType { get; set; }
+
+        public double? RhinoArea { get; set; }
+
+        public double? CadArea { get; set; }
+
+        public double? AreaDelta { get; set; }
+
+        public string? RhinoAreaStatus { get; set; }
+
+        public string? CadAreaStatus { get; set; }
+
+        public string? RhinoText { get; set; }
+
+        public string? CadText { get; set; }
+
+        public double? PositionDrift { get; set; }
+
+        public IReadOnlyList<string>? Reasons { get; set; }
+
+        public IReadOnlyList<string>? ConflictingOwners { get; set; }
+
+        public IReadOnlyList<string>? RhinoColliders { get; set; }
+
+        public IReadOnlyList<string>? CadColliders { get; set; }
+
+        public int ColliderTotalCount { get; set; }
+
+        public bool CollidersTruncated { get; set; }
+    }
+
+    public sealed class CadDiffResponse
+    {
+        public string HostSessionId { get; set; } = string.Empty;
+
+        public uint RhinoDocumentSerialNumber { get; set; }
+
+        public string SourceMode { get; set; } = "file";
+
+        public string? FilePath { get; set; }
+
+        public string? DocumentKey { get; set; }
+
+        public string MatchBy { get; set; } = "provenance";
+
+        public bool GroupByKey { get; set; }
+
+        public string SourceUnits { get; set; } = string.Empty;
+
+        public string TargetUnits { get; set; } = string.Empty;
+
+        public double UnitScale { get; set; } = 1.0;
+
+        public CadDiffSummary Summary { get; set; } = new CadDiffSummary();
+
+        public int TotalCount { get; set; }
+
+        public int ReturnedCount { get; set; }
+
+        public bool Truncated { get; set; }
+
+        public IReadOnlyList<CadDiffFinding> Findings { get; set; } =
+            Array.Empty<CadDiffFinding>();
+
+        public IReadOnlyList<CadIncompleteScopeInfo> IncompleteScopes { get; set; } =
+            Array.Empty<CadIncompleteScopeInfo>();
 
         public bool HasWarnings { get; set; }
 

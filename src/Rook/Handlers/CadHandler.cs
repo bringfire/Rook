@@ -63,6 +63,8 @@ namespace Rook.Handlers
             "manage_xref",
             "write_dwg",
             "edit_dwg",
+            "import_to_rhino",
+            "diff",
         };
 
         internal static readonly IReadOnlyDictionary<string, CadOpClass> OpClassifications =
@@ -83,6 +85,8 @@ namespace Rook.Handlers
                 ["manage_xref"] = CadOpClass.HostMutation,
                 ["write_dwg"] = CadOpClass.HostMutation,
                 ["edit_dwg"] = CadOpClass.HostMutation,
+                ["import_to_rhino"] = CadOpClass.ReadOnly,
+                ["diff"] = CadOpClass.ReadOnly,
             };
 
         private static readonly HashSet<string> ExpectedCadOpSet =
@@ -97,7 +101,29 @@ namespace Rook.Handlers
                 "manage_xref",
                 "write_dwg",
                 "edit_dwg",
+                "import_to_rhino",
+                "diff",
             };
+
+        private static readonly HashSet<string> AllowedImportLayerPolicies =
+            new HashSet<string>(StringComparer.Ordinal) { "prefix_root", "preserve" };
+
+        private static readonly HashSet<string> AllowedImportOnExisting =
+            new HashSet<string>(StringComparer.Ordinal) { "replace_by_identity", "skip", "duplicate" };
+
+        private static readonly HashSet<string> AllowedDiffMatchBy =
+            new HashSet<string>(StringComparer.Ordinal) { "provenance", "handle", "user_key" };
+
+        private static readonly HashSet<string> AllowedDiffCadKeySource =
+            new HashSet<string>(StringComparer.Ordinal) { "auto", "xdata", "attribute" };
+
+        private static readonly HashSet<string> AllowedDiffOwners =
+            new HashSet<string>(StringComparer.Ordinal) { "rhino_owned", "dwg_owned", "shared", "ignored" };
+
+        private sealed class CadPathPolicyException : Exception
+        {
+            public CadPathPolicyException(string message) : base(message) { }
+        }
 
         private static readonly HashSet<string> AllowedZoomModes =
             new HashSet<string>(StringComparer.Ordinal) { "extents", "entities", "bounds" };
@@ -354,11 +380,29 @@ namespace Rook.Handlers
                         response = FromCadResponse(op, runtimeProvider().EditDwg(diagnostics, request));
                         break;
                     }
+                    case "import_to_rhino":
+                    {
+                        var request = ParseImportToRhinoRequest(args, documentSerialNumber);
+                        moduleActivator(diagnostics);
+                        response = FromCadResponse(op, runtimeProvider().ImportToRhino(diagnostics, request));
+                        break;
+                    }
+                    case "diff":
+                    {
+                        var request = ParseDiffRequest(args, documentSerialNumber);
+                        moduleActivator(diagnostics);
+                        response = FromCadResponse(op, runtimeProvider().Diff(diagnostics, request));
+                        break;
+                    }
                     default:
                         return Fail(CadErrorCode.InvalidRequest, $"Unknown CAD op '{op}'.", 400, op: op);
                 }
 
                 return response;
+            }
+            catch (CadPathPolicyException ex)
+            {
+                return Fail(CadErrorCode.InvalidPathPolicy, TruncateForError(ex.Message, 512), 400, op: op);
             }
             catch (ArgumentException ex)
             {
@@ -1904,6 +1948,400 @@ namespace Rook.Handlers
             }
         }
 
+        private static CadImportToRhinoRequest ParseImportToRhinoRequest(
+            Dictionary<string, JsonElement> args,
+            uint? documentSerialNumber)
+        {
+            EnsureAllowedKeys(
+                args,
+                "op",
+                "filePath",
+                "documentKey",
+                "outputPath",
+                "sidecarPath",
+                "overwrite",
+                "sourceUnits",
+                "targetUnits",
+                "spaces",
+                "includeXrefs",
+                "entityTypes",
+                "layers",
+                "xdataApp",
+                "xdataKey",
+                "layerPolicy",
+                "targetRootLayer",
+                "onExisting",
+                "explodeBlocks",
+                "includeInvisibleAttributes",
+                "excludeGeneratedHatchBoundaries",
+                "onUnsupportedGeometry",
+                "operationId",
+                "maxUnsupportedItems",
+                "maxReturnedItems");
+
+            var filePath = ParseOptionalLexicalPathWithExtension(args, "filePath", ".dwg", "CAD import_to_rhino 'filePath' must have a .dwg extension.");
+            var documentKey = GetOptionalStrictNonEmptyString(args, "documentKey");
+            if (filePath != null && documentKey != null)
+            {
+                throw new ArgumentException("CAD import_to_rhino 'filePath' and 'documentKey' are mutually exclusive.");
+            }
+
+            var outputPath = ParseOptionalLexicalPathWithExtension(args, "outputPath", ".3dm", "CAD import_to_rhino 'outputPath' must have a .3dm extension.");
+            var sidecarPath = ParseOptionalLexicalPathWithExtension(args, "sidecarPath", ".json", "CAD import_to_rhino 'sidecarPath' must have a .json extension.");
+
+            var sourceUnits = GetOptionalStrictNonEmptyString(args, "sourceUnits")?.ToLowerInvariant();
+            if (sourceUnits != null && string.Equals(sourceUnits, "none", StringComparison.Ordinal))
+            {
+                throw new ArgumentException("CAD import_to_rhino 'sourceUnits' cannot be 'none'.");
+            }
+
+            var targetUnits = GetOptionalStrictNonEmptyString(args, "targetUnits")?.ToLowerInvariant();
+            if (targetUnits != null && !AllowedTargetUnits.Contains(targetUnits))
+            {
+                throw new ArgumentException("CAD import_to_rhino 'targetUnits' must be a supported Rhino length unit.");
+            }
+
+            var spaces = GetOptionalStringArray(args, "spaces");
+            if (spaces != null)
+            {
+                var normalizedSpaces = new List<string>(spaces.Count);
+                foreach (var sp in spaces)
+                {
+                    var lower = sp.ToLowerInvariant();
+                    if (lower != "model_space" && lower != "paper_space" && lower != "all_layouts")
+                    {
+                        throw new ArgumentException("CAD import_to_rhino 'spaces' entries must be 'model_space', 'paper_space', or 'all_layouts'.");
+                    }
+
+                    normalizedSpaces.Add(lower);
+                }
+
+                spaces = normalizedSpaces;
+            }
+
+            var layerPolicy = (GetOptionalStrictNonEmptyString(args, "layerPolicy") ?? "prefix_root").ToLowerInvariant();
+            if (!AllowedImportLayerPolicies.Contains(layerPolicy))
+            {
+                throw new ArgumentException("CAD import_to_rhino 'layerPolicy' must be 'prefix_root' or 'preserve'.");
+            }
+
+            var onExisting = (GetOptionalStrictNonEmptyString(args, "onExisting") ?? "replace_by_identity").ToLowerInvariant();
+            if (!AllowedImportOnExisting.Contains(onExisting))
+            {
+                throw new ArgumentException("CAD import_to_rhino 'onExisting' must be 'replace_by_identity', 'skip', or 'duplicate'.");
+            }
+
+            var onUnsupported = (GetOptionalStrictNonEmptyString(args, "onUnsupportedGeometry") ?? "skip_and_report").ToLowerInvariant();
+            if (!AllowedUnsupportedPolicies.Contains(onUnsupported))
+            {
+                throw new ArgumentException("CAD import_to_rhino 'onUnsupportedGeometry' must be 'skip_and_report' or 'fail'.");
+            }
+
+            return new CadImportToRhinoRequest
+            {
+                FilePath = filePath,
+                DocumentKey = documentKey,
+                DocumentSerialNumber = documentSerialNumber,
+                OutputPath = outputPath,
+                SidecarPath = sidecarPath,
+                Overwrite = GetOptionalStrictBool(args, "overwrite", defaultValue: false),
+                SourceUnits = sourceUnits,
+                TargetUnits = targetUnits,
+                Spaces = spaces,
+                IncludeXrefs = GetOptionalStrictBool(args, "includeXrefs", defaultValue: true),
+                EntityTypes = GetOptionalStringArray(args, "entityTypes"),
+                Layers = GetOptionalStringArray(args, "layers"),
+                XdataApp = GetOptionalStrictNonEmptyString(args, "xdataApp"),
+                XdataKey = GetOptionalStrictNonEmptyString(args, "xdataKey"),
+                LayerPolicy = layerPolicy,
+                TargetRootLayer = GetOptionalStrictNonEmptyString(args, "targetRootLayer") ?? "RookCad",
+                OnExisting = onExisting,
+                ExplodeBlocks = GetOptionalStrictBool(args, "explodeBlocks", defaultValue: false),
+                IncludeInvisibleAttributes = GetOptionalStrictBool(args, "includeInvisibleAttributes", defaultValue: false),
+                ExcludeGeneratedHatchBoundaries = GetOptionalStrictBool(args, "excludeGeneratedHatchBoundaries", defaultValue: true),
+                OnUnsupportedGeometry = onUnsupported,
+                OperationId = ValidateOptionalStrictOperationId(args, "operationId"),
+                MaxUnsupportedItems = GetStrictBoundedInt(args, "maxUnsupportedItems", 100, 0, 1000, "import_to_rhino"),
+                MaxReturnedItems = GetStrictBoundedInt(args, "maxReturnedItems", 200, 0, 1000, "import_to_rhino"),
+            };
+        }
+
+        private static CadDiffRequest ParseDiffRequest(
+            Dictionary<string, JsonElement> args,
+            uint? documentSerialNumber)
+        {
+            EnsureAllowedKeys(
+                args,
+                "op",
+                "rhino",
+                "cad",
+                "matching",
+                "tolerances",
+                "ownershipManifest",
+                "includeMatched",
+                "maxFindings");
+
+            CadDiffRhinoSelector? rhinoSel = null;
+            if (args.TryGetValue("rhino", out var rhinoEl) && rhinoEl.ValueKind != JsonValueKind.Null)
+            {
+                var rObj = ParseNestedObject(rhinoEl, "rhino");
+                EnsureAllowedKeys(rObj, "parentLayers", "layers", "objectIds", "includeSublayers", "includeHidden", "includeLocked");
+                rhinoSel = new CadDiffRhinoSelector
+                {
+                    ParentLayers = GetOptionalStringArray(rObj, "parentLayers"),
+                    Layers = GetOptionalStringArray(rObj, "layers"),
+                    ObjectIds = GetOptionalStringArray(rObj, "objectIds"),
+                    IncludeSublayers = GetOptionalStrictBool(rObj, "includeSublayers", defaultValue: true),
+                    IncludeHidden = GetOptionalStrictBool(rObj, "includeHidden", defaultValue: false),
+                    IncludeLocked = GetOptionalStrictBool(rObj, "includeLocked", defaultValue: true),
+                };
+            }
+
+            CadDiffCadSelector? cadSel = null;
+            if (args.TryGetValue("cad", out var cadEl) && cadEl.ValueKind != JsonValueKind.Null)
+            {
+                var cObj = ParseNestedObject(cadEl, "cad");
+                EnsureAllowedKeys(cObj, "filePath", "documentKey", "spaces", "includeXrefs", "layers", "entityTypes", "sourceUnits");
+                var filePath = ParseOptionalLexicalPathWithExtension(cObj, "filePath", ".dwg", "CAD diff cad.filePath must have a .dwg extension.");
+                var documentKey = GetOptionalStrictNonEmptyString(cObj, "documentKey");
+                if (filePath != null && documentKey != null)
+                {
+                    throw new ArgumentException("CAD diff 'cad.filePath' and 'cad.documentKey' are mutually exclusive.");
+                }
+
+                var spaces = GetOptionalStringArray(cObj, "spaces");
+                if (spaces != null)
+                {
+                    var normalizedSpaces = new List<string>(spaces.Count);
+                    foreach (var sp in spaces)
+                    {
+                        var lower = sp.ToLowerInvariant();
+                        if (lower != "model_space" && lower != "paper_space" && lower != "all_layouts")
+                        {
+                            throw new ArgumentException("CAD diff 'cad.spaces' entries must be 'model_space', 'paper_space', or 'all_layouts'.");
+                        }
+
+                        normalizedSpaces.Add(lower);
+                    }
+
+                    spaces = normalizedSpaces;
+                }
+
+                var sourceUnits = GetOptionalStrictNonEmptyString(cObj, "sourceUnits")?.ToLowerInvariant();
+                if (sourceUnits != null && string.Equals(sourceUnits, "none", StringComparison.Ordinal))
+                {
+                    throw new ArgumentException("CAD diff 'cad.sourceUnits' cannot be 'none'.");
+                }
+
+                cadSel = new CadDiffCadSelector
+                {
+                    FilePath = filePath,
+                    DocumentKey = documentKey,
+                    Spaces = spaces,
+                    IncludeXrefs = GetOptionalStrictBool(cObj, "includeXrefs", defaultValue: true),
+                    Layers = GetOptionalStringArray(cObj, "layers"),
+                    EntityTypes = GetOptionalStringArray(cObj, "entityTypes"),
+                    SourceUnits = sourceUnits,
+                };
+            }
+
+            CadDiffMatchingOptions? matching = null;
+            if (args.TryGetValue("matching", out var matchEl) && matchEl.ValueKind != JsonValueKind.Null)
+            {
+                var mObj = ParseNestedObject(matchEl, "matching");
+                EnsureAllowedKeys(mObj, "matchBy", "keyName", "rhinoKeyName", "cadKeySource", "xdataRegAppName", "groupByKey", "excludeLegacyUnstampedHatchBoundaries");
+                var matchBy = (GetOptionalStrictNonEmptyString(mObj, "matchBy") ?? "provenance").ToLowerInvariant();
+                if (!AllowedDiffMatchBy.Contains(matchBy))
+                {
+                    throw new ArgumentException("CAD diff matching.matchBy must be 'provenance', 'handle', or 'user_key'.");
+                }
+
+                var keyName = GetOptionalStrictNonEmptyString(mObj, "keyName");
+                if (matchBy == "user_key" && string.IsNullOrWhiteSpace(keyName))
+                {
+                    throw new ArgumentException("CAD diff matching.keyName is required when matchBy='user_key'.");
+                }
+
+                var cadKeySource = (GetOptionalStrictNonEmptyString(mObj, "cadKeySource") ?? "auto").ToLowerInvariant();
+                if (!AllowedDiffCadKeySource.Contains(cadKeySource))
+                {
+                    throw new ArgumentException("CAD diff matching.cadKeySource must be 'auto', 'xdata', or 'attribute'.");
+                }
+
+                var regAppName = GetOptionalStrictNonEmptyString(mObj, "xdataRegAppName") ?? "ROOKCAD";
+                if (regAppName.Length > 31)
+                {
+                    throw new ArgumentException("CAD diff matching.xdataRegAppName must be at most 31 characters.");
+                }
+
+                matching = new CadDiffMatchingOptions
+                {
+                    MatchBy = matchBy,
+                    KeyName = keyName,
+                    RhinoKeyName = GetOptionalStrictNonEmptyString(mObj, "rhinoKeyName"),
+                    CadKeySource = cadKeySource,
+                    XdataRegAppName = regAppName,
+                    GroupByKey = GetOptionalStrictBool(mObj, "groupByKey", defaultValue: false),
+                    ExcludeLegacyUnstampedHatchBoundaries = GetOptionalStrictBool(mObj, "excludeLegacyUnstampedHatchBoundaries", defaultValue: true),
+                };
+            }
+
+            CadDiffTolerances? tolerances = null;
+            if (args.TryGetValue("tolerances", out var tolEl) && tolEl.ValueKind != JsonValueKind.Null)
+            {
+                var tObj = ParseNestedObject(tolEl, "tolerances");
+                EnsureAllowedKeys(tObj, "areaRelativeTolerance", "areaAbsoluteTolerance", "positionTolerance", "checkPosition", "textCaseSensitive", "textNormalizeWhitespace");
+                EnsureNonNullIfPresent(tObj, "areaRelativeTolerance");
+                EnsureNonNullIfPresent(tObj, "areaAbsoluteTolerance");
+                EnsureNonNullIfPresent(tObj, "positionTolerance");
+
+                var areaRel = GetOptionalDouble(tObj, "areaRelativeTolerance", 0.001);
+                var areaAbs = GetOptionalDouble(tObj, "areaAbsoluteTolerance", 0.0001);
+                var posTol = GetOptionalDouble(tObj, "positionTolerance", 0.01);
+                if (areaRel < 0.0 || areaAbs < 0.0 || posTol < 0.0)
+                {
+                    throw new ArgumentException("CAD diff tolerance values must be finite numbers >= 0.");
+                }
+
+                tolerances = new CadDiffTolerances
+                {
+                    AreaRelativeTolerance = areaRel,
+                    AreaAbsoluteTolerance = areaAbs,
+                    PositionTolerance = posTol,
+                    CheckPosition = GetOptionalStrictBool(tObj, "checkPosition", defaultValue: true),
+                    TextCaseSensitive = GetOptionalStrictBool(tObj, "textCaseSensitive", defaultValue: false),
+                    TextNormalizeWhitespace = GetOptionalStrictBool(tObj, "textNormalizeWhitespace", defaultValue: true),
+                };
+            }
+
+            CadDiffOwnershipManifest? manifest = null;
+            if (args.TryGetValue("ownershipManifest", out var ownEl) && ownEl.ValueKind != JsonValueKind.Null)
+            {
+                var oObj = ParseNestedObject(ownEl, "ownershipManifest");
+                EnsureAllowedKeys(oObj, "layers", "defaultOwner");
+                Dictionary<string, string>? layerMap = null;
+                if (oObj.TryGetValue("layers", out var layersEl) && layersEl.ValueKind != JsonValueKind.Null)
+                {
+                    if (layersEl.ValueKind != JsonValueKind.Object)
+                    {
+                        throw new ArgumentException("CAD diff ownershipManifest.layers must be an object mapping layer patterns to owners.");
+                    }
+
+                    layerMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var prop in layersEl.EnumerateObject())
+                    {
+                        if (string.IsNullOrWhiteSpace(prop.Name) || prop.Value.ValueKind != JsonValueKind.String)
+                        {
+                            throw new ArgumentException("CAD diff ownershipManifest.layers must map non-empty layer patterns to owner strings.");
+                        }
+
+                        var pat = prop.Name.Trim();
+                        var ownerVal = (prop.Value.GetString() ?? string.Empty).Trim().ToLowerInvariant();
+                        if (!AllowedDiffOwners.Contains(ownerVal))
+                        {
+                            throw new ArgumentException($"CAD diff ownershipManifest.layers['{TruncateForError(pat, 64)}'] must be rhino_owned, dwg_owned, shared, or ignored.");
+                        }
+
+                        if (layerMap.ContainsKey(pat))
+                        {
+                            throw new ArgumentException($"CAD diff ownershipManifest.layers contains case-duplicate pattern '{TruncateForError(pat, 64)}'.");
+                        }
+
+                        layerMap[pat] = ownerVal;
+                    }
+                }
+
+                var defaultOwner = (GetOptionalStrictNonEmptyString(oObj, "defaultOwner") ?? "shared").ToLowerInvariant();
+                if (!AllowedDiffOwners.Contains(defaultOwner))
+                {
+                    throw new ArgumentException("CAD diff ownershipManifest.defaultOwner must be rhino_owned, dwg_owned, shared, or ignored.");
+                }
+
+                manifest = new CadDiffOwnershipManifest
+                {
+                    Layers = layerMap,
+                    DefaultOwner = defaultOwner,
+                };
+            }
+
+            return new CadDiffRequest
+            {
+                DocumentSerialNumber = documentSerialNumber,
+                Rhino = rhinoSel,
+                Cad = cadSel,
+                Matching = matching,
+                Tolerances = tolerances,
+                OwnershipManifest = manifest,
+                IncludeMatched = GetOptionalStrictBool(args, "includeMatched", defaultValue: false),
+                MaxFindings = GetStrictBoundedInt(args, "maxFindings", 200, 1, 2000, "diff"),
+            };
+        }
+
+        private static string? ParseOptionalLexicalPathWithExtension(
+            Dictionary<string, JsonElement> args,
+            string fieldName,
+            string requiredExtension,
+            string invalidExtMessage)
+        {
+            var raw = GetOptionalStrictNonEmptyString(args, fieldName);
+            if (raw == null)
+            {
+                return null;
+            }
+
+            ValidateLexicalPathPolicyBeforeExtension(raw, fieldName);
+            if (!string.Equals(Path.GetExtension(raw), requiredExtension, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ArgumentException(invalidExtMessage);
+            }
+
+            return raw;
+        }
+
+        private static void ValidateLexicalPathPolicyBeforeExtension(string rawPath, string fieldName)
+        {
+            var trimmed = rawPath.Trim();
+            if (trimmed.StartsWith("\\\\", StringComparison.Ordinal) ||
+                trimmed.StartsWith("//", StringComparison.Ordinal))
+            {
+                throw new CadPathPolicyException($"CAD path '{fieldName}' must be a rooted local drive path (UNC and extended device prefixes are disallowed).");
+            }
+
+            var colonIdx = trimmed.IndexOf(':', 2);
+            if (colonIdx >= 2)
+            {
+                throw new CadPathPolicyException($"CAD path '{fieldName}' contains disallowed alternate data stream or colon syntax.");
+            }
+
+            if (trimmed.EndsWith(".", StringComparison.Ordinal))
+            {
+                throw new CadPathPolicyException($"CAD path '{fieldName}' cannot end with a trailing dot.");
+            }
+
+            var fileName = Path.GetFileName(trimmed);
+            var stem = Path.GetFileNameWithoutExtension(fileName);
+            if (!string.IsNullOrEmpty(stem) && IsLexicalReservedDosName(stem))
+            {
+                throw new CadPathPolicyException($"CAD path '{fieldName}' uses reserved Windows device name '{fileName}'.");
+            }
+        }
+
+        private static bool IsLexicalReservedDosName(string stem)
+        {
+            var u = stem.Trim().ToUpperInvariant();
+            if (u == "CON" || u == "PRN" || u == "AUX" || u == "NUL")
+            {
+                return true;
+            }
+
+            if (u.Length == 4 && (u.StartsWith("COM", StringComparison.Ordinal) || u.StartsWith("LPT", StringComparison.Ordinal)))
+            {
+                return u[3] >= '1' && u[3] <= '9';
+            }
+
+            return false;
+        }
+
         private static Dictionary<string, JsonElement> ParseNestedObject(JsonElement el, string path)
         {
             if (el.ValueKind != JsonValueKind.Object)
@@ -2692,7 +3130,7 @@ namespace Rook.Handlers
 
                 if (source.TryGetPropertyValue("survivingPaths", out var sp) && sp != null)
                 {
-                    compact["survivingPaths"] = sp.DeepClone();
+                    compact["survivingPaths"] = BuildCompactSurvivingPathsNode(sp);
                 }
             }
 
@@ -2725,12 +3163,55 @@ namespace Rook.Handlers
 
             if (source.TryGetPropertyValue("survivingPaths", out var sp) && sp != null)
             {
-                compact["survivingPaths"] = sp.DeepClone();
+                compact["survivingPaths"] = BuildCompactSurvivingPathsNode(sp);
             }
 
             compact["resultData"] = BuildCompactResultDataNode(source["resultData"] as JsonObject, source);
             compact["envelopeTruncated"] = true;
             return compact;
+        }
+
+        private static JsonNode BuildCompactSurvivingPathsNode(JsonNode source)
+        {
+            var rawBytes = Encoding.UTF8.GetByteCount(source.ToJsonString(JsonOptions));
+            if (rawBytes <= 4096)
+            {
+                return source.DeepClone();
+            }
+
+            var locator = new JsonObject();
+            if (source is JsonObject obj)
+            {
+                CopyStringFieldBounded(obj, locator, "manifestPath", 512);
+                CopyStringFieldBounded(obj, locator, "stageRoot", 512);
+                CopyScalarFieldIfFits(obj, locator, "totalPlanned");
+                CopyScalarFieldIfFits(obj, locator, "publishedCount");
+                CopyScalarFieldIfFits(obj, locator, "failedIndex");
+                CopyScalarFieldIfFits(obj, locator, "manifestStale");
+                if (obj.TryGetPropertyValue("failedFile", out var ff) && ff is JsonObject ffObj)
+                {
+                    var ffBytes = Encoding.UTF8.GetByteCount(ffObj.ToJsonString(JsonOptions));
+                    if (ffBytes <= 2048)
+                    {
+                        locator["failedFile"] = ffObj.DeepClone();
+                    }
+                }
+            }
+            else if (source is JsonArray arr)
+            {
+                locator["entryCount"] = arr.Count;
+                if (arr.Count > 0 && arr[0] is JsonObject firstObj)
+                {
+                    var firstBytes = Encoding.UTF8.GetByteCount(firstObj.ToJsonString(JsonOptions));
+                    if (firstBytes <= 1536)
+                    {
+                        locator["firstEntry"] = firstObj.DeepClone();
+                    }
+                }
+            }
+
+            locator["truncated"] = true;
+            return locator;
         }
 
         private static JsonObject BuildCompactCommittedSuccessEnvelope(JsonObject source)
@@ -2742,15 +3223,21 @@ namespace Rook.Handlers
             CopyStringFieldBounded(source, compact, "hostSessionId", 128);
             CopyStringFieldBounded(source, compact, "operationId", 64);
             CopyStringFieldBounded(source, compact, "mode", 64);
+            CopyStringFieldBounded(source, compact, "bundleId", 64);
             CopyStringFieldBounded(source, compact, "targetVersion", 32);
             CopyStringFieldBounded(source, compact, "targetUnits", 32);
             CopyStringFieldBounded(source, compact, "writtenVersion", 32);
             CopyStringFieldBounded(source, compact, "filePath", 512);
             CopyStringFieldBounded(source, compact, "outputPath", 512);
+            CopyStringFieldBounded(source, compact, "model3dmPath", 512);
+            CopyStringFieldBounded(source, compact, "sidecarPath", 512);
             CopyStringFieldBounded(source, compact, "observedUtc", 64);
             CopyScalarFieldIfFits(source, compact, "rhinoDocumentSerialNumber");
             CopyScalarFieldIfFits(source, compact, "totalExportedFiles");
             CopyScalarFieldIfFits(source, compact, "totalExportedEntities");
+            CopyScalarFieldIfFits(source, compact, "importedCount");
+            CopyScalarFieldIfFits(source, compact, "replacedCount");
+            CopyScalarFieldIfFits(source, compact, "skippedCount");
             CopyScalarFieldIfFits(source, compact, "unsupportedCount");
             CopyScalarFieldIfFits(source, compact, "appliedCount");
             if (source.ContainsKey("files"))
@@ -2759,7 +3246,7 @@ namespace Rook.Handlers
                 compact["filesTruncated"] = true;
             }
 
-            if (source.ContainsKey("results"))
+            if (source.ContainsKey("results") || source.ContainsKey("records"))
             {
                 compact["returnedCount"] = 0;
                 compact["truncated"] = true;
@@ -2781,8 +3268,14 @@ namespace Rook.Handlers
             {
                 compact["commitState"] = "committed";
                 CopyStringFieldBounded(resultData, compact, "mode", 64);
+                CopyStringFieldBounded(resultData, compact, "bundleId", 64);
+                CopyStringFieldBounded(resultData, compact, "model3dmPath", 512);
+                CopyStringFieldBounded(resultData, compact, "sidecarPath", 512);
                 CopyScalarFieldIfFits(resultData, compact, "totalExportedFiles");
                 CopyScalarFieldIfFits(resultData, compact, "totalExportedEntities");
+                CopyScalarFieldIfFits(resultData, compact, "importedCount");
+                CopyScalarFieldIfFits(resultData, compact, "replacedCount");
+                CopyScalarFieldIfFits(resultData, compact, "skippedCount");
                 CopyScalarFieldIfFits(resultData, compact, "appliedCount");
                 CopyScalarFieldIfFits(resultData, compact, "rhinoDocumentSerialNumber");
             }
@@ -2809,6 +3302,11 @@ namespace Rook.Handlers
             CopyStringFieldBounded(detailsObj, bounded, "op", 32);
             CopyStringFieldBounded(detailsObj, bounded, "handle", 64);
             CopyStringFieldBounded(detailsObj, bounded, "targetErrorCode", 64);
+            CopyScalarFieldIfFits(detailsObj, bounded, "liveRhinoCommitted");
+            CopyScalarFieldIfFits(detailsObj, bounded, "rollbackIncomplete");
+            CopyScalarFieldIfFits(detailsObj, bounded, "documentSerialNumber");
+            CopyStringFieldBounded(detailsObj, bounded, "bundleId", 64);
+            CopyStringFieldBounded(detailsObj, bounded, "manifestPath", 512);
             if (bounded.Count == 0)
             {
                 bounded["truncated"] = true;
@@ -2847,11 +3345,15 @@ namespace Rook.Handlers
                 ("proxies", "groups", "returnedGroupCount", "truncated"),
                 ("xrefs", "unresolved", "returnedUnresolvedCount", "truncated"),
                 ("xrefReload", "documents", null, null),
+                (null, "records", "returnedCount", "truncated"),
+                (null, "findings", "returnedCount", "truncated"),
                 (null, "entities", "returnedCount", "truncated"),
                 (null, "xrefs", "xrefCount", "truncated"),
                 (null, "unsupportedGeometry", "unsupportedReturnedCount", "unsupportedTruncated"),
                 (null, "files", "filesReturnedCount", "filesTruncated"),
                 (null, "results", "returnedCount", "truncated"),
+                (null, "layers", null, null),
+                (null, "incompleteScopes", null, null),
                 (null, "receipts", null, null),
                 (null, "warnings", null, null),
                 (null, "recommendedActions", null, null),

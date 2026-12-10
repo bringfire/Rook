@@ -2095,6 +2095,20 @@ void HandleCadEditDwg(const httplib::Request& req, httplib::Response& res)
         ForwardCadDispatch(req, res, "POST /cad/edit-dwg", "edit_dwg", body);
 }
 
+void HandleCadImportToRhino(const httplib::Request& req, httplib::Response& res)
+{
+    nlohmann::json body;
+    if (ParseCadPostBody(req, res, "import_to_rhino", body))
+        ForwardCadDispatch(req, res, "POST /cad/import-to-rhino", "import_to_rhino", body);
+}
+
+void HandleCadDiff(const httplib::Request& req, httplib::Response& res)
+{
+    nlohmann::json body;
+    if (ParseCadPostBody(req, res, "diff", body))
+        ForwardCadDispatch(req, res, "POST /cad/diff", "diff", body);
+}
+
 void HandleManagedUvPlanar(const httplib::Request& req, httplib::Response& res)
 {
     const auto registration = GetGhBridgeRegistrationSnapshot();

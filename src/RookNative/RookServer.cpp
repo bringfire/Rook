@@ -1379,6 +1379,8 @@ void CRookServer::RegisterRoutes()
     m_server->Post("/cad/manage-xref", Rook::Handlers::HandleCadManageXref);
     m_server->Post("/cad/write-dwg", Rook::Handlers::HandleCadWriteDwg);
     m_server->Post("/cad/edit-dwg", Rook::Handlers::HandleCadEditDwg);
+    m_server->Post("/cad/import-to-rhino", Rook::Handlers::HandleCadImportToRhino);
+    m_server->Post("/cad/diff", Rook::Handlers::HandleCadDiff);
 
     m_server->Get("/display-modes", [this](const httplib::Request& req, httplib::Response& res) {
         HandleGetDisplayModes(req, res);
@@ -2558,7 +2560,9 @@ nlohmann::json BuildRookCapabilitiesDocument(
             "POST /cad/recover-dwg",
             "POST /cad/manage-xref",
             "POST /cad/write-dwg",
-            "POST /cad/edit-dwg" }),
+            "POST /cad/edit-dwg",
+            "POST /cad/import-to-rhino",
+            "POST /cad/diff" }),
         StringArray({
             "status",
             "active_document",
@@ -2574,7 +2578,9 @@ nlohmann::json BuildRookCapabilitiesDocument(
             "recover_dwg",
             "manage_xref",
             "write_dwg",
-            "edit_dwg" }),
+            "edit_dwg",
+            "import_to_rhino",
+            "diff" }),
         StringArray({ "GET /cad/status" }),
         nlohmann::json::array({ Evidence("callback", "cadDispatch", cadDispatchReady), Evidence("module", "activated", cadModuleLoaded), Evidence("host", "rhinoInside", rhinoInside) }),
         CompanionEvidenceFor(companionStatus, "cad.rhino_inside_autocad")));
