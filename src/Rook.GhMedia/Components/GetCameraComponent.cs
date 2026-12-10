@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Threading;
 using Grasshopper.Kernel;
 using Rhino;
@@ -13,20 +15,27 @@ namespace Rook.GhMedia.Components
 {
     public sealed class GetCameraComponent : GH_Component
     {
+        private sealed record TrackedViewEntry(
+            string? RequestedView,
+            bool LiveTrackRequested,
+            Guid ViewportId,
+            bool IsNamedView,
+            bool IsResolved,
+            string? LastHash,
+            Vec3? LastAim);
+
         private readonly object _trackLock = new();
+        private readonly List<TrackedViewEntry> _solveEntries = new();
+        private List<TrackedViewEntry> _trackedEntries = new();
+        private HashSet<Guid> _trackedViewportIds = new();
         private Timer? _coalesceTimer;
         private bool _isSubscribed;
         private bool _docLoaded = true;
         private bool _disposed;
         private bool _liveTrackRequested;
         private bool _trackingActiveView;
-        private string? _requestedViewName;
         private uint _trackedDocSerial;
-        private Guid _trackedViewportId;
-        private bool _isStaticNamedView;
         private long _generationId;
-        private string? _lastEmittedHash;
-        private Vec3? _lastEmittedAim;
 
         public GetCameraComponent()
             : base(
@@ -82,6 +91,11 @@ namespace Rook.GhMedia.Components
             base.DocumentContextChanged(document, context);
         }
 
+        protected override void BeforeSolveInstance()
+        {
+            _solveEntries.Clear();
+        }
+
         protected override void SolveInstance(IGH_DataAccess DA)
         {
             string? requestedView = null;
@@ -94,7 +108,7 @@ namespace Rook.GhMedia.Components
             var doc = RhinoDoc.ActiveDoc;
             if (doc == null)
             {
-                UpdateTrackingConfig(false, requestedView, 0, Guid.Empty, false, null);
+                _solveEntries.Add(new TrackedViewEntry(requestedView, liveTrack, Guid.Empty, false, false, null, null));
                 AddRuntimeMessage(GH_RuntimeMessageLevel.Error, "No active Rhino document.");
                 DA.SetData(6, "No document");
                 return;
@@ -102,7 +116,7 @@ namespace Rook.GhMedia.Components
 
             if (!TryResolveTargetViewport(doc, requestedView, out var vpInfo, out var resolvedName, out var viewportId, out var isNamedView, out var resolveError))
             {
-                UpdateTrackingConfig(false, requestedView, doc.RuntimeSerialNumber, Guid.Empty, false, null);
+                _solveEntries.Add(new TrackedViewEntry(requestedView, liveTrack, Guid.Empty, false, false, null, null));
                 AddRuntimeMessage(GH_RuntimeMessageLevel.Error, resolveError ?? "Unable to resolve viewport.");
                 DA.SetData(6, "Error");
                 return;
@@ -110,7 +124,7 @@ namespace Rook.GhMedia.Components
 
             if (!TryBuildCameraTokenFromViewport(vpInfo!, resolvedName, out var token, out var lookAtPt, out var readErr))
             {
-                UpdateTrackingConfig(false, requestedView, doc.RuntimeSerialNumber, viewportId, isNamedView, null);
+                _solveEntries.Add(new TrackedViewEntry(requestedView, liveTrack, viewportId, isNamedView, false, null, null));
                 AddRuntimeMessage(GH_RuntimeMessageLevel.Error, readErr ?? "Invalid camera optics.");
                 DA.SetData(6, "Invalid camera");
                 return;
@@ -123,7 +137,7 @@ namespace Rook.GhMedia.Components
                     $"'{resolvedName}' is a static Named View snapshot; LiveTrack is inactive for Named Views.");
             }
 
-            UpdateTrackingConfig(liveTrack && !isNamedView, requestedView, doc.RuntimeSerialNumber, viewportId, isNamedView, token);
+            _solveEntries.Add(new TrackedViewEntry(requestedView, liveTrack && !isNamedView, viewportId, isNamedView, true, token?.Hash, token?.AimTarget));
 
             var status = isNamedView
                 ? $"NamedView ({resolvedName})"
@@ -138,25 +152,23 @@ namespace Rook.GhMedia.Components
             DA.SetData(6, status);
         }
 
-        private void UpdateTrackingConfig(
-            bool enableLiveTrack,
-            string? requestedView,
-            uint docSerial,
-            Guid viewportId,
-            bool isNamedView,
-            CameraToken? emittedToken)
+        protected override void AfterSolveInstance()
+        {
+            ApplyTrackedEntries(_solveEntries, RhinoDoc.ActiveDoc?.RuntimeSerialNumber ?? 0u);
+        }
+
+        private void ApplyTrackedEntries(IReadOnlyList<TrackedViewEntry> entries, uint docSerial)
         {
             lock (_trackLock)
             {
                 if (_disposed) return;
-                _liveTrackRequested = enableLiveTrack;
-                _requestedViewName = requestedView;
-                _trackingActiveView = string.IsNullOrWhiteSpace(requestedView);
+                _trackedEntries = new List<TrackedViewEntry>(entries);
                 _trackedDocSerial = docSerial;
-                _trackedViewportId = viewportId;
-                _isStaticNamedView = isNamedView;
-                _lastEmittedHash = emittedToken?.Hash;
-                _lastEmittedAim = emittedToken?.AimTarget;
+                _liveTrackRequested = entries.Any(e => e.LiveTrackRequested && !e.IsNamedView);
+                _trackingActiveView = entries.Any(e => e.LiveTrackRequested && string.IsNullOrWhiteSpace(e.RequestedView));
+                _trackedViewportIds = new HashSet<Guid>(
+                    entries.Where(e => e.LiveTrackRequested && !e.IsNamedView && e.ViewportId != Guid.Empty)
+                           .Select(e => e.ViewportId));
                 _generationId++;
                 ReconcileSubscriptionLocked();
             }
@@ -198,7 +210,7 @@ namespace Rook.GhMedia.Components
 
         private void ReconcileSubscriptionLocked()
         {
-            bool shouldSubscribe = _liveTrackRequested && _docLoaded && !_disposed && !_isStaticNamedView;
+            bool shouldSubscribe = _liveTrackRequested && _docLoaded && !_disposed;
             if (shouldSubscribe && !_isSubscribed)
             {
                 RhinoView.Modified += OnRhinoViewModified;
@@ -207,6 +219,7 @@ namespace Rook.GhMedia.Components
                 RhinoView.Rename += OnRhinoViewRename;
                 RhinoDoc.ActiveDocumentChanged += OnActiveDocumentChanged;
                 NativeViewportBridge.LiveDriveSettled += OnLiveDriveSettled;
+                CameraPreviewSuppressor.SuppressionReleased += OnSuppressionReleased;
                 _isSubscribed = true;
             }
             else if (!shouldSubscribe && _isSubscribed)
@@ -231,8 +244,12 @@ namespace Rook.GhMedia.Components
             RhinoView.Rename -= OnRhinoViewRename;
             RhinoDoc.ActiveDocumentChanged -= OnActiveDocumentChanged;
             NativeViewportBridge.LiveDriveSettled -= OnLiveDriveSettled;
+            CameraPreviewSuppressor.SuppressionReleased -= OnSuppressionReleased;
             _isSubscribed = false;
         }
+
+        private void OnSuppressionReleased()
+            => ScheduleCoalescedCheck();
 
         private void OnRhinoViewModified(object? sender, ViewEventArgs e)
         {
@@ -240,8 +257,13 @@ namespace Rook.GhMedia.Components
                 return;
             if (e?.View == null || e.View.Document?.RuntimeSerialNumber != _trackedDocSerial)
                 return;
-            if (!_trackingActiveView && e.View.ActiveViewport.Id != _trackedViewportId)
-                return;
+
+            var vpId = e.View.ActiveViewport.Id;
+            lock (_trackLock)
+            {
+                if (!_trackingActiveView && !_trackedViewportIds.Contains(vpId))
+                    return;
+            }
             ScheduleCoalescedCheck();
         }
 
@@ -250,10 +272,12 @@ namespace Rook.GhMedia.Components
             if (!_trackingActiveView || e?.View == null || e.View.Document?.RuntimeSerialNumber != _trackedDocSerial)
                 return;
 
+            var vpId = e.View.ActiveViewport.Id;
             lock (_trackLock)
             {
                 if (_disposed) return;
-                _trackedViewportId = e.View.ActiveViewport.Id;
+                if (vpId != Guid.Empty)
+                    _trackedViewportIds.Add(vpId);
             }
             ScheduleCoalescedCheck();
         }
@@ -261,12 +285,11 @@ namespace Rook.GhMedia.Components
         private void OnRhinoViewDestroy(object? sender, ViewEventArgs e)
         {
             if (e?.View == null) return;
+            var vpId = e.View.ActiveViewport.Id;
             bool relevant;
             lock (_trackLock)
             {
-                relevant = _trackingActiveView || e.View.ActiveViewport.Id == _trackedViewportId;
-                if (e.View.ActiveViewport.Id == _trackedViewportId)
-                    _trackedViewportId = Guid.Empty;
+                relevant = _trackingActiveView || _trackedViewportIds.Remove(vpId);
             }
             if (relevant)
                 ScheduleCoalescedCheck();
@@ -280,34 +303,39 @@ namespace Rook.GhMedia.Components
 
         private void OnActiveDocumentChanged(object? sender, DocumentEventArgs e)
         {
-            string? reqView;
+            List<TrackedViewEntry> entriesCopy;
             bool trackActive;
             var newDoc = e?.Document;
             lock (_trackLock)
             {
                 if (_disposed) return;
-                reqView = _requestedViewName;
+                entriesCopy = new List<TrackedViewEntry>(_trackedEntries);
                 trackActive = _trackingActiveView;
                 _trackedDocSerial = newDoc?.RuntimeSerialNumber ?? 0u;
-                _trackedViewportId = trackActive
-                    ? (newDoc?.Views?.ActiveView?.ActiveViewport?.Id ?? Guid.Empty)
-                    : Guid.Empty;
+                var newIds = new HashSet<Guid>();
+                if (trackActive && newDoc?.Views?.ActiveView?.ActiveViewport?.Id is { } activeId && activeId != Guid.Empty)
+                    newIds.Add(activeId);
+                _trackedViewportIds = newIds;
             }
 
-            if (!trackActive && newDoc != null)
+            if (newDoc != null && entriesCopy.Any(entry => entry.LiveTrackRequested && !string.IsNullOrWhiteSpace(entry.RequestedView)))
             {
                 RhinoApp.InvokeOnUiThread(() =>
                 {
-                    Guid resolvedId = Guid.Empty;
-                    if (TryResolveTargetViewport(newDoc, reqView, out _, out _, out var vpId, out var isNamedView, out _)
-                        && !isNamedView)
+                    var resolvedIds = new HashSet<Guid>();
+                    foreach (var entry in entriesCopy)
                     {
-                        resolvedId = vpId;
+                        if (!entry.LiveTrackRequested) continue;
+                        if (TryResolveTargetViewport(newDoc, entry.RequestedView, out _, out _, out var vpId, out var isNamedView, out _)
+                            && !isNamedView && vpId != Guid.Empty)
+                        {
+                            resolvedIds.Add(vpId);
+                        }
                     }
                     lock (_trackLock)
                     {
-                        if (!_disposed && !_trackingActiveView && _trackedDocSerial == newDoc.RuntimeSerialNumber)
-                            _trackedViewportId = resolvedId;
+                        if (!_disposed && _trackedDocSerial == newDoc.RuntimeSerialNumber)
+                            _trackedViewportIds = resolvedIds;
                     }
                 });
             }
@@ -317,8 +345,11 @@ namespace Rook.GhMedia.Components
 
         private void OnLiveDriveSettled(uint docSerial, Guid viewportId)
         {
-            if (docSerial != _trackedDocSerial) return;
-            if (!_trackingActiveView && viewportId != _trackedViewportId) return;
+            lock (_trackLock)
+            {
+                if (docSerial != _trackedDocSerial) return;
+                if (!_trackingActiveView && !_trackedViewportIds.Contains(viewportId)) return;
+            }
             ScheduleCoalescedCheck();
         }
 
@@ -341,9 +372,7 @@ namespace Rook.GhMedia.Components
             RhinoApp.InvokeOnUiThread(() =>
             {
                 GH_Document? ghDoc;
-                string? requestedView;
-                string? prevHash;
-                Vec3? prevAim;
+                List<TrackedViewEntry> entries;
                 lock (_trackLock)
                 {
                     if (_disposed || !_docLoaded || !_liveTrackRequested || expectedGeneration != _generationId)
@@ -353,23 +382,57 @@ namespace Rook.GhMedia.Components
                     if (ghDoc == null)
                         return;
 
-                    requestedView = _requestedViewName;
-                    prevHash = _lastEmittedHash;
-                    prevAim = _lastEmittedAim;
+                    entries = new List<TrackedViewEntry>(_trackedEntries);
                 }
 
                 var doc = RhinoDoc.ActiveDoc;
-                if (doc == null
-                    || !TryResolveTargetViewport(doc, requestedView, out var vpInfo, out var resolvedName, out var resolvedVpId, out var isNamedView, out _)
-                    || isNamedView
-                    || !TryBuildCameraTokenFromViewport(vpInfo!, resolvedName, out var latestToken, out _, out _))
+                if (doc == null)
                 {
-                    ghDoc.ScheduleSolution(10, _ =>
+                    if (entries.Any(e => e.IsResolved))
                     {
-                        if (!_disposed && _docLoaded)
-                            ExpireSolution(false);
-                    });
+                        ghDoc.ScheduleSolution(10, _ =>
+                        {
+                            if (!_disposed && _docLoaded)
+                                ExpireSolution(false);
+                        });
+                    }
                     return;
+                }
+
+                var updatedIds = new HashSet<Guid>();
+                bool needsExpire = false;
+
+                foreach (var entry in entries)
+                {
+                    if (!entry.LiveTrackRequested)
+                        continue;
+
+                    CameraToken? latestToken = null;
+                    bool resolved = TryResolveTargetViewport(
+                            doc, entry.RequestedView, out var vpInfo, out var resolvedName, out var vpId, out var isNamedView, out _)
+                        && !isNamedView
+                        && TryBuildCameraTokenFromViewport(vpInfo!, resolvedName, out latestToken, out _, out _);
+
+                    if (!resolved)
+                    {
+                        if (entry.IsResolved)
+                            needsExpire = true;
+                        continue;
+                    }
+
+                    if (vpId != Guid.Empty)
+                        updatedIds.Add(vpId);
+
+                    if (!entry.IsResolved)
+                    {
+                        needsExpire = true;
+                    }
+                    else
+                    {
+                        bool aimChanged = !NullableVecEquals(entry.LastAim, latestToken!.AimTarget);
+                        if (!string.Equals(entry.LastHash, latestToken.Hash, StringComparison.Ordinal) || aimChanged)
+                            needsExpire = true;
+                    }
                 }
 
                 lock (_trackLock)
@@ -377,12 +440,11 @@ namespace Rook.GhMedia.Components
                     if (!_disposed && expectedGeneration == _generationId)
                     {
                         _trackedDocSerial = doc.RuntimeSerialNumber;
-                        _trackedViewportId = resolvedVpId;
+                        _trackedViewportIds = updatedIds;
                     }
                 }
 
-                bool aimChanged = !NullableVecEquals(prevAim, latestToken!.AimTarget);
-                if (!string.Equals(prevHash, latestToken.Hash, StringComparison.Ordinal) || aimChanged)
+                if (needsExpire)
                 {
                     ghDoc.ScheduleSolution(10, _ =>
                     {

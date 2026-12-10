@@ -94,6 +94,9 @@ namespace Rook.Handlers
         private delegate void DiscardViewportSnapshotDelegate(ulong handle);
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate void AcknowledgeViewportRecoveryDelegate(ulong handle);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate int GetVisibleDocumentBoundingBoxDelegate(
             uint docSerial,
             [Out] double[] minOut,
@@ -105,6 +108,7 @@ namespace Rook.Handlers
         private static PushViewportSnapshotNoHistoryDelegate? _cachedPushSnapshot;
         private static PopViewportSnapshotNoHistoryDelegate? _cachedPopSnapshot;
         private static DiscardViewportSnapshotDelegate? _cachedDiscardSnapshot;
+        private static AcknowledgeViewportRecoveryDelegate? _cachedAckRecovery;
         private static GetVisibleDocumentBoundingBoxDelegate? _cachedGetVisibleBounds;
 
         private static bool IsFinite(double v) => !double.IsNaN(v) && !double.IsInfinity(v);
@@ -867,6 +871,19 @@ namespace Rook.Handlers
             }
         }
 
+        internal static void TryAcknowledgeViewportRecovery(ulong handle)
+        {
+            if (handle == 0) return;
+            try
+            {
+                var fn = ResolveNativeAcknowledgeRecovery();
+                fn?.Invoke(handle);
+            }
+            catch
+            {
+            }
+        }
+
         private static PushViewportSnapshotNoHistoryDelegate? ResolveNativePushSnapshot(out string? error)
         {
             error = null;
@@ -994,6 +1011,29 @@ namespace Rook.Handlers
 
                 _cachedDiscardSnapshot = Marshal.GetDelegateForFunctionPointer<DiscardViewportSnapshotDelegate>(proc);
                 return _cachedDiscardSnapshot;
+            }
+        }
+
+        private static AcknowledgeViewportRecoveryDelegate? ResolveNativeAcknowledgeRecovery()
+        {
+            lock (NativeSync)
+            {
+                if (_cachedAckRecovery != null)
+                    return _cachedAckRecovery;
+
+                const uint GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT = 0x00000002;
+                if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, "RookNative.rhp", out var module)
+                    || module == IntPtr.Zero)
+                {
+                    return null;
+                }
+
+                var proc = GetProcAddress(module, "RookNative_AcknowledgeViewportRecovery");
+                if (proc == IntPtr.Zero)
+                    return null;
+
+                _cachedAckRecovery = Marshal.GetDelegateForFunctionPointer<AcknowledgeViewportRecoveryDelegate>(proc);
+                return _cachedAckRecovery;
             }
         }
 

@@ -374,5 +374,40 @@ namespace Rook.Tests.Handlers
             Assert.False(resp.Success);
             Assert.Equal(422, resp.HttpStatus);
         }
+
+        [Fact]
+        public void ImportImage_ForwardsClientMetadataWithoutOverwritingServerFields()
+        {
+            var handler = CreateHandler(out var store);
+            var imgPath = Path.Combine(_tempRoot, "meta_test.png");
+            var pngBytes = CreateValidBitmapBytes(ImageFormat.Png, 8, 8);
+            File.WriteAllBytes(imgPath, pngBytes);
+
+            var body = JsonSerializer.Serialize(new
+            {
+                op = "import_image",
+                file_path = imgPath,
+                metadata = new
+                {
+                    source = "gh_load_image",
+                    content_sha256 = "abc123",
+                    width = 9999, // must NOT overwrite server-verified width=8
+                    mime_type = "text/plain", // must NOT overwrite server-verified image/png
+                },
+            });
+
+            var resp = handler.DispatchOffUi(body);
+            Assert.True(resp.Success);
+
+            var data = Assert.IsType<Dictionary<string, object?>>(resp.Data);
+            var artifactIdStr = Assert.IsType<string>(data["artifact_id"]);
+            Assert.True(Guid.TryParseExact(artifactIdStr, "D", out var artifactId));
+            var stored = store.Get(artifactId);
+            Assert.NotNull(stored);
+            Assert.Equal("gh_load_image", stored!.Metadata["source"]?.GetValue<string>());
+            Assert.Equal("abc123", stored.Metadata["content_sha256"]?.GetValue<string>());
+            Assert.Equal("8", stored.Metadata["width"]?.ToJsonString());
+            Assert.Equal("image/png", stored.Metadata["mime_type"]?.GetValue<string>());
+        }
     }
 }

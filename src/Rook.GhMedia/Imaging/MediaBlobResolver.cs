@@ -52,11 +52,9 @@ namespace Rook.GhMedia.Imaging
                 return await ResolveFromArtifactEndpointAsync(explicitId, requestedRole, client, ct).ConfigureAwait(false);
             }
 
-            // 2) Planned/unmaterialized token: resolve newly materialized cascade output from RecipeCacheStore.
-            //    When a planned composite/sheet token carries ExpectedCacheKey, require that parent-qualified entry
-            //    instead of falling back to an unqualified RecipeHash that may belong to another upstream artifact.
+            // 2) Planned/unmaterialized token: resolve newly materialized cascade output (or transient in-cascade alias).
             string plannedLookupKey = token.GetPlannedCacheLookupKey();
-            if (cacheStore.TryGet(plannedLookupKey, out var cached) && cached != null)
+            if (cacheStore.TryGetForExecution(plannedLookupKey, out var cached) && cached != null)
             {
                 var mat = cached.Token;
                 Guid? matId = mat.ArtifactId is { } mid && mid != Guid.Empty ? mid : null;

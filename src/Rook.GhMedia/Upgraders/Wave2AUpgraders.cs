@@ -1,7 +1,9 @@
 using System;
+using System.Collections.Generic;
 using System.Reflection;
 using Grasshopper.Kernel;
 using Grasshopper.Kernel.Data;
+using Grasshopper.Kernel.Special;
 using Grasshopper.Kernel.Types;
 using Rook.GhMedia.Components;
 
@@ -126,6 +128,8 @@ namespace Rook.GhMedia.Upgraders
         int IndexOf(IGH_DocumentObject obj);
         bool RemoveObject(IGH_DocumentObject obj, bool update);
         bool AddObject(IGH_DocumentObject obj, bool update, int index);
+        IReadOnlyList<Guid> FindGroupIdsContaining(Guid objectId);
+        void ReplaceGroupMembership(IReadOnlyList<Guid> groupIds, Guid oldObjectId, Guid newObjectId);
     }
 
     internal sealed class GhDocumentAdapter : IUpgradeDocumentAdapter
@@ -136,6 +140,35 @@ namespace Rook.GhMedia.Upgraders
         public int IndexOf(IGH_DocumentObject obj) => _doc.Objects.IndexOf(obj);
         public bool RemoveObject(IGH_DocumentObject obj, bool update) => _doc.RemoveObject(obj, update);
         public bool AddObject(IGH_DocumentObject obj, bool update, int index) => _doc.AddObject(obj, update, index);
+
+        public IReadOnlyList<Guid> FindGroupIdsContaining(Guid objectId)
+        {
+            var ids = new List<Guid>();
+            foreach (var obj in _doc.Objects)
+            {
+                if (obj is GH_Group group && group.ObjectIDs.Contains(objectId))
+                    ids.Add(group.InstanceGuid);
+            }
+            return ids;
+        }
+
+        public void ReplaceGroupMembership(IReadOnlyList<Guid> groupIds, Guid oldObjectId, Guid newObjectId)
+        {
+            if (groupIds.Count == 0)
+                return;
+
+            var idSet = new HashSet<Guid>(groupIds);
+            foreach (var obj in _doc.Objects)
+            {
+                if (obj is GH_Group group && idSet.Contains(group.InstanceGuid))
+                {
+                    if (group.ObjectIDs.Contains(oldObjectId))
+                        group.RemoveObject(oldObjectId);
+                    if (!group.ObjectIDs.Contains(newObjectId))
+                        group.AddObject(newObjectId);
+                }
+            }
+        }
     }
 
     public sealed class ViewportCaptureUpgrader : IGH_UpgradeObject
@@ -154,8 +187,10 @@ namespace Rook.GhMedia.Upgraders
 
             var v2 = UpgradeCore(legacy);
             int index = document.IndexOf(legacy);
+            var groupIds = document.FindGroupIdsContaining(legacy.InstanceGuid);
             document.RemoveObject(legacy, false);
             document.AddObject(v2, false, index >= 0 ? index : document.ObjectCount);
+            document.ReplaceGroupMembership(groupIds, legacy.InstanceGuid, v2.InstanceGuid);
             return v2;
         }
 
@@ -215,8 +250,10 @@ namespace Rook.GhMedia.Upgraders
 
             var v2 = UpgradeCore(legacy);
             int index = document.IndexOf(legacy);
+            var groupIds = document.FindGroupIdsContaining(legacy.InstanceGuid);
             document.RemoveObject(legacy, false);
             document.AddObject(v2, false, index >= 0 ? index : document.ObjectCount);
+            document.ReplaceGroupMembership(groupIds, legacy.InstanceGuid, v2.InstanceGuid);
             return v2;
         }
 

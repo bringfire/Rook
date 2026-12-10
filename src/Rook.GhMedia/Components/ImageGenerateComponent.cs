@@ -439,7 +439,7 @@ namespace Rook.GhMedia.Components
                     if (CacheStore.TryGet(actualCacheKey, out var existing) && existing != null)
                     {
                         if (!string.Equals(spec.MaterializedCacheKey, actualCacheKey, StringComparison.Ordinal))
-                            CacheStore.Put(spec.MaterializedCacheKey, existing.Token, actualParentSig);
+                            CacheStore.PutTransientAlias(spec.MaterializedCacheKey, existing.Token, actualParentSig);
                         return;
                     }
 
@@ -500,7 +500,7 @@ namespace Rook.GhMedia.Components
 
                         CacheStore.Put(actualCacheKey, token, actualParentSig);
                         if (!string.Equals(spec.MaterializedCacheKey, actualCacheKey, StringComparison.Ordinal))
-                            CacheStore.Put(spec.MaterializedCacheKey, token, actualParentSig);
+                            CacheStore.PutTransientAlias(spec.MaterializedCacheKey, token, actualParentSig);
                         CacheStore.Put(spec.RecipeHash, token, actualParentSig);
                     }
                     finally
@@ -543,7 +543,7 @@ namespace Rook.GhMedia.Components
         {
             if (token == null) return null;
             if (token.IsMaterialized) return ToRefDto(token);
-            if (CacheStore.TryGet(token.GetPlannedCacheLookupKey(), out var cached) && cached?.Token.IsMaterialized == true)
+            if (CacheStore.TryGetForExecution(token.GetPlannedCacheLookupKey(), out var cached) && cached?.Token.IsMaterialized == true)
             {
                 var resolved = cached.Token.WithRole(token.Role);
                 return ToRefDto(resolved);

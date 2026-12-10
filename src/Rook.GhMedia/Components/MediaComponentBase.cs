@@ -519,6 +519,7 @@ namespace Rook.GhMedia.Components
                 }
                 finally
                 {
+                    CacheStore.ClearTransientAliases();
                     lock (_execLock)
                     {
                         _ownedCascadeHandle?.Dispose();

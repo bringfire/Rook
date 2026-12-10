@@ -34,6 +34,10 @@ namespace Rook.GhMedia.Execution
         private readonly object _ioLock = new();
         private readonly ConcurrentDictionary<string, CachedMediaEntry> _entries =
             new(StringComparer.Ordinal);
+        // Execution-only provisional aliases mapping planned keys (including |planned: ancestors) to freshly materialized
+        // artifacts within an active cascade; never persisted or read during solve-time cache-hit checks.
+        private readonly ConcurrentDictionary<string, CachedMediaEntry> _transientAliases =
+            new(StringComparer.Ordinal);
         private readonly ConcurrentDictionary<string, Lazy<Task>> _inFlight =
             new(StringComparer.Ordinal);
 
@@ -63,6 +67,43 @@ namespace Rook.GhMedia.Execution
 
         public bool TryGet(string recipeHash, out CachedMediaEntry? entry)
             => TryGet(recipeHash, verifyFilesExist: true, out entry);
+
+        public bool TryGetForExecution(string recipeHash, out CachedMediaEntry? entry)
+        {
+            if (TryGet(recipeHash, out entry) && entry != null)
+                return true;
+
+            if (!string.IsNullOrWhiteSpace(recipeHash)
+                && _transientAliases.TryGetValue(recipeHash, out entry)
+                && entry != null)
+            {
+                if (IsBackingMediaPresent(entry.Token))
+                    return true;
+
+                _transientAliases.TryRemove(recipeHash, out _);
+            }
+
+            entry = null;
+            return false;
+        }
+
+        public void PutTransientAlias(string provisionalKey, MediaToken token, string? parentSignature = null)
+        {
+            if (string.IsNullOrWhiteSpace(provisionalKey) || token == null)
+                return;
+
+            var normalized = string.IsNullOrWhiteSpace(token.RecipeHash)
+                ? token with { RecipeHash = provisionalKey }
+                : token;
+            _transientAliases[provisionalKey] = new CachedMediaEntry(
+                provisionalKey,
+                normalized,
+                DateTimeOffset.UtcNow,
+                parentSignature);
+        }
+
+        public void ClearTransientAliases()
+            => _transientAliases.Clear();
 
         public bool TryGet(string recipeHash, bool verifyFilesExist, out CachedMediaEntry? entry)
         {

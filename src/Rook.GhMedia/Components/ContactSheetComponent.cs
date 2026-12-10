@@ -340,7 +340,7 @@ namespace Rook.GhMedia.Components
                     if (CacheStore.TryGet(actualCacheKey, out var existing) && existing != null)
                     {
                         if (!string.Equals(spec.MaterializedCacheKey, actualCacheKey, StringComparison.Ordinal))
-                            CacheStore.Put(spec.MaterializedCacheKey, existing.Token, actualParentSig);
+                            CacheStore.PutTransientAlias(spec.MaterializedCacheKey, existing.Token, actualParentSig);
                         return;
                     }
 
@@ -369,7 +369,7 @@ namespace Rook.GhMedia.Components
                         summary: $"Contact Sheet ({spec.Images.Count} cells)");
                     CacheStore.Put(actualCacheKey, token, actualParentSig);
                     if (!string.Equals(spec.MaterializedCacheKey, actualCacheKey, StringComparison.Ordinal))
-                        CacheStore.Put(spec.MaterializedCacheKey, token, actualParentSig);
+                        CacheStore.PutTransientAlias(spec.MaterializedCacheKey, token, actualParentSig);
                     CacheStore.Put(spec.RecipeHash, token, actualParentSig);
                 }).ConfigureAwait(false);
             }

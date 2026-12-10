@@ -15,6 +15,8 @@ namespace Rook.GhMedia.Camera
         private static int _resolvedHostField;
         private static FieldInfo? _hostActiveCaptureField;
 
+        public static event Action? SuppressionReleased;
+
         public static bool IsSuppressed
             => Volatile.Read(ref _localDepth) > 0 || ReadHostActiveCaptureCount() > 0;
 
@@ -77,7 +79,12 @@ namespace Rook.GhMedia.Camera
             public void Dispose()
             {
                 if (Interlocked.Exchange(ref _disposed, 1) == 0)
-                    Interlocked.Decrement(ref _localDepth);
+                {
+                    if (Interlocked.Decrement(ref _localDepth) == 0)
+                    {
+                        try { SuppressionReleased?.Invoke(); } catch { }
+                    }
+                }
             }
         }
     }

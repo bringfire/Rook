@@ -320,6 +320,7 @@ namespace Rook.GhMedia.Execution
                         step.Node.DetachCascadeHandle(cascadeHandle);
                 }
                 cascadeHandle?.SetActiveStep(null);
+                RecipeCacheStore.Shared.ClearTransientAliases();
             }
         }
     }

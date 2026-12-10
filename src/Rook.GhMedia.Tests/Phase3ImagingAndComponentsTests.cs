@@ -998,6 +998,147 @@ namespace Rook.GhMedia.Tests
             Assert.False(fullFallbackCalled);
         }
 
+        [Fact]
+        public async Task DeletedUpstreamFile_TransientProvisionalAliasDoesNotBypassStaleIntermediateNode()
+        {
+            var pathA1 = Path.Combine(_tempDir, "alias_a1.png");
+            var pathOv = Path.Combine(_tempDir, "alias_ov.png");
+            CreateSolidPng(pathA1, 8, 8, Color.FromArgb(255, 20, 20, 240));
+            CreateSolidPng(pathOv, 8, 8, Color.FromArgb(0, 0, 0, 0));
+
+            var idOv = Guid.NewGuid();
+            const string aHash = "planned-node-a-recipe";
+            const string ovHash = "planned-node-ov-recipe";
+
+            var cache = new RecipeCacheStore(Path.Combine(_tempDir, "transient-alias-cache.json"));
+            var outDir = Path.Combine(_tempDir, "alias-out");
+            Directory.CreateDirectory(outDir);
+            var client = new RecordingImportClient(outDir, new Dictionary<Guid, string> { [idOv] = pathOv });
+
+            var comp = new CompositeComponent { TestCacheStoreOverride = cache, TestMediaClientOverride = client, TestUiDispatcherOverride = a => a() };
+            var sheet = new ContactSheetComponent { TestCacheStoreOverride = cache, TestMediaClientOverride = client, TestUiDispatcherOverride = a => a() };
+            comp.CreateAttributes();
+            sheet.CreateAttributes();
+
+            // 1) Initial planned A -> B (Composite) -> C (ContactSheet) cascade
+            var plannedA = new MediaToken(MediaKind.Image, aHash, Role: "image", FilePath: pathA1);
+            var tokOv = new MediaToken(MediaKind.Image, ovHash, ArtifactId: idOv, Role: "image", FilePath: pathOv);
+
+            var compPlanDa = new ListDataAccess(new Dictionary<int, object?>
+            {
+                [0] = new ImageTokenGoo(plannedA),
+                [1] = new ImageTokenGoo(tokOv),
+                [3] = "Normal",
+                [4] = 1.0,
+                [5] = "Cover",
+                [6] = false,
+                [7] = false,
+            });
+            comp.RunTestSolvePass(new[] { compPlanDa });
+            var plannedB = Assert.IsType<ImageTokenGoo>(compPlanDa.Outputs[0]).Value!;
+
+            var sheetPlanDa = new ListDataAccess(new Dictionary<int, object?>
+            {
+                [0] = new[] { new ImageTokenGoo(plannedB) },
+                [1] = 1,
+                [3] = 4,
+                [4] = 64,
+                [5] = false,
+                [6] = false,
+            });
+            sheet.RunTestSolvePass(new[] { sheetPlanDa });
+
+            // Materialize A, run B, then run C (stores transient alias for plannedB.ExpectedCacheKey)
+            var envA1 = await client.ImportImageArtifactAsync(File.ReadAllBytes(pathA1), kind: "imported_image", role: "image");
+            cache.Put(aHash, MediaToken.FromArtifactEnvelope(envA1, MediaKind.Image, aHash, primaryRole: "image"));
+            await comp.ExecuteNodeAsync(CancellationToken.None);
+            await sheet.ExecuteNodeAsync(CancellationToken.None);
+            cache.ClearTransientAliases();
+
+            // 2) Delete A1's backing file so A becomes uncached and emits plannedA again while B & C remain in cache
+            File.Delete(envA1.FilePath!);
+            File.Delete(pathA1);
+            Assert.False(cache.TryGet(aHash, out _));
+
+            var compPlanDa2 = new ListDataAccess(new Dictionary<int, object?>
+            {
+                [0] = new ImageTokenGoo(new MediaToken(MediaKind.Image, aHash, Role: "image")),
+                [1] = new ImageTokenGoo(tokOv),
+                [3] = "Normal",
+                [4] = 1.0,
+                [5] = "Cover",
+                [6] = false,
+                [7] = false,
+            });
+            comp.RunTestSolvePass(new[] { compPlanDa2 });
+            var plannedB2 = Assert.IsType<ImageTokenGoo>(compPlanDa2.Outputs[0]).Value!;
+            Assert.Null(plannedB2.ArtifactId);
+            Assert.Equal(plannedB.ExpectedCacheKey, plannedB2.ExpectedCacheKey);
+
+            // C MUST NOT resolve B's old provisional ExpectedCacheKey via persistent CacheStore!
+            var sheetPlanDa2 = new ListDataAccess(new Dictionary<int, object?>
+            {
+                [0] = new[] { new ImageTokenGoo(plannedB2) },
+                [1] = 1,
+                [3] = 4,
+                [4] = 64,
+                [5] = false,
+                [6] = false,
+            });
+            sheet.RunTestSolvePass(new[] { sheetPlanDa2 });
+            var sheetOut2 = Assert.IsType<ImageTokenGoo>(sheetPlanDa2.Outputs[0]).Value!;
+            Assert.Null(sheetOut2.ArtifactId);
+            Assert.True(sheet.HasStaleOrUncachedWork);
+        }
+
+        [Fact]
+        public void MediaPreview_HydratingMissingEndFrameSidecar_NeverExposesPrimaryVideoMp4()
+        {
+            var videoPath = Path.Combine(_tempDir, "clip.mp4");
+            var posterPath = Path.Combine(_tempDir, "poster.png");
+            File.WriteAllBytes(videoPath, new byte[] { 0x00, 0x00, 0x00, 0x18 });
+            CreateSolidPng(posterPath, 8, 8, Color.Orange);
+
+            const string vidRecipe = "video-no-endframe-recipe";
+            var cachedVideo = new MediaToken(
+                MediaKind.Video,
+                vidRecipe,
+                ArtifactId: Guid.NewGuid(),
+                Role: "video",
+                ArtifactKind: "generated_video",
+                FilePath: videoPath,
+                PreviewImagePath: posterPath,
+                RolePaths: new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["video"] = videoPath,
+                    ["poster"] = posterPath,
+                });
+
+            // Direct WithRole on missing sidecar must never retain the primary MP4 path
+            var directMissingEnd = cachedVideo.WithRole("end_frame", MediaKind.Image);
+            Assert.Null(directMissingEnd.FilePath);
+            Assert.Null(directMissingEnd.PreviewImagePath);
+
+            // MediaPreviewComponent hydrating a planned EndFrame input must keep it unmaterialized without .mp4 leakage
+            var cache = new RecipeCacheStore(Path.Combine(_tempDir, "preview-sidecar-cache.json"));
+            cache.Put(vidRecipe, cachedVideo);
+
+            var plannedVideo = new MediaToken(MediaKind.Video, vidRecipe, Role: "video");
+            var plannedEndFrame = plannedVideo.WithRole("end_frame", MediaKind.Image);
+
+            var preview = new MediaPreviewComponent { TestCacheStoreOverride = cache, TestUiDispatcherOverride = a => a() };
+            preview.CreateAttributes();
+            var da = new ListDataAccess(new Dictionary<int, object?> { [0] = new[] { new ImageTokenGoo(plannedEndFrame) } });
+            preview.RunTestSolvePass(new[] { da });
+
+            var outList = Assert.IsAssignableFrom<IReadOnlyList<MediaTokenGoo>>(da.Outputs[0]);
+            Assert.Single(outList);
+            var outTok = outList[0].Value!;
+            Assert.False(outTok.IsMaterialized);
+            Assert.Null(outTok.FilePath);
+            Assert.Null(outTok.PreviewImagePath);
+        }
+
         private sealed class RecordingGenerativeClient : IRookMediaClient
         {
             private readonly RecordingImportClient _importClient;

@@ -513,7 +513,7 @@ namespace Rook.Handlers
                                 {
                                     targetViewport.SetCameraTarget(savedTarget, false);
                                     if (nativeSnapshotHandle != 0)
-                                        CameraOverrideHelper.TryDiscardViewportSnapshot(nativeSnapshotHandle);
+                                        CameraOverrideHelper.TryAcknowledgeViewportRecovery(nativeSnapshotHandle);
                                 }
                             }
                             else

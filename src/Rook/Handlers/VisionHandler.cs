@@ -1630,8 +1630,9 @@ namespace Rook.Handlers
             bool restoreFailed = false;
             string? restoreError = null;
             DepthMapResult? depth = null;
+            ApiResponse? earlyError = null;
 
-            try
+            ApiResponse? ExecuteDepthCore()
             {
                 if (!CameraOverrideHelper.TryActivateAndReacquireTargetViewport(
                         view,
@@ -1684,6 +1685,12 @@ namespace Rook.Handlers
                     targetSize,
                     targetViewport,
                     isDetailViewport: targetDetail != null);
+                return null;
+            }
+
+            try
+            {
+                earlyError = ExecuteDepthCore();
             }
             finally
             {
@@ -1762,6 +1769,12 @@ namespace Rook.Handlers
                     HttpStatus = 500,
                     Data = restoreError ?? "Failed restoring live viewport state after depth capture.",
                 };
+            }
+
+            if (earlyError != null)
+            {
+                depth?.Dispose();
+                return earlyError;
             }
 
             using var depthOwner = depth;
@@ -2981,6 +2994,37 @@ namespace Rook.Handlers
             };
             if (label is not null) metadata["label"] = label;
             if (note is not null) metadata["note"] = note;
+
+            if (args.TryGetValue("metadata", out var metaEl)
+                && metaEl.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var prop in metaEl.EnumerateObject())
+                {
+                    if (string.IsNullOrWhiteSpace(prop.Name) || metadata.ContainsKey(prop.Name))
+                        continue;
+
+                    switch (prop.Value.ValueKind)
+                    {
+                        case JsonValueKind.String:
+                            var s = prop.Value.GetString();
+                            if (s != null && s.Length <= 512)
+                                metadata[prop.Name] = s;
+                            break;
+                        case JsonValueKind.Number:
+                            if (prop.Value.TryGetInt64(out var lVal))
+                                metadata[prop.Name] = lVal;
+                            else if (prop.Value.TryGetDouble(out var dVal) && !double.IsNaN(dVal) && !double.IsInfinity(dVal))
+                                metadata[prop.Name] = dVal;
+                            break;
+                        case JsonValueKind.True:
+                            metadata[prop.Name] = true;
+                            break;
+                        case JsonValueKind.False:
+                            metadata[prop.Name] = false;
+                            break;
+                    }
+                }
+            }
 
             var blob = new BlobInput(ImageMediaRoles.Image, bytes, ExtensionForMime(mimeType));
             var artifact = _artifactStore.Create(

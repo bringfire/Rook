@@ -288,12 +288,17 @@ namespace Rook.GhMedia.Tests
             recipientOut.CreateAttributes();
             recipientOut.AddSource(legacyView.Params.Output[0]);
 
-            var viewDoc = new FakeUpgradeDocumentAdapter(new IGH_DocumentObject[] { new Param_Integer(), legacyView });
+            var viewGroupId = Guid.NewGuid();
+            var viewDoc = new FakeUpgradeDocumentAdapter(
+                new IGH_DocumentObject[] { new Param_Integer(), legacyView },
+                new Dictionary<Guid, HashSet<Guid>> { [viewGroupId] = new() { legacyView.InstanceGuid } });
             var v2View = Assert.IsType<ViewportCaptureComponentV2>(
                 ViewportCaptureUpgrader.UpgradeWithAdapter(legacyView, viewDoc));
             Assert.DoesNotContain(legacyView, viewDoc.Objects);
             Assert.Equal(1, viewDoc.IndexOf(v2View));
             Assert.Equal(2, v2View.PrincipalParameterIndex);
+            Assert.DoesNotContain(legacyView.InstanceGuid, viewDoc.Groups[viewGroupId]);
+            Assert.Contains(v2View.InstanceGuid, viewDoc.Groups[viewGroupId]);
 
             var v2Width = Assert.IsType<Param_Integer>(v2View.Params.Input[2]);
             Assert.Equal("x*2", ((IGH_ExpressionParameter)v2Width).Expression);
@@ -339,12 +344,17 @@ namespace Rook.GhMedia.Tests
             maskRecipient.CreateAttributes();
             maskRecipient.AddSource(legacyMask.Params.Output[0]);
 
-            var maskDoc = new FakeUpgradeDocumentAdapter(new IGH_DocumentObject[] { legacyMask, new Param_Integer() });
+            var maskGroupId = Guid.NewGuid();
+            var maskDoc = new FakeUpgradeDocumentAdapter(
+                new IGH_DocumentObject[] { legacyMask, new Param_Integer() },
+                new Dictionary<Guid, HashSet<Guid>> { [maskGroupId] = new() { legacyMask.InstanceGuid } });
             var v2Mask = Assert.IsType<GeometricMaskComponentV2>(
                 GeometricMaskUpgrader.UpgradeWithAdapter(legacyMask, maskDoc));
             Assert.DoesNotContain(legacyMask, maskDoc.Objects);
             Assert.Equal(0, maskDoc.IndexOf(v2Mask));
             Assert.Equal(5, v2Mask.PrincipalParameterIndex);
+            Assert.DoesNotContain(legacyMask.InstanceGuid, maskDoc.Groups[maskGroupId]);
+            Assert.Contains(v2Mask.InstanceGuid, maskDoc.Groups[maskGroupId]);
             Assert.Contains(maskSource, v2Mask.Params.Input[4].Sources);
             Assert.Contains(v2Mask.Params.Output[0], maskRecipient.Sources);
 
@@ -672,7 +682,16 @@ namespace Rook.GhMedia.Tests
         private sealed class FakeUpgradeDocumentAdapter : IUpgradeDocumentAdapter
         {
             public List<IGH_DocumentObject> Objects { get; }
-            public FakeUpgradeDocumentAdapter(IEnumerable<IGH_DocumentObject> initial) => Objects = new List<IGH_DocumentObject>(initial);
+            public Dictionary<Guid, HashSet<Guid>> Groups { get; }
+
+            public FakeUpgradeDocumentAdapter(
+                IEnumerable<IGH_DocumentObject> initial,
+                Dictionary<Guid, HashSet<Guid>>? groups = null)
+            {
+                Objects = new List<IGH_DocumentObject>(initial);
+                Groups = groups ?? new Dictionary<Guid, HashSet<Guid>>();
+            }
+
             public int ObjectCount => Objects.Count;
             public int IndexOf(IGH_DocumentObject obj) => Objects.IndexOf(obj);
             public bool RemoveObject(IGH_DocumentObject obj, bool update) => Objects.Remove(obj);
@@ -680,6 +699,29 @@ namespace Rook.GhMedia.Tests
             {
                 Objects.Insert(Math.Clamp(index, 0, Objects.Count), obj);
                 return true;
+            }
+
+            public IReadOnlyList<Guid> FindGroupIdsContaining(Guid objectId)
+            {
+                var found = new List<Guid>();
+                foreach (var kv in Groups)
+                {
+                    if (kv.Value.Contains(objectId))
+                        found.Add(kv.Key);
+                }
+                return found;
+            }
+
+            public void ReplaceGroupMembership(IReadOnlyList<Guid> groupIds, Guid oldObjectId, Guid newObjectId)
+            {
+                foreach (var gid in groupIds)
+                {
+                    if (Groups.TryGetValue(gid, out var members))
+                    {
+                        members.Remove(oldObjectId);
+                        members.Add(newObjectId);
+                    }
+                }
             }
         }
 

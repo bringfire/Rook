@@ -64,7 +64,19 @@ namespace Rook.GhMedia.Tokens
 
         public MediaToken WithRole(string role, MediaKind? kindOverride = null)
         {
+            bool sameRole = string.Equals(Role, role, StringComparison.Ordinal);
             var path = GetPathForRole(role);
+            if (!sameRole && path == null)
+            {
+                return this with
+                {
+                    Kind = kindOverride ?? Kind,
+                    Role = role,
+                    FilePath = null,
+                    PreviewImagePath = null,
+                };
+            }
+
             return this with
             {
                 Kind = kindOverride ?? Kind,

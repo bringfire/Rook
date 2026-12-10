@@ -793,3 +793,11 @@ extern "C" __declspec(dllexport) void RookNative_DiscardViewportSnapshot(uint64_
     if (it != Rook::Handlers::g_snapshots.end() && !it->second.pendingRecovery)
         Rook::Handlers::g_snapshots.erase(it);
 }
+
+extern "C" __declspec(dllexport) void RookNative_AcknowledgeViewportRecovery(uint64_t handle)
+{
+    if (handle == 0)
+        return;
+    std::lock_guard<std::mutex> lock(Rook::Handlers::g_snapshotMutex);
+    Rook::Handlers::g_snapshots.erase(handle);
+}
