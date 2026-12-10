@@ -143,7 +143,7 @@ namespace Rook.GhMedia.Tokens
                 return true;
             }
             writer.SetBoolean("HasValue", true);
-            writer.SetString("TokenJson", JsonSerializer.Serialize(Value));
+            writer.SetString("TokenJson", JsonSerializer.Serialize(Value.WithStrippedLocalPaths()));
             return true;
         }
 

@@ -46,6 +46,18 @@ namespace Rook.GhMedia.Components
         }
 
         public override Guid ComponentGuid => new("3E7C8F92-45C4-4A84-9F1A-200000000001");
+        public override GH_Exposure Exposure => GH_Exposure.hidden;
+
+        internal (bool IsFrozenButton, long CaptureRevision, IReadOnlyList<(MediaToken Image, MediaToken? Depth)?> FrozenPairs, float? CardW, float? CardH) GetUpgradeSnapshot()
+        {
+            var baseState = CaptureBaseUpgradeState();
+            var pairs = _frozenPairs
+                .Select(p => p == null
+                    ? ((MediaToken Image, MediaToken? Depth)?)null
+                    : (StripTokenPathsKeepRoleKeys(p.Image)!, StripTokenPathsKeepRoleKeys(p.Depth)))
+                .ToList();
+            return (baseState.IsFrozenButton, _captureRevision, pairs, baseState.CardW, baseState.CardH);
+        }
 
         public override bool Write(GH_IWriter writer)
         {

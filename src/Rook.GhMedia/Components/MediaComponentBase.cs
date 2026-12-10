@@ -106,13 +106,42 @@ namespace Rook.GhMedia.Components
         public override bool Write(GH_IWriter writer)
         {
             writer.SetBoolean("RookMedia_IsFrozenButton", _isFrozenByButton);
-            writer.SetString("RookMedia_FrozenTokensJson", JsonSerializer.Serialize(FrozenTokens));
+            var safeFrozen = FrozenTokens.Select(StripTokenPathsKeepRoleKeys).ToList();
+            writer.SetString("RookMedia_FrozenTokensJson", JsonSerializer.Serialize(safeFrozen));
             if (m_attributes is MediaComponentAttributes attrs)
             {
                 writer.SetDouble("RookMedia_CardW", attrs.CardWidth);
                 writer.SetDouble("RookMedia_CardH", attrs.CardHeight);
             }
             return base.Write(writer);
+        }
+
+        internal bool IsFrozenByButton => _isFrozenByButton;
+
+        internal (bool IsFrozenButton, IReadOnlyList<MediaToken?> FrozenTokensSnapshot, float? CardW, float? CardH) CaptureBaseUpgradeState()
+        {
+            float? cardW = null;
+            float? cardH = null;
+            if (m_attributes is MediaComponentAttributes attrs)
+            {
+                cardW = attrs.CardWidth;
+                cardH = attrs.CardHeight;
+            }
+            return (_isFrozenByButton, FrozenTokens.Select(StripTokenPathsKeepRoleKeys).ToList(), cardW, cardH);
+        }
+
+        internal void RestoreUpgradeBaseState(bool isFrozenButton, IReadOnlyList<MediaToken?> frozenTokens, float? cardW, float? cardH)
+        {
+            _isFrozenByButton = isFrozenButton;
+            RuntimeState.IsFrozen = IsFrozen;
+            FrozenTokens.Clear();
+            foreach (var tok in frozenTokens)
+                FrozenTokens.Add(StripTokenPathsKeepRoleKeys(tok));
+            if (m_attributes is MediaComponentAttributes attrs)
+            {
+                if (cardW.HasValue && cardW.Value > 0) attrs.CardWidth = cardW.Value;
+                if (cardH.HasValue && cardH.Value > 0) attrs.CardHeight = cardH.Value;
+            }
         }
 
         public override bool Read(GH_IReader reader)

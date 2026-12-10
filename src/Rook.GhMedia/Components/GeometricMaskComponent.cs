@@ -40,6 +40,12 @@ namespace Rook.GhMedia.Components
         }
 
         public override Guid ComponentGuid => new("3E7C8F92-45C4-4A84-9F1A-200000000002");
+        public override GH_Exposure Exposure => GH_Exposure.hidden;
+
+        internal (bool IsFrozenButton, IReadOnlyList<MediaToken?> FrozenTokens, float? CardW, float? CardH) GetUpgradeSnapshot()
+            => (IsFrozenByButton, FrozenTokens.Select(StripTokenPathsKeepRoleKeys).ToList(),
+                (m_attributes as UI.MediaComponentAttributes)?.CardWidth,
+                (m_attributes as UI.MediaComponentAttributes)?.CardHeight);
 
         protected override void RegisterInputParams(GH_InputParamManager pManager)
         {

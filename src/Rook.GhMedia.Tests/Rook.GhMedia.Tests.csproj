@@ -24,6 +24,14 @@
       <HintPath>$(RhinoSystemDir)\netcore\RhinoCommon.dll</HintPath>
       <Private>false</Private>
     </Reference>
+    <Reference Include="Grasshopper">
+      <HintPath>$(GrasshopperDir)\Grasshopper.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="GH_IO">
+      <HintPath>$(GrasshopperDir)\GH_IO.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
   </ItemGroup>
 
   <!-- Rook.GhMedia outputs .gha; mirror as .dll in test output and deps.json so CoreCLR loads types cleanly. -->
