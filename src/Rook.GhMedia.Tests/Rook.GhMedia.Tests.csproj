@@ -1,0 +1,52 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <UseWindowsForms>true</UseWindowsForms>
+    <RhinoSystemDir Condition="'$(RhinoSystemDir)' == ''">$(ProgramFiles)\Rhino 8\System</RhinoSystemDir>
+    <GrasshopperDir Condition="'$(GrasshopperDir)' == ''">$(ProgramFiles)\Rhino 8\Plug-ins\Grasshopper</GrasshopperDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Rook.GhMedia\Rook.GhMedia.csproj" />
+    <Reference Include="RhinoCommon">
+      <HintPath>$(RhinoSystemDir)\netcore\RhinoCommon.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <!-- Rook.GhMedia outputs .gha; mirror as .dll in test output and deps.json so CoreCLR loads types cleanly. -->
+  <Target Name="MirrorGhaToDll" AfterTargets="Build">
+    <Copy SourceFiles="$(OutputPath)Rook.GhMedia.gha"
+          DestinationFiles="$(OutputPath)Rook.GhMedia.dll"
+          SkipUnchangedFiles="true"
+          Condition="Exists('$(OutputPath)Rook.GhMedia.gha')" />
+    <PropertyGroup>
+      <GhMediaTestsDepsPath>$(TargetDir)$(AssemblyName).deps.json</GhMediaTestsDepsPath>
+      <GhMediaTestsDepsText Condition="Exists('$(GhMediaTestsDepsPath)')">$([System.IO.File]::ReadAllText('$(GhMediaTestsDepsPath)').Replace('Rook.GhMedia.gha', 'Rook.GhMedia.dll'))</GhMediaTestsDepsText>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(GhMediaTestsDepsPath)"
+                      Lines="$(GhMediaTestsDepsText)"
+                      Overwrite="true"
+                      Encoding="UTF-8"
+                      Condition="Exists('$(GhMediaTestsDepsPath)')" />
+  </Target>
+
+  <Target Name="CopyRhinoAndGrasshopperToTestOutput" AfterTargets="Build">
+    <Copy SourceFiles="$(RhinoSystemDir)\netcore\RhinoCommon.dll;$(RhinoSystemDir)\netcore\Rhino.UI.dll;$(RhinoSystemDir)\Eto.dll;$(GrasshopperDir)\Grasshopper.dll;$(GrasshopperDir)\GH_IO.dll"
+          DestinationFolder="$(OutputPath)"
+          SkipUnchangedFiles="true" />
+  </Target>
+
+</Project>

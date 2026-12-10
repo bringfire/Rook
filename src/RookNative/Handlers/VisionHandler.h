@@ -16,7 +16,7 @@
 
 #pragma once
 
-namespace httplib { struct Request; struct Response; }
+namespace httplib { struct Request; struct Response; class ContentReader; }
 
 namespace Rook {
 namespace Handlers {
@@ -37,6 +37,19 @@ void HandleVisionEnhancePrompt(const httplib::Request& req, httplib::Response& r
 // restore discipline applies (see ViewportHandler.cs). Stores the
 // depth map as an artifact and returns artifact ID + path.
 void HandleVisionCaptureDepth(const httplib::Request& req, httplib::Response& res);
+
+// POST /vision/capture-viewport — Tier 3 viewport capture stored as a
+// durable captured_viewport artifact and returned as an artifact envelope.
+void HandleVisionCaptureViewport(const httplib::Request& req, httplib::Response& res);
+
+// POST /vision/artifacts/import-image-bytes — Register a base64 PNG/JPEG/WEBP
+// image or geometric mask into the ArtifactStore and return its envelope.
+// Streams request body through ContentReader so payloads > 15 MiB abort
+// before buffering.
+void HandleVisionImportImageArtifact(
+    const httplib::Request& req,
+    httplib::Response& res,
+    const httplib::ContentReader& content_reader);
 
 // GET /vision/artifacts — List artifacts with optional filters.
 // Query params (?kind=..., ?approved=..., ?limit=N) are folded into

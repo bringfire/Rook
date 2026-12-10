@@ -25,9 +25,11 @@ namespace Rook.Tests.Handlers
         [InlineData("HandleVisionGenerate", "\"POST /vision/generate\"", "\"generate\"")]
         [InlineData("HandleVisionEnhancePrompt", "\"POST /vision/enhance-prompt\"", "\"enhance_prompt\"")]
         [InlineData("HandleVisionCaptureDepth", "\"POST /vision/capture-depth\"", "\"capture_depth\"")]
+        [InlineData("HandleVisionCaptureViewport", "\"POST /vision/capture-viewport\"", "\"capture_viewport\"")]
         [InlineData("HandleVisionDirectorPublishVideo", "\"POST /vision/director/publish-video\"", "\"publish_director_video\"")]
         [InlineData("HandleVisionConsumeApproved", "\"POST /vision/artifacts/consume-approved\"", "\"consume_approved\"")]
         [InlineData("HandleVisionImportImage", "\"POST /vision/artifacts/import-image\"", "\"import_image\"")]
+        [InlineData("HandleVisionImportImageArtifact", "\"POST /vision/artifacts/import-image-bytes\"", "\"import_image_artifact\"")]
         [InlineData("HandleVisionApproveArtifact", "\"POST /vision/artifacts/{artifact_id}/approve\"", "\"approve_artifact\"")]
         [InlineData("HandleVisionListArtifacts", "\"GET /vision/artifacts\"", "\"list_artifacts\"")]
         [InlineData("HandleVisionGetArtifact", "\"GET /vision/artifacts/{artifact_id}\"", "\"get_artifact\"")]
@@ -209,6 +211,29 @@ namespace Rook.Tests.Handlers
             Assert.True(diagnosticIndex >= 0, "Diagnostic response helper was not found.");
             Assert.True(statusIndex > diagnosticIndex, "Unavailable status must be restored after the diagnostic helper call.");
             Assert.True(headerIndex > statusIndex, "Vision operation header must be preserved after restoring 503 status.");
+        }
+
+        [Fact]
+        public void ImportImageRoute_IsRegisteredBeforeGenericArtifactIdRoute()
+        {
+            var source = ReadSourceFile("src", "RookNative", "RookServer.cpp");
+            var importIdx = source.IndexOf("\"/vision/artifacts/import-image-bytes\"", StringComparison.Ordinal);
+            var getByIdIdx = source.IndexOf("R\"(/vision/artifacts/([^/]+))\"", StringComparison.Ordinal);
+
+            Assert.True(importIdx > 0, "Missing POST /vision/artifacts/import-image-bytes registration.");
+            Assert.True(getByIdIdx > importIdx, "import-image-bytes route must precede generic /vision/artifacts/{id} route.");
+        }
+
+        [Theory]
+        [InlineData("Post", "/vision/capture-viewport", "HandleVisionCaptureViewport(req, res)")]
+        [InlineData("Post", "/vision/artifacts/import-image-bytes", "HandleVisionImportImageArtifact(req, res, content_reader)")]
+        public void NewSpikeVisionRoutes_RegisterExpectedMethodPathAndHandler(string method, string path, string expectedCall)
+        {
+            var source = ReadSourceFile("src", "RookNative", "RookServer.cpp");
+            var registration = Regex.Match(source,
+                "m_server->" + method + @"\(""" + Regex.Escape(path) + @""",[^}]+\}");
+            Assert.True(registration.Success, "Missing route registration: " + method + " " + path);
+            Assert.Contains(expectedCall, registration.Value);
         }
 
         private static string ExtractFunction(string source, string functionName)

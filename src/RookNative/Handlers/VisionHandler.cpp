@@ -22,7 +22,16 @@
 #include "Handlers/GrasshopperProxyHandler.h"
 #include "Infrastructure/JsonHelpers.h"
 #include "Infrastructure/RouteDiagnostics.h"
+#include "Models/DocumentHelpers.h"
 #include "RookServer.h"
+#include "Threading/MainThreadDispatcher.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <vector>
 
 namespace Rook {
 namespace Handlers {
@@ -366,6 +375,288 @@ void DispatchVisionListWithQuery(
     ForwardVisionDispatchWithUnavailableDiagnostic(res, route, op, body);
 }
 
+std::string EncodeBase64(const std::vector<uint8_t>& bytes)
+{
+    static constexpr char kAlphabet[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve(((bytes.size() + 2) / 3) * 4);
+    for (size_t i = 0; i < bytes.size(); i += 3)
+    {
+        const uint32_t b0 = bytes[i];
+        const bool has1 = (i + 1) < bytes.size();
+        const bool has2 = (i + 2) < bytes.size();
+        const uint32_t b1 = has1 ? bytes[i + 1] : 0u;
+        const uint32_t b2 = has2 ? bytes[i + 2] : 0u;
+        const uint32_t triple = (b0 << 16) | (b1 << 8) | b2;
+
+        out.push_back(kAlphabet[(triple >> 18) & 0x3F]);
+        out.push_back(kAlphabet[(triple >> 12) & 0x3F]);
+        out.push_back(has1 ? kAlphabet[(triple >> 6) & 0x3F] : '=');
+        out.push_back(has2 ? kAlphabet[triple & 0x3F] : '=');
+    }
+    return out;
+}
+
+std::string ToLowerAscii(std::string s)
+{
+    for (char& ch : s)
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    return s;
+}
+
+void EraseUntrustedNativeDepthFields(nlohmann::json& body)
+{
+    static constexpr const char* kNativeKeys[] = {
+        "native_depth_gray8_base64",
+        "native_depth_width",
+        "native_depth_height",
+        "native_depth_near",
+        "native_depth_far",
+        "native_depth_valid_pixels",
+        "native_depth_resolved_view",
+        "native_depth_units",
+        "native_depth_invert",
+    };
+    for (const char* k : kNativeKeys)
+        body.erase(k);
+}
+
+double PercentileSortedDouble(const std::vector<double>& sorted, double p)
+{
+    if (sorted.empty()) return 0.0;
+    const double idx = p * static_cast<double>(sorted.size() - 1);
+    const size_t lo = static_cast<size_t>(std::floor(idx));
+    const size_t hi = (std::min)(sorted.size() - 1, static_cast<size_t>(std::ceil(idx)));
+    if (lo == hi) return sorted[lo];
+    const double frac = idx - static_cast<double>(lo);
+    return sorted[lo] * (1.0 - frac) + sorted[hi] * frac;
+}
+
+bool TryApplyViewForDepth(CRhinoDoc* pDoc, CRhinoView* pView, const std::string& requestedView, std::string& resolvedName)
+{
+    CRhinoViewport& vp = pView->ActiveViewport();
+    resolvedName = WideToUtf8(vp.Name());
+    if (requestedView.empty())
+        return true;
+
+    if (ToLowerAscii(resolvedName) == ToLowerAscii(requestedView))
+        return true;
+
+    const std::string lower = ToLowerAscii(requestedView);
+    if (lower == "top") { vp.SetToTopView(nullptr, false); resolvedName = "Top"; pView->Redraw(); return true; }
+    if (lower == "bottom") { vp.SetToBottomView(nullptr, false); resolvedName = "Bottom"; pView->Redraw(); return true; }
+    if (lower == "left") { vp.SetToLeftView(nullptr, false); resolvedName = "Left"; pView->Redraw(); return true; }
+    if (lower == "right") { vp.SetToRightView(nullptr, false); resolvedName = "Right"; pView->Redraw(); return true; }
+    if (lower == "front") { vp.SetToFrontView(nullptr, false); resolvedName = "Front"; pView->Redraw(); return true; }
+    if (lower == "back") { vp.SetToBackView(nullptr, false); resolvedName = "Back"; pView->Redraw(); return true; }
+    if (lower == "perspective") { vp.SetToPerspectiveView(nullptr, false); resolvedName = "Perspective"; pView->Redraw(); return true; }
+
+    const ON_wString wRequested = Utf8ToWide(requestedView);
+    const int namedCount = pDoc->Properties().NamedViewCount();
+    for (int i = 0; i < namedCount; ++i)
+    {
+        const ON_3dmView* pNamed = pDoc->Properties().NamedView(i);
+        if (pNamed && pNamed->m_name.CompareNoCase(wRequested) == 0)
+        {
+            vp.SetVP(pNamed->m_vp, true);
+            resolvedName = WideToUtf8(pNamed->m_name);
+            pView->Redraw();
+            return true;
+        }
+    }
+    return false;
+}
+
+void TryPopulateNativeZBufferDepth(nlohmann::json& body)
+{
+    EraseUntrustedNativeDepthFields(body);
+
+    uint32_t docSn = 0;
+    if (body.contains("document_serial_number") && body["document_serial_number"].is_number_unsigned())
+        docSn = body["document_serial_number"].get<uint32_t>();
+
+    std::string viewName;
+    if (body.contains("view") && body["view"].is_string())
+        viewName = body["view"].get<std::string>();
+    else if (body.contains("view_name") && body["view_name"].is_string())
+        viewName = body["view_name"].get<std::string>();
+
+    int targetW = 0;
+    int targetH = 0;
+    if (body.contains("width") && body["width"].is_number_integer())
+        targetW = body["width"].get<int>();
+    if (body.contains("height") && body["height"].is_number_integer())
+        targetH = body["height"].get<int>();
+
+    bool invert = true;
+    if (body.contains("invert") && body["invert"].is_boolean())
+        invert = body["invert"].get<bool>();
+
+    try
+    {
+        auto future = CMainThreadDispatcher::Instance().Dispatch(
+            [docSn, viewName, targetW, targetH, invert]() -> nlohmann::json
+        {
+            CRhinoDoc* pDoc = (docSn > 0)
+                ? CRhinoDoc::FromRuntimeSerialNumber(docSn)
+                : RhinoApp().ActiveDoc();
+            if (!pDoc)
+                return nlohmann::json::object();
+
+            CRhinoView* pView = pDoc->ActiveView();
+            if (!pView)
+                return nlohmann::json::object();
+
+            CRhinoViewport& rhinoViewport = pView->ActiveViewport();
+            const ON_Viewport savedVp = rhinoViewport.VP();
+            bool restored = false;
+            auto restore = [&]() {
+                if (!restored)
+                {
+                    rhinoViewport.SetVP(savedVp, true);
+                    pView->Redraw();
+                    restored = true;
+                }
+            };
+
+            try
+            {
+                std::string resolvedViewName;
+                TryApplyViewForDepth(pDoc, pView, viewName, resolvedViewName);
+
+                if (targetW >= 100 && targetW <= 4000 && targetH >= 100 && targetH <= 4000)
+                {
+                    ON_Viewport aspectVp = rhinoViewport.VP();
+                    aspectVp.SetFrustumAspect(static_cast<double>(targetW) / static_cast<double>(targetH));
+                    rhinoViewport.SetVP(aspectVp, false);
+                }
+
+                CRhinoZBuffer zbuffer(rhinoViewport);
+                zbuffer.SetDisplayMode(CRhinoDisplayAttrsMgr::ShadedModeId());
+                zbuffer.EnableShading(true);
+                zbuffer.ShowIsocurves(false);
+                zbuffer.ShowMeshWires(false);
+                zbuffer.ShowCurves(false);
+                zbuffer.ShowPoints(false);
+                zbuffer.ShowText(false);
+                zbuffer.ShowAnnotations(false);
+                zbuffer.ShowLights(false);
+                zbuffer.ShowClippingPlanes(false);
+                zbuffer.ShowGrips(false);
+                zbuffer.EnableGroundPlane(false);
+
+                if (!zbuffer.Capture())
+                {
+                    restore();
+                    return nlohmann::json::object();
+                }
+
+                const int w = zbuffer.Width();
+                const int h = zbuffer.Height();
+                constexpr size_t kMaxPixels = 16ull * 1024ull * 1024ull;
+                if (w <= 0 || h <= 0 || static_cast<size_t>(w) * static_cast<size_t>(h) > kMaxPixels)
+                {
+                    restore();
+                    return nlohmann::json::object();
+                }
+
+                const ON_Viewport capVp = rhinoViewport.VP();
+                const ON_3dPoint camLoc = capVp.CameraLocation();
+                ON_3dVector camDir = capVp.CameraDirection();
+                if (!camDir.Unitize())
+                {
+                    restore();
+                    return nlohmann::json::object();
+                }
+
+                const size_t pixelCount = static_cast<size_t>(w) * static_cast<size_t>(h);
+                std::vector<float> metricDepth(pixelCount, std::numeric_limits<float>::quiet_NaN());
+                std::vector<double> validDepths;
+                validDepths.reserve(pixelCount / 4);
+
+                for (int y = 0; y < h; ++y)
+                {
+                    for (int x = 0; x < w; ++x)
+                    {
+                        const float raw = zbuffer.ZValue(x, y);
+                        if (!(raw > 0.0f && raw < 1.0f) || !std::isfinite(raw))
+                            continue;
+
+                        const ON_3dPoint world = zbuffer.WorldPoint(x, y);
+                        if (!world.IsValid())
+                            continue;
+
+                        const ON_3dVector delta = world - camLoc;
+                        const double metric = delta.x * camDir.x + delta.y * camDir.y + delta.z * camDir.z;
+                        if (!std::isfinite(metric) || metric <= 0.0)
+                            continue;
+
+                        metricDepth[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)] =
+                            static_cast<float>(metric);
+                        validDepths.push_back(metric);
+                    }
+                }
+
+                restore();
+
+                if (validDepths.empty())
+                    return nlohmann::json::object();
+
+                std::sort(validDepths.begin(), validDepths.end());
+                const double nearDepth = PercentileSortedDouble(validDepths, 0.01);
+                double farDepth = PercentileSortedDouble(validDepths, 0.99);
+                if (!(farDepth > nearDepth))
+                    farDepth = nearDepth + 1.0e-6;
+                const double range = (std::max)(1.0e-12, farDepth - nearDepth);
+
+                std::vector<uint8_t> gray(pixelCount, 0);
+                for (size_t i = 0; i < pixelCount; ++i)
+                {
+                    const float m = metricDepth[i];
+                    if (!std::isfinite(m))
+                        continue;
+                    double t = (static_cast<double>(m) - nearDepth) / range;
+                    t = (std::max)(0.0, (std::min)(1.0, t));
+                    // ControlNet depth convention (invert=true): near -> bright (255), far -> dark (20), sky/empty -> 0.
+                    const double mapped = invert ? (255.0 - t * 235.0) : (20.0 + t * 235.0);
+                    const long long rounded = std::llround(mapped);
+                    gray[i] = static_cast<uint8_t>((std::max)(0LL, (std::min)(255LL, rounded)));
+                }
+
+                const ON_3dmUnitsAndTolerances& units = pDoc->Properties().ModelUnitsAndTolerances();
+                nlohmann::json payload;
+                payload["native_depth_gray8_base64"] = EncodeBase64(gray);
+                payload["native_depth_width"] = w;
+                payload["native_depth_height"] = h;
+                payload["native_depth_near"] = nearDepth;
+                payload["native_depth_far"] = farDepth;
+                payload["native_depth_valid_pixels"] = static_cast<int>(validDepths.size());
+                payload["native_depth_resolved_view"] = resolvedViewName;
+                payload["native_depth_units"] = WideToUtf8(units.m_unit_system.ToString());
+                payload["native_depth_invert"] = invert;
+                return payload;
+            }
+            catch (...)
+            {
+                restore();
+                return nlohmann::json::object();
+            }
+        });
+
+        const nlohmann::json payload = future.get();
+        if (payload.is_object() && !payload.empty())
+        {
+            for (auto it = payload.begin(); it != payload.end(); ++it)
+                body[it.key()] = it.value();
+        }
+    }
+    catch (...)
+    {
+        // Graceful fallback to managed DepthMapGenerator if Z-buffer dispatch fails.
+    }
+}
+
 } // namespace
 
 void HandleVisionGenerate(const httplib::Request& req, httplib::Response& res)
@@ -380,7 +671,17 @@ void HandleVisionEnhancePrompt(const httplib::Request& req, httplib::Response& r
 
 void HandleVisionCaptureDepth(const httplib::Request& req, httplib::Response& res)
 {
-    DispatchVisionOp(req, res, "POST /vision/capture-depth", "capture_depth");
+    nlohmann::json body;
+    if (!ParseBodyAsObject(req, res, "capture_depth", body)) return;
+    TryPopulateNativeZBufferDepth(body);
+    const auto unavailableDiagnostic =
+        Rook::Diagnostics::BuildVisionDispatchCallbackUnavailable("POST /vision/capture-depth", "capture_depth");
+    ForwardVisionDispatch(res, "capture_depth", body, &unavailableDiagnostic);
+}
+
+void HandleVisionCaptureViewport(const httplib::Request& req, httplib::Response& res)
+{
+    DispatchVisionOp(req, res, "POST /vision/capture-viewport", "capture_viewport");
 }
 
 void HandleVisionListArtifacts(const httplib::Request& req, httplib::Response& res)
@@ -411,6 +712,73 @@ void HandleVisionConsumeApproved(const httplib::Request& req, httplib::Response&
 void HandleVisionImportImage(const httplib::Request& req, httplib::Response& res)
 {
     DispatchVisionOp(req, res, "POST /vision/artifacts/import-image", "import_image");
+}
+
+void HandleVisionImportImageArtifact(
+    const httplib::Request& /*req*/,
+    httplib::Response& res,
+    const httplib::ContentReader& content_reader)
+{
+    constexpr std::size_t kMaxImportBodyBytes = 15u * 1024u * 1024u;
+    std::string rawBody;
+    bool tooLarge = false;
+    if (!content_reader([&](const char* data, size_t data_length) {
+            if (rawBody.size() + data_length > kMaxImportBodyBytes)
+            {
+                tooLarge = true;
+                return false;
+            }
+            rawBody.append(data, data_length);
+            return true;
+        }))
+    {
+        if (tooLarge)
+        {
+            CRookServer::SendError(res, "POST /vision/artifacts/import-image-bytes body exceeds 15 MiB limit.");
+            res.status = 413;
+            res.set_header("X-Rook-Vision-Op", "import_image_artifact");
+            return;
+        }
+        CRookServer::SendError(res, "POST /vision/artifacts/import-image-bytes failed to read request body.");
+        res.status = 400;
+        res.set_header("X-Rook-Vision-Op", "import_image_artifact");
+        return;
+    }
+
+    nlohmann::json body;
+    if (!rawBody.empty())
+    {
+        try
+        {
+            body = nlohmann::json::parse(rawBody);
+        }
+        catch (const std::exception& ex)
+        {
+            CRookServer::SendError(
+                res,
+                std::string("Invalid JSON body for /vision/import_image_artifact: ") + ex.what());
+            res.status = 400;
+            res.set_header("X-Rook-Vision-Op", "import_image_artifact");
+            return;
+        }
+        if (!body.is_object())
+        {
+            CRookServer::SendError(res, "Vision request body must be a JSON object.");
+            res.status = 400;
+            res.set_header("X-Rook-Vision-Op", "import_image_artifact");
+            return;
+        }
+    }
+    else
+    {
+        body = nlohmann::json::object();
+    }
+
+    ForwardVisionDispatchWithUnavailableDiagnostic(
+        res,
+        "POST /vision/artifacts/import-image-bytes",
+        "import_image_artifact",
+        body);
 }
 
 void HandleVisionDirectorPublishVideo(const httplib::Request& req, httplib::Response& res)

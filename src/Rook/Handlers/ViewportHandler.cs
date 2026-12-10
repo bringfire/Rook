@@ -123,45 +123,9 @@ namespace Rook.Handlers
                 //    named-view fallback). Otherwise a document with a
                 //    named view called "Top" captures different cameras
                 //    depending on captureBackend — a silent regression.
-                var requestedViewName = request.ViewName;
-                if (!string.IsNullOrEmpty(requestedViewName))
-                {
-                    var viewName = requestedViewName!;
-                    // Pre-check: if the requested view name matches the
-                    // currently active viewport's name, skip the reset.
-                    // `SetProjection(DefinedViewportProjection.Perspective,
-                    //   null, true)` unconditionally snaps the camera to
-                    // Rhino's hard-coded default orientation for that
-                    // projection, even when we're already in that
-                    // projection — which means "capture Perspective"
-                    // while the user IS in Perspective would throw away
-                    // their orbit/pan/zoom. The principle of least
-                    // surprise: if you're already in the view, capturing
-                    // it by name should be a no-op on the camera. This
-                    // collapses "pick Perspective while in Perspective"
-                    // into the same behavior as "Active view (live)".
-                    var currentName = view.ActiveViewport.Name;
-                    bool alreadyInRequestedView =
-                        !string.IsNullOrEmpty(currentName)
-                        && string.Equals(
-                            currentName, viewName,
-                            StringComparison.OrdinalIgnoreCase);
-
-                    if (alreadyInRequestedView)
-                    {
-                        resolvedViewName = currentName!;
-                    }
-                    else if (TrySetStandardView(view, viewName))
-                    {
-                        resolvedViewName = viewName;
-                    }
-                    else if (TryRestoreNamedView(doc, view, viewName))
-                    {
-                        resolvedViewName = viewName;
-                    }
-                    // Unknown view name: silently keep the current view
-                    // (matches legacy behavior).
-                }
+                var resolvedView = ApplyViewName(doc, view, request.ViewName);
+                if (!string.IsNullOrEmpty(resolvedView))
+                    resolvedViewName = resolvedView!;
 
                 // 2. Display mode: resolve via robust fallback chain and
                 //    record what actually ran (not the caller token).
@@ -501,6 +465,26 @@ namespace Rook.Handlers
             }
 
             return null;
+        }
+
+        internal static string? ApplyViewName(
+            RhinoDoc doc, Rhino.Display.RhinoView view, string? requestedViewName)
+        {
+            if (string.IsNullOrWhiteSpace(requestedViewName))
+                return view.ActiveViewport.Name;
+
+            var viewName = requestedViewName!.Trim();
+            var currentName = view.ActiveViewport.Name;
+            if (!string.IsNullOrEmpty(currentName)
+                && string.Equals(currentName, viewName, StringComparison.OrdinalIgnoreCase))
+            {
+                return currentName;
+            }
+            if (TrySetStandardView(view, viewName) || TryRestoreNamedView(doc, view, viewName))
+            {
+                return viewName;
+            }
+            return view.ActiveViewport.Name;
         }
 
         private static bool TryRestoreNamedView(

@@ -89,6 +89,7 @@ namespace Rook.InternalBridge
             {
                 // Image (PR-5a/5b)
                 "capture_depth",
+                "capture_viewport",
                 "generate",
                 "enhance_prompt",
                 "list_artifacts",
@@ -97,6 +98,7 @@ namespace Rook.InternalBridge
                 "delete_artifact",
                 "consume_approved",
                 "import_image",
+                "import_image_artifact",
                 // Image model discovery and shared asynchronous jobs.
                 "list_image_models",
                 ImageJobOpHandler.OpEstimate,
@@ -1957,6 +1959,7 @@ namespace Rook.InternalBridge
             switch (op)
             {
                 case "capture_depth":
+                case "capture_viewport":
                 case "get_presentation_diagnostics":
                 case "repair_presentation":
                     // UI-thread path — capture_depth needs DocumentContext
@@ -2001,6 +2004,7 @@ namespace Rook.InternalBridge
                 case "delete_artifact":
                 case "consume_approved":
                 case "import_image":
+                case "import_image_artifact":
                     // Off-UI sync path — disk-only artifact-store ops.
                     // Runs on the threadpool so a large store scan or
                     // recursive delete doesn't starve the Rhino UI thread.

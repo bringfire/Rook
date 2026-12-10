@@ -2,9 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -130,6 +132,7 @@ namespace Rook.Handlers
         public const string ArtifactKindDepthMap = "depth_map";
         public const string ArtifactKindCapturedViewport = "captured_viewport";
         public const string ArtifactKindImportedImage = "imported_image";
+        public const string ArtifactKindMask = "mask";
         internal const long MaxImportImageBytes = 31_457_280; // 30 MiB
 
         // Thumbnail dimensions used by `open_image_picker` to keep the
@@ -147,9 +150,6 @@ namespace Rook.Handlers
         //                                        over HTTP; UI-only.
         //   get_settings_overview   (off-UI)  — UI composition, not an agent signal.
         //   test_api_key            (async)   — network probe for UI feedback.
-        //   capture_viewport        (UI)      — agents already have the
-        //                                        `/viewport` route; this variant
-        //                                        exists to produce an artifact.
         //   preview_viewport        (UI)      — transient source preview for
         //                                        Vision; does not create an
         //                                        artifact.
@@ -353,6 +353,7 @@ namespace Rook.Handlers
                     "list_artifacts" or "get_artifact" or "approve_artifact"
                         or "delete_artifact" or "consume_approved"
                         or "import_image"
+                        or "import_image_artifact"
                         or "publish_director_video"
                         or "set_api_key" or "get_settings_overview"
                         or "set_provider_secret" or "clear_provider_secret"
@@ -420,6 +421,7 @@ namespace Rook.Handlers
                     "delete_artifact" => DeleteArtifact(args),
                     "consume_approved" => ConsumeApproved(args),
                     "import_image" => ImportImage(args),
+                    "import_image_artifact" => ImportImageArtifact(args),
                     "publish_director_video" => PublishDirectorVideo(args),
                     "set_api_key" => SetApiKey(args),
                     "set_provider_secret" => SetProviderSecret(args),
@@ -510,6 +512,7 @@ namespace Rook.Handlers
                     "list_artifacts" or "get_artifact" or "approve_artifact"
                         or "delete_artifact" or "consume_approved"
                         or "import_image"
+                        or "import_image_artifact"
                         or "publish_director_video"
                         or "set_api_key" or "get_settings_overview"
                         or "set_provider_secret" or "clear_provider_secret"
@@ -1504,39 +1507,130 @@ namespace Rook.Handlers
                     $"max_edge must be between 100 and {MaxDepthMaxEdge}.");
             }
 
+            var width = GetIntArg(args, "width");
+            var height = GetIntArg(args, "height");
+            if ((width.HasValue && (width.Value < ViewportHandler.MinDimension || width.Value > ViewportHandler.MaxDimension))
+                || (height.HasValue && (height.Value < ViewportHandler.MinDimension || height.Value > ViewportHandler.MaxDimension)))
+            {
+                throw new ArgumentException(
+                    $"width and height must be between {ViewportHandler.MinDimension} and {ViewportHandler.MaxDimension}.");
+            }
+            Size? targetSize = width.HasValue && height.HasValue
+                ? new Size(width.Value, height.Value)
+                : null;
+
+            // Fast path: when RookNative pre-populated a real CRhinoZBuffer metric depth
+            // buffer on the main thread, convert and store it directly without mutating display modes.
+            var nativeGrayB64 = GetStringArg(args, "native_depth_gray8_base64");
+            var nativeW = GetIntArg(args, "native_depth_width");
+            var nativeH = GetIntArg(args, "native_depth_height");
+            if (!string.IsNullOrWhiteSpace(nativeGrayB64) && nativeW is > 0 && nativeH is > 0)
+            {
+                var nativeBytes = Convert.FromBase64String(nativeGrayB64!);
+                var expectedLen = checked(nativeW.Value * nativeH.Value);
+                if (nativeBytes.Length != expectedLen)
+                {
+                    throw new ArgumentException(
+                        $"native_depth_gray8_base64 byte length ({nativeBytes.Length}) does not match {nativeW.Value}x{nativeH.Value}.");
+                }
+
+                using var nativeBmp = BuildGrayscaleBitmapFromBytes(
+                    nativeBytes, nativeW.Value, nativeH.Value, targetSize, maxEdge);
+                byte[] nativePngBytes;
+                using (var ms = new MemoryStream())
+                {
+                    nativeBmp.Save(ms, ImageFormat.Png);
+                    nativePngBytes = ms.ToArray();
+                }
+
+                var nativeMeta = new Dictionary<string, JsonNode?>
+                {
+                    ["resolved_mode"] = "zbuffer_metric",
+                    ["width"] = nativeBmp.Width,
+                    ["height"] = nativeBmp.Height,
+                    ["max_edge"] = maxEdge,
+                };
+                if (args.TryGetValue("native_depth_near", out var nearEl) && nearEl.TryGetDouble(out var nearVal))
+                    nativeMeta["near_depth"] = nearVal;
+                if (args.TryGetValue("native_depth_far", out var farEl) && farEl.TryGetDouble(out var farVal))
+                    nativeMeta["far_depth"] = farVal;
+                if (GetIntArg(args, "native_depth_valid_pixels") is { } vpCount)
+                    nativeMeta["valid_pixels"] = vpCount;
+                if (GetStringArg(args, "native_depth_units") is { Length: > 0 } units)
+                    nativeMeta["units"] = units;
+                if (GetBoolArg(args, "native_depth_invert") is { } invertVal)
+                    nativeMeta["orientation"] = invertVal ? "near_white_far_black" : "near_black_far_white";
+                var resolvedView = GetStringArg(args, "native_depth_resolved_view") ?? GetStringArg(args, "view") ?? GetStringArg(args, "view_name");
+                if (!string.IsNullOrWhiteSpace(resolvedView))
+                    nativeMeta["view_name"] = resolvedView!.Trim();
+
+                var nativeBlob = new BlobInput("image", nativePngBytes, "png");
+                var nativeArtifact = _artifactStore.Create(
+                    kind: ArtifactKindDepthMap,
+                    blobs: new[] { nativeBlob },
+                    metadata: nativeMeta);
+
+                return Ok(ArtifactEnvelope(nativeArtifact));
+            }
+
             var doc = DocumentContext.GetDocument();
             if (doc == null)
             {
                 return Fail("No active document.");
             }
 
+            var viewName = GetStringArg(args, "view") ?? GetStringArg(args, "view_name");
+            // Match ViewportHandler.CaptureTier3: operate on ActiveView and apply viewName
+            // (already-in-view -> standard projection -> NamedView -> active fallback).
             var view = doc.Views.ActiveView;
             if (view == null)
             {
                 return Fail("No active view available.");
             }
 
-            using var depth = DepthMapGenerator.GenerateDepthMap(view, maxEdge);
-            if (depth.Bitmap == null)
+            var savedProjection = new Rhino.DocObjects.ViewportInfo(view.ActiveViewport);
+            DepthMapResult depth;
+            try
+            {
+                ViewportHandler.ApplyViewName(doc, view, viewName);
+                depth = DepthMapGenerator.GenerateDepthMap(view, maxEdge, targetSize);
+            }
+            finally
+            {
+                try
+                {
+                    view.ActiveViewport.SetViewProjection(savedProjection, true);
+                    view.ActiveViewport.SetCameraLocations(
+                        savedProjection.TargetPoint,
+                        savedProjection.CameraLocation);
+                    view.Redraw();
+                }
+                catch { }
+            }
+
+            using var depthOwner = depth;
+            if (depthOwner.Bitmap == null)
             {
                 return Fail(
-                    $"Depth-map capture produced no bitmap (resolved mode: {depth.ResolvedMode}).");
+                    $"Depth-map capture produced no bitmap (resolved mode: {depthOwner.ResolvedMode}).");
             }
 
             byte[] pngBytes;
             using (var ms = new MemoryStream())
             {
-                depth.Bitmap.Save(ms, ImageFormat.Png);
+                depthOwner.Bitmap.Save(ms, ImageFormat.Png);
                 pngBytes = ms.ToArray();
             }
 
             var metadata = new Dictionary<string, JsonNode?>
             {
-                ["resolved_mode"] = depth.ResolvedMode,
-                ["width"] = depth.Width,
-                ["height"] = depth.Height,
+                ["resolved_mode"] = depthOwner.ResolvedMode,
+                ["width"] = depthOwner.Width,
+                ["height"] = depthOwner.Height,
                 ["max_edge"] = maxEdge,
             };
+            if (!string.IsNullOrWhiteSpace(viewName))
+                metadata["view_name"] = viewName!.Trim();
 
             var blob = new BlobInput("image", pngBytes, "png");
             var artifact = _artifactStore.Create(
@@ -1545,6 +1639,75 @@ namespace Rook.Handlers
                 metadata: metadata);
 
             return Ok(ArtifactEnvelope(artifact));
+        }
+
+        internal static Bitmap BuildGrayscaleBitmapFromBytes(
+            byte[] gray,
+            int width,
+            int height,
+            Size? targetSize,
+            int maxEdge)
+        {
+            var src = new Bitmap(width, height, PixelFormat.Format24bppRgb);
+            var rect = new Rectangle(0, 0, width, height);
+            var data = src.LockBits(rect, ImageLockMode.WriteOnly, PixelFormat.Format24bppRgb);
+            try
+            {
+                int stride = data.Stride;
+                var row = new byte[width * 3];
+                for (int y = 0; y < height; y++)
+                {
+                    int srcOffset = y * width;
+                    for (int x = 0; x < width; x++)
+                    {
+                        byte v = gray[srcOffset + x];
+                        int dst = x * 3;
+                        row[dst] = v;
+                        row[dst + 1] = v;
+                        row[dst + 2] = v;
+                    }
+                    Marshal.Copy(row, 0, IntPtr.Add(data.Scan0, y * stride), row.Length);
+                }
+            }
+            finally
+            {
+                src.UnlockBits(data);
+            }
+
+            Size destSize;
+            if (targetSize is { Width: > 0, Height: > 0 } explicitSize)
+            {
+                destSize = new Size(
+                    Math.Max(ViewportHandler.MinDimension, Math.Min(ViewportHandler.MaxDimension, explicitSize.Width)),
+                    Math.Max(ViewportHandler.MinDimension, Math.Min(ViewportHandler.MaxDimension, explicitSize.Height)));
+            }
+            else
+            {
+                var scale = Math.Min(maxEdge / (float)width, maxEdge / (float)height);
+                scale = Math.Min(scale, 1.0f);
+                destSize = new Size(
+                    Math.Max(1, (int)(width * scale)),
+                    Math.Max(1, (int)(height * scale)));
+            }
+
+            if (destSize.Width == width && destSize.Height == height)
+                return src;
+
+            try
+            {
+                var resized = new Bitmap(destSize.Width, destSize.Height, PixelFormat.Format24bppRgb);
+                using (var g = Graphics.FromImage(resized))
+                {
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    g.DrawImage(src, new Rectangle(0, 0, destSize.Width, destSize.Height));
+                }
+                return resized;
+            }
+            finally
+            {
+                src.Dispose();
+            }
         }
 
         // ─── op: capture_viewport (sync — UI thread) ────────────────────
@@ -1569,9 +1732,7 @@ namespace Rook.Handlers
         ///   <item><c>width</c>, <c>height</c> pass through unchanged</item>
         /// </list>
         ///
-        /// UI-only op: not registered on the native <c>vision_dispatch</c>
-        /// trampoline. Agents that need a viewport bitmap continue to call
-        /// the existing <c>/viewport</c> HTTP route.
+        /// <para>Exposed on <c>POST /vision/capture-viewport</c> via <c>vision_dispatch</c>.</para>
         /// </summary>
         internal ApiResponse CaptureViewport(Dictionary<string, JsonElement> args)
         {
@@ -1923,6 +2084,308 @@ namespace Rook.Handlers
 
             var publisher = new DirectorVideoPublisher(_artifactStore);
             return publisher.Publish(json);
+        }
+
+        // ─── op: import_image_artifact (off-UI) ──────────────────────────
+
+        private static readonly HashSet<string> AllowedImportKinds =
+            new(StringComparer.Ordinal)
+            {
+                ArtifactKindMask,
+                ArtifactKindImportedImage,
+                ArtifactKindCapturedViewport,
+            };
+
+        private const int MaxImportParentIds = 32;
+        private const int MaxImportMetadataBytes = 8192;
+        private const int MaxDecodedImageEdge = 8192;
+        private static readonly int MaxImportBase64Length = ((int)(MaxInputImageBytes / 3) + 1) * 4 + 4;
+
+        /// <summary>
+        /// Register an inline base64 PNG/JPEG/WEBP image (e.g. a geometric
+        /// mask rendered by Grasshopper or a local image input) as an
+        /// immutable artifact in <see cref="ArtifactStore"/>.
+        /// </summary>
+        internal ApiResponse ImportImageArtifact(Dictionary<string, JsonElement> args)
+        {
+            var rawBase64 = RequireString(args, "image_base64", MaxImportBase64Length);
+            byte[] bytes;
+            try
+            {
+                bytes = Convert.FromBase64String(rawBase64);
+            }
+            catch (FormatException)
+            {
+                return Fail("Field 'image_base64' is not valid base64.");
+            }
+
+            if (bytes.Length == 0)
+                return Fail("Decoded image payload is empty.");
+            if (bytes.Length > MaxInputImageBytes)
+                return Fail($"Decoded image payload exceeds {MaxInputImageBytes} bytes ({bytes.Length} bytes).");
+
+            var mime = ImageMimeDetector.Detect(bytes);
+            if (!ImageMimeDetector.IsPngJpegOrWebp(mime))
+                return Fail("Unsupported image bytes; expected PNG, JPEG, or WEBP.");
+
+            if (!TryValidateDecodedImageDimensions(bytes, mime, out var validationError))
+                return Fail(validationError!);
+
+            var ext = mime switch
+            {
+                "image/png" => "png",
+                "image/jpeg" => "jpg",
+                "image/webp" => "webp",
+                _ => "bin",
+            };
+
+            var kind = GetStringArg(args, "kind") ?? ArtifactKindImportedImage;
+            if (!AllowedImportKinds.Contains(kind))
+                return Fail($"Unsupported artifact kind '{kind}'. Allowed: mask, imported_image, captured_viewport.");
+
+            var role = GetStringArg(args, "role") ?? ImageMediaRoles.Image;
+            if (!string.Equals(role, ImageMediaRoles.Image, StringComparison.Ordinal)
+                && !string.Equals(role, ArtifactKindMask, StringComparison.Ordinal))
+            {
+                return Fail($"Unsupported image role '{role}'. Allowed: image, mask.");
+            }
+
+            List<Guid>? parentIds = null;
+            if (args.TryGetValue("parent_ids", out var parentsEl))
+            {
+                if (parentsEl.ValueKind != JsonValueKind.Array)
+                    return Fail("Field 'parent_ids' must be an array of GUID strings.");
+                if (parentsEl.GetArrayLength() > MaxImportParentIds)
+                    return Fail($"Field 'parent_ids' exceeds maximum of {MaxImportParentIds} entries.");
+                parentIds = new List<Guid>(parentsEl.GetArrayLength());
+                foreach (var item in parentsEl.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.String
+                        || !Guid.TryParseExact(item.GetString(), "D", out var pid)
+                        || pid == Guid.Empty)
+                    {
+                        return Fail("Each entry in 'parent_ids' must be a non-empty GUID in 'D' format.");
+                    }
+                    parentIds.Add(pid);
+                }
+            }
+
+            Dictionary<string, JsonNode?>? metadata = null;
+            if (args.TryGetValue("metadata", out var metaEl))
+            {
+                if (metaEl.ValueKind != JsonValueKind.Object)
+                    return Fail("Field 'metadata' must be a JSON object.");
+                var rawMeta = metaEl.GetRawText();
+                if (Encoding.UTF8.GetByteCount(rawMeta) > MaxImportMetadataBytes)
+                    return Fail($"Field 'metadata' exceeds {MaxImportMetadataBytes} UTF-8 bytes.");
+                metadata = new Dictionary<string, JsonNode?>(StringComparer.Ordinal);
+                foreach (var prop in metaEl.EnumerateObject())
+                {
+                    metadata[prop.Name] = JsonNode.Parse(prop.Value.GetRawText());
+                }
+            }
+
+            metadata ??= new Dictionary<string, JsonNode?>(StringComparer.Ordinal);
+            metadata["imported_at"] = JsonValue.Create(DateTimeOffset.UtcNow.ToString("o"));
+            metadata["mime_type"] = JsonValue.Create(mime);
+
+            var blob = new BlobInput(role, bytes, ext);
+            var artifact = _artifactStore.Create(
+                kind: kind,
+                blobs: new[] { blob },
+                parentIds: parentIds,
+                metadata: metadata);
+
+            return Ok(ArtifactEnvelope(artifact));
+        }
+
+        private static bool TryValidateDecodedImageDimensions(
+            byte[] bytes,
+            string mime,
+            out string? error)
+        {
+            error = null;
+            if (!TryReadImageHeaderDimensions(bytes, mime, out var headerW, out var headerH, out error))
+                return false;
+
+            if (headerW < 1 || headerH < 1 || headerW > MaxDecodedImageEdge || headerH > MaxDecodedImageEdge)
+            {
+                error = $"Image dimensions {headerW}x{headerH} exceed allowed 1..{MaxDecodedImageEdge} bounds.";
+                return false;
+            }
+
+            if (string.Equals(mime, "image/webp", StringComparison.Ordinal))
+                return true;
+
+            try
+            {
+                using var ms = new MemoryStream(bytes, writable: false);
+                using var img = System.Drawing.Image.FromStream(ms, useEmbeddedColorManagement: false, validateImageData: true);
+                if (img.Width < 1 || img.Height < 1 || img.Width > MaxDecodedImageEdge || img.Height > MaxDecodedImageEdge)
+                {
+                    error = $"Decoded image dimensions {img.Width}x{img.Height} exceed allowed 1..{MaxDecodedImageEdge} bounds.";
+                    return false;
+                }
+                return true;
+            }
+            catch (Exception)
+            {
+                error = "Image payload could not be decoded as a valid PNG or JPEG.";
+                return false;
+            }
+        }
+
+        private static bool TryReadImageHeaderDimensions(
+            byte[] bytes,
+            string mime,
+            out int width,
+            out int height,
+            out string? error)
+        {
+            width = 0;
+            height = 0;
+            error = null;
+
+            switch (mime)
+            {
+                case "image/png":
+                {
+                    // PNG signature (8) + IHDR length (4) + "IHDR" (4) + width (4) + height (4) = 24 bytes.
+                    if (bytes.Length < 24 || bytes[12] != 'I' || bytes[13] != 'H' || bytes[14] != 'D' || bytes[15] != 'R')
+                    {
+                        error = "Truncated or malformed PNG IHDR header.";
+                        return false;
+                    }
+                    uint w = ((uint)bytes[16] << 24) | ((uint)bytes[17] << 16) | ((uint)bytes[18] << 8) | bytes[19];
+                    uint h = ((uint)bytes[20] << 24) | ((uint)bytes[21] << 16) | ((uint)bytes[22] << 8) | bytes[23];
+                    if (w > int.MaxValue || h > int.MaxValue)
+                    {
+                        error = "Image dimensions exceed integer limits.";
+                        return false;
+                    }
+                    width = (int)w;
+                    height = (int)h;
+                    return true;
+                }
+                case "image/jpeg":
+                {
+                    int pos = 2;
+                    while (pos + 4 <= bytes.Length)
+                    {
+                        if (bytes[pos] != 0xFF)
+                        {
+                            pos++;
+                            continue;
+                        }
+                        while (pos < bytes.Length && bytes[pos] == 0xFF) pos++;
+                        if (pos >= bytes.Length) break;
+                        byte marker = bytes[pos++];
+                        if (marker == 0xD8 || marker == 0xD9 || marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7))
+                            continue;
+                        if (pos + 2 > bytes.Length) break;
+                        int segLen = (bytes[pos] << 8) | bytes[pos + 1];
+                        if (segLen < 2 || pos + segLen > bytes.Length)
+                        {
+                            error = "Truncated or malformed JPEG segment.";
+                            return false;
+                        }
+                        bool isSof = marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC;
+                        if (isSof)
+                        {
+                            if (segLen < 7 || pos + 7 > bytes.Length)
+                            {
+                                error = "Truncated JPEG frame header.";
+                                return false;
+                            }
+                            height = (bytes[pos + 3] << 8) | bytes[pos + 4];
+                            width = (bytes[pos + 5] << 8) | bytes[pos + 6];
+                            return true;
+                        }
+                        pos += segLen;
+                    }
+                    error = "JPEG image missing frame dimensions header.";
+                    return false;
+                }
+                case "image/webp":
+                {
+                    if (bytes.Length < 20)
+                    {
+                        error = "Truncated WEBP image payload.";
+                        return false;
+                    }
+                    uint riffSize = BitConverter.ToUInt32(bytes, 4);
+                    if (riffSize + 8L > bytes.Length)
+                    {
+                        error = "Truncated WEBP image payload.";
+                        return false;
+                    }
+                    // Inspect first chunk at offset 12.
+                    if (bytes[12] == 'V' && bytes[13] == 'P' && bytes[14] == '8' && bytes[15] == 'X')
+                    {
+                        if (bytes.Length < 30) { error = "Truncated WEBP VP8X header."; return false; }
+                        uint chunkSize = BitConverter.ToUInt32(bytes, 16);
+                        if (chunkSize < 10 || 20L + chunkSize > bytes.Length) { error = "Truncated WEBP VP8X chunk."; return false; }
+                        width = 1 + (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16));
+                        height = 1 + (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16));
+
+                        // Verify at least one image-bearing chunk (VP8, VP8L, or ANMF) exists inside the RIFF extent.
+                        long riffEnd = 8L + riffSize;
+                        long pos = 20L + chunkSize + (chunkSize & 1L);
+                        bool hasImageChunk = false;
+                        while (pos + 8L <= riffEnd)
+                        {
+                            string tag = Encoding.ASCII.GetString(bytes, (int)pos, 4);
+                            uint subLen = BitConverter.ToUInt32(bytes, (int)pos + 4);
+                            long payloadEnd = pos + 8L + subLen;
+                            if (payloadEnd > riffEnd)
+                            {
+                                error = "Truncated WEBP sub-chunk.";
+                                return false;
+                            }
+                            if ((tag == "VP8 " || tag == "VP8L" || tag == "ANMF") && subLen > 0)
+                            {
+                                hasImageChunk = true;
+                                break;
+                            }
+                            pos = payloadEnd + (subLen & 1L);
+                        }
+                        if (!hasImageChunk)
+                        {
+                            error = "WEBP VP8X container contains no image-bearing chunk.";
+                            return false;
+                        }
+                        return true;
+                    }
+                    if (bytes[12] == 'V' && bytes[13] == 'P' && bytes[14] == '8' && bytes[15] == 'L')
+                    {
+                        if (bytes.Length < 25 || bytes[20] != 0x2F) { error = "Truncated or malformed WEBP VP8L header."; return false; }
+                        uint chunkSize = BitConverter.ToUInt32(bytes, 16);
+                        if (chunkSize < 5 || 20L + chunkSize > bytes.Length) { error = "Truncated WEBP VP8L chunk."; return false; }
+                        uint bits = BitConverter.ToUInt32(bytes, 21);
+                        width = 1 + (int)(bits & 0x3FFF);
+                        height = 1 + (int)((bits >> 14) & 0x3FFF);
+                        return true;
+                    }
+                    if (bytes[12] == 'V' && bytes[13] == 'P' && bytes[14] == '8' && bytes[15] == ' ')
+                    {
+                        if (bytes.Length < 30 || bytes[23] != 0x9D || bytes[24] != 0x01 || bytes[25] != 0x2A)
+                        {
+                            error = "Truncated or malformed WEBP VP8 header.";
+                            return false;
+                        }
+                        uint chunkSize = BitConverter.ToUInt32(bytes, 16);
+                        if (chunkSize < 10 || 20L + chunkSize > bytes.Length) { error = "Truncated WEBP VP8 chunk."; return false; }
+                        width = (bytes[26] | (bytes[27] << 8)) & 0x3FFF;
+                        height = (bytes[28] | (bytes[29] << 8)) & 0x3FFF;
+                        return true;
+                    }
+                    error = "Unsupported or malformed WEBP chunk header.";
+                    return false;
+                }
+                default:
+                    error = "Unsupported image MIME type.";
+                    return false;
+            }
         }
 
         // ─── op: list_artifacts (off-UI) ────────────────────────────────

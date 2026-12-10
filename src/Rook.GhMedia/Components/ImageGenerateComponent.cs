@@ -1,0 +1,540 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Grasshopper.Kernel;
+using Grasshopper.Kernel.Types;
+using Rhino;
+using Rook.GhMedia.Client;
+using Rook.GhMedia.Execution;
+using Rook.GhMedia.Tokens;
+
+namespace Rook.GhMedia.Components
+{
+    public sealed class ImageGenerateComponent : MediaComponentBase
+    {
+        private sealed record PendingImageSpec(
+            string RecipeHash,
+            string Prompt,
+            string Model,
+            string? Resolution,
+            string? AspectRatio,
+            int? Seed,
+            MediaToken? InputToken,
+            IReadOnlyList<MediaToken> ReferenceTokens);
+
+        private readonly List<PendingImageSpec> _pendingSpecs = new();
+        private readonly List<MediaToken> _solvedTokens = new();
+        private readonly List<MediaToken?> _positionalTokens = new();
+        private readonly ConcurrentDictionary<string, decimal?> _estimateCache = new(StringComparer.Ordinal);
+        private int _frozenReplayIndex;
+
+        public ImageGenerateComponent()
+            : base(
+                "Rook Image Generate",
+                "RookImage",
+                "Generates or edits images asynchronously via Rook's image pipeline with recipe-hash caching.")
+        {
+        }
+
+        public override Guid ComponentGuid => new("3E7C8F92-45C4-4A84-9F1A-200000000003");
+
+        public override decimal? EstimatedPendingCostUsd
+        {
+            get
+            {
+                decimal sum = 0m;
+                bool any = false;
+                foreach (var spec in _pendingSpecs)
+                {
+                    if (_estimateCache.TryGetValue(spec.RecipeHash, out var est) && est.HasValue)
+                    {
+                        sum += est.Value;
+                        any = true;
+                    }
+                }
+                return any ? sum : null;
+            }
+        }
+
+        public override int UnknownCostItemCount
+        {
+            get
+            {
+                int unknown = 0;
+                foreach (var spec in _pendingSpecs)
+                {
+                    if (!_estimateCache.TryGetValue(spec.RecipeHash, out var est) || !est.HasValue)
+                        unknown++;
+                }
+                return unknown;
+            }
+        }
+
+        protected override void RegisterInputParams(GH_InputParamManager pManager)
+        {
+            pManager.AddTextParameter("Prompt", "P", "Text prompt describing the target render or edit.", GH_ParamAccess.item);
+            pManager.AddTextParameter("Model", "M", "Rook image model id ('auto' picks fal-ai/flux-2 for T2I and fal-ai/nano-banana-2 for I2I).", GH_ParamAccess.item, "auto");
+            pManager.AddParameter(new MediaTokenParam(), "Reference", "Ref", "Optional source/reference images (Viewport, Depth, or prior Images).", GH_ParamAccess.list);
+            pManager[2].Optional = true;
+            pManager.AddParameter(new MediaTokenParam(), "Mask", "Mask", "Optional mask token (reserved; currently rejected if wired until Rook backend adds mask role).", GH_ParamAccess.item);
+            pManager[3].Optional = true;
+            pManager.AddTextParameter("AspectRatio", "AR", "Optional aspect ratio (e.g. 16:9, 1:1).", GH_ParamAccess.item);
+            pManager[4].Optional = true;
+            pManager.AddTextParameter("Resolution", "Res", "Optional resolution tier (e.g. 1K, 2K).", GH_ParamAccess.item);
+            pManager[5].Optional = true;
+            pManager.AddIntegerParameter("Seed", "Seed", "Optional deterministic seed (used by configured Fal models).", GH_ParamAccess.item);
+            pManager[6].Optional = true;
+            pManager.AddBooleanParameter("Run", "R", "Rising-edge trigger to execute uncached items.", GH_ParamAccess.item, false);
+            pManager.AddBooleanParameter("Freeze", "F", "Lock cached outputs and block execution.", GH_ParamAccess.item, false);
+        }
+
+        protected override void RegisterOutputParams(GH_OutputParamManager pManager)
+        {
+            pManager.AddParameter(new ImageTokenParam(), "Image", "Img", "Generated ImageToken.", GH_ParamAccess.item);
+            pManager.AddTextParameter("ArtifactId", "Id", "Rook ArtifactStore GUID.", GH_ParamAccess.item);
+            pManager.AddTextParameter("Cost", "$", "Estimated/quoted cost in USD when available.", GH_ParamAccess.item);
+            pManager.AddTextParameter("Status", "S", "Execution status.", GH_ParamAccess.item);
+        }
+
+        protected override void BeforeSolveInstance()
+        {
+            _pendingSpecs.Clear();
+            _solvedTokens.Clear();
+            _positionalTokens.Clear();
+            _frozenReplayIndex = 0;
+            HasValidationError = false;
+            HasStaleOrUncachedWork = false;
+            PendingUncachedItemCount = 0;
+            ResetRunPinCollection();
+        }
+
+        protected override void SolveInstance(IGH_DataAccess DA)
+        {
+            string prompt = string.Empty;
+            string model = "auto";
+            var refGoos = new List<IGH_Goo>();
+            IGH_Goo? maskGoo = null;
+            string? aspectRatio = null;
+            string? resolution = null;
+            int seedVal = 0;
+            bool hasSeed = false;
+            bool run = false;
+            bool freezeInput = false;
+
+            if (!DA.GetData(0, ref prompt) || string.IsNullOrWhiteSpace(prompt))
+                return;
+            DA.GetData(1, ref model);
+            DA.GetDataList(2, refGoos);
+            DA.GetData(3, ref maskGoo);
+            DA.GetData(4, ref aspectRatio);
+            DA.GetData(5, ref resolution);
+            hasSeed = DA.GetData(6, ref seedVal);
+            DA.GetData(7, ref run);
+            DA.GetData(8, ref freezeInput);
+
+            SetFrozenFromPin(freezeInput);
+            RecordRunPinInSolve(run);
+
+            if (IsFrozen && FrozenTokens.Count > 0)
+            {
+                var idx = _frozenReplayIndex++;
+                var replay = idx < FrozenTokens.Count ? FrozenTokens[idx] : null;
+                if (replay == null)
+                {
+                    DA.SetData(3, "Frozen (no cached item for slot)");
+                    return;
+                }
+                _solvedTokens.Add(replay);
+                DA.SetData(0, new ImageTokenGoo(replay));
+                DA.SetData(1, replay.ArtifactId?.ToString("D") ?? string.Empty);
+                DA.SetData(2, replay.EstimatedCostUsd is { } fc ? $"${fc:0.000}" : string.Empty);
+                DA.SetData(3, "Frozen");
+                return;
+            }
+
+            if (maskGoo != null && TryExtractMediaToken(maskGoo, out var maskTok) && maskTok != null)
+            {
+                const string maskErr = "Explicit Mask input is not yet supported by Rook image endpoints; omit Mask or wire as Reference.";
+                HasValidationError = true;
+                AddRuntimeMessage(GH_RuntimeMessageLevel.Error, maskErr);
+                SetNodeError(null, "Mask unsupported");
+                DA.SetData(3, maskErr);
+                return;
+            }
+
+            var refs = new List<MediaToken>();
+            foreach (var goo in refGoos)
+            {
+                if (TryExtractMediaToken(goo, out var tok) && tok != null)
+                    refs.Add(tok);
+            }
+
+            // Connected-but-empty Reference must not silently convert an I2I edit into T2I.
+            if (Params.Input[2].SourceCount > 0 && refs.Count == 0)
+            {
+                const string refErr = "Reference wire is connected but produced no image. Refusing to fall back to text-to-image.";
+                HasValidationError = true;
+                AddRuntimeMessage(GH_RuntimeMessageLevel.Error, refErr);
+                SetNodeError(null, "Missing Reference");
+                DA.SetData(3, refErr);
+                return;
+            }
+
+            // Standard image endpoints require role == "image"; fail preflight before paying for upstream video.
+            if (refs.Any(r => !string.Equals(r.Role, "image", StringComparison.Ordinal)))
+            {
+                const string roleErr = "Image Generate requires 'image'-role inputs (video 'end_frame' tokens are for Video StartFrame/EndFrame chaining).";
+                HasValidationError = true;
+                AddRuntimeMessage(GH_RuntimeMessageLevel.Error, roleErr);
+                SetNodeError(null, "Unsupported ref role");
+                DA.SetData(3, roleErr);
+                return;
+            }
+
+            var rawModel = string.IsNullOrWhiteSpace(model) ? "auto" : model.Trim();
+            string resolvedModel = string.Equals(rawModel, "auto", StringComparison.OrdinalIgnoreCase)
+                ? (refs.Count == 0 ? "fal-ai/flux-2" : "fal-ai/nano-banana-2")
+                : rawModel;
+
+            if (refs.Count == 0 && IsGeminiSyncImageModel(resolvedModel))
+            {
+                string err = $"Model '{resolvedModel}' requires a Reference input image for async jobs (use 'auto' or 'fal-ai/flux-2' for prompt-only).";
+                HasValidationError = true;
+                AddRuntimeMessage(GH_RuntimeMessageLevel.Error, err);
+                SetNodeError(null, "Input image required");
+                DA.SetData(3, err);
+                return;
+            }
+
+            if (refs.Count > 0 && string.Equals(resolvedModel, "fal-ai/flux-2", StringComparison.Ordinal))
+            {
+                const string err = "Model 'fal-ai/flux-2' supports text-to-image only; use 'auto' or 'fal-ai/nano-banana-2' with Reference inputs.";
+                HasValidationError = true;
+                AddRuntimeMessage(GH_RuntimeMessageLevel.Error, err);
+                SetNodeError(null, "Model is T2I-only");
+                DA.SetData(3, err);
+                return;
+            }
+
+            aspectRatio = string.IsNullOrWhiteSpace(aspectRatio) ? null : aspectRatio!.Trim();
+            resolution = string.IsNullOrWhiteSpace(resolution) ? null : resolution!.Trim();
+
+            if (string.Equals(resolvedModel, "fal-ai/flux-2", StringComparison.Ordinal))
+            {
+                try
+                {
+                    RookMediaHttpClient.MapFlux2ImageSize(aspectRatio);
+                }
+                catch (RookMediaClientException ex)
+                {
+                    HasValidationError = true;
+                    AddRuntimeMessage(GH_RuntimeMessageLevel.Error, ex.Message);
+                    SetNodeError(null, "Unsupported AspectRatio");
+                    DA.SetData(3, ex.Message);
+                    return;
+                }
+                if (resolution != null)
+                {
+                    AddRuntimeMessage(GH_RuntimeMessageLevel.Remark, "Resolution is ignored by fal-ai/flux-2 (uses AspectRatio -> image_size).");
+                    resolution = null;
+                }
+            }
+
+            bool supportsSeed = string.Equals(resolvedModel, "fal-ai/flux-2", StringComparison.Ordinal);
+            int? effectiveSeed = (hasSeed && supportsSeed) ? seedVal : null;
+            if (hasSeed && !supportsSeed)
+            {
+                AddRuntimeMessage(GH_RuntimeMessageLevel.Remark, $"Seed is ignored by standard model '{resolvedModel}' and excluded from its cache key.");
+            }
+
+            MediaToken? inputToken = refs.Count > 0 ? refs[0] : null;
+            var extraRefs = refs.Count > 1 ? refs.Skip(1).ToList() : new List<MediaToken>();
+
+            var upstreamList = new List<MediaToken?>();
+            if (inputToken != null) upstreamList.Add(inputToken);
+            upstreamList.AddRange(extraRefs);
+
+            var recipeHash = RecipeHasher.Compute("image_generate", new Dictionary<string, object?>
+            {
+                ["prompt"] = prompt.Trim(),
+                ["model"] = resolvedModel,
+                ["aspect_ratio"] = aspectRatio,
+                ["resolution"] = resolution,
+                ["seed"] = effectiveSeed,
+            }, upstreamList);
+
+            RuntimeState.ModelBadge = resolvedModel;
+
+            if (CacheStore.TryGet(recipeHash, out var cached) && cached != null)
+            {
+                _solvedTokens.Add(cached.Token);
+                _positionalTokens.Add(cached.Token);
+                DA.SetData(0, new ImageTokenGoo(cached.Token));
+                DA.SetData(1, cached.Token.ArtifactId?.ToString("D") ?? string.Empty);
+                DA.SetData(2, cached.Token.EstimatedCostUsd is { } c ? $"${c:0.000}" : string.Empty);
+                DA.SetData(3, IsFrozen ? "Frozen" : "Cached");
+                return;
+            }
+
+            var spec = new PendingImageSpec(recipeHash, prompt.Trim(), resolvedModel, resolution, aspectRatio, effectiveSeed, inputToken, extraRefs);
+            _pendingSpecs.Add(spec);
+            HasStaleOrUncachedWork = true;
+            PendingUncachedItemCount = _pendingSpecs.Count;
+
+            _estimateCache.TryGetValue(recipeHash, out var cachedEstimate);
+
+            var planned = new MediaToken(
+                MediaKind.Image,
+                recipeHash,
+                ModelId: resolvedModel,
+                EstimatedCostUsd: cachedEstimate,
+                Summary: "Unmaterialized");
+            _solvedTokens.Add(planned);
+            _positionalTokens.Add(null);
+
+            DA.SetData(0, new ImageTokenGoo(planned));
+            DA.SetData(1, string.Empty);
+            DA.SetData(2, cachedEstimate is { } ec ? $"~${ec:0.000}" : string.Empty);
+            DA.SetData(3, IsFrozen ? "Frozen" : "Stale (click Run)");
+
+            ScheduleEstimateIfNeeded(spec);
+        }
+
+        protected override void AfterSolveInstance()
+        {
+            UpdatePreviewFromTokens(_solvedTokens);
+            RecordPositionalTokensForFreeze(_positionalTokens);
+
+            if (IsFrozen)
+            {
+                RuntimeState.Phase = MediaNodePhase.Frozen;
+                RuntimeState.StatusText = _solvedTokens.Any(t => t.IsMaterialized) ? "Frozen" : "Frozen (empty)";
+                FinalizeRunPinAfterSolve();
+                return;
+            }
+
+            if (HasValidationError)
+            {
+                FinalizeRunPinAfterSolve();
+                return;
+            }
+
+            if (LastErrorMessage != null && string.Equals(LastFailedSignature, GetCurrentFailureSignature(), StringComparison.Ordinal))
+            {
+                RuntimeState.Phase = MediaNodePhase.Error;
+                RuntimeState.StatusText = LastErrorMessage;
+                FinalizeRunPinAfterSolve();
+                return;
+            }
+
+            RuntimeState.EstimatedCostUsd = EstimatedPendingCostUsd;
+
+            if (_pendingSpecs.Count > 0)
+            {
+                if (RuntimeState.Phase is not (MediaNodePhase.Running or MediaNodePhase.Queued))
+                {
+                    RuntimeState.Phase = MediaNodePhase.Stale;
+                    RuntimeState.StatusText = $"{_pendingSpecs.Count} stale";
+                }
+            }
+            else if (_solvedTokens.Count > 0)
+            {
+                RuntimeState.Phase = MediaNodePhase.Cached;
+                RuntimeState.StatusText = "Cached";
+            }
+            else
+            {
+                RuntimeState.Phase = MediaNodePhase.Idle;
+                RuntimeState.StatusText = "Idle";
+            }
+
+            FinalizeRunPinAfterSolve();
+        }
+
+        protected override string? GetCurrentFailureSignature()
+            => string.Join("|", _pendingSpecs.Select(s => s.RecipeHash));
+
+        private static bool IsGeminiSyncImageModel(string model) =>
+            model.Equals("nano-banana-pro", StringComparison.OrdinalIgnoreCase)
+            || model.Equals("nano-banana-2", StringComparison.OrdinalIgnoreCase)
+            || model.StartsWith("gemini-", StringComparison.OrdinalIgnoreCase);
+
+        private void ScheduleEstimateIfNeeded(PendingImageSpec spec)
+        {
+            if (_estimateCache.ContainsKey(spec.RecipeHash))
+                return;
+            if (spec.InputToken is { IsMaterialized: false } || spec.ReferenceTokens.Any(r => !r.IsMaterialized))
+                return;
+
+            if (!_estimateCache.TryAdd(spec.RecipeHash, null))
+                return;
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    var est = await MediaClient.EstimateImageAsync(new ImageEstimateRequestDto(
+                        Model: spec.Model,
+                        Prompt: spec.Prompt,
+                        Resolution: spec.Resolution,
+                        AspectRatio: spec.AspectRatio,
+                        Seed: spec.Seed,
+                        InputImage: ToRefDto(spec.InputToken),
+                        ReferenceImages: spec.ReferenceTokens.Select(ToRefDto).Where(r => r != null).Cast<ArtifactRefDto>().ToList())).ConfigureAwait(false);
+
+                    if (est.Supported && (est.MaximumEstimatedCostUsd ?? est.DollarsUsd) is { } cost)
+                    {
+                        _estimateCache[spec.RecipeHash] = cost;
+                        RhinoApp.InvokeOnUiThread(() =>
+                        {
+                            if (OnPingDocument() != null)
+                            {
+                                RuntimeState.EstimatedCostUsd = EstimatedPendingCostUsd ?? cost;
+                                OnDisplayExpired(false);
+                            }
+                        });
+                    }
+                }
+                catch
+                {
+                }
+            });
+        }
+
+        public override Func<CancellationToken, Task> CaptureExecutionSnapshot()
+        {
+            var snapshot = _pendingSpecs.ToList();
+            return ct => ExecuteSnapshotAsync(snapshot, ct);
+        }
+
+        public override Task ExecuteNodeAsync(CancellationToken ct)
+            => CaptureExecutionSnapshot()(ct);
+
+        protected override Task CancelServerJobAsync(Guid jobId, CancellationToken ct)
+            => MediaClient.CancelImageJobAsync(jobId, ct);
+
+        private async Task ExecuteSnapshotAsync(List<PendingImageSpec> specs, CancellationToken ct)
+        {
+            if (IsFrozen || specs.Count == 0)
+                return;
+
+            RuntimeState.Phase = MediaNodePhase.Running;
+
+            for (int i = 0; i < specs.Count; i++)
+            {
+                ct.ThrowIfCancellationRequested();
+                var spec = specs[i];
+
+                await CacheStore.RunCoalescedAsync(spec.RecipeHash, async () =>
+                {
+                    if (CacheStore.TryGet(spec.RecipeHash, out _))
+                        return;
+
+                    RuntimeState.StatusText = specs.Count > 1 ? $"Running {i + 1}/{specs.Count}..." : "Generating...";
+
+                    var inputRef = ResolveLatestArtifactRef(spec.InputToken);
+                    var refDtos = spec.ReferenceTokens.Select(ResolveLatestArtifactRef).Where(r => r != null).Cast<ArtifactRefDto>().ToList();
+
+                    var estimate = await MediaClient.EstimateImageAsync(new ImageEstimateRequestDto(
+                        Model: spec.Model,
+                        Prompt: spec.Prompt,
+                        Resolution: spec.Resolution,
+                        AspectRatio: spec.AspectRatio,
+                        Seed: spec.Seed,
+                        InputImage: inputRef,
+                        ReferenceImages: refDtos), ct).ConfigureAwait(false);
+
+                    decimal? quotedCost = estimate.MaximumEstimatedCostUsd ?? estimate.DollarsUsd;
+                    if (quotedCost.HasValue)
+                    {
+                        _estimateCache[spec.RecipeHash] = quotedCost;
+                        RuntimeState.EstimatedCostUsd = quotedCost;
+                    }
+
+                    var submit = await MediaClient.StartImageJobAsync(new ImageJobStartRequestDto(
+                        Model: spec.Model,
+                        Prompt: spec.Prompt,
+                        Resolution: spec.Resolution,
+                        AspectRatio: spec.AspectRatio,
+                        Seed: spec.Seed,
+                        InputImage: inputRef,
+                        ReferenceImages: refDtos,
+                        QuoteFingerprint: estimate.QuoteFingerprint,
+                        MaxEstimatedCostUsd: quotedCost), ct).ConfigureAwait(false);
+
+                    SetActiveJobId(submit.JobId);
+                    try
+                    {
+                        var resultArtifactId = await PollUntilCompleteAsync(submit.JobId, ct).ConfigureAwait(false);
+                        var envelope = await MediaClient.GetArtifactAsync(resultArtifactId, ct).ConfigureAwait(false);
+
+                        var token = MediaToken.FromArtifactEnvelope(
+                            envelope,
+                            MediaKind.Image,
+                            spec.RecipeHash,
+                            primaryRole: "image",
+                            modelId: spec.Model,
+                            estimatedCostUsd: quotedCost,
+                            summary: spec.Prompt.Length > 40 ? spec.Prompt[..37] + "..." : spec.Prompt);
+
+                        CacheStore.Put(spec.RecipeHash, token);
+                    }
+                    finally
+                    {
+                        SetActiveJobId(null);
+                    }
+                }).ConfigureAwait(false);
+            }
+
+            RuntimeState.Phase = MediaNodePhase.Cached;
+            RuntimeState.StatusText = "Complete";
+        }
+
+        private async Task<Guid> PollUntilCompleteAsync(Guid jobId, CancellationToken ct)
+        {
+            while (true)
+            {
+                ct.ThrowIfCancellationRequested();
+                var status = await MediaClient.GetImageJobStatusAsync(jobId, ct).ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(status.Message))
+                    RuntimeState.StatusText = ShortError(status.Message!);
+
+                if (status.IsTerminal)
+                {
+                    if (!status.IsSuccess)
+                        throw new RookMediaClientException(status.ErrorMessage ?? $"Image job ended in state '{status.State}'.");
+
+                    if (status.ResultArtifactId is { } id && id != Guid.Empty)
+                        return id;
+
+                    var result = await MediaClient.GetImageJobResultAsync(jobId, ct).ConfigureAwait(false);
+                    return result.ResultArtifactId;
+                }
+
+                await Task.Delay(1200, ct).ConfigureAwait(false);
+            }
+        }
+
+        private ArtifactRefDto? ResolveLatestArtifactRef(MediaToken? token)
+        {
+            if (token == null) return null;
+            if (token.IsMaterialized) return ToRefDto(token);
+            if (CacheStore.TryGet(token.RecipeHash, out var cached) && cached?.Token.IsMaterialized == true)
+            {
+                var resolved = cached.Token.WithRole(token.Role);
+                return ToRefDto(resolved);
+            }
+            throw new InvalidOperationException($"Upstream token '{token.Summary ?? token.RecipeHash[..8]}' is not materialized yet.");
+        }
+
+        private static ArtifactRefDto? ToRefDto(MediaToken? token)
+        {
+            if (token == null || !token.IsMaterialized) return null;
+            var role = string.IsNullOrWhiteSpace(token.Role) ? "image" : token.Role;
+            return new ArtifactRefDto(token.ArtifactId!.Value, role);
+        }
+    }
+}

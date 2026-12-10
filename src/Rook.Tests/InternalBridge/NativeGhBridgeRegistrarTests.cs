@@ -741,6 +741,7 @@ namespace Rook.Tests.InternalBridge
 
         [Theory]
         [InlineData("capture_depth")]
+        [InlineData("capture_viewport")]
         [InlineData("generate")]
         [InlineData("enhance_prompt")]
         [InlineData("list_artifacts")]
@@ -749,6 +750,7 @@ namespace Rook.Tests.InternalBridge
         [InlineData("delete_artifact")]
         [InlineData("consume_approved")]
         [InlineData("import_image")]
+        [InlineData("import_image_artifact")]
         public void ExpectedVisionOps_ContainsAllImageOps(string op)
         {
             // Regression — image ops must continue to route after V2.
@@ -802,14 +804,14 @@ namespace Rook.Tests.InternalBridge
         }
 
         [Fact]
-        public void ExpectedVisionOps_HasExactly26Ops()
+        public void ExpectedVisionOps_HasExactly28Ops()
         {
-            // Pinned count: 9 image + 1 Director publish + 5 V2 video
+            // Pinned count: 11 image + 1 Director publish + 5 V2 video
             // + 2 V4 video list ops + 2 presentation ops + 7 image catalog/job ops.
             // If this drifts, either a new op landed (update both the
             // count and the per-op test above) or one was removed
             // (intentional retirement).
-            Assert.Equal(26, NativeGhBridgeRegistrar.ExpectedVisionOps.Count);
+            Assert.Equal(28, NativeGhBridgeRegistrar.ExpectedVisionOps.Count);
         }
 
         [Fact]
