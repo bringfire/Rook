@@ -64,6 +64,74 @@ namespace Rook.GhMedia.Tokens
             return Convert.ToHexString(hash).ToLowerInvariant();
         }
 
+        /// <summary>
+        /// Computes the legacy origin/main recipe hash format so parentless cached prompt
+        /// generations produced prior to Wave 2A still hit cache and migrate seamlessly.
+        /// </summary>
+        public static string ComputeLegacyV1(
+            string nodeOp,
+            IReadOnlyDictionary<string, object?> parameters,
+            IEnumerable<MediaToken?>? upstreamTokens = null)
+        {
+            if (string.IsNullOrWhiteSpace(nodeOp))
+                throw new ArgumentException("Node op must be non-empty.", nameof(nodeOp));
+
+            var sb = new StringBuilder();
+            sb.Append("op=").Append(nodeOp.Trim()).Append('\n');
+
+            if (parameters != null)
+            {
+                foreach (var key in parameters.Keys.OrderBy(k => k, StringComparer.Ordinal))
+                {
+                    sb.Append(key).Append('=').Append(FormatLegacyV1Value(parameters[key])).Append('\n');
+                }
+            }
+
+            if (upstreamTokens != null)
+            {
+                int idx = 0;
+                foreach (var token in upstreamTokens)
+                {
+                    sb.Append("upstream[").Append(idx++).Append("]=");
+                    if (token == null)
+                    {
+                        sb.Append("<null>");
+                    }
+                    else
+                    {
+                        sb.Append(token.Kind)
+                          .Append('|')
+                          .Append(token.RecipeHash)
+                          .Append('|')
+                          .Append(token.Role);
+                    }
+                    sb.Append('\n');
+                }
+            }
+
+            var bytes = Encoding.UTF8.GetBytes(sb.ToString());
+            var hash = SHA256.HashData(bytes);
+            return Convert.ToHexString(hash).ToLowerInvariant();
+        }
+
+        private static string FormatLegacyV1Value(object? value)
+        {
+            return value switch
+            {
+                null => "<null>",
+                string s => s,
+                bool b => b ? "true" : "false",
+                int i => i.ToString(CultureInfo.InvariantCulture),
+                long l => l.ToString(CultureInfo.InvariantCulture),
+                double d => d.ToString("R", CultureInfo.InvariantCulture),
+                float f => f.ToString("R", CultureInfo.InvariantCulture),
+                decimal m => m.ToString(CultureInfo.InvariantCulture),
+                Guid g => g.ToString("D"),
+                IEnumerable<string> seq => "[" + string.Join(",", seq) + "]",
+                _ => Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty,
+            };
+        }
+
         public static string ComputeParentSignature(IEnumerable<(Guid? ArtifactId, string? Role)> resolvedInputs)
         {
             if (resolvedInputs == null)

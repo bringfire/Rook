@@ -52,8 +52,8 @@ namespace Rook.GhMedia.Components
         private bool _isFrozenByPin;
         protected readonly List<MediaToken?> FrozenTokens = new();
 
-        protected string? LastFailedSignature { get; private set; }
-        protected string? LastErrorMessage { get; private set; }
+        protected internal string? LastFailedSignature { get; private set; }
+        protected internal string? LastErrorMessage { get; private set; }
 
         protected MediaComponentBase(string name, string nickname, string description)
             : base(name, nickname, description, "Rook", "Media")
@@ -90,6 +90,8 @@ namespace Rook.GhMedia.Components
         public virtual bool IsPaidGenerationNode => false;
         public virtual IReadOnlyCollection<string> PendingOutputRecipeHashes => Array.Empty<string>();
         protected virtual IReadOnlyCollection<string>? ConsumedUpstreamRecipeHashes => null;
+        public virtual IReadOnlyCollection<string>? GetConsumedUpstreamRecipeHashes(IReadOnlySet<string>? requiredOutputKeys = null)
+            => ConsumedUpstreamRecipeHashes;
         public string? CaptureFailureSignature() => GetCurrentFailureSignature();
 
         public override void CreateAttributes()
@@ -520,7 +522,6 @@ namespace Rook.GhMedia.Components
                 }
                 finally
                 {
-                    CacheStore.ClearTransientAliases();
                     lock (_execLock)
                     {
                         _ownedCascadeHandle?.Dispose();
@@ -531,6 +532,14 @@ namespace Rook.GhMedia.Components
         }
 
         public virtual Func<CancellationToken, Task> CaptureExecutionSnapshot() => ExecuteNodeAsync;
+
+        public virtual NodeExecutionPlan CaptureScopedExecutionPlan(IReadOnlySet<string>? requiredOutputKeys)
+            => new(
+                CaptureExecutionSnapshot(),
+                Math.Max(0, PendingUncachedItemCount),
+                EstimatedPendingCostUsd is > 0m ? EstimatedPendingCostUsd.Value : 0m,
+                Math.Max(0, UnknownCostItemCount),
+                CaptureFailureSignature());
 
         public async Task ExecuteStepAsync(
             CascadeCancellationHandle? cascadeHandle,
@@ -761,6 +770,29 @@ namespace Rook.GhMedia.Components
             }
         }
 
+        protected void DispatchOnUiThreadOrInline(Action action)
+        {
+            if (action == null || _disposed) return;
+            try
+            {
+                if (OnPingDocument() != null)
+                {
+                    RhinoApp.InvokeOnUiThread(() =>
+                    {
+                        if (!_disposed && OnPingDocument() != null)
+                            action();
+                    });
+                    return;
+                }
+            }
+            catch
+            {
+            }
+
+            if (!_disposed)
+                action();
+        }
+
         private bool CancelActiveExecution(bool cancelRemote, bool cancelAllAttached = false)
         {
             CascadeCancellationHandle? owned;
@@ -863,7 +895,8 @@ namespace Rook.GhMedia.Components
             string materializedCacheKey,
             string expectedParentSig,
             bool allowLegacyUnparentedHit,
-            out CachedMediaEntry? entry)
+            out CachedMediaEntry? entry,
+            string? legacyV1RecipeHash = null)
         {
             if (CacheStore.TryGet(materializedCacheKey, out entry) && entry != null)
                 return true;
@@ -874,6 +907,25 @@ namespace Rook.GhMedia.Components
                     return true;
                 if (allowLegacyUnparentedHit && string.IsNullOrEmpty(entry.ParentSignature))
                     return true;
+            }
+
+            if (allowLegacyUnparentedHit
+                && !string.IsNullOrWhiteSpace(legacyV1RecipeHash)
+                && CacheStore.TryGet(legacyV1RecipeHash!, out var legacyEntry)
+                && legacyEntry != null
+                && string.IsNullOrEmpty(legacyEntry.ParentSignature)
+                && legacyEntry.Token.IsMaterialized)
+            {
+                var migratedToken = legacyEntry.Token with
+                {
+                    RecipeHash = plannedRecipeHash,
+                    ExpectedCacheKey = null,
+                };
+                CacheStore.Put(materializedCacheKey, migratedToken, expectedParentSig);
+                CacheStore.Put(plannedRecipeHash, migratedToken, expectedParentSig);
+                CacheStore.TryGet(materializedCacheKey, out entry);
+                entry ??= new CachedMediaEntry(materializedCacheKey, migratedToken, DateTimeOffset.UtcNow, expectedParentSig);
+                return true;
             }
 
             entry = null;

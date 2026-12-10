@@ -5,6 +5,13 @@ using System.Threading.Tasks;
 
 namespace Rook.GhMedia.Execution
 {
+    public sealed record NodeExecutionPlan(
+        Func<CancellationToken, Task> ExecuteSnapshotAsync,
+        int UncachedItems,
+        decimal EstimatedCostUsd,
+        int UnknownCostItems,
+        string? FailureSignature = null);
+
     public interface IRookExecutableNode
     {
         Guid NodeId { get; }
@@ -19,11 +26,20 @@ namespace Rook.GhMedia.Execution
         int UnknownCostItemCount => 0;
         bool IsPaidGenerationNode => false;
         IReadOnlyCollection<string> PendingOutputRecipeHashes => Array.Empty<string>();
+        IReadOnlyCollection<string>? GetConsumedUpstreamRecipeHashes(IReadOnlySet<string>? requiredOutputKeys = null) => null;
         string? CaptureFailureSignature() => null;
         IReadOnlyList<IRookExecutableNode> GetUpstreamDependencies();
         Task ExecuteNodeAsync(CancellationToken ct);
 
         Func<CancellationToken, Task> CaptureExecutionSnapshot() => ExecuteNodeAsync;
+
+        NodeExecutionPlan CaptureScopedExecutionPlan(IReadOnlySet<string>? requiredOutputKeys)
+            => new(
+                CaptureExecutionSnapshot(),
+                Math.Max(0, PendingUncachedItemCount),
+                EstimatedPendingCostUsd is > 0m ? EstimatedPendingCostUsd.Value : 0m,
+                Math.Max(0, UnknownCostItemCount),
+                CaptureFailureSignature());
 
         async Task ExecuteStepAsync(
             CascadeCancellationHandle? cascadeHandle,
@@ -187,12 +203,12 @@ namespace Rook.GhMedia.Execution
                     0);
             }
 
-            var ordered = new List<IRookExecutableNode>();
-            var steps = new List<CascadeStep>();
+            var postOrder = new List<IRookExecutableNode>();
+            var depsByNode = new Dictionary<Guid, IReadOnlyList<IRookExecutableNode>>();
             var visited = new HashSet<Guid>();
             var visiting = new HashSet<Guid>();
 
-            void Visit(IRookExecutableNode node)
+            void CollectDag(IRookExecutableNode node)
             {
                 if (visited.Contains(node.NodeId))
                     return;
@@ -209,32 +225,113 @@ namespace Rook.GhMedia.Execution
                 if (!visiting.Add(node.NodeId))
                     throw new InvalidOperationException($"Cycle detected in Rook media graph at '{node.DisplayName}'.");
 
-                foreach (var dep in node.GetUpstreamDependencies())
+                var rawDeps = node.GetUpstreamDependencies();
+                var validDeps = new List<IRookExecutableNode>(rawDeps.Count);
+                foreach (var dep in rawDeps)
                 {
                     if (dep != null)
-                        Visit(dep);
+                    {
+                        validDeps.Add(dep);
+                        CollectDag(dep);
+                    }
                 }
 
                 visiting.Remove(node.NodeId);
                 visited.Add(node.NodeId);
+                depsByNode[node.NodeId] = validDeps;
+                postOrder.Add(node);
+            }
 
-                if (node.HasStaleOrUncachedWork)
+            CollectDag(target);
+
+            // Propagate downstream output demand in reverse topological order (consumers before producers)
+            // so selecting a subset via List Item / Stream Filter scopes both execution and Batch Guard.
+            // null value means all pending outputs of that node are required.
+            var requiredKeysByNode = new Dictionary<Guid, HashSet<string>?>
+            {
+                [target.NodeId] = null
+            };
+
+            void RequireAll(Guid nodeId)
+                => requiredKeysByNode[nodeId] = null;
+
+            void RequireKeys(Guid nodeId, HashSet<string> keys)
+            {
+                if (keys.Count == 0)
+                    return;
+                if (!requiredKeysByNode.TryGetValue(nodeId, out var existing))
                 {
-                    var count = Math.Max(0, node.PendingUncachedItemCount);
-                    var cost = node.EstimatedPendingCostUsd is > 0m ? node.EstimatedPendingCostUsd.Value : 0m;
-                    var unknown = Math.Max(0, node.UnknownCostItemCount);
-                    ordered.Add(node);
-                    steps.Add(new CascadeStep(
-                        node,
-                        node.CaptureExecutionSnapshot(),
-                        count,
-                        cost,
-                        unknown,
-                        node.CaptureFailureSignature()));
+                    requiredKeysByNode[nodeId] = new HashSet<string>(keys, StringComparer.Ordinal);
+                }
+                else if (existing != null)
+                {
+                    existing.UnionWith(keys);
                 }
             }
 
-            Visit(target);
+            for (int i = postOrder.Count - 1; i >= 0; i--)
+            {
+                var node = postOrder[i];
+                if (!requiredKeysByNode.TryGetValue(node.NodeId, out var requiredOutputs))
+                    continue;
+
+                if (!depsByNode.TryGetValue(node.NodeId, out var deps) || deps.Count == 0)
+                    continue;
+
+                var consumedKeys = node.GetConsumedUpstreamRecipeHashes(requiredOutputs);
+                HashSet<string>? consumedSet = consumedKeys != null
+                    ? (consumedKeys as HashSet<string> ?? new HashSet<string>(consumedKeys, StringComparer.Ordinal))
+                    : null;
+
+                foreach (var dep in deps)
+                {
+                    if (dep.IsFrozen)
+                        continue;
+
+                    if (consumedSet == null)
+                    {
+                        RequireAll(dep.NodeId);
+                        continue;
+                    }
+
+                    if (consumedSet.Count == 0)
+                        continue;
+
+                    var matched = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (var outHash in dep.PendingOutputRecipeHashes)
+                    {
+                        if (consumedSet.Contains(outHash))
+                            matched.Add(outHash);
+                    }
+
+                    if (matched.Count > 0)
+                        RequireKeys(dep.NodeId, matched);
+                }
+            }
+
+            var ordered = new List<IRookExecutableNode>();
+            var steps = new List<CascadeStep>();
+
+            foreach (var node in postOrder)
+            {
+                if (!requiredKeysByNode.TryGetValue(node.NodeId, out var requiredOutputs))
+                    continue;
+                if (!node.HasStaleOrUncachedWork)
+                    continue;
+
+                var scopedPlan = node.CaptureScopedExecutionPlan(requiredOutputs);
+                if (scopedPlan.UncachedItems <= 0)
+                    continue;
+
+                ordered.Add(node);
+                steps.Add(new CascadeStep(
+                    node,
+                    scopedPlan.ExecuteSnapshotAsync,
+                    Math.Max(0, scopedPlan.UncachedItems),
+                    scopedPlan.EstimatedCostUsd > 0m ? scopedPlan.EstimatedCostUsd : 0m,
+                    Math.Max(0, scopedPlan.UnknownCostItems),
+                    scopedPlan.FailureSignature));
+            }
 
             int totalItems = 0;
             decimal totalCost = 0m;
@@ -307,6 +404,7 @@ namespace Rook.GhMedia.Execution
                     step.Node.AttachCascadeHandle(cascadeHandle);
             }
 
+            using var aliasScope = RecipeCacheStore.BeginTransientAliasScope();
             try
             {
                 foreach (var step in plan.Steps)
@@ -330,7 +428,6 @@ namespace Rook.GhMedia.Execution
                         step.Node.DetachCascadeHandle(cascadeHandle);
                 }
                 cascadeHandle?.SetActiveStep(null);
-                RecipeCacheStore.Shared.ClearTransientAliases();
             }
         }
     }

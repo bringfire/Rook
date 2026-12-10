@@ -29,6 +29,35 @@ namespace Rook.GhMedia.Execution
 
         public static RecipeCacheStore Shared => _shared.Value;
 
+        private sealed class TransientAliasScope
+        {
+            public readonly ConcurrentDictionary<(RecipeCacheStore Store, string Key), CachedMediaEntry> Entries = new();
+        }
+
+        private sealed class ScopePopper : IDisposable
+        {
+            private readonly TransientAliasScope _scope;
+            private readonly TransientAliasScope? _previous;
+            private int _disposed;
+
+            public ScopePopper(TransientAliasScope scope, TransientAliasScope? previous)
+            {
+                _scope = scope;
+                _previous = previous;
+            }
+
+            public void Dispose()
+            {
+                if (Interlocked.Exchange(ref _disposed, 1) != 0)
+                    return;
+                _scope.Entries.Clear();
+                if (ReferenceEquals(_activeAliasScope.Value, _scope))
+                    _activeAliasScope.Value = _previous;
+            }
+        }
+
+        private static readonly AsyncLocal<TransientAliasScope?> _activeAliasScope = new();
+
         private readonly string _filePath;
         private readonly string _mutexName;
         private readonly object _ioLock = new();
@@ -36,10 +65,18 @@ namespace Rook.GhMedia.Execution
             new(StringComparer.Ordinal);
         // Execution-only provisional aliases mapping planned keys (including |planned: ancestors) to freshly materialized
         // artifacts within an active cascade; never persisted or read during solve-time cache-hit checks.
-        private readonly ConcurrentDictionary<string, CachedMediaEntry> _transientAliases =
+        private readonly ConcurrentDictionary<string, CachedMediaEntry> _unscopedTransientAliases =
             new(StringComparer.Ordinal);
         private readonly ConcurrentDictionary<string, Lazy<Task>> _inFlight =
             new(StringComparer.Ordinal);
+
+        public static IDisposable BeginTransientAliasScope()
+        {
+            var prev = _activeAliasScope.Value;
+            var scope = new TransientAliasScope();
+            _activeAliasScope.Value = scope;
+            return new ScopePopper(scope, prev);
+        }
 
         public RecipeCacheStore(string? overrideFilePath = null)
         {
@@ -73,14 +110,27 @@ namespace Rook.GhMedia.Execution
             if (TryGet(recipeHash, out entry) && entry != null)
                 return true;
 
-            if (!string.IsNullOrWhiteSpace(recipeHash)
-                && _transientAliases.TryGetValue(recipeHash, out entry)
-                && entry != null)
+            if (!string.IsNullOrWhiteSpace(recipeHash))
             {
-                if (IsBackingMediaPresent(entry.Token))
-                    return true;
+                var scope = _activeAliasScope.Value;
+                if (scope != null
+                    && scope.Entries.TryGetValue((this, recipeHash), out entry)
+                    && entry != null)
+                {
+                    if (IsBackingMediaPresent(entry.Token))
+                        return true;
 
-                _transientAliases.TryRemove(recipeHash, out _);
+                    scope.Entries.TryRemove((this, recipeHash), out _);
+                }
+                else if (scope == null
+                    && _unscopedTransientAliases.TryGetValue(recipeHash, out entry)
+                    && entry != null)
+                {
+                    if (IsBackingMediaPresent(entry.Token))
+                        return true;
+
+                    _unscopedTransientAliases.TryRemove(recipeHash, out _);
+                }
             }
 
             entry = null;
@@ -95,15 +145,27 @@ namespace Rook.GhMedia.Execution
             var normalized = string.IsNullOrWhiteSpace(token.RecipeHash)
                 ? token with { RecipeHash = provisionalKey }
                 : token;
-            _transientAliases[provisionalKey] = new CachedMediaEntry(
+            var aliasEntry = new CachedMediaEntry(
                 provisionalKey,
                 normalized,
                 DateTimeOffset.UtcNow,
                 parentSignature);
+
+            var scope = _activeAliasScope.Value;
+            if (scope != null)
+                scope.Entries[(this, provisionalKey)] = aliasEntry;
+            else
+                _unscopedTransientAliases[provisionalKey] = aliasEntry;
         }
 
         public void ClearTransientAliases()
-            => _transientAliases.Clear();
+        {
+            var scope = _activeAliasScope.Value;
+            if (scope != null)
+                scope.Entries.Clear();
+            else
+                _unscopedTransientAliases.Clear();
+        }
 
         public bool TryGet(string recipeHash, bool verifyFilesExist, out CachedMediaEntry? entry)
         {

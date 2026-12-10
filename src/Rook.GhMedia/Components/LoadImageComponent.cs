@@ -321,6 +321,19 @@ namespace Rook.GhMedia.Components
             return ct => ExecuteSnapshotAsync(snapshot, ct);
         }
 
+        public override NodeExecutionPlan CaptureScopedExecutionPlan(IReadOnlySet<string>? requiredOutputKeys)
+        {
+            var selected = requiredOutputKeys == null
+                ? _pendingSpecs.ToList()
+                : _pendingSpecs.Where(s => requiredOutputKeys.Contains(s.RecipeHash)).ToList();
+            return new NodeExecutionPlan(
+                ct => ExecuteSnapshotAsync(selected, ct),
+                selected.Count,
+                0m,
+                0,
+                selected.Count > 0 ? string.Join("|", selected.Select(s => s.RecipeHash)) : null);
+        }
+
         public override Task ExecuteNodeAsync(CancellationToken ct)
             => CaptureExecutionSnapshot()(ct);
 

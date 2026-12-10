@@ -62,7 +62,8 @@ namespace Rook.GhMedia.Execution
 
         public Task ScheduleAsync(
             int slotIndex,
-            Func<CancellationToken, Func<bool>, Task> workAsync)
+            Func<CancellationToken, Func<bool>, Task> workAsync,
+            Action<Exception>? onError = null)
         {
             if (_disposed) return Task.CompletedTask;
 
@@ -84,6 +85,13 @@ namespace Rook.GhMedia.Execution
                 }
                 catch (OperationCanceledException)
                 {
+                }
+                catch (Exception ex)
+                {
+                    if (!_disposed && slot.IsCurrent(generation))
+                    {
+                        try { onError?.Invoke(ex); } catch { }
+                    }
                 }
                 finally
                 {

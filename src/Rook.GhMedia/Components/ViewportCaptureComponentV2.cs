@@ -262,7 +262,7 @@ namespace Rook.GhMedia.Components
                 _forceDirectRecapture = true;
                 HasStaleOrUncachedWork = true;
                 PendingUncachedItemCount = Math.Max(1, _allSpecs.Sum(s =>
-                    (s.NeedsImageCapture ? 1 : 0) + (s.NeedsDepthCapture ? 1 : 0) + s.ExtraPasses.Count(p => p.NeedsCapture)));
+                    1 + (s.IncludeDepth && s.DepthHash != null ? 1 : 0) + s.ExtraPasses.Count));
             }
         }
 
@@ -603,6 +603,9 @@ namespace Rook.GhMedia.Components
                 .ToArray();
 
         public override Func<CancellationToken, Task> CaptureExecutionSnapshot()
+            => CaptureScopedExecutionPlan(null).ExecuteSnapshotAsync;
+
+        public override NodeExecutionPlan CaptureScopedExecutionPlan(IReadOnlySet<string>? requiredOutputKeys)
         {
             var forceRecapture = _forceDirectRecapture;
             _forceDirectRecapture = false;
@@ -610,8 +613,49 @@ namespace Rook.GhMedia.Components
             var docSerial = _capturedDocSerial;
             var viewId = _capturedViewId;
             var rev = _captureRevision;
-            var snapshot = _allSpecs.ToList();
-            return ct => ExecuteSnapshotAsync(snapshot, docKey, docSerial, viewId, rev, forceRecapture, ct);
+
+            var selected = new List<PendingCaptureSpec>(_allSpecs.Count);
+            int totalItems = 0;
+
+            foreach (var spec in _allSpecs)
+            {
+                bool wantImg = (requiredOutputKeys == null || requiredOutputKeys.Contains(spec.ImageHash))
+                    && (forceRecapture || spec.NeedsImageCapture);
+                bool wantDepth = spec.IncludeDepth && spec.DepthHash != null
+                    && (requiredOutputKeys == null || requiredOutputKeys.Contains(spec.DepthHash))
+                    && (forceRecapture || spec.NeedsDepthCapture);
+                var selectedExtras = spec.ExtraPasses
+                    .Where(p => (requiredOutputKeys == null || requiredOutputKeys.Contains(p.RecipeHash))
+                        && (forceRecapture || p.NeedsCapture))
+                    .Select(p => p with { NeedsCapture = true })
+                    .ToList();
+
+                int specCount = (wantImg ? 1 : 0) + (wantDepth ? 1 : 0) + selectedExtras.Count;
+                if (specCount == 0)
+                    continue;
+
+                totalItems += specCount;
+                selected.Add(spec with
+                {
+                    IncludeDepth = wantDepth,
+                    NeedsImageCapture = wantImg,
+                    NeedsDepthCapture = wantDepth,
+                    ExtraPasses = selectedExtras,
+                });
+            }
+
+            if (totalItems == 0)
+                return new NodeExecutionPlan(_ => Task.CompletedTask, 0, 0m, 0, null);
+
+            var failureSig = string.Join("|", selected.Select(s =>
+                s.ImageHash + ":" + (s.DepthHash ?? string.Empty) + ":" + string.Join(",", s.ExtraPasses.Select(p => p.RecipeHash))));
+
+            return new NodeExecutionPlan(
+                ct => ExecuteSnapshotAsync(selected, docKey, docSerial, viewId, rev, forceRecapture, ct),
+                totalItems,
+                0m,
+                0,
+                failureSig);
         }
 
         public override Task ExecuteNodeAsync(CancellationToken ct)
@@ -645,37 +689,40 @@ namespace Rook.GhMedia.Components
                         ? ComputeCaptureRecipeHash("capture_viewport", docKey, viewKey, spec.ResolvedDisplayMode, spec.Width, spec.Height, revision)
                         : spec.ImageHash;
 
-                    await CacheStore.RunCoalescedAsync(imgHash, async () =>
+                    if (spec.NeedsImageCapture || forceRecapture)
                     {
-                        if (!forceRecapture && CacheStore.TryGet(imgHash, out _))
-                            return;
+                        await CacheStore.RunCoalescedAsync(imgHash, async () =>
+                        {
+                            if (!forceRecapture && CacheStore.TryGet(imgHash, out _))
+                                return;
 
-                        var viewportEnv = await MediaClient.CaptureViewportAsync(
-                            new ViewportCaptureRequestDto(
-                                spec.ViewName,
+                            var viewportEnv = await MediaClient.CaptureViewportAsync(
+                                new ViewportCaptureRequestDto(
+                                    spec.ViewName,
+                                    spec.ResolvedDisplayMode,
+                                    spec.Width,
+                                    spec.Height,
+                                    DocumentSerialNumber: docSerial,
+                                    ViewId: viewId,
+                                    Camera: camDto),
+                                ct).ConfigureAwait(false);
+
+                            ViewportCaptureV2Helpers.ValidateAndVerifyCaptureResponse(
+                                spec.ExpectedAppliedCameraHash,
                                 spec.ResolvedDisplayMode,
-                                spec.Width,
-                                spec.Height,
-                                DocumentSerialNumber: docSerial,
-                                ViewId: viewId,
-                                Camera: camDto),
-                            ct).ConfigureAwait(false);
+                                viewportEnv,
+                                requireCameraVerification: verifyCam,
+                                requireDisplayModeVerification: !string.IsNullOrWhiteSpace(spec.ResolvedDisplayMode));
 
-                        ViewportCaptureV2Helpers.ValidateAndVerifyCaptureResponse(
-                            spec.ExpectedAppliedCameraHash,
-                            spec.ResolvedDisplayMode,
-                            viewportEnv,
-                            requireCameraVerification: verifyCam,
-                            requireDisplayModeVerification: !string.IsNullOrWhiteSpace(spec.ResolvedDisplayMode));
-
-                        var imgToken = MediaToken.FromArtifactEnvelope(
-                            viewportEnv,
-                            MediaKind.Image,
-                            imgHash,
-                            primaryRole: "image",
-                            summary: $"Viewport {spec.Width}x{spec.Height}");
-                        CacheStore.Put(imgHash, imgToken);
-                    }).ConfigureAwait(false);
+                            var imgToken = MediaToken.FromArtifactEnvelope(
+                                viewportEnv,
+                                MediaKind.Image,
+                                imgHash,
+                                primaryRole: "image",
+                                summary: $"Viewport {spec.Width}x{spec.Height}");
+                            CacheStore.Put(imgHash, imgToken);
+                        }).ConfigureAwait(false);
+                    }
 
                     if (spec.IncludeDepth && spec.DepthHash != null)
                     {
@@ -697,7 +744,7 @@ namespace Rook.GhMedia.Components
                                     DocumentSerialNumber: docSerial,
                                     ViewId: viewId,
                                     Camera: camDto,
-                                    RequireZBuffer: verifyCam),
+                                    RequireZBuffer: true),
                                 ct).ConfigureAwait(false);
 
                             ViewportCaptureV2Helpers.ValidateAndVerifyCaptureResponse(
@@ -706,7 +753,7 @@ namespace Rook.GhMedia.Components
                                 depthEnv,
                                 requireCameraVerification: verifyCam,
                                 requireDisplayModeVerification: false,
-                                requireZBufferMetricSource: verifyCam);
+                                requireZBufferMetricSource: true);
 
                             var depthToken = MediaToken.FromArtifactEnvelope(
                                 depthEnv,

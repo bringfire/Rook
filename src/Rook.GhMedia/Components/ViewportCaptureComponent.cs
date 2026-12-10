@@ -326,14 +326,35 @@ namespace Rook.GhMedia.Components
                 .ToArray();
 
         public override Func<CancellationToken, Task> CaptureExecutionSnapshot()
+            => CaptureScopedExecutionPlan(null).ExecuteSnapshotAsync;
+
+        public override NodeExecutionPlan CaptureScopedExecutionPlan(IReadOnlySet<string>? requiredOutputKeys)
         {
             var forceRecapture = _forceDirectRecapture;
             _forceDirectRecapture = false;
             var docKey = GetDocumentScopeKey();
             var docSerial = _capturedDocSerial;
             var rev = _captureRevision;
-            var snapshot = _allSpecs.ToList();
-            return ct => ExecuteSnapshotAsync(snapshot, docKey, docSerial, rev, forceRecapture, ct);
+            var selected = requiredOutputKeys == null
+                ? _allSpecs.ToList()
+                : _allSpecs.Where(s =>
+                    requiredOutputKeys.Contains(s.ImageHash)
+                    || (s.IncludeDepth && s.DepthHash != null && requiredOutputKeys.Contains(s.DepthHash))).ToList();
+            int count = selected.Sum(s =>
+            {
+                bool wantImg = (requiredOutputKeys == null || requiredOutputKeys.Contains(s.ImageHash))
+                    && (forceRecapture || s.NeedsImageCapture);
+                bool wantDepth = s.IncludeDepth && s.DepthHash != null
+                    && (requiredOutputKeys == null || requiredOutputKeys.Contains(s.DepthHash))
+                    && (forceRecapture || s.NeedsDepthCapture);
+                return (wantImg ? 1 : 0) + (wantDepth ? 1 : 0);
+            });
+            return new NodeExecutionPlan(
+                ct => ExecuteSnapshotAsync(selected, docKey, docSerial, rev, forceRecapture, ct),
+                count,
+                0m,
+                0,
+                selected.Count > 0 ? string.Join("|", selected.Select(s => s.ImageHash + ":" + (s.DepthHash ?? ""))) : null);
         }
 
         public override Task ExecuteNodeAsync(CancellationToken ct)

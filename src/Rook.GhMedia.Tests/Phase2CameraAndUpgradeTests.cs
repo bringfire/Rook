@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using GH_IO.Serialization;
 using Grasshopper.Kernel;
 using Grasshopper.Kernel.Data;
@@ -677,6 +680,241 @@ namespace Rook.GhMedia.Tests
             {
                 try { if (System.IO.File.Exists(tempCacheFile)) System.IO.File.Delete(tempCacheFile); } catch { }
             }
+        }
+
+        [Theory]
+        [InlineData(CameraProjection.Perspective)]
+        [InlineData(CameraProjection.TwoPoint)]
+        public void CameraToken_Create_NearPlaneChangesPreserveCamV2Hash(CameraProjection projection)
+        {
+            double near1 = 0.01;
+            double near2 = 0.012345684;
+            double rightOverNear = 0.24;
+            double bottomOverNear = projection == CameraProjection.TwoPoint ? -0.10 : -0.135;
+            double topOverNear = projection == CameraProjection.TwoPoint ? 0.17 : 0.135;
+
+            var loc = new Vec3(0.0, 123456.789, 2.4e-5);
+            var dir = new Vec3(0.0, 1.0, projection == CameraProjection.TwoPoint ? 0.0 : -0.25);
+            var up = projection == CameraProjection.TwoPoint ? new Vec3(0.0, 0.0, 1.0) : new Vec3(0.0, 0.25, 1.0);
+
+            var tok1 = CameraToken.Create(
+                projection,
+                loc,
+                dir,
+                up,
+                -rightOverNear * near1,
+                rightOverNear * near1,
+                bottomOverNear * near1,
+                topOverNear * near1,
+                near1,
+                500.0,
+                100.0,
+                35.0);
+
+            var tok2 = CameraToken.Create(
+                projection,
+                loc,
+                dir,
+                up,
+                -rightOverNear * near2,
+                rightOverNear * near2,
+                bottomOverNear * near2,
+                topOverNear * near2,
+                near2,
+                800.0,
+                100.0,
+                35.0);
+
+            Assert.Equal(tok1.Hash, tok2.Hash);
+        }
+
+        [Fact]
+        public void CameraMath_LiveDrive_GeographicCoordinatesRejectOutOfToleranceLocationMove()
+        {
+            var curLoc = new Vec3(5_000_000.0, 0.0, 0.0);
+            var curDir = new Vec3(0.0, 1.0, 0.0);
+            var curUp = new Vec3(0.0, 0.0, 1.0);
+
+            var movedToken = CameraToken.Create(
+                CameraProjection.Perspective,
+                new Vec3(5_000_004.0, 0.0, 0.0),
+                curDir,
+                curUp,
+                -0.1, 0.1, -0.1, 0.1, 0.1, 100.0,
+                10.0, 35.0);
+
+            Assert.False(CameraMath.IsLiveDriveCompatibleWithLocks(
+                movedToken,
+                lockedProjection: false,
+                locLocked: true, curLoc,
+                dirLocked: false, curDir,
+                upLocked: false, curUp,
+                lrSymLocked: false,
+                tbSymLocked: false,
+                out var reason));
+            Assert.Contains("location", reason!, StringComparison.OrdinalIgnoreCase);
+
+            // 7-sig-fig quantized value at the same coordinate (~2.0 max rounding on 5e6 -> wait 5_000_000 is exact!)
+            var sameToken = CameraToken.Create(
+                CameraProjection.Perspective,
+                new Vec3(5_000_000.0, 0.0, 0.0),
+                curDir,
+                curUp,
+                -0.1, 0.1, -0.1, 0.1, 0.1, 100.0,
+                10.0, 35.0);
+
+            Assert.True(CameraMath.IsLiveDriveCompatibleWithLocks(
+                sameToken,
+                lockedProjection: false,
+                locLocked: true, curLoc,
+                dirLocked: false, curDir,
+                upLocked: false, curUp,
+                lrSymLocked: false,
+                tbSymLocked: false,
+                out _));
+        }
+
+        [Fact]
+        public async Task ViewportCaptureV2_ForcedRecapture_CountsAllCachedSlotsInBatchGuard()
+        {
+            var cachePath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"rook_v2_batch_{Guid.NewGuid():N}.json");
+            var dummyPng = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"rook_v2_img_{Guid.NewGuid():N}.png");
+            try
+            {
+                System.IO.File.WriteAllBytes(dummyPng, new byte[] { 137, 80, 78, 71 });
+                var store = new RecipeCacheStore(cachePath);
+                var comp = new ViewportCaptureComponentV2
+                {
+                    TestCacheStoreOverride = store,
+                    TestUiDispatcherOverride = a => a(),
+                };
+                comp.CreateAttributes();
+
+                var viewNames = Enumerable.Range(0, 21).Select(i => $"SmokeView_{i}").ToList();
+
+                // Populate cache for all 21 slots at initial revision (1L).
+                foreach (var viewName in viewNames)
+                {
+                    var viewKey = ViewportCaptureComponentV2.BuildViewScopeKey(null, null, viewName, null);
+                    var imgHash = comp.ComputeCaptureRecipeHash("capture_viewport", "no-doc", viewKey, null, 256, 256, 1L);
+                    store.Put(imgHash, new MediaToken(MediaKind.Image, imgHash, ArtifactId: Guid.NewGuid(), Role: "image", FilePath: dummyPng));
+                }
+
+                var iters = viewNames.Select((viewName, idx) => (IGH_DataAccess)new FakeDataAccess(idx, new Dictionary<int, object?>
+                {
+                    [0] = viewName,
+                    [2] = 256,
+                    [3] = 256,
+                    [4] = false,
+                    [5] = false,
+                    [6] = false,
+                })).ToList();
+
+                comp.RunTestSolvePass(iters);
+                Assert.False(comp.HasStaleOrUncachedWork);
+
+                // Trigger forced recapture (OnDirectRunRequested) on all 21 cached slots.
+                var onDirect = typeof(ViewportCaptureComponentV2).GetMethod(
+                    "OnDirectRunRequested",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+                onDirect.Invoke(comp, null);
+
+                var plan = UpstreamCascadePlanner.BuildPlan(comp);
+                Assert.Equal(21, plan.TotalUncachedItems);
+                Assert.True(plan.RequiresBatchConfirmation());
+                await Assert.ThrowsAsync<OperationCanceledException>(() =>
+                    UpstreamCascadePlanner.ExecutePlanAsync(plan, confirmBatch: _ => false));
+            }
+            finally
+            {
+                try { System.IO.File.Delete(cachePath); } catch { }
+                try { System.IO.File.Delete(dummyPng); } catch { }
+            }
+        }
+
+        [Fact]
+        public async Task ViewportCaptureV2_CameralessDepth_RequiresMetricZBufferAndRejectsArcticFallback()
+        {
+            var cachePath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"rook_v2_zbuf_{Guid.NewGuid():N}.json");
+            var dummyPng = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"rook_v2_zimg_{Guid.NewGuid():N}.png");
+            try
+            {
+                System.IO.File.WriteAllBytes(dummyPng, new byte[] { 137, 80, 78, 71 });
+                var store = new RecipeCacheStore(cachePath);
+                var client = new DepthArcticFallbackStubClient(dummyPng);
+                var comp = new ViewportCaptureComponentV2
+                {
+                    TestCacheStoreOverride = store,
+                    TestMediaClientOverride = client,
+                    TestUiDispatcherOverride = a => a(),
+                };
+                comp.CreateAttributes();
+
+                var da = new FakeDataAccess(0, new Dictionary<int, object?>
+                {
+                    [2] = 256,
+                    [3] = 256,
+                    [4] = true, // IncludeDepth
+                    [5] = false,
+                    [6] = false,
+                });
+                comp.RunTestSolvePass(new[] { da });
+
+                var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                    comp.ExecuteNodeAsync(CancellationToken.None));
+                Assert.True(client.LastRequireZBuffer);
+                Assert.Contains("zbuffer_metric", ex.Message, StringComparison.OrdinalIgnoreCase);
+            }
+            finally
+            {
+                try { System.IO.File.Delete(cachePath); } catch { }
+                try { System.IO.File.Delete(dummyPng); } catch { }
+            }
+        }
+
+        private sealed class DepthArcticFallbackStubClient : Client.IRookMediaClient
+        {
+            private readonly string _pngPath;
+            public bool LastRequireZBuffer { get; private set; }
+
+            public DepthArcticFallbackStubClient(string pngPath) => _pngPath = pngPath;
+
+            public Task<Client.ArtifactEnvelopeDto> CaptureViewportAsync(Client.ViewportCaptureRequestDto request, CancellationToken ct = default)
+                => Task.FromResult(new Client.ArtifactEnvelopeDto(
+                    Guid.NewGuid(),
+                    "viewport_capture",
+                    _pngPath,
+                    new Dictionary<string, string>(StringComparer.Ordinal) { ["image"] = _pngPath },
+                    Array.Empty<Guid>(),
+                    new Dictionary<string, string?>()));
+
+            public Task<Client.ArtifactEnvelopeDto> CaptureDepthAsync(Client.DepthCaptureRequestDto request, CancellationToken ct = default)
+            {
+                LastRequireZBuffer = request.RequireZBuffer;
+                return Task.FromResult(new Client.ArtifactEnvelopeDto(
+                    Guid.NewGuid(),
+                    "depth_map",
+                    _pngPath,
+                    new Dictionary<string, string>(StringComparer.Ordinal) { ["image"] = _pngPath },
+                    Array.Empty<Guid>(),
+                    new Dictionary<string, string?> { ["depth_source"] = "arctic_fallback" }));
+            }
+
+            public Task<Client.ArtifactEnvelopeDto> ImportImageArtifactAsync(byte[] imageBytes, string kind = "mask", string role = "image", IReadOnlyList<Guid>? parentIds = null, IReadOnlyDictionary<string, object?>? metadata = null, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<Client.ArtifactEnvelopeDto> ImportImageFromPathAsync(string filePath, string kind = "imported_image", IReadOnlyDictionary<string, object?>? metadata = null, string? expectedSha256 = null, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<Client.ArtifactEnvelopeDto> GetArtifactAsync(Guid artifactId, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<IReadOnlyList<string>> ListImageModelsAsync(CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<Client.MediaEstimateDto> EstimateImageAsync(Client.ImageEstimateRequestDto request, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<Client.JobSubmitDto> StartImageJobAsync(Client.ImageJobStartRequestDto request, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<Client.JobStatusDto> GetImageJobStatusAsync(Guid jobId, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<Client.JobResultDto> GetImageJobResultAsync(Guid jobId, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task CancelImageJobAsync(Guid jobId, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<IReadOnlyList<string>> ListVideoModelsAsync(CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<Client.MediaEstimateDto> EstimateVideoAsync(Client.VideoEstimateRequestDto request, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<Client.JobSubmitDto> StartVideoJobAsync(Client.VideoJobStartRequestDto request, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<Client.JobStatusDto> GetVideoJobStatusAsync(Guid jobId, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<Client.JobResultDto> GetVideoJobResultAsync(Guid jobId, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task CancelVideoJobAsync(Guid jobId, CancellationToken ct = default) => throw new NotImplementedException();
         }
 
         private sealed class FakeUpgradeDocumentAdapter : IUpgradeDocumentAdapter

@@ -796,6 +796,21 @@ CRhinoViewport* FindPreferredModelHostViewport(CRhinoDoc* pDoc, const CRhinoDeta
         : nullptr;
 }
 
+ON_UUID ResolveVisibilityViewportId(const CRhinoViewport* pSourceVp, const CRhinoViewport* pHostVp)
+{
+    if (pSourceVp && ON_UuidIsNotNil(pSourceVp->ViewportId()))
+        return pSourceVp->ViewportId();
+    if (pHostVp && ON_UuidIsNotNil(pHostVp->ViewportId()))
+        return pHostVp->ViewportId();
+    return ON_nil_uuid;
+}
+
+void PreserveSourceVisibilityContext(CRhinoViewport& captureViewport, ON_UUID sourceViewportId)
+{
+    if (ON_UuidIsNotNil(sourceViewportId))
+        captureViewport.m_v.m_vp.ChangeViewportId(sourceViewportId);
+}
+
 bool ResolveDetachedHostContext(
     CRhinoDoc* pDoc,
     const std::string& viewIdStr,
@@ -1056,6 +1071,9 @@ bool TryPopulateNativeZBufferDepth(
             if (!captureViewport.ParentView())
                 return nlohmann::json{ { "__error", "Depth host viewport has no attached Rhino parent view." } };
 
+            const ON_UUID visibilityViewportId = ResolveVisibilityViewportId(pSourceVp, pHostVp);
+            PreserveSourceVisibilityContext(captureViewport, visibilityViewportId);
+
             captureViewport.m_v.m_bLockedProjection = false;
             captureViewport.m_v.m_vp.UnlockCamera();
             captureViewport.m_v.m_vp.UnlockFrustumSymmetry();
@@ -1067,6 +1085,7 @@ bool TryPopulateNativeZBufferDepth(
                 ~ScopedDetachedPipeline()
                 {
                     vp.AttachPipeline(nullptr);
+                    vp.m_v.m_vp.ChangeViewportId(ON_nil_uuid);
                 }
             };
 
@@ -1094,17 +1113,25 @@ bool TryPopulateNativeZBufferDepth(
                     if (!ApplyCameraSpecAndClipToViewport(pDoc, camVp, cameraSpec, targetW, targetH, clipNear, clipFar, camErr))
                         return nlohmann::json{ { "__error", camErr } };
 
+                    if (ON_UuidIsNotNil(visibilityViewportId))
+                        camVp.ChangeViewportId(visibilityViewportId);
+
                     expectedCamHash = ComputeAppliedCameraHash(camVp);
                     captureViewport.SetScreenSize(targetW, targetH, false);
                     if (!captureViewport.SetVP(camVp, FALSE, FALSE))
                         return nlohmann::json{ { "__error", "Failed applying detached camera viewport." } };
+                    PreserveSourceVisibilityContext(captureViewport, visibilityViewportId);
                     resolvedViewName = "camera_override";
                 }
                 else
                 {
                     if (pSourceVp && pSourceVp != pHostVp)
                     {
-                        captureViewport.SetVP(pSourceVp->VP(), FALSE, FALSE);
+                        ON_Viewport srcVpCopy = pSourceVp->VP();
+                        if (ON_UuidIsNotNil(visibilityViewportId))
+                            srcVpCopy.ChangeViewportId(visibilityViewportId);
+                        captureViewport.SetVP(srcVpCopy, FALSE, FALSE);
+                        PreserveSourceVisibilityContext(captureViewport, visibilityViewportId);
                         if (!WideToUtf8(pSourceVp->Name()).empty())
                             resolvedViewName = WideToUtf8(pSourceVp->Name());
                     }
@@ -1117,6 +1144,7 @@ bool TryPopulateNativeZBufferDepth(
                         if (TryApplyViewForDepth(pDoc, scratchVp, viewName, candidateName)
                             && captureViewport.SetVP(scratchVp.VP(), true, false))
                         {
+                            PreserveSourceVisibilityContext(captureViewport, visibilityViewportId);
                             resolvedViewName = candidateName;
                         }
                     }
@@ -1129,6 +1157,7 @@ bool TryPopulateNativeZBufferDepth(
                         aspectVp.SetFrustumAspect(static_cast<double>(targetW) / static_cast<double>(targetH));
                         captureViewport.SetVP(aspectVp, false, false);
                     }
+                    PreserveSourceVisibilityContext(captureViewport, visibilityViewportId);
                 }
 
                 CRhinoZBuffer zbuffer(captureViewport);
@@ -1716,6 +1745,10 @@ extern "C" __declspec(dllexport) int RookNative_CaptureDetachedRgb(
     if (!Rook::Handlers::ApplyCameraSpecAndClipToViewport(pDoc, camVp, spec, width, height, clipNear, clipFar, camErr))
         return 0;
 
+    const ON_UUID visibilityViewportId = Rook::Handlers::ResolveVisibilityViewportId(pSourceVp, pHostVp);
+    if (ON_UuidIsNotNil(visibilityViewportId))
+        camVp.ChangeViewportId(visibilityViewportId);
+
     const std::string expectedHash = Rook::Handlers::ComputeAppliedCameraHash(camVp);
     if (expectedHash.empty())
         return 0;
@@ -1724,6 +1757,7 @@ extern "C" __declspec(dllexport) int RookNative_CaptureDetachedRgb(
     captureViewport.CopyFrom(*pHostVp, false, true);
     if (!captureViewport.ParentView())
         return -1;
+    Rook::Handlers::PreserveSourceVisibilityContext(captureViewport, visibilityViewportId);
 
     captureViewport.m_v.m_bLockedProjection = false;
     captureViewport.m_v.m_vp.UnlockCamera();
@@ -1755,6 +1789,7 @@ extern "C" __declspec(dllexport) int RookNative_CaptureDetachedRgb(
         ~ScopedDetachedRgbPipeline()
         {
             vp.AttachPipeline(nullptr);
+            vp.m_v.m_vp.ChangeViewportId(ON_nil_uuid);
         }
     };
 
@@ -1770,6 +1805,7 @@ extern "C" __declspec(dllexport) int RookNative_CaptureDetachedRgb(
         captureViewport.SetScreenSize(width, height, false);
         if (!captureViewport.SetVP(camVp, FALSE, FALSE))
             return 0;
+        Rook::Handlers::PreserveSourceVisibilityContext(captureViewport, visibilityViewportId);
 
         CRhinoDib dib;
         if (!dib.CreateDib(width, height, 24, true))

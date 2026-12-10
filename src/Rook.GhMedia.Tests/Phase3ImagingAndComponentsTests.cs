@@ -1146,6 +1146,8 @@ namespace Rook.GhMedia.Tests
             private readonly Dictionary<Guid, string> _generatedPaths = new();
             public Guid? LastImageInputId { get; private set; }
             public Guid? LastVideoStartId { get; private set; }
+            public List<string> StartedImagePrompts { get; } = new();
+            public List<string> StartedVideoPrompts { get; } = new();
 
             public RecordingGenerativeClient(string outDir, Dictionary<Guid, string> initialArtifacts)
             {
@@ -1188,6 +1190,7 @@ namespace Rook.GhMedia.Tests
 
             public Task<JobSubmitDto> StartImageJobAsync(ImageJobStartRequestDto request, CancellationToken ct = default)
             {
+                StartedImagePrompts.Add(request.Prompt);
                 LastImageInputId = request.InputImage?.ArtifactId;
                 var artId = Guid.NewGuid();
                 var path = Path.Combine(_outDir, $"{artId:N}.png");
@@ -1207,6 +1210,7 @@ namespace Rook.GhMedia.Tests
 
             public Task<JobSubmitDto> StartVideoJobAsync(VideoJobStartRequestDto request, CancellationToken ct = default)
             {
+                StartedVideoPrompts.Add(request.Prompt ?? string.Empty);
                 LastVideoStartId = request.StartFrame?.ArtifactId;
                 var artId = Guid.NewGuid();
                 var path = Path.Combine(_outDir, $"{artId:N}.png");
@@ -1499,6 +1503,346 @@ namespace Rook.GhMedia.Tests
         {
             using var bmp = MakeSolidBitmap(w, h, c);
             bmp.Save(path, ImageFormat.Png);
+        }
+
+        [Fact]
+        public async Task ImageGenerate_FourPrompts_DownstreamSelectingOne_ExecutesAndCountsOnlyOne()
+        {
+            var cache = new RecipeCacheStore(Path.Combine(_tempDir, "demand-cache.json"));
+            var outDir = Path.Combine(_tempDir, "demand-out");
+            Directory.CreateDirectory(outDir);
+            var client = new RecordingGenerativeClient(outDir, new Dictionary<Guid, string>());
+
+            var imgGen = new ImageGenerateComponent
+            {
+                TestCacheStoreOverride = cache,
+                TestMediaClientOverride = client,
+                TestUiDispatcherOverride = a => a(),
+            };
+            var listItem = new Grasshopper.Kernel.Parameters.Param_GenericObject();
+            var sheet = new ContactSheetComponent
+            {
+                TestCacheStoreOverride = cache,
+                TestMediaClientOverride = client,
+                TestUiDispatcherOverride = a => a(),
+            };
+            imgGen.CreateAttributes();
+            listItem.CreateAttributes();
+            sheet.CreateAttributes();
+
+            listItem.AddSource(imgGen.Params.Output[0]);
+            sheet.Params.Input[0].AddSource(listItem);
+
+            var imgDas = Enumerable.Range(0, 4).Select(i => (IGH_DataAccess)new ListDataAccess(new Dictionary<int, object?>
+            {
+                [0] = $"prompt-{i}",
+                [1] = "auto",
+                [7] = false,
+                [8] = false,
+            })).ToList();
+            imgGen.RunTestSolvePass(imgDas);
+
+            var selectedToken = Assert.IsType<ImageTokenGoo>(((ListDataAccess)imgDas[0]).Outputs[0]).Value!;
+            sheet.RunTestSolvePass(new[]
+            {
+                new ListDataAccess(new Dictionary<int, object?>
+                {
+                    [0] = new[] { new ImageTokenGoo(selectedToken) },
+                    [1] = 1,
+                    [3] = 4,
+                    [4] = 64,
+                    [5] = false,
+                    [6] = false,
+                })
+            });
+
+            var plan = UpstreamCascadePlanner.BuildPlan(sheet);
+            Assert.Equal(1, plan.TotalPaidUncachedItems);
+            Assert.Equal(2, plan.TotalUncachedItems);
+            Assert.False(plan.RequiresBatchConfirmation());
+
+            await UpstreamCascadePlanner.ExecutePlanAsync(plan, confirmBatch: _ => false);
+            var ranPrompt = Assert.Single(client.StartedImagePrompts);
+            Assert.Equal("prompt-0", ranPrompt);
+        }
+
+        [Fact]
+        public async Task LegacyOriginMainPromptOnlyCacheEntry_HitsAndMigratesForImageAndVideo()
+        {
+            var imgPath = Path.Combine(_tempDir, "legacy_img.png");
+            var vidPosterPath = Path.Combine(_tempDir, "legacy_poster.png");
+            CreateSolidPng(imgPath, 8, 8, Color.Gold);
+            CreateSolidPng(vidPosterPath, 8, 8, Color.Teal);
+
+            var cache = new RecipeCacheStore(Path.Combine(_tempDir, "legacy-cache.json"));
+            var outDir = Path.Combine(_tempDir, "legacy-out");
+            Directory.CreateDirectory(outDir);
+            var client = new RecordingGenerativeClient(outDir, new Dictionary<Guid, string>());
+
+            // Independently construct literal origin/main format string (NOT calling ComputeLegacyV1).
+            static string Sha256Hex(string raw)
+                => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(raw))).ToLowerInvariant();
+
+            string imgLegacyRaw = "op=image_generate\naspect_ratio=<null>\nmodel=fal-ai/flux-2\nprompt=legacy brutalist courtyard\nresolution=<null>\nseed=<null>\n";
+            string imgLegacyHash = Sha256Hex(imgLegacyRaw);
+            var imgLegacyId = Guid.NewGuid();
+            cache.Put(imgLegacyHash, new MediaToken(MediaKind.Image, imgLegacyHash, ArtifactId: imgLegacyId, Role: "image", FilePath: imgPath));
+
+            var imgGen = new ImageGenerateComponent
+            {
+                TestCacheStoreOverride = cache,
+                TestMediaClientOverride = client,
+                TestUiDispatcherOverride = a => a(),
+            };
+            imgGen.CreateAttributes();
+            var daImg = new ListDataAccess(new Dictionary<int, object?>
+            {
+                [0] = "legacy brutalist courtyard",
+                [1] = "auto",
+                [7] = false,
+                [8] = false,
+            });
+            imgGen.RunTestSolvePass(new[] { daImg });
+            var outImg = Assert.IsType<ImageTokenGoo>(daImg.Outputs[0]).Value!;
+            Assert.Equal(imgLegacyId, outImg.ArtifactId);
+            Assert.False(imgGen.HasStaleOrUncachedWork);
+            await imgGen.ExecuteNodeAsync(CancellationToken.None);
+            Assert.Empty(client.StartedImagePrompts);
+
+            string vidLegacyRaw = "op=video_generate\naspect_ratio=16:9\nduration=4\nmode=t2v\nmodel=fal-ai/veo3.1/fast\nprompt=legacy drone orbit\nresolution=720p\n";
+            string vidLegacyHash = Sha256Hex(vidLegacyRaw);
+            var vidLegacyId = Guid.NewGuid();
+            cache.Put(vidLegacyHash, new MediaToken(MediaKind.Video, vidLegacyHash, ArtifactId: vidLegacyId, Role: "video", FilePath: vidPosterPath, PreviewImagePath: vidPosterPath));
+
+            var vidGen = new VideoGenerateComponent
+            {
+                TestCacheStoreOverride = cache,
+                TestMediaClientOverride = client,
+                TestUiDispatcherOverride = a => a(),
+            };
+            vidGen.CreateAttributes();
+            var daVid = new ListDataAccess(new Dictionary<int, object?>
+            {
+                [0] = "legacy drone orbit",
+                [1] = "fal-ai/veo3.1/fast",
+                [5] = 4,
+                [6] = "16:9",
+                [7] = "720p",
+                [8] = false,
+                [9] = false,
+            });
+            vidGen.RunTestSolvePass(new[] { daVid });
+            var outVid = Assert.IsType<VideoTokenGoo>(daVid.Outputs[0]).Value!;
+            Assert.Equal(vidLegacyId, outVid.ArtifactId);
+            Assert.False(vidGen.HasStaleOrUncachedWork);
+            await vidGen.ExecuteNodeAsync(CancellationToken.None);
+            Assert.Empty(client.StartedVideoPrompts);
+        }
+
+        [Fact]
+        public void Composite_SplitAB_DropsMaskBeforeDependencyCollectionRecipeAndDecode()
+        {
+            var basePath = Path.Combine(_tempDir, "split_base.png");
+            var ovPath = Path.Combine(_tempDir, "split_ov.png");
+            CreateSolidPng(basePath, 8, 8, Color.Red);
+            CreateSolidPng(ovPath, 8, 8, Color.Blue);
+
+            var baseId = Guid.NewGuid();
+            var ovId = Guid.NewGuid();
+            var cache = new RecipeCacheStore(Path.Combine(_tempDir, "split-cache.json"));
+            var client = new RecordingImportClient(
+                Path.Combine(_tempDir, "split-out"),
+                new Dictionary<Guid, string> { [baseId] = basePath, [ovId] = ovPath });
+
+            var paidMaskProducer = new ImageGenerateComponent
+            {
+                TestCacheStoreOverride = cache,
+                TestMediaClientOverride = client,
+                TestUiDispatcherOverride = a => a(),
+            };
+            var compWithMask = new CompositeComponent { TestCacheStoreOverride = cache, TestMediaClientOverride = client, TestUiDispatcherOverride = a => a() };
+            var compNoMask = new CompositeComponent { TestCacheStoreOverride = cache, TestMediaClientOverride = client, TestUiDispatcherOverride = a => a() };
+            paidMaskProducer.CreateAttributes();
+            compWithMask.CreateAttributes();
+            compNoMask.CreateAttributes();
+
+            compWithMask.Params.Input[2].AddSource(paidMaskProducer.Params.Output[0]);
+
+            var daPaid = new ListDataAccess(new Dictionary<int, object?> { [0] = "paid mask prompt", [1] = "auto", [7] = false, [8] = false });
+            paidMaskProducer.RunTestSolvePass(new[] { daPaid });
+            var plannedMask = Assert.IsType<ImageTokenGoo>(daPaid.Outputs[0]).Value!;
+
+            var tokBase = new MediaToken(MediaKind.Image, "split-base", ArtifactId: baseId, Role: "image", FilePath: basePath);
+            var tokOv = new MediaToken(MediaKind.Image, "split-ov", ArtifactId: ovId, Role: "image", FilePath: ovPath);
+
+            var daWithMask = new ListDataAccess(new Dictionary<int, object?>
+            {
+                [0] = new ImageTokenGoo(tokBase),
+                [1] = new ImageTokenGoo(tokOv),
+                [2] = new ImageTokenGoo(plannedMask),
+                [3] = "SplitAB",
+                [4] = 0.5,
+                [5] = "Cover",
+                [6] = false,
+                [7] = false,
+            });
+            var daNoMask = new ListDataAccess(new Dictionary<int, object?>
+            {
+                [0] = new ImageTokenGoo(tokBase),
+                [1] = new ImageTokenGoo(tokOv),
+                [3] = "SplitAB",
+                [4] = 0.5,
+                [5] = "Cover",
+                [6] = false,
+                [7] = false,
+            });
+
+            compWithMask.RunTestSolvePass(new[] { daWithMask });
+            compNoMask.RunTestSolvePass(new[] { daNoMask });
+
+            var tokOutWith = Assert.IsType<ImageTokenGoo>(daWithMask.Outputs[0]).Value!;
+            var tokOutNo = Assert.IsType<ImageTokenGoo>(daNoMask.Outputs[0]).Value!;
+            Assert.Equal(tokOutNo.RecipeHash, tokOutWith.RecipeHash);
+
+            var plan = UpstreamCascadePlanner.BuildPlan(compWithMask);
+            Assert.DoesNotContain(paidMaskProducer, plan.ExecutionOrder);
+            Assert.Single(plan.ExecutionOrder);
+            Assert.Equal(0, plan.TotalPaidUncachedItems);
+        }
+
+        [Fact]
+        public void GeometricMaskV2_RasterCache_IsBoundedAndClearedOnRemoval()
+        {
+            var mask = new GeometricMaskComponentV2
+            {
+                TestUiDispatcherOverride = a => a(),
+            };
+            mask.CreateAttributes();
+
+            for (int i = 0; i < 24; i++)
+                mask.PutBoundedRaster($"mask-hash-{i}", new byte[] { (byte)i });
+
+            Assert.True(mask.InMemoryRasterCacheCount <= 16);
+
+            mask.PruneRasterCacheToPending(new HashSet<string>(new[] { "mask-hash-23" }, StringComparer.Ordinal));
+            Assert.Equal(1, mask.InMemoryRasterCacheCount);
+
+            mask.ClearRasterCache();
+            Assert.Equal(0, mask.InMemoryRasterCacheCount);
+        }
+
+        [Fact]
+        public async Task Composite_OversizedBase_RejectsBeforeDecodingOverlayOrMask()
+        {
+            var hugeBasePath = Path.Combine(_tempDir, "huge_base.png");
+            var corruptOvPath = Path.Combine(_tempDir, "corrupt_ov.png");
+            File.WriteAllBytes(hugeBasePath, CreateValidOversized1BitPng(4100, 16));
+            // Non-empty corrupt overlay passes MediaBlobResolver's existence check and fails decoding if touched;
+            // Base dimension probe must throw ArgumentOutOfRangeException BEFORE reaching Overlay decode.
+            File.WriteAllBytes(corruptOvPath, new byte[] { 0xDE, 0xAD, 0xBE, 0xEF });
+
+            var baseId = Guid.NewGuid();
+            var ovId = Guid.NewGuid();
+            var cache = new RecipeCacheStore(Path.Combine(_tempDir, "oversize-base-cache.json"));
+            var outDir = Path.Combine(_tempDir, "oversize-out");
+            Directory.CreateDirectory(outDir);
+            var client = new RecordingImportClient(
+                outDir,
+                new Dictionary<Guid, string> { [baseId] = hugeBasePath, [ovId] = corruptOvPath });
+
+            var comp = new CompositeComponent
+            {
+                TestCacheStoreOverride = cache,
+                TestMediaClientOverride = client,
+                TestUiDispatcherOverride = a => a(),
+            };
+            comp.CreateAttributes();
+
+            comp.RunTestSolvePass(new[]
+            {
+                new ListDataAccess(new Dictionary<int, object?>
+                {
+                    [0] = new ImageTokenGoo(new MediaToken(MediaKind.Image, "huge-b", ArtifactId: baseId, Role: "image", FilePath: hugeBasePath)),
+                    [1] = new ImageTokenGoo(new MediaToken(MediaKind.Image, "corrupt-o", ArtifactId: ovId, Role: "image", FilePath: corruptOvPath)),
+                    [3] = "Normal",
+                    [4] = 1.0,
+                    [5] = "Cover",
+                    [6] = false,
+                    [7] = false,
+                })
+            });
+
+            var ex = await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+                comp.ExecuteNodeAsync(CancellationToken.None));
+            Assert.Contains("exceed 4096 px", ex.Message);
+        }
+
+        [Fact]
+        public async Task CompositeAndContactSheet_PreviewErrorsSurfaceOnComponentWithoutUnobservedExceptions()
+        {
+            var cache = new RecipeCacheStore(Path.Combine(_tempDir, "preview-err-cache.json"));
+            var outDir = Path.Combine(_tempDir, "preview-err-out");
+            Directory.CreateDirectory(outDir);
+
+            // 1) Composite preview failure (oversized 4100x16 base)
+            var hugePath = Path.Combine(_tempDir, "prev_huge.png");
+            var smallPath = Path.Combine(_tempDir, "prev_small.png");
+            File.WriteAllBytes(hugePath, CreateValidOversized1BitPng(4100, 16));
+            CreateSolidPng(smallPath, 8, 8, Color.Green);
+            var hugeId = Guid.NewGuid();
+            var smallId = Guid.NewGuid();
+            var client = new MapArtifactClient(new Dictionary<Guid, string> { [hugeId] = hugePath, [smallId] = smallPath });
+
+            var comp = new CompositeComponent
+            {
+                TestCacheStoreOverride = cache,
+                TestMediaClientOverride = client,
+                TestUiDispatcherOverride = a => a(),
+            };
+            comp.CreateAttributes();
+            comp.RunTestSolvePass(new[]
+            {
+                new ListDataAccess(new Dictionary<int, object?>
+                {
+                    [0] = new ImageTokenGoo(new MediaToken(MediaKind.Image, "p-huge", ArtifactId: hugeId, Role: "image", FilePath: hugePath)),
+                    [1] = new ImageTokenGoo(new MediaToken(MediaKind.Image, "p-small", ArtifactId: smallId, Role: "image", FilePath: smallPath)),
+                    [3] = "Normal",
+                    [4] = 1.0,
+                    [5] = "Cover",
+                    [6] = false,
+                    [7] = false,
+                })
+            });
+            await comp.FlushPreviewsForTestAsync();
+            Assert.Equal(MediaNodePhase.Error, comp.RuntimeState.Phase);
+            Assert.False(string.IsNullOrWhiteSpace(comp.LastErrorMessage));
+
+            // 2) ContactSheet preview failure: width passes (512 px), but computed height for 9 x 512px rows exceeds 4096 px.
+            var tallSheet = new ContactSheetComponent
+            {
+                TestCacheStoreOverride = cache,
+                TestMediaClientOverride = client,
+                TestUiDispatcherOverride = a => a(),
+            };
+            tallSheet.CreateAttributes();
+            var cellTok = new MediaToken(MediaKind.Image, "p-cell", ArtifactId: smallId, Role: "image", FilePath: smallPath);
+            var cells = Enumerable.Range(0, 9).Select(_ => new ImageTokenGoo(cellTok)).ToArray();
+
+            tallSheet.RunTestSolvePass(new[]
+            {
+                new ListDataAccess(new Dictionary<int, object?>
+                {
+                    [0] = cells,
+                    [1] = 1,   // 1 column -> 9 rows * 512 = 4608 > 4096
+                    [3] = 0,
+                    [4] = 512,
+                    [5] = false,
+                    [6] = false,
+                })
+            });
+            await tallSheet.FlushPreviewsForTestAsync();
+            Assert.Equal(MediaNodePhase.Error, tallSheet.RuntimeState.Phase);
+            Assert.False(string.IsNullOrWhiteSpace(tallSheet.LastErrorMessage));
         }
     }
 }

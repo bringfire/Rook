@@ -63,15 +63,27 @@ namespace Rook.GhMedia.Components
             }
         }
 
+        private const int MaxInMemoryRasterCacheEntries = 16;
         private static readonly SemaphoreSlim PreviewWorkers = new(2, 2);
 
         private readonly List<PendingMaskSpec> _pendingSpecs = new();
         private readonly List<MediaToken> _solvedTokens = new();
         private readonly List<MediaToken?> _positionalTokens = new();
-        private readonly ConcurrentDictionary<string, byte[]> _rasterCacheByHash = new(StringComparer.Ordinal);
+        private readonly object _rasterCacheLock = new();
+        private readonly Dictionary<string, LinkedListNode<(string Key, byte[] Bytes)>> _rasterCacheMap = new(StringComparer.Ordinal);
+        private readonly LinkedList<(string Key, byte[] Bytes)> _rasterCacheOrder = new();
         private readonly ConcurrentDictionary<int, PreviewSlotHandle> _slotHandles = new();
         private int _slotCounter;
         private int _frozenReplayIndex;
+
+        internal int InMemoryRasterCacheCount
+        {
+            get
+            {
+                lock (_rasterCacheLock)
+                    return _rasterCacheMap.Count;
+            }
+        }
 
         public GeometricMaskComponentV2()
             : base(
@@ -105,6 +117,99 @@ namespace Rook.GhMedia.Components
             foreach (var kv in _slotHandles)
                 kv.Value.CancelAndDispose();
             _slotHandles.Clear();
+            ClearRasterCache();
+        }
+
+        private byte[] GetOrRasterizeCachedPng(PendingMaskSpec spec)
+        {
+            lock (_rasterCacheLock)
+            {
+                if (_rasterCacheMap.TryGetValue(spec.RecipeHash, out var existing))
+                {
+                    _rasterCacheOrder.Remove(existing);
+                    _rasterCacheOrder.AddFirst(existing);
+                    return existing.Value.Bytes;
+                }
+            }
+
+            var previewPath = GetTempPreviewPath(spec.RecipeHash);
+            if (File.Exists(previewPath))
+            {
+                try
+                {
+                    var diskBytes = File.ReadAllBytes(previewPath);
+                    if (diskBytes.Length > 0)
+                    {
+                        PutBoundedRaster(spec.RecipeHash, diskBytes);
+                        return diskBytes;
+                    }
+                }
+                catch
+                {
+                }
+            }
+
+            var pngBytes = GeometricMaskRasterizer.RasterizeToPng(
+                spec.Width,
+                spec.Height,
+                spec.Projected.Triangles,
+                spec.Projected.Polygons,
+                spec.Dilate,
+                spec.Feather,
+                spec.Invert);
+            PutBoundedRaster(spec.RecipeHash, pngBytes);
+            return pngBytes;
+        }
+
+        internal void PutBoundedRaster(string key, byte[] pngBytes)
+        {
+            lock (_rasterCacheLock)
+            {
+                if (_rasterCacheMap.TryGetValue(key, out var node))
+                {
+                    node.Value = (key, pngBytes);
+                    _rasterCacheOrder.Remove(node);
+                    _rasterCacheOrder.AddFirst(node);
+                    return;
+                }
+
+                while (_rasterCacheMap.Count >= MaxInMemoryRasterCacheEntries && _rasterCacheOrder.Last != null)
+                {
+                    var tail = _rasterCacheOrder.Last;
+                    _rasterCacheOrder.RemoveLast();
+                    _rasterCacheMap.Remove(tail.Value.Key);
+                }
+
+                var fresh = _rasterCacheOrder.AddFirst((key, pngBytes));
+                _rasterCacheMap[key] = fresh;
+            }
+        }
+
+        internal void PruneRasterCacheToPending(ISet<string> activeHashes)
+        {
+            lock (_rasterCacheLock)
+            {
+                var node = _rasterCacheOrder.First;
+                while (node != null)
+                {
+                    var next = node.Next;
+                    if (!activeHashes.Contains(node.Value.Key))
+                    {
+                        _rasterCacheOrder.Remove(node);
+                        _rasterCacheMap.Remove(node.Value.Key);
+                    }
+                    node = next;
+                }
+            }
+        }
+
+        internal void ClearRasterCache()
+        {
+            lock (_rasterCacheLock)
+            {
+                _rasterCacheOrder.Clear();
+                _rasterCacheMap.Clear();
+            }
         }
 
         protected override void RegisterInputParams(GH_InputParamManager pManager)
@@ -285,6 +390,7 @@ namespace Rook.GhMedia.Components
                 if (key >= _slotCounter && _slotHandles.TryRemove(key, out var orphan))
                     orphan.CancelAndDispose();
             }
+            PruneRasterCacheToPending(new HashSet<string>(_pendingSpecs.Select(s => s.RecipeHash), StringComparer.Ordinal));
 
             UpdatePreviewFromTokens(_solvedTokens);
             RecordPositionalTokensForFreeze(_positionalTokens);
@@ -356,15 +462,7 @@ namespace Rook.GhMedia.Components
                     if (!handle.IsCurrent(generation) || IsDisposed)
                         return;
 
-                    var pngBytes = _rasterCacheByHash.GetOrAdd(spec.RecipeHash, _ =>
-                        GeometricMaskRasterizer.RasterizeToPng(
-                            spec.Width,
-                            spec.Height,
-                            spec.Projected.Triangles,
-                            spec.Projected.Polygons,
-                            spec.Dilate,
-                            spec.Feather,
-                            spec.Invert));
+                    var pngBytes = GetOrRasterizeCachedPng(spec);
 
                     slotCt.ThrowIfCancellationRequested();
                     if (!handle.IsCurrent(generation) || IsDisposed)
@@ -399,6 +497,19 @@ namespace Rook.GhMedia.Components
             return ct => ExecuteSnapshotAsync(snapshot, ct);
         }
 
+        public override NodeExecutionPlan CaptureScopedExecutionPlan(IReadOnlySet<string>? requiredOutputKeys)
+        {
+            var selected = requiredOutputKeys == null
+                ? _pendingSpecs.ToList()
+                : _pendingSpecs.Where(s => requiredOutputKeys.Contains(s.RecipeHash)).ToList();
+            return new NodeExecutionPlan(
+                ct => ExecuteSnapshotAsync(selected, ct),
+                selected.Count,
+                0m,
+                0,
+                selected.Count > 0 ? string.Join("|", selected.Select(s => s.RecipeHash)) : null);
+        }
+
         public override Task ExecuteNodeAsync(CancellationToken ct)
             => CaptureExecutionSnapshot()(ct);
 
@@ -417,15 +528,7 @@ namespace Rook.GhMedia.Components
                     if (CacheStore.TryGet(spec.RecipeHash, out _))
                         return;
 
-                    var png = _rasterCacheByHash.GetOrAdd(spec.RecipeHash, _ =>
-                        GeometricMaskRasterizer.RasterizeToPng(
-                            spec.Width,
-                            spec.Height,
-                            spec.Projected.Triangles,
-                            spec.Projected.Polygons,
-                            spec.Dilate,
-                            spec.Feather,
-                            spec.Invert));
+                    var png = GetOrRasterizeCachedPng(spec);
 
                     ct.ThrowIfCancellationRequested();
 

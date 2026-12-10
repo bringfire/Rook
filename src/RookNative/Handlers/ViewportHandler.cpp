@@ -494,9 +494,23 @@ int SetViewportNoHistoryCore(
         if (!IsLiveDriveCompatibleWithLocks(curLocks, projectionKind, location, unitDirArr, unitUpArr, frustum))
             return -2;
 
-        if (curLocks.locLocked) onVp.SetCameraLocationLock(true);
-        if (curLocks.dirLocked) onVp.SetCameraDirectionLock(true);
-        if (curLocks.upLocked) onVp.SetCameraUpLock(true);
+        // Preserve exact locked camera vectors before setting lock flags so rounding noise
+        // accepted within tolerance never nudges a location-, direction-, or up-locked camera.
+        if (curLocks.locLocked)
+        {
+            onVp.SetCameraLocation(curLocPt);
+            onVp.SetCameraLocationLock(true);
+        }
+        if (curLocks.dirLocked)
+        {
+            onVp.SetCameraDirection(curDirVec);
+            onVp.SetCameraDirectionLock(true);
+        }
+        if (curLocks.upLocked)
+        {
+            onVp.SetCameraUp(curUpVec);
+            onVp.SetCameraUpLock(true);
+        }
         if (curLocks.lrSymLocked) onVp.SetFrustumLeftRightSymmetry(true);
         if (curLocks.tbSymLocked) onVp.SetFrustumTopBottomSymmetry(true);
 

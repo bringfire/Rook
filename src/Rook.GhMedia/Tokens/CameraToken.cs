@@ -199,7 +199,7 @@ namespace Rook.GhMedia.Tokens
             var wireProj = ProjectionToWire(projection);
 
             // Quantize through the canonical 7-significant-digit formatter so rendered optics
-            // and the content-addressable camera hash match without rounding drift.
+            // and the content-addressable camera hash match without clipping-plane rounding drift.
             double qLx = RecipeHasher.QuantizeCanonicalDouble(location.X);
             double qLy = RecipeHasher.QuantizeCanonicalDouble(location.Y);
             double qLz = RecipeHasher.QuantizeCanonicalDouble(location.Z);
@@ -209,12 +209,29 @@ namespace Rook.GhMedia.Tokens
             double qUx = RecipeHasher.QuantizeCanonicalDouble(unitUp.X);
             double qUy = RecipeHasher.QuantizeCanonicalDouble(unitUp.Y);
             double qUz = RecipeHasher.QuantizeCanonicalDouble(unitUp.Z);
-            double qL = RecipeHasher.QuantizeCanonicalDouble(frustumLeft);
-            double qR = RecipeHasher.QuantizeCanonicalDouble(frustumRight);
-            double qB = RecipeHasher.QuantizeCanonicalDouble(frustumBottom);
-            double qT = RecipeHasher.QuantizeCanonicalDouble(frustumTop);
             double qN = RecipeHasher.QuantizeCanonicalDouble(frustumNear);
             double qF = RecipeHasher.QuantizeCanonicalDouble(frustumFar);
+            double qL, qR, qB, qT;
+            if (projection == CameraProjection.Parallel)
+            {
+                qL = RecipeHasher.QuantizeCanonicalDouble(frustumLeft);
+                qR = RecipeHasher.QuantizeCanonicalDouble(frustumRight);
+                qB = RecipeHasher.QuantizeCanonicalDouble(frustumBottom);
+                qT = RecipeHasher.QuantizeCanonicalDouble(frustumTop);
+            }
+            else
+            {
+                // Canonicalize perspective/two-point frustum tangents BEFORE multiplying by near
+                // so changing auto-computed near/far planes cannot alter left/near .. top/near.
+                double tanL = RecipeHasher.QuantizeCanonicalDouble(frustumLeft / frustumNear);
+                double tanR = RecipeHasher.QuantizeCanonicalDouble(frustumRight / frustumNear);
+                double tanB = RecipeHasher.QuantizeCanonicalDouble(frustumBottom / frustumNear);
+                double tanT = RecipeHasher.QuantizeCanonicalDouble(frustumTop / frustumNear);
+                qL = tanL * qN;
+                qR = tanR * qN;
+                qB = tanB * qN;
+                qT = tanT * qN;
+            }
             double qTarget = RecipeHasher.QuantizeCanonicalDouble(axialTargetDistance);
             double qLens = RecipeHasher.QuantizeCanonicalDouble(lensMm);
 

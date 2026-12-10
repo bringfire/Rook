@@ -338,9 +338,9 @@ namespace Rook.GhMedia.Camera
 
             if (locLocked)
             {
-                if (Math.Abs(requested.LocationX - currentLoc.X) > 1e-6 * (1.0 + Math.Abs(currentLoc.X))
-                    || Math.Abs(requested.LocationY - currentLoc.Y) > 1e-6 * (1.0 + Math.Abs(currentLoc.Y))
-                    || Math.Abs(requested.LocationZ - currentLoc.Z) > 1e-6 * (1.0 + Math.Abs(currentLoc.Z)))
+                if (Math.Abs(requested.LocationX - currentLoc.X) > 1e-6 + 5.1e-7 * Math.Abs(currentLoc.X)
+                    || Math.Abs(requested.LocationY - currentLoc.Y) > 1e-6 + 5.1e-7 * Math.Abs(currentLoc.Y)
+                    || Math.Abs(requested.LocationZ - currentLoc.Z) > 1e-6 + 5.1e-7 * Math.Abs(currentLoc.Z))
                 {
                     reason = "target viewport camera location is locked";
                     return false;

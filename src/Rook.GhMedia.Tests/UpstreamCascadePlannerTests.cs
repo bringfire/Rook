@@ -472,5 +472,68 @@ namespace Rook.GhMedia.Tests
             Assert.True(VideoModelCapabilities.Validate(
                 "fal-ai/kling-video/v3/standard/image-to-video", "i2v", 5, "720p", "16:9", 0, "orbit", out _));
         }
+
+        [Fact]
+        public async Task TransientAliasScopes_ConcurrentInterleavedCascadesDoNotClearEachOthersAliases()
+        {
+            var tmpA = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"rook_scope_a_{Guid.NewGuid():N}.png");
+            var tmpB = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"rook_scope_b_{Guid.NewGuid():N}.png");
+            var tmpCache = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"rook_scope_cache_{Guid.NewGuid():N}.json");
+            try
+            {
+                System.IO.File.WriteAllBytes(tmpA, new byte[] { 1, 2, 3, 4 });
+                System.IO.File.WriteAllBytes(tmpB, new byte[] { 5, 6, 7, 8 });
+                var store = new RecipeCacheStore(tmpCache);
+
+                var c1Entered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var c2ReadyToCheck = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var allowC2Finish = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+                var tokA = new Tokens.MediaToken(Tokens.MediaKind.Image, "rec-a", ArtifactId: Guid.NewGuid(), Role: "image", FilePath: tmpA);
+                var tokB = new Tokens.MediaToken(Tokens.MediaKind.Image, "rec-b", ArtifactId: Guid.NewGuid(), Role: "image", FilePath: tmpB);
+
+                var node1 = new FakeExecutableNode
+                {
+                    DisplayName = "cascade1",
+                    ExecuteOverrideAsync = async ct =>
+                    {
+                        store.PutTransientAlias("alias-1", tokA);
+                        c1Entered.TrySetResult(true);
+                        await c2ReadyToCheck.Task;
+                        await allowC2Finish.Task;
+                        Assert.True(store.TryGetForExecution("alias-1", out var hit1));
+                        Assert.Equal(tokA.ArtifactId, hit1!.Token.ArtifactId);
+                        Assert.False(store.TryGetForExecution("alias-2", out _));
+                    }
+                };
+                var node2 = new FakeExecutableNode
+                {
+                    DisplayName = "cascade2",
+                    ExecuteOverrideAsync = async ct =>
+                    {
+                        await c1Entered.Task;
+                        store.PutTransientAlias("alias-2", tokB);
+                        c2ReadyToCheck.TrySetResult(true);
+                        Assert.True(store.TryGetForExecution("alias-2", out _));
+                        Assert.False(store.TryGetForExecution("alias-1", out _));
+                    }
+                };
+
+                var t1 = UpstreamCascadePlanner.ExecutePlanAsync(UpstreamCascadePlanner.BuildPlan(node1), confirmBatch: null);
+                var t2 = UpstreamCascadePlanner.ExecutePlanAsync(UpstreamCascadePlanner.BuildPlan(node2), confirmBatch: null);
+
+                await t2;
+                allowC2Finish.TrySetResult(true);
+                await t1;
+
+                Assert.False(store.TryGetForExecution("alias-1", out _));
+            }
+            finally
+            {
+                try { System.IO.File.Delete(tmpA); } catch { }
+                try { System.IO.File.Delete(tmpB); } catch { }
+                try { System.IO.File.Delete(tmpCache); } catch { }
+            }
+        }
     }
 }

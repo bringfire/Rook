@@ -44,7 +44,7 @@ inline bool IsLiveDriveCompatibleWithLocks(
     {
         for (int i = 0; i < 3; ++i)
         {
-            const double tol = 1e-6 * (1.0 + std::fabs(cur.curLoc[i]));
+            const double tol = 1e-6 + 5.1e-7 * std::fabs(cur.curLoc[i]);
             if (std::fabs(reqLoc[i] - cur.curLoc[i]) > tol)
                 return false;
         }

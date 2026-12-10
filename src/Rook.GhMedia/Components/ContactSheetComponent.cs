@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
@@ -31,6 +32,9 @@ namespace Rook.GhMedia.Components
         private readonly List<MediaToken?> _positionalTokens = new();
         private readonly List<string> _consumedUpstreamHashes = new();
         private readonly PreviewSlotCoordinator _previewCoordinator = new(maxConcurrency: 2);
+        private readonly ConcurrentDictionary<int, string> _activePreviewSlotKeys = new();
+        private readonly ConcurrentDictionary<string, string> _failedPreviewKeys = new(StringComparer.Ordinal);
+        private readonly ConcurrentDictionary<int, Task> _previewTasksBySlot = new();
         private int _slotCounter;
         private int _frozenReplayIndex;
 
@@ -45,6 +49,28 @@ namespace Rook.GhMedia.Components
         public override Guid ComponentGuid => new("3E7C8F92-45C4-4A84-9F1A-200000000017");
         public override GH_Exposure Exposure => GH_Exposure.primary;
         protected override IReadOnlyCollection<string>? ConsumedUpstreamRecipeHashes => _consumedUpstreamHashes;
+
+        public override IReadOnlyCollection<string>? GetConsumedUpstreamRecipeHashes(IReadOnlySet<string>? requiredOutputKeys = null)
+        {
+            if (requiredOutputKeys == null)
+                return _consumedUpstreamHashes;
+
+            var set = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var s in _pendingSpecs)
+            {
+                if (!requiredOutputKeys.Contains(s.MaterializedCacheKey))
+                    continue;
+                foreach (var img in s.Images)
+                {
+                    if (!img.IsMaterialized)
+                        set.Add(img.GetPlannedCacheLookupKey());
+                }
+            }
+            return set;
+        }
+
+        internal Task FlushPreviewsForTestAsync()
+            => Task.WhenAll(_previewTasksBySlot.Values.ToArray());
 
         public override void RemovedFromDocument(GH_Document document)
         {
@@ -230,17 +256,41 @@ namespace Rook.GhMedia.Components
             _solvedTokens.Add(planned);
             _positionalTokens.Add(planned);
 
-            if (existingPreview == null && tokens.All(HasResolvableSource))
+            _activePreviewSlotKeys[slotIndex] = materializedCacheKey;
+
+            string statusOut = "Preview (click Run to import)";
+            if (_failedPreviewKeys.TryGetValue(materializedCacheKey, out var priorPreviewError))
+            {
+                AddRuntimeMessage(GH_RuntimeMessageLevel.Error, priorPreviewError);
+                statusOut = ShortError(priorPreviewError);
+            }
+            else if (existingPreview == null && tokens.All(HasResolvableSource))
+            {
                 ScheduleOffThreadPreview(slotIndex, spec, previewPath);
+            }
 
             DA.SetData(0, new ImageTokenGoo(planned));
             DA.SetData(1, string.Empty);
-            DA.SetData(2, "Preview (click Run to import)");
+            DA.SetData(2, statusOut);
         }
 
         protected override void AfterSolveInstance()
         {
             _previewCoordinator.PruneTrailingSlots(_slotCounter);
+            foreach (var k in _activePreviewSlotKeys.Keys.ToArray())
+            {
+                if (k >= _slotCounter)
+                {
+                    _activePreviewSlotKeys.TryRemove(k, out _);
+                    _previewTasksBySlot.TryRemove(k, out _);
+                }
+            }
+            var activeKeys = new HashSet<string>(_pendingSpecs.Select(s => s.MaterializedCacheKey), StringComparer.Ordinal);
+            foreach (var failedKey in _failedPreviewKeys.Keys.ToArray())
+            {
+                if (!activeKeys.Contains(failedKey))
+                    _failedPreviewKeys.TryRemove(failedKey, out _);
+            }
             UpdatePreviewFromTokens(_solvedTokens);
             RecordPositionalTokensForFreeze(_positionalTokens);
 
@@ -292,6 +342,9 @@ namespace Rook.GhMedia.Components
         protected override string? GetCurrentFailureSignature()
             => string.Join("|", _pendingSpecs.Select(s => s.MaterializedCacheKey));
 
+        protected override void OnDirectRunRequested()
+            => _failedPreviewKeys.Clear();
+
         public override IReadOnlyCollection<string> PendingOutputRecipeHashes
             => _pendingSpecs.Select(s => s.MaterializedCacheKey).ToArray();
 
@@ -301,25 +354,61 @@ namespace Rook.GhMedia.Components
             return ct => ExecuteSnapshotAsync(snapshot, ct);
         }
 
+        public override NodeExecutionPlan CaptureScopedExecutionPlan(IReadOnlySet<string>? requiredOutputKeys)
+        {
+            var selected = requiredOutputKeys == null
+                ? _pendingSpecs.ToList()
+                : _pendingSpecs.Where(s => requiredOutputKeys.Contains(s.MaterializedCacheKey)).ToList();
+            return new NodeExecutionPlan(
+                ct => ExecuteSnapshotAsync(selected, ct),
+                selected.Count,
+                0m,
+                0,
+                selected.Count > 0 ? string.Join("|", selected.Select(s => s.MaterializedCacheKey)) : null);
+        }
+
         public override Task ExecuteNodeAsync(CancellationToken ct)
             => CaptureExecutionSnapshot()(ct);
 
         private void ScheduleOffThreadPreview(int slotIndex, PendingSheetSpec spec, string previewPath)
         {
-            _ = _previewCoordinator.ScheduleAsync(slotIndex, async (ct, isCurrent) =>
+            _previewTasksBySlot[slotIndex] = _previewCoordinator.ScheduleAsync(
+                slotIndex,
+                async (ct, isCurrent) =>
+                {
+                    var pngBytes = await RenderSheetPngAsync(spec, ct).ConfigureAwait(false);
+                    ct.ThrowIfCancellationRequested();
+                    if (!isCurrent() || IsDisposed) return;
+
+                    var dir = Path.GetDirectoryName(previewPath);
+                    if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
+                    var tmp = previewPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                    File.WriteAllBytes(tmp, pngBytes);
+                    File.Move(tmp, previewPath, overwrite: true);
+
+                    _failedPreviewKeys.TryRemove(spec.MaterializedCacheKey, out _);
+                    if (isCurrent() && !IsDisposed)
+                        SafeExpireSolution();
+                },
+                ex => PublishPreviewError(slotIndex, spec.MaterializedCacheKey, ex.Message));
+        }
+
+        private void PublishPreviewError(int slotIndex, string slotKey, string errorMessage)
+        {
+            DispatchOnUiThreadOrInline(() =>
             {
-                var pngBytes = await RenderSheetPngAsync(spec, ct).ConfigureAwait(false);
-                ct.ThrowIfCancellationRequested();
-                if (!isCurrent() || IsDisposed) return;
+                if (IsDisposed)
+                    return;
+                if (!_activePreviewSlotKeys.TryGetValue(slotIndex, out var currentKey)
+                    || !string.Equals(currentKey, slotKey, StringComparison.Ordinal))
+                {
+                    return;
+                }
 
-                var dir = Path.GetDirectoryName(previewPath);
-                if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
-                var tmp = previewPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-                File.WriteAllBytes(tmp, pngBytes);
-                File.Move(tmp, previewPath, overwrite: true);
-
-                if (isCurrent() && !IsDisposed)
-                    SafeExpireSolution();
+                _failedPreviewKeys[slotKey] = errorMessage;
+                SetNodeError(GetCurrentFailureSignature(), ShortError(errorMessage));
+                if (OnPingDocument() != null)
+                    ExpireSolution(true);
             });
         }
 
@@ -327,6 +416,7 @@ namespace Rook.GhMedia.Components
         {
             if (IsFrozen || specs.Count == 0) return;
 
+            _failedPreviewKeys.Clear();
             RuntimeState.Phase = MediaNodePhase.Running;
             RuntimeState.StatusText = "Building sheet...";
 
@@ -373,6 +463,13 @@ namespace Rook.GhMedia.Components
                         CacheStore.PutTransientAlias(spec.MaterializedCacheKey, token, actualParentSig);
                     CacheStore.Put(spec.RecipeHash, token, actualParentSig);
                 }).ConfigureAwait(false);
+
+                if (!string.Equals(spec.MaterializedCacheKey, actualCacheKey, StringComparison.Ordinal)
+                    && CacheStore.TryGet(actualCacheKey, out var scopedEntry)
+                    && scopedEntry != null)
+                {
+                    CacheStore.PutTransientAlias(spec.MaterializedCacheKey, scopedEntry.Token, actualParentSig);
+                }
             }
 
             RuntimeState.Phase = MediaNodePhase.Cached;
