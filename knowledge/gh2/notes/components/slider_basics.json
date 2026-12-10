@@ -1,0 +1,31 @@
+{
+  "schemaVersion": "rook.gh2.knowledge_note/1",
+  "noteId": "gh2_component_slider_basics",
+  "noteType": "component",
+  "title": "Slider numeric parameter authoring and undo verification",
+  "tags": [
+    "slider",
+    "parameter",
+    "basics",
+    "undo"
+  ],
+  "gh1Pitfall": "Assuming GH1 slider GUIDs carry over to GH2 on Rhino 9.",
+  "tiers": {
+    "quick": "Resolve Slider io_id via gh2_library, configure bounds/value with gh2_edit, and verify scalar downstream values via gh2_inspect_output.",
+    "context": "Always resolve exact GH2 io_id identifiers from gh2_library before instantiating a Slider via gh2_edit. Supply doc_identity and expected_epoch on each mutation batch so gh2_undo cleanly restores prior numeric values.",
+    "errors": [
+      "Using a GH1 slider GUID returns unknown io_id in GH2"
+    ],
+    "raw": {
+      "tools": [
+        "gh2_library",
+        "gh2_edit",
+        "gh2_inspect_output",
+        "gh2_undo"
+      ],
+      "exampleFile": "unit-01-basics-and-editing.ghz"
+    }
+  },
+  "updatedAtUtc": "2026-12-10T06:00:00Z",
+  "contentSha256": "d028db282228a70b39e218cac8bd59ba7cff9977631be87201b312b14b6dd3c3"
+}

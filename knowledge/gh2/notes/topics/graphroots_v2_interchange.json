@@ -1,0 +1,30 @@
+{
+  "schemaVersion": "rook.gh2.knowledge_note/1",
+  "noteId": "gh2_topic_graphroots_v2_interchange",
+  "noteType": "topic",
+  "title": "GraphRoots v2 snapshot interchange across live Rhino 9 and clean-room offline .ghz readers",
+  "tags": [
+    "graphroots",
+    "interchange",
+    "gh2_graphroots_snapshot",
+    "gh2_graphroots_push",
+    "uuid5"
+  ],
+  "gh1Pitfall": "Assuming offline file parsers and live Rhino exporters produce different node IDs or hashes.",
+  "tiers": {
+    "quick": "Rook's live /gh2/graphroots-snapshot and clean-room offline .ghz extractors share canonical UUIDv5/SHA-256 hashing so reopened live snapshots match offline GraphRoots projections.",
+    "context": "GraphRoots v2 models documents, nodes, ports, edges, groupMemberships, nests, libraries, libraryVersions, nodeTypes, and usedBy with Origin='grasshopper' and gh2.* flat extensions. gh2_graphroots_snapshot supports live Rhino 9 (paged) or offline .ghz paths, while gh2_graphroots_push exports validated snapshots to disk or GraphQL.",
+    "errors": [
+      "Empty-source gh2_graphroots_push without output_path or push_graphql fails cleanly with missing_destination"
+    ],
+    "raw": {
+      "exampleFile": "unit-07-baking-provenance-graphroots.ghz",
+      "tools": [
+        "gh2_graphroots_snapshot",
+        "gh2_graphroots_push"
+      ]
+    }
+  },
+  "updatedAtUtc": "2026-12-10T06:30:00Z",
+  "contentSha256": "571e1fb91d362e2d1145fa3b8ad5c2e265ce317eb9f06efdf4e9ac08c2b32776"
+}

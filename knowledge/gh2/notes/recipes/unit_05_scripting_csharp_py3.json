@@ -1,0 +1,34 @@
+{
+  "schemaVersion": "rook.gh2.knowledge_note/1",
+  "noteId": "gh2_recipe_unit05_scripting_csharp_py3",
+  "noteType": "recipe",
+  "title": "Unit 05: Author C# and Python 3 script components and iterate safely with gh2_update_script",
+  "tags": [
+    "curriculum",
+    "unit-05",
+    "csharp",
+    "python3",
+    "gh2_create_script",
+    "gh2_update_script"
+  ],
+  "gh1Pitfall": "GH1 Python 2 (IronPython) conventions and rebuilding script components break wires on Rhino 9 GH2.",
+  "tiers": {
+    "quick": "Create typed C# or Python 3 script nodes using gh2_create_script and refine bodies/ports via gh2_update_script(doc_identity=..., expected_epoch=..., object_id=..., body=...) while checking ordered wire endpoints before and after.",
+    "context": "Both csharp and python3 script components in Rhino 9 GH2 support explicit port definitions (name, access: item|list|tree, type_hint). Always bind inputs/outputs once, then use gh2_update_script in-place so existing upstream and downstream wires stay connected across solve and save/reopen.",
+    "errors": [
+      "Calling gh2_update_script with stale expected_epoch rejects the update cleanly",
+      "Renaming an input/output parameter to a C#/Python keyword is rejected before mutation"
+    ],
+    "raw": {
+      "tools": [
+        "gh2_create_script",
+        "gh2_update_script",
+        "gh2_snapshot",
+        "gh2_inspect_output"
+      ],
+      "exampleFile": "unit-05-scripting-csharp-py3.ghz"
+    }
+  },
+  "updatedAtUtc": "2026-12-10T06:30:00Z",
+  "contentSha256": "2e46fd4d5d55bf76f9deaa113dccdb049e6efd93fe7872a7aaef771f2a8bb606"
+}

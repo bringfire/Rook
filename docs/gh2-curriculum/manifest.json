@@ -1,0 +1,141 @@
+{
+  "schemaVersion": "rook.gh2.docs-stage/1",
+  "targetRepo": "bringfire/rook-release",
+  "basePath": "/rook-release/",
+  "pages": [
+    {
+      "source": "index.md",
+      "dest": "site/src/content/docs/modules/grasshopper2/index.md",
+      "slug": "modules/grasshopper2",
+      "url": "/rook-release/modules/grasshopper2/",
+      "title": "Grasshopper 2 Module",
+      "order": 1
+    },
+    {
+      "source": "gh1-to-gh2-migration.md",
+      "dest": "site/src/content/docs/modules/grasshopper2/gh1-to-gh2-migration.md",
+      "slug": "modules/grasshopper2/gh1-to-gh2-migration",
+      "url": "/rook-release/modules/grasshopper2/gh1-to-gh2-migration/",
+      "title": "GH1 to GH2 Migration Guide",
+      "order": 2
+    },
+    {
+      "source": "unit-01-basics-and-editing.md",
+      "dest": "site/src/content/docs/modules/grasshopper2/unit-01-basics-and-editing.md",
+      "slug": "modules/grasshopper2/unit-01-basics-and-editing",
+      "url": "/rook-release/modules/grasshopper2/unit-01-basics-and-editing/",
+      "title": "Unit 1: Basics & Editing",
+      "order": 3
+    },
+    {
+      "source": "unit-02-datatrees-and-modifiers.md",
+      "dest": "site/src/content/docs/modules/grasshopper2/unit-02-datatrees-and-modifiers.md",
+      "slug": "modules/grasshopper2/unit-02-datatrees-and-modifiers",
+      "url": "/rook-release/modules/grasshopper2/unit-02-datatrees-and-modifiers/",
+      "title": "Unit 2: Data Trees & Modifiers",
+      "order": 4
+    },
+    {
+      "source": "unit-03-metadata-pipelines.md",
+      "dest": "site/src/content/docs/modules/grasshopper2/unit-03-metadata-pipelines.md",
+      "slug": "modules/grasshopper2/unit-03-metadata-pipelines",
+      "url": "/rook-release/modules/grasshopper2/unit-03-metadata-pipelines/",
+      "title": "Unit 3: MetaData Pipelines",
+      "order": 5
+    },
+    {
+      "source": "unit-04-rhino-referencing.md",
+      "dest": "site/src/content/docs/modules/grasshopper2/unit-04-rhino-referencing.md",
+      "slug": "modules/grasshopper2/unit-04-rhino-referencing",
+      "url": "/rook-release/modules/grasshopper2/unit-04-rhino-referencing/",
+      "title": "Unit 4: Rhino Referencing",
+      "order": 6
+    },
+    {
+      "source": "unit-05-scripting-csharp-py3.md",
+      "dest": "site/src/content/docs/modules/grasshopper2/unit-05-scripting-csharp-py3.md",
+      "slug": "modules/grasshopper2/unit-05-scripting-csharp-py3",
+      "url": "/rook-release/modules/grasshopper2/unit-05-scripting-csharp-py3/",
+      "title": "Unit 5: C# & Python 3 Scripting",
+      "order": 7
+    },
+    {
+      "source": "unit-06-clusters-and-groups.md",
+      "dest": "site/src/content/docs/modules/grasshopper2/unit-06-clusters-and-groups.md",
+      "slug": "modules/grasshopper2/unit-06-clusters-and-groups",
+      "url": "/rook-release/modules/grasshopper2/unit-06-clusters-and-groups/",
+      "title": "Unit 6: Clusters & Groups",
+      "order": 8
+    },
+    {
+      "source": "unit-07-baking-provenance-graphroots.md",
+      "dest": "site/src/content/docs/modules/grasshopper2/unit-07-baking-provenance-graphroots.md",
+      "slug": "modules/grasshopper2/unit-07-baking-provenance-graphroots",
+      "url": "/rook-release/modules/grasshopper2/unit-07-baking-provenance-graphroots/",
+      "title": "Unit 7: Baking, Provenance & GraphRoots",
+      "order": 9
+    },
+    {
+      "source": "knowledge-and-provenance-workflow.md",
+      "dest": "site/src/content/docs/modules/grasshopper2/knowledge-and-provenance-workflow.md",
+      "slug": "modules/grasshopper2/knowledge-and-provenance-workflow",
+      "url": "/rook-release/modules/grasshopper2/knowledge-and-provenance-workflow/",
+      "title": "Knowledge Store & Agent Workflow",
+      "order": 10
+    }
+  ],
+  "assets": [
+    {
+      "source": "assets/gh2-architecture.svg",
+      "dest": "site/public/assets/gh2/gh2-architecture.svg",
+      "url": "/rook-release/assets/gh2/gh2-architecture.svg"
+    },
+    {
+      "source": "assets/gh2-knowledge-flow.svg",
+      "dest": "site/public/assets/gh2/gh2-knowledge-flow.svg",
+      "url": "/rook-release/assets/gh2/gh2-knowledge-flow.svg"
+    },
+    {
+      "source": "assets/gh2-provenance-loop.svg",
+      "dest": "site/public/assets/gh2/gh2-provenance-loop.svg",
+      "url": "/rook-release/assets/gh2/gh2-provenance-loop.svg"
+    }
+  ],
+  "downloads": [
+    {
+      "source": "../../knowledge/gh2/examples/curriculum/unit-01-basics-and-editing.ghz",
+      "dest": "site/public/downloads/gh2/unit-01-basics-and-editing.ghz",
+      "url": "/rook-release/downloads/gh2/unit-01-basics-and-editing.ghz"
+    },
+    {
+      "source": "../../knowledge/gh2/examples/curriculum/unit-02-datatrees-and-modifiers.ghz",
+      "dest": "site/public/downloads/gh2/unit-02-datatrees-and-modifiers.ghz",
+      "url": "/rook-release/downloads/gh2/unit-02-datatrees-and-modifiers.ghz"
+    },
+    {
+      "source": "../../knowledge/gh2/examples/curriculum/unit-03-metadata-pipelines.ghz",
+      "dest": "site/public/downloads/gh2/unit-03-metadata-pipelines.ghz",
+      "url": "/rook-release/downloads/gh2/unit-03-metadata-pipelines.ghz"
+    },
+    {
+      "source": "../../knowledge/gh2/examples/curriculum/unit-04-rhino-referencing.ghz",
+      "dest": "site/public/downloads/gh2/unit-04-rhino-referencing.ghz",
+      "url": "/rook-release/downloads/gh2/unit-04-rhino-referencing.ghz"
+    },
+    {
+      "source": "../../knowledge/gh2/examples/curriculum/unit-05-scripting-csharp-py3.ghz",
+      "dest": "site/public/downloads/gh2/unit-05-scripting-csharp-py3.ghz",
+      "url": "/rook-release/downloads/gh2/unit-05-scripting-csharp-py3.ghz"
+    },
+    {
+      "source": "../../knowledge/gh2/examples/curriculum/unit-06-clusters-and-groups.ghz",
+      "dest": "site/public/downloads/gh2/unit-06-clusters-and-groups.ghz",
+      "url": "/rook-release/downloads/gh2/unit-06-clusters-and-groups.ghz"
+    },
+    {
+      "source": "../../knowledge/gh2/examples/curriculum/unit-07-baking-provenance-graphroots.ghz",
+      "dest": "site/public/downloads/gh2/unit-07-baking-provenance-graphroots.ghz",
+      "url": "/rook-release/downloads/gh2/unit-07-baking-provenance-graphroots.ghz"
+    }
+  ]
+}

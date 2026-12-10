@@ -1,0 +1,35 @@
+{
+  "schemaVersion": "rook.gh2.knowledge_note/1",
+  "noteId": "gh2_recipe_unit01_basics_editing",
+  "noteType": "recipe",
+  "title": "Unit 01: Create sliders, geometric circles, and numeric checks with epoch-safe undo",
+  "tags": [
+    "curriculum",
+    "unit-01",
+    "gh2_document",
+    "gh2_edit",
+    "gh2_undo",
+    "slider"
+  ],
+  "gh1Pitfall": "Mutating GH1 sliders directly without an epoch fence risks stale state across edits.",
+  "tiers": {
+    "quick": "Create a GH2 doc with gh2_document(action='new'), resolve Slider/Circle io_ids via gh2_library, build and mutate via gh2_edit(..., expected_epoch=...), and reverse cleanly with gh2_undo.",
+    "context": "Author parametric definitions cleanly from blank documents: (1) resolve component io_id values via gh2_library, (2) batch add_object + set_persistent_data + connect ops in gh2_edit carrying doc_identity and expected_epoch, (3) inspect evaluated scalar geometry metrics (radius/length/area) in gh2_inspect_output, and (4) revert mutations deterministically with gh2_undo.",
+    "errors": [
+      "Passing outdated expected_epoch rejects mutation with stale_epoch before modifying the graph",
+      "Inspecting complex geometry outputs alone returns ToString() text instead of numeric measurements"
+    ],
+    "raw": {
+      "tools": [
+        "gh2_document",
+        "gh2_library",
+        "gh2_edit",
+        "gh2_inspect_output",
+        "gh2_undo"
+      ],
+      "exampleFile": "unit-01-basics-and-editing.ghz"
+    }
+  },
+  "updatedAtUtc": "2026-12-10T06:30:00Z",
+  "contentSha256": "f17e051818ebfc4aef6c7e4840ec835ebb35fd73589a8a9ac7a446fce98141f2"
+}

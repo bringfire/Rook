@@ -1,0 +1,30 @@
+{
+  "schemaVersion": "rook.gh2.knowledge_note/1",
+  "noteId": "gh2_struggle_save_vs_save_copy_identity",
+  "noteType": "struggle",
+  "title": "Preserve canonical document file identity by choosing save vs save_copy deliberately",
+  "tags": [
+    "save",
+    "save_copy",
+    "gh2_document",
+    "file_identity",
+    "provenance"
+  ],
+  "gh1Pitfall": "Treating save_copy as updating the active document path in provenance records.",
+  "tiers": {
+    "quick": "Use gh2_document(action='save', path=...) to bind/update the open document's canonical FilePath; use action='save_copy' to write a detached snapshot without shifting active identity.",
+    "context": "Slice 3 provenance tracking distinguishes canonical source_file_path and source_file_sha256 from detached export copies. Using save updates the live document's canonical path cleanly so subsequent bakes and offline GraphRoots exports match the saved .ghz file.",
+    "errors": [
+      "Using save_copy leaves live FilePath unchanged, causing provenance source_file_path to refer to the prior location"
+    ],
+    "raw": {
+      "tools": [
+        "gh2_document",
+        "gh2_provenance",
+        "gh2_graphroots_snapshot"
+      ]
+    }
+  },
+  "updatedAtUtc": "2026-12-10T06:30:00Z",
+  "contentSha256": "2a42707c44e5da7b8642cc73d688e4061304e231a6a2d9857c42cb1a182f1a23"
+}

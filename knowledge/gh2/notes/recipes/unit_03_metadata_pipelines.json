@@ -1,0 +1,32 @@
+{
+  "schemaVersion": "rook.gh2.knowledge_note/1",
+  "noteId": "gh2_recipe_unit03_metadata_pipelines",
+  "noteType": "recipe",
+  "title": "Unit 03: Attach and inspect custom MetaData keys flowing through downstream GH2 nodes",
+  "tags": [
+    "curriculum",
+    "unit-03",
+    "metadata",
+    "attributes",
+    "gh2_inspect_output"
+  ],
+  "gh1Pitfall": "GH1 loses custom non-geometric attributes unless third-party plugins wrap geometry manually.",
+  "tiers": {
+    "quick": "Attach key-value metadata via set_persistent_data(..., meta={...}) or MetaData components and inspect downstream persistence using gh2_inspect_output(..., include_metadata=True).",
+    "context": "Grasshopper 2 carries MetaData dictionaries natively on twigs, common tree metadata, and individual pearls. Seed domain tags (such as material_tag or unit markers) on upstream parameters, pass items through geometric transforms, and confirm commonMeta / twigMeta survival across save and reopen.",
+    "errors": [
+      "Forgetting include_metadata=true on gh2_inspect_output omits MetaData fields from the response",
+      "Large commonMeta maps exceeding max_bytes truncate with commonMetaOmittedCount > 0"
+    ],
+    "raw": {
+      "tools": [
+        "gh2_edit",
+        "gh2_inspect_output",
+        "gh2_bake"
+      ],
+      "exampleFile": "unit-03-metadata-pipelines.ghz"
+    }
+  },
+  "updatedAtUtc": "2026-12-10T06:30:00Z",
+  "contentSha256": "f5ba72ff5bb2aae30ea1b2fc1faad41f8641e5207aebba43e24fc5d4c10a87f0"
+}

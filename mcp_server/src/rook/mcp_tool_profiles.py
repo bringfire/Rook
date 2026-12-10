@@ -121,6 +121,7 @@ PUBLIC_READONLY_TOOL_NAMES = frozenset({
     "gh2_errors",
     "gh2_graphroots_snapshot",
     "gh2_inspect_output",
+    "gh2_knowledge_query",
     "gh2_library",
     "gh2_project_query",
     "gh2_project_scan",
