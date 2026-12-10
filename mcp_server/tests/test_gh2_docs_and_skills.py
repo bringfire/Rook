@@ -163,10 +163,13 @@ def test_grasshopper2_skill_mirrors_and_gh1_handoffs_preserve_stage_guard() -> N
         "gh2_edit",
         "gh2_bake",
         "gh2_provenance",
-        "Rook.Gh2.Reader.Cli topology <file> --table gh2/contracts/table.json --limits gh2/contracts/limits.json",
+        "Rook.Gh2.Reader.Cli topology <file> --table gh2/contracts/examined-types-table.json --limits gh2/contracts/limits.json",
         "gh2_record_learning",
     ):
         assert required in skill_text
+
+    assert (REPO_ROOT / "gh2" / "contracts" / "examined-types-table.json").is_file()
+    assert (REPO_ROOT / "gh2" / "contracts" / "limits.json").is_file()
 
     # Every gh2_* / gh_* tool token referenced in docs, SVGs, or skills MUST exist in the live catalog!
     live_tool_names = {tool.name for tool in asyncio.run(server._all_live_tools())}

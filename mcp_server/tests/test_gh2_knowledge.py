@@ -466,6 +466,7 @@ def test_shared_writer_lock_first_use_partial_merge_shadowing_and_scope_clearing
     assert projected.structuredContent["data"]["noteId"] == "custom_partial_note"
 
     # Also verify live SQLite sync failure recovery through BOTH direct gh2_record_learning and rook_tools_call
+    # with _public_mcp=True asserting structured CallToolResult.isError and recovery fields.
     with patch.object(store, "_connect_rw", side_effect=sqlite3.OperationalError("simulated sync failure")):
         rec_args = {
             "note_type": "recipe",
@@ -473,13 +474,11 @@ def test_shared_writer_lock_first_use_partial_merge_shadowing_and_scope_clearing
             "title": "MCP Partial Recovery Note",
             "summary": "Verify recovery fields across direct and meta entry points.",
         }
-        raw_d = asyncio.run(server.call_tool("gh2_record_learning", rec_args))
-        raw_m = asyncio.run(server.call_tool("rook_tools_call", {"name": "gh2_record_learning", "arguments": rec_args}))
-        ok_p_d, p_d = _parse_tool_text(raw_d)
-        ok_p_m, p_m = _parse_tool_text(raw_m)
-        assert not ok_p_d and not ok_p_m
-        for payload in (p_d, p_m):
-            info = payload.get("data", payload)
+        res_d = asyncio.run(server.call_tool("gh2_record_learning", rec_args, _public_mcp=True))
+        res_m = asyncio.run(server.call_tool("rook_tools_call", {"name": "gh2_record_learning", "arguments": rec_args}, _public_mcp=True))
+        for res_pub in (res_d, res_m):
+            assert res_pub.isError is True
+            info = res_pub.structuredContent["data"]
             assert info["error"] == "index_sync_failed"
             assert info["noteId"] == "mcp_partial_note"
             assert info["noteSaved"] is True
@@ -487,7 +486,7 @@ def test_shared_writer_lock_first_use_partial_merge_shadowing_and_scope_clearing
             assert info.get("recoveryHint")
 
     # 2. Recording first user note (before gh2_knowledge_index) initializes DB with bundled_corpus_indexed=false;
-    # query returns partial_user_only AND merges bundled notes + shadows curated note by noteId before matching!
+    # query returns partial_user_only AND merges bundled notes + searches user raw fields + shadows curated note by noteId!
     first_use_dir = tmp_path / "data_first_use"
     monkeypatch.setenv("ROOK_GH2_DATA_DIR", str(first_use_dir))
     ok_fu_rec, _ = _parse_tool_text(
@@ -499,6 +498,7 @@ def test_shared_writer_lock_first_use_partial_merge_shadowing_and_scope_clearing
                     "note_id": "partial_exact_slider",
                     "title": "Slider",
                     "summary": "Exact user title outranks bundled mention on single unified scale.",
+                    "raw": {"widgetCode": "CustomWidgetId"},
                 },
             )
         )
@@ -510,6 +510,11 @@ def test_shared_writer_lock_first_use_partial_merge_shadowing_and_scope_clearing
     assert ok_fu_q and fu_q["indexStatus"] == "partial_user_only"
     assert fu_q["items"][0]["itemId"] == "user:partial_exact_slider"
     assert fu_q["items"][0]["sourceKind"] == "user_note"
+    ok_fu_raw, fu_raw = _parse_tool_text(
+        asyncio.run(server.call_tool("gh2_knowledge_query", {"query": "CustomWidgetId"}))
+    )
+    assert ok_fu_raw and fu_raw["indexStatus"] == "partial_user_only"
+    assert fu_raw["totalHits"] == 1 and fu_raw["items"][0]["itemId"] == "user:partial_exact_slider"
 
     monkeypatch.setenv("ROOK_GH2_DATA_DIR", str(data_dir))
     ok_rec, rec_out = _parse_tool_text(

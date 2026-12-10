@@ -641,6 +641,7 @@ def _row_to_record(row: sqlite3.Row) -> KnowledgeRecord:
         raw=raw if isinstance(raw, dict) else {},
         content_sha256=row["content_sha256"],
         tags=tags,
+        raw_search_text=json.dumps(raw, ensure_ascii=False) if isinstance(raw, dict) and raw else "",
         updated_at_utc=str(row["updated_at_utc"]),
     )
 

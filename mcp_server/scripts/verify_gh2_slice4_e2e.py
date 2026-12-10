@@ -237,14 +237,14 @@ async def run_e2e(*, report_path: Path) -> dict[str, Any]:
         except Exception:
             return False
 
-    async def safe_close_doc(doc_id: str) -> None:
+    async def safe_close_doc(doc_id: str) -> bool:
         if not await _verify_spawned_ownership():
-            return
+            return False
         try:
             ok, snap = await call_mcp("gh2_snapshot", {"doc_identity": doc_id, "session": spawned_session})
             if not ok:
-                return
-            await call_mcp(
+                return False
+            ok_close, _ = await call_mcp(
                 "gh2_document",
                 {
                     "action": "close",
@@ -254,8 +254,9 @@ async def run_e2e(*, report_path: Path) -> dict[str, Any]:
                     "discard_unsaved": True,
                 },
             )
+            return bool(ok_close)
         except Exception:
-            pass
+            return False
 
     async def verify_and_solve(path: Path) -> tuple[str, int]:
         ok_open, opened = await call_mcp("gh2_document", {"action": "open", "path": str(path), "session": spawned_session})
@@ -382,7 +383,7 @@ async def run_e2e(*, report_path: Path) -> dict[str, Any]:
         assert ok_out1c
         u1_rest = _first_scalar(out1c)
         assert abs(u1_rest - u1_init) < 1e-4, u1_rest
-        await safe_close_doc(doc1)
+        assert await safe_close_doc(doc1), f"Failed to close Unit 1 doc {doc1}"
         opened_docs.remove(doc1)
         report["checks"]["unit01"] = {"ok": True, "initial": u1_init, "mutated": u1_mut, "restored": u1_rest}
 
@@ -403,7 +404,7 @@ async def run_e2e(*, report_path: Path) -> dict[str, Any]:
         assert graft_paths == ["{0}", "{1}", "{2}"], graft_paths
         assert all(len(t.get("items") or []) == 1 for t in ig["twigs"]), ig
         assert flat_paths == ["{0}"] and len(ifl["twigs"][0].get("items") or []) == 3, ifl
-        await safe_close_doc(doc2)
+        assert await safe_close_doc(doc2), f"Failed to close Unit 2 doc {doc2}"
         opened_docs.remove(doc2)
 
         topo2 = json.loads(py_reader.extract_topology(u2_path, table, limits).decode("utf-8"))
@@ -437,7 +438,7 @@ async def run_e2e(*, report_path: Path) -> dict[str, Any]:
         assert ok_out3
         md3 = _extract_metadata_map(out3)
         assert md3.get("rook_unit") == "unit-03" and md3.get("material_tag") == "anodized_aluminum", {"extracted": md3, "raw": out3}
-        await safe_close_doc(doc3)
+        assert await safe_close_doc(doc3), f"Failed to close Unit 3 doc {doc3}"
         opened_docs.remove(doc3)
         report["checks"]["unit03"] = {"ok": True, "metaData": {"rook_unit": md3["rook_unit"], "material_tag": md3["material_tag"]}}
 
@@ -491,7 +492,7 @@ async def run_e2e(*, report_path: Path) -> dict[str, Any]:
         assert ok_rl
         ref_len = _first_scalar(out_rl)
         assert abs(ref_len - 12.0) < 1e-4, ref_len
-        await safe_close_doc(doc4)
+        assert await safe_close_doc(doc4), f"Failed to close Unit 4 doc {doc4}"
         opened_docs.remove(doc4)
         report["checks"]["unit04"] = {"ok": True, "blank3dmErrors": 0, "fallbackVal": fb_val, "referencedLen": ref_len}
 
@@ -536,7 +537,7 @@ async def run_e2e(*, report_path: Path) -> dict[str, Any]:
         ok_out5b, out5b = await call_mcp("gh2_inspect_output", {"doc_identity": doc5, "object_id": out5_obj["instanceId"], "session": spawned_session})
         u5_after = _first_scalar(out5b)
         assert abs(u5_after - 17.0) < 1e-4, u5_after
-        await safe_close_doc(doc5)
+        assert await safe_close_doc(doc5), f"Failed to close Unit 5 doc {doc5}"
         opened_docs.remove(doc5)
         report["checks"]["unit05"] = {"ok": True, "before": u5_before, "after": u5_after, "orderedWires": len(wires5_pre)}
 
@@ -585,7 +586,7 @@ async def run_e2e(*, report_path: Path) -> dict[str, Any]:
         ok_out6, out6 = await call_mcp("gh2_inspect_output", {"doc_identity": doc6, "object_id": out6_obj["instanceId"], "session": spawned_session})
         u6_val = _first_scalar(out6)
         assert abs(u6_val - 13.0) < 1e-4, u6_val
-        await safe_close_doc(doc6)
+        assert await safe_close_doc(doc6), f"Failed to close Unit 6 doc {doc6}"
         opened_docs.remove(doc6)
 
         topo6 = json.loads(py_reader.extract_topology(u6_path, table, limits).decode("utf-8"))
@@ -625,6 +626,119 @@ async def run_e2e(*, report_path: Path) -> dict[str, Any]:
             (add_z, shout_port),
         }
         assert inner_wires == expected_inner_wires, {"expected": expected_inner_wires, "actual": inner_wires}
+
+        # Verify gh2_cluster creation receipt inputParams/outputParams match reopened snapshot pins verbatim
+        num_io = str(num_objs6[0]["ioId"])
+        ok_d6r, d6r = await call_mcp("gh2_document", {"action": "new", "rhino_doc_serial": rhino_serial, "session": spawned_session})
+        assert ok_d6r, d6r
+        doc6_tmp, ep6_tmp = str(d6r["docIdentity"]), int(d6r["epoch"])
+        opened_docs.append(doc6_tmp)
+        ok_sa, sa = await call_mcp(
+            "gh2_create_script",
+            {
+                "session": spawned_session,
+                "doc_identity": doc6_tmp,
+                "expected_epoch": ep6_tmp,
+                "language": "python3",
+                "title": "ReceiptMul",
+                "body": "y = float(a) * 2.0\n",
+                "inputs": [{"name": "a", "access": "item", "type_hint": "double"}],
+                "outputs": [{"name": "y", "access": "item", "type_hint": "double"}],
+                "x": 240,
+                "y": 100,
+                "solve": False,
+            },
+        )
+        assert ok_sa, sa
+        ep6_tmp = int(sa["epoch"])
+        sa_id = str(sa["objectId"])
+        sa_in = next(str(p["paramId"]) for p in sa["inputs"] if p["name"] == "a")
+        sa_out = next(str(p["paramId"]) for p in sa["outputs"] if p["name"] == "y")
+        ok_sb, sb = await call_mcp(
+            "gh2_create_script",
+            {
+                "session": spawned_session,
+                "doc_identity": doc6_tmp,
+                "expected_epoch": ep6_tmp,
+                "language": "python3",
+                "title": "ReceiptAdd",
+                "body": "z = float(x) + float(b)\n",
+                "inputs": [{"name": "x", "access": "item", "type_hint": "double"}, {"name": "b", "access": "item", "type_hint": "double"}],
+                "outputs": [{"name": "z", "access": "item", "type_hint": "double"}],
+                "x": 420,
+                "y": 120,
+                "solve": False,
+            },
+        )
+        assert ok_sb, sb
+        ep6_tmp = int(sb["epoch"])
+        sb_id = str(sb["objectId"])
+        sb_inx = next(str(p["paramId"]) for p in sb["inputs"] if p["name"] == "x")
+        sb_inb = next(str(p["paramId"]) for p in sb["inputs"] if p["name"] == "b")
+        sb_out = next(str(p["paramId"]) for p in sb["outputs"] if p["name"] == "z")
+        ok_w6r, w6r = await call_mcp(
+            "gh2_edit",
+            {
+                "session": spawned_session,
+                "doc_identity": doc6_tmp,
+                "expected_epoch": ep6_tmp,
+                "ops": [
+                    {"op": "add_object", "io_id": num_io, "temp_id": "in_a", "x": 60, "y": 80},
+                    {"op": "add_object", "io_id": num_io, "temp_id": "in_b", "x": 60, "y": 180},
+                    {"op": "set_persistent_data", "object_id": "in_a", "values": [4.0]},
+                    {"op": "set_persistent_data", "object_id": "in_b", "values": [5.0]},
+                    {"op": "add_object", "io_id": num_io, "temp_id": "out_c", "x": 640, "y": 120},
+                    {"op": "connect", "source_object_id": "in_a", "target_object_id": sa_id, "target_param": sa_in},
+                    {"op": "connect", "source_object_id": sa_id, "source_param": sa_out, "target_object_id": sb_id, "target_param": sb_inx},
+                    {"op": "connect", "source_object_id": "in_b", "target_object_id": sb_id, "target_param": sb_inb},
+                    {"op": "connect", "source_object_id": sb_id, "source_param": sb_out, "target_object_id": "out_c"},
+                ],
+                "solve": True,
+            },
+        )
+        assert ok_w6r, w6r
+        ep6_tmp = int(w6r["epoch"])
+        ok_cl_create, cl_create = await call_mcp(
+            "gh2_cluster",
+            {"session": spawned_session, "doc_identity": doc6_tmp, "expected_epoch": ep6_tmp, "action": "create", "object_ids": [sa_id, sb_id], "name": "Unit06ReceiptCheck"},
+        )
+        assert ok_cl_create and cl_create.get("clusterId"), cl_create
+        receipt_in_pins = [
+            (str(p.get("paramId") or ""), str(p.get("name") or "").strip())
+            for p in (cl_create.get("inputParams") or [])
+        ]
+        receipt_out_pins = [
+            (str(p.get("paramId") or ""), str(p.get("name") or "").strip())
+            for p in (cl_create.get("outputParams") or [])
+        ]
+        assert len(receipt_in_pins) >= 2 and all(pid and pname for pid, pname in receipt_in_pins), cl_create
+        assert len(receipt_out_pins) >= 1 and all(pid and pname for pid, pname in receipt_out_pins), cl_create
+        u6_receipt_path = scratch_work_dir / "unit06_receipt_check.ghz"
+        ok_sv6r, _ = await call_mcp(
+            "gh2_document",
+            {"session": spawned_session, "action": "save", "doc_identity": doc6_tmp, "expected_epoch": int(cl_create["epoch"]), "path": str(u6_receipt_path), "overwrite": True},
+        )
+        assert ok_sv6r
+        assert await safe_close_doc(doc6_tmp), f"Failed to close temp cluster doc {doc6_tmp}"
+        opened_docs.remove(doc6_tmp)
+
+        doc6_re, _ = await verify_and_solve(u6_receipt_path)
+        ok_sn6r, sn6r = await call_mcp("gh2_snapshot", {"doc_identity": doc6_re, "session": spawned_session})
+        assert ok_sn6r
+        cl6r_obj = next(o for o in sn6r["objects"] if o.get("innerDocIdentity"))
+        snap_in_pins = [
+            (str(p.get("instanceId") or p.get("paramId") or ""), str(p.get("userName") or p.get("name") or "").strip())
+            for p in (cl6r_obj.get("inputs") or [])
+        ]
+        snap_out_pins = [
+            (str(p.get("instanceId") or p.get("paramId") or ""), str(p.get("userName") or p.get("name") or "").strip())
+            for p in (cl6r_obj.get("outputs") or [])
+        ]
+        assert receipt_in_pins == snap_in_pins, {"receipt": receipt_in_pins, "snapshot": snap_in_pins}
+        assert receipt_out_pins == snap_out_pins, {"receipt": receipt_out_pins, "snapshot": snap_out_pins}
+        assert await safe_close_doc(doc6_re), f"Failed to close reopened cluster doc {doc6_re}"
+        opened_docs.remove(doc6_re)
+
         report["checks"]["unit06"] = {
             "ok": True,
             "inputPins": in_pins_meta,
@@ -633,6 +747,7 @@ async def run_e2e(*, report_path: Path) -> dict[str, Any]:
             "offlineDocs": len(topo6["documents"]),
             "externalWireCount": len(root_wires),
             "internalWireCount": len(inner_wires),
+            "createReceiptMatchesReopen": True,
         }
 
         # 10. Unit 7: Double Replace bake -> strict deletedRhinoGuids -> stale/fresh -> canonical GraphRoots parity -> push
@@ -712,7 +827,7 @@ async def run_e2e(*, report_path: Path) -> dict[str, Any]:
         )
         assert ok_push and push_out.is_file(), push_res
 
-        await safe_close_doc(doc7)
+        assert await safe_close_doc(doc7), f"Failed to close Unit 7 doc {doc7}"
         opened_docs.remove(doc7)
 
         ok_gr_off, gr_off = await call_mcp("gh2_graphroots_snapshot", {"path": str(u7_path)})
