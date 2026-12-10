@@ -324,6 +324,21 @@ bool IsAllDigitsAscii(const char* s)
     return true;
 }
 
+CRhinoViewport* ResolveViewportForNoHistoryByUuid(CRhinoDoc* pDoc, const ON_UUID& targetUuid)
+{
+    if (!pDoc || ON_UuidIsNil(targetUuid))
+        return nullptr;
+
+    CRhinoViewport* pById = CRhinoViewport::FromViewportId(targetUuid);
+    if (pById && pById->DocumentRuntimeSerialNumber() == pDoc->RuntimeSerialNumber())
+        return pById;
+
+    if (const CRhinoDetailViewObject* pDetail = CRhinoDetailViewObject::Cast(pDoc->LookupObject(targetUuid)))
+        return &const_cast<CRhinoDetailViewObject*>(pDetail)->Viewport();
+
+    return nullptr;
+}
+
 CRhinoViewport* ResolveViewportForNoHistory(CRhinoDoc* pDoc, const char* viewportIdUtf8)
 {
     if (!pDoc) return nullptr;
@@ -352,17 +367,7 @@ CRhinoViewport* ResolveViewportForNoHistory(CRhinoDoc* pDoc, const char* viewpor
 
     const ON_wString wId = Utf8ToWide(viewportIdUtf8);
     const ON_UUID targetUuid = ON_UuidFromString(static_cast<const wchar_t*>(wId));
-    if (ON_UuidIsNotNil(targetUuid))
-    {
-        CRhinoViewport* pById = CRhinoViewport::FromViewportId(targetUuid);
-        if (pById && pById->DocumentRuntimeSerialNumber() == pDoc->RuntimeSerialNumber())
-            return pById;
-
-        if (const CRhinoDetailViewObject* pDetail = CRhinoDetailViewObject::Cast(pDoc->LookupObject(targetUuid)))
-            return &const_cast<CRhinoDetailViewObject*>(pDetail)->Viewport();
-    }
-
-    return nullptr;
+    return ResolveViewportForNoHistoryByUuid(pDoc, targetUuid);
 }
 
 struct NativeViewportSnapshot
@@ -744,17 +749,8 @@ extern "C" __declspec(dllexport) int RookNative_PopViewportSnapshotNoHistory(uin
     }
 
     CRhinoDoc* pDoc = CRhinoDoc::FromRuntimeSerialNumber(snap.docSerial);
-    CRhinoViewport* pVp = pDoc ? CRhinoViewport::FromViewportId(snap.viewportId) : nullptr;
-    bool resolvedFromDocDetail = false;
-    if (!pVp && pDoc)
-    {
-        if (const CRhinoDetailViewObject* pDetail = CRhinoDetailViewObject::Cast(pDoc->LookupObject(snap.viewportId)))
-        {
-            pVp = &const_cast<CRhinoDetailViewObject*>(pDetail)->Viewport();
-            resolvedFromDocDetail = true;
-        }
-    }
-    if (!pDoc || !pVp || (!resolvedFromDocDetail && pVp->DocumentRuntimeSerialNumber() != pDoc->RuntimeSerialNumber()))
+    CRhinoViewport* pVp = Rook::Handlers::ResolveViewportForNoHistoryByUuid(pDoc, snap.viewportId);
+    if (!pDoc || !pVp)
     {
         std::lock_guard<std::mutex> lock(Rook::Handlers::g_snapshotMutex);
         Rook::Handlers::g_snapshots.erase(handle);
