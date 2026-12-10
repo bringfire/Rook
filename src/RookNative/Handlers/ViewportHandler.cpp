@@ -412,10 +412,26 @@ int SetViewportNoHistoryCore(
     if (pVp->VP().GetScreenPort(&pl, &pr, &pb, &pt, &pn, &pf))
         onVp.SetScreenPort(pl, pr, pb, pt, pn, pf);
 
+    auto setCameraBasis = [](ON_Viewport& targetVp, const ON_3dVector& d, const ON_3dVector& u) -> bool {
+        ON_3dVector curDir = targetVp.CameraDirection();
+        ON_3dVector curUp = targetVp.CameraUp();
+        if (curDir.Unitize() && curUp.Unitize() && std::fabs(ON_DotProduct(d, curUp)) > 0.9)
+        {
+            ON_3dVector safeUp = ON_CrossProduct(curDir, d);
+            if (!safeUp.Unitize())
+            {
+                safeUp = ON_CrossProduct(curDir, std::fabs(curDir.x) < 0.9 ? ON_3dVector::XAxis : ON_3dVector::YAxis);
+                safeUp.Unitize();
+            }
+            if (!targetVp.SetCameraUp(safeUp))
+                return false;
+        }
+        return targetVp.SetCameraDirection(d) && targetVp.SetCameraUp(u);
+    };
+
     const ON_3dPoint camLoc(location[0], location[1], location[2]);
     if (!onVp.SetCameraLocation(camLoc)
-        || !onVp.SetCameraDirection(dirVec)
-        || !onVp.SetCameraUp(upVec)
+        || !setCameraBasis(onVp, dirVec, upVec)
         || !onVp.SetFrustum(frustum[0], frustum[1], frustum[2], frustum[3], frustum[4], frustum[5]))
     {
         return 0;
@@ -441,8 +457,7 @@ int SetViewportNoHistoryCore(
         return 0;
 
     if (!onVp.SetCameraLocation(camLoc)
-        || !onVp.SetCameraDirection(dirVec)
-        || !onVp.SetCameraUp(upVec)
+        || !setCameraBasis(onVp, dirVec, upVec)
         || !onVp.SetFrustum(frustum[0], frustum[1], frustum[2], frustum[3], frustum[4], frustum[5]))
     {
         return 0;

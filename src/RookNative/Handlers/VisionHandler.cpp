@@ -706,13 +706,29 @@ bool ApplyCameraSpecAndClipToViewport(
     dirVec.Unitize();
     upVec.Unitize();
 
+    auto setCameraBasis = [](ON_Viewport& targetVp, const ON_3dVector& d, const ON_3dVector& u) -> bool {
+        ON_3dVector curDir = targetVp.CameraDirection();
+        ON_3dVector curUp = targetVp.CameraUp();
+        if (curDir.Unitize() && curUp.Unitize() && std::fabs(ON_DotProduct(d, curUp)) > 0.9)
+        {
+            ON_3dVector safeUp = ON_CrossProduct(curDir, d);
+            if (!safeUp.Unitize())
+            {
+                safeUp = ON_CrossProduct(curDir, std::fabs(curDir.x) < 0.9 ? ON_3dVector::XAxis : ON_3dVector::YAxis);
+                safeUp.Unitize();
+            }
+            if (!targetVp.SetCameraUp(safeUp))
+                return false;
+        }
+        return targetVp.SetCameraDirection(d) && targetVp.SetCameraUp(u);
+    };
+
     const ON_3dPoint camLoc(spec.location[0], spec.location[1], spec.location[2]);
     vp = ON_Viewport();
     vp.SetScreenPort(0, width, height, 0, 0, 1);
 
     if (!vp.SetCameraLocation(camLoc)
-        || !vp.SetCameraDirection(dirVec)
-        || !vp.SetCameraUp(upVec)
+        || !setCameraBasis(vp, dirVec, upVec)
         || !vp.SetFrustum(l, r, b, t, n0, f0))
     {
         outErr = "Failed priming camera optics onto ON_Viewport.";
@@ -729,8 +745,7 @@ bool ApplyCameraSpecAndClipToViewport(
 
     if (!projOk
         || !vp.SetCameraLocation(camLoc)
-        || !vp.SetCameraDirection(dirVec)
-        || !vp.SetCameraUp(upVec)
+        || !setCameraBasis(vp, dirVec, upVec)
         || !vp.SetFrustum(l, r, b, t, n0, f0))
     {
         outErr = "Failed applying camera optics onto ON_Viewport.";
@@ -1173,6 +1188,20 @@ bool TryPopulateNativeZBufferDepth(
                 zbuffer.ShowClippingPlanes(false);
                 zbuffer.ShowGrips(false);
                 zbuffer.EnableGroundPlane(false);
+
+                struct ScopedZBufferVisibilityId
+                {
+                    CRhinoViewport* vp = nullptr;
+                    ~ScopedZBufferVisibilityId()
+                    {
+                        if (vp)
+                            vp->m_v.m_vp.ChangeViewportId(ON_nil_uuid);
+                    }
+                };
+                CRhinoViewport* pZVp = const_cast<CRhinoViewport*>(zbuffer.RhinoVP());
+                if (pZVp && ON_UuidIsNotNil(visibilityViewportId))
+                    pZVp->m_v.m_vp.ChangeViewportId(visibilityViewportId);
+                ScopedZBufferVisibilityId zbufVisGuard{ pZVp };
 
                 if (!zbuffer.Capture())
                     return nlohmann::json{ { "__error", "CRhinoZBuffer::Capture() returned false." } };

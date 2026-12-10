@@ -284,6 +284,25 @@ namespace Rook.Handlers
             outTop = cy + 0.5 * h;
         }
 
+        internal static bool TrySetCameraBasis(ViewportInfo vpInfo, Vector3d dir, Vector3d up)
+        {
+            if (vpInfo == null) return false;
+            var curDir = vpInfo.CameraDirection;
+            var curUp = vpInfo.CameraUp;
+            if (curDir.Unitize() && curUp.Unitize() && Math.Abs(Vector3d.Multiply(dir, curUp)) > 0.9)
+            {
+                var safeUp = Vector3d.CrossProduct(curDir, dir);
+                if (!safeUp.Unitize())
+                {
+                    safeUp = Vector3d.CrossProduct(curDir, Math.Abs(curDir.X) < 0.9 ? Vector3d.XAxis : Vector3d.YAxis);
+                    safeUp.Unitize();
+                }
+                if (!vpInfo.SetCameraUp(safeUp))
+                    return false;
+            }
+            return vpInfo.SetCameraDirection(dir) && vpInfo.SetCameraUp(up);
+        }
+
         internal static ViewportInfo BuildClippedViewportInfo(
             RhinoDoc doc,
             CameraOverrideSpec spec,
@@ -309,8 +328,7 @@ namespace Rook.Handlers
             vpInfo.ScreenPort = new Rectangle(0, 0, width, height);
 
             if (!vpInfo.SetCameraLocation(loc)
-                || !vpInfo.SetCameraDirection(dir)
-                || !vpInfo.SetCameraUp(up)
+                || !TrySetCameraBasis(vpInfo, dir, up)
                 || !vpInfo.SetFrustum(l, r, b, t, n0, f0))
             {
                 throw new InvalidOperationException("Failed priming camera override onto ViewportInfo.");
@@ -325,8 +343,7 @@ namespace Rook.Handlers
 
             if (!projOk
                 || !vpInfo.SetCameraLocation(loc)
-                || !vpInfo.SetCameraDirection(dir)
-                || !vpInfo.SetCameraUp(up)
+                || !TrySetCameraBasis(vpInfo, dir, up)
                 || !vpInfo.SetFrustum(l, r, b, t, n0, f0))
             {
                 throw new InvalidOperationException("Failed applying camera override onto ViewportInfo.");

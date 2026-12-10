@@ -199,9 +199,26 @@ namespace Rook.GhMedia.Masking
                 ScreenPort = new Rectangle(0, 0, width, height),
             };
 
+            static bool TrySetBasis(ViewportInfo info, Vector3d d, Vector3d u)
+            {
+                var curDir = info.CameraDirection;
+                var curUp = info.CameraUp;
+                if (curDir.Unitize() && curUp.Unitize() && Math.Abs(Vector3d.Multiply(d, curUp)) > 0.9)
+                {
+                    var safeUp = Vector3d.CrossProduct(curDir, d);
+                    if (!safeUp.Unitize())
+                    {
+                        safeUp = Vector3d.CrossProduct(curDir, Math.Abs(curDir.X) < 0.9 ? Vector3d.XAxis : Vector3d.YAxis);
+                        safeUp.Unitize();
+                    }
+                    if (!info.SetCameraUp(safeUp))
+                        return false;
+                }
+                return info.SetCameraDirection(d) && info.SetCameraUp(u);
+            }
+
             if (!vp.SetCameraLocation(loc)
-                || !vp.SetCameraDirection(dir)
-                || !vp.SetCameraUp(up)
+                || !TrySetBasis(vp, dir, up)
                 || !vp.SetFrustum(adapted.Left, adapted.Right, adapted.Bottom, adapted.Top, camera.FrustumNear, camera.FrustumFar))
             {
                 throw new InvalidOperationException("Failed priming camera specification on ViewportInfo.");
@@ -216,8 +233,7 @@ namespace Rook.GhMedia.Masking
 
             if (!projOk
                 || !vp.SetCameraLocation(loc)
-                || !vp.SetCameraDirection(dir)
-                || !vp.SetCameraUp(up)
+                || !TrySetBasis(vp, dir, up)
                 || !vp.SetFrustum(adapted.Left, adapted.Right, adapted.Bottom, adapted.Top, camera.FrustumNear, camera.FrustumFar))
             {
                 throw new InvalidOperationException("Failed applying camera specification on ViewportInfo.");
