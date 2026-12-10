@@ -1,0 +1,30 @@
+{
+  "schemaVersion": "rook.gh2.knowledge_note/1",
+  "noteId": "gh2_topic_gh1_to_gh2_mental_model",
+  "noteType": "topic",
+  "title": "Architectural shifts from Grasshopper 1 (.gh/.ghx) to Grasshopper 2 (.ghz)",
+  "tags": [
+    "migration",
+    "gh1",
+    "gh2",
+    "architecture",
+    "ghz"
+  ],
+  "gh1Pitfall": "Expecting GH1 component GUIDs, mutable DataTrees, or IronPython scripts to map 1:1 to GH2.",
+  "tiers": {
+    "quick": "GH2 replaces DataTree with immutable ITree/ITwig structures, uses .ghz archive packaging, elevates parameter MetaData to a first-class channel, and modernizes C# / Python 3 scripting.",
+    "context": "Moving from GH1 to GH2 involves five structural upgrades: (1) ZIP-backed .ghz archives with separate Document/Requirements/Plugin declarations, (2) immutable ITree/ITwig collections and built-in parameter Modifiers, (3) native MetaData flowing alongside geometry, (4) typed G2ScriptComponents (C# & Python 3), and (5) Slice 3 GraphRoots provenance + Replace BakeKey state.",
+    "errors": [
+      "Reusing GH1 GUIDs fails gh2_library / gh2_edit resolution"
+    ],
+    "raw": {
+      "tools": [
+        "gh2_knowledge_query",
+        "gh2_library",
+        "gh2_snapshot"
+      ]
+    }
+  },
+  "updatedAtUtc": "2026-12-10T06:30:00Z",
+  "contentSha256": "7d0aa881525b638f2194e7352d2e59e5859810445765bacad8a8e5ef04bb1549"
+}

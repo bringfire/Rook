@@ -1,0 +1,30 @@
+{
+  "schemaVersion": "rook.gh2.knowledge_note/1",
+  "noteId": "gh2_topic_parameter_modifiers_overview",
+  "noteType": "topic",
+  "title": "Built-in Parameter Modifiers and offline .ghz ports[].modifiers persistence",
+  "tags": [
+    "modifiers",
+    "graft",
+    "flatten",
+    "simplify",
+    "ports"
+  ],
+  "gh1Pitfall": "Remembering only GH1 Flatten/Graft flags and overlooking how GH2 stores modifiers per port.",
+  "tiers": {
+    "quick": "GH2 parameter Modifiers (Flatten, Graft, Simplify, Invert, Clean, etc.) attach directly to input and output ports, persist inside .ghz archives, and appear under ports[].modifiers in extract_topology.",
+    "context": "Apply parameter modifiers programmatically with gh2_edit(ops=[{'op':'set_modifiers', ...}]). Rook captures both live tree structure via gh2_inspect_output and persisted port modifiers offline via rook_gh2_reader.extract_topology.",
+    "errors": [
+      "Specifying an invalid modifier flag returns a pre-validation error before graph mutation"
+    ],
+    "raw": {
+      "exampleFile": "unit-02-datatrees-and-modifiers.ghz",
+      "tools": [
+        "gh2_edit",
+        "gh2_inspect_output"
+      ]
+    }
+  },
+  "updatedAtUtc": "2026-12-10T06:30:00Z",
+  "contentSha256": "c9b77319c14f9f73d5d0020237511dbeeca51d4ce845e913ded175b630f520df"
+}

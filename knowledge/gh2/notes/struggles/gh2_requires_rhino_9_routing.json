@@ -1,0 +1,31 @@
+{
+  "schemaVersion": "rook.gh2.knowledge_note/1",
+  "noteId": "gh2_struggle_gh2_requires_rhino_9_routing",
+  "noteType": "struggle",
+  "title": "GH2 bridge requires Rhino 9+ and refuses silent fallback to Rhino 8 or unselected multi-Rhino hosts",
+  "tags": [
+    "rhino9",
+    "targeting",
+    "gh2_requires_rhino_9",
+    "multiple_rhino_instances"
+  ],
+  "gh1Pitfall": "Expecting live GH2 tools to fall back silently when Rhino 8 is the only active host or two Rhino 9 sessions are open.",
+  "tiers": {
+    "quick": "Targeting a Rhino 8 instance returns gh2_requires_rhino_9; two unselected Rhino 9 instances refuse with multiple_rhino_instances. Pass session='rhino-<pid>' or port=<n> explicitly when multiple Rhino processes run.",
+    "context": "Grasshopper 2 HTTP routes exist only in Rhino 9+ hosts (`GetRhinoHostMajorVersion() >= 9`). Offline tools (gh2_knowledge_query, gh2_knowledge_index with include_live_library=false, gh2_project_scan, offline gh2_graphroots_snapshot) run with zero Rhino required; live tools bind strictly to a verified Rhino 9 session.",
+    "errors": [
+      "gh2_requires_rhino_9 when targeting Rhino 8",
+      "multiple_rhino_instances when session/port is omitted with >= 2 Rhino hosts"
+    ],
+    "raw": {
+      "tools": [
+        "gh2_status",
+        "gh2_knowledge_index",
+        "gh2_provenance",
+        "rhino_sessions"
+      ]
+    }
+  },
+  "updatedAtUtc": "2026-12-10T06:30:00Z",
+  "contentSha256": "703ac77945985ba70c99a733990b3762a473da290b9fc766681c5eef680f5fd8"
+}

@@ -1,0 +1,33 @@
+{
+  "schemaVersion": "rook.gh2.knowledge_note/1",
+  "noteId": "gh2_recipe_preserve_script_wires",
+  "noteType": "recipe",
+  "title": "Update C# or Python 3 script logic without dropping downstream wires via gh2_edit and gh2_update_script",
+  "tags": [
+    "scripting",
+    "wires",
+    "gh2_update_script",
+    "gh2_edit"
+  ],
+  "gh1Pitfall": "Deleting and recreating a script node destroys downstream wire connections.",
+  "tiers": {
+    "quick": "Call gh2_update_script(doc_identity=..., expected_epoch=..., object_id=..., body=...) in-place instead of deleting via gh2_edit.",
+    "context": "Inspect the active GH2 canvas with gh2_snapshot to obtain doc_identity and expected_epoch, edit parameters safely with gh2_edit, and call gh2_update_script(doc_identity=..., expected_epoch=..., object_id=..., body=...) to update C# or Python 3 script code in-place while preserving connected input/output wires and supporting gh2_undo.",
+    "errors": [
+      "Identifier conflicts when renaming ports",
+      "Stale expected_epoch rejected cleanly before partial mutation"
+    ],
+    "raw": {
+      "tools": [
+        "gh2_snapshot",
+        "gh2_edit",
+        "gh2_create_script",
+        "gh2_update_script",
+        "gh2_undo"
+      ],
+      "exampleFile": "unit-05-scripting-csharp-py3.ghz"
+    }
+  },
+  "updatedAtUtc": "2026-12-10T06:00:00Z",
+  "contentSha256": "d90042931e320fcdb77011ef1795fd83340c8751a966981cd5a0a93dd5a0b7b3"
+}

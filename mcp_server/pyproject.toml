@@ -58,3 +58,4 @@ packages = ["src/rook"]
 "../gh2/contracts/limits.json" = "rook/gh2_index/_contracts/limits.json"
 "../gh2/contracts/refusal-codes.json" = "rook/gh2_index/_contracts/refusal-codes.json"
 "../gh2/contracts/inspection-result.schema.json" = "rook/gh2_index/_contracts/inspection-result.schema.json"
+"../knowledge/gh2" = "rook/gh2_knowledge/_bundled"

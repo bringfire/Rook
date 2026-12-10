@@ -304,8 +304,11 @@ _ALL_KNOWN_TOOLS = {
     "gh2_graphroots_push",
     "gh2_graphroots_snapshot",
     "gh2_inspect_output",
+    "gh2_knowledge_index",
+    "gh2_knowledge_query",
     "gh2_library",
     "gh2_provenance",
+    "gh2_record_learning",
     "gh2_reference",
     "gh2_snapshot",
     "gh2_status",
@@ -676,6 +679,7 @@ _RHINO_INDEPENDENT_READ_TOOLS = {
     "gh_query_observations",
     "gh_query_patterns",
     "gh2_graphroots_snapshot",
+    "gh2_knowledge_query",
     "gh2_project_scan",
     "gh2_project_query",
     "gh2_provenance",
@@ -717,6 +721,8 @@ _RHINO_INDEPENDENT_MUTATE_TOOLS = {
     "gh_session_note",
     "gh_start_exploration",
     "gh2_graphroots_push",
+    "gh2_knowledge_index",
+    "gh2_record_learning",
     "knowledge_record",
     "rhino_command_consolidate",
     "rhino_command_experiment",
@@ -959,6 +965,33 @@ def resolve_effective_policy(name: str, arguments: dict[str, Any] | Any) -> Effe
                 allow_rhino9_absent_fallback=True,
             )
         return EffectiveToolPolicy(policy=RhinoToolPolicy(False, "read"))
+
+    if name == "gh2_knowledge_index":
+        raw_live = args.get("include_live_library", False)
+        if not isinstance(raw_live, bool):
+            return EffectiveToolPolicy(
+                policy=RhinoToolPolicy(False, "mutate"),
+                validation_error={
+                    "error": "invalid_arguments",
+                    "tool": name,
+                    "message": "'include_live_library' must be a boolean.",
+                },
+            )
+        if raw_live:
+            return EffectiveToolPolicy(
+                policy=RhinoToolPolicy(True, "read"),
+                refuse_ambiguous_read=True,
+            )
+        if args.get("session") is not None or args.get("port") is not None:
+            return EffectiveToolPolicy(
+                policy=RhinoToolPolicy(False, "mutate"),
+                validation_error={
+                    "error": "live_selectors_require_include_live_library",
+                    "tool": name,
+                    "message": "'session' and 'port' are valid only when include_live_library=true.",
+                },
+            )
+        return EffectiveToolPolicy(policy=RhinoToolPolicy(False, "mutate"))
 
     return EffectiveToolPolicy(policy=policy_for_tool(name))
 

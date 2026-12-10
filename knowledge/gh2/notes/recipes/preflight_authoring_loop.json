@@ -1,0 +1,36 @@
+{
+  "schemaVersion": "rook.gh2.knowledge_note/1",
+  "noteId": "gh2_recipe_preflight_authoring_loop",
+  "noteType": "recipe",
+  "title": "Standard GH2 authoring loop: knowledge pre-flight, live snapshot, bounded edit, error & output check",
+  "tags": [
+    "workflow",
+    "preflight",
+    "gh2_knowledge_query",
+    "gh2_library",
+    "gh2_snapshot",
+    "gh2_errors"
+  ],
+  "gh1Pitfall": "Guessing component names or calling mutations without refreshing expected_epoch.",
+  "tiers": {
+    "quick": "Run gh2_knowledge_query -> gh2_library -> gh2_snapshot (capture epoch) -> gh2_edit / script / cluster -> gh2_errors -> gh2_inspect_output -> gh2_record_learning when discovering reusable gotchas.",
+    "context": "Before editing any Grasshopper 2 definition on Rhino 9, query Rook's GH2 knowledge store for verified patterns, resolve exact runtime io_id values with gh2_library, and read the document's live doc_identity and epoch with gh2_snapshot. After each mutation batch, inspect gh2_errors and gh2_inspect_output to verify 0 runtime errors and exact numeric/tree outputs.",
+    "errors": [
+      "Skipping gh2_errors allows silent warning/error twigs to persist undetected",
+      "Using stale epoch causes optimistic-concurrency rejection"
+    ],
+    "raw": {
+      "tools": [
+        "gh2_knowledge_query",
+        "gh2_library",
+        "gh2_snapshot",
+        "gh2_edit",
+        "gh2_errors",
+        "gh2_inspect_output"
+      ],
+      "exampleFile": "unit-01-basics-and-editing.ghz"
+    }
+  },
+  "updatedAtUtc": "2026-12-10T06:30:00Z",
+  "contentSha256": "f9d4af400dc1397f3241c1607ee46471ec56537069392df45924201c948df655"
+}
