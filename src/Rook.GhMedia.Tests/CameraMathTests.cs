@@ -145,13 +145,23 @@ namespace Rook.GhMedia.Tests
                 0.0, 0.0, 1.0,
                 -2.4e-5, 2.4e-5, -1.35e-5, 1.35e-5, 0.001, 500.0);
 
+            // Scaling (l, r, b, t, near) by an OpenGL clip nudge preserves cam_v2 hash in perspective/two_point.
+            const double scale = 0.9999675;
+            var hash3 = RecipeHasher.ComputeAppliedCameraHash(
+                "perspective",
+                0.0, 123456.789, 2.4e-5,
+                0.0, 1.0, -0.25,
+                0.0, 0.0, 1.0,
+                -2.4e-5 * scale, 2.4e-5 * scale, -1.35e-5 * scale, 1.35e-5 * scale, 0.001 * scale, 500.0 * 1.02);
+
             Assert.Equal(hash1, hash2);
+            Assert.Equal(hash1, hash3);
 
             const string expectedCanonical =
-                "cam_v1|perspective|0.000000e+00,1.234568e+05,2.400000e-05|" +
+                "cam_v2|perspective|0.000000e+00,1.234568e+05,2.400000e-05|" +
                 "0.000000e+00,9.701425e-01,-2.425356e-01|" +
                 "0.000000e+00,0.000000e+00,1.000000e+00|" +
-                "-2.400000e-05,2.400000e-05,-1.350000e-05,1.350000e-05,1.000000e-03,5.000000e+02";
+                "-2.400000e-02,2.400000e-02,-1.350000e-02,1.350000e-02";
             var expectedHash = Convert.ToHexString(
                 System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(expectedCanonical)))
                 .ToLowerInvariant();

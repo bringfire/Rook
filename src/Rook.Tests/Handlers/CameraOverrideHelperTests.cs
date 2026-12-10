@@ -92,7 +92,7 @@ namespace Rook.Tests.Handlers
         public void ComputeAppliedCameraHash_MatchesCrossLanguageCanonicalVector()
         {
             // Pinned SHA-256 of:
-            // cam_v1|perspective|0.000000e+00,1.234568e+05,2.400000e-05|0.000000e+00,9.701425e-01,-2.425356e-01|0.000000e+00,0.000000e+00,1.000000e+00|-2.400000e-05,2.400000e-05,-1.350000e-05,1.350000e-05,1.000000e-03,5.000000e+02
+            // cam_v2|perspective|0.000000e+00,1.234568e+05,2.400000e-05|0.000000e+00,9.701425e-01,-2.425356e-01|0.000000e+00,0.000000e+00,1.000000e+00|-2.400000e-02,2.400000e-02,-1.350000e-02,1.350000e-02
             var hash = CameraOverrideHelper.ComputeAppliedCameraHash(
                 "perspective",
                 -0.0, 123456.789, 2.4e-5,
@@ -107,15 +107,34 @@ namespace Rook.Tests.Handlers
                 0.0, 0.0, 1.0,
                 -2.4e-5, 2.4e-5, -1.35e-5, 1.35e-5, 0.001, 500.0);
 
+            // Proportional near-plane nudge (matching OpenGL / Z-buffer auto-tightening) preserves cam_v2 hash.
+            const double scale = 0.9999675;
+            var hashScaledClip = CameraOverrideHelper.ComputeAppliedCameraHash(
+                "perspective",
+                0.0, 123456.789, 2.4e-5,
+                0.0, 1.0, -0.25,
+                0.0, 0.0, 1.0,
+                -2.4e-5 * scale, 2.4e-5 * scale, -1.35e-5 * scale, 1.35e-5 * scale, 0.001 * scale, 500.0 * 1.02);
+
             Assert.Equal(64, hash.Length);
             Assert.Equal(hash, hashNormalized);
+            Assert.Equal(hash, hashScaledClip);
+
+            // Shifting parallel clip planes also preserves cam_v2 hash while preserving world extents.
+            var par1 = CameraOverrideHelper.ComputeAppliedCameraHash(
+                "parallel", 10, 20, 30, 0, 1, 0, 0, 0, 1,
+                -1000.0, 1000.0, -500.0, 500.0, 10582.0, 33657.0);
+            var par2 = CameraOverrideHelper.ComputeAppliedCameraHash(
+                "parallel", 10, 20, 30, 0, 1, 0, 0, 0, 1,
+                -1000.0, 1000.0, -500.0, 500.0, 9556.0, 34455.0);
+            Assert.Equal(par1, par2);
 
             // Compute SHA-256 directly from the pinned canonical UTF-8 string to lock cross-language formatting.
             const string expectedCanonical =
-                "cam_v1|perspective|0.000000e+00,1.234568e+05,2.400000e-05|" +
+                "cam_v2|perspective|0.000000e+00,1.234568e+05,2.400000e-05|" +
                 "0.000000e+00,9.701425e-01,-2.425356e-01|" +
                 "0.000000e+00,0.000000e+00,1.000000e+00|" +
-                "-2.400000e-05,2.400000e-05,-1.350000e-05,1.350000e-05,1.000000e-03,5.000000e+02";
+                "-2.400000e-02,2.400000e-02,-1.350000e-02,1.350000e-02";
             using var sha = System.Security.Cryptography.SHA256.Create();
             var expectedHash = BitConverter.ToString(
                 sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(expectedCanonical)))
@@ -133,10 +152,10 @@ namespace Rook.Tests.Handlers
         }
 
         [Fact]
-        public void ClipBoundsPolicy_CustomRenderMeshExtensionChangesClipPlanesAndCameraHash()
+        public void ClipBoundsPolicy_CustomRenderMeshExtensionChangesClipFarWithoutCorruptingOpticalHash()
         {
             // Mirrors C++ CRhinoDoc::BoundingBox(false, true, true) vs RhinoCommon BoundingBoxVisible:
-            // if custom render meshes are excluded in one path and included in another, bbFar diverges.
+            // custom render meshes extend clipFar while clip-plane-invariant cam_v2 hash stays aligned.
             double minNear = 1e-3;
             double baseBbNear = 10.0;
             double baseBbFar = 100.0;
@@ -155,7 +174,7 @@ namespace Rook.Tests.Handlers
                 "perspective", 0, 0, 10, 0, 1, 0, 0, 0, 1,
                 -1, 1, -1, 1, clipNear, clipFarWithCustomMesh);
 
-            Assert.NotEqual(baseHash, meshHash);
+            Assert.Equal(baseHash, meshHash);
 
             // Verify native depth in VisionHandler.cpp uses BoundingBox(false, true, true)
             // so custom render meshes match RhinoCommon's doc.Objects.BoundingBoxVisible.

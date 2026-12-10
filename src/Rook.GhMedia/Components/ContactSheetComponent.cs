@@ -262,6 +262,7 @@ namespace Rook.GhMedia.Components
             {
                 RuntimeState.Phase = MediaNodePhase.Error;
                 RuntimeState.StatusText = LastErrorMessage;
+                AddRuntimeMessage(GH_RuntimeMessageLevel.Error, LastErrorMessage);
                 FinalizeRunPinAfterSolve();
                 return;
             }

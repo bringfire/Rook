@@ -522,12 +522,30 @@ std::string ComputeAppliedCameraHash(const ON_Viewport& vp)
     if (!vp.GetFrustum(&L, &R, &B, &T, &N, &F))
         return std::string();
 
-    const std::string canonical = "cam_v1|" + proj + "|"
+    double fl = 0.0, fr = 0.0, fb = 0.0, ft = 0.0;
+    if (proj == "parallel")
+    {
+        fl = L;
+        fr = R;
+        fb = B;
+        ft = T;
+    }
+    else
+    {
+        if (!std::isfinite(N) || !(N > 0.0))
+            return std::string();
+        fl = L / N;
+        fr = R / N;
+        fb = B / N;
+        ft = T / N;
+    }
+
+    const std::string canonical = "cam_v2|" + proj + "|"
         + FormatCanonicalDouble(loc.x) + "," + FormatCanonicalDouble(loc.y) + "," + FormatCanonicalDouble(loc.z) + "|"
         + FormatCanonicalDouble(dir.x) + "," + FormatCanonicalDouble(dir.y) + "," + FormatCanonicalDouble(dir.z) + "|"
         + FormatCanonicalDouble(up.x) + "," + FormatCanonicalDouble(up.y) + "," + FormatCanonicalDouble(up.z) + "|"
-        + FormatCanonicalDouble(L) + "," + FormatCanonicalDouble(R) + "," + FormatCanonicalDouble(B) + ","
-        + FormatCanonicalDouble(T) + "," + FormatCanonicalDouble(N) + "," + FormatCanonicalDouble(F);
+        + FormatCanonicalDouble(fl) + "," + FormatCanonicalDouble(fr) + "," + FormatCanonicalDouble(fb) + ","
+        + FormatCanonicalDouble(ft);
     return Sha256HexLower(canonical);
 }
 
@@ -756,13 +774,68 @@ bool ApplyCameraSpecAndClipToViewport(
     return true;
 }
 
-CRhinoViewport* ResolveDepthHostViewport(CRhinoDoc* pDoc, const std::string& viewIdStr)
+CRhinoViewport* FindPreferredModelHostViewport(CRhinoDoc* pDoc, const CRhinoDetailViewObject* pFallbackDetail = nullptr)
 {
-    if (!pDoc) return nullptr;
+    if (!pDoc)
+        return nullptr;
+
+    ON_SimpleArray<CRhinoView*> views;
+    pDoc->GetViewList(views, CRhinoView::ViewTypeFilter::Model);
+    for (int i = 0; i < views.Count(); ++i)
+    {
+        if (views[i] && views[i]->ActiveViewport().ParentView() != nullptr)
+            return &views[i]->ActiveViewport();
+    }
+
+    if (pFallbackDetail && pFallbackDetail->ParentPageView())
+        return &pFallbackDetail->ParentPageView()->MainViewport();
+
+    CRhinoView* pActive = pDoc->ActiveView();
+    return (pActive && pActive->ActiveViewport().ParentView() != nullptr)
+        ? &pActive->ActiveViewport()
+        : nullptr;
+}
+
+bool ResolveDetachedHostContext(
+    CRhinoDoc* pDoc,
+    const std::string& viewIdStr,
+    CRhinoViewport*& outHostVpForCopy,
+    const CRhinoViewport*& outSourceVp,
+    std::string& outResolvedName,
+    std::string& outErr)
+{
+    outHostVpForCopy = nullptr;
+    outSourceVp = nullptr;
+    outResolvedName.clear();
+    outErr.clear();
+
+    if (!pDoc)
+    {
+        outErr = "No active Rhino document.";
+        return false;
+    }
+
     if (viewIdStr.empty())
     {
         CRhinoView* pActive = pDoc->ActiveView();
-        return pActive ? &pActive->ActiveViewport() : nullptr;
+        if (!pActive)
+        {
+            outErr = "Requested detached capture host viewport or detail is unavailable.";
+            return false;
+        }
+        outSourceVp = &pActive->ActiveViewport();
+        outResolvedName = WideToUtf8(outSourceVp->Name());
+        if (pActive->IsPageView())
+        {
+            outHostVpForCopy = FindPreferredModelHostViewport(pDoc);
+            if (!outHostVpForCopy)
+                outHostVpForCopy = &pActive->ActiveViewport();
+        }
+        else
+        {
+            outHostVpForCopy = &pActive->ActiveViewport();
+        }
+        return outHostVpForCopy && outHostVpForCopy->ParentView() != nullptr;
     }
 
     bool allDigits = true;
@@ -779,7 +852,14 @@ CRhinoViewport* ResolveDepthHostViewport(CRhinoDoc* pDoc, const std::string& vie
             {
                 CRhinoView* v = CRhinoView::FromRuntimeSerialNumber(static_cast<unsigned int>(sn));
                 if (v && v->DocumentRuntimeSerialNumber() == pDoc->RuntimeSerialNumber())
-                    return &v->ActiveViewport();
+                {
+                    outSourceVp = &v->ActiveViewport();
+                    outResolvedName = WideToUtf8(outSourceVp->Name());
+                    outHostVpForCopy = v->IsPageView()
+                        ? (FindPreferredModelHostViewport(pDoc) ? FindPreferredModelHostViewport(pDoc) : &v->ActiveViewport())
+                        : &v->ActiveViewport();
+                    return outHostVpForCopy && outHostVpForCopy->ParentView() != nullptr;
+                }
             }
         }
         catch (...) {}
@@ -789,12 +869,33 @@ CRhinoViewport* ResolveDepthHostViewport(CRhinoDoc* pDoc, const std::string& vie
     const ON_UUID uuid = ON_UuidFromString(static_cast<const wchar_t*>(wId));
     if (ON_UuidIsNotNil(uuid))
     {
-        CRhinoViewport* pVp = CRhinoViewport::FromViewportId(uuid);
-        if (pVp && pVp->DocumentRuntimeSerialNumber() == pDoc->RuntimeSerialNumber())
-            return pVp;
+        if (CRhinoViewport* pVp = CRhinoViewport::FromViewportId(uuid);
+            pVp && pVp->DocumentRuntimeSerialNumber() == pDoc->RuntimeSerialNumber())
+        {
+            outSourceVp = pVp;
+            outResolvedName = WideToUtf8(pVp->Name());
+            CRhinoView* pParent = pVp->ParentView();
+            outHostVpForCopy = (pParent && !pParent->IsPageView())
+                ? pVp
+                : (FindPreferredModelHostViewport(pDoc) ? FindPreferredModelHostViewport(pDoc) : pVp);
+            if (outHostVpForCopy && outHostVpForCopy->ParentView() != nullptr)
+                return true;
+        }
+
+        if (const CRhinoDetailViewObject* pDetail = CRhinoDetailViewObject::Cast(pDoc->LookupObject(uuid)))
+        {
+            outSourceVp = &pDetail->Viewport();
+            outResolvedName = WideToUtf8(pDetail->Viewport().Name());
+            outHostVpForCopy = FindPreferredModelHostViewport(pDoc, pDetail);
+            if (outHostVpForCopy && outHostVpForCopy->ParentView() != nullptr)
+                return true;
+            outErr = "Detached capture host layout detail has no available parent or model view.";
+            return false;
+        }
     }
 
-    return nullptr;
+    outErr = "Requested viewport or layout detail is unavailable.";
+    return false;
 }
 
 double PercentileSortedDouble(const std::vector<double>& sorted, double p)
@@ -943,9 +1044,12 @@ bool TryPopulateNativeZBufferDepth(
             if (!pDoc)
                 return nlohmann::json{ { "__error", "No active Rhino document." } };
 
-            CRhinoViewport* pHostVp = ResolveDepthHostViewport(pDoc, viewId);
-            if (!pHostVp)
-                return nlohmann::json{ { "__error", "Requested depth host viewport or detail is unavailable." } };
+            CRhinoViewport* pHostVp = nullptr;
+            const CRhinoViewport* pSourceVp = nullptr;
+            std::string initialResolvedName;
+            std::string resolveErr;
+            if (!ResolveDetachedHostContext(pDoc, viewId, pHostVp, pSourceVp, initialResolvedName, resolveErr) || !pHostVp)
+                return nlohmann::json{ { "__error", resolveErr.empty() ? "Requested depth host viewport or detail is unavailable." : resolveErr } };
 
             CRhinoViewport captureViewport;
             captureViewport.CopyFrom(*pHostVp, false, true);
@@ -975,9 +1079,10 @@ bool TryPopulateNativeZBufferDepth(
 
             try
             {
-                std::string resolvedViewName = WideToUtf8(captureViewport.Name());
+                std::string resolvedViewName = initialResolvedName.empty() ? WideToUtf8(captureViewport.Name()) : initialResolvedName;
                 double clipNear = 0.0;
                 double clipFar = 0.0;
+                std::string expectedCamHash;
 
                 if (hasCamera)
                 {
@@ -989,6 +1094,7 @@ bool TryPopulateNativeZBufferDepth(
                     if (!ApplyCameraSpecAndClipToViewport(pDoc, camVp, cameraSpec, targetW, targetH, clipNear, clipFar, camErr))
                         return nlohmann::json{ { "__error", camErr } };
 
+                    expectedCamHash = ComputeAppliedCameraHash(camVp);
                     captureViewport.SetScreenSize(targetW, targetH, false);
                     if (!captureViewport.SetVP(camVp, FALSE, FALSE))
                         return nlohmann::json{ { "__error", "Failed applying detached camera viewport." } };
@@ -996,10 +1102,17 @@ bool TryPopulateNativeZBufferDepth(
                 }
                 else
                 {
+                    if (pSourceVp && pSourceVp != pHostVp)
+                    {
+                        captureViewport.SetVP(pSourceVp->VP(), FALSE, FALSE);
+                        if (!WideToUtf8(pSourceVp->Name()).empty())
+                            resolvedViewName = WideToUtf8(pSourceVp->Name());
+                    }
+
                     if (!viewName.empty())
                     {
                         CRhinoViewport scratchVp;
-                        scratchVp.CopyFrom(*pHostVp, false, false);
+                        scratchVp.CopyFrom(pSourceVp ? *pSourceVp : *pHostVp, false, false);
                         std::string candidateName;
                         if (TryApplyViewForDepth(pDoc, scratchVp, viewName, candidateName)
                             && captureViewport.SetVP(scratchVp.VP(), true, false))
@@ -1130,6 +1243,12 @@ bool TryPopulateNativeZBufferDepth(
                 double fn = 0.0, ff = 0.0;
                 capVp.GetFrustum(nullptr, nullptr, nullptr, nullptr, &fn, &ff);
 
+                const std::string actualCamHash = ComputeAppliedCameraHash(capVp);
+                if (actualCamHash.empty())
+                    return nlohmann::json{ { "__error", "Failed computing applied camera hash for captured Z-buffer." } };
+                if (hasCamera && actualCamHash != expectedCamHash)
+                    return nlohmann::json{ { "__error", "Captured Z-buffer optical camera projection drifted from requested CameraSpec." } };
+
                 const ON_3dmUnitsAndTolerances& units = pDoc->Properties().ModelUnitsAndTolerances();
                 nlohmann::json payload;
                 payload["native_depth_gray8_base64"] = EncodeBase64(gray);
@@ -1141,7 +1260,7 @@ bool TryPopulateNativeZBufferDepth(
                 payload["native_depth_resolved_view"] = resolvedViewName;
                 payload["native_depth_units"] = WideToUtf8(units.m_unit_system.ToString());
                 payload["native_depth_invert"] = invert;
-                payload["native_depth_applied_camera_hash"] = ComputeAppliedCameraHash(capVp);
+                payload["native_depth_applied_camera_hash"] = actualCamHash;
                 payload["native_depth_clip_near"] = fn;
                 payload["native_depth_clip_far"] = ff;
                 return payload;
@@ -1514,5 +1633,164 @@ extern "C" __declspec(dllexport) int RookNative_GetVisibleDocumentBoundingBox(
     maxOut[0] = bDoc.m_max.x;
     maxOut[1] = bDoc.m_max.y;
     maxOut[2] = bDoc.m_max.z;
+    return 1;
+}
+
+extern "C" __declspec(dllexport) int RookNative_CaptureDetachedRgb(
+    unsigned int docSerial,
+    const char* hostViewportIdUtf8,
+    const char* displayModeIdUtf8,
+    int width,
+    int height,
+    int projectionKind,
+    const double location[3],
+    const double direction[3],
+    const double up[3],
+    const double frustum[6],
+    double axialTargetDistance,
+    double lensMm,
+    const wchar_t* outPngPath,
+    double* outClipNear,
+    double* outClipFar,
+    char* outHashBuf,
+    int outHashBufLen)
+{
+    if (!RhinoIsMainThread() || !location || !direction || !up || !frustum
+        || !outPngPath || !*outPngPath || !outClipNear || !outClipFar
+        || !outHashBuf || outHashBufLen < 65)
+    {
+        return 0;
+    }
+    if (width < 100 || width > 4000 || height < 100 || height > 4000)
+        return 0;
+
+    for (int i = 0; i < 3; ++i)
+    {
+        if (!std::isfinite(location[i]) || !std::isfinite(direction[i]) || !std::isfinite(up[i]))
+            return 0;
+    }
+    for (int i = 0; i < 6; ++i)
+    {
+        if (!std::isfinite(frustum[i]))
+            return 0;
+    }
+    if (!std::isfinite(axialTargetDistance) || !(axialTargetDistance > 0.0)
+        || !std::isfinite(lensMm) || !(lensMm > 0.0)
+        || !(frustum[0] < frustum[1]) || !(frustum[2] < frustum[3])
+        || !(frustum[4] > 0.0) || !(frustum[4] < frustum[5]))
+    {
+        return 0;
+    }
+
+    CRhinoDoc* pDoc = (docSerial > 0)
+        ? CRhinoDoc::FromRuntimeSerialNumber(docSerial)
+        : RhinoApp().ActiveDoc();
+    if (!pDoc)
+        return -1;
+
+    CRhinoViewport* pHostVp = nullptr;
+    const CRhinoViewport* pSourceVp = nullptr;
+    std::string resolvedName;
+    std::string resolveErr;
+    const std::string hostId = hostViewportIdUtf8 ? hostViewportIdUtf8 : "";
+    if (!Rook::Handlers::ResolveDetachedHostContext(pDoc, hostId, pHostVp, pSourceVp, resolvedName, resolveErr) || !pHostVp)
+        return -1;
+
+    Rook::Handlers::NativeCameraSpec spec;
+    spec.projection = (projectionKind == 1) ? "two_point" : ((projectionKind == 2) ? "parallel" : "perspective");
+    for (int i = 0; i < 3; ++i)
+    {
+        spec.location[i] = location[i];
+        spec.direction[i] = direction[i];
+        spec.up[i] = up[i];
+    }
+    for (int i = 0; i < 6; ++i)
+        spec.frustum[i] = frustum[i];
+    spec.axialTargetDistance = axialTargetDistance;
+    spec.lensMm = lensMm;
+
+    ON_Viewport camVp;
+    double clipNear = 0.0;
+    double clipFar = 0.0;
+    std::string camErr;
+    if (!Rook::Handlers::ApplyCameraSpecAndClipToViewport(pDoc, camVp, spec, width, height, clipNear, clipFar, camErr))
+        return 0;
+
+    const std::string expectedHash = Rook::Handlers::ComputeAppliedCameraHash(camVp);
+    if (expectedHash.empty())
+        return 0;
+
+    CRhinoViewport captureViewport;
+    captureViewport.CopyFrom(*pHostVp, false, true);
+    if (!captureViewport.ParentView())
+        return -1;
+
+    captureViewport.m_v.m_bLockedProjection = false;
+    captureViewport.m_v.m_vp.UnlockCamera();
+    captureViewport.m_v.m_vp.UnlockFrustumSymmetry();
+
+    ON_UUID modeUuid = ON_nil_uuid;
+    if (displayModeIdUtf8 && *displayModeIdUtf8)
+        modeUuid = ON_UuidFromString(displayModeIdUtf8);
+    if (ON_UuidIsNil(modeUuid))
+        modeUuid = pSourceVp ? pSourceVp->m_v.m_display_mode_id : pHostVp->m_v.m_display_mode_id;
+    if (ON_UuidIsNil(modeUuid))
+        modeUuid = CRhinoDisplayAttrsMgr::ShadedModeId();
+
+    const CDisplayPipelineAttributes* pAttrs = CRhinoDisplayAttrsMgr::FindDisplayAttrs(modeUuid);
+    if (!pAttrs)
+    {
+        modeUuid = CRhinoDisplayAttrsMgr::ShadedModeId();
+        pAttrs = CRhinoDisplayAttrsMgr::FindDisplayAttrs(modeUuid);
+    }
+    if (!pAttrs)
+        return 0;
+
+    captureViewport.SetDisplayMode(modeUuid);
+
+    struct ScopedDetachedRgbPipeline
+    {
+        CRhinoViewport& vp;
+        std::unique_ptr<CRhinoDisplayPipeline> dp;
+        ~ScopedDetachedRgbPipeline()
+        {
+            vp.AttachPipeline(nullptr);
+        }
+    };
+
+    std::unique_ptr<CRhinoDisplayPipeline> detachedPipeline(CRhinoDisplayPipeline::CreateDefaultPipeline());
+    if (!detachedPipeline || !CRhinoDisplayPipeline::IsValidPipelinePointer(detachedPipeline.get()))
+        return 0;
+
+    captureViewport.AttachPipeline(detachedPipeline.get());
+    ScopedDetachedRgbPipeline pipelineGuard{ captureViewport, std::move(detachedPipeline) };
+
+    captureViewport.SetScreenSize(width, height, false);
+    if (!captureViewport.SetVP(camVp, FALSE, FALSE))
+        return 0;
+
+    CRhinoDib dib;
+    if (!dib.CreateDib(width, height, 24, true))
+        return 0;
+
+    if (!detachedPipeline->DrawToDib(dib, width, height, *pAttrs))
+        return 0;
+
+    if (dib.Width() != width || dib.Height() != height)
+        return 0;
+
+    double actualNear = clipNear;
+    double actualFar = clipFar;
+    captureViewport.VP().GetFrustum(nullptr, nullptr, nullptr, nullptr, &actualNear, &actualFar);
+    const std::string actualHash = Rook::Handlers::ComputeAppliedCameraHash(captureViewport.VP());
+    if (actualHash.empty() || actualHash != expectedHash)
+        return 0;
+
+    if (!dib.WriteToFile(outPngPath))
+        return 0;
+
+    *outClipNear = actualNear;
+    *outClipFar = actualFar;
+    std::memcpy(outHashBuf, actualHash.c_str(), actualHash.size() + 1);
     return 1;
 }

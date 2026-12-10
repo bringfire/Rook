@@ -102,6 +102,26 @@ namespace Rook.Handlers
             [Out] double[] minOut,
             [Out] double[] maxOut);
 
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int CaptureDetachedRgbDelegate(
+            uint docSerial,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string? hostViewportIdUtf8,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string? displayModeIdUtf8,
+            int width,
+            int height,
+            int projectionKind,
+            [In] double[] location,
+            [In] double[] direction,
+            [In] double[] up,
+            [In] double[] frustum,
+            double axialTargetDistance,
+            double lensMm,
+            [MarshalAs(UnmanagedType.LPWStr)] string outPngPath,
+            out double outClipNear,
+            out double outClipFar,
+            [Out] byte[] outHashBuf,
+            int outHashBufLen);
+
         private static readonly object NativeSync = new();
         private static SetViewportNoHistoryDelegate? _cachedSetViewportNoHistory;
         private static SetViewportNoHistoryWithSnapshotDelegate? _cachedSetViewportNoHistoryWithSnapshot;
@@ -110,6 +130,7 @@ namespace Rook.Handlers
         private static DiscardViewportSnapshotDelegate? _cachedDiscardSnapshot;
         private static AcknowledgeViewportRecoveryDelegate? _cachedAckRecovery;
         private static GetVisibleDocumentBoundingBoxDelegate? _cachedGetVisibleBounds;
+        private static CaptureDetachedRgbDelegate? _cachedCaptureDetachedRgb;
 
         private static bool IsFinite(double v) => !double.IsNaN(v) && !double.IsInfinity(v);
 
@@ -424,17 +445,39 @@ namespace Rook.Handlers
             double ux, double uy, double uz,
             double left, double right, double bottom, double top, double near, double far)
         {
+            if (string.IsNullOrWhiteSpace(projection))
+                throw new ArgumentException("Projection must be non-empty.", nameof(projection));
             if (!TryNormalizeVector(dx, dy, dz, out var udx, out var udy, out var udz)
                 || !TryNormalizeVector(ux, uy, uz, out var uux, out var uuy, out var uuz))
                 throw new ArgumentException("Camera direction and up vectors must be non-zero.");
 
+            var normProj = projection.Trim().ToLowerInvariant();
+            double fl, fr, fb, ft;
+            if (normProj == "parallel")
+            {
+                fl = left;
+                fr = right;
+                fb = bottom;
+                ft = top;
+            }
+            else
+            {
+                if (!IsFinite(near) || !(near > 0.0))
+                    throw new ArgumentOutOfRangeException(nameof(near), near, "Perspective frustum near plane must be finite and positive.");
+                fl = left / near;
+                fr = right / near;
+                fb = bottom / near;
+                ft = top / near;
+            }
+
+            _ = far;
+
             var canonical =
-                $"cam_v1|{projection.Trim().ToLowerInvariant()}|" +
+                $"cam_v2|{normProj}|" +
                 $"{FormatCanonicalDouble(lx)},{FormatCanonicalDouble(ly)},{FormatCanonicalDouble(lz)}|" +
                 $"{FormatCanonicalDouble(udx)},{FormatCanonicalDouble(udy)},{FormatCanonicalDouble(udz)}|" +
                 $"{FormatCanonicalDouble(uux)},{FormatCanonicalDouble(uuy)},{FormatCanonicalDouble(uuz)}|" +
-                $"{FormatCanonicalDouble(left)},{FormatCanonicalDouble(right)},{FormatCanonicalDouble(bottom)}," +
-                $"{FormatCanonicalDouble(top)},{FormatCanonicalDouble(near)},{FormatCanonicalDouble(far)}";
+                $"{FormatCanonicalDouble(fl)},{FormatCanonicalDouble(fr)},{FormatCanonicalDouble(fb)},{FormatCanonicalDouble(ft)}";
 
             var bytes = Encoding.UTF8.GetBytes(canonical);
             using var sha = SHA256.Create();
@@ -1068,6 +1111,99 @@ namespace Rook.Handlers
 
                 _cachedGetVisibleBounds = Marshal.GetDelegateForFunctionPointer<GetVisibleDocumentBoundingBoxDelegate>(proc);
                 return _cachedGetVisibleBounds;
+            }
+        }
+
+        internal static bool TryCaptureDetachedRgb(
+            uint docSerial,
+            string? hostViewportId,
+            Guid? displayModeId,
+            CameraOverrideSpec spec,
+            int width,
+            int height,
+            string outPngPath,
+            out double clipNear,
+            out double clipFar,
+            out string? appliedCameraHash,
+            out string? error)
+        {
+            clipNear = 0.0;
+            clipFar = 0.0;
+            appliedCameraHash = null;
+            error = null;
+
+            var fn = ResolveNativeCaptureDetachedRgb(out error);
+            if (fn == null)
+                return false;
+
+            var modeIdStr = displayModeId.HasValue && displayModeId.Value != Guid.Empty
+                ? displayModeId.Value.ToString("D")
+                : null;
+            var hashBuf = new byte[128];
+
+            int rc = fn(
+                docSerial,
+                hostViewportId,
+                modeIdStr,
+                width,
+                height,
+                spec.ProjectionKind,
+                spec.Location,
+                spec.Direction,
+                spec.Up,
+                spec.Frustum,
+                spec.AxialTargetDistance,
+                spec.LensMm,
+                outPngPath,
+                out clipNear,
+                out clipFar,
+                hashBuf,
+                hashBuf.Length);
+
+            if (rc == 1)
+            {
+                int zeroIdx = Array.IndexOf(hashBuf, (byte)0);
+                int len = zeroIdx >= 0 ? zeroIdx : hashBuf.Length;
+                appliedCameraHash = Encoding.ASCII.GetString(hashBuf, 0, len);
+                if (string.IsNullOrEmpty(appliedCameraHash))
+                {
+                    error = "Native detached RGB capture omitted applied_camera_hash.";
+                    return false;
+                }
+                return true;
+            }
+
+            error = rc == -1
+                ? "Requested detached RGB host viewport or layout detail is unavailable."
+                : "RookNative_CaptureDetachedRgb failed drawing detached viewport.";
+            return false;
+        }
+
+        private static CaptureDetachedRgbDelegate? ResolveNativeCaptureDetachedRgb(out string? error)
+        {
+            error = null;
+            lock (NativeSync)
+            {
+                if (_cachedCaptureDetachedRgb != null)
+                    return _cachedCaptureDetachedRgb;
+
+                const uint GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT = 0x00000002;
+                if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, "RookNative.rhp", out var module)
+                    || module == IntPtr.Zero)
+                {
+                    error = "RookNative.rhp is not loaded in this process.";
+                    return null;
+                }
+
+                var proc = GetProcAddress(module, "RookNative_CaptureDetachedRgb");
+                if (proc == IntPtr.Zero)
+                {
+                    error = "RookNative_CaptureDetachedRgb export is missing from loaded RookNative.rhp.";
+                    return null;
+                }
+
+                _cachedCaptureDetachedRgb = Marshal.GetDelegateForFunctionPointer<CaptureDetachedRgbDelegate>(proc);
+                return _cachedCaptureDetachedRgb;
             }
         }
     }

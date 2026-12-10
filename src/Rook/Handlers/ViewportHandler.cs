@@ -165,6 +165,99 @@ namespace Rook.Handlers
 
             ApiResponse ExecuteCaptureCore()
             {
+                string preResolvedDisplayMode =
+                    resolvedViewport.DisplayMode?.EnglishName ?? "current";
+                DisplayModeDescription? preTargetMode = null;
+                bool preRunningRaytraced = IsRaytracedMode(resolvedViewport.DisplayMode);
+                if (!string.IsNullOrEmpty(request.DisplayMode)
+                    && !string.Equals(request.DisplayMode, "current",
+                                      StringComparison.OrdinalIgnoreCase))
+                {
+                    preTargetMode = FindDisplayMode(request.DisplayMode!);
+                    if (preTargetMode != null)
+                    {
+                        preResolvedDisplayMode = preTargetMode.EnglishName;
+                        preRunningRaytraced = IsRaytracedMode(preTargetMode);
+                    }
+                    else if (request.Camera != null)
+                    {
+                        return new ApiResponse
+                        {
+                            Success = false,
+                            HttpStatus = 400,
+                            Data = $"Unknown display_mode '{request.DisplayMode}' for camera override capture.",
+                        };
+                    }
+                }
+
+                var preViewportSize = resolvedViewport.Size;
+                var preCaptureSize = new Size(
+                    request.HasExplicitWidth
+                        ? request.Width
+                        : ClampDimension(preViewportSize.Width, DefaultWidth),
+                    request.HasExplicitHeight
+                        ? request.Height
+                        : ClampDimension(preViewportSize.Height, DefaultHeight));
+
+                if (request.Camera != null && request.PreferDetachedDraw && !preRunningRaytraced)
+                {
+                    var detachedTempDir = Path.Combine(Path.GetTempPath(), "rook", "viewports");
+                    Directory.CreateDirectory(detachedTempDir);
+                    var detachedPath = Path.Combine(
+                        detachedTempDir,
+                        "viewport_" + DateTime.Now.ToString("yyyyMMdd_HHmmss_fff") + ".png");
+
+                    bool detachedCaptured = false;
+                    double detachedNear = 0.0;
+                    double detachedFar = 0.0;
+                    string? detachedHash = null;
+
+                    Interlocked.Increment(ref ActiveCaptureCount);
+                    try
+                    {
+                        detachedCaptured = CameraOverrideHelper.TryCaptureDetachedRgb(
+                            doc.RuntimeSerialNumber,
+                            targetViewportIdStr,
+                            preTargetMode?.Id ?? resolvedViewport.DisplayMode?.Id,
+                            request.Camera,
+                            preCaptureSize.Width,
+                            preCaptureSize.Height,
+                            detachedPath,
+                            out detachedNear,
+                            out detachedFar,
+                            out detachedHash,
+                            out _);
+                    }
+                    finally
+                    {
+                        Interlocked.Decrement(ref ActiveCaptureCount);
+                    }
+
+                    if (detachedCaptured && !string.IsNullOrEmpty(detachedHash) && File.Exists(detachedPath))
+                    {
+                        var detachedData = new Dictionary<string, object?>
+                        {
+                            ["format"] = "png",
+                            ["width"] = preCaptureSize.Width,
+                            ["height"] = preCaptureSize.Height,
+                            ["viewId"] = targetViewportIdStr,
+                            ["viewName"] = "camera_override",
+                            ["displayMode"] = preResolvedDisplayMode,
+                            ["resolvedDisplayMode"] = preResolvedDisplayMode,
+                            ["savedToFile"] = true,
+                            ["filePath"] = detachedPath,
+                            ["message"] = "Image saved to file. Use the Read tool to view the image.",
+                            ["captureBackend"] = "draw_to_bitmap",
+                            ["appliedCameraHash"] = detachedHash,
+                            ["clipNear"] = detachedNear,
+                            ["clipFar"] = detachedFar,
+                        };
+                        return new ApiResponse { Success = true, Data = detachedData };
+                    }
+
+                    try { if (File.Exists(detachedPath)) File.Delete(detachedPath); } catch { }
+                }
+
                 if (!CameraOverrideHelper.TryActivateAndReacquireTargetViewport(
                         view,
                         resolvedViewport,

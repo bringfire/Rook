@@ -513,10 +513,16 @@ namespace Rook.GhMedia.Components
                 ? (string.IsNullOrWhiteSpace(camera.Name) ? $"Cam ({resolvedPrimaryMode ?? "Active"})" : camera.Name)
                 : (resolvedPrimaryMode ?? viewName ?? "Active View");
 
+            var statusText = IsFrozen
+                ? "Frozen"
+                : (HasStaleOrUncachedWork
+                    ? (!string.IsNullOrWhiteSpace(LastErrorMessage) ? $"Error: {LastErrorMessage}" : "Ready to capture")
+                    : "Captured");
+
             DA.SetData(0, new ImageTokenGoo(imgToken));
             if (depthToken != null) DA.SetData(1, new ImageTokenGoo(depthToken));
             DA.SetData(2, imgToken.ArtifactId?.ToString("D") ?? string.Empty);
-            DA.SetData(3, IsFrozen ? "Frozen" : (HasStaleOrUncachedWork ? "Ready to capture" : "Captured"));
+            DA.SetData(3, statusText);
             DA.SetDataTree(4, iterPasses);
         }
 
@@ -550,6 +556,7 @@ namespace Rook.GhMedia.Components
             {
                 RuntimeState.Phase = MediaNodePhase.Error;
                 RuntimeState.StatusText = LastErrorMessage;
+                AddRuntimeMessage(GH_RuntimeMessageLevel.Error, LastErrorMessage);
                 FinalizeRunPinAfterSolve();
                 return;
             }

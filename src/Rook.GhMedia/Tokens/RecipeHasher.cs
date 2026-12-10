@@ -158,8 +158,9 @@ namespace Rook.GhMedia.Tokens
             => double.Parse(FormatCanonicalDouble(value), NumberStyles.Float, CultureInfo.InvariantCulture);
 
         /// <summary>
-        /// Computes the cross-language SHA-256 fingerprint over a camera's projection,
-        /// orthonormalized direction/up axes, location, and 6 frustum extents.
+        /// Computes the cross-language SHA-256 optical fingerprint over a camera's projection,
+        /// orthonormalized direction/up axes, location, and clip-plane-invariant frustum tangents
+        /// (or orthographic world extents for parallel projection).
         /// </summary>
         public static string ComputeAppliedCameraHash(
             string projection,
@@ -174,13 +175,33 @@ namespace Rook.GhMedia.Tokens
             var (udx, udy, udz) = NormalizeRequiredVector(dx, dy, dz, "direction");
             var (uux, uuy, uuz) = NormalizeRequiredVector(ux, uy, uz, "up");
 
+            var normProj = projection.Trim().ToLowerInvariant();
+            double fl, fr, fb, ft;
+            if (normProj == "parallel")
+            {
+                fl = left;
+                fr = right;
+                fb = bottom;
+                ft = top;
+            }
+            else
+            {
+                if (!double.IsFinite(near) || !(near > 0.0))
+                    throw new ArgumentOutOfRangeException(nameof(near), near, "Perspective frustum near plane must be finite and positive.");
+                fl = left / near;
+                fr = right / near;
+                fb = bottom / near;
+                ft = top / near;
+            }
+
+            _ = far;
+
             var canonical = string.Create(CultureInfo.InvariantCulture,
-                $"cam_v1|{projection.Trim().ToLowerInvariant()}|" +
+                $"cam_v2|{normProj}|" +
                 $"{FormatCanonicalDouble(lx)},{FormatCanonicalDouble(ly)},{FormatCanonicalDouble(lz)}|" +
                 $"{FormatCanonicalDouble(udx)},{FormatCanonicalDouble(udy)},{FormatCanonicalDouble(udz)}|" +
                 $"{FormatCanonicalDouble(uux)},{FormatCanonicalDouble(uuy)},{FormatCanonicalDouble(uuz)}|" +
-                $"{FormatCanonicalDouble(left)},{FormatCanonicalDouble(right)},{FormatCanonicalDouble(bottom)}," +
-                $"{FormatCanonicalDouble(top)},{FormatCanonicalDouble(near)},{FormatCanonicalDouble(far)}");
+                $"{FormatCanonicalDouble(fl)},{FormatCanonicalDouble(fr)},{FormatCanonicalDouble(fb)},{FormatCanonicalDouble(ft)}");
 
             var bytes = Encoding.UTF8.GetBytes(canonical);
             var hash = SHA256.HashData(bytes);

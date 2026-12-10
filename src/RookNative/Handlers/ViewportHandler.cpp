@@ -357,6 +357,9 @@ CRhinoViewport* ResolveViewportForNoHistory(CRhinoDoc* pDoc, const char* viewpor
         CRhinoViewport* pById = CRhinoViewport::FromViewportId(targetUuid);
         if (pById && pById->DocumentRuntimeSerialNumber() == pDoc->RuntimeSerialNumber())
             return pById;
+
+        if (const CRhinoDetailViewObject* pDetail = CRhinoDetailViewObject::Cast(pDoc->LookupObject(targetUuid)))
+            return &const_cast<CRhinoDetailViewObject*>(pDetail)->Viewport();
     }
 
     return nullptr;
@@ -742,6 +745,11 @@ extern "C" __declspec(dllexport) int RookNative_PopViewportSnapshotNoHistory(uin
 
     CRhinoDoc* pDoc = CRhinoDoc::FromRuntimeSerialNumber(snap.docSerial);
     CRhinoViewport* pVp = pDoc ? CRhinoViewport::FromViewportId(snap.viewportId) : nullptr;
+    if (!pVp && pDoc)
+    {
+        if (const CRhinoDetailViewObject* pDetail = CRhinoDetailViewObject::Cast(pDoc->LookupObject(snap.viewportId)))
+            pVp = &const_cast<CRhinoDetailViewObject*>(pDetail)->Viewport();
+    }
     if (!pDoc || !pVp || pVp->DocumentRuntimeSerialNumber() != pDoc->RuntimeSerialNumber())
     {
         std::lock_guard<std::mutex> lock(Rook::Handlers::g_snapshotMutex);

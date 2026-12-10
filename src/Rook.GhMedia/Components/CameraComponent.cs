@@ -304,6 +304,13 @@ namespace Rook.GhMedia.Components
             if (goo.CastTo(out Point3d directPt) && directPt.IsValid)
                 return (directPt, null);
 
+            if (goo is GH_String)
+            {
+                Point3d parsedPt = Point3d.Unset;
+                if (GH_Convert.ToPoint3d(goo, ref parsedPt, GH_Conversion.Both) && parsedPt.IsValid)
+                    return (parsedPt, null);
+            }
+
             if (goo.CastTo(out GeometryBase geo) && geo != null)
             {
                 var bbox = geo.GetBoundingBox(true);
@@ -357,6 +364,13 @@ namespace Rook.GhMedia.Components
 
             if (goo.CastTo(out Point3d directPt) && directPt.IsValid)
                 return directPt;
+
+            if (goo is GH_String)
+            {
+                Point3d parsedPt = Point3d.Unset;
+                if (GH_Convert.ToPoint3d(goo, ref parsedPt, GH_Conversion.Both) && parsedPt.IsValid)
+                    return parsedPt;
+            }
 
             if (goo.CastTo(out Vector3d directVec))
             {
