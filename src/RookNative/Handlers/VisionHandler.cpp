@@ -1765,32 +1765,41 @@ extern "C" __declspec(dllexport) int RookNative_CaptureDetachedRgb(
     captureViewport.AttachPipeline(detachedPipeline.get());
     ScopedDetachedRgbPipeline pipelineGuard{ captureViewport, std::move(detachedPipeline) };
 
-    captureViewport.SetScreenSize(width, height, false);
-    if (!captureViewport.SetVP(camVp, FALSE, FALSE))
-        return 0;
+    try
+    {
+        captureViewport.SetScreenSize(width, height, false);
+        if (!captureViewport.SetVP(camVp, FALSE, FALSE))
+            return 0;
 
-    CRhinoDib dib;
-    if (!dib.CreateDib(width, height, 24, true))
-        return 0;
+        CRhinoDib dib;
+        if (!dib.CreateDib(width, height, 24, true))
+            return 0;
 
-    if (!detachedPipeline->DrawToDib(dib, width, height, *pAttrs))
-        return 0;
+        if (!pipelineGuard.dp || !pipelineGuard.dp->DrawToDib(dib, width, height, *pAttrs))
+            return 0;
 
-    if (dib.Width() != width || dib.Height() != height)
-        return 0;
+        if (dib.Width() != width || dib.Height() != height)
+            return 0;
 
-    double actualNear = clipNear;
-    double actualFar = clipFar;
-    captureViewport.VP().GetFrustum(nullptr, nullptr, nullptr, nullptr, &actualNear, &actualFar);
-    const std::string actualHash = Rook::Handlers::ComputeAppliedCameraHash(captureViewport.VP());
-    if (actualHash.empty() || actualHash != expectedHash)
-        return 0;
+        double actualNear = clipNear;
+        double actualFar = clipFar;
+        captureViewport.VP().GetFrustum(nullptr, nullptr, nullptr, nullptr, &actualNear, &actualFar);
+        const std::string actualHash = Rook::Handlers::ComputeAppliedCameraHash(captureViewport.VP());
+        if (actualHash.empty() || actualHash != expectedHash)
+            return 0;
+        if (actualHash.size() + 1 > static_cast<size_t>(outHashBufLen))
+            return 0;
 
-    if (!dib.WriteToFile(outPngPath))
-        return 0;
+        if (!dib.WriteToFile(outPngPath))
+            return 0;
 
-    *outClipNear = actualNear;
-    *outClipFar = actualFar;
-    std::memcpy(outHashBuf, actualHash.c_str(), actualHash.size() + 1);
-    return 1;
+        *outClipNear = actualNear;
+        *outClipFar = actualFar;
+        std::memcpy(outHashBuf, actualHash.c_str(), actualHash.size() + 1);
+        return 1;
+    }
+    catch (...)
+    {
+        return 0;
+    }
 }
