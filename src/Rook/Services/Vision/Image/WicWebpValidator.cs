@@ -12,7 +12,34 @@ namespace Rook.Services.Vision.Image
     {
         private static readonly Guid ClsidWicImagingFactory = new("CACAF262-9370-4615-A13B-9F5539DA4C0A");
         private static readonly Guid PixelFormat32bppBgra = new("6FDDC324-4E03-4BFE-B185-3D77768DC90F");
+        private static readonly Guid ContainerFormatWebp = new("E094B0E2-67F2-45B3-B0EA-115337CA7CF3");
         private const int WicCodecNotFound = unchecked((int)0x88982F50);
+
+        internal static bool IsWebpCodecAvailable()
+        {
+            IWICImagingFactory? factory = null;
+            IWICBitmapDecoder? decoder = null;
+            try
+            {
+                var factoryType = Type.GetTypeFromCLSID(ClsidWicImagingFactory);
+                if (factoryType is null)
+                    return false;
+
+                factory = (IWICImagingFactory)Activator.CreateInstance(factoryType)!;
+                var format = ContainerFormatWebp;
+                factory.CreateDecoder(ref format, IntPtr.Zero, out decoder);
+                return decoder is not null;
+            }
+            catch (COMException)
+            {
+                return false;
+            }
+            finally
+            {
+                ReleaseCom(decoder);
+                ReleaseCom(factory);
+            }
+        }
 
         internal static bool Validate(byte[] bytes, ImageDimensions expected, out string? error) =>
             Validate(bytes, expected, DecodeWithWic, out error);

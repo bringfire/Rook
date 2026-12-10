@@ -1280,11 +1280,19 @@ namespace Rook.Tests.Handlers
             var webpPath = Path.Combine(dir, "render.webp");
             File.WriteAllBytes(webpPath, webpBytes);
             var webpResp = handler.DispatchOffUi($$"""{"op":"import_image","file_path":"{{JsonEncodedText.Encode(webpPath)}}"}""");
-            Assert.True(webpResp.Success, Convert.ToString(webpResp.Data));
-            var webpMeta = Assert.IsType<Dictionary<string, JsonNode?>>(Assert.IsType<Dictionary<string, object?>>(webpResp.Data)["metadata"]);
-            Assert.Equal("image/webp", webpMeta["mime_type"]!.GetValue<string>());
-            Assert.Equal(2, webpMeta["width"]!.GetValue<int>());
-            Assert.Equal(3, webpMeta["height"]!.GetValue<int>());
+            if (Rook.Services.Vision.Image.WicWebpValidator.IsWebpCodecAvailable())
+            {
+                Assert.True(webpResp.Success, Convert.ToString(webpResp.Data));
+                var webpMeta = Assert.IsType<Dictionary<string, JsonNode?>>(Assert.IsType<Dictionary<string, object?>>(webpResp.Data)["metadata"]);
+                Assert.Equal("image/webp", webpMeta["mime_type"]!.GetValue<string>());
+                Assert.Equal(2, webpMeta["width"]!.GetValue<int>());
+                Assert.Equal(3, webpMeta["height"]!.GetValue<int>());
+            }
+            else
+            {
+                Assert.False(webpResp.Success);
+                Assert.Contains("codec is unavailable", Convert.ToString(webpResp.Data) ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+            }
 
             // Genuine encoder-generated 2x3 GIF87a (Header + GCT + Image Descriptor + LZW pixel data + Trailer)
             var gifBytes = new byte[]
