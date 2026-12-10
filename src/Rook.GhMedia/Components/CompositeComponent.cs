@@ -317,15 +317,12 @@ namespace Rook.GhMedia.Components
                     if (CacheStore.TryGet(spec.RecipeHash, out _))
                         return;
 
-                    var distinctParents = ImageCodecHelper.ValidateAndDeduplicateParentIds(
-                        new[] { spec.Base.ArtifactId, spec.Overlay.ArtifactId, spec.Mask?.ArtifactId });
-
-                    var pngBytes = await RenderCompositePngAsync(spec, ct).ConfigureAwait(false);
+                    var (pngBytes, distinctParents) = await RenderCompositeAndResolveParentsAsync(spec, ct).ConfigureAwait(false);
                     ct.ThrowIfCancellationRequested();
 
                     var envelope = await MediaClient.ImportImageArtifactAsync(
                         pngBytes,
-                        kind: "composite",
+                        kind: "imported_image",
                         role: "image",
                         parentIds: distinctParents,
                         metadata: new Dictionary<string, object?>
@@ -353,19 +350,30 @@ namespace Rook.GhMedia.Components
 
         private async Task<byte[]> RenderCompositePngAsync(PendingCompositeSpec spec, CancellationToken ct)
         {
-            var basePath = await MediaBlobResolver.ResolveImageBlobPathAsync(spec.Base, MediaClient, CacheStore, ct).ConfigureAwait(false);
-            var ovPath = await MediaBlobResolver.ResolveImageBlobPathAsync(spec.Overlay, MediaClient, CacheStore, ct).ConfigureAwait(false);
-            string? maskPath = spec.Mask != null
-                ? await MediaBlobResolver.ResolveImageBlobPathAsync(spec.Mask, MediaClient, CacheStore, ct).ConfigureAwait(false)
+            var (png, _) = await RenderCompositeAndResolveParentsAsync(spec, ct).ConfigureAwait(false);
+            return png;
+        }
+
+        private async Task<(byte[] PngBytes, List<Guid> DistinctParents)> RenderCompositeAndResolveParentsAsync(
+            PendingCompositeSpec spec,
+            CancellationToken ct)
+        {
+            var resolvedBase = await MediaBlobResolver.ResolveMediaInputAsync(spec.Base, MediaClient, CacheStore, ct).ConfigureAwait(false);
+            var resolvedOv = await MediaBlobResolver.ResolveMediaInputAsync(spec.Overlay, MediaClient, CacheStore, ct).ConfigureAwait(false);
+            ResolvedMediaInput? resolvedMask = spec.Mask != null
+                ? await MediaBlobResolver.ResolveMediaInputAsync(spec.Mask, MediaClient, CacheStore, ct).ConfigureAwait(false)
                 : null;
+
+            var distinctParents = ImageCodecHelper.ValidateAndDeduplicateParentIds(
+                new[] { resolvedBase.ArtifactId, resolvedOv.ArtifactId, resolvedMask?.ArtifactId });
 
             ct.ThrowIfCancellationRequested();
 
-            using var baseBmp = ImageCodecHelper.DecodeFileTo32bppArgbBitmap(basePath);
-            using var ovBmp = ImageCodecHelper.DecodeFileTo32bppArgbBitmap(ovPath);
-            using var maskBmp = maskPath != null ? ImageCodecHelper.DecodeFileTo32bppArgbBitmap(maskPath) : null;
+            using var baseBmp = ImageCodecHelper.DecodeFileTo32bppArgbBitmap(resolvedBase.BlobPath);
+            using var ovBmp = ImageCodecHelper.DecodeFileTo32bppArgbBitmap(resolvedOv.BlobPath);
+            using var maskBmp = resolvedMask != null ? ImageCodecHelper.DecodeFileTo32bppArgbBitmap(resolvedMask.BlobPath) : null;
             using var output = ImageCompositor.Composite(baseBmp, ovBmp, maskBmp, spec.BlendMode, spec.Opacity, spec.FitMode, ct);
-            return ImageCodecHelper.EncodePngWithSizeLimit(output);
+            return (ImageCodecHelper.EncodePngWithSizeLimit(output), distinctParents);
         }
 
         private bool HasResolvableSource(MediaToken tok)

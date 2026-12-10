@@ -157,6 +157,14 @@ namespace Rook.GhMedia.Tests
                 .ToLowerInvariant();
             Assert.Equal(expectedHash, hash1);
 
+            // Round-half-to-even midpoint & boundary parity across GH, C#, and C++
+            Assert.Equal("1.234568e+06", RecipeHasher.FormatCanonicalDouble(1234568.5));
+            Assert.Equal("1.234568e+06", RecipeHasher.FormatCanonicalDouble(1234567.5));
+            Assert.Equal("-1.234568e+06", RecipeHasher.FormatCanonicalDouble(-1234568.5));
+            Assert.Equal("1.000000e+00", RecipeHasher.FormatCanonicalDouble(0.99999996));
+            Assert.Equal("2.400000e-05", RecipeHasher.FormatCanonicalDouble(2.4e-5));
+            Assert.Equal("0.000000e+00", RecipeHasher.FormatCanonicalDouble(-0.0));
+
             var segs = CameraMath.BuildFrustumWireframeSegments(camA, 20.0, 1376, 768);
             Assert.Equal(17, segs.Count);
         }

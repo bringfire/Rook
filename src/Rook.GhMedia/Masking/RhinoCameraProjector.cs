@@ -236,10 +236,10 @@ namespace Rook.GhMedia.Masking
                     && vp.GetBoundingBoxDepth(bDoc, out var bbNear, out var bbFar)
                     && bbFar > 0.0)
                 {
-                    resolvedNear = bbNear > minNear ? bbNear : minNear;
-                    resolvedFar = Math.Max(bbFar * 1.01, Math.Max(resolvedNear * 100.0, minNear * 100.0));
+                    resolvedNear = bbNear > minNear ? Math.Max(minNear, bbNear * 0.99) : minNear;
+                    resolvedFar = Math.Max(bbFar * 1.01, resolvedNear * 1.05);
                     if (!(resolvedNear < resolvedFar))
-                        resolvedFar = resolvedNear * 100.0;
+                        resolvedFar = resolvedNear * 1.05;
                 }
 
                 if (!vp.SetFrustumNearFar(resolvedNear, resolvedFar) || !vp.IsValidCamera || !vp.IsValidFrustum)

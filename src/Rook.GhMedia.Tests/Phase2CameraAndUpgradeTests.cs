@@ -182,11 +182,40 @@ namespace Rook.GhMedia.Tests
             var newParam = new Param_Integer();
             newParam.SetPersistentData(1024);
 
+            UpgradePersistentDataCopier.CopyParameterSettings(oldParam, newParam);
             UpgradePersistentDataCopier.CopyPersistentData(oldParam, newParam);
 
             Assert.Equal(2, newParam.PersistentData.PathCount);
             Assert.Equal(2048, ((GH_Integer)newParam.PersistentData.get_Branch(new GH_Path(0))[0]!).Value);
             Assert.Equal(768, ((GH_Integer)newParam.PersistentData.get_Branch(new GH_Path(1, 2))[0]!).Value);
+
+            var oldFlagged = new Param_Integer
+            {
+                DataMapping = GH_DataMapping.Flatten,
+                Reverse = true,
+                Simplify = true,
+            };
+            var newFlagged = new Param_Integer();
+            UpgradePersistentDataCopier.CopyParameterSettings(oldFlagged, newFlagged);
+            Assert.Equal(GH_DataMapping.Flatten, newFlagged.DataMapping);
+            Assert.True(newFlagged.Reverse);
+            Assert.True(newFlagged.Simplify);
+
+            // Verify legacy ViewportCaptureComponent fallback to base FrozenTokens when FrozenPairs is absent
+            var legacyBaseOnly = new ViewportCaptureComponent();
+            var artFallback = Guid.NewGuid();
+            var baseOnlyChunk = new GH_LooseChunk("LegacyBase");
+            baseOnlyChunk.SetBoolean("RookMedia_IsFrozenButton", true);
+            baseOnlyChunk.SetString("RookMedia_FrozenTokensJson", System.Text.Json.JsonSerializer.Serialize(new MediaToken?[]
+            {
+                new MediaToken(MediaKind.Image, "base-h0", artFallback),
+                null,
+            }));
+            Assert.True(legacyBaseOnly.Read(baseOnlyChunk));
+            var snapFallback = legacyBaseOnly.GetUpgradeSnapshot();
+            Assert.Equal(2, snapFallback.FrozenPairs.Count);
+            Assert.Equal(artFallback, snapFallback.FrozenPairs[0]!.Value.Image.ArtifactId);
+            Assert.Null(snapFallback.FrozenPairs[1]);
 
             // Verify ViewportCaptureComponentV2 & GeometricMaskComponentV2 pin counts (9/5 and 12/3),
             // captureRevision, IsFrozenButton, and ordered frozen slot holes across Write/Read

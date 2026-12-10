@@ -366,19 +366,28 @@ namespace Rook.GhMedia.Components
                     else if (!string.IsNullOrWhiteSpace(spec.ValidatedFilePath))
                     {
                         var revalidated = LocalImagePathValidator.ValidateLocalImagePath(spec.ValidatedFilePath);
+                        var currentSha256 = LocalImagePathValidator.ComputeFileSha256Hex(revalidated);
+                        if (!string.IsNullOrWhiteSpace(spec.ContentSha256)
+                            && !string.Equals(currentSha256, spec.ContentSha256, StringComparison.OrdinalIgnoreCase))
+                        {
+                            throw new InvalidOperationException(
+                                $"Source image '{Path.GetFileName(revalidated)}' changed on disk since solve; re-solve before importing.");
+                        }
+
                         using var verifyBmp = ImageCodecHelper.DecodeFileTo32bppArgbBitmap(revalidated);
                         ct.ThrowIfCancellationRequested();
 
                         var imported = await MediaClient.ImportImageFromPathAsync(
                             revalidated,
-                            kind: "imported",
+                            kind: "imported_image",
                             metadata: new Dictionary<string, object?>
                             {
                                 ["source"] = "gh_load_image",
-                                ["content_sha256"] = spec.ContentSha256 ?? string.Empty,
+                                ["content_sha256"] = spec.ContentSha256 ?? currentSha256,
                                 ["width"] = verifyBmp.Width,
                                 ["height"] = verifyBmp.Height,
                             },
+                            expectedSha256: spec.ContentSha256 ?? currentSha256,
                             ct: ct).ConfigureAwait(false);
 
                         var token = MediaToken.FromArtifactEnvelope(

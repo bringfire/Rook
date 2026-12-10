@@ -13,6 +13,16 @@ namespace Rook.GhMedia.Upgraders
     /// </summary>
     internal static class UpgradePersistentDataCopier
     {
+        public static void CopyParameterSettings(IGH_Param sourceParam, IGH_Param targetParam)
+        {
+            if (sourceParam == null || targetParam == null)
+                return;
+
+            targetParam.DataMapping = sourceParam.DataMapping;
+            targetParam.Reverse = sourceParam.Reverse;
+            targetParam.Simplify = sourceParam.Simplify;
+        }
+
         public static void CopyPersistentData(IGH_Param sourceParam, IGH_Param targetParam)
         {
             if (sourceParam == null || targetParam == null)
@@ -116,6 +126,7 @@ namespace Rook.GhMedia.Upgraders
             int inCount = Math.Min(legacy.Params.Input.Count, v2.Params.Input.Count);
             for (int i = 0; i < inCount; i++)
             {
+                UpgradePersistentDataCopier.CopyParameterSettings(legacy.Params.Input[i], v2.Params.Input[i]);
                 GH_UpgradeUtil.MigrateSources(legacy.Params.Input[i], v2.Params.Input[i]);
                 UpgradePersistentDataCopier.CopyPersistentData(legacy.Params.Input[i], v2.Params.Input[i]);
             }
@@ -123,6 +134,7 @@ namespace Rook.GhMedia.Upgraders
             int outCount = Math.Min(legacy.Params.Output.Count, v2.Params.Output.Count);
             for (int i = 0; i < outCount; i++)
             {
+                UpgradePersistentDataCopier.CopyParameterSettings(legacy.Params.Output[i], v2.Params.Output[i]);
                 GH_UpgradeUtil.MigrateRecipients(legacy.Params.Output[i], v2.Params.Output[i]);
             }
 
@@ -161,6 +173,7 @@ namespace Rook.GhMedia.Upgraders
             int inCount = Math.Min(legacy.Params.Input.Count, v2.Params.Input.Count);
             for (int i = 0; i < inCount; i++)
             {
+                UpgradePersistentDataCopier.CopyParameterSettings(legacy.Params.Input[i], v2.Params.Input[i]);
                 GH_UpgradeUtil.MigrateSources(legacy.Params.Input[i], v2.Params.Input[i]);
                 UpgradePersistentDataCopier.CopyPersistentData(legacy.Params.Input[i], v2.Params.Input[i]);
             }
@@ -168,6 +181,7 @@ namespace Rook.GhMedia.Upgraders
             int outCount = Math.Min(legacy.Params.Output.Count, v2.Params.Output.Count);
             for (int i = 0; i < outCount; i++)
             {
+                UpgradePersistentDataCopier.CopyParameterSettings(legacy.Params.Output[i], v2.Params.Output[i]);
                 GH_UpgradeUtil.MigrateRecipients(legacy.Params.Output[i], v2.Params.Output[i]);
             }
 

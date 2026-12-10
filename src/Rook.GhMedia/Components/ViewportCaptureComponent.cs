@@ -51,11 +51,23 @@ namespace Rook.GhMedia.Components
         internal (bool IsFrozenButton, long CaptureRevision, IReadOnlyList<(MediaToken Image, MediaToken? Depth)?> FrozenPairs, float? CardW, float? CardH) GetUpgradeSnapshot()
         {
             var baseState = CaptureBaseUpgradeState();
-            var pairs = _frozenPairs
-                .Select(p => p == null
-                    ? ((MediaToken Image, MediaToken? Depth)?)null
-                    : (StripTokenPathsKeepRoleKeys(p.Image)!, StripTokenPathsKeepRoleKeys(p.Depth)))
-                .ToList();
+            IReadOnlyList<(MediaToken Image, MediaToken? Depth)?> pairs;
+            if (_frozenPairs.Count > 0)
+            {
+                pairs = _frozenPairs
+                    .Select(p => p == null
+                        ? ((MediaToken Image, MediaToken? Depth)?)null
+                        : (StripTokenPathsKeepRoleKeys(p.Image)!, StripTokenPathsKeepRoleKeys(p.Depth)))
+                    .ToList();
+            }
+            else
+            {
+                pairs = baseState.FrozenTokensSnapshot
+                    .Select(t => t == null
+                        ? ((MediaToken Image, MediaToken? Depth)?)null
+                        : (t, (MediaToken?)null))
+                    .ToList();
+            }
             return (baseState.IsFrozenButton, _captureRevision, pairs, baseState.CardW, baseState.CardH);
         }
 

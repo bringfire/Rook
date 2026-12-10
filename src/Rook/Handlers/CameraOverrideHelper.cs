@@ -67,8 +67,18 @@ namespace Rook.Handlers
             int hasTarget,
             [In] double[] target);
 
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate ulong PushViewportSnapshotNoHistoryDelegate(
+            uint docSerial,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string? viewportIdUtf8);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int PopViewportSnapshotNoHistoryDelegate(ulong handle);
+
         private static readonly object NativeSync = new();
         private static SetViewportNoHistoryDelegate? _cachedSetViewportNoHistory;
+        private static PushViewportSnapshotNoHistoryDelegate? _cachedPushSnapshot;
+        private static PopViewportSnapshotNoHistoryDelegate? _cachedPopSnapshot;
 
         private static bool IsFinite(double v) => !double.IsNaN(v) && !double.IsInfinity(v);
 
@@ -279,10 +289,10 @@ namespace Rook.Handlers
                 && vpInfo.GetBoundingBoxDepth(bDoc, out var bbNear, out var bbFar)
                 && bbFar > 0.0)
             {
-                resolvedNear = bbNear > minNear ? bbNear : minNear;
-                resolvedFar = Math.Max(bbFar * 1.01, Math.Max(resolvedNear * 100.0, minNear * 100.0));
+                resolvedNear = bbNear > minNear ? Math.Max(minNear, bbNear * 0.99) : minNear;
+                resolvedFar = Math.Max(bbFar * 1.01, resolvedNear * 1.05);
                 if (!(resolvedNear < resolvedFar))
-                    resolvedFar = resolvedNear * 100.0;
+                    resolvedFar = resolvedNear * 1.05;
             }
 
             if (!vpInfo.SetFrustumNearFar(resolvedNear, resolvedFar) || !vpInfo.IsValidCamera || !vpInfo.IsValidFrustum)
@@ -294,6 +304,16 @@ namespace Rook.Handlers
             return vpInfo;
         }
 
+        private static long RoundHalfToEvenInt64(double x)
+        {
+            double fl = Math.Floor(x);
+            double frac = x - fl;
+            long i = (long)fl;
+            if (frac > 0.5 || (frac == 0.5 && (i & 1L) != 0))
+                i++;
+            return i;
+        }
+
         internal static string FormatCanonicalDouble(double value)
         {
             if (!IsFinite(value))
@@ -302,7 +322,44 @@ namespace Rook.Handlers
             if (Math.Abs(value) < 1e-12 || value == 0.0)
                 return "0.000000e+00";
 
-            return value.ToString("0.000000e+00", CultureInfo.InvariantCulture);
+            bool neg = value < 0.0;
+            double a = Math.Abs(value);
+            int exp = (int)Math.Floor(Math.Log10(a));
+            long mant = RoundHalfToEvenInt64(a * Math.Pow(10.0, 6 - exp));
+            if (mant >= 10000000L)
+            {
+                exp++;
+                mant = 1000000L;
+            }
+            else if (mant < 1000000L)
+            {
+                exp--;
+                mant = RoundHalfToEvenInt64(a * Math.Pow(10.0, 6 - exp));
+                if (mant >= 10000000L)
+                {
+                    exp++;
+                    mant = 1000000L;
+                }
+            }
+
+            long lead = mant / 1000000L;
+            long frac = mant % 1000000L;
+            int absExp = Math.Abs(exp);
+            var sb = new StringBuilder(16);
+            if (neg) sb.Append('-');
+            sb.Append((char)('0' + lead)).Append('.');
+            long div = 100000L;
+            for (int i = 0; i < 6; i++)
+            {
+                sb.Append((char)('0' + ((frac / div) % 10L)));
+                div /= 10L;
+            }
+            sb.Append('e').Append(exp >= 0 ? '+' : '-');
+            if (absExp < 10)
+                sb.Append('0').Append((char)('0' + absExp));
+            else
+                sb.Append(absExp.ToString(CultureInfo.InvariantCulture));
+            return sb.ToString();
         }
 
         internal static string ComputeAppliedCameraHash(ViewportInfo vpInfo)
@@ -439,6 +496,149 @@ namespace Rook.Handlers
                 return false;
             }
             return true;
+        }
+
+        internal static bool TryResolveTargetViewport(
+            RhinoDoc doc,
+            string? viewId,
+            out Rhino.Display.RhinoView? view,
+            out Rhino.Display.RhinoViewport? viewport)
+        {
+            view = null;
+            viewport = null;
+
+            if (string.IsNullOrWhiteSpace(viewId))
+            {
+                view = doc.Views.ActiveView;
+                viewport = view?.ActiveViewport;
+                return view != null && viewport != null;
+            }
+
+            var trimmed = viewId!.Trim();
+            if (uint.TryParse(trimmed, out var serial))
+            {
+                foreach (var v in doc.Views)
+                {
+                    if (v != null && v.RuntimeSerialNumber == serial)
+                    {
+                        view = v;
+                        viewport = v.ActiveViewport;
+                        return true;
+                    }
+                }
+            }
+
+            if (Guid.TryParse(trimmed, out var vpGuid) && vpGuid != Guid.Empty)
+            {
+                foreach (var v in doc.Views)
+                {
+                    if (v == null) continue;
+                    if (v.ActiveViewport.Id == vpGuid || v.MainViewport.Id == vpGuid)
+                    {
+                        view = v;
+                        viewport = v.ActiveViewport.Id == vpGuid ? v.ActiveViewport : v.MainViewport;
+                        return true;
+                    }
+
+                    if (v is Rhino.Display.RhinoPageView page)
+                    {
+                        var details = page.GetDetailViews();
+                        if (details != null)
+                        {
+                            foreach (var detail in details)
+                            {
+                                if (detail?.Viewport != null && detail.Viewport.Id == vpGuid)
+                                {
+                                    view = page;
+                                    viewport = detail.Viewport;
+                                    return true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        internal static bool TryPushViewportSnapshotNoHistory(
+            uint docSerial,
+            string? viewportId,
+            out ulong handle,
+            out string? error)
+        {
+            handle = 0;
+            error = null;
+            var fn = ResolveNativePushSnapshot(out error);
+            if (fn == null)
+                return false;
+
+            handle = fn(docSerial, viewportId);
+            if (handle == 0)
+            {
+                error = "RookNative_PushViewportSnapshotNoHistory failed capturing viewport state.";
+                return false;
+            }
+            return true;
+        }
+
+        internal static bool TryPopViewportSnapshotNoHistory(ulong handle)
+        {
+            if (handle == 0) return false;
+            var fn = ResolveNativePopSnapshot();
+            return fn != null && fn(handle) == 1;
+        }
+
+        private static PushViewportSnapshotNoHistoryDelegate? ResolveNativePushSnapshot(out string? error)
+        {
+            error = null;
+            lock (NativeSync)
+            {
+                if (_cachedPushSnapshot != null)
+                    return _cachedPushSnapshot;
+
+                const uint GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT = 0x00000002;
+                if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, "RookNative.rhp", out var module)
+                    || module == IntPtr.Zero)
+                {
+                    error = "RookNative.rhp is not loaded in this process.";
+                    return null;
+                }
+
+                var proc = GetProcAddress(module, "RookNative_PushViewportSnapshotNoHistory");
+                if (proc == IntPtr.Zero)
+                {
+                    error = "RookNative_PushViewportSnapshotNoHistory export is missing from loaded RookNative.rhp.";
+                    return null;
+                }
+
+                _cachedPushSnapshot = Marshal.GetDelegateForFunctionPointer<PushViewportSnapshotNoHistoryDelegate>(proc);
+                return _cachedPushSnapshot;
+            }
+        }
+
+        private static PopViewportSnapshotNoHistoryDelegate? ResolveNativePopSnapshot()
+        {
+            lock (NativeSync)
+            {
+                if (_cachedPopSnapshot != null)
+                    return _cachedPopSnapshot;
+
+                const uint GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT = 0x00000002;
+                if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, "RookNative.rhp", out var module)
+                    || module == IntPtr.Zero)
+                {
+                    return null;
+                }
+
+                var proc = GetProcAddress(module, "RookNative_PopViewportSnapshotNoHistory");
+                if (proc == IntPtr.Zero)
+                    return null;
+
+                _cachedPopSnapshot = Marshal.GetDelegateForFunctionPointer<PopViewportSnapshotNoHistoryDelegate>(proc);
+                return _cachedPopSnapshot;
+            }
         }
 
         private static SetViewportNoHistoryDelegate? ResolveNativeSetter(out string? error)

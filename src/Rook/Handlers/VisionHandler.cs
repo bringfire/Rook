@@ -1580,7 +1580,7 @@ namespace Rook.Handlers
                 return Ok(ArtifactEnvelope(nativeArtifact));
             }
 
-            if (GetBoolArg(args, "require_zbuffer") == true)
+            if (GetBoolArg(args, "require_zbuffer") == true || args.ContainsKey("camera"))
             {
                 return new ApiResponse
                 {
@@ -1856,6 +1856,7 @@ namespace Rook.Handlers
             CopyIntArg(args, "raytraced_timeout_ms", forward, "raytracedTimeoutMs");
             if (args.TryGetValue("camera", out var camEl))
                 forward["camera"] = JsonNode.Parse(camEl.GetRawText());
+            CopyBoolArg(args, "prefer_detached_draw", forward, "preferDetachedDraw");
 
             var viewportResp = _viewportHandler.CaptureTier3(forward.ToJsonString());
             if (!viewportResp.Success)
@@ -2752,6 +2753,29 @@ namespace Rook.Handlers
                 }
 
                 bytes = memory.ToArray();
+            }
+
+            if (args.TryGetValue("expected_sha256", out var expShaEl)
+                && expShaEl.ValueKind != JsonValueKind.Null
+                && expShaEl.ValueKind != JsonValueKind.Undefined)
+            {
+                if (expShaEl.ValueKind != JsonValueKind.String)
+                    throw new ArgumentException("'expected_sha256' must be a string.");
+                var expectedSha = (expShaEl.GetString() ?? string.Empty).Trim();
+                if (expectedSha.Length > 0)
+                {
+                    using var sha = System.Security.Cryptography.SHA256.Create();
+                    var actualSha = BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", string.Empty).ToLowerInvariant();
+                    if (!string.Equals(actualSha, expectedSha, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return new ApiResponse
+                        {
+                            Success = false,
+                            HttpStatus = 409,
+                            Data = $"Source image changed on disk since solve (expected {expectedSha}, got {actualSha}). Re-solve before importing.",
+                        };
+                    }
+                }
             }
 
             var mimeType = ImageMimeDetector.Detect(bytes, fullPath);

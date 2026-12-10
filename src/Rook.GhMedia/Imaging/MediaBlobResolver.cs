@@ -8,14 +8,20 @@ using Rook.GhMedia.Tokens;
 
 namespace Rook.GhMedia.Imaging
 {
+    public sealed record ResolvedMediaInput(
+        Guid? ArtifactId,
+        string BlobPath,
+        string Role);
+
     /// <summary>
-    /// Resolves full-resolution image blobs from <see cref="RecipeCacheStore"/> or
-    /// <see cref="IRookMediaClient.GetArtifactAsync"/> (never from UI thumbnails)
-    /// so reopened .gh files with stripped paths and upstream nodes replay reliably.
+    /// Resolves full-resolution media inputs at execution/preview time into both
+    /// their materialized <see cref="ArtifactId"/> (picking up newly completed upstream
+    /// cascade entries from <see cref="RecipeCacheStore"/>) and requested <c>Role</c>
+    /// blob path (never silently substituting a video container or wrong role).
     /// </summary>
-    internal static class MediaBlobResolver
+    public static class MediaBlobResolver
     {
-        public static async Task<string> ResolveImageBlobPathAsync(
+        public static async Task<ResolvedMediaInput> ResolveMediaInputAsync(
             MediaToken token,
             IRookMediaClient client,
             RecipeCacheStore cacheStore,
@@ -24,34 +30,77 @@ namespace Rook.GhMedia.Imaging
             if (token == null)
                 throw new ArgumentNullException(nameof(token));
 
-            string? direct = token.GetPathForRole(string.IsNullOrWhiteSpace(token.Role) ? "image" : token.Role)
-                ?? token.GetPathForRole("image")
-                ?? token.FilePath;
-            if (!string.IsNullOrWhiteSpace(direct) && File.Exists(direct) && new FileInfo(direct).Length > 0)
-                return direct!;
+            string requestedRole = string.IsNullOrWhiteSpace(token.Role) ? "image" : token.Role;
 
+            // 1) Prefer freshly materialized cascade entry in RecipeCacheStore so parent IDs
+            //    and role paths reflect upstream Run results even when captured pre-Run.
             if (cacheStore.TryGet(token.RecipeHash, out var cached) && cached != null)
             {
-                string? cachedPath = cached.Token.GetPathForRole("image") ?? cached.Token.FilePath;
-                if (!string.IsNullOrWhiteSpace(cachedPath) && File.Exists(cachedPath) && new FileInfo(cachedPath).Length > 0)
-                    return cachedPath!;
+                var mat = cached.Token;
+                Guid? matId = mat.ArtifactId is { } mid && mid != Guid.Empty ? mid : token.ArtifactId;
+                string? matPath = TryGetExistingPath(mat, requestedRole);
+                if (matPath != null)
+                    return new ResolvedMediaInput(matId, matPath, requestedRole);
+
+                if (matId is { } fetchId && fetchId != Guid.Empty)
+                    return await ResolveFromArtifactEndpointAsync(fetchId, requestedRole, client, ct).ConfigureAwait(false);
             }
 
-            var artifactId = token.ArtifactId;
-            if (artifactId is { } id && id != Guid.Empty)
+            // 2) Direct path on token itself for requested role.
+            string? directPath = TryGetExistingPath(token, requestedRole);
+            if (directPath != null)
+                return new ResolvedMediaInput(token.ArtifactId, directPath, requestedRole);
+
+            // 3) Rehydrate stripped token from ArtifactStore by ArtifactId.
+            if (token.ArtifactId is { } id && id != Guid.Empty)
+                return await ResolveFromArtifactEndpointAsync(id, requestedRole, client, ct).ConfigureAwait(false);
+
+            throw new InvalidOperationException(
+                $"Full-resolution '{requestedRole}' blob for recipe [{token.RecipeHash[..Math.Min(8, token.RecipeHash.Length)]}] is unavailable on disk. Re-run upstream nodes first.");
+        }
+
+        private static string? TryGetExistingPath(MediaToken token, string requestedRole)
+        {
+            string? candidate = token.GetPathForRole(requestedRole);
+            if (string.IsNullOrWhiteSpace(candidate)
+                && string.Equals(token.Role, requestedRole, StringComparison.Ordinal))
             {
-                var env = await client.GetArtifactAsync(id, ct).ConfigureAwait(false);
-                if (env.RolePaths.TryGetValue("image", out var rolePath)
-                    && !string.IsNullOrWhiteSpace(rolePath)
-                    && File.Exists(rolePath)
-                    && new FileInfo(rolePath).Length > 0)
-                {
-                    return rolePath;
-                }
+                candidate = token.FilePath;
+            }
+
+            if (!string.IsNullOrWhiteSpace(candidate) && File.Exists(candidate) && new FileInfo(candidate).Length > 0)
+                return candidate;
+
+            return null;
+        }
+
+        private static async Task<ResolvedMediaInput> ResolveFromArtifactEndpointAsync(
+            Guid artifactId,
+            string requestedRole,
+            IRookMediaClient client,
+            CancellationToken ct)
+        {
+            var env = await client.GetArtifactAsync(artifactId, ct).ConfigureAwait(false);
+            if (env.RolePaths.TryGetValue(requestedRole, out var rolePath)
+                && !string.IsNullOrWhiteSpace(rolePath)
+                && File.Exists(rolePath)
+                && new FileInfo(rolePath).Length > 0)
+            {
+                return new ResolvedMediaInput(artifactId, rolePath, requestedRole);
+            }
+
+            // Only fall back to top-level FilePath when artifact itself is an image (never a video MP4!).
+            if (string.Equals(requestedRole, "image", StringComparison.Ordinal)
+                && !string.Equals(env.Kind, "generated_video", StringComparison.OrdinalIgnoreCase)
+                && !string.IsNullOrWhiteSpace(env.FilePath)
+                && File.Exists(env.FilePath)
+                && new FileInfo(env.FilePath).Length > 0)
+            {
+                return new ResolvedMediaInput(artifactId, env.FilePath!, requestedRole);
             }
 
             throw new InvalidOperationException(
-                $"Full-resolution 'image' blob for recipe [{token.RecipeHash[..Math.Min(8, token.RecipeHash.Length)]}] is unavailable on disk. Re-run upstream nodes first.");
+                $"Artifact {artifactId:D} does not have a readable '{requestedRole}' image blob on disk.");
         }
     }
 }

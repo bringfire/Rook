@@ -64,9 +64,20 @@ namespace Rook.GhMedia.Tokens
             return Convert.ToHexString(hash).ToLowerInvariant();
         }
 
+        private static long RoundHalfToEvenInt64(double x)
+        {
+            double fl = Math.Floor(x);
+            double frac = x - fl;
+            long i = (long)fl;
+            if (frac > 0.5 || (frac == 0.5 && (i & 1L) != 0))
+                i++;
+            return i;
+        }
+
         /// <summary>
         /// Formats a finite floating-point scalar into the canonical 7-significant-digit
-        /// scientific representation shared identically across GH, C#, and C++.
+        /// scientific representation using locale-independent round-half-to-even shared
+        /// identically across GH, C#, and C++.
         /// Normalizes sub-threshold noise (&lt; 1e-12) and -0.0 to positive 0.0.
         /// </summary>
         public static string FormatCanonicalDouble(double value)
@@ -74,13 +85,47 @@ namespace Rook.GhMedia.Tokens
             if (double.IsNaN(value) || double.IsInfinity(value))
                 throw new ArgumentException("Camera numeric value must be finite.", nameof(value));
 
-            if (Math.Abs(value) < 1e-12)
+            if (Math.Abs(value) < 1e-12 || value == 0.0)
                 return "0.000000e+00";
 
-            if (value == 0.0)
-                value = 0.0;
+            bool neg = value < 0.0;
+            double a = Math.Abs(value);
+            int exp = (int)Math.Floor(Math.Log10(a));
+            long mant = RoundHalfToEvenInt64(a * Math.Pow(10.0, 6 - exp));
+            if (mant >= 10000000L)
+            {
+                exp++;
+                mant = 1000000L;
+            }
+            else if (mant < 1000000L)
+            {
+                exp--;
+                mant = RoundHalfToEvenInt64(a * Math.Pow(10.0, 6 - exp));
+                if (mant >= 10000000L)
+                {
+                    exp++;
+                    mant = 1000000L;
+                }
+            }
 
-            return value.ToString("0.000000e+00", CultureInfo.InvariantCulture);
+            long lead = mant / 1000000L;
+            long frac = mant % 1000000L;
+            int absExp = Math.Abs(exp);
+            var sb = new StringBuilder(16);
+            if (neg) sb.Append('-');
+            sb.Append((char)('0' + lead)).Append('.');
+            long div = 100000L;
+            for (int i = 0; i < 6; i++)
+            {
+                sb.Append((char)('0' + ((frac / div) % 10L)));
+                div /= 10L;
+            }
+            sb.Append('e').Append(exp >= 0 ? '+' : '-');
+            if (absExp < 10)
+                sb.Append('0').Append((char)('0' + absExp));
+            else
+                sb.Append(absExp.ToString(CultureInfo.InvariantCulture));
+            return sb.ToString();
         }
 
         /// <summary>

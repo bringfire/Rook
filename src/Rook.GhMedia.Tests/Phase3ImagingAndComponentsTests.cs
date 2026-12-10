@@ -7,6 +7,7 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Rook.GhMedia.Client;
 using Rook.GhMedia.Execution;
 using Rook.GhMedia.Imaging;
 using Rook.GhMedia.Tokens;
@@ -233,6 +234,81 @@ namespace Rook.GhMedia.Tests
             Assert.True(siblingCompleted);
             Assert.Equal("fresh-v2", published[0]);
             Assert.Equal("sibling-ok", published[1]);
+        }
+
+        [Fact]
+        public async Task MediaBlobResolver_ResolvesNewlyMaterializedCascadeIdAndRequestedRole()
+        {
+            var endFramePath = Path.Combine(_tempDir, "end_frame.png");
+            var wrongVideoPath = Path.Combine(_tempDir, "video.mp4");
+            CreateSolidPng(endFramePath, 8, 8, Color.Cyan);
+            File.WriteAllBytes(wrongVideoPath, new byte[] { 0, 0, 0, 1 });
+
+            var cache = new RecipeCacheStore(Path.Combine(_tempDir, "resolver-cache.json"));
+            var artifactId = Guid.NewGuid();
+            const string upstreamHash = "vid-recipe-hash-1";
+
+            // Pre-Run planned token passed to downstream Composite / ContactSheet
+            var plannedInput = new MediaToken(MediaKind.Video, upstreamHash, ArtifactId: null, Role: "end_frame");
+
+            // Upstream finishes executing & writes materialized entry into RecipeCacheStore
+            var materialized = new MediaToken(
+                MediaKind.Video,
+                upstreamHash,
+                ArtifactId: artifactId,
+                Role: "video",
+                FilePath: wrongVideoPath,
+                RolePaths: new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["video"] = wrongVideoPath,
+                    ["end_frame"] = endFramePath,
+                });
+            cache.Put(upstreamHash, materialized);
+
+            var client = new StubMediaClient();
+            var resolved = await MediaBlobResolver.ResolveMediaInputAsync(plannedInput, client, cache, CancellationToken.None);
+            Assert.Equal(artifactId, resolved.ArtifactId);
+            Assert.Equal("end_frame", resolved.Role);
+            Assert.Equal(endFramePath, resolved.BlobPath);
+        }
+
+        [Fact]
+        public void ContactSheetBuilder_BuildFromPaths_DecodesWideSourceExceeding4096Into512Cell()
+        {
+            var widePath = Path.Combine(_tempDir, "wide5000.png");
+            CreateSolidPng(widePath, 5000, 100, Color.Orange);
+
+            using var sheet = ContactSheetBuilder.BuildFromPaths(
+                new[] { widePath, widePath },
+                new[] { "Wide 1", "Wide 2" },
+                columns: 2,
+                padding: 10,
+                cellWidth: 512);
+
+            Assert.True(sheet.Width <= 4096);
+            Assert.True(sheet.Height <= 4096);
+            Assert.Equal(10 + 2 * 512 + 2 * 10, sheet.Width);
+        }
+
+        private sealed class StubMediaClient : IRookMediaClient
+        {
+            public Task<ArtifactEnvelopeDto> CaptureViewportAsync(ViewportCaptureRequestDto request, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<ArtifactEnvelopeDto> CaptureDepthAsync(DepthCaptureRequestDto request, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<ArtifactEnvelopeDto> ImportImageArtifactAsync(byte[] imageBytes, string kind = "mask", string role = "image", IReadOnlyList<Guid>? parentIds = null, IReadOnlyDictionary<string, object?>? metadata = null, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<ArtifactEnvelopeDto> ImportImageFromPathAsync(string filePath, string kind = "imported_image", IReadOnlyDictionary<string, object?>? metadata = null, string? expectedSha256 = null, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<ArtifactEnvelopeDto> GetArtifactAsync(Guid artifactId, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<IReadOnlyList<string>> ListImageModelsAsync(CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<MediaEstimateDto> EstimateImageAsync(ImageEstimateRequestDto request, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<JobSubmitDto> StartImageJobAsync(ImageJobStartRequestDto request, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<JobStatusDto> GetImageJobStatusAsync(Guid jobId, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<JobResultDto> GetImageJobResultAsync(Guid jobId, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task CancelImageJobAsync(Guid jobId, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<IReadOnlyList<string>> ListVideoModelsAsync(CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<MediaEstimateDto> EstimateVideoAsync(VideoEstimateRequestDto request, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<JobSubmitDto> StartVideoJobAsync(VideoJobStartRequestDto request, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<JobStatusDto> GetVideoJobStatusAsync(Guid jobId, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<JobResultDto> GetVideoJobResultAsync(Guid jobId, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task CancelVideoJobAsync(Guid jobId, CancellationToken ct = default) => throw new NotImplementedException();
         }
 
         private static Bitmap MakeSolidBitmap(int w, int h, Color c)

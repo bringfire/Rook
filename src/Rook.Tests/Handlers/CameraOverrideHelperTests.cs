@@ -122,6 +122,14 @@ namespace Rook.Tests.Handlers
                 .Replace("-", string.Empty)
                 .ToLowerInvariant();
             Assert.Equal(expectedHash, hash);
+
+            // Round-half-to-even midpoint & boundary parity across C#, GH, and C++
+            Assert.Equal("1.234568e+06", CameraOverrideHelper.FormatCanonicalDouble(1234568.5));
+            Assert.Equal("1.234568e+06", CameraOverrideHelper.FormatCanonicalDouble(1234567.5));
+            Assert.Equal("-1.234568e+06", CameraOverrideHelper.FormatCanonicalDouble(-1234568.5));
+            Assert.Equal("1.000000e+00", CameraOverrideHelper.FormatCanonicalDouble(0.99999996));
+            Assert.Equal("2.400000e-05", CameraOverrideHelper.FormatCanonicalDouble(2.4e-5));
+            Assert.Equal("0.000000e+00", CameraOverrideHelper.FormatCanonicalDouble(-0.0));
         }
     }
 }

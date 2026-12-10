@@ -88,37 +88,38 @@ namespace Rook.Handlers
                 return new ApiResponse { Success = false, Data = "No active document." };
             }
 
-            var view = ResolveViewById(doc, request.ViewId);
-            if (view == null && !string.IsNullOrEmpty(request.ViewId))
+            if (!CameraOverrideHelper.TryResolveTargetViewport(doc, request.ViewId, out var view, out var targetViewport)
+                || view == null || targetViewport == null)
             {
-                return new ApiResponse
+                if (!string.IsNullOrEmpty(request.ViewId))
                 {
-                    Success = false,
-                    Data = "Requested viewport is no longer available.",
-                };
-            }
-
-            view ??= doc.Views.ActiveView;
-            if (view == null)
-            {
+                    return new ApiResponse
+                    {
+                        Success = false,
+                        HttpStatus = 400,
+                        Data = "Requested viewport or detail is no longer available.",
+                    };
+                }
                 return new ApiResponse { Success = false, Data = "No active view available." };
             }
 
-            var savedProjection = new Rhino.DocObjects.ViewportInfo(view.ActiveViewport);
-            var savedTarget = view.ActiveViewport.CameraTarget;
-            var savedCPlane = view.ActiveViewport.GetConstructionPlane();
-            var savedViewName = view.ActiveViewport.Name;
-            var savedDisplayMode = view.ActiveViewport.DisplayMode;
+            var targetViewportIdStr = targetViewport.Id.ToString("D");
+            var savedProjection = new Rhino.DocObjects.ViewportInfo(targetViewport);
+            var savedTarget = targetViewport.CameraTarget;
+            var savedCPlane = targetViewport.GetConstructionPlane();
+            var savedViewName = targetViewport.Name;
+            var savedDisplayMode = targetViewport.DisplayMode;
 
-            string resolvedViewName = view.ActiveViewport.Name;
+            string resolvedViewName = targetViewport.Name;
             string resolvedDisplayMode =
-                view.ActiveViewport.DisplayMode?.EnglishName ?? "current";
+                targetViewport.DisplayMode?.EnglishName ?? "current";
             int? raytracedSamples = null;
             string? appliedCameraHash = null;
             double? clipNear = null;
             double? clipFar = null;
             string captureBackend = "tier3";
             bool liveViewportMutated = false;
+            ulong nativeSnapshotHandle = 0;
 
             try
             {
@@ -145,7 +146,7 @@ namespace Rook.Handlers
                     }
                 }
 
-                var viewportSize = view.ActiveViewport.Size;
+                var viewportSize = targetViewport.Size;
                 var captureSize = new Size(
                     request.HasExplicitWidth
                         ? request.Width
@@ -169,46 +170,68 @@ namespace Rook.Handlers
                     clipFar = cf;
                     resolvedViewName = "camera_override";
 
-                    if (!runningRaytraced)
+                    if (request.PreferDetachedDraw && !runningRaytraced)
                     {
-                        using var detachedVp = new RhinoViewport(view.ActiveViewport);
+                        using var detachedVp = new RhinoViewport(targetViewport);
                         detachedVp.Size = captureSize;
                         if (targetMode != null)
                             detachedVp.DisplayMode = targetMode;
                         detachedVp.SetViewProjection(vpInfo, false);
 
-                        var actualDetachedInfo = new Rhino.DocObjects.ViewportInfo(detachedVp);
-                        appliedCameraHash = CameraOverrideHelper.ComputeAppliedCameraHash(actualDetachedInfo);
-                        clipNear = actualDetachedInfo.FrustumNear;
-                        clipFar = actualDetachedInfo.FrustumFar;
+                        var actualDetachedMode = detachedVp.DisplayMode?.EnglishName;
+                        bool modeMatches = targetMode == null
+                            || string.Equals(actualDetachedMode, targetMode.EnglishName, StringComparison.OrdinalIgnoreCase);
 
-                        Interlocked.Increment(ref ActiveCaptureCount);
-                        try
+                        if (modeMatches)
                         {
-                            bitmap = DisplayPipeline.DrawToBitmap(detachedVp, captureSize.Width, captureSize.Height);
-                        }
-                        finally
-                        {
-                            Interlocked.Decrement(ref ActiveCaptureCount);
-                        }
+                            var actualDetachedInfo = new Rhino.DocObjects.ViewportInfo(detachedVp);
+                            appliedCameraHash = CameraOverrideHelper.ComputeAppliedCameraHash(actualDetachedInfo);
+                            clipNear = actualDetachedInfo.FrustumNear;
+                            clipFar = actualDetachedInfo.FrustumFar;
+                            if (!string.IsNullOrEmpty(actualDetachedMode))
+                                resolvedDisplayMode = actualDetachedMode!;
 
-                        if (bitmap != null && bitmap.Width == captureSize.Width && bitmap.Height == captureSize.Height)
-                        {
-                            captureBackend = "draw_to_bitmap";
-                        }
-                        else
-                        {
-                            bitmap?.Dispose();
-                            bitmap = null;
+                            Interlocked.Increment(ref ActiveCaptureCount);
+                            try
+                            {
+                                bitmap = DisplayPipeline.DrawToBitmap(detachedVp, captureSize.Width, captureSize.Height);
+                            }
+                            finally
+                            {
+                                Interlocked.Decrement(ref ActiveCaptureCount);
+                            }
+
+                            if (bitmap != null && bitmap.Width == captureSize.Width && bitmap.Height == captureSize.Height)
+                            {
+                                captureBackend = "draw_to_bitmap";
+                            }
+                            else
+                            {
+                                bitmap?.Dispose();
+                                bitmap = null;
+                            }
                         }
                     }
 
                     if (bitmap == null)
                     {
-                        var liveId = view.RuntimeSerialNumber.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                        if (!CameraOverrideHelper.TryPushViewportSnapshotNoHistory(
+                                doc.RuntimeSerialNumber,
+                                targetViewportIdStr,
+                                out nativeSnapshotHandle,
+                                out var snapErr))
+                        {
+                            return new ApiResponse
+                            {
+                                Success = false,
+                                HttpStatus = 500,
+                                Data = snapErr ?? "Failed snapshotting live viewport without history.",
+                            };
+                        }
+
                         if (!CameraOverrideHelper.TrySetViewportNoHistory(
                                 doc.RuntimeSerialNumber,
-                                liveId,
+                                targetViewportIdStr,
                                 vpInfo,
                                 null,
                                 out var setErr))
@@ -222,19 +245,22 @@ namespace Rook.Handlers
                         }
                         liveViewportMutated = true;
 
-                        if (targetMode != null && view.ActiveViewport.DisplayMode?.Id != targetMode.Id)
-                            view.ActiveViewport.DisplayMode = targetMode;
+                        if (targetMode != null && targetViewport.DisplayMode?.Id != targetMode.Id)
+                            targetViewport.DisplayMode = targetMode;
+
+                        if (view is RhinoPageView pageView && !ReferenceEquals(targetViewport, pageView.MainViewport))
+                            pageView.SetActiveDetail(targetViewport.Id);
 
                         view.Redraw();
 
                         if (request.RaytracedConverge && runningRaytraced)
                             raytracedSamples = WaitForRaytracedRender(view, request.RaytracedTimeoutMs);
 
-                        var actualLiveInfo = new Rhino.DocObjects.ViewportInfo(view.ActiveViewport);
+                        var actualLiveInfo = new Rhino.DocObjects.ViewportInfo(targetViewport);
                         appliedCameraHash = CameraOverrideHelper.ComputeAppliedCameraHash(actualLiveInfo);
                         clipNear = actualLiveInfo.FrustumNear;
                         clipFar = actualLiveInfo.FrustumFar;
-                        resolvedDisplayMode = view.ActiveViewport.DisplayMode?.EnglishName ?? resolvedDisplayMode;
+                        resolvedDisplayMode = targetViewport.DisplayMode?.EnglishName ?? resolvedDisplayMode;
 
                         Interlocked.Increment(ref ActiveCaptureCount);
                         try
@@ -250,21 +276,35 @@ namespace Rook.Handlers
                 }
                 else
                 {
-                    liveViewportMutated = true;
-                    var resolvedView = ApplyViewName(doc, view, request.ViewName);
-                    if (!string.IsNullOrEmpty(resolvedView))
-                        resolvedViewName = resolvedView!;
+                    bool viewNeedsChange = !string.IsNullOrEmpty(request.ViewName)
+                        && !string.Equals(targetViewport.Name, request.ViewName, StringComparison.OrdinalIgnoreCase);
+                    bool modeNeedsChange = targetMode != null && targetViewport.DisplayMode?.Id != targetMode.Id;
+                    bool needsLiveMutation = viewNeedsChange || modeNeedsChange || request.ZoomExtents;
 
-                    if (targetMode != null && view.ActiveViewport.DisplayMode?.Id != targetMode.Id)
+                    if (needsLiveMutation)
                     {
-                        view.ActiveViewport.DisplayMode = targetMode;
-                        view.Redraw();
-                    }
+                        CameraOverrideHelper.TryPushViewportSnapshotNoHistory(
+                            doc.RuntimeSerialNumber,
+                            targetViewportIdStr,
+                            out nativeSnapshotHandle,
+                            out _);
+                        liveViewportMutated = true;
 
-                    if (request.ZoomExtents)
-                    {
-                        view.ActiveViewport.ZoomExtents();
-                        view.Redraw();
+                        var resolvedView = ApplyViewName(doc, view, request.ViewName);
+                        if (!string.IsNullOrEmpty(resolvedView))
+                            resolvedViewName = resolvedView!;
+
+                        if (modeNeedsChange && targetMode != null)
+                        {
+                            targetViewport.DisplayMode = targetMode;
+                            view.Redraw();
+                        }
+
+                        if (request.ZoomExtents)
+                        {
+                            targetViewport.ZoomExtents();
+                            view.Redraw();
+                        }
                     }
 
                     if (request.RaytracedConverge && runningRaytraced)
@@ -282,6 +322,8 @@ namespace Rook.Handlers
                                 "calling /viewport.");
                         }
                     }
+
+                    resolvedDisplayMode = targetViewport.DisplayMode?.EnglishName ?? resolvedDisplayMode;
 
                     Interlocked.Increment(ref ActiveCaptureCount);
                     try
@@ -317,7 +359,7 @@ namespace Rook.Handlers
                     ["format"] = "png",
                     ["width"] = ownedBitmap.Width,
                     ["height"] = ownedBitmap.Height,
-                    ["viewId"] = view.RuntimeSerialNumber.ToString(),
+                    ["viewId"] = targetViewportIdStr,
                     ["viewName"] = resolvedViewName,
                     ["displayMode"] = resolvedDisplayMode,
                     ["resolvedDisplayMode"] = resolvedDisplayMode,
@@ -352,16 +394,19 @@ namespace Rook.Handlers
                 {
                     try
                     {
-                        var liveId = view.RuntimeSerialNumber.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                        if (!CameraOverrideHelper.TrySetViewportNoHistory(
-                                doc.RuntimeSerialNumber,
-                                liveId,
-                                savedProjection,
-                                savedTarget,
-                                out _))
+                        if (nativeSnapshotHandle == 0
+                            || !CameraOverrideHelper.TryPopViewportSnapshotNoHistory(nativeSnapshotHandle))
                         {
-                            view.ActiveViewport.SetViewProjection(savedProjection, false);
-                            view.ActiveViewport.SetCameraTarget(savedTarget, false);
+                            if (!CameraOverrideHelper.TrySetViewportNoHistory(
+                                    doc.RuntimeSerialNumber,
+                                    targetViewportIdStr,
+                                    savedProjection,
+                                    savedTarget,
+                                    out _))
+                            {
+                                targetViewport.SetViewProjection(savedProjection, false);
+                                targetViewport.SetCameraTarget(savedTarget, false);
+                            }
                         }
                     }
                     catch (Exception ex)
@@ -372,9 +417,9 @@ namespace Rook.Handlers
                     try
                     {
                         if (savedDisplayMode != null
-                            && view.ActiveViewport.DisplayMode?.Id != savedDisplayMode.Id)
+                            && targetViewport.DisplayMode?.Id != savedDisplayMode.Id)
                         {
-                            view.ActiveViewport.DisplayMode = savedDisplayMode;
+                            targetViewport.DisplayMode = savedDisplayMode;
                         }
                     }
                     catch (Exception ex)
@@ -384,19 +429,23 @@ namespace Rook.Handlers
                     }
                     try
                     {
-                        view.ActiveViewport.SetConstructionPlane(savedCPlane);
+                        targetViewport.SetConstructionPlane(savedCPlane);
                     }
                     catch { /* swallow */ }
                     try
                     {
                         if (!string.IsNullOrEmpty(savedViewName)
-                            && view.ActiveViewport.Name != savedViewName)
+                            && targetViewport.Name != savedViewName)
                         {
-                            view.ActiveViewport.Name = savedViewName;
+                            targetViewport.Name = savedViewName;
                         }
                     }
                     catch { /* swallow */ }
                     try { view.Redraw(); } catch { /* swallow */ }
+                }
+                else if (nativeSnapshotHandle != 0)
+                {
+                    CameraOverrideHelper.TryPopViewportSnapshotNoHistory(nativeSnapshotHandle);
                 }
             }
         }
@@ -416,6 +465,7 @@ namespace Rook.Handlers
             public bool RaytracedConverge { get; init; }
             public int RaytracedTimeoutMs { get; init; }
             public CameraOverrideSpec? Camera { get; init; }
+            public bool PreferDetachedDraw { get; init; }
         }
 
         // Legacy /viewport accepts these. Tier 3 does not map them onto
@@ -506,6 +556,7 @@ namespace Rook.Handlers
                 RaytracedTimeoutMs = ClampRaytracedTimeoutMs(
                     GetIntArg(args, "raytracedTimeoutMs")),
                 Camera = camera,
+                PreferDetachedDraw = GetBoolArg(args, "preferDetachedDraw"),
             };
         }
 

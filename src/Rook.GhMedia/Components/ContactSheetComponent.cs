@@ -326,15 +326,12 @@ namespace Rook.GhMedia.Components
                     if (CacheStore.TryGet(spec.RecipeHash, out _))
                         return;
 
-                    var distinctParents = ImageCodecHelper.ValidateAndDeduplicateParentIds(
-                        spec.Images.Select(t => t.ArtifactId));
-
-                    var pngBytes = await RenderSheetPngAsync(spec, ct).ConfigureAwait(false);
+                    var (pngBytes, distinctParents) = await RenderSheetAndResolveParentsAsync(spec, ct).ConfigureAwait(false);
                     ct.ThrowIfCancellationRequested();
 
                     var envelope = await MediaClient.ImportImageArtifactAsync(
                         pngBytes,
-                        kind: "contact_sheet",
+                        kind: "imported_image",
                         role: "image",
                         parentIds: distinctParents,
                         metadata: new Dictionary<string, object?>
@@ -362,24 +359,30 @@ namespace Rook.GhMedia.Components
 
         private async Task<byte[]> RenderSheetPngAsync(PendingSheetSpec spec, CancellationToken ct)
         {
-            var bitmaps = new List<Bitmap>(spec.Images.Count);
-            try
-            {
-                foreach (var imgTok in spec.Images)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    var path = await MediaBlobResolver.ResolveImageBlobPathAsync(imgTok, MediaClient, CacheStore, ct).ConfigureAwait(false);
-                    bitmaps.Add(ImageCodecHelper.DecodeFileTo32bppArgbBitmap(path));
-                }
+            var (png, _) = await RenderSheetAndResolveParentsAsync(spec, ct).ConfigureAwait(false);
+            return png;
+        }
 
-                using var sheet = ContactSheetBuilder.Build(bitmaps, spec.Labels, spec.Columns, spec.Padding, spec.CellWidth, ct);
-                return ImageCodecHelper.EncodePngWithSizeLimit(sheet);
-            }
-            finally
+        private async Task<(byte[] PngBytes, List<Guid> DistinctParents)> RenderSheetAndResolveParentsAsync(
+            PendingSheetSpec spec,
+            CancellationToken ct)
+        {
+            var resolvedPaths = new List<string>(spec.Images.Count);
+            var resolvedParentIds = new List<Guid?>(spec.Images.Count);
+
+            foreach (var imgTok in spec.Images)
             {
-                foreach (var bmp in bitmaps)
-                    bmp.Dispose();
+                ct.ThrowIfCancellationRequested();
+                var resolved = await MediaBlobResolver.ResolveMediaInputAsync(imgTok, MediaClient, CacheStore, ct).ConfigureAwait(false);
+                resolvedPaths.Add(resolved.BlobPath);
+                resolvedParentIds.Add(resolved.ArtifactId);
             }
+
+            var distinctParents = ImageCodecHelper.ValidateAndDeduplicateParentIds(resolvedParentIds);
+            ct.ThrowIfCancellationRequested();
+
+            using var sheet = ContactSheetBuilder.BuildFromPaths(resolvedPaths, spec.Labels, spec.Columns, spec.Padding, spec.CellWidth, ct);
+            return (ImageCodecHelper.EncodePngWithSizeLimit(sheet), distinctParents);
         }
 
         private bool HasResolvableSource(MediaToken tok)

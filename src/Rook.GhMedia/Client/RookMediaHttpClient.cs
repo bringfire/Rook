@@ -109,8 +109,9 @@ namespace Rook.GhMedia.Client
 
         public async Task<ArtifactEnvelopeDto> ImportImageFromPathAsync(
             string filePath,
-            string kind = "imported",
+            string kind = "imported_image",
             IReadOnlyDictionary<string, object?>? metadata = null,
+            string? expectedSha256 = null,
             CancellationToken ct = default)
         {
             if (string.IsNullOrWhiteSpace(filePath))
@@ -121,6 +122,9 @@ namespace Rook.GhMedia.Client
                 ["file_path"] = filePath,
                 ["kind"] = kind,
             };
+
+            if (!string.IsNullOrWhiteSpace(expectedSha256))
+                body["expected_sha256"] = expectedSha256!.Trim();
 
             if (metadata is { Count: > 0 })
             {

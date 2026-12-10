@@ -15,6 +15,7 @@ namespace Rook.GhMedia.Imaging
     public static class ImageCodecHelper
     {
         public const int MaxCanvasEdgePx = 4096;
+        public const long MaxSourceDecodePixels = 67_108_864L;
         public const int MaxPngBytesBeforeBase64 = 10 * 1024 * 1024;
         public const int MaxDistinctParentIds = 32;
 
@@ -27,6 +28,20 @@ namespace Rook.GhMedia.Imaging
                 && bytes[0] == (byte)'R' && bytes[1] == (byte)'I' && bytes[2] == (byte)'F' && bytes[3] == (byte)'F'
                 && bytes[8] == (byte)'W' && bytes[9] == (byte)'E' && bytes[10] == (byte)'B' && bytes[11] == (byte)'P';
 
+        public static (int Width, int Height) ReadImageDimensions(string filePath)
+        {
+            var bytes = File.ReadAllBytes(filePath);
+            if (IsWebpBytes(bytes) || string.Equals(Path.GetExtension(filePath), ".webp", StringComparison.OrdinalIgnoreCase))
+            {
+                using var bmp = DecodeWebpWithWic(bytes);
+                return (bmp.Width, bmp.Height);
+            }
+
+            using var ms = new MemoryStream(bytes, writable: false);
+            using var img = Image.FromStream(ms, useEmbeddedColorManagement: false, validateImageData: false);
+            return (img.Width, img.Height);
+        }
+
         public static Bitmap DecodeTo32bppArgbBitmap(byte[] bytes, string? hintExtension = null)
         {
             if (bytes == null || bytes.Length == 0)
@@ -37,8 +52,9 @@ namespace Rook.GhMedia.Imaging
 
             using var ms = new MemoryStream(bytes, writable: false);
             using var raw = Image.FromStream(ms, useEmbeddedColorManagement: false, validateImageData: true);
-            if (raw.Width <= 0 || raw.Height <= 0 || raw.Width > MaxCanvasEdgePx || raw.Height > MaxCanvasEdgePx)
-                throw new InvalidOperationException($"Image dimensions {raw.Width}x{raw.Height} exceed maximum {MaxCanvasEdgePx}x{MaxCanvasEdgePx}.");
+            long pixelCount = (long)raw.Width * raw.Height;
+            if (raw.Width <= 0 || raw.Height <= 0 || pixelCount > MaxSourceDecodePixels)
+                throw new InvalidOperationException($"Source image dimensions {raw.Width}x{raw.Height} exceed maximum decode limit ({MaxSourceDecodePixels} pixels).");
 
             if (raw is Bitmap bmp && bmp.PixelFormat == PixelFormat.Format32bppArgb)
                 return bmp.Clone(new Rectangle(0, 0, bmp.Width, bmp.Height), PixelFormat.Format32bppArgb);
@@ -127,8 +143,9 @@ namespace Rook.GhMedia.Imaging
                 factory.CreateDecoderFromStream(stream, IntPtr.Zero, 1, out decoder);
                 decoder.GetFrame(0, out frame);
                 frame.GetSize(out var w, out var h);
-                if (w == 0 || h == 0 || w > MaxCanvasEdgePx || h > MaxCanvasEdgePx)
-                    throw new InvalidOperationException($"WebP image dimensions {w}x{h} exceed maximum {MaxCanvasEdgePx}x{MaxCanvasEdgePx}.");
+                ulong pixels = (ulong)w * h;
+                if (w == 0 || h == 0 || pixels > (ulong)MaxSourceDecodePixels)
+                    throw new InvalidOperationException($"WebP image dimensions {w}x{h} exceed maximum decode limit ({MaxSourceDecodePixels} pixels).");
 
                 int width = checked((int)w);
                 int height = checked((int)h);

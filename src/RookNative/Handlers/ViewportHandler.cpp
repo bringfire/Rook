@@ -20,8 +20,11 @@
 #include <filesystem>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
+#include <mutex>
 #include <sstream>
 #include <iomanip>
+#include <unordered_map>
 
 namespace fs = std::filesystem;
 
@@ -320,11 +323,14 @@ bool IsAllDigitsAscii(const char* s)
     return true;
 }
 
-CRhinoView* ResolveViewForNoHistory(CRhinoDoc* pDoc, const char* viewportIdUtf8)
+CRhinoViewport* ResolveViewportForNoHistory(CRhinoDoc* pDoc, const char* viewportIdUtf8)
 {
     if (!pDoc) return nullptr;
     if (!viewportIdUtf8 || !*viewportIdUtf8)
-        return pDoc->ActiveView();
+    {
+        CRhinoView* pActive = pDoc->ActiveView();
+        return pActive ? &pActive->ActiveViewport() : nullptr;
+    }
 
     if (IsAllDigitsAscii(viewportIdUtf8))
     {
@@ -335,7 +341,7 @@ CRhinoView* ResolveViewForNoHistory(CRhinoDoc* pDoc, const char* viewportIdUtf8)
             {
                 CRhinoView* pBySn = CRhinoView::FromRuntimeSerialNumber(static_cast<unsigned int>(sn));
                 if (pBySn && pBySn->DocumentRuntimeSerialNumber() == pDoc->RuntimeSerialNumber())
-                    return pBySn;
+                    return &pBySn->ActiveViewport();
             }
         }
         catch (...)
@@ -347,16 +353,25 @@ CRhinoView* ResolveViewForNoHistory(CRhinoDoc* pDoc, const char* viewportIdUtf8)
     const ON_UUID targetUuid = ON_UuidFromString(static_cast<const wchar_t*>(wId));
     if (ON_UuidIsNotNil(targetUuid))
     {
-        CRhinoViewIterator viewIt(pDoc->RuntimeSerialNumber());
-        for (CRhinoView* pCandidate = viewIt.First(); pCandidate != nullptr; pCandidate = viewIt.Next())
-        {
-            if (pCandidate->ActiveViewport().ViewportId() == targetUuid)
-                return pCandidate;
-        }
+        CRhinoViewport* pById = CRhinoViewport::FromViewportId(targetUuid);
+        if (pById && pById->DocumentRuntimeSerialNumber() == pDoc->RuntimeSerialNumber())
+            return pById;
     }
 
     return nullptr;
 }
+
+struct NativeViewportSnapshot
+{
+    unsigned int docSerial = 0;
+    ON_UUID viewportId = ON_nil_uuid;
+    ON_3dmView savedView;
+    ON_3dPoint savedTarget = ON_3dPoint::UnsetPoint;
+};
+
+std::mutex g_snapshotMutex;
+uint64_t g_nextSnapshotHandle = 1;
+std::unordered_map<uint64_t, NativeViewportSnapshot> g_snapshots;
 
 } // namespace
 
@@ -414,8 +429,8 @@ extern "C" __declspec(dllexport) int RookNative_SetViewportNoHistory(
     if (!pDoc)
         return 0;
 
-    CRhinoView* pView = Rook::Handlers::ResolveViewForNoHistory(pDoc, viewportIdUtf8);
-    if (!pView)
+    CRhinoViewport* pVp = Rook::Handlers::ResolveViewportForNoHistory(pDoc, viewportIdUtf8);
+    if (!pVp)
         return 0;
 
     ON_3dVector dirVec(direction[0], direction[1], direction[2]);
@@ -427,7 +442,7 @@ extern "C" __declspec(dllexport) int RookNative_SetViewportNoHistory(
 
     ON_Viewport onVp;
     int pl = 0, pr = 100, pb = 100, pt = 0, pn = 0, pf = 1;
-    if (pView->ActiveViewport().VP().GetScreenPort(&pl, &pr, &pb, &pt, &pn, &pf))
+    if (pVp->VP().GetScreenPort(&pl, &pr, &pb, &pt, &pn, &pf))
         onVp.SetScreenPort(pl, pr, pb, pt, pn, pf);
 
     const ON_3dPoint camLoc(location[0], location[1], location[2]);
@@ -483,7 +498,8 @@ extern "C" __declspec(dllexport) int RookNative_SetViewportNoHistory(
             return 0;
     }
 
-    CRhinoViewport& vp = pView->ActiveViewport();
+    // Only unlock after validation succeeded.
+    CRhinoViewport& vp = *pVp;
     vp.m_v.m_bLockedProjection = false;
     vp.m_v.m_vp.UnlockCamera();
     vp.m_v.m_vp.UnlockFrustumSymmetry();
@@ -495,4 +511,73 @@ extern "C" __declspec(dllexport) int RookNative_SetViewportNoHistory(
         vp.SetTarget(ON_3dPoint(target[0], target[1], target[2]), FALSE);
 
     return 1;
+}
+
+extern "C" __declspec(dllexport) uint64_t RookNative_PushViewportSnapshotNoHistory(
+    unsigned int docSerial,
+    const char* viewportIdUtf8)
+{
+    if (!RhinoIsMainThread())
+        return 0;
+
+    CRhinoDoc* pDoc = (docSerial > 0)
+        ? CRhinoDoc::FromRuntimeSerialNumber(docSerial)
+        : RhinoApp().ActiveDoc();
+    if (!pDoc)
+        return 0;
+
+    CRhinoViewport* pVp = Rook::Handlers::ResolveViewportForNoHistory(pDoc, viewportIdUtf8);
+    if (!pVp)
+        return 0;
+
+    Rook::Handlers::NativeViewportSnapshot snap;
+    snap.docSerial = pDoc->RuntimeSerialNumber();
+    snap.viewportId = pVp->ViewportId();
+    snap.savedView = pVp->View();
+    snap.savedTarget = pVp->Target();
+
+    std::lock_guard<std::mutex> lock(Rook::Handlers::g_snapshotMutex);
+    const uint64_t handle = Rook::Handlers::g_nextSnapshotHandle++;
+    Rook::Handlers::g_snapshots.emplace(handle, std::move(snap));
+    return handle;
+}
+
+extern "C" __declspec(dllexport) int RookNative_PopViewportSnapshotNoHistory(uint64_t handle)
+{
+    if (!RhinoIsMainThread() || handle == 0)
+        return 0;
+
+    Rook::Handlers::NativeViewportSnapshot snap;
+    {
+        std::lock_guard<std::mutex> lock(Rook::Handlers::g_snapshotMutex);
+        auto it = Rook::Handlers::g_snapshots.find(handle);
+        if (it == Rook::Handlers::g_snapshots.end())
+            return 0;
+        snap = std::move(it->second);
+        Rook::Handlers::g_snapshots.erase(it);
+    }
+
+    CRhinoDoc* pDoc = CRhinoDoc::FromRuntimeSerialNumber(snap.docSerial);
+    if (!pDoc)
+        return 0;
+
+    CRhinoViewport* pVp = CRhinoViewport::FromViewportId(snap.viewportId);
+    if (!pVp || pVp->DocumentRuntimeSerialNumber() != pDoc->RuntimeSerialNumber())
+        return 0;
+
+    // Restore projection/locks/view-scale cleanly without pushing UndoView history.
+    const bool lockedProj = snap.savedView.m_bLockedProjection;
+    pVp->m_v.m_bLockedProjection = false;
+    pVp->m_v.m_vp.UnlockCamera();
+    pVp->m_v.m_vp.UnlockFrustumSymmetry();
+
+    const bool ok = pVp->SetVP(snap.savedView.m_vp, FALSE, FALSE);
+    if (ok)
+    {
+        pVp->m_v.m_vp = snap.savedView.m_vp;
+        pVp->m_v.m_bLockedProjection = lockedProj;
+        if (snap.savedTarget.IsValid())
+            pVp->SetTarget(snap.savedTarget, FALSE);
+    }
+    return ok ? 1 : 0;
 }

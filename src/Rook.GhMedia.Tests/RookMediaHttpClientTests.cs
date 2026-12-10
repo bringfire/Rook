@@ -483,10 +483,12 @@ namespace Rook.GhMedia.Tests
 
             var imported = await client.ImportImageFromPathAsync(
                 @"C:\images\ref.png",
-                kind: "imported",
-                metadata: new Dictionary<string, object?> { ["source"] = "gh_load_image" });
+                kind: "imported_image",
+                metadata: new Dictionary<string, object?> { ["source"] = "gh_load_image" },
+                expectedSha256: "abc");
             Assert.Equal(impId, imported.ArtifactId);
             Assert.Contains("\"file_path\":\"C:\\\\images\\\\ref.png\"", handler.Requests[2].Body);
+            Assert.Contains("\"expected_sha256\":\"abc\"", handler.Requests[2].Body);
         }
     }
 }
