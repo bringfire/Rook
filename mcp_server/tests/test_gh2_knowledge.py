@@ -137,8 +137,20 @@ def test_validation_parity_across_direct_and_meta_and_offline_isolation(monkeypa
     ok_nb, nb = _parse_tool_text(asyncio.run(server.call_tool("gh2_knowledge_index", {"include_live_library": "yes"})))
     assert not ok_nb and nb["error"] == "invalid_arguments"
 
-    ok_sel, sel = _parse_tool_text(asyncio.run(server.call_tool("gh2_knowledge_index", {"include_live_library": False, "session": "rhino-1"})))
-    assert not ok_sel and sel["error"] in ("live_selectors_require_include_live_library", "session_not_targetable")
+    ok_sel_d, sel_d = _parse_tool_text(
+        asyncio.run(server.call_tool("gh2_knowledge_index", {"include_live_library": False, "session": "rhino-1"}))
+    )
+    ok_sel_m, sel_m = _parse_tool_text(
+        asyncio.run(
+            server.call_tool(
+                "rook_tools_call",
+                {"name": "gh2_knowledge_index", "arguments": {"include_live_library": False, "session": "rhino-1"}},
+            )
+        )
+    )
+    assert not ok_sel_d and not ok_sel_m
+    assert sel_d["error"] == "live_selectors_require_include_live_library"
+    assert sel_m["error"] == "live_selectors_require_include_live_library"
 
     # Offline index MUST NOT invoke discovery or call_rhino
     fake_corpus = tmp_path / "empty_r9"
@@ -453,8 +465,53 @@ def test_shared_writer_lock_first_use_partial_merge_shadowing_and_scope_clearing
     assert projected.structuredContent["data"]["error"] == "index_sync_failed"
     assert projected.structuredContent["data"]["noteId"] == "custom_partial_note"
 
+    # Also verify live SQLite sync failure recovery through BOTH direct gh2_record_learning and rook_tools_call
+    with patch.object(store, "_connect_rw", side_effect=sqlite3.OperationalError("simulated sync failure")):
+        rec_args = {
+            "note_type": "recipe",
+            "note_id": "mcp_partial_note",
+            "title": "MCP Partial Recovery Note",
+            "summary": "Verify recovery fields across direct and meta entry points.",
+        }
+        raw_d = asyncio.run(server.call_tool("gh2_record_learning", rec_args))
+        raw_m = asyncio.run(server.call_tool("rook_tools_call", {"name": "gh2_record_learning", "arguments": rec_args}))
+        ok_p_d, p_d = _parse_tool_text(raw_d)
+        ok_p_m, p_m = _parse_tool_text(raw_m)
+        assert not ok_p_d and not ok_p_m
+        for payload in (p_d, p_m):
+            info = payload.get("data", payload)
+            assert info["error"] == "index_sync_failed"
+            assert info["noteId"] == "mcp_partial_note"
+            assert info["noteSaved"] is True
+            assert info["indexSynced"] is False
+            assert info.get("recoveryHint")
+
     # 2. Recording first user note (before gh2_knowledge_index) initializes DB with bundled_corpus_indexed=false;
     # query returns partial_user_only AND merges bundled notes + shadows curated note by noteId before matching!
+    first_use_dir = tmp_path / "data_first_use"
+    monkeypatch.setenv("ROOK_GH2_DATA_DIR", str(first_use_dir))
+    ok_fu_rec, _ = _parse_tool_text(
+        asyncio.run(
+            server.call_tool(
+                "gh2_record_learning",
+                {
+                    "note_type": "topic",
+                    "note_id": "partial_exact_slider",
+                    "title": "Slider",
+                    "summary": "Exact user title outranks bundled mention on single unified scale.",
+                },
+            )
+        )
+    )
+    assert ok_fu_rec
+    ok_fu_q, fu_q = _parse_tool_text(
+        asyncio.run(server.call_tool("gh2_knowledge_query", {"query": "Slider", "limit": 1}))
+    )
+    assert ok_fu_q and fu_q["indexStatus"] == "partial_user_only"
+    assert fu_q["items"][0]["itemId"] == "user:partial_exact_slider"
+    assert fu_q["items"][0]["sourceKind"] == "user_note"
+
+    monkeypatch.setenv("ROOK_GH2_DATA_DIR", str(data_dir))
     ok_rec, rec_out = _parse_tool_text(
         asyncio.run(
             server.call_tool(
@@ -638,11 +695,19 @@ def test_synthetic_corpus_parsers_and_path_containment(monkeypatch, tmp_path):
     assert obj_cnt == 1 and wire_cnt == 1
 
     # Path containment: directory at trusted-roots.json -> trusted_roots_malformed; roots: [] -> trusted_roots_empty
+    monkeypatch.delenv("ROOK_MCP_TOOL_PROFILE", raising=False)
     d_bad_tr = tmp_path / "data_tr_dir"
     (d_bad_tr / "trusted-roots.json").mkdir(parents=True)
     with pytest.raises(models.CorpusRootError) as ei:
         parsers.discover_rhino9_corpus_root(str(synth), data_dir=d_bad_tr)
     assert ei.value.error_code == "trusted_roots_malformed"
+    monkeypatch.setenv("ROOK_GH2_DATA_DIR", str(d_bad_tr))
+    ok_tr1_d, tr1_d = _parse_tool_text(asyncio.run(server.call_tool("gh2_knowledge_index", {"rhino9_gh2_dir": str(synth)})))
+    ok_tr1_m, tr1_m = _parse_tool_text(
+        asyncio.run(server.call_tool("rook_tools_call", {"name": "gh2_knowledge_index", "arguments": {"rhino9_gh2_dir": str(synth)}}))
+    )
+    assert not ok_tr1_d and not ok_tr1_m
+    assert tr1_d["error"] == "trusted_roots_malformed" and tr1_m["error"] == "trusted_roots_malformed"
 
     d_empty_tr = tmp_path / "data_tr_empty"
     d_empty_tr.mkdir()
@@ -650,6 +715,13 @@ def test_synthetic_corpus_parsers_and_path_containment(monkeypatch, tmp_path):
     with pytest.raises(models.CorpusRootError) as ei2:
         parsers.discover_rhino9_corpus_root(str(synth), data_dir=d_empty_tr)
     assert ei2.value.error_code == "trusted_roots_empty"
+    monkeypatch.setenv("ROOK_GH2_DATA_DIR", str(d_empty_tr))
+    ok_tr2_d, tr2_d = _parse_tool_text(asyncio.run(server.call_tool("gh2_knowledge_index", {"rhino9_gh2_dir": str(synth)})))
+    ok_tr2_m, tr2_m = _parse_tool_text(
+        asyncio.run(server.call_tool("rook_tools_call", {"name": "gh2_knowledge_index", "arguments": {"rhino9_gh2_dir": str(synth)}}))
+    )
+    assert not ok_tr2_d and not ok_tr2_m
+    assert tr2_d["error"] == "trusted_roots_empty" and tr2_m["error"] == "trusted_roots_empty"
 
     # Reserved Windows note ID & >64 KiB rejected; junction gh2-user-notes refused
     for bad_id in ("con", "nul", "com1", "../escape"):
@@ -974,6 +1046,28 @@ def test_round1_review_regressions_unicode_oversize_sdk_concurrency_and_manifest
     )
     assert ok_k1 and ok_k2 and k1["noteId"] != k2["noteId"]
     assert Path(k1["notePath"]).is_file() and Path(k2["notePath"]).is_file()
+
+    # ASCII punctuation variants without explicit note_id ("set value" vs "set_value") must also disambiguate cleanly
+    ok_k3, k3 = _parse_tool_text(
+        asyncio.run(
+            server.call_tool(
+                "gh2_record_learning",
+                {"note_type": "topic", "title": "set value", "summary": "Space-separated title."},
+            )
+        )
+    )
+    ok_k4, k4 = _parse_tool_text(
+        asyncio.run(
+            server.call_tool(
+                "gh2_record_learning",
+                {"note_type": "topic", "title": "set_value", "summary": "Underscore-separated title."},
+            )
+        )
+    )
+    assert ok_k3 and ok_k4 and k3["noteId"] != k4["noteId"]
+    assert Path(k3["notePath"]).is_file() and Path(k4["notePath"]).is_file()
+    assert json.loads(Path(k3["notePath"]).read_text(encoding="utf-8"))["title"] == "set value"
+    assert json.loads(Path(k4["notePath"]).read_text(encoding="utf-8"))["title"] == "set_value"
 
     # 4e. Empty-admitted XML corpus sets sdk_xml_indexed=true with count 0 and reuses cleanly without reparse;
     # root missing Documentation/English sets rhino9_spec_indexed=false cleanly

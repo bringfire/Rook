@@ -163,6 +163,7 @@ def test_grasshopper2_skill_mirrors_and_gh1_handoffs_preserve_stage_guard() -> N
         "gh2_edit",
         "gh2_bake",
         "gh2_provenance",
+        "Rook.Gh2.Reader.Cli topology <file> --table gh2/contracts/table.json --limits gh2/contracts/limits.json",
         "gh2_record_learning",
     ):
         assert required in skill_text
@@ -183,7 +184,7 @@ def test_grasshopper2_skill_mirrors_and_gh1_handoffs_preserve_stage_guard() -> N
 
     for gh1_skill in ("design-grasshopper", "plan-grasshopper", "execute-grasshopper"):
         text = (SKILL_MIRROR_ROOTS[0] / gh1_skill / "SKILL.md").read_text(encoding="utf-8")
-        assert ".agents/skills/grasshopper2/SKILL.md" in text
+        assert "../grasshopper2/SKILL.md" in text
         if gh1_skill in ("design-grasshopper", "plan-grasshopper"):
             assert "staying strictly read-only" in text
             assert "no mutations or knowledge writes" in text

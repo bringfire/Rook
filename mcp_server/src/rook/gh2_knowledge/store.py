@@ -727,46 +727,27 @@ def query_knowledge(
 
         if not bundled_ready:
             # First-use state: gh2_record_learning created DB before gh2_knowledge_index ran.
-            # Query committed DB rows + merge bundled notes safely before sorting/limiting.
-            rows = conn.execute(
-                f"""
-                SELECT ki.*, bm25(knowledge_fts, 0.0, 3.0, 2.0, 1.0, 2.0, 1.5, 2.5, 0.5) AS rank_score
-                FROM knowledge_fts
-                JOIN knowledge_items ki ON ki.item_id = knowledge_fts.item_id
-                WHERE {where_sql}
-                """,
-                params,
-            ).fetchall()
-            db_records = [_row_to_record(r) for r in rows]
-            db_user_note_ids = {r.logical_note_id for r in db_records if r.source_kind == "user_note" and r.logical_note_id}
-            # Include all user_notes from DB (not just matched ones) to shadow matching bundled titles accurately
-            all_user_rows = conn.execute(
-                "SELECT logical_note_id FROM knowledge_items WHERE source_kind = 'user_note' AND logical_note_id IS NOT NULL"
-            ).fetchall()
-            shadowed_ids = db_user_note_ids | {str(r[0]) for r in all_user_rows}
+            # Score committed DB rows and bundled fallback notes on a single shared scale before limiting.
+            all_db_rows = conn.execute("SELECT * FROM knowledge_items").fetchall()
+            db_records = [_row_to_record(r) for r in all_db_rows]
+            shadowed_ids = {
+                r.logical_note_id
+                for r in db_records
+                if r.source_kind == "user_note" and r.logical_note_id
+            }
             bundled = [
                 r
                 for r in load_bundled_notes(bundled_root)
                 if not (r.logical_note_id and r.logical_note_id in shadowed_ids)
             ]
-            _, bundled_hits = _search_in_memory(
-                bundled,
+            total_hits, items = _search_in_memory(
+                [*db_records, *bundled],
                 query_tokens=tokens,
                 tier=tier,
                 types=type_filter,
                 source_kinds=kind_filter,
-                limit=max(len(bundled), limit),
+                limit=limit,
             )
-            combined: list[tuple[float, int, str, dict[str, Any]]] = []
-            for r in rows:
-                rec = _row_to_record(r)
-                # bm25() returns negative scores where lower (more negative) = better
-                norm_score = float(-r["rank_score"])
-                combined.append((norm_score, rec.source_priority, rec.item_id, _format_item_dict(rec, tier, norm_score)))
-            for idx_hit in bundled_hits:
-                src_prio = SOURCE_PRIORITY.get(idx_hit["sourceKind"], 400)
-                combined.append((float(idx_hit["score"]), src_prio, idx_hit["itemId"], idx_hit))
-            combined.sort(key=lambda tup: (-tup[0], -tup[1], tup[2]))
             warnings.append("Bundled corpus not indexed into SQLite yet; merged bundled notes cleanly. Run gh2_knowledge_index for full FTS corpus.")
             return {
                 "query": query,
@@ -775,8 +756,8 @@ def query_knowledge(
                 "bundledCorpusIndexed": False,
                 "rhino9Indexed": rhino9_ready,
                 "liveLibraryIndexed": live_ready,
-                "totalHits": len(combined),
-                "items": [tup[3] for tup in combined[:limit]],
+                "totalHits": total_hits,
+                "items": items,
                 "warnings": warnings,
             }
 

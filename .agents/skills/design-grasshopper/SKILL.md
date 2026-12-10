@@ -13,7 +13,7 @@ Turn an ambiguous Grasshopper brief into a clear, reviewable design decision. Th
 
 Use this stage only when material design choices remain unresolved. A clear, bounded build request can proceed directly to execution. Planning is optional and adds value when work is large, destructive, cross-session, preservation-sensitive, or otherwise high risk.
 
-> **Grasshopper 2 routing:** If the request targets a `.ghz` file, an active Grasshopper 2 document, or explicitly asks for Grasshopper 2 (never guess from Rhino 9 alone), follow `.agents/skills/grasshopper2/SKILL.md` for GH2 tool semantics while staying strictly read-only (`gh2_knowledge_query`, `gh2_library`, `gh2_snapshot`, `gh2_provenance` only — no mutations or knowledge writes).
+> **Grasshopper 2 routing:** If the request targets a `.ghz` file, an active Grasshopper 2 document, or explicitly asks for Grasshopper 2 (never guess from Rhino 9 alone), follow `../grasshopper2/SKILL.md` for GH2 tool semantics while staying strictly read-only (`gh2_knowledge_query`, `gh2_library`, `gh2_snapshot`, `gh2_provenance` only — no mutations or knowledge writes).
 
 ## Inspect Current State
 

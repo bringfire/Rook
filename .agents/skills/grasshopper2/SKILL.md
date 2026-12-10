@@ -39,7 +39,7 @@ Always honor the caller's stage boundaries:
 - **Rhino referencing (`gh2_reference`):** Bind Rhino 9 object GUIDs only to **unwired** reference-capable input parameters, and pair live reference flows with self-contained fallbacks where appropriate.
 - **Clusters (`gh2_cluster`):** Verify returned generated boundary pin names/IDs plus internal and external wire continuity.
 - **Post-edit check:** Run `gh2_errors` (confirm `errors == []`) and `gh2_inspect_output`. When inspecting geometry quantitatively, wire a scalar measurement component (`MeasureLength`, radius, area) rather than relying on geometry `ToString()` strings.
-- **Offline `.ghz` topology:** Use `gh2_graphroots_snapshot(path=...)` or the offline reader API/CLI (`rook_gh2_reader.extract_topology` / `Rook.Gh2.Reader.Cli topology <file>`) without a running Rhino process.
+- **Offline `.ghz` topology:** Use `gh2_graphroots_snapshot(path=...)` or the offline reader API/CLI (`rook_gh2_reader.extract_topology` / `Rook.Gh2.Reader.Cli topology <file> --table gh2/contracts/table.json --limits gh2/contracts/limits.json`) without a running Rhino process.
 
 ## Baking, Provenance & GraphRoots
 

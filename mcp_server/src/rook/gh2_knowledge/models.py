@@ -107,17 +107,14 @@ def validate_note_id(note_id: str) -> str:
 
 
 def slugify_note_id(note_type: str, title: str) -> str:
-    """Derive a deterministic safe note_id from note_type and title without lossy collisions."""
+    """Derive a deterministic, collision-resistant note_id from note_type and title."""
     cleaned_title = title.strip()
-    lowered = cleaned_title.lower()
-    ascii_slug = re.sub(r"[^a-z0-9]+", "_", lowered).strip("_")
-    lossy = (not ascii_slug) or (ascii_slug != re.sub(r"\s+", "_", lowered))
+    ascii_slug = re.sub(r"[^a-z0-9]+", "_", cleaned_title.lower()).strip("_")
     prefix = f"gh2_{note_type}"
     base = f"{prefix}_{ascii_slug}" if ascii_slug else prefix
-    if lossy or len(base) > 68:
-        digest = hashlib.sha256(f"{note_type}:{cleaned_title}".encode("utf-8")).hexdigest()[:8]
-        base = f"{base[:59].rstrip('_-')}_{digest}"
-    return validate_note_id(base)
+    digest = hashlib.sha256(f"{note_type}:{cleaned_title}".encode("utf-8")).hexdigest()[:8]
+    candidate = f"{base[:71].rstrip('_-')}_{digest}"
+    return validate_note_id(candidate)
 
 
 def canonical_note_sha256(note_payload: dict[str, Any]) -> str:

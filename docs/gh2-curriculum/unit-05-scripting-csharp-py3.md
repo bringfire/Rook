@@ -13,8 +13,8 @@ Both C# and Python 3 are first-class script components in Grasshopper 2. Modifyi
 
 In `unit-05-scripting-csharp-py3.ghz`:
 
-- A typed **C#** script and a **Python 3** script evaluate alongside each other, wired through 3 downstream connections into a summation output (`17.0` initial baseline).
-- Calling `gh2_update_script(doc_identity=..., expected_epoch=..., object_id=..., body=...)` updates the script body in place (`17.0 -> 15.5`) while preserving all `3` connected wire endpoints verbatim.
+- A typed **C#** script feeds a **Python 3** script in series through 3 canvas wires into the downstream numeric output (`15.5` initial opened baseline).
+- Calling `gh2_update_script(doc_identity=..., expected_epoch=..., object_id=..., body=...)` updates the C# and Python 3 script bodies in place (`15.5 -> 17.0`) while preserving all `3` connected wire endpoints verbatim.
 
 ## Best Practices
 
