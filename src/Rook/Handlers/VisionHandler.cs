@@ -1691,17 +1691,23 @@ namespace Rook.Handlers
                 {
                     try
                     {
-                        bool popped = CameraOverrideHelper.TryPopViewportSnapshotNoHistory(nativeSnapshotHandle);
-                        if (!popped)
-                            popped = CameraOverrideHelper.TryPopViewportSnapshotNoHistory(nativeSnapshotHandle);
-                        if (!popped)
+                        int popRc = CameraOverrideHelper.PopViewportSnapshotNoHistory(nativeSnapshotHandle);
+                        if (popRc == 0)
+                            popRc = CameraOverrideHelper.PopViewportSnapshotNoHistory(nativeSnapshotHandle);
+                        if (popRc != 1)
                         {
                             if (liveViewportMutated)
                             {
                                 restoreFailed = true;
-                                restoreError = "Failed restoring live viewport projection and lock state after depth capture.";
+                                restoreError = popRc == -1
+                                    ? "Target viewport closed before live depth capture state could be restored."
+                                    : "Failed restoring live viewport projection and lock state after depth capture.";
                             }
-                            CameraOverrideHelper.TryDiscardViewportSnapshot(nativeSnapshotHandle);
+                            else if (popRc == 0)
+                            {
+                                // Only unmutated snapshots may be discarded on pop failure; retain recovery state on live mutation.
+                                CameraOverrideHelper.TryDiscardViewportSnapshot(nativeSnapshotHandle);
+                            }
                         }
                     }
                     catch (Exception ex)
@@ -1711,7 +1717,10 @@ namespace Rook.Handlers
                             restoreFailed = true;
                             restoreError = $"Failed restoring live viewport state after depth capture: {ex.Message}";
                         }
-                        CameraOverrideHelper.TryDiscardViewportSnapshot(nativeSnapshotHandle);
+                        else
+                        {
+                            CameraOverrideHelper.TryDiscardViewportSnapshot(nativeSnapshotHandle);
+                        }
                     }
                 }
 

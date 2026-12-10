@@ -31,6 +31,7 @@ inline bool TryUnitize3(const double v[3], double out[3])
 
 inline bool IsLiveDriveCompatibleWithLocks(
     const ViewportLockState& cur,
+    int projectionKind,
     const double reqLoc[3],
     const double reqUnitDir[3],
     const double reqUnitUp[3],
@@ -78,6 +79,10 @@ inline bool IsLiveDriveCompatibleWithLocks(
 
     if (cur.tbSymLocked)
     {
+        // Rhino defines IsTwoPointPerspectiveProjection() as requiring !FrustumIsTopBottomSymmetric().
+        if (projectionKind == 1)
+            return false;
+
         const double tbHeight = std::fabs(reqFrustum[3] - reqFrustum[2]);
         if (std::fabs(reqFrustum[2] + reqFrustum[3]) > 1e-6 * (1.0 + tbHeight))
             return false;

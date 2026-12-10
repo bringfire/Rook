@@ -34,16 +34,30 @@ namespace Rook.GhMedia.Imaging
                 && bytes[8] == (byte)'W' && bytes[9] == (byte)'E' && bytes[10] == (byte)'B' && bytes[11] == (byte)'P';
 
         public static (int Width, int Height) ReadImageDimensions(string filePath)
+            => ReadImageDimensions(filePath, wicProbeOverride: null);
+
+        internal static (int Width, int Height) ReadImageDimensions(
+            string filePath,
+            Func<string, (int Width, int Height)>? wicProbeOverride)
         {
             if (string.IsNullOrWhiteSpace(filePath))
                 throw new ArgumentException("Image path cannot be empty.", nameof(filePath));
 
+            bool isWebp = string.Equals(Path.GetExtension(filePath), ".webp", StringComparison.OrdinalIgnoreCase);
             IWICImagingFactory? factory = null;
             IWICBitmapDecoder? decoder = null;
             IWICBitmapFrameDecode? frame = null;
 
             try
             {
+                if (wicProbeOverride != null)
+                {
+                    var probe = wicProbeOverride(filePath);
+                    if (probe.Width <= 0 || probe.Height <= 0)
+                        throw new InvalidOperationException($"Image '{Path.GetFileName(filePath)}' reported zero dimensions.");
+                    return probe;
+                }
+
                 var factoryType = Type.GetTypeFromCLSID(ClsidWicImagingFactory)
                     ?? throw new InvalidOperationException("Windows WIC imaging factory is unavailable.");
                 factory = (IWICImagingFactory)Activator.CreateInstance(factoryType)!;
@@ -59,11 +73,19 @@ namespace Rook.GhMedia.Imaging
                     throw new InvalidOperationException($"Image '{Path.GetFileName(filePath)}' reported zero dimensions.");
                 return (checked((int)w), checked((int)h));
             }
-            catch (COMException ex) when (ex.ErrorCode == WicCodecNotFound && string.Equals(Path.GetExtension(filePath), ".webp", StringComparison.OrdinalIgnoreCase))
+            catch (OutOfMemoryException)
+            {
+                throw;
+            }
+            catch (COMException ex) when (ex.ErrorCode == HResultOutOfMemory)
+            {
+                throw new OutOfMemoryException("WIC reported out-of-memory while probing image dimensions.", ex);
+            }
+            catch (COMException ex) when (ex.ErrorCode == WicCodecNotFound && isWebp)
             {
                 throw new InvalidOperationException("Windows WebP codec is unavailable; install WebP Image Extensions or convert to PNG/JPEG.", ex);
             }
-            catch when (!string.Equals(Path.GetExtension(filePath), ".webp", StringComparison.OrdinalIgnoreCase))
+            catch (COMException) when (!isWebp)
             {
                 using var fs = File.OpenRead(filePath);
                 using var img = Image.FromStream(fs, useEmbeddedColorManagement: false, validateImageData: false);
@@ -106,11 +128,19 @@ namespace Rook.GhMedia.Imaging
                     }
                 }
             }
+            catch (OutOfMemoryException)
+            {
+                throw;
+            }
+            catch (COMException ex) when (ex.ErrorCode == HResultOutOfMemory)
+            {
+                throw new OutOfMemoryException("WIC reported out-of-memory while probing image dimensions.", ex);
+            }
             catch (COMException ex) when (ex.ErrorCode == WicCodecNotFound && isWebp)
             {
                 throw new InvalidOperationException("Windows WebP codec is unavailable; install WebP Image Extensions or convert to PNG/JPEG.", ex);
             }
-            catch when (!isWebp)
+            catch (COMException) when (!isWebp)
             {
                 gotDims = false;
             }
@@ -239,9 +269,17 @@ namespace Rook.GhMedia.Imaging
             {
                 return wicDecoderOverride != null
                     ? wicDecoderOverride(bytes, maxEdge, isWebp)
-                    : DecodeWithWic(bytes, maxEdge, isWebp);
+                    : DecodeWithWic(bytes, maxEdge, isWebp, wrapComExceptions: false);
             }
-            catch (COMException ex) when (!isWebp && ex.ErrorCode != HResultOutOfMemory)
+            catch (COMException ex) when (ex.ErrorCode == HResultOutOfMemory)
+            {
+                throw new OutOfMemoryException("WIC reported out-of-memory while decoding image.", ex);
+            }
+            catch (COMException ex) when (ex.ErrorCode == WicCodecNotFound && isWebp)
+            {
+                throw new InvalidOperationException("Windows WebP codec is unavailable; install WebP Image Extensions or convert to PNG/JPEG.", ex);
+            }
+            catch (COMException ex) when (!isWebp)
             {
                 // Restrict fallback strictly to non-OOM codec initialization/decoding failures;
                 // never allocate a full-resolution GDI+ bitmap after OutOfMemoryException or for >16MP sources.
@@ -257,15 +295,37 @@ namespace Rook.GhMedia.Imaging
                     : DecodeTo32bppArgbBitmap(bytes, hintExtension);
                 return DownscaleBitmapToMaxEdge(full, maxEdge);
             }
+            catch (COMException ex)
+            {
+                throw new InvalidOperationException($"Image pixel data could not be decoded via WIC: {ex.Message}", ex);
+            }
         }
 
         public static Bitmap DecodeScaledFileTo32bppArgbBitmap(string filePath, int maxEdge)
+            => DecodeScaledFileTo32bppArgbBitmap(
+                filePath,
+                maxEdge,
+                wicProbeOverride: null,
+                wicDecoderOverride: null,
+                fullDecoderOverride: null);
+
+        internal static Bitmap DecodeScaledFileTo32bppArgbBitmap(
+            string filePath,
+            int maxEdge,
+            Func<string, (int Width, int Height)>? wicProbeOverride,
+            Func<byte[], int, bool, Bitmap>? wicDecoderOverride,
+            Func<byte[], string?, Bitmap>? fullDecoderOverride = null)
         {
-            var (w, h) = ReadImageDimensions(filePath);
+            var (w, h) = ReadImageDimensions(filePath, wicProbeOverride);
             if ((long)w * h > MaxSourceDecodePixels)
                 throw new InvalidOperationException($"Source image dimensions {w}x{h} exceed maximum decode limit ({MaxSourceDecodePixels} pixels).");
             var bytes = File.ReadAllBytes(filePath);
-            return DecodeScaledTo32bppArgbBitmap(bytes, maxEdge, Path.GetExtension(filePath));
+            return DecodeScaledTo32bppArgbBitmap(
+                bytes,
+                maxEdge,
+                Path.GetExtension(filePath),
+                wicDecoderOverride,
+                fullDecoderOverride);
         }
 
         private static Bitmap DownscaleBitmapToMaxEdge(Image src, int maxEdge)
@@ -329,7 +389,7 @@ namespace Rook.GhMedia.Imaging
             return distinct;
         }
 
-        private static Bitmap DecodeWithWic(byte[] bytes, int? maxEdge, bool isWebp)
+        private static Bitmap DecodeWithWic(byte[] bytes, int? maxEdge, bool isWebp, bool wrapComExceptions = true)
         {
             IWICImagingFactory? factory = null;
             IWICBitmapDecoder? decoder = null;
@@ -424,7 +484,7 @@ namespace Rook.GhMedia.Imaging
             {
                 throw new InvalidOperationException("Windows WebP codec is unavailable; install WebP Image Extensions or convert to PNG/JPEG.", ex);
             }
-            catch (COMException ex)
+            catch (COMException ex) when (wrapComExceptions)
             {
                 throw new InvalidOperationException($"Image pixel data could not be decoded via WIC: {ex.Message}", ex);
             }

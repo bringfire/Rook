@@ -53,7 +53,10 @@ namespace Rook.GhMedia.Imaging
             }
 
             // 2) Planned/unmaterialized token: resolve newly materialized cascade output from RecipeCacheStore.
-            if (cacheStore.TryGet(token.RecipeHash, out var cached) && cached != null)
+            //    When a planned composite/sheet token carries ExpectedCacheKey, require that parent-qualified entry
+            //    instead of falling back to an unqualified RecipeHash that may belong to another upstream artifact.
+            string plannedLookupKey = token.GetPlannedCacheLookupKey();
+            if (cacheStore.TryGet(plannedLookupKey, out var cached) && cached != null)
             {
                 var mat = cached.Token;
                 Guid? matId = mat.ArtifactId is { } mid && mid != Guid.Empty ? mid : null;

@@ -570,7 +570,7 @@ namespace Rook.GhMedia.Components
 
             MediaToken resolvedToken = token;
             if (!resolvedToken.IsMaterialized
-                && CacheStore.TryGet(token.RecipeHash, out var cached)
+                && CacheStore.TryGet(token.GetPlannedCacheLookupKey(), out var cached)
                 && cached?.Token.IsMaterialized == true)
             {
                 resolvedToken = cached.Token;

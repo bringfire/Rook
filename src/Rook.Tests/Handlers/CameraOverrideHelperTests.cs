@@ -174,7 +174,30 @@ namespace Rook.Tests.Handlers
             Assert.NotNull(cppPath);
             var cppSource = System.IO.File.ReadAllText(cppPath!);
             Assert.Contains("pDoc->BoundingBox(false, true, true)", cppSource, StringComparison.Ordinal);
+            Assert.Contains("RookNative_GetVisibleDocumentBoundingBox", cppSource, StringComparison.Ordinal);
             Assert.DoesNotContain("pDoc->BoundingBox(false, false, true)", cppSource, StringComparison.Ordinal);
+
+            var rootDir = System.IO.Path.GetDirectoryName(System.IO.Path.GetDirectoryName(System.IO.Path.GetDirectoryName(System.IO.Path.GetDirectoryName(cppPath!))))!;
+            var helperCs = System.IO.File.ReadAllText(System.IO.Path.Combine(rootDir, "src", "Rook", "Handlers", "CameraOverrideHelper.cs"));
+            var projectorCs = System.IO.File.ReadAllText(System.IO.Path.Combine(rootDir, "src", "Rook.GhMedia", "Masking", "RhinoCameraProjector.cs"));
+            Assert.Contains("TryGetVisibleDocumentBoundingBox", helperCs, StringComparison.Ordinal);
+            Assert.Contains("TryGetVisibleDocumentBoundingBox", projectorCs, StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public void IsDetachedProjectionAccepted_RejectsLockedDetailHashMismatchOrFailedSet()
+        {
+            var expected = CameraOverrideHelper.ComputeAppliedCameraHash(
+                "perspective", 10, -20, 5, 0, 1, 0, 0, 0, 1,
+                -1, 1, -1, 1, 0.1, 100.0);
+            var unchangedLockedDetailHash = CameraOverrideHelper.ComputeAppliedCameraHash(
+                "perspective", 0, -50, 12, 0, 1, 0, 0, 0, 1,
+                -1, 1, -1, 1, 0.1, 100.0);
+
+            Assert.False(CameraOverrideHelper.IsDetachedProjectionAccepted(false, true, expected, expected));
+            Assert.False(CameraOverrideHelper.IsDetachedProjectionAccepted(true, true, expected, unchangedLockedDetailHash));
+            Assert.False(CameraOverrideHelper.IsDetachedProjectionAccepted(true, false, expected, expected));
+            Assert.True(CameraOverrideHelper.IsDetachedProjectionAccepted(true, true, expected, expected));
         }
     }
 }

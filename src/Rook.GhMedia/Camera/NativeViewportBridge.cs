@@ -35,8 +35,15 @@ namespace Rook.GhMedia.Camera
             int hasTarget,
             [In] double[] target);
 
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int GetVisibleDocumentBoundingBoxDelegate(
+            uint docSerial,
+            [Out] double[] minOut,
+            [Out] double[] maxOut);
+
         private static readonly object Sync = new();
         private static SetViewportNoHistoryDelegate? _cachedSetter;
+        private static GetVisibleDocumentBoundingBoxDelegate? _cachedBoundsGetter;
         private static int _liveDriveWriteDepth;
 
         public static bool IsWritingLiveDrive => Volatile.Read(ref _liveDriveWriteDepth) > 0;
@@ -219,6 +226,54 @@ namespace Rook.GhMedia.Camera
 
                 _cachedSetter = Marshal.GetDelegateForFunctionPointer<SetViewportNoHistoryDelegate>(proc);
                 return _cachedSetter;
+            }
+        }
+
+        public static bool TryGetVisibleDocumentBoundingBox(uint docSerial, out BoundingBox box)
+        {
+            box = BoundingBox.Empty;
+            var fn = ResolveNativeBoundsGetter();
+            if (fn == null)
+                return false;
+
+            var minOut = new double[3];
+            var maxOut = new double[3];
+            int rc = fn(docSerial, minOut, maxOut);
+            if (rc == 1)
+            {
+                box = new BoundingBox(
+                    new Point3d(minOut[0], minOut[1], minOut[2]),
+                    new Point3d(maxOut[0], maxOut[1], maxOut[2]));
+                return true;
+            }
+            if (rc == -1)
+            {
+                box = BoundingBox.Empty;
+                return true;
+            }
+            return false;
+        }
+
+        private static GetVisibleDocumentBoundingBoxDelegate? ResolveNativeBoundsGetter()
+        {
+            lock (Sync)
+            {
+                if (_cachedBoundsGetter != null)
+                    return _cachedBoundsGetter;
+
+                const uint GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT = 0x00000002;
+                if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, "RookNative.rhp", out var module)
+                    || module == IntPtr.Zero)
+                {
+                    return null;
+                }
+
+                var proc = GetProcAddress(module, "RookNative_GetVisibleDocumentBoundingBox");
+                if (proc == IntPtr.Zero)
+                    return null;
+
+                _cachedBoundsGetter = Marshal.GetDelegateForFunctionPointer<GetVisibleDocumentBoundingBoxDelegate>(proc);
+                return _cachedBoundsGetter;
             }
         }
 

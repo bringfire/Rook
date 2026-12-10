@@ -29,9 +29,13 @@ namespace Rook.GhMedia.Tokens
         IReadOnlyList<Guid>? ParentArtifactIds = null,
         string? ModelId = null,
         decimal? EstimatedCostUsd = null,
-        string? Summary = null)
+        string? Summary = null,
+        string? ExpectedCacheKey = null)
     {
         public bool IsMaterialized => ArtifactId.HasValue && ArtifactId.Value != Guid.Empty;
+
+        public string GetPlannedCacheLookupKey()
+            => !string.IsNullOrWhiteSpace(ExpectedCacheKey) ? ExpectedCacheKey! : RecipeHash;
 
         public IReadOnlyDictionary<string, string> EffectiveRolePaths =>
             RolePaths ?? EmptyRoles;

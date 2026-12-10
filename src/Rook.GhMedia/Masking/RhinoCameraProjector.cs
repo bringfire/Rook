@@ -231,7 +231,8 @@ namespace Rook.GhMedia.Masking
             {
                 resolvedNear = minNear;
                 resolvedFar = Math.Max(minNear * 1000.0, camera.AxialTargetDistance * 10.0);
-                var bDoc = doc.Objects.BoundingBoxVisible;
+                if (!Rook.GhMedia.Camera.NativeViewportBridge.TryGetVisibleDocumentBoundingBox(doc.RuntimeSerialNumber, out var bDoc))
+                    bDoc = doc.Objects.BoundingBoxVisible;
                 if (bDoc.IsValid
                     && vp.GetBoundingBoxDepth(bDoc, out var bbNear, out var bbFar)
                     && bbFar > 0.0)

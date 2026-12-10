@@ -211,7 +211,7 @@ namespace Rook.GhMedia.Components
 
             if (allMaterialized && TryGetValidatedCachedEntry(recipeHash, materializedCacheKey, parentSig, out var cached) && cached != null)
             {
-                var hitToken = cached.Token with { RecipeHash = recipeHash };
+                var hitToken = cached.Token with { RecipeHash = recipeHash, ExpectedCacheKey = null };
                 _solvedTokens.Add(hitToken);
                 _positionalTokens.Add(hitToken);
                 DA.SetData(0, new ImageTokenGoo(hitToken));
@@ -235,7 +235,8 @@ namespace Rook.GhMedia.Components
                 ArtifactKind: "contact_sheet",
                 FilePath: existingPreview,
                 PreviewImagePath: existingPreview,
-                Summary: $"Contact Sheet ({tokens.Count} cells)");
+                Summary: $"Contact Sheet ({tokens.Count} cells)",
+                ExpectedCacheKey: materializedCacheKey);
             _solvedTokens.Add(planned);
             _positionalTokens.Add(planned);
 
@@ -298,7 +299,7 @@ namespace Rook.GhMedia.Components
         }
 
         protected override string? GetCurrentFailureSignature()
-            => string.Join("|", _pendingSpecs.Select(s => s.RecipeHash));
+            => string.Join("|", _pendingSpecs.Select(s => s.MaterializedCacheKey));
 
         public override IReadOnlyCollection<string> PendingOutputRecipeHashes
             => _pendingSpecs.Select(s => s.RecipeHash).ToArray();
@@ -346,8 +347,12 @@ namespace Rook.GhMedia.Components
 
                 await CacheStore.RunCoalescedAsync(actualCacheKey, async () =>
                 {
-                    if (CacheStore.TryGet(actualCacheKey, out _))
+                    if (CacheStore.TryGet(actualCacheKey, out var existing) && existing != null)
+                    {
+                        if (!string.Equals(spec.MaterializedCacheKey, actualCacheKey, StringComparison.Ordinal))
+                            CacheStore.Put(spec.MaterializedCacheKey, existing.Token, actualParentSig);
                         return;
+                    }
 
                     var (pngBytes, distinctParents) = RenderSheetFromResolved(spec, resolvedPaths, resolvedParentIds, ct);
                     ct.ThrowIfCancellationRequested();
@@ -373,6 +378,8 @@ namespace Rook.GhMedia.Components
                         primaryRole: "image",
                         summary: $"Contact Sheet ({spec.Images.Count} cells)");
                     CacheStore.Put(actualCacheKey, token, actualParentSig);
+                    if (!string.Equals(spec.MaterializedCacheKey, actualCacheKey, StringComparison.Ordinal))
+                        CacheStore.Put(spec.MaterializedCacheKey, token, actualParentSig);
                     CacheStore.Put(spec.RecipeHash, token, actualParentSig);
                 }).ConfigureAwait(false);
             }
@@ -427,12 +434,13 @@ namespace Rook.GhMedia.Components
             bool allMaterialized = true;
             foreach (var tok in tokens)
             {
+                var baseRole = string.IsNullOrWhiteSpace(tok.Role) ? "image" : tok.Role;
                 Guid? effectiveId = null;
                 if (tok.ArtifactId is { } explicitId && explicitId != Guid.Empty)
                 {
                     effectiveId = explicitId;
                 }
-                else if (CacheStore.TryGet(tok.RecipeHash, out var cached)
+                else if (CacheStore.TryGet(tok.GetPlannedCacheLookupKey(), out var cached)
                     && cached?.Token.ArtifactId is { } cachedId && cachedId != Guid.Empty)
                 {
                     effectiveId = cachedId;
@@ -442,7 +450,10 @@ namespace Rook.GhMedia.Components
                     allMaterialized = false;
                 }
 
-                parts.Add((effectiveId, string.IsNullOrWhiteSpace(tok.Role) ? "image" : tok.Role));
+                string partRole = effectiveId == null && !string.IsNullOrWhiteSpace(tok.ExpectedCacheKey)
+                    ? $"{baseRole}|planned:{tok.ExpectedCacheKey}"
+                    : baseRole;
+                parts.Add((effectiveId, partRole));
             }
             return (RecipeHasher.ComputeParentSignature(parts), allMaterialized);
         }
@@ -473,7 +484,7 @@ namespace Rook.GhMedia.Components
                 return true;
             if (!string.IsNullOrWhiteSpace(tok.FilePath) && File.Exists(tok.FilePath))
                 return true;
-            return CacheStore.TryGet(tok.RecipeHash, out _);
+            return CacheStore.TryGet(tok.GetPlannedCacheLookupKey(), out _);
         }
 
         private static string GetTempPreviewPath(string hash)

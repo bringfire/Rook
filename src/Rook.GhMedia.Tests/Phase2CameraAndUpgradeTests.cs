@@ -282,8 +282,10 @@ namespace Rook.GhMedia.Tests
             legacyWidth.PersistentData.Append(new GH_Integer(512), sparsePath);
 
             var sourceHeight = new Param_Integer();
+            sourceHeight.CreateAttributes();
             legacyView.Params.Input[3].AddSource(sourceHeight);
             var recipientOut = new Param_GenericObject();
+            recipientOut.CreateAttributes();
             recipientOut.AddSource(legacyView.Params.Output[0]);
 
             var viewDoc = new FakeUpgradeDocumentAdapter(new IGH_DocumentObject[] { new Param_Integer(), legacyView });
@@ -331,8 +333,10 @@ namespace Rook.GhMedia.Tests
             legacyMaskHeight.PersistentData.Append(new GH_Integer(512), sparsePath);
 
             var maskSource = new Param_Integer();
+            maskSource.CreateAttributes();
             legacyMask.Params.Input[4].AddSource(maskSource);
             var maskRecipient = new Param_GenericObject();
+            maskRecipient.CreateAttributes();
             maskRecipient.AddSource(legacyMask.Params.Output[0]);
 
             var maskDoc = new FakeUpgradeDocumentAdapter(new IGH_DocumentObject[] { legacyMask, new Param_Integer() });
@@ -357,6 +361,60 @@ namespace Rook.GhMedia.Tests
             Assert.Equal(5, reopenedMask.PrincipalParameterIndex);
             var reopenedMaskHeight = Assert.IsType<Param_Integer>(reopenedMask.Params.Input[5]);
             Assert.Equal("x+64", ((IGH_ExpressionParameter)reopenedMaskHeight).Expression);
+
+            // 3) Binary GH_Archive serialization verification covering wired Source GUIDs across full chunks
+            var fullArchive = new GH_IO.Serialization.GH_Archive();
+            fullArchive.CreateNewRoot(true);
+            var root = fullArchive.GetRootNode;
+            Assert.NotNull(root);
+            var srcChunk = root!.CreateChunk("SourceHeight");
+            var viewChunk = root.CreateChunk("UpgradedView");
+            var recChunk = root.CreateChunk("RecipientOut");
+            var maskSrcChunk = root.CreateChunk("MaskSource");
+            var maskCompChunk = root.CreateChunk("UpgradedMask");
+            var maskRecChunk = root.CreateChunk("MaskRecipient");
+            Assert.True(sourceHeight.Write(srcChunk));
+            Assert.True(v2View.Write(viewChunk));
+            Assert.True(recipientOut.Write(recChunk));
+            Assert.True(maskSource.Write(maskSrcChunk));
+            Assert.True(v2Mask.Write(maskCompChunk));
+            Assert.True(maskRecipient.Write(maskRecChunk));
+
+            byte[] ghBinary = fullArchive.Serialize_Binary();
+            var reopenedArchive = new GH_IO.Serialization.GH_Archive();
+            Assert.True(reopenedArchive.Deserialize_Binary(ghBinary));
+            var rRoot = reopenedArchive.GetRootNode!;
+
+            var reSource = new Param_Integer();
+            reSource.CreateAttributes();
+            Assert.True(reSource.Read(rRoot.FindChunk("SourceHeight")));
+
+            var reView = new ViewportCaptureComponentV2();
+            reView.CreateAttributes();
+            Assert.True(reView.Read(rRoot.FindChunk("UpgradedView")));
+
+            var reRec = new Param_GenericObject();
+            reRec.CreateAttributes();
+            Assert.True(reRec.Read(rRoot.FindChunk("RecipientOut")));
+
+            var reMask = new GeometricMaskComponentV2();
+            reMask.CreateAttributes();
+            Assert.True(reMask.Read(rRoot.FindChunk("UpgradedMask")));
+
+            string binaryXml = reopenedArchive.Serialize_Xml();
+            Assert.Contains(sourceHeight.InstanceGuid.ToString(), binaryXml, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains(v2View.Params.Output[0].InstanceGuid.ToString(), binaryXml, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains(maskSource.InstanceGuid.ToString(), binaryXml, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains(v2Mask.Params.Output[0].InstanceGuid.ToString(), binaryXml, StringComparison.OrdinalIgnoreCase);
+
+            Assert.Equal("x*2", ((IGH_ExpressionParameter)reView.Params.Input[2]).Expression);
+            Assert.Equal(2, reView.PrincipalParameterIndex);
+            Assert.Single(((Param_Integer)reView.Params.Input[2]).PersistentData.Paths);
+            Assert.Null(((Param_Integer)reView.Params.Input[2]).PersistentData.get_Branch(sparsePath)[1]);
+
+            Assert.Equal("x+64", ((IGH_ExpressionParameter)reMask.Params.Input[5]).Expression);
+            Assert.Equal(5, reMask.PrincipalParameterIndex);
+            Assert.Single(((Param_Integer)reMask.Params.Input[5]).PersistentData.Paths);
         }
 
         [Fact]
@@ -393,6 +451,41 @@ namespace Rook.GhMedia.Tests
             // Locked projection detail rejects
             Assert.False(CameraMath.IsLiveDriveCompatibleWithLocks(
                 cam1, true, false, default, false, default, false, default, false, false, out _));
+        }
+
+        [Fact]
+        public void LiveDriveLockCompatibility_RejectsTwoPointWhenTopBottomSymmetryLocked()
+        {
+            var loc = new Vec3(10, -20, 5);
+            var target = new Vec3(10, 0, 5);
+            var upZ = new Vec3(0, 0, 1);
+
+            var centeredTwoPoint = CameraMath.AuthorCamera(
+                loc, target, CameraProjection.TwoPoint, lensMm: 50.0,
+                explicitUp: upZ, rollDegrees: 0.0, name: "LevelTwoPt");
+            var centeredPersp = CameraMath.AuthorCamera(
+                loc, target, CameraProjection.Perspective, lensMm: 50.0,
+                explicitUp: upZ, rollDegrees: 0.0, name: "LevelPersp");
+
+            Assert.False(CameraMath.IsLiveDriveCompatibleWithLocks(
+                centeredTwoPoint,
+                lockedProjection: false,
+                locLocked: false, currentLoc: default,
+                dirLocked: false, currentDir: default,
+                upLocked: false, currentUp: default,
+                lrSymLocked: false,
+                tbSymLocked: true,
+                out _));
+
+            Assert.True(CameraMath.IsLiveDriveCompatibleWithLocks(
+                centeredPersp,
+                lockedProjection: false,
+                locLocked: false, currentLoc: default,
+                dirLocked: false, currentDir: default,
+                upLocked: false, currentUp: default,
+                lrSymLocked: false,
+                tbSymLocked: true,
+                out _));
         }
 
         [Fact]

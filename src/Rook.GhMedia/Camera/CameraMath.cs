@@ -381,6 +381,12 @@ namespace Rook.GhMedia.Camera
 
             if (tbSymLocked)
             {
+                if (requested.ProjectionKind == CameraProjection.TwoPoint)
+                {
+                    reason = "two-point perspective is incompatible with locked top/bottom frustum symmetry";
+                    return false;
+                }
+
                 double tbHeight = Math.Abs(requested.FrustumTop - requested.FrustumBottom);
                 if (Math.Abs(requested.FrustumBottom + requested.FrustumTop) > 1e-6 * (1.0 + tbHeight))
                 {

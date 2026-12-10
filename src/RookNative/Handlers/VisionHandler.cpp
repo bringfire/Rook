@@ -640,6 +640,18 @@ bool TryParseCameraSpec(const nlohmann::json& body, bool& hasCamera, NativeCamer
     return true;
 }
 
+bool GetVisibleDocumentBoundingBox(CRhinoDoc* pDoc, ON_BoundingBox& outBox)
+{
+    if (!pDoc)
+    {
+        outBox = ON_BoundingBox();
+        return false;
+    }
+
+    outBox = pDoc->BoundingBox(false, true, true);
+    return outBox.IsValid() && !outBox.IsEmpty();
+}
+
 bool ApplyCameraSpecAndClipToViewport(
     CRhinoDoc* pDoc,
     ON_Viewport& vp,
@@ -708,13 +720,15 @@ bool ApplyCameraSpecAndClipToViewport(
     }
 
     // Shared clipping bounds policy: visible document bounding box B_doc
-    // (non-tight, include custom render meshes, include curves), matching RhinoDoc.Objects.BoundingBoxVisible.
+    // (non-tight, include custom render meshes, include curves). Using one shared native helper
+    // ensures page-space objects + custom render meshes match across depth, RGB, and GH masks.
     const double minNear = (std::max)(1e-3, 1e-4 * spec.axialTargetDistance);
-    const ON_BoundingBox& bDoc = pDoc->BoundingBox(false, true, true);
+    ON_BoundingBox bDoc;
+    const bool hasBounds = GetVisibleDocumentBoundingBox(pDoc, bDoc);
     double bbNear = 0.0, bbFar = 0.0;
     double clipNear = minNear;
     double clipFar = (std::max)(minNear * 1000.0, spec.axialTargetDistance * 10.0);
-    if (bDoc.IsValid() && !bDoc.IsEmpty() && vp.GetBoundingBoxDepth(bDoc, &bbNear, &bbFar) && bbFar > 0.0)
+    if (hasBounds && vp.GetBoundingBoxDepth(bDoc, &bbNear, &bbFar) && bbFar > 0.0)
     {
         clipNear = (bbNear > minNear) ? (std::max)(minNear, bbNear * 0.99) : minNear;
         clipFar = (std::max)(bbFar * 1.01, clipNear * 1.05);
@@ -1475,3 +1489,30 @@ void HandleVisionPresentation(const httplib::Request& req, httplib::Response& re
 
 } // namespace Handlers
 } // namespace Rook
+
+extern "C" __declspec(dllexport) int RookNative_GetVisibleDocumentBoundingBox(
+    unsigned int docSerial,
+    double minOut[3],
+    double maxOut[3])
+{
+    if (!RhinoIsMainThread() || !minOut || !maxOut)
+        return 0;
+
+    CRhinoDoc* pDoc = (docSerial > 0)
+        ? CRhinoDoc::FromRuntimeSerialNumber(docSerial)
+        : RhinoApp().ActiveDoc();
+    if (!pDoc)
+        return 0;
+
+    ON_BoundingBox bDoc;
+    if (!Rook::Handlers::GetVisibleDocumentBoundingBox(pDoc, bDoc))
+        return -1;
+
+    minOut[0] = bDoc.m_min.x;
+    minOut[1] = bDoc.m_min.y;
+    minOut[2] = bDoc.m_min.z;
+    maxOut[0] = bDoc.m_max.x;
+    maxOut[1] = bDoc.m_max.y;
+    maxOut[2] = bDoc.m_max.z;
+    return 1;
+}

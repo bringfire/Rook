@@ -93,12 +93,19 @@ namespace Rook.Handlers
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate void DiscardViewportSnapshotDelegate(ulong handle);
 
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int GetVisibleDocumentBoundingBoxDelegate(
+            uint docSerial,
+            [Out] double[] minOut,
+            [Out] double[] maxOut);
+
         private static readonly object NativeSync = new();
         private static SetViewportNoHistoryDelegate? _cachedSetViewportNoHistory;
         private static SetViewportNoHistoryWithSnapshotDelegate? _cachedSetViewportNoHistoryWithSnapshot;
         private static PushViewportSnapshotNoHistoryDelegate? _cachedPushSnapshot;
         private static PopViewportSnapshotNoHistoryDelegate? _cachedPopSnapshot;
         private static DiscardViewportSnapshotDelegate? _cachedDiscardSnapshot;
+        private static GetVisibleDocumentBoundingBoxDelegate? _cachedGetVisibleBounds;
 
         private static bool IsFinite(double v) => !double.IsNaN(v) && !double.IsInfinity(v);
 
@@ -300,9 +307,11 @@ namespace Rook.Handlers
                 throw new InvalidOperationException("Failed applying camera override onto ViewportInfo.");
             }
 
-            // Shared clipping bounds policy: visible document bounding box B_doc only.
+            // Shared clipping bounds policy: use shared native CRhinoDoc::BoundingBox(false, true, true)
+            // so page-space objects + custom render meshes match depth & GH mask paths identically.
             double minNear = Math.Max(1e-3, 1e-4 * spec.AxialTargetDistance);
-            var bDoc = doc.Objects.BoundingBoxVisible;
+            if (!TryGetVisibleDocumentBoundingBox(doc.RuntimeSerialNumber, out var bDoc))
+                bDoc = doc.Objects.BoundingBoxVisible;
             double resolvedNear = minNear;
             double resolvedFar = Math.Max(minNear * 1000.0, spec.AxialTargetDistance * 10.0);
             if (bDoc.IsValid
@@ -757,12 +766,50 @@ namespace Rook.Handlers
             return true;
         }
 
-        internal static bool TryPopViewportSnapshotNoHistory(ulong handle)
+        internal static bool TryGetVisibleDocumentBoundingBox(uint docSerial, out BoundingBox box)
         {
-            if (handle == 0) return false;
-            var fn = ResolveNativePopSnapshot();
-            return fn != null && fn(handle) == 1;
+            box = BoundingBox.Empty;
+            var fn = ResolveNativeGetVisibleDocumentBoundingBox();
+            if (fn == null)
+                return false;
+
+            var minOut = new double[3];
+            var maxOut = new double[3];
+            int rc = fn(docSerial, minOut, maxOut);
+            if (rc == 1)
+            {
+                box = new BoundingBox(
+                    new Point3d(minOut[0], minOut[1], minOut[2]),
+                    new Point3d(maxOut[0], maxOut[1], maxOut[2]));
+                return true;
+            }
+            if (rc == -1)
+            {
+                box = BoundingBox.Empty;
+                return true;
+            }
+            return false;
         }
+
+        internal static bool IsDetachedProjectionAccepted(
+            bool setProjectionOk,
+            bool modeMatches,
+            string? expectedCameraHash,
+            string? actualCameraHash)
+            => setProjectionOk
+                && modeMatches
+                && !string.IsNullOrEmpty(expectedCameraHash)
+                && string.Equals(expectedCameraHash, actualCameraHash, StringComparison.OrdinalIgnoreCase);
+
+        internal static int PopViewportSnapshotNoHistory(ulong handle)
+        {
+            if (handle == 0) return -1;
+            var fn = ResolveNativePopSnapshot();
+            return fn != null ? fn(handle) : 0;
+        }
+
+        internal static bool TryPopViewportSnapshotNoHistory(ulong handle)
+            => PopViewportSnapshotNoHistory(handle) == 1;
 
         internal static void TryDiscardViewportSnapshot(ulong handle)
         {
@@ -904,6 +951,29 @@ namespace Rook.Handlers
 
                 _cachedDiscardSnapshot = Marshal.GetDelegateForFunctionPointer<DiscardViewportSnapshotDelegate>(proc);
                 return _cachedDiscardSnapshot;
+            }
+        }
+
+        private static GetVisibleDocumentBoundingBoxDelegate? ResolveNativeGetVisibleDocumentBoundingBox()
+        {
+            lock (NativeSync)
+            {
+                if (_cachedGetVisibleBounds != null)
+                    return _cachedGetVisibleBounds;
+
+                const uint GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT = 0x00000002;
+                if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, "RookNative.rhp", out var module)
+                    || module == IntPtr.Zero)
+                {
+                    return null;
+                }
+
+                var proc = GetProcAddress(module, "RookNative_GetVisibleDocumentBoundingBox");
+                if (proc == IntPtr.Zero)
+                    return null;
+
+                _cachedGetVisibleBounds = Marshal.GetDelegateForFunctionPointer<GetVisibleDocumentBoundingBoxDelegate>(proc);
+                return _cachedGetVisibleBounds;
             }
         }
     }

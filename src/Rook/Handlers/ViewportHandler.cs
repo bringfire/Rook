@@ -163,7 +163,7 @@ namespace Rook.Handlers
                 }
             }
 
-            try
+            ApiResponse ExecuteCaptureCore()
             {
                 if (!CameraOverrideHelper.TryActivateAndReacquireTargetViewport(
                         view,
@@ -247,25 +247,27 @@ namespace Rook.Handlers
 
                     if (request.PreferDetachedDraw && !runningRaytraced)
                     {
+                        var expectedCameraHash = CameraOverrideHelper.ComputeAppliedCameraHash(vpInfo);
                         using var detachedVp = new RhinoViewport(targetViewport);
                         detachedVp.Size = captureSize;
+                        detachedVp.LockedProjection = false;
                         if (targetMode != null)
                             detachedVp.DisplayMode = targetMode;
-                        detachedVp.SetViewProjection(vpInfo, false);
+                        bool setOk = detachedVp.SetViewProjection(vpInfo, false);
 
                         var actualDetachedMode = detachedVp.DisplayMode?.EnglishName;
                         bool modeMatches = targetMode == null
                             || string.Equals(actualDetachedMode, targetMode.EnglishName, StringComparison.OrdinalIgnoreCase);
 
-                        if (modeMatches)
-                        {
-                            var actualDetachedInfo = new Rhino.DocObjects.ViewportInfo(detachedVp);
-                            appliedCameraHash = CameraOverrideHelper.ComputeAppliedCameraHash(actualDetachedInfo);
-                            clipNear = actualDetachedInfo.FrustumNear;
-                            clipFar = actualDetachedInfo.FrustumFar;
-                            if (!string.IsNullOrEmpty(actualDetachedMode))
-                                resolvedDisplayMode = actualDetachedMode!;
+                        var actualDetachedInfo = new Rhino.DocObjects.ViewportInfo(detachedVp);
+                        var candidateHash = CameraOverrideHelper.ComputeAppliedCameraHash(actualDetachedInfo);
 
+                        if (CameraOverrideHelper.IsDetachedProjectionAccepted(
+                                setOk,
+                                modeMatches,
+                                expectedCameraHash,
+                                candidateHash))
+                        {
                             Interlocked.Increment(ref ActiveCaptureCount);
                             try
                             {
@@ -279,6 +281,11 @@ namespace Rook.Handlers
                             if (bitmap != null && bitmap.Width == captureSize.Width && bitmap.Height == captureSize.Height)
                             {
                                 captureBackend = "draw_to_bitmap";
+                                appliedCameraHash = candidateHash;
+                                clipNear = actualDetachedInfo.FrustumNear;
+                                clipFar = actualDetachedInfo.FrustumFar;
+                                if (!string.IsNullOrEmpty(actualDetachedMode))
+                                    resolvedDisplayMode = actualDetachedMode!;
                             }
                             else
                             {
@@ -460,7 +467,12 @@ namespace Rook.Handlers
                 if (raytracedSamples.HasValue)
                     data["raytracedSamples"] = raytracedSamples.Value;
 
-                response = new ApiResponse { Success = true, Data = data };
+                return new ApiResponse { Success = true, Data = data };
+            }
+
+            try
+            {
+                response = ExecuteCaptureCore();
             }
             catch (Exception ex)
             {
@@ -476,12 +488,18 @@ namespace Rook.Handlers
                 {
                     try
                     {
-                        bool popped = nativeSnapshotHandle != 0
-                            && CameraOverrideHelper.TryPopViewportSnapshotNoHistory(nativeSnapshotHandle);
-                        if (!popped && nativeSnapshotHandle != 0)
-                            popped = CameraOverrideHelper.TryPopViewportSnapshotNoHistory(nativeSnapshotHandle);
+                        int popRc = nativeSnapshotHandle != 0
+                            ? CameraOverrideHelper.PopViewportSnapshotNoHistory(nativeSnapshotHandle)
+                            : 0;
+                        if (popRc == 0 && nativeSnapshotHandle != 0)
+                            popRc = CameraOverrideHelper.PopViewportSnapshotNoHistory(nativeSnapshotHandle);
 
-                        if (!popped)
+                        if (popRc == -1)
+                        {
+                            restoreFailed = true;
+                            restoreError = "Target viewport closed before live viewport state could be restored after capture.";
+                        }
+                        else if (popRc != 1)
                         {
                             RhinoApp.WriteLine("Rook: Native viewport snapshot pop failed during Tier 3 restore.");
                             if (!savedLockedProjection && savedProjection != null)
@@ -491,16 +509,18 @@ namespace Rook.Handlers
                                     restoreFailed = true;
                                     restoreError = "Failed restoring live viewport projection after capture.";
                                 }
-                                targetViewport.SetCameraTarget(savedTarget, false);
+                                else
+                                {
+                                    targetViewport.SetCameraTarget(savedTarget, false);
+                                    if (nativeSnapshotHandle != 0)
+                                        CameraOverrideHelper.TryDiscardViewportSnapshot(nativeSnapshotHandle);
+                                }
                             }
                             else
                             {
                                 restoreFailed = true;
                                 restoreError = "Failed restoring locked viewport projection and lock state after capture.";
                             }
-
-                            if (nativeSnapshotHandle != 0)
-                                CameraOverrideHelper.TryDiscardViewportSnapshot(nativeSnapshotHandle);
                         }
                     }
                     catch (Exception ex)
@@ -509,8 +529,6 @@ namespace Rook.Handlers
                             $"Rook: Tier 3 viewport projection restore failed: {ex.Message}");
                         restoreFailed = true;
                         restoreError = $"Failed restoring live viewport projection: {ex.Message}";
-                        if (nativeSnapshotHandle != 0)
-                            CameraOverrideHelper.TryDiscardViewportSnapshot(nativeSnapshotHandle);
                     }
                     try
                     {
@@ -543,7 +561,8 @@ namespace Rook.Handlers
                 }
                 else if (nativeSnapshotHandle != 0)
                 {
-                    if (!CameraOverrideHelper.TryPopViewportSnapshotNoHistory(nativeSnapshotHandle))
+                    int popRc = CameraOverrideHelper.PopViewportSnapshotNoHistory(nativeSnapshotHandle);
+                    if (popRc == 0)
                         CameraOverrideHelper.TryDiscardViewportSnapshot(nativeSnapshotHandle);
                 }
 

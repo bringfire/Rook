@@ -536,6 +536,133 @@ namespace Rook.GhMedia.Tests
         }
 
         [Fact]
+        public async Task ConnectedCompositeToContactSheet_SwitchingFrozenInputNeverReusesStaleSheet()
+        {
+            var pathA = Path.Combine(_tempDir, "chain_redA.png");
+            var pathB = Path.Combine(_tempDir, "chain_blueB.png");
+            var pathOv = Path.Combine(_tempDir, "chain_ov.png");
+            CreateSolidPng(pathA, 8, 8, Color.FromArgb(255, 240, 20, 20));
+            CreateSolidPng(pathB, 8, 8, Color.FromArgb(255, 20, 20, 240));
+            CreateSolidPng(pathOv, 8, 8, Color.FromArgb(0, 0, 0, 0));
+
+            var idA = Guid.NewGuid();
+            var idB = Guid.NewGuid();
+            var idOv = Guid.NewGuid();
+            const string sharedBaseRecipe = "chain-shared-base-recipe";
+            const string ovRecipe = "chain-ov-recipe";
+
+            var cache = new RecipeCacheStore(Path.Combine(_tempDir, "connected-chain-cache.json"));
+            var outDir = Path.Combine(_tempDir, "connected-out");
+            Directory.CreateDirectory(outDir);
+
+            var recordedParents = new List<(Guid ArtifactId, Guid[] Parents)>();
+            var innerClient = new RecordingImportClient(
+                outDir,
+                new Dictionary<Guid, string> { [idA] = pathA, [idB] = pathB, [idOv] = pathOv });
+            var trackingClient = new LineageTrackingMediaClient(innerClient, recordedParents);
+
+            var tokB = new MediaToken(MediaKind.Image, sharedBaseRecipe, ArtifactId: idB, Role: "image", FilePath: pathB);
+            var tokA = new MediaToken(MediaKind.Image, sharedBaseRecipe, ArtifactId: idA, Role: "image");
+            var tokOv = new MediaToken(MediaKind.Image, ovRecipe, ArtifactId: idOv, Role: "image", FilePath: pathOv);
+
+            var comp = new CompositeComponent
+            {
+                TestCacheStoreOverride = cache,
+                TestMediaClientOverride = trackingClient,
+                TestUiDispatcherOverride = a => a(),
+            };
+            comp.CreateAttributes();
+
+            var sheet = new ContactSheetComponent
+            {
+                TestCacheStoreOverride = cache,
+                TestMediaClientOverride = trackingClient,
+                TestUiDispatcherOverride = a => a(),
+            };
+            sheet.CreateAttributes();
+
+            ListDataAccess SolveComposite(MediaToken baseTok)
+            {
+                var da = new ListDataAccess(new Dictionary<int, object?>
+                {
+                    [0] = new ImageTokenGoo(baseTok),
+                    [1] = new ImageTokenGoo(tokOv),
+                    [3] = "Normal",
+                    [4] = 1.0,
+                    [5] = "Cover",
+                    [6] = false,
+                    [7] = false,
+                });
+                comp.RunTestSolvePass(new[] { da });
+                return da;
+            }
+
+            ListDataAccess SolveSheet(MediaToken compOutToken)
+            {
+                var da = new ListDataAccess(new Dictionary<int, object?>
+                {
+                    [0] = new[] { new ImageTokenGoo(compOutToken) },
+                    [1] = 1,
+                    [3] = 4,
+                    [4] = 64,
+                    [5] = false,
+                    [6] = false,
+                });
+                sheet.RunTestSolvePass(new[] { da });
+                return da;
+            }
+
+            // 1) Materialize B -> Composite -> Contact Sheet
+            SolveComposite(tokB);
+            await comp.ExecuteNodeAsync(CancellationToken.None);
+            var compMatB = Assert.IsType<ImageTokenGoo>(SolveComposite(tokB).Outputs[0]).Value!;
+            Assert.NotNull(compMatB.ArtifactId);
+
+            SolveSheet(compMatB);
+            await sheet.ExecuteNodeAsync(CancellationToken.None);
+            var sheetMatB = Assert.IsType<ImageTokenGoo>(SolveSheet(compMatB).Outputs[0]).Value!;
+            var sheetIdB = sheetMatB.ArtifactId!.Value;
+
+            // 2) Switch upstream from B to frozen A (same sharedBaseRecipe), solve Composite -> planned output into ContactSheet
+            var compPlanADa = SolveComposite(tokA);
+            var compPlannedA = Assert.IsType<ImageTokenGoo>(compPlanADa.Outputs[0]).Value!;
+            Assert.Null(compPlannedA.ArtifactId);
+            Assert.False(string.IsNullOrWhiteSpace(compPlannedA.ExpectedCacheKey));
+            Assert.Single(comp.PendingOutputRecipeHashes);
+
+            var sheetPlanADa = SolveSheet(compPlannedA);
+            var sheetPlannedA = Assert.IsType<ImageTokenGoo>(sheetPlanADa.Outputs[0]).Value!;
+            Assert.Null(sheetPlannedA.ArtifactId);
+            Assert.NotEqual(sheetIdB, sheetPlannedA.ArtifactId);
+            Assert.True(sheet.HasStaleOrUncachedWork);
+            Assert.Single(sheet.PendingOutputRecipeHashes);
+
+            // 3) Run cascade in order (Composite then ContactSheet) without intermediate solve
+            await comp.ExecuteNodeAsync(CancellationToken.None);
+            await sheet.ExecuteNodeAsync(CancellationToken.None);
+
+            // 4) Re-solve chain -> ContactSheet must emit new Red artifact descended from compA (not B)
+            var compMatA = Assert.IsType<ImageTokenGoo>(SolveComposite(tokA).Outputs[0]).Value!;
+            Assert.NotNull(compMatA.ArtifactId);
+            Assert.NotEqual(compMatB.ArtifactId, compMatA.ArtifactId);
+
+            var sheetMatA = Assert.IsType<ImageTokenGoo>(SolveSheet(compMatA).Outputs[0]).Value!;
+            Assert.NotNull(sheetMatA.ArtifactId);
+            Assert.NotEqual(sheetIdB, sheetMatA.ArtifactId);
+            Assert.False(sheet.HasStaleOrUncachedWork);
+
+            using (var sheetBmp = ImageCodecHelper.DecodeFileTo32bppArgbBitmap(sheetMatA.FilePath!))
+            {
+                var px = sheetBmp.GetPixel(sheetBmp.Width / 2, sheetBmp.Height / 2);
+                Assert.True(px.R > 200 && px.B < 50, $"Expected Red from A through Composite->ContactSheet, got ({px.R},{px.G},{px.B})");
+            }
+
+            var sheetRecord = recordedParents.Last(r => r.ArtifactId == sheetMatA.ArtifactId!.Value);
+            Assert.Contains(compMatA.ArtifactId!.Value, sheetRecord.Parents);
+            Assert.DoesNotContain(compMatB.ArtifactId!.Value, sheetRecord.Parents);
+        }
+
+        [Fact]
         public void ImageCodecHelper_ScaledDecode_DoesNotFallbackToFullDecodeOnOutOfMemory()
         {
             var smallPath = Path.Combine(_tempDir, "oom_source.png");
@@ -556,6 +683,110 @@ namespace Rook.GhMedia.Tests
                     }));
 
             Assert.False(fullDecoderInvoked);
+        }
+
+        [Fact]
+        public void ImageCodecHelper_FileThumbnail_PreservesOomAndBoundsRecoverableComFallback()
+        {
+            var smallPath = Path.Combine(_tempDir, "thumb_small.png");
+            CreateSolidPng(smallPath, 32, 16, Color.FromArgb(255, 220, 40, 40));
+
+            // 1) File metadata probe OOM must propagate directly (never fall back to GDI+ Image.FromStream)
+            Assert.Throws<OutOfMemoryException>(() =>
+                ImageCodecHelper.DecodeScaledFileTo32bppArgbBitmap(
+                    smallPath,
+                    maxEdge: 16,
+                    wicProbeOverride: _ => throw new System.Runtime.InteropServices.COMException("E_OUTOFMEMORY", unchecked((int)0x8007000E)),
+                    wicDecoderOverride: null));
+
+            // 2) Scaled decode E_OUTOFMEMORY must propagate OutOfMemoryException without GDI+ full decode
+            bool oomFallbackCalled = false;
+            Assert.Throws<OutOfMemoryException>(() =>
+                ImageCodecHelper.DecodeScaledFileTo32bppArgbBitmap(
+                    smallPath,
+                    maxEdge: 16,
+                    wicProbeOverride: null,
+                    wicDecoderOverride: (_, _, _) => throw new System.Runtime.InteropServices.COMException("E_OUTOFMEMORY", unchecked((int)0x8007000E)),
+                    fullDecoderOverride: (_, _) =>
+                    {
+                        oomFallbackCalled = true;
+                        throw new InvalidOperationException("Full decoder must not run on OOM.");
+                    }));
+            Assert.False(oomFallbackCalled);
+
+            // 3) Recoverable non-OOM COMException on <=16MP PNG invokes bounded GDI+ fallback and downscales
+            using (var scaled = ImageCodecHelper.DecodeScaledFileTo32bppArgbBitmap(
+                smallPath,
+                maxEdge: 16,
+                wicProbeOverride: null,
+                wicDecoderOverride: (_, _, _) => throw new System.Runtime.InteropServices.COMException("Transient WIC scaler failure", unchecked((int)0x88982F60))))
+            {
+                Assert.Equal(16, scaled.Width);
+                Assert.Equal(8, scaled.Height);
+                var px = scaled.GetPixel(8, 4);
+                Assert.True(px.R > 200 && px.B < 60);
+            }
+
+            // 4) Recoverable non-OOM COMException on >16MP PNG (4097x4097 = 16,785,409 px) refuses fallback
+            var over16MpPath = Path.Combine(_tempDir, "thumb_over16mp.png");
+            File.WriteAllBytes(over16MpPath, CreateValidOversized1BitPng(4097, 4097));
+            bool hugeFallbackCalled = false;
+            Assert.Throws<InvalidOperationException>(() =>
+                ImageCodecHelper.DecodeScaledFileTo32bppArgbBitmap(
+                    over16MpPath,
+                    maxEdge: 256,
+                    wicProbeOverride: null,
+                    wicDecoderOverride: (_, _, _) => throw new System.Runtime.InteropServices.COMException("Transient WIC scaler failure", unchecked((int)0x88982F60)),
+                    fullDecoderOverride: (_, _) =>
+                    {
+                        hugeFallbackCalled = true;
+                        throw new InvalidOperationException("Fallback must refuse >16MP image.");
+                    }));
+            Assert.False(hugeFallbackCalled);
+        }
+
+        private sealed class LineageTrackingMediaClient : IRookMediaClient
+        {
+            private readonly IRookMediaClient _inner;
+            private readonly List<(Guid ArtifactId, Guid[] Parents)> _log;
+
+            public LineageTrackingMediaClient(IRookMediaClient inner, List<(Guid ArtifactId, Guid[] Parents)> log)
+            {
+                _inner = inner;
+                _log = log;
+            }
+
+            public Task<ArtifactEnvelopeDto> GetArtifactAsync(Guid artifactId, CancellationToken ct = default)
+                => _inner.GetArtifactAsync(artifactId, ct);
+
+            public async Task<ArtifactEnvelopeDto> ImportImageArtifactAsync(
+                byte[] imageBytes,
+                string kind = "mask",
+                string role = "image",
+                IReadOnlyList<Guid>? parentIds = null,
+                IReadOnlyDictionary<string, object?>? metadata = null,
+                CancellationToken ct = default)
+            {
+                var env = await _inner.ImportImageArtifactAsync(imageBytes, kind, role, parentIds, metadata, ct).ConfigureAwait(false);
+                _log.Add((env.ArtifactId, env.ParentIds.ToArray()));
+                return env;
+            }
+
+            public Task<ArtifactEnvelopeDto> CaptureViewportAsync(ViewportCaptureRequestDto request, CancellationToken ct = default) => _inner.CaptureViewportAsync(request, ct);
+            public Task<ArtifactEnvelopeDto> CaptureDepthAsync(DepthCaptureRequestDto request, CancellationToken ct = default) => _inner.CaptureDepthAsync(request, ct);
+            public Task<ArtifactEnvelopeDto> ImportImageFromPathAsync(string filePath, string kind = "imported_image", IReadOnlyDictionary<string, object?>? metadata = null, string? expectedSha256 = null, CancellationToken ct = default) => _inner.ImportImageFromPathAsync(filePath, kind, metadata, expectedSha256, ct);
+            public Task<IReadOnlyList<string>> ListImageModelsAsync(CancellationToken ct = default) => _inner.ListImageModelsAsync(ct);
+            public Task<MediaEstimateDto> EstimateImageAsync(ImageEstimateRequestDto request, CancellationToken ct = default) => _inner.EstimateImageAsync(request, ct);
+            public Task<JobSubmitDto> StartImageJobAsync(ImageJobStartRequestDto request, CancellationToken ct = default) => _inner.StartImageJobAsync(request, ct);
+            public Task<JobStatusDto> GetImageJobStatusAsync(Guid jobId, CancellationToken ct = default) => _inner.GetImageJobStatusAsync(jobId, ct);
+            public Task<JobResultDto> GetImageJobResultAsync(Guid jobId, CancellationToken ct = default) => _inner.GetImageJobResultAsync(jobId, ct);
+            public Task CancelImageJobAsync(Guid jobId, CancellationToken ct = default) => _inner.CancelImageJobAsync(jobId, ct);
+            public Task<IReadOnlyList<string>> ListVideoModelsAsync(CancellationToken ct = default) => _inner.ListVideoModelsAsync(ct);
+            public Task<MediaEstimateDto> EstimateVideoAsync(VideoEstimateRequestDto request, CancellationToken ct = default) => _inner.EstimateVideoAsync(request, ct);
+            public Task<JobSubmitDto> StartVideoJobAsync(VideoJobStartRequestDto request, CancellationToken ct = default) => _inner.StartVideoJobAsync(request, ct);
+            public Task<JobStatusDto> GetVideoJobStatusAsync(Guid jobId, CancellationToken ct = default) => _inner.GetVideoJobStatusAsync(jobId, ct);
+            public Task<JobResultDto> GetVideoJobResultAsync(Guid jobId, CancellationToken ct = default) => _inner.GetVideoJobResultAsync(jobId, ct);
+            public Task CancelVideoJobAsync(Guid jobId, CancellationToken ct = default) => _inner.CancelVideoJobAsync(jobId, ct);
         }
 
         private sealed class RecordingImportClient : IRookMediaClient

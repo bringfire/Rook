@@ -518,7 +518,7 @@ namespace Rook.GhMedia.Components
         {
             if (token == null) return null;
             if (token.IsMaterialized) return ToRefDto(token);
-            if (CacheStore.TryGet(token.RecipeHash, out var cached) && cached?.Token.IsMaterialized == true)
+            if (CacheStore.TryGet(token.GetPlannedCacheLookupKey(), out var cached) && cached?.Token.IsMaterialized == true)
             {
                 var resolved = cached.Token.WithRole(token.Role);
                 return ToRefDto(resolved);

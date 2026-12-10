@@ -67,7 +67,7 @@ namespace Rook.GhMedia.Components
                     continue;
 
                 // Refresh planned tokens from CacheStore if upstream just materialized.
-                if (!tok.IsMaterialized && CacheStore.TryGet(tok.RecipeHash, out var cached) && cached?.Token.IsMaterialized == true)
+                if (!tok.IsMaterialized && CacheStore.TryGet(tok.GetPlannedCacheLookupKey(), out var cached) && cached?.Token.IsMaterialized == true)
                 {
                     tok = cached.Token.WithRole(tok.Role, tok.Kind);
                 }

@@ -482,7 +482,7 @@ int SetViewportNoHistoryCore(
 
     if (!allowUnlock)
     {
-        if (!IsLiveDriveCompatibleWithLocks(curLocks, location, unitDirArr, unitUpArr, frustum))
+        if (!IsLiveDriveCompatibleWithLocks(curLocks, projectionKind, location, unitDirArr, unitUpArr, frustum))
             return -2;
 
         if (curLocks.locLocked) onVp.SetCameraLocationLock(true);
@@ -490,6 +490,13 @@ int SetViewportNoHistoryCore(
         if (curLocks.upLocked) onVp.SetCameraUpLock(true);
         if (curLocks.lrSymLocked) onVp.SetFrustumLeftRightSymmetry(true);
         if (curLocks.tbSymLocked) onVp.SetFrustumTopBottomSymmetry(true);
+
+        if (!onVp.IsValidCamera() || !onVp.IsValidFrustum())
+            return -2;
+        if (projectionKind == 1 && !onVp.IsTwoPointPerspectiveProjection())
+            return -2;
+        if (projectionKind == 2 && !onVp.IsParallelProjection())
+            return -2;
     }
 
     // Save prior projection and lock flags so failed SetVP leaves locks untouched.
@@ -710,18 +717,19 @@ extern "C" __declspec(dllexport) int RookNative_PopViewportSnapshotNoHistory(uin
         std::lock_guard<std::mutex> lock(Rook::Handlers::g_snapshotMutex);
         auto it = Rook::Handlers::g_snapshots.find(handle);
         if (it == Rook::Handlers::g_snapshots.end())
-            return 0;
+            return -1;
         // Copy snapshot without erasing yet so failed SetVP retains it for retry/recovery.
         snap = it->second;
     }
 
     CRhinoDoc* pDoc = CRhinoDoc::FromRuntimeSerialNumber(snap.docSerial);
-    if (!pDoc)
-        return 0;
-
-    CRhinoViewport* pVp = CRhinoViewport::FromViewportId(snap.viewportId);
-    if (!pVp || pVp->DocumentRuntimeSerialNumber() != pDoc->RuntimeSerialNumber())
-        return 0;
+    CRhinoViewport* pVp = pDoc ? CRhinoViewport::FromViewportId(snap.viewportId) : nullptr;
+    if (!pDoc || !pVp || pVp->DocumentRuntimeSerialNumber() != pDoc->RuntimeSerialNumber())
+    {
+        std::lock_guard<std::mutex> lock(Rook::Handlers::g_snapshotMutex);
+        Rook::Handlers::g_snapshots.erase(handle);
+        return -1;
+    }
 
     // Restore projection/locks/view-scale cleanly without pushing UndoView history.
     pVp->m_v.m_bLockedProjection = false;
