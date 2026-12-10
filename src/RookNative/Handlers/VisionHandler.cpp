@@ -616,7 +616,12 @@ void TryPopulateNativeZBufferDepth(nlohmann::json& body, uint32_t docSn)
                 if (w <= 0 || h <= 0 || static_cast<size_t>(w) * static_cast<size_t>(h) > kMaxPixels)
                     return nlohmann::json::object();
 
-                const ON_Viewport capVp = captureViewport.VP();
+                ON_Viewport capVp = captureViewport.VP();
+                capVp.SetScreenPort(0, w, h, 0, 0, 1);
+                ON_Xform s2w;
+                if (!capVp.GetXform(ON::screen_cs, ON::world_cs, s2w))
+                    return nlohmann::json::object();
+
                 const ON_3dPoint camLoc = capVp.CameraLocation();
                 ON_3dVector camDir = capVp.CameraDirection();
                 if (!camDir.Unitize())
@@ -635,7 +640,10 @@ void TryPopulateNativeZBufferDepth(nlohmann::json& body, uint32_t docSn)
                         if (!(raw > 0.0f && raw < 1.0f) || !std::isfinite(raw))
                             continue;
 
-                        const ON_3dPoint world = zbuffer.WorldPoint(x, y);
+                        const ON_3dPoint world = s2w * ON_3dPoint(
+                            static_cast<double>(x),
+                            static_cast<double>(y),
+                            static_cast<double>(raw));
                         if (!world.IsValid())
                             continue;
 
