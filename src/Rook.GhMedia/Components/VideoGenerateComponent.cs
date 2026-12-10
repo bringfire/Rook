@@ -589,6 +589,7 @@ namespace Rook.GhMedia.Components
             }
 
             bool isFalVeo31 = model.StartsWith("fal-ai/veo3.1", StringComparison.OrdinalIgnoreCase);
+            bool isVeo31Lite = model.Contains("lite", StringComparison.OrdinalIgnoreCase);
             if (model.StartsWith("veo-3.1", StringComparison.OrdinalIgnoreCase)
                 || isFalVeo31
                 || model.StartsWith("vertex_ai/veo-3.1", StringComparison.OrdinalIgnoreCase))
@@ -603,12 +604,20 @@ namespace Rook.GhMedia.Components
                     error = $"Model '{model}' supports aspect ratios 16:9 or 9:16 (got '{aspectRatio}').";
                     return false;
                 }
-                if (resolution is not ("720p" or "1080p" or "4k"))
+                if (isVeo31Lite)
+                {
+                    if (resolution is not ("720p" or "1080p"))
+                    {
+                        error = $"Model '{model}' supports resolutions 720p or 1080p (got '{resolution}').";
+                        return false;
+                    }
+                }
+                else if (resolution is not ("720p" or "1080p" or "4k"))
                 {
                     error = $"Model '{model}' supports resolutions 720p, 1080p, or 4k (got '{resolution}').";
                     return false;
                 }
-                if (isFalVeo31 && referenceCount > 0)
+                if ((isFalVeo31 || isVeo31Lite) && referenceCount > 0)
                 {
                     error = $"Model '{model}' does not support Reference frames; use StartFrame/EndFrame or switch to veo-3.1-generate-preview.";
                     return false;

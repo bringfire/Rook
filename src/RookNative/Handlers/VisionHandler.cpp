@@ -459,7 +459,7 @@ bool TryApplyViewForDepth(CRhinoDoc* pDoc, CRhinoView* pView, const std::string&
         const ON_3dmView* pNamed = pDoc->Properties().NamedView(i);
         if (pNamed && pNamed->m_name.CompareNoCase(wRequested) == 0)
         {
-            vp.SetVP(pNamed->m_vp, true);
+            vp.SetVP(pNamed->m_vp, true, false);
             resolvedName = WideToUtf8(pNamed->m_name);
             pView->Redraw();
             return true;
@@ -473,8 +473,32 @@ void TryPopulateNativeZBufferDepth(nlohmann::json& body)
     EraseUntrustedNativeDepthFields(body);
 
     uint32_t docSn = 0;
-    if (body.contains("document_serial_number") && body["document_serial_number"].is_number_unsigned())
-        docSn = body["document_serial_number"].get<uint32_t>();
+    auto tryReadDocSn = [&](const char* key) -> bool {
+        if (!body.contains(key))
+            return false;
+        const auto& v = body[key];
+        if (v.is_number_unsigned())
+        {
+            const auto n = v.get<uint64_t>();
+            if (n > 0 && n <= UINT32_MAX)
+            {
+                docSn = static_cast<uint32_t>(n);
+                return true;
+            }
+        }
+        else if (v.is_number_integer())
+        {
+            const auto n = v.get<int64_t>();
+            if (n > 0 && n <= static_cast<int64_t>(UINT32_MAX))
+            {
+                docSn = static_cast<uint32_t>(n);
+                return true;
+            }
+        }
+        return false;
+    };
+    if (!tryReadDocSn("documentSerialNumber"))
+        tryReadDocSn("document_serial_number");
 
     std::string viewName;
     if (body.contains("view") && body["view"].is_string())
@@ -510,11 +534,13 @@ void TryPopulateNativeZBufferDepth(nlohmann::json& body)
 
             CRhinoViewport& rhinoViewport = pView->ActiveViewport();
             const ON_Viewport savedVp = rhinoViewport.VP();
+            const ON_3dPoint savedTarget = rhinoViewport.Target();
             bool restored = false;
             auto restore = [&]() {
                 if (!restored)
                 {
-                    rhinoViewport.SetVP(savedVp, true);
+                    rhinoViewport.SetVP(savedVp, false, false);
+                    rhinoViewport.SetTarget(savedTarget, false);
                     pView->Redraw();
                     restored = true;
                 }
@@ -529,7 +555,7 @@ void TryPopulateNativeZBufferDepth(nlohmann::json& body)
                 {
                     ON_Viewport aspectVp = rhinoViewport.VP();
                     aspectVp.SetFrustumAspect(static_cast<double>(targetW) / static_cast<double>(targetH));
-                    rhinoViewport.SetVP(aspectVp, false);
+                    rhinoViewport.SetVP(aspectVp, false, false);
                 }
 
                 CRhinoZBuffer zbuffer(rhinoViewport);

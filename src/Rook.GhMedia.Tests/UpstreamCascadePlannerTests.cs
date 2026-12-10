@@ -150,6 +150,23 @@ namespace Rook.GhMedia.Tests
             Assert.False(VideoModelCapabilities.Validate(
                 "fal-ai/pixverse/v6", "i2v", 5, "720p", "16:9", 0, out var pixErr));
             Assert.Contains("t2v", pixErr, StringComparison.OrdinalIgnoreCase);
+
+            Assert.False(VideoModelCapabilities.Validate(
+                "veo-3.1-lite-generate-preview", "t2v", 8, "4k", "16:9", 0, out var lite4kErr));
+            Assert.Contains("720p or 1080p", lite4kErr);
+
+            Assert.False(VideoModelCapabilities.Validate(
+                "fal-ai/veo3.1/lite", "i2v", 8, "4k", "16:9", 0, out var falLite4kErr));
+            Assert.Contains("720p or 1080p", falLite4kErr);
+
+            Assert.False(VideoModelCapabilities.Validate(
+                "veo-3.1-lite-generate-preview", "t2v", 8, "1080p", "16:9", 1, out var liteRefErr));
+            Assert.Contains("Reference frames", liteRefErr);
+
+            Assert.True(VideoModelCapabilities.Validate(
+                "fal-ai/veo3.1/lite", "i2v", 4, "720p", "16:9", 0, out _));
+            Assert.True(VideoModelCapabilities.Validate(
+                "veo-3.1-lite-generate-preview", "t2v", 8, "1080p", "16:9", 0, out _));
         }
     }
 }

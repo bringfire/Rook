@@ -185,9 +185,9 @@ namespace Rook.GhMedia.Masking
             var saved = new ViewportInfo(viewport);
             try
             {
-                // Apply Rhino's exact SetProjection(proj, null, true) so Top/Perspective/etc.
-                // match ViewportHandler.TrySetStandardView bit-for-bit, then immediately restore.
-                viewport.SetProjection(proj.Value, null, true);
+                // Apply Rhino's SetProjection with updateConstructionPlane=false so standard views
+                // resolve camera projection without clobbering the active viewport's CPlane.
+                viewport.SetProjection(proj.Value, null, false);
                 vp = new ViewportInfo(viewport);
                 return true;
             }

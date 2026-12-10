@@ -199,26 +199,6 @@ namespace Rook.GhMedia.Components
                 ? (refs.Count == 0 ? "fal-ai/flux-2" : "fal-ai/nano-banana-2")
                 : rawModel;
 
-            if (refs.Count == 0 && IsGeminiSyncImageModel(resolvedModel))
-            {
-                string err = $"Model '{resolvedModel}' requires a Reference input image for async jobs (use 'auto' or 'fal-ai/flux-2' for prompt-only).";
-                HasValidationError = true;
-                AddRuntimeMessage(GH_RuntimeMessageLevel.Error, err);
-                SetNodeError(null, "Input image required");
-                DA.SetData(3, err);
-                return;
-            }
-
-            if (refs.Count > 0 && string.Equals(resolvedModel, "fal-ai/flux-2", StringComparison.Ordinal))
-            {
-                const string err = "Model 'fal-ai/flux-2' supports text-to-image only; use 'auto' or 'fal-ai/nano-banana-2' with Reference inputs.";
-                HasValidationError = true;
-                AddRuntimeMessage(GH_RuntimeMessageLevel.Error, err);
-                SetNodeError(null, "Model is T2I-only");
-                DA.SetData(3, err);
-                return;
-            }
-
             aspectRatio = string.IsNullOrWhiteSpace(aspectRatio) ? null : aspectRatio!.Trim();
             resolution = string.IsNullOrWhiteSpace(resolution) ? null : resolution!.Trim();
 
@@ -356,11 +336,6 @@ namespace Rook.GhMedia.Components
 
         protected override string? GetCurrentFailureSignature()
             => string.Join("|", _pendingSpecs.Select(s => s.RecipeHash));
-
-        private static bool IsGeminiSyncImageModel(string model) =>
-            model.Equals("nano-banana-pro", StringComparison.OrdinalIgnoreCase)
-            || model.Equals("nano-banana-2", StringComparison.OrdinalIgnoreCase)
-            || model.StartsWith("gemini-", StringComparison.OrdinalIgnoreCase);
 
         private void ScheduleEstimateIfNeeded(PendingImageSpec spec)
         {

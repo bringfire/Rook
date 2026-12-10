@@ -338,5 +338,60 @@ namespace Rook.GhMedia.Tests
                 StartFrame: new ArtifactRefDto(startId, "image")));
             Assert.DoesNotContain("\"source_framing\"", handler.Requests[3].Body);
         }
+
+        [Fact]
+        public async Task Flux2_EditRequest_SendsPrimaryAndReferenceMediaWithImageSize()
+        {
+            var primaryId = Guid.NewGuid();
+            var refId = Guid.NewGuid();
+            var jobId = Guid.NewGuid();
+            var handler = new FakeHttpMessageHandler((req, _) =>
+            {
+                if (req.RequestUri!.AbsolutePath == "/vision/image/estimate")
+                {
+                    return (HttpStatusCode.OK, JsonSerializer.Serialize(new
+                    {
+                        success = true,
+                        data = new { supported = true, quote_fingerprint = "fp-flux2-edit", max_estimated_cost_usd = 0.024m }
+                    }));
+                }
+                return (HttpStatusCode.OK, JsonSerializer.Serialize(new
+                {
+                    success = true,
+                    data = new { job_id = jobId.ToString("D"), state = "queued" }
+                }));
+            });
+
+            using var client = new RookMediaHttpClient(new Uri("http://127.0.0.1:50000/"), handler);
+            var primary = new ArtifactRefDto(primaryId, "image");
+            var refs = new[] { new ArtifactRefDto(refId, "image") };
+
+            var est = await client.EstimateImageAsync(new ImageEstimateRequestDto(
+                "fal-ai/flux-2",
+                "re-render pavilion in twilight",
+                AspectRatio: "16:9",
+                InputImage: primary,
+                ReferenceImages: refs));
+            Assert.Equal("fp-flux2-edit", est.QuoteFingerprint);
+            var estBody = handler.Requests[0].Body!;
+            Assert.Contains("\"image_size\":\"landscape_16_9\"", estBody);
+            Assert.Contains("\"semantic_role\":\"primary_image\"", estBody);
+            Assert.Contains($"\"artifact_id\":\"{primaryId:D}\"", estBody);
+            Assert.Contains("\"semantic_role\":\"reference_image\"", estBody);
+            Assert.Contains($"\"artifact_id\":\"{refId:D}\"", estBody);
+
+            await client.StartImageJobAsync(new ImageJobStartRequestDto(
+                "fal-ai/flux-2",
+                "re-render pavilion in twilight",
+                AspectRatio: "16:9",
+                InputImage: primary,
+                ReferenceImages: refs,
+                QuoteFingerprint: est.QuoteFingerprint,
+                MaxEstimatedCostUsd: est.MaximumEstimatedCostUsd));
+            var jobBody = handler.Requests[1].Body!;
+            Assert.Contains("\"quote_fingerprint\":\"fp-flux2-edit\"", jobBody);
+            Assert.Contains("\"semantic_role\":\"primary_image\"", jobBody);
+            Assert.Contains("\"semantic_role\":\"reference_image\"", jobBody);
+        }
     }
 }
