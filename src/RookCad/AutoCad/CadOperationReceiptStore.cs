@@ -285,6 +285,7 @@ namespace RookCad.AutoCad
                 var policy = response.ErrorCode.GetErrorPolicy();
                 var boundedMessage = TruncateReceiptText(response.Message, 1024) ?? string.Empty;
                 var boundedDetails = BoundReceiptDetails(response.Data);
+                var boundedSurviving = BoundSurvivingPaths(response.SurvivingPaths);
                 var boundedResponse = CadApiResponse.Fail(
                     response.ErrorCode,
                     boundedMessage,
@@ -296,7 +297,7 @@ namespace RookCad.AutoCad
                     hostSessionId: response.HostSessionId ?? HostSessionId,
                     autocadErrorStatus: response.AutocadErrorStatus,
                     recommendedNextStep: TruncateReceiptText(response.RecommendedNextStep, 512),
-                    survivingPaths: response.SurvivingPaths);
+                    survivingPaths: boundedSurviving);
                 entry.State = "failed";
                 entry.Outcome = outcome;
                 entry.Retryable = boundedResponse.Retryable ?? policy.Retryable;
@@ -437,7 +438,19 @@ namespace RookCad.AutoCad
                 if (doc.RootElement.ValueKind == JsonValueKind.Object)
                 {
                     var trimmed = new Dictionary<string, object?>();
-                    foreach (var key in new[] { "operationIndex", "op", "handle", "targetErrorCode" })
+                    foreach (var key in new[]
+                    {
+                        "operationIndex",
+                        "op",
+                        "handle",
+                        "targetErrorCode",
+                        "liveRhinoCommitted",
+                        "rollbackIncomplete",
+                        "documentSerialNumber",
+                        "bundleId",
+                        "manifestPath",
+                        "failedFile",
+                    })
                     {
                         if (doc.RootElement.TryGetProperty(key, out var val))
                         {
@@ -457,6 +470,50 @@ namespace RookCad.AutoCad
             }
 
             return new Dictionary<string, object?> { ["truncated"] = true };
+        }
+
+        private static object? BoundSurvivingPaths(object? survivingPaths)
+        {
+            if (survivingPaths == null)
+            {
+                return null;
+            }
+
+            try
+            {
+                var json = JsonSerializer.Serialize(survivingPaths, FingerprintJsonOptions);
+                if (Encoding.UTF8.GetByteCount(json) <= 4096)
+                {
+                    return survivingPaths;
+                }
+
+                using var doc = JsonDocument.Parse(json);
+                var locator = new Dictionary<string, object?> { ["truncated"] = true };
+                if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                {
+                    foreach (var key in new[] { "manifestPath", "stageRoot", "totalPlanned", "publishedCount", "failedIndex", "manifestStale", "failedFile" })
+                    {
+                        if (doc.RootElement.TryGetProperty(key, out var val))
+                        {
+                            locator[key] = JsonSerializer.Deserialize<object>(val.GetRawText(), FingerprintJsonOptions);
+                        }
+                    }
+                }
+                else if (doc.RootElement.ValueKind == JsonValueKind.Array)
+                {
+                    locator["entryCount"] = doc.RootElement.GetArrayLength();
+                    if (doc.RootElement.GetArrayLength() > 0)
+                    {
+                        locator["firstEntry"] = JsonSerializer.Deserialize<object>(doc.RootElement[0].GetRawText(), FingerprintJsonOptions);
+                    }
+                }
+
+                return locator;
+            }
+            catch
+            {
+                return new Dictionary<string, object?> { ["truncated"] = true };
+            }
         }
 
         private void TouchCompletedLocked(Entry entry)

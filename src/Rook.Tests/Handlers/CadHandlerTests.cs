@@ -231,6 +231,44 @@ namespace Rook.Tests.Handlers
                     ReturnedCount = request.Operations.Count,
                 });
             }
+
+            public CadImportToRhinoRequest? LastImportRequest { get; private set; }
+            public CadDiffRequest? LastDiffRequest { get; private set; }
+
+            public CadApiResponse ImportToRhino(CadDiagnosticContext diagnostics, CadImportToRhinoRequest request)
+            {
+                LastImportRequest = request;
+                return CadApiResponse.Ok(new CadImportToRhinoResponse
+                {
+                    HostSessionId = "fake-session",
+                    OperationId = request.OperationId ?? "fake-op",
+                    CommitState = "committed",
+                    Mode = string.IsNullOrEmpty(request.OutputPath) ? "live_rhino" : "standalone_3dm",
+                    SourceMode = string.IsNullOrEmpty(request.FilePath) ? "document" : "file",
+                    FilePath = request.FilePath,
+                    DocumentKey = request.DocumentKey,
+                    RhinoDocumentSerialNumber = string.IsNullOrEmpty(request.OutputPath) ? 1u : null,
+                    Model3dmPath = request.OutputPath,
+                    SourceUnits = "millimeters",
+                    TargetUnits = "millimeters",
+                    UnitScale = 1.0,
+                });
+            }
+
+            public CadApiResponse Diff(CadDiagnosticContext diagnostics, CadDiffRequest request)
+            {
+                LastDiffRequest = request;
+                return CadApiResponse.Ok(new CadDiffResponse
+                {
+                    HostSessionId = "fake-session",
+                    RhinoDocumentSerialNumber = request.DocumentSerialNumber ?? 1u,
+                    SourceMode = "file",
+                    MatchBy = request.Matching?.MatchBy ?? "provenance",
+                    SourceUnits = "millimeters",
+                    TargetUnits = "millimeters",
+                    UnitScale = 1.0,
+                });
+            }
         }
 
         [Fact]
@@ -640,6 +678,8 @@ namespace Rook.Tests.Handlers
             public CadApiResponse ManageXref(CadDiagnosticContext diagnostics, CadManageXrefRequest request) => inner.ManageXref(diagnostics, request);
             public CadApiResponse WriteDwg(CadDiagnosticContext diagnostics, CadWriteDwgRequest request) => inner.WriteDwg(diagnostics, request);
             public CadApiResponse EditDwg(CadDiagnosticContext diagnostics, CadEditDwgRequest request) => inner.EditDwg(diagnostics, request);
+            public CadApiResponse ImportToRhino(CadDiagnosticContext diagnostics, CadImportToRhinoRequest request) => inner.ImportToRhino(diagnostics, request);
+            public CadApiResponse Diff(CadDiagnosticContext diagnostics, CadDiffRequest request) => inner.Diff(diagnostics, request);
 
             public CadApiResponse OperationReceipt(CadDiagnosticContext diagnostics, CadOperationReceiptRequest request)
             {
@@ -731,6 +771,8 @@ namespace Rook.Tests.Handlers
             public CadApiResponse ManageXref(CadDiagnosticContext diagnostics, CadManageXrefRequest request) => inner.ManageXref(diagnostics, request);
             public CadApiResponse WriteDwg(CadDiagnosticContext diagnostics, CadWriteDwgRequest request) => inner.WriteDwg(diagnostics, request);
             public CadApiResponse EditDwg(CadDiagnosticContext diagnostics, CadEditDwgRequest request) => inner.EditDwg(diagnostics, request);
+            public CadApiResponse ImportToRhino(CadDiagnosticContext diagnostics, CadImportToRhinoRequest request) => inner.ImportToRhino(diagnostics, request);
+            public CadApiResponse Diff(CadDiagnosticContext diagnostics, CadDiffRequest request) => inner.Diff(diagnostics, request);
 
             public CadApiResponse DwgHealth(CadDiagnosticContext diagnostics, CadDwgHealthRequest request)
             {
@@ -907,6 +949,8 @@ namespace Rook.Tests.Handlers
                     outcome: "not_committed",
                     operationId: request.OperationId ?? "op-huge-edit",
                     hostSessionId: "sess-1");
+            public CadApiResponse ImportToRhino(CadDiagnosticContext diagnostics, CadImportToRhinoRequest request) => inner.ImportToRhino(diagnostics, request);
+            public CadApiResponse Diff(CadDiagnosticContext diagnostics, CadDiffRequest request) => inner.Diff(diagnostics, request);
         }
 
         [Fact]
@@ -1167,6 +1211,65 @@ namespace Rook.Tests.Handlers
             }));
             Assert.False(badNull.Success);
             Assert.Equal(400, badNull.HttpStatus);
+        }
+
+        [Fact]
+        public void ImportToRhinoAndDiff_BypassHostWriteGate_AndEnforceLexicalPathPolicyBeforeExtension()
+        {
+            var fake = new FakeCadRuntime();
+            var handler = new CadHandler(
+                rhinoInsideProvider: () => true,
+                hostWriteAllowedProvider: () => false,
+                runtimeProvider: () => fake,
+                moduleActivator: _ => { });
+
+            var impResp = handler.Dispatch(JsonSerializer.Serialize(new
+            {
+                op = "import_to_rhino",
+                filePath = @"C:\proj\A-PLAN.dwg",
+                onExisting = "skip",
+                layerPolicy = "prefix_root",
+            }));
+            Assert.True(impResp.Success);
+            Assert.Equal("skip", fake.LastImportRequest!.OnExisting);
+
+            var diffResp = handler.Dispatch(JsonSerializer.Serialize(new
+            {
+                op = "diff",
+                cad = new { filePath = @"C:\proj\A-PLAN.dwg" },
+                ownershipManifest = new
+                {
+                    layers = new Dictionary<string, string> { ["Master*"] = "rhino_owned" },
+                    defaultOwner = "shared",
+                },
+            }));
+            Assert.True(diffResp.Success);
+
+            // Lexical ADS must trigger invalid_path_policy BEFORE extension invalid_request
+            var adsErr = handler.Dispatch(JsonSerializer.Serialize(new
+            {
+                op = "import_to_rhino",
+                filePath = @"C:\proj\bad.txt:stream",
+            }));
+            Assert.False(adsErr.Success);
+            Assert.Equal(400, adsErr.HttpStatus);
+            using (var doc = JsonDocument.Parse(JsonSerializer.Serialize(adsErr.Data)))
+            {
+                Assert.Equal("invalid_path_policy", doc.RootElement.GetProperty("errorCode").GetString());
+            }
+
+            // Extension error returns invalid_request
+            var extErr = handler.Dispatch(JsonSerializer.Serialize(new
+            {
+                op = "import_to_rhino",
+                outputPath = @"C:\proj\bad.txt",
+            }));
+            Assert.False(extErr.Success);
+            Assert.Equal(400, extErr.HttpStatus);
+            using (var doc = JsonDocument.Parse(JsonSerializer.Serialize(extErr.Data)))
+            {
+                Assert.Equal("invalid_request", doc.RootElement.GetProperty("errorCode").GetString());
+            }
         }
     }
 }

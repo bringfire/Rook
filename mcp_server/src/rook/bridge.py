@@ -907,6 +907,7 @@ _MUTATING_CAD_ROUTES = frozenset({
     "/cad/manage-xref",
     "/cad/write-dwg",
     "/cad/edit-dwg",
+    "/cad/import-to-rhino",
 })
 
 _VALID_CAD_OPERATION_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
