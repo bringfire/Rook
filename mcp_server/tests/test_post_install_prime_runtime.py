@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from rook.agent.chat import prime_runtime_artifact as artifact
-from .test_prime_runtime_artifact import PAYLOAD, metadata, write_payload
+from .test_prime_runtime_artifact import PAYLOAD, digest, materialize_v2, metadata, write_payload
 
 
 REPO = Path(__file__).resolve().parents[2]
@@ -113,3 +113,154 @@ def test_install_upgrade_repair_rollback_and_uninstall_preserve_durable_data(tmp
     assert module.main() == 0
     assert not install.exists()
     assert {p.relative_to(data).as_posix(): p.read_bytes() for p in data.rglob("*") if p.is_file()} == retained
+
+
+def _setup_v2_post_install_fixture(tmp_path: Path, monkeypatch):
+    module = load_post_install(monkeypatch)
+    runtime_root = tmp_path / "runtime"
+    install = runtime_root / "app"
+    install.mkdir(parents=True)
+    lock_file = install / "requirements-prime-kernel-lock.txt"
+    lock_file.write_bytes(b"prime-agent-runtime==0.10.8\nmcp==2.2.0\n")
+    lock_sha = digest(lock_file.read_bytes())
+    kernel_env_id = "F" * 64
+
+    # Materialize minimal private-runtime inputs expected by _ensure_private_runtime_inputs
+    layout = module.python_runtime_install.RuntimeLayout.from_rook_root(
+        runtime_root, module.PRIVATE_PYTHON_VERSION
+    )
+    layout.private_python.parent.mkdir(parents=True, exist_ok=True)
+    layout.private_python.write_bytes(b"python")
+    layout.wheelhouse.mkdir(parents=True, exist_ok=True)
+    layout.bootstrap_lock.write_text("", encoding="utf-8")
+    layout.installer_tools_lock.write_text("", encoding="utf-8")
+    layout.runtime_manifest.write_bytes(b'{"version":"3.11.9"}')
+
+    incoming, runtime_id = materialize_v2(
+        install / "prime/.incoming/v2",
+        kernel_env_id=kernel_env_id,
+        kernel_lock_sha256=lock_sha,
+    )
+    rook_python = runtime_root / "venv/Scripts/python.exe"
+    rook_python.parent.mkdir(parents=True, exist_ok=True)
+    rook_python.write_bytes(b"rook-python")
+    return module, runtime_root, install, lock_file, lock_sha, kernel_env_id, incoming, runtime_id, rook_python
+
+
+def test_post_install_v2_promotion_provisions_kernel_env_before_chat_manifest(tmp_path, monkeypatch):
+    (
+        module, runtime_root, install, _lock_file, lock_sha, kernel_env_id,
+        incoming, runtime_id, rook_python,
+    ) = _setup_v2_post_install_fixture(tmp_path, monkeypatch)
+    events = []
+
+    monkeypatch.setattr(module, "_configure_install_logging", lambda *a: None)
+    monkeypatch.setattr(module, "_update_install_summary", lambda *a, **k: None)
+    monkeypatch.setattr(module, "cleanup_retired_codex_skills", lambda *a: None)
+    monkeypatch.setattr(module, "install_mcp_server", lambda *a: events.append("wheel") or rook_python)
+    monkeypatch.setattr(module, "install_user_assets", lambda *a, **k: True)
+    monkeypatch.setattr(module, "create_env_examples", lambda *a: None)
+    monkeypatch.setattr(module, "write_chat_service_manifest", lambda *a: events.append("chat") or True)
+
+    def fake_install_from_wheelhouse(label, layout, venv_dir, lock, runtime_name):
+        assert label == "prime-kernel"
+        assert runtime_name == "prime_kernel"
+        assert venv_dir == install / "prime" / "kernel-venvs" / kernel_env_id
+        venv_dir.mkdir(parents=True, exist_ok=True)
+        py = venv_dir / "Scripts/python.exe"
+        py.parent.mkdir(parents=True, exist_ok=True)
+        py.write_bytes(b"kernel-python")
+        events.append("kernel_wheels")
+        return py
+
+    monkeypatch.setattr(module, "_install_from_wheelhouse", fake_install_from_wheelhouse)
+
+    def fake_probe(argv, *, env, timeout=0):
+        assert argv[1:3] == ["-I", "-c"]
+        assert "rlm.repl" in argv[3]
+        events.append("kernel_probe")
+        return subprocess.CompletedProcess(argv, 0, stdout="ok\n", stderr="")
+
+    monkeypatch.setattr(module, "_run_install_command", fake_probe)
+
+    def fake_run(argv, **kwargs):
+        assert "--incoming-root" in argv
+        events.append("promote")
+        artifact.promote_incoming_runtime(incoming, install / "prime")
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(module.subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "post_install.py",
+            "--install-dir", str(install),
+            "--mcp-server-dir", str(install / "mcp_server"),
+            "--runtime-root", str(runtime_root),
+            "--prime-incoming-dir", str(incoming),
+            "--skip-validation",
+        ],
+    )
+    assert module.main() == 0
+    assert events == ["wheel", "promote", "kernel_wheels", "kernel_probe", "chat"]
+    verified = artifact.verify_kernel_env_manifest(
+        install / "prime/kernel-venvs" / kernel_env_id, kernel_env_id, lock_sha
+    )
+    assert verified["kernelPythonVersion"] == "3.11.9"
+    assert artifact.read_current_runtime_id(install / "prime") == runtime_id
+
+
+@pytest.mark.parametrize("failure_mode", ["lock_sha_mismatch", "probe_failed"])
+def test_post_install_v2_kernel_provisioning_fails_closed(tmp_path, monkeypatch, failure_mode):
+    (
+        module, runtime_root, install, lock_file, _lock_sha, kernel_env_id,
+        incoming, _runtime_id, rook_python,
+    ) = _setup_v2_post_install_fixture(tmp_path, monkeypatch)
+    chat_called = []
+
+    monkeypatch.setattr(module, "_configure_install_logging", lambda *a: None)
+    monkeypatch.setattr(module, "_update_install_summary", lambda *a, **k: None)
+    monkeypatch.setattr(module, "cleanup_retired_codex_skills", lambda *a: None)
+    monkeypatch.setattr(module, "install_mcp_server", lambda *a: rook_python)
+    monkeypatch.setattr(module, "install_user_assets", lambda *a, **k: True)
+    monkeypatch.setattr(module, "create_env_examples", lambda *a: None)
+    monkeypatch.setattr(module, "write_chat_service_manifest", lambda *a: chat_called.append(True) or True)
+
+    if failure_mode == "lock_sha_mismatch":
+        lock_file.write_bytes(b"tampered lock\n")
+    else:
+        def fake_wheelhouse(label, layout, venv_dir, lock, runtime_name):
+            venv_dir.mkdir(parents=True, exist_ok=True)
+            py = venv_dir / "Scripts/python.exe"
+            py.parent.mkdir(parents=True, exist_ok=True)
+            py.write_bytes(b"kernel-python")
+            return py
+
+        monkeypatch.setattr(module, "_install_from_wheelhouse", fake_wheelhouse)
+        monkeypatch.setattr(
+            module,
+            "_run_install_command",
+            lambda argv, **kwargs: subprocess.CompletedProcess(argv, 1, stdout="", stderr="ModuleNotFoundError"),
+        )
+
+    def fake_run(argv, **kwargs):
+        artifact.promote_incoming_runtime(incoming, install / "prime")
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(module.subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "post_install.py",
+            "--install-dir", str(install),
+            "--mcp-server-dir", str(install / "mcp_server"),
+            "--runtime-root", str(runtime_root),
+            "--prime-incoming-dir", str(incoming),
+            "--skip-validation",
+        ],
+    )
+    assert module.main() == 1
+    assert not chat_called
+    assert not (install / "prime/kernel-venvs" / kernel_env_id / artifact.KERNEL_MANIFEST_FILENAME).exists()

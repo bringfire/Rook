@@ -681,6 +681,104 @@ def install_chirp(chirp_dir: Path, runtime_root: Path) -> bool:
     )
 
 
+def install_prime_kernel_env(
+    install_dir: Path,
+    runtime_root: Path,
+    *,
+    kernel_env_id: str,
+    expected_lock_sha256: str,
+    lock_path: Path | None = None,
+) -> Path | None:
+    """Provision the isolated CPython 3.11.9 kernel venv required by a v2 Prime runtime."""
+    layout = python_runtime_install.RuntimeLayout.from_rook_root(
+        runtime_root, PRIVATE_PYTHON_VERSION
+    )
+    lock = lock_path if lock_path is not None else layout.prime_kernel_lock
+    if lock is None or lock.is_symlink() or not lock.is_file():
+        print(f"ERROR: Prime kernel requirements lock is unavailable: {lock}")
+        _INSTALL_LOGGER.error("prime kernel lock missing or symlink: %s", lock)
+        return None
+    actual_sha = python_runtime_install.sha256_file(lock).upper()
+    if actual_sha != expected_lock_sha256:
+        print(
+            f"ERROR: Prime kernel lock SHA-256 mismatch "
+            f"(expected {expected_lock_sha256}, got {actual_sha})."
+        )
+        _INSTALL_LOGGER.error(
+            "prime kernel lock SHA-256 mismatch: expected %s got %s",
+            expected_lock_sha256,
+            actual_sha,
+        )
+        return None
+    if not _ensure_private_runtime_inputs(layout, lock):
+        print("ERROR: Private runtime/wheelhouse inputs incomplete for Prime kernel venv.")
+        _INSTALL_LOGGER.error("prime kernel runtime inputs incomplete")
+        return None
+
+    venv_dir = install_dir / "prime" / "kernel-venvs" / kernel_env_id
+    venv_python = _install_from_wheelhouse(
+        "prime-kernel",
+        layout,
+        venv_dir,
+        lock,
+        "prime_kernel",
+    )
+    if venv_python is None:
+        return None
+
+    probe = _run_install_command(
+        [str(venv_python), "-I", "-c", "import rlm.repl, mcp, jwt, dill; print('ok')"],
+        env=python_runtime_install.build_sanitized_python_env(require_virtualenv=True),
+        timeout=120,
+    )
+    if probe.returncode != 0 or "ok" not in (probe.stdout or "").splitlines():
+        print("ERROR: Prime kernel environment import probe failed.")
+        _INSTALL_LOGGER.error(
+            "prime kernel import probe failed (exit %s)", probe.returncode
+        )
+        return None
+
+    python_runtime_install.write_prime_kernel_manifest(
+        venv_dir,
+        kernel_env_id=kernel_env_id,
+        kernel_lock_sha256=expected_lock_sha256,
+        kernel_python_version=PRIVATE_PYTHON_VERSION,
+    )
+    return venv_python
+
+
+def _promoted_v2_kernel_spec(prime_root: Path) -> tuple[str, str] | None:
+    """Return (kernelEnvId, kernelLockSha256) if current.json points to a v2 runtime."""
+    pointer_path = prime_root / "current.json"
+    if not pointer_path.exists():
+        return None
+    if pointer_path.is_symlink() or not pointer_path.is_file():
+        raise ValueError(f"invalid Prime current.json pointer: {pointer_path}")
+    pointer = json.loads(pointer_path.read_text(encoding="utf-8"))
+    if not isinstance(pointer, dict) or not isinstance(pointer.get("runtimeId"), str):
+        raise ValueError("Prime current.json lacks valid runtimeId")
+    runtime_id = pointer["runtimeId"]
+    manifest_path = prime_root / "runtimes" / runtime_id / "runtime-manifest.json"
+    if manifest_path.is_symlink() or not manifest_path.is_file():
+        raise ValueError(f"Prime runtime manifest missing: {manifest_path}")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict):
+        raise ValueError("Prime runtime manifest is not a JSON object")
+    schema = manifest.get("schemaVersion")
+    if schema == 1:
+        return None
+    if schema != 2:
+        raise ValueError(f"unsupported Prime runtime schemaVersion: {schema!r}")
+    kernel_env = manifest.get("kernelEnv")
+    if not isinstance(kernel_env, dict):
+        raise ValueError("v2 Prime manifest lacks kernelEnv")
+    kernel_env_id = kernel_env.get("kernelEnvId")
+    kernel_lock_sha256 = kernel_env.get("kernelLockSha256")
+    if not isinstance(kernel_env_id, str) or not isinstance(kernel_lock_sha256, str):
+        raise ValueError("v2 Prime manifest kernelEnv fields are invalid")
+    return kernel_env_id, kernel_lock_sha256
+
+
 def _build_mcp_env(
     install_dir: Path,
     data_dir: Path,
@@ -1375,6 +1473,7 @@ def main() -> int:
     parser.add_argument("--runtime-root", required=False, help="Managed Rook runtime root")
     parser.add_argument("--chirp-dir", default=None, help="Chirp adapter directory")
     parser.add_argument("--prime-incoming-dir", help="Verified Prime payload staged beneath the installed prime/.incoming root")
+    parser.add_argument("--prime-kernel-lock", default=None, help="Optional Prime CPython kernel requirements lock file override")
     parser.add_argument("--claude", action="store_true", help="Configure Claude Code/Desktop MCP registration (skills/hooks come from the marketplace plugin, not this installer)")
     parser.add_argument("--codex", action="store_true", help="Configure OpenAI Codex CLI")
     parser.add_argument("--plugins", action="store_true", help="Validate Rhino plugin deployment")
@@ -1426,6 +1525,24 @@ def main() -> int:
         if result.returncode != 0:
             print("\nERROR: Prime runtime promotion failed; chat service manifest was not published.")
             return 1
+        try:
+            v2_kernel = _promoted_v2_kernel_spec(install_dir / "prime")
+        except (OSError, ValueError) as exc:
+            print(f"\nERROR: Promoted Prime runtime metadata check failed: {exc}")
+            _INSTALL_LOGGER.error("promoted v2 kernel spec error: %r", exc)
+            return 1
+        if v2_kernel is not None:
+            kernel_env_id, kernel_lock_sha256 = v2_kernel
+            lock_override = Path(args.prime_kernel_lock) if args.prime_kernel_lock else None
+            if not install_prime_kernel_env(
+                install_dir,
+                runtime_root,
+                kernel_env_id=kernel_env_id,
+                expected_lock_sha256=kernel_lock_sha256,
+                lock_path=lock_override,
+            ):
+                print("\nERROR: Prime kernel venv installation failed; chat service manifest was not published.")
+                return 1
 
     # Step 2: Install Chirp (if selected)
     if chirp_dir:

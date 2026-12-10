@@ -20,6 +20,7 @@
 param(
     [string]$StagingRoot = '',
     [string]$Python = '',
+    [string]$LocalArchive = '',
     [switch]$Force
 )
 
@@ -58,7 +59,13 @@ function Test-ArchiveMatchesPin {
     return $hash -ceq $pin.runtime_asset_sha256
 }
 
-if ($Force -or -not (Test-ArchiveMatchesPin -Path $archive)) {
+if (-not [string]::IsNullOrWhiteSpace($LocalArchive)) {
+    if (-not (Test-ArchiveMatchesPin -Path $LocalArchive)) {
+        throw "Local archive does not match the pinned size/SHA-256 ($($pin.runtime_asset_sha256)): $LocalArchive"
+    }
+    Copy-Item -LiteralPath $LocalArchive -Destination $archive -Force
+}
+elseif ($Force -or -not (Test-ArchiveMatchesPin -Path $archive)) {
     Write-Host "Downloading $($pin.runtime_asset_url)"
     $tmp = "$archive.partial"
     if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force }

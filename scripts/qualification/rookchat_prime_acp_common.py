@@ -575,7 +575,11 @@ async def admit_precontact_protocol(path: Path, repo_root: Path, *, verify_git: 
     ):
         raise QualificationRefused("runtime Python source identity differs")
     runtime_root = Path(runtime["installRoot"]) / "runtimes" / runtime["runtimeId"]
-    executable = runtime_root / "pi.exe"
+    schema_version = manifest.get("schemaVersion")
+    expected_exe = {1: "pi.exe", 2: "prime-agent.exe"}.get(schema_version)
+    if not expected_exe or manifest.get("executable") != expected_exe:
+        raise QualificationRefused("runtime executable manifest field differs")
+    executable = runtime_root / expected_exe
     if not executable.is_file() or executable.is_symlink() or sha256_file(executable) != runtime["primeExecutableSha256"]:
         raise QualificationRefused("Prime executable differs")
     return protocol
