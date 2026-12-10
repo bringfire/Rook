@@ -167,8 +167,9 @@ def validate_precontact_protocol(protocol: object) -> dict[str, Any]:
         },
         "pre-contact protocol",
     )
-    if value["schemaVersion"] != 1 or value["protocolId"] != "rookchat-prime-acp-precontact":
+    if value["schemaVersion"] not in (1, 2) or value["protocolId"] != "rookchat-prime-acp-precontact":
         raise QualificationRefused("protocol identity differs")
+    schema_version = value["schemaVersion"]
     _positive_int(value["executionVersion"], "execution version")
     if type(value["implementationCommit"]) is not str or COMMIT_PATTERN.fullmatch(value["implementationCommit"]) is None:
         raise QualificationRefused("implementation commit is invalid")
@@ -248,10 +249,25 @@ def validate_precontact_protocol(protocol: object) -> dict[str, Any]:
         or launch["reasoning"] != "off"
     ):
         raise QualificationRefused("qualification model selection differs")
-    if launch["productionRequiredArguments"] != ["--mode", "acp", "--no-daemon", "--no-approve"]:
-        raise QualificationRefused("required production arguments differ")
-    if launch["productionForbiddenArguments"] != ["--offline"]:
-        raise QualificationRefused("forbidden production arguments differ")
+    if schema_version == 1:
+        if launch["productionRequiredArguments"] != ["--mode", "acp", "--no-daemon", "--no-approve"]:
+            raise QualificationRefused("required production arguments differ")
+        if launch["productionForbiddenArguments"] != ["--offline"]:
+            raise QualificationRefused("forbidden production arguments differ")
+    else:
+        expected_v2_req = [
+            "--mode",
+            "acp",
+            "--no-spawn-daemon",
+            "--client-owned",
+            "--no-skills",
+            "--no-prompt-templates",
+            "--no-context-files",
+        ]
+        if launch["productionRequiredArguments"] != expected_v2_req:
+            raise QualificationRefused("required production arguments differ")
+        if launch["productionForbiddenArguments"] != ["--offline", "--no-daemon"]:
+            raise QualificationRefused("forbidden production arguments differ")
 
     inputs = _closed(
         value["inputs"],
@@ -309,78 +325,148 @@ def validate_precontact_protocol(protocol: object) -> dict[str, Any]:
            or Path(item).resolve(strict=False) == execution_root for item in roots.values()):
         raise QualificationRefused("environment root escapes the execution generation")
     uv = environment["productOwnedUv"]
-    if type(uv) is not dict or set(uv) != PRODUCT_UV_KEYS or not all(type(k) is str and type(v) is str for k, v in uv.items()):
-        raise QualificationRefused("product-owned uv map differs")
     seeded = environment["seededAmbientKeys"]
     if type(seeded) is not list or not seeded or len(seeded) != len(set(seeded)) or not all(type(k) is str and k for k in seeded):
         raise QualificationRefused("seeded ambient keys are invalid")
     proxy = _closed(environment["proxy"], {"admittedHosts", "values"}, "proxy")
-    if tuple(proxy["admittedHosts"]) != ADMITTED_BOOTSTRAP_HOSTS:
-        raise QualificationRefused("proxy host allowlist differs")
     proxy_values = proxy["values"]
-    if type(proxy_values) is not dict or set(proxy_values) != {"ALL_PROXY", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"}:
-        raise QualificationRefused("proxy environment differs")
     final = environment["expectedFinal"]
     if type(final) is not dict or not final or not all(type(k) is str and k and type(v) is str for k, v in final.items()):
         raise QualificationRefused("final child environment is invalid")
     if _hash(environment["expectedFinalSha256"], "final child environment") != sha256_bytes(canonical_json_bytes(final)):
         raise QualificationRefused("final child environment hash differs")
-    final_uv = {key: item for key, item in final.items() if key.upper().startswith("UV_")}
-    if final_uv != uv or final.get("PYTHONDONTWRITEBYTECODE") != "1":
-        raise QualificationRefused("final product-owned environment differs")
     if any(key.upper() == "PI_OFFLINE" for key in final):
         raise QualificationRefused("final environment retains PI_OFFLINE")
-    expected_root_environment = {
-        "APPDATA": roots["appData"],
-        "HOME": roots["home"],
-        "LOCALAPPDATA": roots["localAppData"],
-        "PRIME_AGENT_CODING_AGENT_DIR": roots["primeAgentDir"],
-        "ROOK_DATA_DIR": roots["rookDataDir"],
-        "TEMP": roots["temp"],
-        "TMP": roots["temp"],
-        "USERPROFILE": roots["userProfile"],
-    }
-    if any(final.get(key) != item for key, item in expected_root_environment.items()):
-        raise QualificationRefused("final isolated roots differ")
-    if any(final.get(key) != item for key, item in proxy_values.items()):
-        raise QualificationRefused("final proxy environment differs")
 
     network = _closed(value["network"], {"daemonSocket", "providerUrl", "proxyUrl"}, "network")
-    if not all(type(network[key]) is str and network[key] for key in network):
-        raise QualificationRefused("network identity is invalid")
-    if network["proxyUrl"] != proxy_values["HTTP_PROXY"]:
-        raise QualificationRefused("proxy URL differs")
-    if launch["qualificationOnlyArguments"] != ["--offline", "--daemon-socket", network["daemonSocket"]]:
-        raise QualificationRefused("qualification-only arguments differ")
+    if schema_version == 1:
+        if type(uv) is not dict or set(uv) != PRODUCT_UV_KEYS or not all(type(k) is str and type(v) is str for k, v in uv.items()):
+            raise QualificationRefused("product-owned uv map differs")
+        if tuple(proxy["admittedHosts"]) != ADMITTED_BOOTSTRAP_HOSTS:
+            raise QualificationRefused("proxy host allowlist differs")
+        if type(proxy_values) is not dict or set(proxy_values) != {"ALL_PROXY", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"}:
+            raise QualificationRefused("proxy environment differs")
+        final_uv = {key: item for key, item in final.items() if key.upper().startswith("UV_")}
+        if final_uv != uv or final.get("PYTHONDONTWRITEBYTECODE") != "1":
+            raise QualificationRefused("final product-owned environment differs")
+        expected_root_environment = {
+            "APPDATA": roots["appData"],
+            "HOME": roots["home"],
+            "LOCALAPPDATA": roots["localAppData"],
+            "PRIME_AGENT_CODING_AGENT_DIR": roots["primeAgentDir"],
+            "ROOK_DATA_DIR": roots["rookDataDir"],
+            "TEMP": roots["temp"],
+            "TMP": roots["temp"],
+            "USERPROFILE": roots["userProfile"],
+        }
+        if any(final.get(key) != item for key, item in expected_root_environment.items()):
+            raise QualificationRefused("final isolated roots differ")
+        if any(final.get(key) != item for key, item in proxy_values.items()):
+            raise QualificationRefused("final proxy environment differs")
 
-    kernel = _closed(
-        value["kernel"],
-        {
-            "pythonPath",
-            "runtimeSourceManifestSha256",
-            "runtimeSourcePath",
-            "uvCachePath",
-            "uvPythonInstallPath",
-            "venvPath",
-        },
-        "kernel",
-    )
-    _hash(kernel["runtimeSourceManifestSha256"], "kernel runtime source manifest")
-    for key, item in kernel.items():
-        if key == "runtimeSourceManifestSha256":
-            continue
-        _absolute_path(item, key)
-    expected_venv = Path(roots["userProfile"]) / ".prime/agent/kernel-venv"
-    expected_python = expected_venv / "Scripts/python.exe"
-    expected_runtime_source = install_root / "runtimes" / runtime_id / "dist/prime-agent-runtime"
-    if (
-        Path(kernel["venvPath"]) != expected_venv
-        or Path(kernel["pythonPath"]) != expected_python
-        or Path(kernel["runtimeSourcePath"]) != expected_runtime_source
-        or kernel["uvCachePath"] != uv["UV_CACHE_DIR"]
-        or kernel["uvPythonInstallPath"] != uv["UV_PYTHON_INSTALL_DIR"]
-    ):
-        raise QualificationRefused("cold-kernel paths differ")
+        if not all(type(network[key]) is str and network[key] for key in network):
+            raise QualificationRefused("network identity is invalid")
+        if network["proxyUrl"] != proxy_values["HTTP_PROXY"]:
+            raise QualificationRefused("proxy URL differs")
+        if launch["qualificationOnlyArguments"] != ["--offline", "--daemon-socket", network["daemonSocket"]]:
+            raise QualificationRefused("qualification-only arguments differ")
+
+        kernel = _closed(
+            value["kernel"],
+            {
+                "pythonPath",
+                "runtimeSourceManifestSha256",
+                "runtimeSourcePath",
+                "uvCachePath",
+                "uvPythonInstallPath",
+                "venvPath",
+            },
+            "kernel",
+        )
+        _hash(kernel["runtimeSourceManifestSha256"], "kernel runtime source manifest")
+        for key, item in kernel.items():
+            if key == "runtimeSourceManifestSha256":
+                continue
+            _absolute_path(item, key)
+        expected_venv = Path(roots["userProfile"]) / ".prime/agent/kernel-venv"
+        expected_python = expected_venv / "Scripts/python.exe"
+        expected_runtime_source = install_root / "runtimes" / runtime_id / "dist/prime-agent-runtime"
+        if (
+            Path(kernel["venvPath"]) != expected_venv
+            or Path(kernel["pythonPath"]) != expected_python
+            or Path(kernel["runtimeSourcePath"]) != expected_runtime_source
+            or kernel["uvCachePath"] != uv["UV_CACHE_DIR"]
+            or kernel["uvPythonInstallPath"] != uv["UV_PYTHON_INSTALL_DIR"]
+        ):
+            raise QualificationRefused("cold-kernel paths differ")
+    else:
+        if type(uv) is not dict or uv:
+            raise QualificationRefused("product-owned uv map differs")
+        if proxy["admittedHosts"] != [] or proxy_values != {}:
+            raise QualificationRefused("v2 proxy must be disabled")
+        if any(key.upper() in {"ALL_PROXY", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"} or key.upper().startswith("UV_") for key in final):
+            raise QualificationRefused("final v2 environment retains UV or proxy variables")
+        if (
+            type(network["daemonSocket"]) is not str
+            or not network["daemonSocket"].startswith("\\\\.\\pipe\\")
+            or type(network["providerUrl"]) is not str
+            or not network["providerUrl"].startswith("http://127.0.0.1:")
+            or network["proxyUrl"] is not None
+        ):
+            raise QualificationRefused("network identity is invalid")
+        if launch["qualificationOnlyArguments"] != []:
+            raise QualificationRefused("qualification-only arguments differ")
+
+        kernel = _closed(
+            value["kernel"],
+            {
+                "kernelEnvId",
+                "kernelLockSha256",
+                "kernelPythonVersion",
+                "pythonPath",
+                "runtimeSourceManifestSha256",
+                "runtimeSourcePath",
+                "venvPath",
+            },
+            "kernel",
+        )
+        _hash(kernel["kernelEnvId"], "kernel env ID")
+        _hash(kernel["kernelLockSha256"], "kernel lock")
+        if kernel["kernelPythonVersion"] != "3.11.9":
+            raise QualificationRefused("kernel Python version differs")
+        _hash(kernel["runtimeSourceManifestSha256"], "kernel runtime source manifest")
+        for key in ("pythonPath", "runtimeSourcePath", "venvPath"):
+            _absolute_path(kernel[key], key)
+        expected_venv = install_root / "kernel-venvs" / kernel["kernelEnvId"]
+        expected_python = expected_venv / "Scripts/python.exe"
+        expected_runtime_source = install_root / "runtimes" / runtime_id / "prime-agent-runtime"
+        if (
+            Path(kernel["venvPath"]) != expected_venv
+            or Path(kernel["pythonPath"]) != expected_python
+            or Path(kernel["runtimeSourcePath"]) != expected_runtime_source
+        ):
+            raise QualificationRefused("v2 kernel paths differ")
+        expected_v2_env = {
+            "APPDATA": roots["appData"],
+            "DO_NOT_TRACK": "1",
+            "HOME": roots["home"],
+            "LOCALAPPDATA": roots["localAppData"],
+            "PRIME_AGENT_ACP_CLIENT_OWNED": "1",
+            "PRIME_AGENT_CODING_AGENT_DIR": str(Path(roots["rookDataDir"]) / "prime-config"),
+            "PRIME_AGENT_CONFIGURATION_POLICY": "rookchat",
+            "PRIME_AGENT_DAEMON_SOCKET": network["daemonSocket"],
+            "PRIME_AGENT_EXPLICIT_RESOURCES_ONLY": "1",
+            "PRIME_AGENT_KERNEL_PYTHON": kernel["pythonPath"],
+            "PRIME_AGENT_NO_PROJECT_SETTINGS": "1",
+            "PRIME_AGENT_TELEMETRY": "0",
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "ROOK_DATA_DIR": roots["rookDataDir"],
+            "TEMP": roots["temp"],
+            "TMP": roots["temp"],
+            "USERPROFILE": roots["userProfile"],
+        }
+        if any(final.get(key) != item for key, item in expected_v2_env.items()):
+            raise QualificationRefused("final v2 environment differs")
 
     source_inputs = value["sourceInputs"]
     if type(source_inputs) is not list or not source_inputs:
@@ -576,12 +662,37 @@ async def admit_precontact_protocol(path: Path, repo_root: Path, *, verify_git: 
         raise QualificationRefused("runtime Python source identity differs")
     runtime_root = Path(runtime["installRoot"]) / "runtimes" / runtime["runtimeId"]
     schema_version = manifest.get("schemaVersion")
+    if schema_version != protocol["schemaVersion"]:
+        raise QualificationRefused("runtime schemaVersion differs from protocol")
     expected_exe = {1: "pi.exe", 2: "prime-agent.exe"}.get(schema_version)
     if not expected_exe or manifest.get("executable") != expected_exe:
         raise QualificationRefused("runtime executable manifest field differs")
     executable = runtime_root / expected_exe
     if not executable.is_file() or executable.is_symlink() or sha256_file(executable) != runtime["primeExecutableSha256"]:
         raise QualificationRefused("Prime executable differs")
+    if schema_version == 2:
+        kernel_spec = protocol["kernel"]
+        kernel_env = manifest.get("kernelEnv")
+        if (
+            type(kernel_env) is not dict
+            or kernel_env.get("kernelEnvId") != kernel_spec["kernelEnvId"]
+            or kernel_env.get("kernelLockSha256") != kernel_spec["kernelLockSha256"]
+            or kernel_env.get("kernelPythonVersion") != kernel_spec["kernelPythonVersion"]
+        ):
+            raise QualificationRefused("runtime kernelEnv identity differs")
+        mcp_src = str((root / "mcp_server/src").resolve(strict=False))
+        if mcp_src not in sys.path:
+            sys.path.insert(0, mcp_src)
+        from rook.agent.chat.prime_runtime_artifact import RuntimeUnavailable, verify_kernel_env_manifest
+
+        try:
+            verify_kernel_env_manifest(
+                Path(kernel_spec["venvPath"]),
+                kernel_spec["kernelEnvId"],
+                kernel_spec["kernelLockSha256"],
+            )
+        except RuntimeUnavailable as exc:
+            raise QualificationRefused(str(exc)) from exc
     return protocol
 
 

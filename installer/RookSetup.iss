@@ -35,11 +35,13 @@
 #define ChirpDir     RepoRoot + "\..\Chirp"
 #define PythonRuntimeDir RepoRoot + "\installer\runtime\python\cpython-3.11.9"
 #define PythonWheelhouseDir RepoRoot + "\installer\runtime\python-wheelhouse"
+#define PrimeKernelWheelhouseDir RepoRoot + "\installer\runtime\prime\staging\v0.10.8-kernel-wheelhouse"
 #define PythonRuntimeManifest RepoRoot + "\installer\runtime\python-runtime-manifest.json"
 #define BootstrapLockfile RepoRoot + "\installer\runtime\requirements-bootstrap-lock.txt"
 #define InstallerToolsLockfile RepoRoot + "\installer\runtime\requirements-installer-tools-lock.txt"
 #define RookLockfile RepoRoot + "\installer\runtime\requirements-rook-lock.txt"
 #define ChirpLockfile RepoRoot + "\installer\runtime\requirements-chirp-lock.txt"
+#define PrimeKernelLockfile RepoRoot + "\installer\python-runtime\requirements-prime-kernel-lock.txt"
 #ifndef PrimeRuntimePayload
   #error PrimeRuntimePayload must identify the complete verified Prime runtime payload
 #endif
@@ -115,6 +117,7 @@ Type: files; Name: "{app}\.mcp.json"
 Type: files; Name: "{app}\BUILDING.md"
 ; Replace the installer-owned sealed wheelhouse instead of overlaying stale wheels.
 Type: filesandordirs; Name: "{app}\python-wheelhouse"; Components: mcp chirp
+Type: filesandordirs; Name: "{app}\kernel-wheelhouse"; Components: mcp
 ; Remove stale per-runtime chat manifests before post_install writes fresh copies.
 Type: files; Name: "{userappdata}\McNeel\Rhinoceros\8.0\Plug-ins\RookNative\net8.0\RookChatService.json"
 Type: files; Name: "{userappdata}\McNeel\Rhinoceros\8.0\Plug-ins\RookNative\net7.0\RookChatService.json"
@@ -212,11 +215,13 @@ Source: "{#PythonRuntimeDir}\*"; DestDir: "{localappdata}\Rook\python\cpython-3.
 ; compressed: the same estimate shrinks those raw executables by ~73%. Actual ISCC
 ; size and compile-time changes are measured on the release build, not here.
 Source: "{#PythonWheelhouseDir}\*"; DestDir: "{app}\python-wheelhouse"; Components: mcp chirp; Flags: ignoreversion nocompression
+Source: "{#PrimeKernelWheelhouseDir}\*"; DestDir: "{app}\kernel-wheelhouse"; Components: mcp; Flags: ignoreversion nocompression
 Source: "{#PythonRuntimeManifest}"; DestDir: "{app}"; Components: mcp; Flags: ignoreversion
 Source: "{#BootstrapLockfile}"; DestDir: "{app}"; Components: mcp chirp; Flags: ignoreversion
 Source: "{#InstallerToolsLockfile}"; DestDir: "{app}"; Components: mcp chirp; Flags: ignoreversion
 Source: "{#RookLockfile}"; DestDir: "{app}"; Components: mcp; Flags: ignoreversion
 Source: "{#ChirpLockfile}"; DestDir: "{app}"; Components: chirp; Flags: ignoreversion
+Source: "{#PrimeKernelLockfile}"; DestDir: "{app}"; Components: mcp; Flags: ignoreversion
 
 ; --- Chirp Adapter Service ---
 Source: "{#ChirpDir}\pyproject.toml"; DestDir: "{app}\chirp"; Components: chirp; Flags: ignoreversion

@@ -461,6 +461,28 @@ try {
 if ($originProbeExit -ne 0) { throw 'Sealed-wheel verifier origin refused.' }
 & $verificationPython -I -m rook.agent.chat.prime_runtime_artifact verify --runtime-root $PrimeRuntimePayload --expected-runtime-id $payload.Name
 if ($LASTEXITCODE -ne 0) { throw 'Prime runtime payload verification refused.' }
+$payloadManifest = Get-Content -LiteralPath (Join-Path $PrimeRuntimePayload 'runtime-manifest.json') -Raw | ConvertFrom-Json
+if ($payloadManifest.schemaVersion -eq 2) {
+    $PrimeKernelLockfile = Join-Path $repoRoot 'installer\python-runtime\requirements-prime-kernel-lock.txt'
+    $PrimeKernelWheelhouseDir = Join-Path $repoRoot 'installer\runtime\prime\staging\v0.10.8-kernel-wheelhouse'
+    if (-not (Test-Path -LiteralPath $PrimeKernelLockfile -PathType Leaf)) { throw "Missing Prime kernel lockfile: $PrimeKernelLockfile" }
+    if (-not (Test-Path -LiteralPath $PrimeKernelWheelhouseDir -PathType Container)) { throw "Missing Prime kernel wheelhouse: $PrimeKernelWheelhouseDir" }
+    $actualLockSha = (Get-FileHash -LiteralPath $PrimeKernelLockfile -Algorithm SHA256).Hash.ToUpperInvariant()
+    if ($actualLockSha -cne $payloadManifest.kernelEnv.kernelLockSha256) {
+        throw "Prime kernel lock SHA-256 mismatch: expected $($payloadManifest.kernelEnv.kernelLockSha256), got $actualLockSha"
+    }
+    $lockedDigests = [regex]::Matches((Get-Content -LiteralPath $PrimeKernelLockfile -Raw), '--hash=sha256:([0-9a-fA-F]{64})') | ForEach-Object { $_.Groups[1].Value.ToUpperInvariant() }
+    if ($lockedDigests.Count -eq 0) { throw 'Prime kernel lock contains no SHA-256 wheel hashes.' }
+    $stagedDigests = @{}
+    Get-ChildItem -LiteralPath $PrimeKernelWheelhouseDir -Filter '*.whl' -File | ForEach-Object {
+        $stagedDigests[(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToUpperInvariant()] = $_.Name
+    }
+    foreach ($digest in $lockedDigests) {
+        if (-not $stagedDigests.ContainsKey($digest)) {
+            throw "Staged Prime kernel wheelhouse is incomplete; missing wheel digest $digest"
+        }
+    }
+}
 ```
 
 ## Step 6: Verify All .iss Source Paths

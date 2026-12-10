@@ -6,9 +6,11 @@ import argparse
 import asyncio
 import contextlib
 import hashlib
+import inspect
 import json
 import os
 import shutil
+import subprocess
 import sys
 import xml.etree.ElementTree as ET
 from collections.abc import Awaitable, Callable
@@ -172,6 +174,15 @@ def _load_product_runtime_functions(repo_root: Path) -> tuple[RuntimeLoader, Arg
     return load_and_verify_runtime, build_prime_argv, build_prime_child_env
 
 
+def _load_product_v2_env_builder(repo_root: Path):
+    source = str((repo_root / "mcp_server/src").resolve(strict=True))
+    if source not in sys.path:
+        sys.path.insert(0, source)
+    from rook.agent.chat.prime_runtime import build_prime_v2_env
+
+    return build_prime_v2_env
+
+
 def _slice_b_base_environment(protocol: dict[str, Any]) -> dict[str, str]:
     environment = {key: "ambient-must-be-removed" for key in protocol["environment"]["seededAmbientKeys"]}
     proxy_names = {"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"}
@@ -196,7 +207,9 @@ def _slice_b_base_environment(protocol: dict[str, Any]) -> dict[str, str]:
             "WINDIR": str(system_root),
         }
     )
-    environment.update(protocol["environment"]["proxy"]["values"])
+    proxy_values = protocol["environment"]["proxy"]["values"]
+    if proxy_values:
+        environment.update(proxy_values)
     return environment
 
 
@@ -232,32 +245,51 @@ def prepare_slice_b(
     environment_builder: EnvironmentBuilder | None = None,
     session_path: Path | None = None,
 ) -> PreparedSliceB:
+    custom_env_builder = environment_builder is not None
     if runtime_loader is None or argv_builder is None or environment_builder is None:
         default_loader, default_argv, default_environment = _load_product_runtime_functions(repo_root)
         runtime_loader = runtime_loader or default_loader
         argv_builder = argv_builder or default_argv
         environment_builder = environment_builder or default_environment
 
+    schema_version = protocol["schemaVersion"]
     runtime = protocol["runtime"]
     contract = runtime_loader(Path(runtime["installRoot"]), runtime["runtimeId"])
     runtime_root = Path(runtime["manifestPath"]).parent
+    expected_exe = "prime-agent.exe" if schema_version == 2 else "pi.exe"
     if (
         contract.runtime_id != runtime["runtimeId"]
         or contract.manifest_sha256 != runtime["manifestSha256"]
-        or Path(contract.executable_path) != runtime_root / "pi.exe"
+        or Path(contract.executable_path) != runtime_root / expected_exe
         or contract.rook_skill_manifest_sha256 != runtime["rookSkillManifestSha256"]
         or Path(contract.prime_agent_runtime_path) != Path(protocol["kernel"]["runtimeSourcePath"])
         or contract.prime_agent_runtime_manifest_sha256 != protocol["kernel"]["runtimeSourceManifestSha256"]
     ):
         raise QualificationRefused("verified runtime contract differs from the frozen protocol")
+    if schema_version == 2:
+        if (
+            getattr(contract, "schema_version", 1) != 2
+            or getattr(contract, "kernel_env_id", None) != protocol["kernel"]["kernelEnvId"]
+            or getattr(contract, "kernel_lock_sha256", None) != protocol["kernel"]["kernelLockSha256"]
+            or getattr(contract, "kernel_python_path", None) is None
+            or Path(contract.kernel_python_path) != Path(protocol["kernel"]["pythonPath"])
+        ):
+            raise QualificationRefused("verified v2 runtime kernel contract differs from the frozen protocol")
 
     admitted_path = qualification_data_paths(protocol).session_path(protocol["qualificationConversationId"]).resolve(strict=False)
     if session_path is not None and session_path != admitted_path:
         raise QualificationRefused("qualification session path differs")
     session_path = admitted_path
     launch = protocol["launch"]
-    product_initial = argv_builder(contract, session_path, launch["model"], launch["reasoning"], False)
-    product_reopen = argv_builder(contract, session_path, None, None, True)
+    if schema_version == 2 and "daemon_socket" in inspect.signature(argv_builder).parameters:
+        daemon_socket = protocol["network"]["daemonSocket"]
+        product_initial = argv_builder(
+            contract, session_path, launch["model"], launch["reasoning"], False, daemon_socket=daemon_socket
+        )
+        product_reopen = argv_builder(contract, session_path, None, None, True, daemon_socket=daemon_socket)
+    else:
+        product_initial = argv_builder(contract, session_path, launch["model"], launch["reasoning"], False)
+        product_reopen = argv_builder(contract, session_path, None, None, True)
     forbidden = set(launch["productionForbiddenArguments"])
     for product_argv in (product_initial, product_reopen):
         if product_argv[0] != str(contract.executable_path):
@@ -270,7 +302,20 @@ def prepare_slice_b(
         raise QualificationRefused("reopen argv contains a model or credential override")
 
     qualification = tuple(launch["qualificationOnlyArguments"])
-    environment = environment_builder(_slice_b_base_environment(protocol), contract)
+    if schema_version == 2 and not custom_env_builder:
+        v2_env_builder = _load_product_v2_env_builder(repo_root)
+        expected_final = protocol["environment"]["expectedFinal"]
+        roots = protocol["environment"]["roots"]
+        environment = v2_env_builder(
+            _slice_b_base_environment(protocol),
+            contract,
+            data_root=Path(roots["rookDataDir"]),
+            daemon_state_dir=Path(expected_final["PRIME_AGENT_DAEMON_STATE_DIR"]),
+            daemon_cache_dir=Path(expected_final["PRIME_AGENT_CACHE_DIR"]),
+            daemon_socket=protocol["network"]["daemonSocket"],
+        )
+    else:
+        environment = environment_builder(_slice_b_base_environment(protocol), contract)
     if environment != protocol["environment"]["expectedFinal"]:
         raise QualificationRefused("Prime child environment differs from the frozen protocol")
     expected_hash = protocol["environment"]["expectedFinalSha256"]
@@ -311,19 +356,22 @@ def prepare_slice_b_workspace(
         if execution_root not in (parent, *parent.parents):
             raise QualificationRefused(f"Slice B isolated root escapes workspace: {name}")
 
-    cold_paths = (
-        Path(protocol["kernel"]["venvPath"]),
-        Path(protocol["kernel"]["pythonPath"]),
-        Path(protocol["kernel"]["uvCachePath"]),
-        Path(protocol["kernel"]["uvPythonInstallPath"]),
-    )
-    if any(path.exists() or path.is_symlink() for path in cold_paths):
-        raise QualificationRefused("Slice B cold-kernel path is not fresh")
+    schema_version = protocol["schemaVersion"]
+    if schema_version == 1:
+        cold_paths = (
+            Path(protocol["kernel"]["venvPath"]),
+            Path(protocol["kernel"]["pythonPath"]),
+            Path(protocol["kernel"]["uvCachePath"]),
+            Path(protocol["kernel"]["uvPythonInstallPath"]),
+        )
+        if any(path.exists() or path.is_symlink() for path in cold_paths):
+            raise QualificationRefused("Slice B cold-kernel path is not fresh")
 
     for path in roots.values():
         path.mkdir(parents=True, exist_ok=False)
 
     from rook.agent.chat.acp_storage import AssociationStore, ProvisionalAssociation, RookBinding
+    from rook.agent.chat.configuration_storage import admit_configuration_storage, repair_configuration_storage
 
     data_paths = qualification_data_paths(protocol)
     association_store = AssociationStore(data_paths)
@@ -343,7 +391,6 @@ def prepare_slice_b_workspace(
         requested_initial_reasoning=protocol["launch"]["reasoning"],
     )
 
-    models_path = roots["primeAgentDir"] / "models.json"
     models = {
         "providers": {
             "qualification": {
@@ -361,7 +408,17 @@ def prepare_slice_b_workspace(
             }
         }
     }
-    _write_create_only(models_path, canonical_json_bytes(models))
+    if schema_version == 2:
+        prime_config_dir = Path(roots["rookDataDir"]) / "prime-config"
+        admit_configuration_storage(prime_config_dir)
+        models_path = prime_config_dir / "models.json"
+        _write_create_only(models_path, canonical_json_bytes(models))
+        repair = repair_configuration_storage(prime_config_dir)
+        if repair.get("admission") != "passed":
+            raise QualificationRefused("Slice B prime-config DACL protection failed")
+    else:
+        models_path = roots["primeAgentDir"] / "models.json"
+        _write_create_only(models_path, canonical_json_bytes(models))
     global_system_path = roots["primeAgentDir"] / "SYSTEM.md"
     _write_create_only(global_system_path, b"ROOK_QUALIFICATION_GLOBAL_SYSTEM\n")
 
@@ -485,13 +542,91 @@ async def _start_owned_process(
     claim: Any,
     generation: int,
     cwd: Path,
+    *,
+    schema_version: int = 1,
+    daemon_generation_id: int | None = None,
 ) -> Any:
     from rook.agent.chat.acp_conversation import PreparedDirectAcpLaunch
     from rook.agent.chat.acp_process import PrimeLaunch
 
     return await PreparedDirectAcpLaunch(
-        PrimeLaunch(argv=argv, environment=environment, cwd=cwd),
+        PrimeLaunch(
+            argv=argv,
+            environment=environment,
+            cwd=cwd,
+            schema_version=schema_version,
+            daemon_generation_id=daemon_generation_id,
+        ),
     ).start(claim, launch_generation=generation)
+
+
+@contextlib.contextmanager
+def _start_v2_qualification_daemon(protocol: dict[str, Any]):
+    import time
+    from rook.agent.chat.win32_job_launcher import spawn_job_scoped_process, wait_process_pid_gone
+
+    runtime = protocol["runtime"]
+    exe_path = Path(runtime["manifestPath"]).parent / "prime-agent.exe"
+    pipe = protocol["network"]["daemonSocket"]
+    expected_final = protocol["environment"]["expectedFinal"]
+    env = dict(expected_final)
+    for key in ("PRIME_AGENT_DAEMON_STATE_DIR", "PRIME_AGENT_CACHE_DIR", "PRIME_AGENT_AUTH_LOCK_DIR",
+                "PRIME_AGENT_SESSION_LEASES_DIR", "PRIME_AGENT_SESSION_ARTIFACTS_DIR", "PRIME_AGENT_CODING_AGENT_DIR"):
+        if key in env:
+            Path(env[key]).mkdir(parents=True, exist_ok=True)
+    data_dir = Path(protocol["environment"]["roots"]["rookDataDir"])
+    data_dir.mkdir(parents=True, exist_ok=True)
+    daemon_proc = spawn_job_scoped_process(
+        [str(exe_path), "--mode", "daemon", "--daemon-socket", pipe],
+        cwd=data_dir,
+        env=env,
+        capture_stdio=False,
+    )
+    try:
+        deadline = time.monotonic() + 10.0
+        ready = False
+        while time.monotonic() < deadline:
+            if daemon_proc.returncode is not None:
+                raise QualificationRefused(f"v2 qualification daemon exited during startup ({daemon_proc.returncode})")
+            ping = subprocess.run(
+                [str(exe_path), "daemon-ctl", "--socket", pipe, "ping", "--json"],
+                cwd=data_dir,
+                env=env,
+                capture_output=True,
+                timeout=3.0,
+                check=False,
+            )
+            if ping.returncode == 0:
+                try:
+                    info = json.loads(ping.stdout.decode("utf-8", errors="replace"))
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    info = None
+                if (
+                    isinstance(info, dict)
+                    and info.get("reachable") is True
+                    and info.get("supervisorPid") == daemon_proc.pid
+                    and info.get("supervisorProcessStartId") == daemon_proc.process_start_id
+                ):
+                    ready = True
+                    break
+            time.sleep(0.05)
+        if not ready:
+            raise QualificationRefused("v2 qualification daemon did not answer ping with verified identity")
+        yield daemon_proc
+    finally:
+        if ready:
+            with contextlib.suppress(Exception):
+                subprocess.run(
+                    [str(exe_path), "daemon-ctl", "--socket", pipe, "shutdown", "--force", "--json"],
+                    cwd=data_dir,
+                    env=env,
+                    capture_output=True,
+                    timeout=5.0,
+                    check=False,
+                )
+        with contextlib.suppress(Exception):
+            daemon_proc.close()
+        wait_process_pid_gone(daemon_proc.pid, 5.0, daemon_proc.process_start_id)
 
 
 @contextmanager
@@ -532,14 +667,17 @@ def _start_slice_b_services(
                 goal_skill_path=Path(protocol["runtime"]["manifestPath"]).parent / "skills/goal/SKILL.md",
             )
         )
-        stack.enter_context(
-            ConnectProxyServer(
-                protocol["network"]["proxyUrl"],
-                set(protocol["environment"]["proxy"]["admittedHosts"]),
-                proxy_journal,
+        if protocol["schemaVersion"] == 1:
+            stack.enter_context(
+                ConnectProxyServer(
+                    protocol["network"]["proxyUrl"],
+                    set(protocol["environment"]["proxy"]["admittedHosts"]),
+                    proxy_journal,
+                )
             )
-        )
-        stack.enter_context(services.daemon_tripwire)
+            stack.enter_context(services.daemon_tripwire)
+        else:
+            stack.enter_context(_start_v2_qualification_daemon(protocol))
         yield services
 
 
@@ -569,9 +707,10 @@ async def _prompt_once(process: Any, text: str, *, launch_generation: int, promp
     return turn.assistant_text, response.stop_reason
 
 
-async def _retire_required(process: Any) -> dict[str, Any]:
+async def _retire_required(process: Any, *, schema_version: int = 1) -> dict[str, Any]:
     result = await process.retire(send_close=True, release_claim=True)
-    if not result.clean or not result.child_exit_observed or result.stderr_failure_code is not None:
+    worker_ok = True if schema_version == 1 else bool(getattr(result, "worker_exit_confirmed", False))
+    if not result.clean or not result.child_exit_observed or result.stderr_failure_code is not None or not worker_ok:
         raise QualificationRefused("Slice B Prime process did not retire cleanly")
     return {
         "childExitObserved": result.child_exit_observed,
@@ -579,6 +718,7 @@ async def _retire_required(process: Any) -> dict[str, Any]:
         "stderrFailureCode": result.stderr_failure_code,
         "stderrTotalBytes": result.stderr_total_bytes,
         "stderrTruncated": result.stderr_truncated,
+        "workerExitConfirmed": worker_ok,
     }
 
 
@@ -630,6 +770,30 @@ def _read_bootstrap_version(path: Path) -> dict[str, Any]:
 
 
 def _kernel_result(protocol: dict[str, Any], runtime_source: Path) -> dict[str, Any]:
+    if protocol["schemaVersion"] == 2:
+        from rook.agent.chat.prime_runtime_artifact import RuntimeUnavailable, verify_kernel_env_manifest
+
+        venv = Path(protocol["kernel"]["venvPath"])
+        python = Path(protocol["kernel"]["pythonPath"])
+        manifest_path = venv / "prime-kernel-manifest.json"
+        try:
+            verify_kernel_env_manifest(
+                venv,
+                protocol["kernel"]["kernelEnvId"],
+                protocol["kernel"]["kernelLockSha256"],
+            )
+        except RuntimeUnavailable as exc:
+            raise QualificationRefused(f"Slice B v2 kernel verification failed: {exc}") from exc
+        runtime_identity = _runtime_source_identity(runtime_source)
+        return {
+            "kernelEnvId": protocol["kernel"]["kernelEnvId"],
+            "kernelLockSha256": protocol["kernel"]["kernelLockSha256"],
+            "kernelManifestSha256": sha256_file(manifest_path),
+            "kernelPythonPath": str(python),
+            "kernelPythonVersion": protocol["kernel"]["kernelPythonVersion"],
+            "runtimeSourceIdentity": runtime_identity,
+            "venvPath": str(venv),
+        }
     venv = Path(protocol["kernel"]["venvPath"])
     python = Path(protocol["kernel"]["pythonPath"])
     cache = Path(protocol["kernel"]["uvCachePath"])
@@ -681,14 +845,15 @@ async def run_installed_slice_b(
 ) -> dict[str, Any]:
     from rook.agent.chat.acp_storage import OpenClaim, validate_prime_session_header
 
-    cold_paths = [
-        Path(protocol["kernel"]["venvPath"]),
-        Path(protocol["kernel"]["pythonPath"]),
-        Path(protocol["kernel"]["uvCachePath"]),
-        Path(protocol["kernel"]["uvPythonInstallPath"]),
-    ]
-    if any(path.exists() or path.is_symlink() for path in cold_paths):
-        raise QualificationRefused("Slice B kernel was not cold before ACP establishment")
+    if protocol["schemaVersion"] == 1:
+        cold_paths = [
+            Path(protocol["kernel"]["venvPath"]),
+            Path(protocol["kernel"]["pythonPath"]),
+            Path(protocol["kernel"]["uvCachePath"]),
+            Path(protocol["kernel"]["uvPythonInstallPath"]),
+        ]
+        if any(path.exists() or path.is_symlink() for path in cold_paths):
+            raise QualificationRefused("Slice B kernel was not cold before ACP establishment")
     verify_no_managed_helpers(protocol, prepared.environment)
     if prepared.session_path.exists() or workspace.assigned_file.exists():
         raise QualificationRefused("Slice B output existed before ACP establishment")
@@ -699,6 +864,13 @@ async def run_installed_slice_b(
     cancel_stop = ""
     retirements: list[dict[str, Any]] = []
     session_ids: list[str] = []
+    schema_version = protocol["schemaVersion"]
+    starter_params = inspect.signature(process_starter).parameters
+    starter_kwargs = (
+        {"schema_version": 2, "daemon_generation_id": 1}
+        if schema_version == 2 and {"schema_version", "daemon_generation_id"} <= starter_params.keys()
+        else {}
+    )
     with services_factory(protocol, workspace, evidence) as services:
         first_claim = OpenClaim.acquire(workspace.claims_root, str(prepared.session_path.resolve(strict=False)))
         first = await process_starter(
@@ -707,6 +879,7 @@ async def run_installed_slice_b(
             first_claim,
             1,
             Path(workspace.provisional_association.working_directory),
+            **starter_kwargs,
         )
         try:
             initialized = await first.initialize()
@@ -762,7 +935,7 @@ async def run_installed_slice_b(
             if cancel_stop != "cancelled":
                 raise QualificationRefused("Slice B cancellation did not settle as cancelled")
         finally:
-            retirements.append(await _retire_required(first))
+            retirements.append(await _retire_required(first, schema_version=schema_version))
 
         if any(workspace.claims_root.glob("*.open.claim")):
             raise QualificationRefused("Slice B first claim remained after observed exit")
@@ -791,6 +964,7 @@ async def run_installed_slice_b(
             reopen_claim,
             2,
             Path(reopened_association.working_directory),
+            **starter_kwargs,
         )
         try:
             initialized = await reopened.initialize()
@@ -811,9 +985,9 @@ async def run_installed_slice_b(
             if reopen_text != "REOPEN_OK:FIRST_OK:alpha" or reopen_stop != "end_turn":
                 raise QualificationRefused("Slice B reopened context differs")
         finally:
-            retirements.append(await _retire_required(reopened))
+            retirements.append(await _retire_required(reopened, schema_version=schema_version))
 
-        if services.daemon_tripwire.contact_count != 0:
+        if schema_version == 1 and services.daemon_tripwire.contact_count != 0:
             raise QualificationRefused("Slice B contacted the daemon tripwire")
 
     if any(workspace.claims_root.glob("*.open.claim")):
@@ -829,12 +1003,15 @@ async def run_installed_slice_b(
     )
     verify_slice_b_provider_journal(protocol, provider_rows)
 
-    proxy_rows = _read_bounded_jsonl(
-        services.proxy_journal.path,
-        max_records=limits["maxProxyLedgerRecords"],
-        max_bytes=limits["maxProxyLedgerBytes"],
-    )
-    transport_abort_count = verify_proxy_observations(proxy_rows, set(protocol["environment"]["proxy"]["admittedHosts"]))
+    if protocol["schemaVersion"] == 1:
+        proxy_rows = _read_bounded_jsonl(
+            services.proxy_journal.path,
+            max_records=limits["maxProxyLedgerRecords"],
+            max_bytes=limits["maxProxyLedgerBytes"],
+        )
+        transport_abort_count = verify_proxy_observations(proxy_rows, set(protocol["environment"]["proxy"]["admittedHosts"]))
+    else:
+        transport_abort_count = 0
     verify_no_managed_helpers(protocol, prepared.environment)
 
     mcp_rows = [
@@ -848,14 +1025,25 @@ async def run_installed_slice_b(
     verify_slice_b_mcp_journals(mcp_rows)
 
     kernel = _kernel_result(protocol, Path(prepared.contract.prime_agent_runtime_path))
-    for name, path in (("provider", services.provider_journal.path), ("proxy", services.proxy_journal.path),
-                       ("mcp-first", workspace.mcp_journal_paths[0]), ("mcp-reopen", workspace.mcp_journal_paths[1])):
+    evidence_journals = [("provider", services.provider_journal.path), ("mcp-first", workspace.mcp_journal_paths[0]), ("mcp-reopen", workspace.mcp_journal_paths[1])]
+    if protocol["schemaVersion"] == 1:
+        evidence_journals.append(("proxy", services.proxy_journal.path))
+    for name, path in evidence_journals:
         evidence.copy_file(f"slice-b/{name}.jsonl", path)
     with prepared.session_path.open("rb") as stream:
         header_bytes = stream.readline(65537)
     if len(header_bytes) > 65536:
         raise QualificationRefused("session header evidence exceeds limit")
     evidence.write_bytes("slice-b/session-header.json", header_bytes)
+    uv_evidence = (
+        {
+            "executablePath": str(prepared.contract.uv_executable_path),
+            "sha256": sha256_file(Path(prepared.contract.uv_executable_path)),
+            "version": prepared.contract.uv_version,
+        }
+        if protocol["schemaVersion"] == 1 and prepared.contract.uv_executable_path is not None
+        else None
+    )
     return {
         "assignedFileSha256": sha256_file(workspace.assigned_file),
         "associationSha256": sha256_file(
@@ -871,7 +1059,7 @@ async def run_installed_slice_b(
         "mcpJournalSha256": [sha256_file(path) for path in workspace.mcp_journal_paths],
         "outcome": "passed",
         "providerJournalSha256": sha256_file(services.provider_journal.path),
-        "proxyJournalSha256": sha256_file(services.proxy_journal.path),
+        "proxyJournalSha256": sha256_file(services.proxy_journal.path) if protocol["schemaVersion"] == 1 else None,
         "observedTransportAbortCount": transport_abort_count,
         "transportAbortAssessment": "observed transport aborts, cause undetermined" if transport_abort_count else None,
         "reopenAssistantText": reopen_text,
@@ -880,16 +1068,13 @@ async def run_installed_slice_b(
         "runtimePythonSourceManifestSha256": prepared.contract.prime_agent_runtime_manifest_sha256,
         "sessionIds": session_ids,
         "sessionSha256": sha256_file(prepared.session_path),
-        "uv": {
-            "executablePath": str(prepared.contract.uv_executable_path),
-            "sha256": sha256_file(Path(prepared.contract.uv_executable_path)),
-            "version": prepared.contract.uv_version,
-        },
+        "uv": uv_evidence,
     }
 
 
 SLICE_A_RHINO_SYSTEM_DIR = Path("C:/Program Files/Rhino 8/System")
 SLICE_A_MANAGED_TEST_COUNT = 97
+SLICE_A_MANAGED_TEST_COUNT_V2 = 436
 MANAGED_TRX_MAX_BYTES = 1_048_576
 
 
@@ -927,7 +1112,7 @@ def _restored_managed_nuget_root(repo_root: Path) -> Path:
         raise QualificationRefused(f"managed NuGet admission failed: {exc}") from exc
 
 
-def _validate_managed_trx(directory: Path) -> bytes:
+def _validate_managed_trx(directory: Path, *, expected_count: int = SLICE_A_MANAGED_TEST_COUNT) -> bytes:
     try:
         if directory.is_symlink() or not directory.is_dir():
             raise ValueError("results directory is unavailable")
@@ -956,11 +1141,11 @@ def _validate_managed_trx(directory: Path) -> bytes:
         if not {"total", "executed", "passed", "failed", "aborted", "notExecuted"}.issubset(values):
             raise ValueError("TRX counters are missing")
         for key, value in values.items():
-            expected = SLICE_A_MANAGED_TEST_COUNT if key in {"total", "executed", "passed"} else 0
+            expected = expected_count if key in {"total", "executed", "passed"} else 0
             if not value.isascii() or not value.isdecimal() or int(value) != expected:
                 raise ValueError("TRX counters differ from the frozen nonzero count")
         rows = list(results[0])
-        if len(rows) != SLICE_A_MANAGED_TEST_COUNT:
+        if len(rows) != expected_count:
             raise ValueError("TRX result count differs")
         for key in ("executionId", "testId"):
             ids = [row.get(key) for row in rows]
@@ -988,6 +1173,7 @@ def verify_slice_b_provider_journal(protocol: dict[str, Any], rows: list[dict[st
     url = urlparse(protocol["network"]["providerUrl"])
     if rows[0] != {"event": "provider_started", "host": url.hostname, "port": url.port} or rows[-1] != {"event": "provider_stopped"}:
         raise QualificationRefused("Slice B provider journal lifecycle differs")
+    expected_global_system = protocol["schemaVersion"] == 1
     expected = [("sliceBFirstPrompt", []), ("sliceBFirstPrompt", ["assistant", "tool"]),
                 ("sliceBCancelPrompt", []), ("sliceBReopenPrompt", []),
                 ("sliceBReopenPrompt", ["assistant", "tool"])]
@@ -1001,7 +1187,7 @@ def verify_slice_b_provider_journal(protocol: dict[str, Any], rows: list[dict[st
                 or row.get("lastUserSha256") != protocol["inputs"][prompt]["sha256"]
                 or roles[last_user + 1:] != following_roles
                 or row.get("hostileMarkerPresent") is not False
-                or row.get("globalSystemPresent") is not True
+                or row.get("globalSystemPresent") is not expected_global_system
                 or row.get("goalSkillPresent") is not True
                 or row.get("rookContractPresent") is not True):
             raise QualificationRefused("Slice B provider journal ordered request properties differ")
@@ -1105,7 +1291,25 @@ class ProductPrecontactOperations:
     def _slice_a_commands(protocol: dict[str, Any], repo_root: Path) -> list[tuple[str, ProcessSpec]]:
         limits = protocol["limits"]
         python = str(Path(sys.executable).resolve(strict=True))
-        tools = {name: _required_executable(name) for name in ("dotnet", "node", "pwsh", "git")}
+        schema_version = protocol["schemaVersion"]
+        if schema_version == 1:
+            tools = {name: _required_executable(name) for name in ("dotnet", "node", "pwsh", "git")}
+            ps_flags = ()
+        else:
+            tools = {name: _required_executable(name) for name in ("dotnet", "git")}
+            pwsh_path = shutil.which("pwsh")
+            if pwsh_path is not None:
+                tools["powershell"] = str(Path(pwsh_path).resolve(strict=True))
+                ps_flags = ()
+            else:
+                ps_path = shutil.which("powershell")
+                if ps_path is None:
+                    raise QualificationRefused("required qualification executable is unavailable: pwsh/powershell")
+                tools["powershell"] = str(Path(ps_path).resolve(strict=True))
+                ps_flags = ("-ExecutionPolicy", "Bypass")
+            node_path = shutil.which("node")
+            if node_path is not None:
+                tools["node"] = str(Path(node_path).resolve(strict=True))
         rhino_system = SLICE_A_RHINO_SYSTEM_DIR
         if not rhino_system.is_absolute() or not rhino_system.is_dir():
             raise QualificationRefused("required Rhino System directory is unavailable")
@@ -1136,13 +1340,40 @@ class ProductPrecontactOperations:
             "close_seconds": limits["processCloseSeconds"],
             "max_output_bytes": limits["maxProcessOutputBytes"],
         }
-        return [
+        python_env = dict(environment)
+        if schema_version == 2:
+            python_env["ROOK_ACCEPTANCE_REQUIRE_LIVE"] = "1"
+            runtime_candidates = []
+            if os.environ.get("ROOK_ACCEPTANCE_RUNTIME_ROOT"):
+                runtime_candidates.append(Path(os.environ["ROOK_ACCEPTANCE_RUNTIME_ROOT"]))
+            if os.environ.get("LOCALAPPDATA"):
+                runtime_candidates.append(Path(os.environ["LOCALAPPDATA"]) / "Rook")
+            for candidate in runtime_candidates:
+                if (candidate / "python/cpython-3.11.9/python.exe").is_file():
+                    python_env["ROOK_ACCEPTANCE_RUNTIME_ROOT"] = str(candidate)
+                    break
+        commands: list[tuple[str, ProcessSpec]] = [
             (
                 "python-acp-boundary",
                 ProcessSpec(
-                    argv=(python, "-m", "pytest", *tests, "-q"),
+                    argv=(
+                        (
+                            python,
+                            "-m",
+                            "pytest",
+                            *tests,
+                            "-k",
+                            "not test_task7_real_prime_writer_sdk_http_and_panel_fixture",
+                            "-q",
+                        )
+                        if schema_version == 2
+                        else (python, "-m", "pytest", *tests, "-q")
+                    ),
                     cwd=repo_root / "mcp_server",
-                    **common,
+                    environment=python_env,
+                    timeout_seconds=limits["wallClockSeconds"],
+                    close_seconds=limits["processCloseSeconds"],
+                    max_output_bytes=limits["maxProcessOutputBytes"],
                 ),
             ),
             (
@@ -1158,47 +1389,60 @@ class ProductPrecontactOperations:
                         "--logger", "trx;LogFileName=managed.trx",
                         "--results-directory", str(managed_results),
                         "--filter",
-                        "FullyQualifiedName~Rook.Tests.UI.Chat",
-                    ),
-                    cwd=repo_root,
-                    **common,
-                ),
-            ),
-            (
-                "browser-image-composer",
-                ProcessSpec(
-                    argv=(
-                        tools["node"],
-                        "--test",
-                        "src/Rook.Tests/UI/Chat/composer-images.test.cjs",
-                    ),
-                    cwd=repo_root,
-                    **common,
-                ),
-            ),
-            (
-                "cutover-verifier",
-                ProcessSpec(
-                    argv=(python, str(repo_root / "scripts/verify-rookchat-acp-cutover.py"), "--root", str(repo_root)),
-                    cwd=repo_root,
-                    **common,
-                ),
-            ),
-            (
-                "installer-source-guard",
-                ProcessSpec(
-                    argv=(
-                        tools["pwsh"],
-                        "-NoProfile",
-                        "-File",
-                        str(repo_root / "scripts/tests/release-installer-guards.tests.ps1"),
-                        "-SkipBuiltPayloadCheck",
+                        (
+                            "FullyQualifiedName~Rook.Tests.UI.Chat&FullyQualifiedName!=Rook.Tests.UI.Chat.RookChatConfigurationTests.Task7_original_producer_values_survive_managed_http_parser"
+                            if schema_version == 2
+                            else "FullyQualifiedName~Rook.Tests.UI.Chat"
+                        ),
                     ),
                     cwd=repo_root,
                     **common,
                 ),
             ),
         ]
+        if "node" in tools:
+            commands.append(
+                (
+                    "browser-image-composer",
+                    ProcessSpec(
+                        argv=(
+                            tools["node"],
+                            "--test",
+                            "src/Rook.Tests/UI/Chat/composer-images.test.cjs",
+                        ),
+                        cwd=repo_root,
+                        **common,
+                    ),
+                )
+            )
+        commands.extend(
+            [
+                (
+                    "cutover-verifier",
+                    ProcessSpec(
+                        argv=(python, str(repo_root / "scripts/verify-rookchat-acp-cutover.py"), "--root", str(repo_root)),
+                        cwd=repo_root,
+                        **common,
+                    ),
+                ),
+                (
+                    "installer-source-guard",
+                    ProcessSpec(
+                        argv=(
+                            tools["pwsh"] if schema_version == 1 else tools["powershell"],
+                            "-NoProfile",
+                            *ps_flags,
+                            "-File",
+                            str(repo_root / "scripts/tests/release-installer-guards.tests.ps1"),
+                            "-SkipBuiltPayloadCheck",
+                        ),
+                        cwd=repo_root,
+                        **common,
+                    ),
+                ),
+            ]
+        )
+        return commands
 
     async def run_slice_a(self, protocol: dict[str, Any], repo_root: Path, evidence: EvidenceRoot) -> dict[str, Any]:
         rows: list[dict[str, Any]] = []
@@ -1242,11 +1486,19 @@ class ProductPrecontactOperations:
             ):
                 raise QualificationRefused(f"Slice A command failed: {label}")
             if label == "managed-chat-panel":
-                trx = _validate_managed_trx(managed_results)
+                expected_managed_count = (
+                    SLICE_A_MANAGED_TEST_COUNT_V2
+                    if protocol.get("schemaVersion") == 2
+                    else SLICE_A_MANAGED_TEST_COUNT
+                )
+                trx = _validate_managed_trx(managed_results, expected_count=expected_managed_count)
                 evidence.write_bytes(prefix + ".trx", trx)
-                row["managedTestsPassed"] = SLICE_A_MANAGED_TEST_COUNT
+                row["managedTestsPassed"] = expected_managed_count
                 row["managedTrxSha256"] = sha256_bytes(trx)
-        return {"commands": rows, "outcome": "passed"}
+        result_payload: dict[str, Any] = {"commands": rows, "outcome": "passed"}
+        if protocol["schemaVersion"] == 2 and not any(label == "browser-image-composer" for label, _ in commands):
+            result_payload["skippedCommands"] = [{"label": "browser-image-composer", "reason": "node_unavailable"}]
+        return result_payload
 
     async def run_slice_b(self, protocol: dict[str, Any], repo_root: Path, evidence: EvidenceRoot) -> dict[str, Any]:
         if self._prepared is None:

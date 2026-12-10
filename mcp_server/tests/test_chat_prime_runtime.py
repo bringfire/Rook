@@ -331,14 +331,12 @@ assert callable(goal.get)
     assert child["PYTHONDONTWRITEBYTECODE"] == "1"
     assert not any(k.upper() == "PYTHONPYCACHEPREFIX" for k in child)
 
-    # Control: the same ordinary import without the owned policy writes pyc,
+    # Control: the same ordinary import without the owned policy writes pyc inside root,
     # and the verifier must continue to reject that extra executable file.
     uncontrolled = {k: v for k, v in child.items() if k.upper() != "PYTHONDONTWRITEBYTECODE"}
-    # Contain even standard-library caches within this disposable tree.
-    uncontrolled["PYTHONPYCACHEPREFIX"] = str(root / "control-cache")
     imported = subprocess.run(command, cwd=tmp_path, env=uncontrolled, capture_output=True, text=True, timeout=10, shell=False)
     assert imported.returncode == 0, imported.stderr
-    assert any("/skills/goal/src/goal/" in p.as_posix() for p in (root / "control-cache").rglob("*.pyc"))
+    assert any("/skills/goal/src/goal/__pycache__/" in p.as_posix() for p in root.rglob("*.pyc"))
     with pytest.raises(RuntimeUnavailable, match="manifest file set"):
         load_and_verify_runtime(prime, runtime_id)
 

@@ -42,6 +42,7 @@ class RuntimeLayout:
     runtime_manifest: Path
     install_state: Path
     prime_kernel_lock: Path | None = None
+    prime_kernel_wheelhouse: Path | None = None
     prime_kernel_venvs_root: Path | None = None
 
     @classmethod
@@ -66,6 +67,7 @@ class RuntimeLayout:
             runtime_manifest=app_dir / "python-runtime-manifest.json",
             install_state=data_dir / "install-state.json",
             prime_kernel_lock=app_dir / "requirements-prime-kernel-lock.txt",
+            prime_kernel_wheelhouse=app_dir / "kernel-wheelhouse",
             prime_kernel_venvs_root=app_dir / "prime" / "kernel-venvs",
         )
 

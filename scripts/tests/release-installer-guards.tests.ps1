@@ -192,14 +192,17 @@ function Test-InstallerPackagesBundledPythonRuntime {
 
     Assert-Contains -Text $content -Expected '#define PythonRuntimeDir RepoRoot + "\installer\runtime\python\cpython-3.11.9"' -Message 'Installer must define staged private Python runtime directory.'
     Assert-Contains -Text $content -Expected '#define PythonWheelhouseDir RepoRoot + "\installer\runtime\python-wheelhouse"' -Message 'Installer must define staged wheelhouse directory.'
+    Assert-Contains -Text $content -Expected '#define PrimeKernelWheelhouseDir RepoRoot + "\installer\runtime\prime\staging\v0.10.8-kernel-wheelhouse"' -Message 'Installer must define staged Prime kernel wheelhouse directory.'
     Assert-Contains -Text $content -Expected 'Source: "{#PythonRuntimeDir}\*"; DestDir: "{localappdata}\Rook\python\cpython-3.11.9"' -Message 'Installer must package private Python runtime.'
     Assert-Contains -Text $content -Expected 'Source: "{#PythonWheelhouseDir}\*"; DestDir: "{app}\python-wheelhouse"' -Message 'Installer must package offline wheelhouse.'
+    Assert-Contains -Text $content -Expected 'Source: "{#PrimeKernelWheelhouseDir}\*"; DestDir: "{app}\kernel-wheelhouse"' -Message 'Installer must package offline Prime kernel wheelhouse.'
     Assert-Contains -Text $content -Expected 'requirements-bootstrap-lock.txt' -Message 'Installer must package bootstrap lockfile.'
     Assert-Contains -Text $content -Expected 'requirements-installer-tools-lock.txt' -Message 'Installer must package installer tools lockfile.'
     # Only already-compressed payloads are stored; raw executables stay lzma2-compressed (#595).
     $sourceLines = @($content -split "`r?`n" | Where-Object { $_ -match '^\s*Source:' })
     $stored = @($sourceLines | Where-Object { $_ -match '\bnocompression\b' })
-    Assert-True ($stored.Count -eq 1 -and $stored[0] -match '\{#PythonWheelhouseDir\}') 'Only the wheelhouse may be marked nocompression.'
+    $nonWheelhouseStored = @($stored | Where-Object { $_ -notmatch '\{#PythonWheelhouseDir\}|\{#PrimeKernelWheelhouseDir\}' })
+    Assert-True ($stored.Count -eq 2 -and $nonWheelhouseStored.Count -eq 0) 'Only the wheelhouses may be marked nocompression.'
     foreach ($compressed in @('{#PrimeRuntimePayload}', '{#FfmpegDir}\ffmpeg.exe', '{#PythonRuntimeDir}')) {
         $line = @($sourceLines | Where-Object { $_.Contains($compressed) })
         Assert-True ($line.Count -ge 1 -and -not ($line -match '\bnocompression\b')) "$compressed must stay compressed (lzma2 saves ~73%)."
@@ -208,6 +211,7 @@ function Test-InstallerPackagesBundledPythonRuntime {
     Assert-Contains -Text $content -Expected 'Name: "{localappdata}\Rook\installer-cache"' -Message 'Uninstall must remove the finalizer installer cache.'
     Assert-Contains -Text $content -Expected 'requirements-rook-lock.txt' -Message 'Installer must package Rook lockfile.'
     Assert-Contains -Text $content -Expected 'requirements-chirp-lock.txt' -Message 'Installer must package Chirp lockfile.'
+    Assert-Contains -Text $content -Expected 'requirements-prime-kernel-lock.txt' -Message 'Installer must package Prime kernel lockfile.'
     Assert-Contains -Text $content -Expected 'python-runtime-manifest.json' -Message 'Installer must package Python runtime manifest.'
     Assert-Contains -Text $content -Expected 'python_runtime_install.py' -Message 'Installer must package runtime install helper.'
 }
@@ -858,6 +862,39 @@ function Test-InstallerExactRefreshesPythonWheelhouse {
     Assert-True -Condition ($copyLines[0] -ceq $copyLine) -Message 'Wheelhouse replacement must preserve the exact source, destination, components, and flags.'
 }
 
+function Test-InstallerExactRefreshesPrimeKernelWheelhouse {
+    $content = Get-Content -LiteralPath $InstallerScript -Raw
+    $installDeleteMatch = [regex]::Match(
+        $content,
+        '(?ms)^\[InstallDelete\]\s*(?<block>.*?)(?=^\[Files\])'
+    )
+    $filesMatch = [regex]::Match(
+        $content,
+        '(?ms)^\[Files\]\s*(?<block>.*?)(?=^\[|\z)'
+    )
+
+    Assert-True -Condition $installDeleteMatch.Success -Message '[InstallDelete] must precede [Files].'
+    Assert-True -Condition $filesMatch.Success -Message 'Installer must contain a [Files] section.'
+
+    $deleteLine = 'Type: filesandordirs; Name: "{app}\kernel-wheelhouse"; Components: mcp'
+    $copyLine = 'Source: "{#PrimeKernelWheelhouseDir}\*"; DestDir: "{app}\kernel-wheelhouse"; Components: mcp; Flags: ignoreversion nocompression'
+    $deleteLines = @(
+        $installDeleteMatch.Groups['block'].Value -split '\r?\n' |
+            Where-Object { $_ -match 'kernel-wheelhouse' } |
+            ForEach-Object { $_.Trim() }
+    )
+    $copyLines = @(
+        $filesMatch.Groups['block'].Value -split '\r?\n' |
+            Where-Object { $_ -match 'DestDir: "\{app\}\\kernel-wheelhouse"' } |
+            ForEach-Object { $_.Trim() }
+    )
+
+    Assert-True -Condition ($deleteLines.Count -eq 1) -Message "Expected exactly one kernel wheelhouse deletion; found $($deleteLines.Count)."
+    Assert-True -Condition ($deleteLines[0] -ceq $deleteLine) -Message 'Kernel wheelhouse deletion must use the exact owned directory, filesandordirs, and mcp component.'
+    Assert-True -Condition ($copyLines.Count -eq 1) -Message "Expected exactly one kernel wheelhouse replacement copy; found $($copyLines.Count)."
+    Assert-True -Condition ($copyLines[0] -ceq $copyLine) -Message 'Kernel wheelhouse replacement must preserve the exact source, destination, components, and flags.'
+}
+
 function Test-PrimeIncomingPromotionConsumers {
     $content = Get-Content -LiteralPath $InstallerScript -Raw
     $active = ($content -split '\r?\n' | Where-Object { $_ -notmatch '^\s*;' }) -join "`n"
@@ -881,6 +918,8 @@ function Test-PrimeIncomingPromotionConsumers {
     Assert-True ($verification.Count -eq 1) 'Release must invoke the shared verifier exactly once.'
     Assert-Contains $verification[0].Extent.Text '& $verificationPython -I -m rook.agent.chat.prime_runtime_artifact verify' 'Only sealed-wheel Python can admit the incoming runtime.'
     Assert-Contains $gate 'verify-rook-venv/Scripts/python.exe' 'Verifier interpreter must be the exact wheelhouse environment.'
+    Assert-Contains $gate 'kernelLockSha256' 'Release admission must verify the Prime kernel lock SHA-256.'
+    Assert-Contains $gate 'v0.10.8-kernel-wheelhouse' 'Release admission must verify every locked wheel inside the staged kernel wheelhouse.'
     foreach ($consumer in @($gate, (Get-Content -LiteralPath (Join-Path $RepoRoot 'scripts/deploy-local-testing.ps1') -Raw))) {
         foreach ($check in @('record["audit_site_packages"]', 'record["installer_tool"]["name"] == "uv"',
             'record["uv_install_offline_contract"] is True', 'record["uv_cache_removed_before_checks"] is True',
@@ -895,6 +934,21 @@ function Test-PrimeIncomingPromotionConsumers {
 
 Test-PrimeIncomingPromotionConsumers
 Test-InstallerPackagesBundledPythonRuntime
+function Test-StagedPrimeKernelWheelhouseMatchesLock {
+    $lockPath = Join-Path $RepoRoot 'installer\python-runtime\requirements-prime-kernel-lock.txt'
+    $wheelhouseDir = Join-Path $RepoRoot 'installer\runtime\prime\staging\v0.10.8-kernel-wheelhouse'
+    Assert-True -Condition (Test-Path -LiteralPath $lockPath -PathType Leaf) -Message "Missing Prime kernel lock: $lockPath"
+    Assert-True -Condition (Test-Path -LiteralPath $wheelhouseDir -PathType Container) -Message "Missing staged kernel wheelhouse: $wheelhouseDir"
+    $lockedDigests = [regex]::Matches((Get-Content -LiteralPath $lockPath -Raw), '--hash=sha256:([0-9a-fA-F]{64})') | ForEach-Object { $_.Groups[1].Value.ToUpperInvariant() }
+    Assert-True -Condition ($lockedDigests.Count -gt 0) -Message 'Prime kernel lock must declare SHA-256 wheel hashes.'
+    $stagedDigests = @{}
+    Get-ChildItem -LiteralPath $wheelhouseDir -Filter '*.whl' -File | ForEach-Object {
+        $stagedDigests[(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToUpperInvariant()] = $_.Name
+    }
+    foreach ($digest in $lockedDigests) {
+        Assert-True -Condition ($stagedDigests.ContainsKey($digest)) -Message "Staged kernel wheelhouse is missing locked digest $digest."
+    }
+}
 function Test-InstallerIncludesExternalVisionCatalogs {
     $text = Get-Content -LiteralPath (Join-Path $RepoRoot 'installer/RookSetup.iss') -Raw
     foreach ($runtime in @('8', '7', '48')) {
@@ -912,6 +966,7 @@ Test-InstallerPackagesMultiRuntimeCompanionPayloads
 Test-LegacyRuiInstallerMigrationIsExact
 if (-not $SkipBuiltPayloadCheck) {
     Test-BuiltCompanionPayloadsExist
+    Test-StagedPrimeKernelWheelhouseMatchesLock
 } else {
     Write-Host 'Skipping built companion payload presence checks (source-only preflight).'
 }
@@ -945,5 +1000,6 @@ Test-LegacyGitHubReleaseWorkflowIsDisabled
 Test-InstallerUsesRookProcessPreflight
 Test-InstallerDeletesStaleChildChatManifests
 Test-InstallerExactRefreshesPythonWheelhouse
+Test-InstallerExactRefreshesPrimeKernelWheelhouse
 
 Write-Host 'Release installer guard tests passed.'

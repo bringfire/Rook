@@ -34,9 +34,13 @@ scripts/lm9b_c_compiler_sufficiency_support.py text eol=lf
 mcp_server/src/rook/agent/model_profiles.py text eol=lf
 mcp_server/src/rook/__init__.py text eol=lf
 mcp_server/src/rook/agent/__init__.py text eol=lf
+mcp_server/src/rook/agent/chat/prime_daemon.py text eol=lf
+mcp_server/src/rook/agent/chat/win32_job_launcher.py text eol=lf
 mcp_server/src/rook/runtime_paths.py text eol=lf
 mcp_server/src/rook/gh_csharp_preflight.py text eol=lf
 mcp_server/src/rook/validation_kernel/*.py text eol=lf
+mcp_server/tests/test_chat_win32_job_and_daemon.py text eol=lf
+mcp_server/tests/test_rookchat_v2_acceptance.py text eol=lf
 scripts/build-prime-acp-runtime.sh text eol=lf
 scripts/tests/prime-wsl-build.tests.sh text eol=lf
 scripts/verify-installed-rookchat-acp.py text eol=lf
@@ -47,6 +51,11 @@ third_party/prime-agent/LICENSE text eol=lf
 installer/agent-assets/prime-skills/** text eol=lf
 # Prime kernel requirements lock hash is pinned into v2 runtime manifests (kernelLockSha256).
 installer/python-runtime/requirements-prime-kernel-lock.txt text eol=lf
+# Qualification modules, fixtures, and protocols are verified byte-for-byte against LF Git blobs.
+scripts/qualification/*.py text eol=lf
+scripts/qualification/fixtures/*.py text eol=lf
+scripts/qualification/fixtures/*.json text eol=lf
+scripts/qualification/protocols/*.json text eol=lf
 # Third-party licence texts ship byte-for-byte as published upstream (#598).
 third_party/occt/*.txt -text -whitespace
 src/RookNative/vendor/httplib/LICENSE -text -whitespace

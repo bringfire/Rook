@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import subprocess
 import sys
 import re
@@ -10,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from rook.agent.chat import prime_runtime_artifact as artifact
-from .test_prime_runtime_artifact import PAYLOAD, digest, materialize_v2, metadata, write_payload
+from .test_prime_runtime_artifact import PAYLOAD, digest, materialize, materialize_v2, metadata, write_payload
 
 
 REPO = Path(__file__).resolve().parents[2]
@@ -30,8 +31,7 @@ def test_real_post_install_main_promotes_with_installed_wheel_before_chat_public
     install = tmp_path / "app"
     install.mkdir()
     runtime = tmp_path / "runtime"
-    incoming = install / "prime/.incoming/attempt"
-    incoming.mkdir(parents=True)
+    incoming, _ = materialize(install / "prime/.incoming/attempt")
     python = runtime / "venv/Scripts/python.exe"
     events = []
     monkeypatch.setattr(module, "_configure_install_logging", lambda *a: None)
@@ -121,7 +121,10 @@ def _setup_v2_post_install_fixture(tmp_path: Path, monkeypatch):
     install = runtime_root / "app"
     install.mkdir(parents=True)
     lock_file = install / "requirements-prime-kernel-lock.txt"
-    lock_file.write_bytes(b"prime-agent-runtime==0.10.8\nmcp==2.2.0\n")
+    lock_file.write_bytes(
+        b"prime-agent-runtime==0.10.8 --hash=sha256:" + b"a" * 64 + b"\n"
+        b"mcp==2.3.0 --hash=sha256:" + b"b" * 64 + b"\n"
+    )
     lock_sha = digest(lock_file.read_bytes())
     kernel_env_id = "F" * 64
 
@@ -132,7 +135,11 @@ def _setup_v2_post_install_fixture(tmp_path: Path, monkeypatch):
     layout.private_python.parent.mkdir(parents=True, exist_ok=True)
     layout.private_python.write_bytes(b"python")
     layout.wheelhouse.mkdir(parents=True, exist_ok=True)
-    layout.bootstrap_lock.write_text("", encoding="utf-8")
+    (install / "kernel-wheelhouse").mkdir(parents=True, exist_ok=True)
+    layout.bootstrap_lock.write_text(
+        "pip==26.2.2 --hash=sha256:" + "c" * 64 + "\n",
+        encoding="utf-8",
+    )
     layout.installer_tools_lock.write_text("", encoding="utf-8")
     layout.runtime_manifest.write_bytes(b'{"version":"3.11.9"}')
 
@@ -162,9 +169,10 @@ def test_post_install_v2_promotion_provisions_kernel_env_before_chat_manifest(tm
     monkeypatch.setattr(module, "create_env_examples", lambda *a: None)
     monkeypatch.setattr(module, "write_chat_service_manifest", lambda *a: events.append("chat") or True)
 
-    def fake_install_from_wheelhouse(label, layout, venv_dir, lock, runtime_name):
+    def fake_install_from_wheelhouse(label, layout, venv_dir, lock, runtime_name, *, wheelhouse=None):
         assert label == "prime-kernel"
-        assert runtime_name == "prime_kernel"
+        assert runtime_name == f"prime_kernel_{kernel_env_id}"
+        assert wheelhouse == install / "kernel-wheelhouse"
         assert venv_dir == install / "prime" / "kernel-venvs" / kernel_env_id
         venv_dir.mkdir(parents=True, exist_ok=True)
         py = venv_dir / "Scripts/python.exe"
@@ -184,6 +192,10 @@ def test_post_install_v2_promotion_provisions_kernel_env_before_chat_manifest(tm
     monkeypatch.setattr(module, "_run_install_command", fake_probe)
 
     def fake_run(argv, **kwargs):
+        if "verify" in argv:
+            events.append("verify")
+            artifact.verify_runtime_payload(incoming, runtime_id)
+            return subprocess.CompletedProcess(argv, 0)
         assert "--incoming-root" in argv
         events.append("promote")
         artifact.promote_incoming_runtime(incoming, install / "prime")
@@ -203,7 +215,7 @@ def test_post_install_v2_promotion_provisions_kernel_env_before_chat_manifest(tm
         ],
     )
     assert module.main() == 0
-    assert events == ["wheel", "promote", "kernel_wheels", "kernel_probe", "chat"]
+    assert events == ["wheel", "verify", "kernel_wheels", "kernel_probe", "promote", "chat"]
     verified = artifact.verify_kernel_env_manifest(
         install / "prime/kernel-venvs" / kernel_env_id, kernel_env_id, lock_sha
     )
@@ -218,6 +230,11 @@ def test_post_install_v2_kernel_provisioning_fails_closed(tmp_path, monkeypatch,
         incoming, _runtime_id, rook_python,
     ) = _setup_v2_post_install_fixture(tmp_path, monkeypatch)
     chat_called = []
+    promote_called = []
+
+    prior_incoming, prior_v1_id = materialize(install / "prime/.incoming/prior")
+    artifact.promote_incoming_runtime(prior_incoming, install / "prime")
+    assert artifact.read_current_runtime_id(install / "prime") == prior_v1_id
 
     monkeypatch.setattr(module, "_configure_install_logging", lambda *a: None)
     monkeypatch.setattr(module, "_update_install_summary", lambda *a, **k: None)
@@ -230,7 +247,7 @@ def test_post_install_v2_kernel_provisioning_fails_closed(tmp_path, monkeypatch,
     if failure_mode == "lock_sha_mismatch":
         lock_file.write_bytes(b"tampered lock\n")
     else:
-        def fake_wheelhouse(label, layout, venv_dir, lock, runtime_name):
+        def fake_wheelhouse(label, layout, venv_dir, lock, runtime_name, **_kwargs):
             venv_dir.mkdir(parents=True, exist_ok=True)
             py = venv_dir / "Scripts/python.exe"
             py.parent.mkdir(parents=True, exist_ok=True)
@@ -245,6 +262,10 @@ def test_post_install_v2_kernel_provisioning_fails_closed(tmp_path, monkeypatch,
         )
 
     def fake_run(argv, **kwargs):
+        if "verify" in argv:
+            artifact.verify_runtime_payload(incoming, _runtime_id)
+            return subprocess.CompletedProcess(argv, 0)
+        promote_called.append(True)
         artifact.promote_incoming_runtime(incoming, install / "prime")
         return subprocess.CompletedProcess(argv, 0)
 
@@ -262,5 +283,199 @@ def test_post_install_v2_kernel_provisioning_fails_closed(tmp_path, monkeypatch,
         ],
     )
     assert module.main() == 1
+    assert not promote_called
     assert not chat_called
+    assert artifact.read_current_runtime_id(install / "prime") == prior_v1_id
     assert not (install / "prime/kernel-venvs" / kernel_env_id / artifact.KERNEL_MANIFEST_FILENAME).exists()
+
+
+def test_post_install_kernel_install_state_is_keyed_per_kernel_env_id(tmp_path, monkeypatch):
+    module, runtime_root, install, lock_file, lock_sha, kernel_env_id, _, _, _ = _setup_v2_post_install_fixture(
+        tmp_path, monkeypatch
+    )
+    recorded_names = []
+
+    def fake_install_from_wheelhouse(label, layout, venv_dir, lock, runtime_name, *, wheelhouse=None):
+        del label, lock, wheelhouse
+        recorded_names.append(runtime_name)
+        state = module.python_runtime_install.read_install_state(layout.install_state)
+        state[runtime_name] = {"lockfile_sha256": digest(lock_file.read_bytes())}
+        module.python_runtime_install.write_install_state(layout.install_state, state)
+        venv_dir.mkdir(parents=True, exist_ok=True)
+        py = venv_dir / "Scripts/python.exe"
+        py.parent.mkdir(parents=True, exist_ok=True)
+        py.write_bytes(b"kernel-python")
+        return py
+
+    monkeypatch.setattr(module, "_install_from_wheelhouse", fake_install_from_wheelhouse)
+    monkeypatch.setattr(
+        module,
+        "_run_install_command",
+        lambda argv, **kwargs: subprocess.CompletedProcess(argv, 0, stdout="ok\n", stderr=""),
+    )
+
+    alt_id = "1" * 64
+    assert module.install_prime_kernel_env(
+        install, runtime_root, kernel_env_id=kernel_env_id, expected_lock_sha256=lock_sha
+    )
+    assert module.install_prime_kernel_env(
+        install, runtime_root, kernel_env_id=alt_id, expected_lock_sha256=lock_sha
+    )
+    assert recorded_names == [f"prime_kernel_{kernel_env_id}", f"prime_kernel_{alt_id}"]
+    state = module.python_runtime_install.read_install_state(runtime_root / "data/install-state.json")
+    assert set(state) >= {f"prime_kernel_{kernel_env_id}", f"prime_kernel_{alt_id}"}
+
+
+def test_post_install_v2_upgrade_preserves_working_shared_kernel_on_legacy_state_and_failure(tmp_path, monkeypatch):
+    module, runtime_root, install, lock_file, lock_sha, kernel_env_id, _, _, _ = _setup_v2_post_install_fixture(
+        tmp_path, monkeypatch
+    )
+    venv_dir = install / "prime" / "kernel-venvs" / kernel_env_id
+    py = venv_dir / "Scripts/python.exe"
+    py.parent.mkdir(parents=True, exist_ok=True)
+    py.write_bytes(b"working-kernel-python")
+    sentinel = venv_dir / "working-sentinel.txt"
+    sentinel.write_text("intact", encoding="utf-8")
+    artifact.write_kernel_env_manifest(
+        venv_dir,
+        kernel_env_id=kernel_env_id,
+        kernel_lock_sha256=lock_sha,
+        kernel_python_version=module.PRIVATE_PYTHON_VERSION,
+    )
+    # Seed legacy install-state keyed under old "prime_kernel" (no per-ID entry yet).
+    module.python_runtime_install.write_install_state(
+        runtime_root / "data/install-state.json",
+        {"prime_kernel": {"lockfile_sha256": digest(lock_file.read_bytes())}},
+    )
+
+    def run_reuse_checks(argv, **kwargs):
+        if "-c" in argv:
+            return subprocess.CompletedProcess(argv, 0, stdout="ok\n", stderr="")
+        if "freeze" in argv:
+            return subprocess.CompletedProcess(
+                argv, 0, stdout="pip==26.2.2\nprime-agent-runtime==0.10.8\nmcp==2.3.0\n", stderr=""
+            )
+        raise AssertionError(f"unexpected command: {argv}")
+
+    monkeypatch.setattr(module, "_run_install_command", run_reuse_checks)
+    monkeypatch.setattr(
+        module,
+        "_install_from_wheelhouse",
+        lambda *a, **k: pytest.fail("working shared kernel must not be deleted or rebuilt"),
+    )
+
+    reused = module.install_prime_kernel_env(
+        install, runtime_root, kernel_env_id=kernel_env_id, expected_lock_sha256=lock_sha
+    )
+    assert reused == py
+    assert sentinel.read_text(encoding="utf-8") == "intact"
+    migrated = module.python_runtime_install.read_install_state(runtime_root / "data/install-state.json")
+    assert f"prime_kernel_{kernel_env_id}" in migrated
+
+    # Reuse must reject non-canonical manifest bytes, freeze mismatch, and unlaunchable interpreter.
+    rebuild_triggers = []
+
+    def track_rebuild(label, layout, target_venv, lock, runtime_name, *, wheelhouse=None):
+        rebuild_triggers.append("rebuilt")
+        return None
+
+    monkeypatch.setattr(module, "_install_from_wheelhouse", track_rebuild)
+
+    # 1) Non-canonical pretty-printed manifest JSON -> rejected & triggers rebuild (backup restores after).
+    manifest_file = venv_dir / "prime-kernel-manifest.json"
+    manifest_file.write_text(json.dumps(json.loads(manifest_file.read_text("utf-8")), indent=2), encoding="utf-8")
+    assert module.install_prime_kernel_env(install, runtime_root, kernel_env_id=kernel_env_id, expected_lock_sha256=lock_sha) is None
+    assert rebuild_triggers == ["rebuilt"]
+    artifact.write_kernel_env_manifest(
+        venv_dir, kernel_env_id=kernel_env_id, kernel_lock_sha256=lock_sha, kernel_python_version=module.PRIVATE_PYTHON_VERSION
+    )
+
+    # 2) Freeze mismatch (missing locked mcp package) -> rejected & triggers rebuild.
+    monkeypatch.setattr(
+        module,
+        "_run_install_command",
+        lambda argv, **kwargs: subprocess.CompletedProcess(
+            argv, 0, stdout=("ok\n" if "-c" in argv else "pip==26.2.2\nprime-agent-runtime==0.10.8\n"), stderr=""
+        ),
+    )
+    assert module.install_prime_kernel_env(install, runtime_root, kernel_env_id=kernel_env_id, expected_lock_sha256=lock_sha) is None
+    assert rebuild_triggers == ["rebuilt", "rebuilt"]
+
+    # 3) Unlaunchable interpreter (OSError during probe) -> rejected cleanly as failed reuse & triggers rebuild.
+    def raise_oserror(argv, **kwargs):
+        raise OSError("cannot launch")
+
+    monkeypatch.setattr(module, "_run_install_command", raise_oserror)
+    assert module.install_prime_kernel_env(install, runtime_root, kernel_env_id=kernel_env_id, expected_lock_sha256=lock_sha) is None
+    assert rebuild_triggers == ["rebuilt", "rebuilt", "rebuilt"]
+
+    # Part B: force rebuild (missing manifest) and inject failure -> backup kernel restores intact.
+    (venv_dir / "prime-kernel-manifest.json").unlink()
+
+    def failing_wheelhouse(label, layout, target_venv, lock, runtime_name, *, wheelhouse=None):
+        target_venv.mkdir(parents=True, exist_ok=True)
+        (target_venv / "partial.txt").write_text("broken", encoding="utf-8")
+        return None
+
+    monkeypatch.setattr(module, "_install_from_wheelhouse", failing_wheelhouse)
+    failed = module.install_prime_kernel_env(
+        install, runtime_root, kernel_env_id=kernel_env_id, expected_lock_sha256=lock_sha
+    )
+    assert failed is None
+    assert sentinel.read_text(encoding="utf-8") == "intact"
+    assert not (venv_dir / "partial.txt").exists()
+
+
+def test_post_install_v2_kernel_rebuild_restores_backup_on_probe_timeout_exception(tmp_path, monkeypatch):
+    module, runtime_root, install, _, lock_sha, kernel_env_id, _, _, _ = _setup_v2_post_install_fixture(
+        tmp_path, monkeypatch
+    )
+    venv_dir = install / "prime" / "kernel-venvs" / kernel_env_id
+    venv_dir.mkdir(parents=True, exist_ok=True)
+    sentinel = venv_dir / "working-sentinel.txt"
+    sentinel.write_text("original-intact", encoding="utf-8")
+
+    def fake_wheelhouse(label, layout, target_venv, lock, runtime_name, *, wheelhouse=None):
+        target_venv.mkdir(parents=True, exist_ok=True)
+        py = target_venv / "Scripts/python.exe"
+        py.parent.mkdir(parents=True, exist_ok=True)
+        py.write_bytes(b"new-python")
+        return py
+
+    def raise_timeout(argv, **kwargs):
+        raise subprocess.TimeoutExpired(argv, 120)
+
+    monkeypatch.setattr(module, "_install_from_wheelhouse", fake_wheelhouse)
+    monkeypatch.setattr(module, "_run_install_command", raise_timeout)
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        module.install_prime_kernel_env(
+            install, runtime_root, kernel_env_id=kernel_env_id, expected_lock_sha256=lock_sha
+        )
+
+    assert sentinel.read_text(encoding="utf-8") == "original-intact"
+    assert not any(p.name.startswith(f".{kernel_env_id}.bak-") for p in (install / "prime/kernel-venvs").iterdir())
+
+
+def test_post_install_rejects_malformed_kernel_env_id_traversal(tmp_path, monkeypatch):
+    module, runtime_root, install, _, lock_sha, _, _, _, _ = _setup_v2_post_install_fixture(tmp_path, monkeypatch)
+    outside = install / "escape-target"
+    outside.mkdir(parents=True)
+    sentinel = outside / "keep.txt"
+    sentinel.write_text("safe", encoding="utf-8")
+
+    bad_manifest = install / "bad-manifest.json"
+    bad_manifest.write_text(
+        f'{{"schemaVersion": 2, "kernelEnv": {{"kernelEnvId": "../../escape-target", "kernelLockSha256": "{lock_sha}"}}}}',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="invalid"):
+        module._parse_v2_kernel_spec(bad_manifest)
+
+    assert (
+        module.install_prime_kernel_env(
+            install, runtime_root, kernel_env_id="../../escape-target", expected_lock_sha256=lock_sha
+        )
+        is None
+    )
+    assert sentinel.read_text(encoding="utf-8") == "safe"
