@@ -117,13 +117,33 @@ namespace Rook.Services.Vision.Replicate
             using var request = new HttpRequestMessage(
                 HttpMethod.Post,
                 BuildApiUri("v1/files"));
-            request.Headers.Authorization = new AuthenticationHeaderValue("Token", apiToken);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiToken);
 
-            using var form = new MultipartFormDataContent();
+            // Replicate's /v1/files multipart parser rejects quoted boundaries,
+            // unquoted Content-Disposition parameters, and RFC 5987 filename*
+            // emitted by .NET's default MultipartFormDataContent helpers.
+            var boundary = "RookReplicate" + Guid.NewGuid().ToString("N");
+            using var form = new MultipartFormDataContent(boundary);
+            form.Headers.ContentType = MediaTypeHeaderValue.Parse(
+                $"multipart/form-data; boundary={boundary}");
+
+            var safeFileName = SanitizeMultipartFileName(fileName);
             var fileContent = new ByteArrayContent(bytes);
+            fileContent.Headers.ContentDisposition = new ContentDispositionHeaderValue("form-data")
+            {
+                Name = "\"content\"",
+                FileName = $"\"{safeFileName}\"",
+            };
             fileContent.Headers.ContentType = new MediaTypeHeaderValue(mimeType);
-            form.Add(fileContent, "content", fileName);
-            form.Add(new StringContent(metadata, Encoding.UTF8, "application/json"), "metadata");
+            form.Add(fileContent);
+
+            var metadataContent = new ByteArrayContent(Encoding.UTF8.GetBytes(metadata));
+            metadataContent.Headers.ContentDisposition = new ContentDispositionHeaderValue("form-data")
+            {
+                Name = "\"metadata\"",
+            };
+            metadataContent.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+            form.Add(metadataContent);
             request.Content = form;
 
             using var response = await _httpClient.SendAsync(request, ct)
@@ -287,6 +307,23 @@ namespace Rook.Services.Vision.Replicate
         private static ArgumentException MissingUploadResponse() =>
             new ArgumentException(
                 "Replicate file upload response was missing file id or urls.get.");
+
+        private static string SanitizeMultipartFileName(string fileName)
+        {
+            var raw = fileName ?? string.Empty;
+            var lastSep = raw.LastIndexOfAny(new[] { '\\', '/' });
+            var baseName = lastSep >= 0 ? raw.Substring(lastSep + 1) : raw;
+            var sb = new StringBuilder(baseName.Length);
+            foreach (var ch in baseName)
+            {
+                if (ch < 0x20 || ch == 0x7F || ch == '"' || ch == ';')
+                    continue;
+                sb.Append(ch);
+            }
+
+            var sanitized = sb.ToString().Trim();
+            return sanitized.Length > 0 ? sanitized : "upload.bin";
+        }
 
         private static string TrimUploadErrorBody(string body)
         {
