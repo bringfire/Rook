@@ -230,12 +230,24 @@ namespace Rook.GhMedia.Components
 
             using (var targetInfo = new Rhino.DocObjects.ViewportInfo(targetVp))
             {
-                if (targetVp.LockedProjection
-                    || targetInfo.IsCameraLocationLocked
-                    || targetInfo.IsCameraDirectionLocked
-                    || targetInfo.IsCameraUpLocked)
+                var curLoc = new Vec3(targetInfo.CameraLocation.X, targetInfo.CameraLocation.Y, targetInfo.CameraLocation.Z);
+                var curDir = new Vec3(targetInfo.CameraDirection.X, targetInfo.CameraDirection.Y, targetInfo.CameraDirection.Z);
+                var curUp = new Vec3(targetInfo.CameraUp.X, targetInfo.CameraUp.Y, targetInfo.CameraUp.Z);
+
+                if (!CameraMath.IsLiveDriveCompatibleWithLocks(
+                        _pilotCamera,
+                        targetVp.LockedProjection,
+                        targetInfo.IsCameraLocationLocked,
+                        curLoc,
+                        targetInfo.IsCameraDirectionLocked,
+                        curDir,
+                        targetInfo.IsCameraUpLocked,
+                        curUp,
+                        targetInfo.IsFrustumLeftRightSymmetric,
+                        targetInfo.IsFrustumTopBottomSymmetric,
+                        out var lockReason))
                 {
-                    AddRuntimeMessage(GH_RuntimeMessageLevel.Warning, "LiveDrive skipped: target viewport projection or camera is locked.");
+                    AddRuntimeMessage(GH_RuntimeMessageLevel.Warning, $"LiveDrive skipped: {lockReason ?? "viewport camera is locked"}.");
                     return;
                 }
             }

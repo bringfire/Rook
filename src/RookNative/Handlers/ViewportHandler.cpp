@@ -11,6 +11,7 @@
 #include "stdafx.h"
 #include "Handlers/ViewportHandler.h"
 #include "Handlers/GrasshopperProxyHandler.h"
+#include "Handlers/ViewportLockPolicy.h"
 #include "Infrastructure/JsonHelpers.h"
 #include "Infrastructure/RouteDiagnostics.h"
 #include "Models/DocumentHelpers.h"
@@ -456,12 +457,40 @@ int SetViewportNoHistoryCore(
     }
 
     CRhinoViewport& vp = *pVp;
-    const bool isLocked = vp.m_v.m_bLockedProjection
-        || vp.m_v.m_vp.CameraLocationIsLocked()
-        || vp.m_v.m_vp.CameraDirectionIsLocked()
-        || vp.m_v.m_vp.CameraUpIsLocked();
-    if (!allowUnlock && isLocked)
-        return -2;
+    ViewportLockState curLocks;
+    curLocks.lockedProjection = vp.m_v.m_bLockedProjection;
+    curLocks.locLocked = vp.m_v.m_vp.CameraLocationIsLocked();
+    const ON_3dPoint curLocPt = vp.m_v.m_vp.CameraLocation();
+    curLocks.curLoc[0] = curLocPt.x;
+    curLocks.curLoc[1] = curLocPt.y;
+    curLocks.curLoc[2] = curLocPt.z;
+    curLocks.dirLocked = vp.m_v.m_vp.CameraDirectionIsLocked();
+    const ON_3dVector curDirVec = vp.m_v.m_vp.CameraDirection();
+    curLocks.curDir[0] = curDirVec.x;
+    curLocks.curDir[1] = curDirVec.y;
+    curLocks.curDir[2] = curDirVec.z;
+    curLocks.upLocked = vp.m_v.m_vp.CameraUpIsLocked();
+    const ON_3dVector curUpVec = vp.m_v.m_vp.CameraUp();
+    curLocks.curUp[0] = curUpVec.x;
+    curLocks.curUp[1] = curUpVec.y;
+    curLocks.curUp[2] = curUpVec.z;
+    curLocks.lrSymLocked = vp.m_v.m_vp.FrustumIsLeftRightSymmetric();
+    curLocks.tbSymLocked = vp.m_v.m_vp.FrustumIsTopBottomSymmetric();
+
+    const double unitDirArr[3] = { dirVec.x, dirVec.y, dirVec.z };
+    const double unitUpArr[3] = { upVec.x, upVec.y, upVec.z };
+
+    if (!allowUnlock)
+    {
+        if (!IsLiveDriveCompatibleWithLocks(curLocks, location, unitDirArr, unitUpArr, frustum))
+            return -2;
+
+        if (curLocks.locLocked) onVp.SetCameraLocationLock(true);
+        if (curLocks.dirLocked) onVp.SetCameraDirectionLock(true);
+        if (curLocks.upLocked) onVp.SetCameraUpLock(true);
+        if (curLocks.lrSymLocked) onVp.SetFrustumLeftRightSymmetry(true);
+        if (curLocks.tbSymLocked) onVp.SetFrustumTopBottomSymmetry(true);
+    }
 
     // Save prior projection and lock flags so failed SetVP leaves locks untouched.
     const bool prevLockedProj = vp.m_v.m_bLockedProjection;
@@ -471,10 +500,6 @@ int SetViewportNoHistoryCore(
     {
         vp.m_v.m_bLockedProjection = false;
         vp.m_v.m_vp.UnlockCamera();
-        vp.m_v.m_vp.UnlockFrustumSymmetry();
-    }
-    else if (std::fabs(frustum[0] + frustum[1]) > 1e-6 || std::fabs(frustum[2] + frustum[3]) > 1e-6)
-    {
         vp.m_v.m_vp.UnlockFrustumSymmetry();
     }
 
@@ -686,8 +711,8 @@ extern "C" __declspec(dllexport) int RookNative_PopViewportSnapshotNoHistory(uin
         auto it = Rook::Handlers::g_snapshots.find(handle);
         if (it == Rook::Handlers::g_snapshots.end())
             return 0;
-        snap = std::move(it->second);
-        Rook::Handlers::g_snapshots.erase(it);
+        // Copy snapshot without erasing yet so failed SetVP retains it for retry/recovery.
+        snap = it->second;
     }
 
     CRhinoDoc* pDoc = CRhinoDoc::FromRuntimeSerialNumber(snap.docSerial);
@@ -699,9 +724,6 @@ extern "C" __declspec(dllexport) int RookNative_PopViewportSnapshotNoHistory(uin
         return 0;
 
     // Restore projection/locks/view-scale cleanly without pushing UndoView history.
-    const bool prevLockedProj = pVp->m_v.m_bLockedProjection;
-    const ON_Viewport prevOnVp = pVp->m_v.m_vp;
-    const bool lockedProj = snap.savedView.m_bLockedProjection;
     pVp->m_v.m_bLockedProjection = false;
     pVp->m_v.m_vp.UnlockCamera();
     pVp->m_v.m_vp.UnlockFrustumSymmetry();
@@ -710,14 +732,29 @@ extern "C" __declspec(dllexport) int RookNative_PopViewportSnapshotNoHistory(uin
     if (ok)
     {
         pVp->m_v.m_vp = snap.savedView.m_vp;
-        pVp->m_v.m_bLockedProjection = lockedProj;
+        pVp->m_v.m_bLockedProjection = snap.savedView.m_bLockedProjection;
         if (snap.savedTarget.IsValid())
             pVp->SetTarget(snap.savedTarget, FALSE);
+
+        std::lock_guard<std::mutex> lock(Rook::Handlers::g_snapshotMutex);
+        Rook::Handlers::g_snapshots.erase(handle);
+        return 1;
     }
-    else
-    {
-        pVp->m_v.m_vp = prevOnVp;
-        pVp->m_v.m_bLockedProjection = prevLockedProj;
-    }
-    return ok ? 1 : 0;
+
+    // Rollback failed: restore original pre-override lock flags (never post-override locks).
+    pVp->m_v.m_bLockedProjection = snap.savedView.m_bLockedProjection;
+    pVp->m_v.m_vp.SetCameraLocationLock(snap.savedView.m_vp.CameraLocationIsLocked());
+    pVp->m_v.m_vp.SetCameraDirectionLock(snap.savedView.m_vp.CameraDirectionIsLocked());
+    pVp->m_v.m_vp.SetCameraUpLock(snap.savedView.m_vp.CameraUpIsLocked());
+    pVp->m_v.m_vp.SetFrustumLeftRightSymmetry(snap.savedView.m_vp.FrustumIsLeftRightSymmetric());
+    pVp->m_v.m_vp.SetFrustumTopBottomSymmetry(snap.savedView.m_vp.FrustumIsTopBottomSymmetric());
+    return 0;
+}
+
+extern "C" __declspec(dllexport) void RookNative_DiscardViewportSnapshot(uint64_t handle)
+{
+    if (handle == 0)
+        return;
+    std::lock_guard<std::mutex> lock(Rook::Handlers::g_snapshotMutex);
+    Rook::Handlers::g_snapshots.erase(handle);
 }

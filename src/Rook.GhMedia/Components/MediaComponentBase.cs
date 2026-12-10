@@ -60,8 +60,10 @@ namespace Rook.GhMedia.Components
         {
         }
 
+        internal Action<Action>? TestUiDispatcherOverride { get; set; }
         protected virtual IRookMediaClient MediaClient => SharedMediaServices.Client;
         protected virtual RecipeCacheStore CacheStore => RecipeCacheStore.Shared;
+        private Action<Action> UiDispatcher => TestUiDispatcherOverride ?? (action => RhinoApp.InvokeOnUiThread(action));
 
         public MediaNodeRuntimeState RuntimeState { get; } = new();
         public virtual bool SupportsRunAndFreeze => true;
@@ -644,7 +646,7 @@ namespace Rook.GhMedia.Components
             {
                 RuntimeState.EnsureThumbnailLoadedAsync(
                     selected.PreviewImagePath,
-                    action => RhinoApp.InvokeOnUiThread(action),
+                    UiDispatcher,
                     () =>
                     {
                         if (!_disposed)
@@ -682,7 +684,7 @@ namespace Rook.GhMedia.Components
                         {
                             RuntimeState.EnsureThumbnailLoadedAsync(
                                 resolvedPath,
-                                action => RhinoApp.InvokeOnUiThread(action),
+                                UiDispatcher,
                                 () =>
                                 {
                                     if (!_disposed)
@@ -710,7 +712,7 @@ namespace Rook.GhMedia.Components
         {
             RuntimeState.EnsureThumbnailLoadedAsync(
                 null,
-                action => RhinoApp.InvokeOnUiThread(action),
+                UiDispatcher,
                 () =>
                 {
                     if (!_disposed)

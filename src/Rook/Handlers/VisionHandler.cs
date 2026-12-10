@@ -1602,9 +1602,9 @@ namespace Rook.Handlers
                     doc,
                     viewId,
                     out var view,
-                    out var targetViewport,
+                    out var resolvedViewport,
                     out var targetDetail)
-                || view == null || targetViewport == null)
+                || view == null || resolvedViewport == null)
             {
                 if (!string.IsNullOrWhiteSpace(viewId))
                 {
@@ -1618,44 +1618,40 @@ namespace Rook.Handlers
                 return Fail("No active view available.");
             }
 
-            var targetViewportIdStr = targetViewport.Id.ToString("D");
             var targetPageView = view as Rhino.Display.RhinoPageView;
             bool savedPageWasActive = targetPageView?.PageIsActive ?? false;
             Guid savedActiveDetailId = targetPageView?.ActiveDetailId ?? Guid.Empty;
             bool activeDetailChanged = false;
-            var savedViewName = targetViewport.Name;
+            var targetViewport = resolvedViewport;
+            string targetViewportIdStr = resolvedViewport.Id.ToString("D");
+            string savedViewName = string.Empty;
             ulong nativeSnapshotHandle = 0;
             bool liveViewportMutated = false;
+            bool restoreFailed = false;
+            string? restoreError = null;
+            DepthMapResult? depth = null;
 
-            bool EnsurePinnedPageFocus(out string? focusErr)
-            {
-                focusErr = null;
-                if (targetPageView == null)
-                    return true;
-
-                if (targetDetail != null)
-                {
-                    if (targetPageView.ActiveDetailId != targetDetail.Id)
-                    {
-                        if (!targetPageView.SetActiveDetail(targetDetail.Id))
-                        {
-                            focusErr = "Failed activating pinned layout detail viewport.";
-                            return false;
-                        }
-                        activeDetailChanged = true;
-                    }
-                }
-                else if (!targetPageView.PageIsActive)
-                {
-                    targetPageView.SetPageAsActive();
-                    activeDetailChanged = true;
-                }
-                return true;
-            }
-
-            DepthMapResult depth;
             try
             {
+                if (!CameraOverrideHelper.TryActivateAndReacquireTargetViewport(
+                        view,
+                        resolvedViewport,
+                        targetDetail,
+                        out targetViewport,
+                        out activeDetailChanged,
+                        out var focusErr))
+                {
+                    return new ApiResponse
+                    {
+                        Success = false,
+                        HttpStatus = 422,
+                        Data = focusErr ?? "Failed activating pinned layout detail viewport.",
+                    };
+                }
+
+                targetViewportIdStr = targetViewport.Id.ToString("D");
+                savedViewName = targetViewport.Name;
+
                 bool viewNeedsChange = !string.IsNullOrWhiteSpace(viewName)
                     && !string.Equals(targetViewport.Name, viewName!.Trim(), StringComparison.OrdinalIgnoreCase);
 
@@ -1674,29 +1670,11 @@ namespace Rook.Handlers
                             Data = snapErr ?? "Failed snapshotting live viewport before depth capture.",
                         };
                     }
-                    if (!EnsurePinnedPageFocus(out var focusErr))
-                    {
-                        return new ApiResponse
-                        {
-                            Success = false,
-                            HttpStatus = 422,
-                            Data = focusErr ?? "Failed activating pinned layout detail.",
-                        };
-                    }
                     liveViewportMutated = true;
                     ViewportHandler.ApplyViewName(doc, view, targetViewport, viewName, updateConstructionPlane: false);
                 }
-                else if (targetPageView != null)
+                else if (activeDetailChanged)
                 {
-                    if (!EnsurePinnedPageFocus(out var focusErr))
-                    {
-                        return new ApiResponse
-                        {
-                            Success = false,
-                            HttpStatus = 422,
-                            Data = focusErr ?? "Failed activating pinned layout detail.",
-                        };
-                    }
                     view.Redraw();
                 }
 
@@ -1711,7 +1689,30 @@ namespace Rook.Handlers
             {
                 if (nativeSnapshotHandle != 0)
                 {
-                    try { CameraOverrideHelper.TryPopViewportSnapshotNoHistory(nativeSnapshotHandle); } catch { }
+                    try
+                    {
+                        bool popped = CameraOverrideHelper.TryPopViewportSnapshotNoHistory(nativeSnapshotHandle);
+                        if (!popped)
+                            popped = CameraOverrideHelper.TryPopViewportSnapshotNoHistory(nativeSnapshotHandle);
+                        if (!popped)
+                        {
+                            if (liveViewportMutated)
+                            {
+                                restoreFailed = true;
+                                restoreError = "Failed restoring live viewport projection and lock state after depth capture.";
+                            }
+                            CameraOverrideHelper.TryDiscardViewportSnapshot(nativeSnapshotHandle);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        if (liveViewportMutated)
+                        {
+                            restoreFailed = true;
+                            restoreError = $"Failed restoring live viewport state after depth capture: {ex.Message}";
+                        }
+                        CameraOverrideHelper.TryDiscardViewportSnapshot(nativeSnapshotHandle);
+                    }
                 }
 
                 if (liveViewportMutated)
@@ -1742,11 +1743,22 @@ namespace Rook.Handlers
                 }
             }
 
+            if (restoreFailed)
+            {
+                depth?.Dispose();
+                return new ApiResponse
+                {
+                    Success = false,
+                    HttpStatus = 500,
+                    Data = restoreError ?? "Failed restoring live viewport state after depth capture.",
+                };
+            }
+
             using var depthOwner = depth;
-            if (depthOwner.Bitmap == null)
+            if (depthOwner == null || depthOwner.Bitmap == null)
             {
                 return Fail(
-                    $"Depth-map capture produced no bitmap (resolved mode: {depthOwner.ResolvedMode}).");
+                    $"Depth-map capture produced no bitmap (resolved mode: {depthOwner?.ResolvedMode ?? "none"}).");
             }
 
             byte[] pngBytes;

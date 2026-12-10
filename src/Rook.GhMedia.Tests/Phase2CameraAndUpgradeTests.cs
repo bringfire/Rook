@@ -256,15 +256,17 @@ namespace Rook.GhMedia.Tests
             var slots = System.Text.Json.JsonSerializer.Deserialize<List<ViewportCaptureComponentV2.FrozenCaptureSlotV2?>>(slotsJson);
             Assert.NotNull(slots);
             Assert.Equal(3, slots!.Count);
-            Assert.Equal(art0, slots[0]!.Image.ArtifactId);
+            Assert.Equal(art0, slots[0]!.Image!.ArtifactId);
             Assert.Null(slots[1]);
-            Assert.Equal(art2, slots[2]!.Image.ArtifactId);
+            Assert.Equal(art2, slots[2]!.Image!.ArtifactId);
         }
 
         [Fact]
         public void RealUpgradeMethod_PreservesExpressionPrincipalIndexAndExactSparseTreeInDocument()
         {
-            // 1) Test ViewportCaptureUpgrader.UpgradeCore + wire migration + Write/Read reopen
+            var sparsePath = new GH_Path(1, 2);
+
+            // 1) Test ViewportCaptureUpgrader.UpgradeWithAdapter + doc replacement + wire migration + Write/Read reopen
             var legacyView = new ViewportCaptureComponent();
             legacyView.CreateAttributes();
             legacyView.PrincipalParameterIndex = 2; // Width
@@ -274,7 +276,6 @@ namespace Rook.GhMedia.Tests
             legacyWidth.Simplify = true;
             ((IGH_ExpressionParameter)legacyWidth).Expression = "x*2";
             legacyWidth.PersistentData.Clear();
-            var sparsePath = new GH_Path(1, 2);
             legacyWidth.PersistentData.EnsurePath(sparsePath);
             legacyWidth.PersistentData.Append(new GH_Integer(768), sparsePath);
             legacyWidth.PersistentData.Append(null!, sparsePath);
@@ -285,8 +286,13 @@ namespace Rook.GhMedia.Tests
             var recipientOut = new Param_GenericObject();
             recipientOut.AddSource(legacyView.Params.Output[0]);
 
-            var v2View = ViewportCaptureUpgrader.UpgradeCore(legacyView);
+            var viewDoc = new FakeUpgradeDocumentAdapter(new IGH_DocumentObject[] { new Param_Integer(), legacyView });
+            var v2View = Assert.IsType<ViewportCaptureComponentV2>(
+                ViewportCaptureUpgrader.UpgradeWithAdapter(legacyView, viewDoc));
+            Assert.DoesNotContain(legacyView, viewDoc.Objects);
+            Assert.Equal(1, viewDoc.IndexOf(v2View));
             Assert.Equal(2, v2View.PrincipalParameterIndex);
+
             var v2Width = Assert.IsType<Param_Integer>(v2View.Params.Input[2]);
             Assert.Equal("x*2", ((IGH_ExpressionParameter)v2Width).Expression);
             Assert.Equal(GH_DataMapping.Flatten, v2Width.DataMapping);
@@ -315,7 +321,7 @@ namespace Rook.GhMedia.Tests
             Assert.Single(reopenedWidth.PersistentData.Paths);
             Assert.Null(reopenedWidth.PersistentData.get_Branch(sparsePath)[1]);
 
-            // 2) Test GeometricMaskUpgrader.UpgradeCore (Height is Input[5])
+            // 2) Test GeometricMaskUpgrader.UpgradeWithAdapter + doc replacement + wire migration + Write/Read reopen
             var legacyMask = new GeometricMaskComponent();
             legacyMask.CreateAttributes();
             legacyMask.PrincipalParameterIndex = 5; // Height
@@ -324,12 +330,69 @@ namespace Rook.GhMedia.Tests
             legacyMaskHeight.PersistentData.Clear();
             legacyMaskHeight.PersistentData.Append(new GH_Integer(512), sparsePath);
 
-            var v2Mask = GeometricMaskUpgrader.UpgradeCore(legacyMask);
+            var maskSource = new Param_Integer();
+            legacyMask.Params.Input[4].AddSource(maskSource);
+            var maskRecipient = new Param_GenericObject();
+            maskRecipient.AddSource(legacyMask.Params.Output[0]);
+
+            var maskDoc = new FakeUpgradeDocumentAdapter(new IGH_DocumentObject[] { legacyMask, new Param_Integer() });
+            var v2Mask = Assert.IsType<GeometricMaskComponentV2>(
+                GeometricMaskUpgrader.UpgradeWithAdapter(legacyMask, maskDoc));
+            Assert.DoesNotContain(legacyMask, maskDoc.Objects);
+            Assert.Equal(0, maskDoc.IndexOf(v2Mask));
             Assert.Equal(5, v2Mask.PrincipalParameterIndex);
+            Assert.Contains(maskSource, v2Mask.Params.Input[4].Sources);
+            Assert.Contains(v2Mask.Params.Output[0], maskRecipient.Sources);
+
             var v2MaskHeight = Assert.IsType<Param_Integer>(v2Mask.Params.Input[5]);
             Assert.Equal("x+64", ((IGH_ExpressionParameter)v2MaskHeight).Expression);
             Assert.Single(v2MaskHeight.PersistentData.Paths);
             Assert.Equal(sparsePath, v2MaskHeight.PersistentData.Paths[0]);
+
+            var maskArchive = new GH_LooseChunk("MaskV2Archive");
+            Assert.True(v2Mask.Write(maskArchive));
+            var reopenedMask = new GeometricMaskComponentV2();
+            reopenedMask.CreateAttributes();
+            Assert.True(reopenedMask.Read(maskArchive));
+            Assert.Equal(5, reopenedMask.PrincipalParameterIndex);
+            var reopenedMaskHeight = Assert.IsType<Param_Integer>(reopenedMask.Params.Input[5]);
+            Assert.Equal("x+64", ((IGH_ExpressionParameter)reopenedMaskHeight).Expression);
+        }
+
+        [Fact]
+        public void LiveDriveLockCompatibility_AllowsConsecutiveTwoPointAndRejectsAsymmetricSymmetryLock()
+        {
+            var loc1 = new Vec3(10, -20, 5);
+            var loc2 = new Vec3(18, -25, 6);
+            var target = new Vec3(10, 0, 5);
+            var upZ = new Vec3(0, 0, 1);
+
+            var cam1 = CameraMath.AuthorCamera(
+                loc1, target, CameraProjection.TwoPoint, lensMm: 50.0,
+                explicitUp: upZ, rollDegrees: 0.0, name: "TwoPt1");
+            var cam2 = CameraMath.AuthorCamera(
+                loc2, target, CameraProjection.TwoPoint, lensMm: 50.0,
+                explicitUp: upZ, rollDegrees: 0.0, name: "TwoPt2");
+
+            Assert.True(CameraMath.IsLiveDriveCompatibleWithLocks(
+                cam1, false, false, default, false, default, true, upZ, true, false, out _));
+            Assert.True(CameraMath.IsLiveDriveCompatibleWithLocks(
+                cam2, false, false, default, false, default, true, upZ, true, false, out _));
+
+            // Changing up vector rejects when upLocked
+            var tiltedUp = new Vec3(0.2, 0.0, 0.98);
+            tiltedUp.TryUnitize(out var tiltedUnit);
+            Assert.False(CameraMath.IsLiveDriveCompatibleWithLocks(
+                cam2, false, false, default, false, default, true, tiltedUnit, true, false, out _));
+
+            // Asymmetric LR frustum rejects when lrSymLocked is true
+            var asymLrCam = cam1 with { FrustumLeft = -0.2, FrustumRight = 0.6 };
+            Assert.False(CameraMath.IsLiveDriveCompatibleWithLocks(
+                asymLrCam, false, false, default, false, default, true, upZ, true, false, out _));
+
+            // Locked projection detail rejects
+            Assert.False(CameraMath.IsLiveDriveCompatibleWithLocks(
+                cam1, true, false, default, false, default, false, default, false, false, out _));
         }
 
         [Fact]
@@ -354,7 +417,11 @@ namespace Rook.GhMedia.Tests
             try
             {
                 var isolatedCache = new RecipeCacheStore(tempCacheFile);
-                var comp = new ViewportCaptureComponentV2 { TestCacheStoreOverride = isolatedCache };
+                var comp = new ViewportCaptureComponentV2
+                {
+                    TestCacheStoreOverride = isolatedCache,
+                    TestUiDispatcherOverride = a => a(),
+                };
                 var validViewKey = ViewportCaptureComponentV2.BuildViewScopeKey(null, null, null, null);
                 var validHash = comp.ComputeCaptureRecipeHash("capture_viewport", "no-doc", validViewKey, null, 1024, 1024, 1L);
                 var secondArtifactId = Guid.NewGuid();
@@ -421,6 +488,77 @@ namespace Rook.GhMedia.Tests
             finally
             {
                 try { if (System.IO.File.Exists(tempCacheFile)) System.IO.File.Delete(tempCacheFile); } catch { }
+            }
+        }
+
+        [Fact]
+        public void ViewportCaptureV2_FreezePreservesCachedDepthAndExtraPassesWhenPrimaryImageUncached()
+        {
+            var tempCacheFile = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"rook-depth-freeze-{Guid.NewGuid():N}.json");
+            try
+            {
+                var isolatedCache = new RecipeCacheStore(tempCacheFile);
+                var comp = new ViewportCaptureComponentV2
+                {
+                    TestCacheStoreOverride = isolatedCache,
+                    TestUiDispatcherOverride = a => a(),
+                };
+                var viewKey = ViewportCaptureComponentV2.BuildViewScopeKey(null, null, null, null);
+
+                // Cache ONLY Depth while primary Image (with null display mode) remains uncached.
+                var depthHash = comp.ComputeCaptureRecipeHash("capture_depth", "no-doc", viewKey, "zbuffer_metric", 1024, 1024, 1L);
+                var depthArtifactId = Guid.NewGuid();
+                isolatedCache.Put(depthHash, new MediaToken(MediaKind.Image, depthHash, depthArtifactId, Role: "image"));
+
+                comp.CreateAttributes();
+
+                var liveDa = new FakeDataAccess(iteration: 0, new Dictionary<int, object?>
+                {
+                    [1] = string.Empty,
+                    [2] = 1024,
+                    [3] = 1024,
+                    [4] = true, // IncludeDepth
+                    [5] = false,
+                    [6] = false,
+                });
+                comp.RunTestSolvePass(new[] { liveDa });
+
+                // Now toggle Freeze: primary Image stays null, but cached Depth must still replay!
+                var frozenDa = new FakeDataAccess(iteration: 0, new Dictionary<int, object?>
+                {
+                    [1] = string.Empty,
+                    [2] = 1024,
+                    [3] = 1024,
+                    [4] = true,
+                    [5] = false,
+                    [6] = true,
+                });
+                comp.RunTestSolvePass(new[] { frozenDa });
+
+                Assert.Null(frozenDa.Outputs[0]);
+                Assert.Equal(string.Empty, frozenDa.Outputs[2]);
+                Assert.Equal("Frozen", frozenDa.Outputs[3]);
+                var replayedDepth = Assert.IsType<ImageTokenGoo>(frozenDa.Outputs[1]).Value;
+                Assert.NotNull(replayedDepth);
+                Assert.Equal(depthArtifactId, replayedDepth!.ArtifactId);
+            }
+            finally
+            {
+                try { if (System.IO.File.Exists(tempCacheFile)) System.IO.File.Delete(tempCacheFile); } catch { }
+            }
+        }
+
+        private sealed class FakeUpgradeDocumentAdapter : IUpgradeDocumentAdapter
+        {
+            public List<IGH_DocumentObject> Objects { get; }
+            public FakeUpgradeDocumentAdapter(IEnumerable<IGH_DocumentObject> initial) => Objects = new List<IGH_DocumentObject>(initial);
+            public int ObjectCount => Objects.Count;
+            public int IndexOf(IGH_DocumentObject obj) => Objects.IndexOf(obj);
+            public bool RemoveObject(IGH_DocumentObject obj, bool update) => Objects.Remove(obj);
+            public bool AddObject(IGH_DocumentObject obj, bool update, int index)
+            {
+                Objects.Insert(Math.Clamp(index, 0, Objects.Count), obj);
+                return true;
             }
         }
 

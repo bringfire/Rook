@@ -156,6 +156,25 @@ namespace Rook.Tests.Handlers
                 -1, 1, -1, 1, clipNear, clipFarWithCustomMesh);
 
             Assert.NotEqual(baseHash, meshHash);
+
+            // Verify native depth in VisionHandler.cpp uses BoundingBox(false, true, true)
+            // so custom render meshes match RhinoCommon's doc.Objects.BoundingBoxVisible.
+            var dir = AppContext.BaseDirectory;
+            string? cppPath = null;
+            for (int up = 0; up < 8 && dir != null; up++)
+            {
+                var candidate = System.IO.Path.Combine(dir, "src", "RookNative", "Handlers", "VisionHandler.cpp");
+                if (System.IO.File.Exists(candidate))
+                {
+                    cppPath = candidate;
+                    break;
+                }
+                dir = System.IO.Directory.GetParent(dir)?.FullName;
+            }
+            Assert.NotNull(cppPath);
+            var cppSource = System.IO.File.ReadAllText(cppPath!);
+            Assert.Contains("pDoc->BoundingBox(false, true, true)", cppSource, StringComparison.Ordinal);
+            Assert.DoesNotContain("pDoc->BoundingBox(false, false, true)", cppSource, StringComparison.Ordinal);
         }
     }
 }

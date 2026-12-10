@@ -313,5 +313,83 @@ namespace Rook.GhMedia.Camera
                 ? new Vec3(0.0, 0.0, 1.0)
                 : new Vec3(0.0, 1.0, 0.0);
         }
+
+        public static bool IsLiveDriveCompatibleWithLocks(
+            CameraToken requested,
+            bool lockedProjection,
+            bool locLocked,
+            Vec3 currentLoc,
+            bool dirLocked,
+            Vec3 currentDir,
+            bool upLocked,
+            Vec3 currentUp,
+            bool lrSymLocked,
+            bool tbSymLocked,
+            out string? reason)
+        {
+            if (requested == null) throw new ArgumentNullException(nameof(requested));
+            reason = null;
+
+            if (lockedProjection)
+            {
+                reason = "target viewport projection is locked";
+                return false;
+            }
+
+            if (locLocked)
+            {
+                if (Math.Abs(requested.LocationX - currentLoc.X) > 1e-6 * (1.0 + Math.Abs(currentLoc.X))
+                    || Math.Abs(requested.LocationY - currentLoc.Y) > 1e-6 * (1.0 + Math.Abs(currentLoc.Y))
+                    || Math.Abs(requested.LocationZ - currentLoc.Z) > 1e-6 * (1.0 + Math.Abs(currentLoc.Z)))
+                {
+                    reason = "target viewport camera location is locked";
+                    return false;
+                }
+            }
+
+            if (dirLocked)
+            {
+                if (!requested.Direction.TryUnitize(out var reqDir)
+                    || !currentDir.TryUnitize(out var curDir)
+                    || reqDir.Dot(curDir) < 1.0 - 1e-6)
+                {
+                    reason = "target viewport camera direction is locked";
+                    return false;
+                }
+            }
+
+            if (upLocked)
+            {
+                if (!requested.Up.TryUnitize(out var reqUp)
+                    || !currentUp.TryUnitize(out var curUp)
+                    || reqUp.Dot(curUp) < 1.0 - 1e-6)
+                {
+                    reason = "target viewport camera up axis is locked";
+                    return false;
+                }
+            }
+
+            if (lrSymLocked)
+            {
+                double lrWidth = Math.Abs(requested.FrustumRight - requested.FrustumLeft);
+                if (Math.Abs(requested.FrustumLeft + requested.FrustumRight) > 1e-6 * (1.0 + lrWidth))
+                {
+                    reason = "target viewport frustum left/right symmetry is locked";
+                    return false;
+                }
+            }
+
+            if (tbSymLocked)
+            {
+                double tbHeight = Math.Abs(requested.FrustumTop - requested.FrustumBottom);
+                if (Math.Abs(requested.FrustumBottom + requested.FrustumTop) > 1e-6 * (1.0 + tbHeight))
+                {
+                    reason = "target viewport frustum top/bottom symmetry is locked";
+                    return false;
+                }
+            }
+
+            return true;
+        }
     }
 }

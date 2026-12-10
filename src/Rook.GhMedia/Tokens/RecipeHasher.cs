@@ -64,6 +64,28 @@ namespace Rook.GhMedia.Tokens
             return Convert.ToHexString(hash).ToLowerInvariant();
         }
 
+        public static string ComputeParentSignature(IEnumerable<(Guid? ArtifactId, string? Role)> resolvedInputs)
+        {
+            if (resolvedInputs == null)
+                return string.Empty;
+
+            return string.Join("|", resolvedInputs.Select(x =>
+            {
+                var idPart = x.ArtifactId is { } g && g != Guid.Empty ? g.ToString("D") : "planned";
+                var rolePart = string.IsNullOrWhiteSpace(x.Role) ? "image" : x.Role!.Trim();
+                return $"{idPart}:{rolePart}";
+            }));
+        }
+
+        public static string ComputeMaterializedCacheKey(string plannedRecipeHash, string parentSignature)
+        {
+            if (string.IsNullOrWhiteSpace(plannedRecipeHash))
+                throw new ArgumentException("Planned recipe hash must be non-empty.", nameof(plannedRecipeHash));
+
+            var bytes = Encoding.UTF8.GetBytes($"mat_v1|{plannedRecipeHash}|{parentSignature ?? string.Empty}");
+            return Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+        }
+
         private static long RoundHalfToEvenInt64(double x)
         {
             double fl = Math.Floor(x);

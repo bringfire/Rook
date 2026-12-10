@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Grasshopper.Kernel;
 using Grasshopper.Kernel.Types;
+using Rook.GhMedia.Client;
 using Rook.GhMedia.Execution;
 using Rook.GhMedia.Imaging;
 using Rook.GhMedia.Tokens;
@@ -17,6 +18,8 @@ namespace Rook.GhMedia.Components
     {
         private sealed record PendingCompositeSpec(
             string RecipeHash,
+            string MaterializedCacheKey,
+            string ParentSignature,
             MediaToken Base,
             MediaToken Overlay,
             MediaToken? Mask,
@@ -38,6 +41,19 @@ namespace Rook.GhMedia.Components
                 "RookComposite",
                 "Composites Base + Overlay with optional Rec. 709 Mask locally (Normal, Multiply, Screen, Overlay, SplitAB).")
         {
+        }
+
+        internal RecipeCacheStore? TestCacheStoreOverride { get; set; }
+        internal IRookMediaClient? TestMediaClientOverride { get; set; }
+        protected override RecipeCacheStore CacheStore => TestCacheStoreOverride ?? base.CacheStore;
+        protected override IRookMediaClient MediaClient => TestMediaClientOverride ?? base.MediaClient;
+
+        internal void RunTestSolvePass(IEnumerable<IGH_DataAccess> iterations)
+        {
+            BeforeSolveInstance();
+            foreach (var da in iterations)
+                SolveInstance(da);
+            AfterSolveInstance();
         }
 
         public override Guid ComponentGuid => new("3E7C8F92-45C4-4A84-9F1A-200000000016");
@@ -174,24 +190,28 @@ namespace Rook.GhMedia.Components
                 ["fit_mode"] = fitMode.ToString(),
             }, new MediaToken?[] { baseTok, ovTok, maskTok });
 
+            var (parentSig, allMaterialized) = ResolveInputParentSignature(new MediaToken?[] { baseTok, ovTok, maskTok });
+            var materializedCacheKey = RecipeHasher.ComputeMaterializedCacheKey(recipeHash, parentSig);
+
             RuntimeState.ModelBadge = $"{blendMode} {opacity:0.##}";
 
-            if (CacheStore.TryGet(recipeHash, out var cached) && cached != null)
+            if (allMaterialized && TryGetValidatedCachedEntry(recipeHash, materializedCacheKey, parentSig, out var cached) && cached != null)
             {
-                _solvedTokens.Add(cached.Token);
-                _positionalTokens.Add(cached.Token);
-                DA.SetData(0, new ImageTokenGoo(cached.Token));
-                DA.SetData(1, cached.Token.ArtifactId?.ToString("D") ?? string.Empty);
+                var hitToken = cached.Token with { RecipeHash = recipeHash };
+                _solvedTokens.Add(hitToken);
+                _positionalTokens.Add(hitToken);
+                DA.SetData(0, new ImageTokenGoo(hitToken));
+                DA.SetData(1, hitToken.ArtifactId?.ToString("D") ?? string.Empty);
                 DA.SetData(2, "Cached");
                 return;
             }
 
-            var spec = new PendingCompositeSpec(recipeHash, baseTok, ovTok, maskTok, blendMode, opacity, fitMode);
+            var spec = new PendingCompositeSpec(recipeHash, materializedCacheKey, parentSig, baseTok, ovTok, maskTok, blendMode, opacity, fitMode);
             _pendingSpecs.Add(spec);
             HasStaleOrUncachedWork = true;
             PendingUncachedItemCount = _pendingSpecs.Count;
 
-            var previewPath = GetTempPreviewPath(recipeHash);
+            var previewPath = GetTempPreviewPath(materializedCacheKey);
             var existingPreview = File.Exists(previewPath) ? previewPath : null;
 
             var planned = new MediaToken(
@@ -312,12 +332,15 @@ namespace Rook.GhMedia.Components
             foreach (var spec in specs)
             {
                 ct.ThrowIfCancellationRequested();
-                await CacheStore.RunCoalescedAsync(spec.RecipeHash, async () =>
+                var (resolvedBase, resolvedOv, resolvedMask, actualParentSig) = await ResolveCompositeInputsAsync(spec, ct).ConfigureAwait(false);
+                var actualCacheKey = RecipeHasher.ComputeMaterializedCacheKey(spec.RecipeHash, actualParentSig);
+
+                await CacheStore.RunCoalescedAsync(actualCacheKey, async () =>
                 {
-                    if (CacheStore.TryGet(spec.RecipeHash, out _))
+                    if (CacheStore.TryGet(actualCacheKey, out _))
                         return;
 
-                    var (pngBytes, distinctParents) = await RenderCompositeAndResolveParentsAsync(spec, ct).ConfigureAwait(false);
+                    var (pngBytes, distinctParents) = RenderCompositeFromResolved(spec, resolvedBase, resolvedOv, resolvedMask, ct);
                     ct.ThrowIfCancellationRequested();
 
                     var envelope = await MediaClient.ImportImageArtifactAsync(
@@ -340,7 +363,8 @@ namespace Rook.GhMedia.Components
                         spec.RecipeHash,
                         primaryRole: "image",
                         summary: $"{spec.BlendMode} ({spec.Opacity:0.##})");
-                    CacheStore.Put(spec.RecipeHash, token);
+                    CacheStore.Put(actualCacheKey, token, actualParentSig);
+                    CacheStore.Put(spec.RecipeHash, token, actualParentSig);
                 }).ConfigureAwait(false);
             }
 
@@ -350,11 +374,12 @@ namespace Rook.GhMedia.Components
 
         private async Task<byte[]> RenderCompositePngAsync(PendingCompositeSpec spec, CancellationToken ct)
         {
-            var (png, _) = await RenderCompositeAndResolveParentsAsync(spec, ct).ConfigureAwait(false);
+            var (resolvedBase, resolvedOv, resolvedMask, _) = await ResolveCompositeInputsAsync(spec, ct).ConfigureAwait(false);
+            var (png, _) = RenderCompositeFromResolved(spec, resolvedBase, resolvedOv, resolvedMask, ct);
             return png;
         }
 
-        private async Task<(byte[] PngBytes, List<Guid> DistinctParents)> RenderCompositeAndResolveParentsAsync(
+        private async Task<(ResolvedMediaInput Base, ResolvedMediaInput Overlay, ResolvedMediaInput? Mask, string ParentSignature)> ResolveCompositeInputsAsync(
             PendingCompositeSpec spec,
             CancellationToken ct)
         {
@@ -364,6 +389,22 @@ namespace Rook.GhMedia.Components
                 ? await MediaBlobResolver.ResolveMediaInputAsync(spec.Mask, MediaClient, CacheStore, ct).ConfigureAwait(false)
                 : null;
 
+            var sig = RecipeHasher.ComputeParentSignature(new (Guid? ArtifactId, string? Role)[]
+            {
+                (resolvedBase.ArtifactId, resolvedBase.Role),
+                (resolvedOv.ArtifactId, resolvedOv.Role),
+                resolvedMask != null ? (resolvedMask.ArtifactId, resolvedMask.Role) : (null, "null"),
+            });
+            return (resolvedBase, resolvedOv, resolvedMask, sig);
+        }
+
+        private static (byte[] PngBytes, List<Guid> DistinctParents) RenderCompositeFromResolved(
+            PendingCompositeSpec spec,
+            ResolvedMediaInput resolvedBase,
+            ResolvedMediaInput resolvedOv,
+            ResolvedMediaInput? resolvedMask,
+            CancellationToken ct)
+        {
             var distinctParents = ImageCodecHelper.ValidateAndDeduplicateParentIds(
                 new[] { resolvedBase.ArtifactId, resolvedOv.ArtifactId, resolvedMask?.ArtifactId });
 
@@ -374,6 +415,58 @@ namespace Rook.GhMedia.Components
             using var maskBmp = resolvedMask != null ? ImageCodecHelper.DecodeFileTo32bppArgbBitmap(resolvedMask.BlobPath) : null;
             using var output = ImageCompositor.Composite(baseBmp, ovBmp, maskBmp, spec.BlendMode, spec.Opacity, spec.FitMode, ct);
             return (ImageCodecHelper.EncodePngWithSizeLimit(output), distinctParents);
+        }
+
+        private (string ParentSignature, bool AllMaterialized) ResolveInputParentSignature(IEnumerable<MediaToken?> tokens)
+        {
+            var parts = new List<(Guid? ArtifactId, string? Role)>();
+            bool allMaterialized = true;
+            foreach (var tok in tokens)
+            {
+                if (tok == null)
+                {
+                    parts.Add((null, "null"));
+                    continue;
+                }
+
+                Guid? effectiveId = null;
+                if (tok.ArtifactId is { } explicitId && explicitId != Guid.Empty)
+                {
+                    effectiveId = explicitId;
+                }
+                else if (CacheStore.TryGet(tok.RecipeHash, out var cached)
+                    && cached?.Token.ArtifactId is { } cachedId && cachedId != Guid.Empty)
+                {
+                    effectiveId = cachedId;
+                }
+                else
+                {
+                    allMaterialized = false;
+                }
+
+                parts.Add((effectiveId, string.IsNullOrWhiteSpace(tok.Role) ? "image" : tok.Role));
+            }
+            return (RecipeHasher.ComputeParentSignature(parts), allMaterialized);
+        }
+
+        private bool TryGetValidatedCachedEntry(
+            string plannedRecipeHash,
+            string materializedCacheKey,
+            string expectedParentSig,
+            out CachedMediaEntry? entry)
+        {
+            if (CacheStore.TryGet(materializedCacheKey, out entry) && entry != null)
+                return true;
+
+            if (CacheStore.TryGet(plannedRecipeHash, out entry)
+                && entry != null
+                && string.Equals(entry.ParentSignature, expectedParentSig, StringComparison.Ordinal))
+            {
+                return true;
+            }
+
+            entry = null;
+            return false;
         }
 
         private bool HasResolvableSource(MediaToken tok)

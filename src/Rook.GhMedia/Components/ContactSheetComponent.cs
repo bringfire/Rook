@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Grasshopper.Kernel;
 using Grasshopper.Kernel.Types;
+using Rook.GhMedia.Client;
 using Rook.GhMedia.Execution;
 using Rook.GhMedia.Imaging;
 using Rook.GhMedia.Tokens;
@@ -17,6 +18,8 @@ namespace Rook.GhMedia.Components
     {
         private sealed record PendingSheetSpec(
             string RecipeHash,
+            string MaterializedCacheKey,
+            string ParentSignature,
             IReadOnlyList<MediaToken> Images,
             int Columns,
             IReadOnlyList<string?> Labels,
@@ -37,6 +40,19 @@ namespace Rook.GhMedia.Components
                 "RookContactSheet",
                 "Builds a high-resolution labeled grid contact sheet locally from ImageTokens.")
         {
+        }
+
+        internal RecipeCacheStore? TestCacheStoreOverride { get; set; }
+        internal IRookMediaClient? TestMediaClientOverride { get; set; }
+        protected override RecipeCacheStore CacheStore => TestCacheStoreOverride ?? base.CacheStore;
+        protected override IRookMediaClient MediaClient => TestMediaClientOverride ?? base.MediaClient;
+
+        internal void RunTestSolvePass(IEnumerable<IGH_DataAccess> iterations)
+        {
+            BeforeSolveInstance();
+            foreach (var da in iterations)
+                SolveInstance(da);
+            AfterSolveInstance();
         }
 
         public override Guid ComponentGuid => new("3E7C8F92-45C4-4A84-9F1A-200000000017");
@@ -188,24 +204,28 @@ namespace Rook.GhMedia.Components
                 ["labels"] = alignedLabels,
             }, tokens);
 
+            var (parentSig, allMaterialized) = ResolveInputParentSignature(tokens);
+            var materializedCacheKey = RecipeHasher.ComputeMaterializedCacheKey(recipeHash, parentSig);
+
             RuntimeState.ModelBadge = $"{tokens.Count} imgs ({columns} cols)";
 
-            if (CacheStore.TryGet(recipeHash, out var cached) && cached != null)
+            if (allMaterialized && TryGetValidatedCachedEntry(recipeHash, materializedCacheKey, parentSig, out var cached) && cached != null)
             {
-                _solvedTokens.Add(cached.Token);
-                _positionalTokens.Add(cached.Token);
-                DA.SetData(0, new ImageTokenGoo(cached.Token));
-                DA.SetData(1, cached.Token.ArtifactId?.ToString("D") ?? string.Empty);
+                var hitToken = cached.Token with { RecipeHash = recipeHash };
+                _solvedTokens.Add(hitToken);
+                _positionalTokens.Add(hitToken);
+                DA.SetData(0, new ImageTokenGoo(hitToken));
+                DA.SetData(1, hitToken.ArtifactId?.ToString("D") ?? string.Empty);
                 DA.SetData(2, "Cached");
                 return;
             }
 
-            var spec = new PendingSheetSpec(recipeHash, tokens, columns, alignedLabels, padding, cellWidth);
+            var spec = new PendingSheetSpec(recipeHash, materializedCacheKey, parentSig, tokens, columns, alignedLabels, padding, cellWidth);
             _pendingSpecs.Add(spec);
             HasStaleOrUncachedWork = true;
             PendingUncachedItemCount = _pendingSpecs.Count;
 
-            var previewPath = GetTempPreviewPath(recipeHash);
+            var previewPath = GetTempPreviewPath(materializedCacheKey);
             var existingPreview = File.Exists(previewPath) ? previewPath : null;
 
             var planned = new MediaToken(
@@ -321,12 +341,15 @@ namespace Rook.GhMedia.Components
             foreach (var spec in specs)
             {
                 ct.ThrowIfCancellationRequested();
-                await CacheStore.RunCoalescedAsync(spec.RecipeHash, async () =>
+                var (resolvedPaths, resolvedParentIds, actualParentSig) = await ResolveSheetInputsAsync(spec, ct).ConfigureAwait(false);
+                var actualCacheKey = RecipeHasher.ComputeMaterializedCacheKey(spec.RecipeHash, actualParentSig);
+
+                await CacheStore.RunCoalescedAsync(actualCacheKey, async () =>
                 {
-                    if (CacheStore.TryGet(spec.RecipeHash, out _))
+                    if (CacheStore.TryGet(actualCacheKey, out _))
                         return;
 
-                    var (pngBytes, distinctParents) = await RenderSheetAndResolveParentsAsync(spec, ct).ConfigureAwait(false);
+                    var (pngBytes, distinctParents) = RenderSheetFromResolved(spec, resolvedPaths, resolvedParentIds, ct);
                     ct.ThrowIfCancellationRequested();
 
                     var envelope = await MediaClient.ImportImageArtifactAsync(
@@ -349,7 +372,8 @@ namespace Rook.GhMedia.Components
                         spec.RecipeHash,
                         primaryRole: "image",
                         summary: $"Contact Sheet ({spec.Images.Count} cells)");
-                    CacheStore.Put(spec.RecipeHash, token);
+                    CacheStore.Put(actualCacheKey, token, actualParentSig);
+                    CacheStore.Put(spec.RecipeHash, token, actualParentSig);
                 }).ConfigureAwait(false);
             }
 
@@ -359,16 +383,18 @@ namespace Rook.GhMedia.Components
 
         private async Task<byte[]> RenderSheetPngAsync(PendingSheetSpec spec, CancellationToken ct)
         {
-            var (png, _) = await RenderSheetAndResolveParentsAsync(spec, ct).ConfigureAwait(false);
+            var (resolvedPaths, resolvedParentIds, _) = await ResolveSheetInputsAsync(spec, ct).ConfigureAwait(false);
+            var (png, _) = RenderSheetFromResolved(spec, resolvedPaths, resolvedParentIds, ct);
             return png;
         }
 
-        private async Task<(byte[] PngBytes, List<Guid> DistinctParents)> RenderSheetAndResolveParentsAsync(
+        private async Task<(List<string> Paths, List<Guid?> ParentIds, string ParentSignature)> ResolveSheetInputsAsync(
             PendingSheetSpec spec,
             CancellationToken ct)
         {
             var resolvedPaths = new List<string>(spec.Images.Count);
             var resolvedParentIds = new List<Guid?>(spec.Images.Count);
+            var sigParts = new List<(Guid? ArtifactId, string? Role)>(spec.Images.Count);
 
             foreach (var imgTok in spec.Images)
             {
@@ -376,13 +402,69 @@ namespace Rook.GhMedia.Components
                 var resolved = await MediaBlobResolver.ResolveMediaInputAsync(imgTok, MediaClient, CacheStore, ct).ConfigureAwait(false);
                 resolvedPaths.Add(resolved.BlobPath);
                 resolvedParentIds.Add(resolved.ArtifactId);
+                sigParts.Add((resolved.ArtifactId, resolved.Role));
             }
 
+            return (resolvedPaths, resolvedParentIds, RecipeHasher.ComputeParentSignature(sigParts));
+        }
+
+        private static (byte[] PngBytes, List<Guid> DistinctParents) RenderSheetFromResolved(
+            PendingSheetSpec spec,
+            List<string> resolvedPaths,
+            List<Guid?> resolvedParentIds,
+            CancellationToken ct)
+        {
             var distinctParents = ImageCodecHelper.ValidateAndDeduplicateParentIds(resolvedParentIds);
             ct.ThrowIfCancellationRequested();
 
             using var sheet = ContactSheetBuilder.BuildFromPaths(resolvedPaths, spec.Labels, spec.Columns, spec.Padding, spec.CellWidth, ct);
             return (ImageCodecHelper.EncodePngWithSizeLimit(sheet), distinctParents);
+        }
+
+        private (string ParentSignature, bool AllMaterialized) ResolveInputParentSignature(IEnumerable<MediaToken> tokens)
+        {
+            var parts = new List<(Guid? ArtifactId, string? Role)>();
+            bool allMaterialized = true;
+            foreach (var tok in tokens)
+            {
+                Guid? effectiveId = null;
+                if (tok.ArtifactId is { } explicitId && explicitId != Guid.Empty)
+                {
+                    effectiveId = explicitId;
+                }
+                else if (CacheStore.TryGet(tok.RecipeHash, out var cached)
+                    && cached?.Token.ArtifactId is { } cachedId && cachedId != Guid.Empty)
+                {
+                    effectiveId = cachedId;
+                }
+                else
+                {
+                    allMaterialized = false;
+                }
+
+                parts.Add((effectiveId, string.IsNullOrWhiteSpace(tok.Role) ? "image" : tok.Role));
+            }
+            return (RecipeHasher.ComputeParentSignature(parts), allMaterialized);
+        }
+
+        private bool TryGetValidatedCachedEntry(
+            string plannedRecipeHash,
+            string materializedCacheKey,
+            string expectedParentSig,
+            out CachedMediaEntry? entry)
+        {
+            if (CacheStore.TryGet(materializedCacheKey, out entry) && entry != null)
+                return true;
+
+            if (CacheStore.TryGet(plannedRecipeHash, out entry)
+                && entry != null
+                && string.Equals(entry.ParentSignature, expectedParentSig, StringComparison.Ordinal))
+            {
+                return true;
+            }
+
+            entry = null;
+            return false;
         }
 
         private bool HasResolvableSource(MediaToken tok)

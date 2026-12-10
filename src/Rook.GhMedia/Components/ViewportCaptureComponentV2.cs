@@ -115,7 +115,7 @@ namespace Rook.GhMedia.Components
         internal sealed record FrozenCaptureSlotV2(
             int[] SourcePathIndices,
             int CameraIndex,
-            MediaToken Image,
+            MediaToken? Image,
             MediaToken? Depth,
             List<MediaToken?> Passes);
 
@@ -176,7 +176,7 @@ namespace Rook.GhMedia.Components
                 }
                 else
                 {
-                    var img = StripTokenPathsKeepRoleKeys(pair.Value.Image)!;
+                    var img = StripTokenPathsKeepRoleKeys(pair.Value.Image);
                     var depth = StripTokenPathsKeepRoleKeys(pair.Value.Depth);
                     _frozenSlots.Add(new FrozenCaptureSlotV2(
                         new[] { 0 },
@@ -199,7 +199,7 @@ namespace Rook.GhMedia.Components
                 : new FrozenCaptureSlotV2(
                     s.SourcePathIndices,
                     s.CameraIndex,
-                    StripTokenPathsKeepRoleKeys(s.Image)!,
+                    StripTokenPathsKeepRoleKeys(s.Image),
                     StripTokenPathsKeepRoleKeys(s.Depth),
                     s.Passes.Select(StripTokenPathsKeepRoleKeys).ToList())).ToList();
             writer.SetString("RookMedia_FrozenSlotsV2Json", JsonSerializer.Serialize(safeSlots));
@@ -226,7 +226,7 @@ namespace Rook.GhMedia.Components
                                 : new FrozenCaptureSlotV2(
                                     slot.SourcePathIndices ?? new[] { 0 },
                                     slot.CameraIndex,
-                                    StripTokenPathsKeepRoleKeys(slot.Image)!,
+                                    StripTokenPathsKeepRoleKeys(slot.Image),
                                     StripTokenPathsKeepRoleKeys(slot.Depth),
                                     (slot.Passes ?? new List<MediaToken?>()).Select(StripTokenPathsKeepRoleKeys).ToList()));
                         }
@@ -331,8 +331,10 @@ namespace Rook.GhMedia.Components
                     return;
                 }
 
-                _solvedTokens.Add(slot.Image);
-                if (slot.Depth != null) _solvedTokens.Add(slot.Depth);
+                if (slot.Image != null)
+                    _solvedTokens.Add(slot.Image);
+                if (slot.Depth != null)
+                    _solvedTokens.Add(slot.Depth);
 
                 var frozenPassPath = ViewportCaptureV2Helpers.ResolvePassPath(new GH_Path(slot.SourcePathIndices), slot.CameraIndex);
                 if (slot.Passes.Count > 0)
@@ -352,9 +354,22 @@ namespace Rook.GhMedia.Components
                     }
                 }
 
-                DA.SetData(0, new ImageTokenGoo(slot.Image));
-                if (slot.Depth != null) DA.SetData(1, new ImageTokenGoo(slot.Depth));
-                DA.SetData(2, slot.Image.ArtifactId?.ToString("D") ?? string.Empty);
+                if (slot.Image != null)
+                {
+                    DA.SetData(0, new ImageTokenGoo(slot.Image));
+                    DA.SetData(2, slot.Image.ArtifactId?.ToString("D") ?? string.Empty);
+                }
+                else
+                {
+                    DA.SetData(0, null);
+                    DA.SetData(2, string.Empty);
+                }
+
+                if (slot.Depth != null)
+                    DA.SetData(1, new ImageTokenGoo(slot.Depth));
+                else
+                    DA.SetData(1, null);
+
                 DA.SetData(3, "Frozen");
                 DA.SetDataTree(4, frozenPasses);
                 return;
@@ -490,8 +505,13 @@ namespace Rook.GhMedia.Components
 
             var materializedPasses = passTokens.Select(t => t is { IsMaterialized: true } ? t : null).ToList();
             bool anySlotMaterialized = imgToken.IsMaterialized || depthToken?.IsMaterialized == true || materializedPasses.Any(p => p != null);
-            _currentSlots[slotIndex] = anySlotMaterialized && imgToken.IsMaterialized
-                ? new FrozenCaptureSlotV2(sourcePath.Indices, camIdx, imgToken, depthToken?.IsMaterialized == true ? depthToken : null, materializedPasses)
+            _currentSlots[slotIndex] = anySlotMaterialized
+                ? new FrozenCaptureSlotV2(
+                    sourcePath.Indices,
+                    camIdx,
+                    imgToken.IsMaterialized ? imgToken : null,
+                    depthToken?.IsMaterialized == true ? depthToken : null,
+                    materializedPasses)
                 : null;
 
             if (missingImg || missingDepth || missingExtras > 0)

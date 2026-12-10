@@ -35,6 +35,7 @@
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <vector>
 
 namespace Rook {
@@ -934,9 +935,29 @@ bool TryPopulateNativeZBufferDepth(
 
             CRhinoViewport captureViewport;
             captureViewport.CopyFrom(*pHostVp, false, true);
+            if (!captureViewport.ParentView())
+                return nlohmann::json{ { "__error", "Depth host viewport has no attached Rhino parent view." } };
+
             captureViewport.m_v.m_bLockedProjection = false;
             captureViewport.m_v.m_vp.UnlockCamera();
             captureViewport.m_v.m_vp.UnlockFrustumSymmetry();
+
+            struct ScopedDetachedPipeline
+            {
+                CRhinoViewport& vp;
+                std::unique_ptr<CRhinoDisplayPipeline> dp;
+                ~ScopedDetachedPipeline()
+                {
+                    vp.AttachPipeline(nullptr);
+                }
+            };
+
+            std::unique_ptr<CRhinoDisplayPipeline> detachedPipeline(CRhinoDisplayPipeline::CreateDefaultPipeline());
+            if (!detachedPipeline || !CRhinoDisplayPipeline::IsValidPipelinePointer(detachedPipeline.get()))
+                return nlohmann::json{ { "__error", "Failed initializing detached display pipeline for Z-buffer capture." } };
+
+            captureViewport.AttachPipeline(detachedPipeline.get());
+            ScopedDetachedPipeline pipelineGuard{ captureViewport, std::move(detachedPipeline) };
 
             try
             {

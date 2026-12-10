@@ -90,11 +90,15 @@ namespace Rook.Handlers
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate int PopViewportSnapshotNoHistoryDelegate(ulong handle);
 
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate void DiscardViewportSnapshotDelegate(ulong handle);
+
         private static readonly object NativeSync = new();
         private static SetViewportNoHistoryDelegate? _cachedSetViewportNoHistory;
         private static SetViewportNoHistoryWithSnapshotDelegate? _cachedSetViewportNoHistoryWithSnapshot;
         private static PushViewportSnapshotNoHistoryDelegate? _cachedPushSnapshot;
         private static PopViewportSnapshotNoHistoryDelegate? _cachedPopSnapshot;
+        private static DiscardViewportSnapshotDelegate? _cachedDiscardSnapshot;
 
         private static bool IsFinite(double v) => !double.IsNaN(v) && !double.IsInfinity(v);
 
@@ -652,12 +656,14 @@ namespace Rook.Handlers
                         {
                             foreach (var detail in details)
                             {
-                                if (detail?.Viewport != null && (detail.Viewport.Id == vpGuid || detail.Id == vpGuid))
+                                if (detail != null && (detail.Id == vpGuid || detail.Viewport?.Id == vpGuid))
                                 {
                                     view = page;
-                                    viewport = detail.Viewport;
+                                    viewport = detail.Id == vpGuid && page.ActiveDetailId == detail.Id
+                                        ? page.ActiveViewport
+                                        : detail.Viewport;
                                     detailObject = detail;
-                                    return true;
+                                    return viewport != null;
                                 }
                             }
                         }
@@ -681,6 +687,53 @@ namespace Rook.Handlers
             }
 
             return false;
+        }
+
+        internal static bool TryActivateAndReacquireTargetViewport(
+            Rhino.Display.RhinoView view,
+            Rhino.Display.RhinoViewport initialViewport,
+            Rhino.DocObjects.DetailViewObject? detailObject,
+            out Rhino.Display.RhinoViewport liveViewport,
+            out bool activeDetailChanged,
+            out string? error)
+        {
+            liveViewport = initialViewport;
+            activeDetailChanged = false;
+            error = null;
+
+            if (view is not Rhino.Display.RhinoPageView page)
+                return true;
+
+            if (detailObject != null)
+            {
+                if (page.ActiveDetailId != detailObject.Id)
+                {
+                    if (!page.SetActiveDetail(detailObject.Id))
+                    {
+                        error = "Failed activating pinned layout detail viewport.";
+                        return false;
+                    }
+                    activeDetailChanged = true;
+                }
+
+                var activeVp = page.ActiveViewport;
+                if (page.ActiveDetailId != detailObject.Id || activeVp == null)
+                {
+                    error = "Activated layout detail viewport could not be verified.";
+                    return false;
+                }
+
+                liveViewport = activeVp;
+                return true;
+            }
+
+            if (!page.PageIsActive)
+            {
+                page.SetPageAsActive();
+                activeDetailChanged = true;
+            }
+            liveViewport = page.MainViewport;
+            return true;
         }
 
         internal static bool TryPushViewportSnapshotNoHistory(
@@ -709,6 +762,19 @@ namespace Rook.Handlers
             if (handle == 0) return false;
             var fn = ResolveNativePopSnapshot();
             return fn != null && fn(handle) == 1;
+        }
+
+        internal static void TryDiscardViewportSnapshot(ulong handle)
+        {
+            if (handle == 0) return;
+            try
+            {
+                var fn = ResolveNativeDiscardSnapshot();
+                fn?.Invoke(handle);
+            }
+            catch
+            {
+            }
         }
 
         private static PushViewportSnapshotNoHistoryDelegate? ResolveNativePushSnapshot(out string? error)
@@ -815,6 +881,29 @@ namespace Rook.Handlers
 
                 _cachedSetViewportNoHistoryWithSnapshot = Marshal.GetDelegateForFunctionPointer<SetViewportNoHistoryWithSnapshotDelegate>(proc);
                 return _cachedSetViewportNoHistoryWithSnapshot;
+            }
+        }
+
+        private static DiscardViewportSnapshotDelegate? ResolveNativeDiscardSnapshot()
+        {
+            lock (NativeSync)
+            {
+                if (_cachedDiscardSnapshot != null)
+                    return _cachedDiscardSnapshot;
+
+                const uint GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT = 0x00000002;
+                if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, "RookNative.rhp", out var module)
+                    || module == IntPtr.Zero)
+                {
+                    return null;
+                }
+
+                var proc = GetProcAddress(module, "RookNative_DiscardViewportSnapshot");
+                if (proc == IntPtr.Zero)
+                    return null;
+
+                _cachedDiscardSnapshot = Marshal.GetDelegateForFunctionPointer<DiscardViewportSnapshotDelegate>(proc);
+                return _cachedDiscardSnapshot;
             }
         }
     }

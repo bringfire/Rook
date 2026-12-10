@@ -120,6 +120,24 @@ namespace Rook.GhMedia.Upgraders
         }
     }
 
+    internal interface IUpgradeDocumentAdapter
+    {
+        int ObjectCount { get; }
+        int IndexOf(IGH_DocumentObject obj);
+        bool RemoveObject(IGH_DocumentObject obj, bool update);
+        bool AddObject(IGH_DocumentObject obj, bool update, int index);
+    }
+
+    internal sealed class GhDocumentAdapter : IUpgradeDocumentAdapter
+    {
+        private readonly GH_Document _doc;
+        public GhDocumentAdapter(GH_Document doc) => _doc = doc;
+        public int ObjectCount => _doc.ObjectCount;
+        public int IndexOf(IGH_DocumentObject obj) => _doc.Objects.IndexOf(obj);
+        public bool RemoveObject(IGH_DocumentObject obj, bool update) => _doc.RemoveObject(obj, update);
+        public bool AddObject(IGH_DocumentObject obj, bool update, int index) => _doc.AddObject(obj, update, index);
+    }
+
     public sealed class ViewportCaptureUpgrader : IGH_UpgradeObject
     {
         public DateTime Version => new(2026, 12, 10, 0, 0, 0, DateTimeKind.Utc);
@@ -127,12 +145,15 @@ namespace Rook.GhMedia.Upgraders
         public Guid UpgradeTo => new("3E7C8F92-45C4-4A84-9F1A-200000000011");
 
         public IGH_DocumentObject? Upgrade(IGH_DocumentObject target, GH_Document document)
+            => document == null ? null : UpgradeWithAdapter(target, new GhDocumentAdapter(document));
+
+        internal static IGH_DocumentObject? UpgradeWithAdapter(IGH_DocumentObject target, IUpgradeDocumentAdapter document)
         {
             if (target is not ViewportCaptureComponent legacy || document == null)
                 return null;
 
             var v2 = UpgradeCore(legacy);
-            int index = document.Objects.IndexOf(legacy);
+            int index = document.IndexOf(legacy);
             document.RemoveObject(legacy, false);
             document.AddObject(v2, false, index >= 0 ? index : document.ObjectCount);
             return v2;
@@ -185,12 +206,15 @@ namespace Rook.GhMedia.Upgraders
         public Guid UpgradeTo => new("3E7C8F92-45C4-4A84-9F1A-200000000012");
 
         public IGH_DocumentObject? Upgrade(IGH_DocumentObject target, GH_Document document)
+            => document == null ? null : UpgradeWithAdapter(target, new GhDocumentAdapter(document));
+
+        internal static IGH_DocumentObject? UpgradeWithAdapter(IGH_DocumentObject target, IUpgradeDocumentAdapter document)
         {
             if (target is not GeometricMaskComponent legacy || document == null)
                 return null;
 
             var v2 = UpgradeCore(legacy);
-            int index = document.Objects.IndexOf(legacy);
+            int index = document.IndexOf(legacy);
             document.RemoveObject(legacy, false);
             document.AddObject(v2, false, index >= 0 ? index : document.ObjectCount);
             return v2;

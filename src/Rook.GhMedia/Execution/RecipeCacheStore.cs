@@ -14,7 +14,8 @@ namespace Rook.GhMedia.Execution
     public sealed record CachedMediaEntry(
         string RecipeHash,
         MediaToken Token,
-        DateTimeOffset CachedAtUtc);
+        DateTimeOffset CachedAtUtc,
+        string? ParentSignature = null);
 
     /// <summary>
     /// Thread- and cross-process-safe RecipeHash -> MediaToken cache backed by
@@ -97,7 +98,7 @@ namespace Rook.GhMedia.Execution
             return true;
         }
 
-        public void Put(string recipeHash, MediaToken token)
+        public void Put(string recipeHash, MediaToken token, string? parentSignature = null)
         {
             if (string.IsNullOrWhiteSpace(recipeHash))
                 throw new ArgumentException("RecipeHash must be non-empty.", nameof(recipeHash));
@@ -105,7 +106,7 @@ namespace Rook.GhMedia.Execution
                 throw new ArgumentNullException(nameof(token));
 
             var normalized = token with { RecipeHash = recipeHash };
-            var entry = new CachedMediaEntry(recipeHash, normalized, DateTimeOffset.UtcNow);
+            var entry = new CachedMediaEntry(recipeHash, normalized, DateTimeOffset.UtcNow, parentSignature);
             _entries[recipeHash] = entry;
             MergeAndSaveToDisk(upserts: new[] { entry }, removals: null);
         }

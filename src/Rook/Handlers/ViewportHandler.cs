@@ -92,9 +92,9 @@ namespace Rook.Handlers
                     doc,
                     request.ViewId,
                     out var view,
-                    out var targetViewport,
+                    out var resolvedViewport,
                     out var targetDetail)
-                || view == null || targetViewport == null)
+                || view == null || resolvedViewport == null)
             {
                 if (!string.IsNullOrEmpty(request.ViewId))
                 {
@@ -108,54 +108,25 @@ namespace Rook.Handlers
                 return new ApiResponse { Success = false, Data = "No active view available." };
             }
 
-            var targetViewportIdStr = targetViewport.Id.ToString("D");
-            var savedProjection = new Rhino.DocObjects.ViewportInfo(targetViewport);
-            var savedTarget = targetViewport.CameraTarget;
-            var savedCPlane = targetViewport.GetConstructionPlane();
-            var savedViewName = targetViewport.Name;
-            var savedDisplayMode = targetViewport.DisplayMode;
-            bool savedLockedProjection = targetViewport.LockedProjection;
             var targetPageView = view as RhinoPageView;
             bool savedPageWasActive = targetPageView?.PageIsActive ?? false;
             Guid savedActiveDetailId = targetPageView?.ActiveDetailId ?? Guid.Empty;
             bool activeDetailChanged = false;
+            var targetViewport = resolvedViewport;
 
-            string resolvedViewName = targetViewport.Name;
-            string resolvedDisplayMode =
-                targetViewport.DisplayMode?.EnglishName ?? "current";
-            int? raytracedSamples = null;
-            string? appliedCameraHash = null;
-            double? clipNear = null;
-            double? clipFar = null;
-            string captureBackend = "tier3";
+            Rhino.DocObjects.ViewportInfo? savedProjection = null;
+            Rhino.Geometry.Point3d savedTarget = Rhino.Geometry.Point3d.Unset;
+            Rhino.DocObjects.ConstructionPlane? savedCPlane = null;
+            string savedViewName = string.Empty;
+            DisplayModeDescription? savedDisplayMode = null;
+            bool savedLockedProjection = false;
+            string targetViewportIdStr = resolvedViewport.Id.ToString("D");
+
             bool liveViewportMutated = false;
             ulong nativeSnapshotHandle = 0;
-
-            bool EnsurePinnedPageFocus(out string? focusErr)
-            {
-                focusErr = null;
-                if (targetPageView == null)
-                    return true;
-
-                if (targetDetail != null)
-                {
-                    if (targetPageView.ActiveDetailId != targetDetail.Id)
-                    {
-                        if (!targetPageView.SetActiveDetail(targetDetail.Id))
-                        {
-                            focusErr = "Failed activating pinned layout detail viewport.";
-                            return false;
-                        }
-                        activeDetailChanged = true;
-                    }
-                }
-                else if (!targetPageView.PageIsActive)
-                {
-                    targetPageView.SetPageAsActive();
-                    activeDetailChanged = true;
-                }
-                return true;
-            }
+            bool restoreFailed = false;
+            string? restoreError = null;
+            ApiResponse response;
 
             Bitmap? CaptureTargetBitmap(Size size, out string backend)
             {
@@ -194,6 +165,39 @@ namespace Rook.Handlers
 
             try
             {
+                if (!CameraOverrideHelper.TryActivateAndReacquireTargetViewport(
+                        view,
+                        resolvedViewport,
+                        targetDetail,
+                        out targetViewport,
+                        out activeDetailChanged,
+                        out var focusErr))
+                {
+                    return new ApiResponse
+                    {
+                        Success = false,
+                        HttpStatus = 422,
+                        Data = focusErr ?? "Failed activating pinned layout detail viewport.",
+                    };
+                }
+
+                targetViewportIdStr = targetViewport.Id.ToString("D");
+                savedProjection = new Rhino.DocObjects.ViewportInfo(targetViewport);
+                savedTarget = targetViewport.CameraTarget;
+                savedCPlane = targetViewport.GetConstructionPlane();
+                savedViewName = targetViewport.Name;
+                savedDisplayMode = targetViewport.DisplayMode;
+                savedLockedProjection = targetViewport.LockedProjection;
+
+                string resolvedViewName = targetViewport.Name;
+                string resolvedDisplayMode =
+                    targetViewport.DisplayMode?.EnglishName ?? "current";
+                int? raytracedSamples = null;
+                string? appliedCameraHash = null;
+                double? clipNear = null;
+                double? clipFar = null;
+                string captureBackend = "tier3";
+
                 DisplayModeDescription? targetMode = null;
                 bool runningRaytraced = IsRaytracedMode(savedDisplayMode);
                 if (!string.IsNullOrEmpty(request.DisplayMode)
@@ -320,16 +324,6 @@ namespace Rook.Handlers
                         if (targetMode != null && targetViewport.DisplayMode?.Id != targetMode.Id)
                             targetViewport.DisplayMode = targetMode;
 
-                        if (!EnsurePinnedPageFocus(out var focusErr))
-                        {
-                            return new ApiResponse
-                            {
-                                Success = false,
-                                HttpStatus = 422,
-                                Data = focusErr ?? "Failed activating pinned layout detail.",
-                            };
-                        }
-
                         view.Redraw();
 
                         if (request.RaytracedConverge && runningRaytraced)
@@ -375,15 +369,6 @@ namespace Rook.Handlers
                                 Data = snapErr ?? "Failed snapshotting live viewport before temporary mutation.",
                             };
                         }
-                        if (!EnsurePinnedPageFocus(out var focusErr))
-                        {
-                            return new ApiResponse
-                            {
-                                Success = false,
-                                HttpStatus = 422,
-                                Data = focusErr ?? "Failed activating pinned layout detail.",
-                            };
-                        }
                         liveViewportMutated = true;
 
                         var resolvedView = ApplyViewName(doc, view, targetViewport, request.ViewName);
@@ -401,11 +386,6 @@ namespace Rook.Handlers
                             targetViewport.ZoomExtents();
                             view.Redraw();
                         }
-                    }
-                    else if (targetPageView != null && targetDetail == null && !targetPageView.PageIsActive)
-                    {
-                        EnsurePinnedPageFocus(out _);
-                        view.Redraw();
                     }
 
                     if (request.RaytracedConverge && runningRaytraced)
@@ -480,11 +460,11 @@ namespace Rook.Handlers
                 if (raytracedSamples.HasValue)
                     data["raytracedSamples"] = raytracedSamples.Value;
 
-                return new ApiResponse { Success = true, Data = data };
+                response = new ApiResponse { Success = true, Data = data };
             }
             catch (Exception ex)
             {
-                return new ApiResponse
+                response = new ApiResponse
                 {
                     Success = false,
                     Data = $"Tier 3 capture failed: {ex.Message}",
@@ -498,20 +478,39 @@ namespace Rook.Handlers
                     {
                         bool popped = nativeSnapshotHandle != 0
                             && CameraOverrideHelper.TryPopViewportSnapshotNoHistory(nativeSnapshotHandle);
+                        if (!popped && nativeSnapshotHandle != 0)
+                            popped = CameraOverrideHelper.TryPopViewportSnapshotNoHistory(nativeSnapshotHandle);
+
                         if (!popped)
                         {
                             RhinoApp.WriteLine("Rook: Native viewport snapshot pop failed during Tier 3 restore.");
-                            if (!savedLockedProjection)
+                            if (!savedLockedProjection && savedProjection != null)
                             {
-                                targetViewport.SetViewProjection(savedProjection, false);
+                                if (!targetViewport.SetViewProjection(savedProjection, false))
+                                {
+                                    restoreFailed = true;
+                                    restoreError = "Failed restoring live viewport projection after capture.";
+                                }
                                 targetViewport.SetCameraTarget(savedTarget, false);
                             }
+                            else
+                            {
+                                restoreFailed = true;
+                                restoreError = "Failed restoring locked viewport projection and lock state after capture.";
+                            }
+
+                            if (nativeSnapshotHandle != 0)
+                                CameraOverrideHelper.TryDiscardViewportSnapshot(nativeSnapshotHandle);
                         }
                     }
                     catch (Exception ex)
                     {
                         RhinoApp.WriteLine(
                             $"Rook: Tier 3 viewport projection restore failed: {ex.Message}");
+                        restoreFailed = true;
+                        restoreError = $"Failed restoring live viewport projection: {ex.Message}";
+                        if (nativeSnapshotHandle != 0)
+                            CameraOverrideHelper.TryDiscardViewportSnapshot(nativeSnapshotHandle);
                     }
                     try
                     {
@@ -528,7 +527,8 @@ namespace Rook.Handlers
                     }
                     try
                     {
-                        targetViewport.SetConstructionPlane(savedCPlane);
+                        if (savedCPlane != null)
+                            targetViewport.SetConstructionPlane(savedCPlane);
                     }
                     catch { /* swallow */ }
                     try
@@ -543,7 +543,8 @@ namespace Rook.Handlers
                 }
                 else if (nativeSnapshotHandle != 0)
                 {
-                    CameraOverrideHelper.TryPopViewportSnapshotNoHistory(nativeSnapshotHandle);
+                    if (!CameraOverrideHelper.TryPopViewportSnapshotNoHistory(nativeSnapshotHandle))
+                        CameraOverrideHelper.TryDiscardViewportSnapshot(nativeSnapshotHandle);
                 }
 
                 if (activeDetailChanged && targetPageView != null)
@@ -563,6 +564,17 @@ namespace Rook.Handlers
                     try { view.Redraw(); } catch { /* swallow */ }
                 }
             }
+
+            if (restoreFailed)
+            {
+                return new ApiResponse
+                {
+                    Success = false,
+                    HttpStatus = 500,
+                    Data = restoreError ?? "Failed restoring live viewport state after capture.",
+                };
+            }
+            return response;
         }
 
         // ─── Pure helpers (unit-testable without RhinoCommon) ──────────

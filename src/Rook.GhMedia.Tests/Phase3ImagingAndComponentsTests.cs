@@ -7,7 +7,11 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Grasshopper.Kernel;
+using Grasshopper.Kernel.Data;
+using Grasshopper.Kernel.Types;
 using Rook.GhMedia.Client;
+using Rook.GhMedia.Components;
 using Rook.GhMedia.Execution;
 using Rook.GhMedia.Imaging;
 using Rook.GhMedia.Tokens;
@@ -366,6 +370,302 @@ namespace Rook.GhMedia.Tests
             Assert.NotNull(thumb2);
             var px2 = thumb2!.GetPixel(8, 8);
             Assert.True(px2.B > 200 && px2.R < 50);
+        }
+
+        [Fact]
+        public async Task CompositeAndContactSheet_CacheHitDoesNotSubstituteDifferentFrozenArtifact()
+        {
+            var pathA = Path.Combine(_tempDir, "redA.png");
+            var pathB = Path.Combine(_tempDir, "blueB.png");
+            var pathOv = Path.Combine(_tempDir, "ov.png");
+            CreateSolidPng(pathA, 8, 8, Color.FromArgb(255, 240, 20, 20));
+            CreateSolidPng(pathB, 8, 8, Color.FromArgb(255, 20, 20, 240));
+            CreateSolidPng(pathOv, 8, 8, Color.FromArgb(0, 0, 0, 0)); // transparent overlay
+
+            var idA = Guid.NewGuid();
+            var idB = Guid.NewGuid();
+            var idOv = Guid.NewGuid();
+            const string sharedBaseRecipe = "shared-upstream-base-recipe";
+            const string ovRecipe = "shared-overlay-recipe";
+
+            var cache = new RecipeCacheStore(Path.Combine(_tempDir, "comp-sheet-cache.json"));
+            var outDir = Path.Combine(_tempDir, "out");
+            Directory.CreateDirectory(outDir);
+
+            var client = new RecordingImportClient(
+                outDir,
+                new Dictionary<Guid, string> { [idA] = pathA, [idB] = pathB, [idOv] = pathOv });
+
+            // 1) Cache Composite & ContactSheet using artifact B sharing sharedBaseRecipe
+            var tokB = new MediaToken(MediaKind.Image, sharedBaseRecipe, ArtifactId: idB, Role: "image", FilePath: pathB);
+            var tokOv = new MediaToken(MediaKind.Image, ovRecipe, ArtifactId: idOv, Role: "image", FilePath: pathOv);
+
+            var comp = new CompositeComponent
+            {
+                TestCacheStoreOverride = cache,
+                TestMediaClientOverride = client,
+                TestUiDispatcherOverride = a => a(),
+            };
+            comp.CreateAttributes();
+            var compDaB = new ListDataAccess(new Dictionary<int, object?>
+            {
+                [0] = new ImageTokenGoo(tokB),
+                [1] = new ImageTokenGoo(tokOv),
+                [3] = "Normal",
+                [4] = 1.0,
+                [5] = "Cover",
+                [6] = false,
+                [7] = false,
+            });
+            comp.RunTestSolvePass(new[] { compDaB });
+            await comp.ExecuteNodeAsync(CancellationToken.None);
+
+            var cachedCompIdB = comp.PendingOutputRecipeHashes.Count > 0 ? Guid.Empty : Guid.Empty;
+            var compDaB2 = new ListDataAccess(new Dictionary<int, object?>
+            {
+                [0] = new ImageTokenGoo(tokB),
+                [1] = new ImageTokenGoo(tokOv),
+                [3] = "Normal",
+                [4] = 1.0,
+                [5] = "Cover",
+                [6] = false,
+                [7] = false,
+            });
+            comp.RunTestSolvePass(new[] { compDaB2 });
+            var compTokenB = Assert.IsType<ImageTokenGoo>(compDaB2.Outputs[0]).Value!;
+            cachedCompIdB = compTokenB.ArtifactId!.Value;
+
+            // Now feed stripped frozen token A (ArtifactId=idA, SAME upstream recipe hash & role!)
+            var tokA = new MediaToken(MediaKind.Image, sharedBaseRecipe, ArtifactId: idA, Role: "image");
+            var compDaA = new ListDataAccess(new Dictionary<int, object?>
+            {
+                [0] = new ImageTokenGoo(tokA),
+                [1] = new ImageTokenGoo(tokOv),
+                [3] = "Normal",
+                [4] = 1.0,
+                [5] = "Cover",
+                [6] = false,
+                [7] = false,
+            });
+            comp.RunTestSolvePass(new[] { compDaA });
+            var compPlannedA = Assert.IsType<ImageTokenGoo>(compDaA.Outputs[0]).Value!;
+            Assert.Null(compPlannedA.ArtifactId); // Must NOT reuse B's cached ArtifactId!
+            await comp.ExecuteNodeAsync(CancellationToken.None);
+
+            var compDaA2 = new ListDataAccess(new Dictionary<int, object?>
+            {
+                [0] = new ImageTokenGoo(tokA),
+                [1] = new ImageTokenGoo(tokOv),
+                [3] = "Normal",
+                [4] = 1.0,
+                [5] = "Cover",
+                [6] = false,
+                [7] = false,
+            });
+            comp.RunTestSolvePass(new[] { compDaA2 });
+            var compResultA = Assert.IsType<ImageTokenGoo>(compDaA2.Outputs[0]).Value!;
+            Assert.NotEqual(cachedCompIdB, compResultA.ArtifactId);
+            using (var bmpA = ImageCodecHelper.DecodeFileTo32bppArgbBitmap(compResultA.FilePath!))
+            {
+                var px = bmpA.GetPixel(4, 4);
+                Assert.True(px.R > 200 && px.B < 50, $"Expected Red from artifact A, got ({px.R},{px.G},{px.B})");
+            }
+
+            // 2) Same check for ContactSheetComponent
+            var sheet = new ContactSheetComponent
+            {
+                TestCacheStoreOverride = cache,
+                TestMediaClientOverride = client,
+                TestUiDispatcherOverride = a => a(),
+            };
+            sheet.CreateAttributes();
+            var sheetDaB = new ListDataAccess(new Dictionary<int, object?>
+            {
+                [0] = new[] { new ImageTokenGoo(tokB) },
+                [1] = 1,
+                [3] = 4,
+                [4] = 64,
+                [5] = false,
+                [6] = false,
+            });
+            sheet.RunTestSolvePass(new[] { sheetDaB });
+            await sheet.ExecuteNodeAsync(CancellationToken.None);
+
+            var sheetDaB2 = new ListDataAccess(new Dictionary<int, object?>
+            {
+                [0] = new[] { new ImageTokenGoo(tokB) },
+                [1] = 1,
+                [3] = 4,
+                [4] = 64,
+                [5] = false,
+                [6] = false,
+            });
+            sheet.RunTestSolvePass(new[] { sheetDaB2 });
+            var sheetIdB = Assert.IsType<ImageTokenGoo>(sheetDaB2.Outputs[0]).Value!.ArtifactId!.Value;
+
+            var sheetDaA = new ListDataAccess(new Dictionary<int, object?>
+            {
+                [0] = new[] { new ImageTokenGoo(tokA) },
+                [1] = 1,
+                [3] = 4,
+                [4] = 64,
+                [5] = false,
+                [6] = false,
+            });
+            sheet.RunTestSolvePass(new[] { sheetDaA });
+            Assert.Null(Assert.IsType<ImageTokenGoo>(sheetDaA.Outputs[0]).Value!.ArtifactId);
+            await sheet.ExecuteNodeAsync(CancellationToken.None);
+
+            var sheetDaA2 = new ListDataAccess(new Dictionary<int, object?>
+            {
+                [0] = new[] { new ImageTokenGoo(tokA) },
+                [1] = 1,
+                [3] = 4,
+                [4] = 64,
+                [5] = false,
+                [6] = false,
+            });
+            sheet.RunTestSolvePass(new[] { sheetDaA2 });
+            var sheetResultA = Assert.IsType<ImageTokenGoo>(sheetDaA2.Outputs[0]).Value!;
+            Assert.NotEqual(sheetIdB, sheetResultA.ArtifactId);
+            using (var sheetBmpA = ImageCodecHelper.DecodeFileTo32bppArgbBitmap(sheetResultA.FilePath!))
+            {
+                var px = sheetBmpA.GetPixel(sheetBmpA.Width / 2, sheetBmpA.Height / 2);
+                Assert.True(px.R > 200 && px.B < 50, $"Expected Red from artifact A in sheet, got ({px.R},{px.G},{px.B})");
+            }
+        }
+
+        [Fact]
+        public void ImageCodecHelper_ScaledDecode_DoesNotFallbackToFullDecodeOnOutOfMemory()
+        {
+            var smallPath = Path.Combine(_tempDir, "oom_source.png");
+            CreateSolidPng(smallPath, 16, 16, Color.Green);
+            var bytes = File.ReadAllBytes(smallPath);
+
+            bool fullDecoderInvoked = false;
+            Assert.Throws<OutOfMemoryException>(() =>
+                ImageCodecHelper.DecodeScaledTo32bppArgbBitmap(
+                    bytes,
+                    maxEdge: 512,
+                    hintExtension: ".png",
+                    wicDecoderOverride: (_, _, _) => throw new OutOfMemoryException("simulated WIC OOM"),
+                    fullDecoderOverride: (_, _) =>
+                    {
+                        fullDecoderInvoked = true;
+                        throw new InvalidOperationException("Full decoder must not be called on OOM.");
+                    }));
+
+            Assert.False(fullDecoderInvoked);
+        }
+
+        private sealed class RecordingImportClient : IRookMediaClient
+        {
+            private readonly string _outDir;
+            private readonly Dictionary<Guid, string> _artifacts;
+            public RecordingImportClient(string outDir, Dictionary<Guid, string> artifacts)
+            {
+                _outDir = outDir;
+                _artifacts = artifacts;
+            }
+
+            public Task<ArtifactEnvelopeDto> GetArtifactAsync(Guid artifactId, CancellationToken ct = default)
+                => Task.FromResult(new ArtifactEnvelopeDto(
+                    artifactId,
+                    "imported_image",
+                    _artifacts[artifactId],
+                    new Dictionary<string, string>(StringComparer.Ordinal) { ["image"] = _artifacts[artifactId] },
+                    Array.Empty<Guid>(),
+                    new Dictionary<string, string?>()));
+
+            public Task<ArtifactEnvelopeDto> ImportImageArtifactAsync(
+                byte[] imageBytes,
+                string kind = "mask",
+                string role = "image",
+                IReadOnlyList<Guid>? parentIds = null,
+                IReadOnlyDictionary<string, object?>? metadata = null,
+                CancellationToken ct = default)
+            {
+                var id = Guid.NewGuid();
+                var path = Path.Combine(_outDir, $"{id:N}.png");
+                File.WriteAllBytes(path, imageBytes);
+                _artifacts[id] = path;
+                return Task.FromResult(new ArtifactEnvelopeDto(
+                    id,
+                    kind,
+                    path,
+                    new Dictionary<string, string>(StringComparer.Ordinal) { [role] = path },
+                    parentIds?.ToArray() ?? Array.Empty<Guid>(),
+                    new Dictionary<string, string?>()));
+            }
+
+            public Task<ArtifactEnvelopeDto> CaptureViewportAsync(ViewportCaptureRequestDto request, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<ArtifactEnvelopeDto> CaptureDepthAsync(DepthCaptureRequestDto request, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<ArtifactEnvelopeDto> ImportImageFromPathAsync(string filePath, string kind = "imported_image", IReadOnlyDictionary<string, object?>? metadata = null, string? expectedSha256 = null, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<IReadOnlyList<string>> ListImageModelsAsync(CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<MediaEstimateDto> EstimateImageAsync(ImageEstimateRequestDto request, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<JobSubmitDto> StartImageJobAsync(ImageJobStartRequestDto request, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<JobStatusDto> GetImageJobStatusAsync(Guid jobId, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<JobResultDto> GetImageJobResultAsync(Guid jobId, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task CancelImageJobAsync(Guid jobId, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<IReadOnlyList<string>> ListVideoModelsAsync(CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<MediaEstimateDto> EstimateVideoAsync(VideoEstimateRequestDto request, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<JobSubmitDto> StartVideoJobAsync(VideoJobStartRequestDto request, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<JobStatusDto> GetVideoJobStatusAsync(Guid jobId, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<JobResultDto> GetVideoJobResultAsync(Guid jobId, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task CancelVideoJobAsync(Guid jobId, CancellationToken ct = default) => throw new NotImplementedException();
+        }
+
+        private sealed class ListDataAccess : IGH_DataAccess
+        {
+            private readonly Dictionary<int, object?> _inputs;
+            public Dictionary<int, object?> Outputs { get; } = new();
+            public int Iteration => 0;
+            public ListDataAccess(Dictionary<int, object?> inputs) => _inputs = inputs;
+            public void IncrementIteration() { }
+            public void DisableGapLogic() { }
+            public void DisableGapLogic(int paramIndex) { }
+            public void AbortComponentSolution() { }
+            public GH_Path ParameterTargetPath(int paramIndex) => new(0);
+            public int ParameterTargetIndex(int paramIndex) => 0;
+            public bool GetData<T>(int index, ref T destination)
+            {
+                if (_inputs.TryGetValue(index, out var val) && val is T typed)
+                {
+                    destination = typed;
+                    return true;
+                }
+                return false;
+            }
+            public bool GetData<T>(string name, ref T destination) => false;
+            public bool GetDataList<T>(int index, List<T> list)
+            {
+                if (_inputs.TryGetValue(index, out var val) && val is System.Collections.IEnumerable seq)
+                {
+                    foreach (var item in seq)
+                    {
+                        if (item is T typed) list.Add(typed);
+                    }
+                    return list.Count > 0;
+                }
+                return false;
+            }
+            public bool GetDataList<T>(string name, List<T> list) => false;
+            public bool GetDataTree<T>(int index, out GH_Structure<T> tree) where T : IGH_Goo { tree = new GH_Structure<T>(); return false; }
+            public bool GetDataTree<T>(string name, out GH_Structure<T> tree) where T : IGH_Goo { tree = new GH_Structure<T>(); return false; }
+            public bool SetData(int paramIndex, object? data) { Outputs[paramIndex] = data; return true; }
+            public bool SetData(int paramIndex, object? data, int itemIndexOverride) { Outputs[paramIndex] = data; return true; }
+            public bool SetData(string paramName, object? data) => true;
+            public bool SetDataList(int paramIndex, System.Collections.IEnumerable data) => true;
+            public bool SetDataList(int paramIndex, System.Collections.IEnumerable data, int listIndexOverride) => true;
+            public bool SetDataList(string paramName, System.Collections.IEnumerable data) => true;
+            public bool SetDataTree(int paramIndex, IGH_DataTree tree) { Outputs[paramIndex] = tree; return true; }
+            public bool SetDataTree(int paramIndex, IGH_Structure tree) { Outputs[paramIndex] = tree; return true; }
+            public bool BlitData<Q>(int paramIndex, GH_Structure<Q> tree, bool overwrite) where Q : IGH_Goo => true;
+            public int Util_CountNullRefs<T>(List<T> L) => 0;
+            public int Util_CountNonNullRefs<T>(List<T> L) => L.Count;
+            public int Util_FirstNonNullItem<T>(List<T> L) => 0;
+            public bool Util_EnsureNonNullCount<T>(List<T> L, int N) => true;
+            public List<T> Util_RemoveNullRefs<T>(List<T> L) => L;
         }
 
         private sealed class MapArtifactClient : IRookMediaClient

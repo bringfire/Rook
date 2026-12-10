@@ -16,12 +16,14 @@ namespace Rook.GhMedia.Imaging
     {
         public const int MaxCanvasEdgePx = 4096;
         public const long MaxSourceDecodePixels = 67_108_864L;
+        public const long MaxThumbnailFallbackPixels = 16_777_216L;
         public const int MaxPngBytesBeforeBase64 = 10 * 1024 * 1024;
         public const int MaxDistinctParentIds = 32;
 
         private static readonly Guid ClsidWicImagingFactory = new("CACAF262-9370-4615-A13B-9F5539DA4C0A");
         private static readonly Guid PixelFormat32bppBgra = new("6FDDC324-4E03-4BFE-B185-3D77768DC90F");
         private const int WicCodecNotFound = unchecked((int)0x88982F50);
+        private const int HResultOutOfMemory = unchecked((int)0x8007000E);
         private const uint WicDecodeMetadataCacheOnDemand = 0u;
         private const uint WicBitmapInterpolationModeFant = 3u;
         private const uint GenericRead = 0x80000000u;
@@ -156,7 +158,42 @@ namespace Rook.GhMedia.Imaging
                 throw new InvalidOperationException($"Source image dimensions {raw.Width}x{raw.Height} exceed maximum decode limit ({MaxSourceDecodePixels} pixels).");
 
             if (raw is Bitmap bmp && bmp.PixelFormat == PixelFormat.Format32bppArgb)
-                return bmp.Clone(new Rectangle(0, 0, bmp.Width, bmp.Height), PixelFormat.Format32bppArgb);
+            {
+                // Copy into a detached in-memory Bitmap before ms disposes (Bitmap.Clone retains stream ties in GDI+).
+                var copy = new Bitmap(bmp.Width, bmp.Height, PixelFormat.Format32bppArgb);
+                try
+                {
+                    var srcData = bmp.LockBits(new Rectangle(0, 0, bmp.Width, bmp.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+                    try
+                    {
+                        var dstData = copy.LockBits(new Rectangle(0, 0, copy.Width, copy.Height), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+                        try
+                        {
+                            int rowBytes = bmp.Width * 4;
+                            var rowBuf = new byte[rowBytes];
+                            for (int y = 0; y < bmp.Height; y++)
+                            {
+                                Marshal.Copy(IntPtr.Add(srcData.Scan0, y * srcData.Stride), rowBuf, 0, rowBytes);
+                                Marshal.Copy(rowBuf, 0, IntPtr.Add(dstData.Scan0, y * dstData.Stride), rowBytes);
+                            }
+                        }
+                        finally
+                        {
+                            copy.UnlockBits(dstData);
+                        }
+                    }
+                    finally
+                    {
+                        bmp.UnlockBits(srcData);
+                    }
+                    return copy;
+                }
+                catch
+                {
+                    copy.Dispose();
+                    throw;
+                }
+            }
 
             var argb = new Bitmap(raw.Width, raw.Height, PixelFormat.Format32bppArgb);
             try
@@ -183,6 +220,14 @@ namespace Rook.GhMedia.Imaging
         }
 
         public static Bitmap DecodeScaledTo32bppArgbBitmap(byte[] bytes, int maxEdge, string? hintExtension = null)
+            => DecodeScaledTo32bppArgbBitmap(bytes, maxEdge, hintExtension, wicDecoderOverride: null, fullDecoderOverride: null);
+
+        internal static Bitmap DecodeScaledTo32bppArgbBitmap(
+            byte[] bytes,
+            int maxEdge,
+            string? hintExtension,
+            Func<byte[], int, bool, Bitmap>? wicDecoderOverride,
+            Func<byte[], string?, Bitmap>? fullDecoderOverride = null)
         {
             if (bytes == null || bytes.Length == 0)
                 throw new ArgumentException("Image bytes cannot be empty.", nameof(bytes));
@@ -192,15 +237,24 @@ namespace Rook.GhMedia.Imaging
             bool isWebp = IsWebpBytes(bytes) || string.Equals(hintExtension, ".webp", StringComparison.OrdinalIgnoreCase);
             try
             {
-                return DecodeWithWic(bytes, maxEdge, isWebp);
+                return wicDecoderOverride != null
+                    ? wicDecoderOverride(bytes, maxEdge, isWebp)
+                    : DecodeWithWic(bytes, maxEdge, isWebp);
             }
-            catch (InvalidOperationException)
+            catch (COMException ex) when (!isWebp && ex.ErrorCode != HResultOutOfMemory)
             {
-                throw;
-            }
-            catch when (!isWebp)
-            {
-                using var full = DecodeTo32bppArgbBitmap(bytes, hintExtension);
+                // Restrict fallback strictly to non-OOM codec initialization/decoding failures;
+                // never allocate a full-resolution GDI+ bitmap after OutOfMemoryException or for >16MP sources.
+                var (w, h) = ReadDimensionsAndValidatePixelBudget(bytes, hintExtension);
+                if ((long)w * h > MaxThumbnailFallbackPixels)
+                {
+                    throw new InvalidOperationException(
+                        $"Thumbnail fallback refused for oversized source image ({w}x{h}); WIC scaler required.", ex);
+                }
+
+                using var full = fullDecoderOverride != null
+                    ? fullDecoderOverride(bytes, hintExtension)
+                    : DecodeTo32bppArgbBitmap(bytes, hintExtension);
                 return DownscaleBitmapToMaxEdge(full, maxEdge);
             }
         }
@@ -361,6 +415,10 @@ namespace Rook.GhMedia.Imaging
                     bmp.Dispose();
                     throw;
                 }
+            }
+            catch (COMException ex) when (ex.ErrorCode == HResultOutOfMemory)
+            {
+                throw new OutOfMemoryException("WIC reported out-of-memory while decoding image.", ex);
             }
             catch (COMException ex) when (ex.ErrorCode == WicCodecNotFound && isWebp)
             {
