@@ -433,9 +433,64 @@ double PercentileSortedDouble(const std::vector<double>& sorted, double p)
     return sorted[lo] * (1.0 - frac) + sorted[hi] * frac;
 }
 
-bool TryApplyViewForDepth(CRhinoDoc* pDoc, CRhinoView* pView, const std::string& requestedView, std::string& resolvedName)
+bool ValidateAndCanonicalizeDocumentSerial(nlohmann::json& body, uint32_t& outDocSn, std::string& outError)
 {
-    CRhinoViewport& vp = pView->ActiveViewport();
+    outDocSn = 0;
+    bool hasCamel = false;
+    uint32_t camelVal = 0;
+    bool hasSnake = false;
+    uint32_t snakeVal = 0;
+
+    auto parseField = [&](const char* key, bool& hasVal, uint32_t& parsedVal) -> bool {
+        if (!body.contains(key) || body[key].is_null())
+            return true;
+
+        const auto& v = body[key];
+        if (v.is_number_unsigned())
+        {
+            const auto n = v.get<uint64_t>();
+            if (n > 0 && n <= UINT32_MAX)
+            {
+                hasVal = true;
+                parsedVal = static_cast<uint32_t>(n);
+                return true;
+            }
+        }
+        else if (v.is_number_integer())
+        {
+            const auto n = v.get<int64_t>();
+            if (n > 0 && n <= static_cast<int64_t>(UINT32_MAX))
+            {
+                hasVal = true;
+                parsedVal = static_cast<uint32_t>(n);
+                return true;
+            }
+        }
+
+        outError = std::string("Invalid ") + key + ": expected a positive 32-bit unsigned integer.";
+        return false;
+    };
+
+    if (!parseField("documentSerialNumber", hasCamel, camelVal)
+        || !parseField("document_serial_number", hasSnake, snakeVal))
+    {
+        return false;
+    }
+
+    if (hasCamel && hasSnake && camelVal != snakeVal)
+    {
+        outError = "Conflicting documentSerialNumber and document_serial_number.";
+        return false;
+    }
+
+    outDocSn = hasCamel ? camelVal : (hasSnake ? snakeVal : 0);
+    if (outDocSn > 0)
+        body["documentSerialNumber"] = outDocSn;
+    return true;
+}
+
+bool TryApplyViewForDepth(CRhinoDoc* pDoc, CRhinoViewport& vp, const std::string& requestedView, std::string& resolvedName)
+{
     resolvedName = WideToUtf8(vp.Name());
     if (requestedView.empty())
         return true;
@@ -444,13 +499,13 @@ bool TryApplyViewForDepth(CRhinoDoc* pDoc, CRhinoView* pView, const std::string&
         return true;
 
     const std::string lower = ToLowerAscii(requestedView);
-    if (lower == "top") { vp.SetToTopView(nullptr, false); resolvedName = "Top"; pView->Redraw(); return true; }
-    if (lower == "bottom") { vp.SetToBottomView(nullptr, false); resolvedName = "Bottom"; pView->Redraw(); return true; }
-    if (lower == "left") { vp.SetToLeftView(nullptr, false); resolvedName = "Left"; pView->Redraw(); return true; }
-    if (lower == "right") { vp.SetToRightView(nullptr, false); resolvedName = "Right"; pView->Redraw(); return true; }
-    if (lower == "front") { vp.SetToFrontView(nullptr, false); resolvedName = "Front"; pView->Redraw(); return true; }
-    if (lower == "back") { vp.SetToBackView(nullptr, false); resolvedName = "Back"; pView->Redraw(); return true; }
-    if (lower == "perspective") { vp.SetToPerspectiveView(nullptr, false); resolvedName = "Perspective"; pView->Redraw(); return true; }
+    if (lower == "top") { vp.SetToTopView(nullptr, false); resolvedName = "Top"; return true; }
+    if (lower == "bottom") { vp.SetToBottomView(nullptr, false); resolvedName = "Bottom"; return true; }
+    if (lower == "left") { vp.SetToLeftView(nullptr, false); resolvedName = "Left"; return true; }
+    if (lower == "right") { vp.SetToRightView(nullptr, false); resolvedName = "Right"; return true; }
+    if (lower == "front") { vp.SetToFrontView(nullptr, false); resolvedName = "Front"; return true; }
+    if (lower == "back") { vp.SetToBackView(nullptr, false); resolvedName = "Back"; return true; }
+    if (lower == "perspective") { vp.SetToPerspectiveView(nullptr, false); resolvedName = "Perspective"; return true; }
 
     const ON_wString wRequested = Utf8ToWide(requestedView);
     const int namedCount = pDoc->Properties().NamedViewCount();
@@ -461,44 +516,15 @@ bool TryApplyViewForDepth(CRhinoDoc* pDoc, CRhinoView* pView, const std::string&
         {
             vp.SetVP(pNamed->m_vp, true, false);
             resolvedName = WideToUtf8(pNamed->m_name);
-            pView->Redraw();
             return true;
         }
     }
     return false;
 }
 
-void TryPopulateNativeZBufferDepth(nlohmann::json& body)
+void TryPopulateNativeZBufferDepth(nlohmann::json& body, uint32_t docSn)
 {
     EraseUntrustedNativeDepthFields(body);
-
-    uint32_t docSn = 0;
-    auto tryReadDocSn = [&](const char* key) -> bool {
-        if (!body.contains(key))
-            return false;
-        const auto& v = body[key];
-        if (v.is_number_unsigned())
-        {
-            const auto n = v.get<uint64_t>();
-            if (n > 0 && n <= UINT32_MAX)
-            {
-                docSn = static_cast<uint32_t>(n);
-                return true;
-            }
-        }
-        else if (v.is_number_integer())
-        {
-            const auto n = v.get<int64_t>();
-            if (n > 0 && n <= static_cast<int64_t>(UINT32_MAX))
-            {
-                docSn = static_cast<uint32_t>(n);
-                return true;
-            }
-        }
-        return false;
-    };
-    if (!tryReadDocSn("documentSerialNumber"))
-        tryReadDocSn("document_serial_number");
 
     std::string viewName;
     if (body.contains("view") && body["view"].is_string())
@@ -532,33 +558,30 @@ void TryPopulateNativeZBufferDepth(nlohmann::json& body)
             if (!pView)
                 return nlohmann::json::object();
 
-            CRhinoViewport& rhinoViewport = pView->ActiveViewport();
-            const ON_Viewport savedVp = rhinoViewport.VP();
-            const ON_3dPoint savedTarget = rhinoViewport.Target();
-            bool restored = false;
-            auto restore = [&]() {
-                if (!restored)
-                {
-                    rhinoViewport.SetVP(savedVp, false, false);
-                    rhinoViewport.SetTarget(savedTarget, false);
-                    pView->Redraw();
-                    restored = true;
-                }
-            };
+            CRhinoViewport captureViewport;
+            captureViewport.CopyFrom(pView->ActiveViewport(), false, true);
 
             try
             {
-                std::string resolvedViewName;
-                TryApplyViewForDepth(pDoc, pView, viewName, resolvedViewName);
+                std::string resolvedViewName = WideToUtf8(captureViewport.Name());
+                if (!viewName.empty())
+                {
+                    CRhinoViewport scratchVp;
+                    scratchVp.CopyFrom(pView->ActiveViewport(), false, false);
+                    if (TryApplyViewForDepth(pDoc, scratchVp, viewName, resolvedViewName))
+                    {
+                        captureViewport.SetVP(scratchVp.VP(), true, false);
+                    }
+                }
 
                 if (targetW >= 100 && targetW <= 4000 && targetH >= 100 && targetH <= 4000)
                 {
-                    ON_Viewport aspectVp = rhinoViewport.VP();
+                    ON_Viewport aspectVp = captureViewport.VP();
                     aspectVp.SetFrustumAspect(static_cast<double>(targetW) / static_cast<double>(targetH));
-                    rhinoViewport.SetVP(aspectVp, false, false);
+                    captureViewport.SetVP(aspectVp, false, false);
                 }
 
-                CRhinoZBuffer zbuffer(rhinoViewport);
+                CRhinoZBuffer zbuffer(captureViewport);
                 zbuffer.SetDisplayMode(CRhinoDisplayAttrsMgr::ShadedModeId());
                 zbuffer.EnableShading(true);
                 zbuffer.ShowIsocurves(false);
@@ -573,28 +596,19 @@ void TryPopulateNativeZBufferDepth(nlohmann::json& body)
                 zbuffer.EnableGroundPlane(false);
 
                 if (!zbuffer.Capture())
-                {
-                    restore();
                     return nlohmann::json::object();
-                }
 
                 const int w = zbuffer.Width();
                 const int h = zbuffer.Height();
                 constexpr size_t kMaxPixels = 16ull * 1024ull * 1024ull;
                 if (w <= 0 || h <= 0 || static_cast<size_t>(w) * static_cast<size_t>(h) > kMaxPixels)
-                {
-                    restore();
                     return nlohmann::json::object();
-                }
 
-                const ON_Viewport capVp = rhinoViewport.VP();
+                const ON_Viewport capVp = captureViewport.VP();
                 const ON_3dPoint camLoc = capVp.CameraLocation();
                 ON_3dVector camDir = capVp.CameraDirection();
                 if (!camDir.Unitize())
-                {
-                    restore();
                     return nlohmann::json::object();
-                }
 
                 const size_t pixelCount = static_cast<size_t>(w) * static_cast<size_t>(h);
                 std::vector<float> metricDepth(pixelCount, std::numeric_limits<float>::quiet_NaN());
@@ -623,8 +637,6 @@ void TryPopulateNativeZBufferDepth(nlohmann::json& body)
                         validDepths.push_back(metric);
                     }
                 }
-
-                restore();
 
                 if (validDepths.empty())
                     return nlohmann::json::object();
@@ -665,7 +677,6 @@ void TryPopulateNativeZBufferDepth(nlohmann::json& body)
             }
             catch (...)
             {
-                restore();
                 return nlohmann::json::object();
             }
         });
@@ -699,7 +710,18 @@ void HandleVisionCaptureDepth(const httplib::Request& req, httplib::Response& re
 {
     nlohmann::json body;
     if (!ParseBodyAsObject(req, res, "capture_depth", body)) return;
-    TryPopulateNativeZBufferDepth(body);
+
+    uint32_t docSn = 0;
+    std::string docErr;
+    if (!ValidateAndCanonicalizeDocumentSerial(body, docSn, docErr))
+    {
+        CRookServer::SendError(res, docErr);
+        res.status = 400;
+        res.set_header("X-Rook-Vision-Op", "capture_depth");
+        return;
+    }
+
+    TryPopulateNativeZBufferDepth(body, docSn);
     const auto unavailableDiagnostic =
         Rook::Diagnostics::BuildVisionDispatchCallbackUnavailable("POST /vision/capture-depth", "capture_depth");
     ForwardVisionDispatch(res, "capture_depth", body, &unavailableDiagnostic);

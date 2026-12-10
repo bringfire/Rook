@@ -10,6 +10,7 @@ namespace Rook.GhMedia.Execution
         Guid NodeId { get; }
         string DisplayName { get; }
         bool IsFrozen { get; }
+        bool IsDisposed => false;
         bool HasValidationError => false;
         bool HasStaleOrUncachedWork { get; }
         int PendingUncachedItemCount { get; }
@@ -20,7 +21,29 @@ namespace Rook.GhMedia.Execution
 
         Func<CancellationToken, Task> CaptureExecutionSnapshot() => ExecuteNodeAsync;
 
+        async Task ExecuteStepAsync(
+            CascadeCancellationHandle? cascadeHandle,
+            Func<CancellationToken, Task> executeSnapshotAsync,
+            CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (IsDisposed)
+                throw new OperationCanceledException($"Node '{DisplayName}' was removed from the document.");
+
+            cascadeHandle?.SetActiveStep(this);
+            try
+            {
+                await executeSnapshotAsync(ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                cascadeHandle?.SetActiveStep(null);
+            }
+        }
+
         void NotifyCascadeStepCompleted() { }
+        void NotifyCascadeStepFailed(string errorMessage) { }
+        void NotifyCascadeStepCancelled() { }
         void AttachCascadeHandle(CascadeCancellationHandle handle) { }
         void DetachCascadeHandle(CascadeCancellationHandle handle) { }
         Guid? GetActiveJobIdSnapshot() => null;
@@ -69,7 +92,7 @@ namespace Rook.GhMedia.Execution
             lock (_lock)
             {
                 current = _currentStepNode;
-                jobId = _currentJobId ?? current?.GetActiveJobIdSnapshot();
+                jobId = _currentJobId;
                 try { _cts.Cancel(); } catch { }
             }
             return (current, jobId);
@@ -204,21 +227,46 @@ namespace Rook.GhMedia.Execution
                 }
             }
 
-            foreach (var step in plan.Steps)
+            // Attach upfront across all planned nodes so deleting or closing a queued node cancels before submission.
+            if (cascadeHandle != null)
             {
-                ct.ThrowIfCancellationRequested();
-                cascadeHandle?.SetActiveStep(step.Node);
-                if (cascadeHandle != null) step.Node.AttachCascadeHandle(cascadeHandle);
-                try
+                foreach (var step in plan.Steps)
+                    step.Node.AttachCascadeHandle(cascadeHandle);
+            }
+
+            try
+            {
+                foreach (var step in plan.Steps)
                 {
-                    await step.ExecuteSnapshotAsync(ct).ConfigureAwait(false);
-                    step.Node.NotifyCascadeStepCompleted();
+                    ct.ThrowIfCancellationRequested();
+                    if (step.Node.IsDisposed)
+                        throw new OperationCanceledException($"Node '{step.Node.DisplayName}' was removed from the document.");
+
+                    try
+                    {
+                        await step.Node.ExecuteStepAsync(cascadeHandle, step.ExecuteSnapshotAsync, ct).ConfigureAwait(false);
+                        step.Node.NotifyCascadeStepCompleted();
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        step.Node.NotifyCascadeStepCancelled();
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        step.Node.NotifyCascadeStepFailed(ex.Message);
+                        throw;
+                    }
                 }
-                finally
+            }
+            finally
+            {
+                if (cascadeHandle != null)
                 {
-                    if (cascadeHandle != null) step.Node.DetachCascadeHandle(cascadeHandle);
-                    cascadeHandle?.SetActiveStep(null);
+                    foreach (var step in plan.Steps)
+                        step.Node.DetachCascadeHandle(cascadeHandle);
                 }
+                cascadeHandle?.SetActiveStep(null);
             }
         }
     }

@@ -73,23 +73,28 @@ namespace Rook.GhMedia.Execution
         {
             if (_disposed) return;
 
-            if (string.Equals(_loadedThumbPath, imagePath, StringComparison.OrdinalIgnoreCase))
-                return;
-
             if (string.IsNullOrWhiteSpace(imagePath))
             {
-                Interlocked.Increment(ref _thumbLoadVersion);
+                var version = Interlocked.Increment(ref _thumbLoadVersion);
                 invokeOnUiThread(() =>
                 {
-                    if (_disposed) return;
+                    if (_disposed || version != Volatile.Read(ref _thumbLoadVersion))
+                        return;
+
+                    bool hadPreview = _thumbnail != null || _loadedThumbPath != null;
                     _loadedThumbPath = null;
                     _thumbnail?.Dispose();
                     _thumbnail = null;
+                    if (hadPreview)
+                        onUpdated();
                 });
                 return;
             }
 
-            var version = Interlocked.Increment(ref _thumbLoadVersion);
+            if (string.Equals(_loadedThumbPath, imagePath, StringComparison.OrdinalIgnoreCase))
+                return;
+
+            var loadVersion = Interlocked.Increment(ref _thumbLoadVersion);
             _ = Task.Run(() =>
             {
                 Bitmap? loaded = null;
@@ -112,7 +117,7 @@ namespace Rook.GhMedia.Execution
 
                 invokeOnUiThread(() =>
                 {
-                    if (_disposed || version != Volatile.Read(ref _thumbLoadVersion))
+                    if (_disposed || loadVersion != Volatile.Read(ref _thumbLoadVersion))
                     {
                         loaded?.Dispose();
                         return;

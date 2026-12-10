@@ -1589,10 +1589,12 @@ namespace Rook.Handlers
             }
 
             var savedProjection = new Rhino.DocObjects.ViewportInfo(view.ActiveViewport);
+            var savedCPlane = view.ActiveViewport.GetConstructionPlane();
+            var savedViewName = view.ActiveViewport.Name;
             DepthMapResult depth;
             try
             {
-                ViewportHandler.ApplyViewName(doc, view, viewName);
+                ViewportHandler.ApplyViewName(doc, view, viewName, updateConstructionPlane: false);
                 depth = DepthMapGenerator.GenerateDepthMap(view, maxEdge, targetSize);
             }
             finally
@@ -1603,6 +1605,9 @@ namespace Rook.Handlers
                     view.ActiveViewport.SetCameraLocations(
                         savedProjection.TargetPoint,
                         savedProjection.CameraLocation);
+                    view.ActiveViewport.SetConstructionPlane(savedCPlane);
+                    if (!string.IsNullOrEmpty(savedViewName))
+                        view.ActiveViewport.Name = savedViewName;
                     view.Redraw();
                 }
                 catch { }

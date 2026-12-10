@@ -213,7 +213,19 @@ namespace Rook.GhMedia.Components
             var mode = (startTok != null && endTok != null) ? "interp"
                 : (startTok != null ? "i2v" : "t2v");
 
-            if (!ValidateModelCapabilities(model, mode, duration, resolution, aspectRatio, refs.Count, out var capErr))
+            if (!VideoModelCapabilities.IsSupportedFrameRole(startTok?.Role)
+                || !VideoModelCapabilities.IsSupportedFrameRole(endTok?.Role)
+                || refs.Any(r => !VideoModelCapabilities.IsSupportedFrameRole(r.Role)))
+            {
+                const string roleErr = "Video frame inputs require 'image', 'start_frame', or 'end_frame' role (use EndFrame instead of Poster for chaining).";
+                HasValidationError = true;
+                AddRuntimeMessage(GH_RuntimeMessageLevel.Error, roleErr);
+                SetNodeError(null, "Unsupported frame role");
+                DA.SetData(4, roleErr);
+                return;
+            }
+
+            if (!ValidateModelCapabilities(model, mode, duration, resolution, aspectRatio, refs.Count, prompt, out var capErr))
             {
                 HasValidationError = true;
                 AddRuntimeMessage(GH_RuntimeMessageLevel.Error, capErr!);
@@ -272,8 +284,9 @@ namespace Rook.GhMedia.Components
             string resolution,
             string aspectRatio,
             int referenceCount,
+            string? prompt,
             out string? error)
-            => VideoModelCapabilities.Validate(model, mode, duration, resolution, aspectRatio, referenceCount, out error);
+            => VideoModelCapabilities.Validate(model, mode, duration, resolution, aspectRatio, referenceCount, prompt, out error);
 
         private void EmitVideoOutputs(IGH_DataAccess DA, MediaToken videoTok, string status)
         {
@@ -462,6 +475,10 @@ namespace Rook.GhMedia.Components
                     }
 
                     RuntimeState.StatusText = "Generating video...";
+                    ct.ThrowIfCancellationRequested();
+                    if (IsDisposed)
+                        throw new OperationCanceledException($"Node '{DisplayName}' was removed from the document.");
+
                     var submit = await MediaClient.StartVideoJobAsync(new VideoJobStartRequestDto(
                         Model: spec.Model,
                         Mode: spec.Mode,
@@ -563,6 +580,17 @@ namespace Rook.GhMedia.Components
 
     internal static class VideoModelCapabilities
     {
+        internal static bool IsSupportedFrameRole(string? role)
+        {
+            if (string.IsNullOrWhiteSpace(role))
+                return true;
+
+            var normalized = role!.Trim();
+            return string.Equals(normalized, "image", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(normalized, "start_frame", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(normalized, "end_frame", StringComparison.OrdinalIgnoreCase);
+        }
+
         internal static bool Validate(
             string model,
             string mode,
@@ -570,9 +598,21 @@ namespace Rook.GhMedia.Components
             string resolution,
             string aspectRatio,
             int referenceCount,
+            string? prompt,
             out string? error)
         {
             error = null;
+            bool isFalVeo31 = model.StartsWith("fal-ai/veo3.1", StringComparison.OrdinalIgnoreCase);
+            if (mode == "t2v" && string.IsNullOrWhiteSpace(prompt))
+            {
+                error = "Text-to-video (t2v) requires a non-empty Prompt.";
+                return false;
+            }
+            if (isFalVeo31 && string.IsNullOrWhiteSpace(prompt))
+            {
+                error = $"Model '{model}' requires a non-empty Prompt (supply a Prompt or switch to Google veo-3.1-generate-preview).";
+                return false;
+            }
             if ((string.Equals(model, "fal-ai/pixverse/v6", StringComparison.OrdinalIgnoreCase)
                  || string.Equals(model, "fal-ai/wan/v2.7/text-to-video", StringComparison.OrdinalIgnoreCase))
                 && mode != "t2v")
@@ -588,7 +628,6 @@ namespace Rook.GhMedia.Components
                 return false;
             }
 
-            bool isFalVeo31 = model.StartsWith("fal-ai/veo3.1", StringComparison.OrdinalIgnoreCase);
             bool isVeo31Lite = model.Contains("lite", StringComparison.OrdinalIgnoreCase);
             if (model.StartsWith("veo-3.1", StringComparison.OrdinalIgnoreCase)
                 || isFalVeo31

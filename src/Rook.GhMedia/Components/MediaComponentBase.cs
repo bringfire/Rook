@@ -38,7 +38,9 @@ namespace Rook.GhMedia.Components
             };
 
         private readonly object _execLock = new();
+        private readonly SemaphoreSlim _nodeExecutionGate = new(1, 1);
         private CascadeCancellationHandle? _ownedCascadeHandle;
+        private CascadeCancellationHandle? _executingCascadeHandle;
         private readonly List<CascadeCancellationHandle> _attachedHandles = new();
         private Guid? _activeJobId;
         private bool _previousRunInput;
@@ -67,6 +69,7 @@ namespace Rook.GhMedia.Components
         public Guid NodeId => InstanceGuid;
         public string DisplayName => NickName;
         public bool IsFrozen => _isFrozenByButton || _isFrozenByPin;
+        public bool IsDisposed => _disposed;
         public virtual bool HasValidationError { get; protected set; }
         public virtual bool HasStaleOrUncachedWork { get; protected set; }
         public virtual int PendingUncachedItemCount { get; protected set; }
@@ -81,7 +84,7 @@ namespace Rook.GhMedia.Components
         public override void RemovedFromDocument(GH_Document document)
         {
             _disposed = true;
-            CancelActiveExecution(cancelRemote: true);
+            CancelActiveExecution(cancelRemote: true, cancelAllAttached: true);
             RuntimeState.Dispose();
             base.RemovedFromDocument(document);
         }
@@ -92,7 +95,7 @@ namespace Rook.GhMedia.Components
             if (context == GH_DocumentContext.Close)
             {
                 _disposed = true;
-                CancelActiveExecution(cancelRemote: true);
+                CancelActiveExecution(cancelRemote: true, cancelAllAttached: true);
             }
             base.DocumentContextChanged(document, context);
         }
@@ -223,6 +226,15 @@ namespace Rook.GhMedia.Components
                         if (seenNodes.Add(execNode.NodeId))
                             deps.Add(execNode);
                     }
+                    else if (top is IGH_Component upstreamComp && upstreamComp.InstanceGuid != InstanceGuid)
+                    {
+                        // Walk through ordinary GH components (e.g., List Item, Merge, Stream Filter) to upstream producers.
+                        foreach (var compInput in upstreamComp.Params.Input)
+                        {
+                            if (compInput != null && visitedParams.Add(compInput.InstanceGuid))
+                                queue.Enqueue(compInput);
+                        }
+                    }
                     else
                     {
                         queue.Enqueue(src);
@@ -274,14 +286,13 @@ namespace Rook.GhMedia.Components
 
         protected void SetActiveJobId(Guid? jobId)
         {
-            CascadeCancellationHandle[] handles;
+            CascadeCancellationHandle? activeHandle;
             lock (_execLock)
             {
                 _activeJobId = jobId;
-                handles = _attachedHandles.ToArray();
+                activeHandle = _executingCascadeHandle;
             }
-            foreach (var h in handles)
-                h.SetActiveJob(this, jobId);
+            activeHandle?.SetActiveJob(this, jobId);
         }
 
         public Guid? GetActiveJobIdSnapshot()
@@ -431,7 +442,6 @@ namespace Rook.GhMedia.Components
                 {
                     lock (_execLock)
                     {
-                        _activeJobId = null;
                         _ownedCascadeHandle?.Dispose();
                         _ownedCascadeHandle = null;
                     }
@@ -441,9 +451,54 @@ namespace Rook.GhMedia.Components
 
         public virtual Func<CancellationToken, Task> CaptureExecutionSnapshot() => ExecuteNodeAsync;
 
+        public async Task ExecuteStepAsync(
+            CascadeCancellationHandle? cascadeHandle,
+            Func<CancellationToken, Task> executeSnapshotAsync,
+            CancellationToken ct)
+        {
+            await _nodeExecutionGate.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                ct.ThrowIfCancellationRequested();
+                if (_disposed)
+                    throw new OperationCanceledException($"Node '{DisplayName}' was removed from the document.");
+
+                lock (_execLock)
+                {
+                    _executingCascadeHandle = cascadeHandle;
+                    _activeJobId = null;
+                }
+                cascadeHandle?.SetActiveStep(this);
+                await executeSnapshotAsync(ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                lock (_execLock)
+                {
+                    _activeJobId = null;
+                    _executingCascadeHandle = null;
+                }
+                cascadeHandle?.SetActiveStep(null);
+                _nodeExecutionGate.Release();
+            }
+        }
+
         public virtual void NotifyCascadeStepCompleted()
         {
             ClearNodeError();
+            SafeExpireSolution();
+        }
+
+        public virtual void NotifyCascadeStepFailed(string errorMessage)
+        {
+            SetNodeError(GetCurrentFailureSignature(), ShortError(errorMessage));
+            SafeExpireSolution();
+        }
+
+        public virtual void NotifyCascadeStepCancelled()
+        {
+            RuntimeState.Phase = MediaNodePhase.Stale;
+            RuntimeState.StatusText = "Cancelled";
             SafeExpireSolution();
         }
 
@@ -509,10 +564,7 @@ namespace Rook.GhMedia.Components
             var selected = RuntimeState.SelectedToken;
             if (selected == null)
             {
-                RuntimeState.EnsureThumbnailLoadedAsync(
-                    null,
-                    action => RhinoApp.InvokeOnUiThread(action),
-                    () => { });
+                ClearThumbnail();
                 return;
             }
 
@@ -541,6 +593,9 @@ namespace Rook.GhMedia.Components
                     {
                         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
                         var env = await MediaClient.GetArtifactAsync(artifactId, cts.Token).ConfigureAwait(false);
+                        if (_disposed || RuntimeState.SelectedToken?.ArtifactId != artifactId)
+                            return;
+
                         string? resolvedPath = null;
                         if (env.RolePaths.TryGetValue(targetRole, out var rp))
                             resolvedPath = rp;
@@ -561,12 +616,32 @@ namespace Rook.GhMedia.Components
                                         OnDisplayExpired(false);
                                 });
                         }
+                        else
+                        {
+                            ClearThumbnail();
+                        }
                     }
                     catch
                     {
                     }
                 });
+                return;
             }
+
+            // Planned/unmaterialized token (e.g. after editing prompt): clear any stale prior bitmap immediately.
+            ClearThumbnail();
+        }
+
+        private void ClearThumbnail()
+        {
+            RuntimeState.EnsureThumbnailLoadedAsync(
+                null,
+                action => RhinoApp.InvokeOnUiThread(action),
+                () =>
+                {
+                    if (!_disposed)
+                        OnDisplayExpired(false);
+                });
         }
 
         protected void SafeExpireSolution()
@@ -586,23 +661,25 @@ namespace Rook.GhMedia.Components
             }
         }
 
-        private bool CancelActiveExecution(bool cancelRemote)
+        private bool CancelActiveExecution(bool cancelRemote, bool cancelAllAttached = false)
         {
             CascadeCancellationHandle? owned;
+            CascadeCancellationHandle? executing;
             CascadeCancellationHandle[] attached;
             Guid? directJobId;
             lock (_execLock)
             {
                 owned = _ownedCascadeHandle;
-                attached = _attachedHandles.ToArray();
+                executing = _executingCascadeHandle;
+                attached = cancelAllAttached ? _attachedHandles.ToArray() : Array.Empty<CascadeCancellationHandle>();
                 directJobId = _activeJobId;
             }
 
-            if (owned == null && attached.Length == 0 && directJobId == null)
+            if (owned == null && executing == null && attached.Length == 0 && directJobId == null)
                 return false;
 
             var remoteTargets = new List<(IRookExecutableNode Node, Guid JobId)>();
-            if (directJobId is { } dj && dj != Guid.Empty)
+            if (owned == null && executing == null && attached.Length == 0 && directJobId is { } dj && dj != Guid.Empty)
                 remoteTargets.Add((this, dj));
 
             if (owned != null)
@@ -612,8 +689,17 @@ namespace Rook.GhMedia.Components
                     remoteTargets.Add((node, oj));
             }
 
+            if (executing != null && !ReferenceEquals(executing, owned))
+            {
+                var (node, jid) = executing.CancelAndSnapshot();
+                if (node != null && jid is { } ej && ej != Guid.Empty)
+                    remoteTargets.Add((node, ej));
+            }
+
             foreach (var h in attached)
             {
+                if (ReferenceEquals(h, owned) || ReferenceEquals(h, executing))
+                    continue;
                 var (node, jid) = h.CancelAndSnapshot();
                 if (node != null && jid is { } aj && aj != Guid.Empty)
                     remoteTargets.Add((node, aj));

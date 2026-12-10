@@ -468,7 +468,10 @@ namespace Rook.Handlers
         }
 
         internal static string? ApplyViewName(
-            RhinoDoc doc, Rhino.Display.RhinoView view, string? requestedViewName)
+            RhinoDoc doc,
+            Rhino.Display.RhinoView view,
+            string? requestedViewName,
+            bool updateConstructionPlane = true)
         {
             if (string.IsNullOrWhiteSpace(requestedViewName))
                 return view.ActiveViewport.Name;
@@ -480,7 +483,7 @@ namespace Rook.Handlers
             {
                 return currentName;
             }
-            if (TrySetStandardView(view, viewName) || TryRestoreNamedView(doc, view, viewName))
+            if (TrySetStandardView(view, viewName, updateConstructionPlane) || TryRestoreNamedView(doc, view, viewName))
             {
                 return viewName;
             }
@@ -505,7 +508,9 @@ namespace Rook.Handlers
         }
 
         private static bool TrySetStandardView(
-            Rhino.Display.RhinoView view, string viewName)
+            Rhino.Display.RhinoView view,
+            string viewName,
+            bool updateConstructionPlane = true)
         {
             // Map the same set as the native handler's ViewNameToCommand in
             // ViewportHandler.cpp. Use the SDK (not RunScript) to avoid
@@ -514,31 +519,31 @@ namespace Rook.Handlers
             {
                 case "top":
                     view.ActiveViewport.SetProjection(
-                        DefinedViewportProjection.Top, null, true);
+                        DefinedViewportProjection.Top, null, updateConstructionPlane);
                     break;
                 case "bottom":
                     view.ActiveViewport.SetProjection(
-                        DefinedViewportProjection.Bottom, null, true);
+                        DefinedViewportProjection.Bottom, null, updateConstructionPlane);
                     break;
                 case "front":
                     view.ActiveViewport.SetProjection(
-                        DefinedViewportProjection.Front, null, true);
+                        DefinedViewportProjection.Front, null, updateConstructionPlane);
                     break;
                 case "back":
                     view.ActiveViewport.SetProjection(
-                        DefinedViewportProjection.Back, null, true);
+                        DefinedViewportProjection.Back, null, updateConstructionPlane);
                     break;
                 case "left":
                     view.ActiveViewport.SetProjection(
-                        DefinedViewportProjection.Left, null, true);
+                        DefinedViewportProjection.Left, null, updateConstructionPlane);
                     break;
                 case "right":
                     view.ActiveViewport.SetProjection(
-                        DefinedViewportProjection.Right, null, true);
+                        DefinedViewportProjection.Right, null, updateConstructionPlane);
                     break;
                 case "perspective":
                     view.ActiveViewport.SetProjection(
-                        DefinedViewportProjection.Perspective, null, true);
+                        DefinedViewportProjection.Perspective, null, updateConstructionPlane);
                     break;
                 default:
                     return false;

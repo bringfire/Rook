@@ -429,6 +429,10 @@ namespace Rook.GhMedia.Components
                         RuntimeState.EstimatedCostUsd = quotedCost;
                     }
 
+                    ct.ThrowIfCancellationRequested();
+                    if (IsDisposed)
+                        throw new OperationCanceledException($"Node '{DisplayName}' was removed from the document.");
+
                     var submit = await MediaClient.StartImageJobAsync(new ImageJobStartRequestDto(
                         Model: spec.Model,
                         Prompt: spec.Prompt,

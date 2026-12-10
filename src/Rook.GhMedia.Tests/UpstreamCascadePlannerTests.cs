@@ -12,9 +12,12 @@ namespace Rook.GhMedia.Tests
     {
         private sealed class FakeExecutableNode : IRookExecutableNode
         {
+            private readonly List<CascadeCancellationHandle> _attachedHandles = new();
+
             public Guid NodeId { get; } = Guid.NewGuid();
             public string DisplayName { get; init; } = "node";
             public bool IsFrozen { get; init; }
+            public bool IsDisposed { get; set; }
             public bool HasValidationError { get; init; }
             public bool HasStaleOrUncachedWork { get; init; } = true;
             public int PendingUncachedItemCount { get; init; } = 1;
@@ -22,21 +25,37 @@ namespace Rook.GhMedia.Tests
             public int UnknownCostItemCount { get; init; }
             public List<IRookExecutableNode> Upstream { get; } = new();
             public List<string>? ExecutionLog { get; init; }
-            public bool CancelRequested { get; private set; }
+            public Func<CancellationToken, Task>? ExecuteOverrideAsync { get; init; }
+            public Guid? SimulatedActiveJobId { get; set; }
+            public string? FailedMessage { get; private set; }
+            public bool CancelledNotified { get; private set; }
+            public bool CompletedNotified { get; private set; }
+            public int AttachedHandleCount => _attachedHandles.Count;
 
             public IReadOnlyList<IRookExecutableNode> GetUpstreamDependencies() => Upstream;
+            public Guid? GetActiveJobIdSnapshot() => SimulatedActiveJobId;
+
+            public void AttachCascadeHandle(CascadeCancellationHandle handle)
+            {
+                if (!_attachedHandles.Contains(handle))
+                    _attachedHandles.Add(handle);
+            }
+
+            public void DetachCascadeHandle(CascadeCancellationHandle handle)
+                => _attachedHandles.Remove(handle);
 
             public Task ExecuteNodeAsync(CancellationToken ct)
             {
+                if (ExecuteOverrideAsync != null)
+                    return ExecuteOverrideAsync(ct);
+
                 ExecutionLog?.Add(DisplayName);
                 return Task.CompletedTask;
             }
 
-            public Task CancelActiveRemoteWorkAsync(CancellationToken ct)
-            {
-                CancelRequested = true;
-                return Task.CompletedTask;
-            }
+            public void NotifyCascadeStepCompleted() => CompletedNotified = true;
+            public void NotifyCascadeStepFailed(string errorMessage) => FailedMessage = errorMessage;
+            public void NotifyCascadeStepCancelled() => CancelledNotified = true;
         }
 
         [Fact]
@@ -141,32 +160,150 @@ namespace Rook.GhMedia.Tests
         public void VideoValidateModelCapabilities_EnforcesVeo31AndPixverseConstraints()
         {
             Assert.False(VideoModelCapabilities.Validate(
-                "veo-3.1-generate-preview", "i2v", 6, "1080p", "16:9", 0, out var veoErr));
+                "veo-3.1-generate-preview", "i2v", 6, "1080p", "16:9", 0, "animate", out var veoErr));
             Assert.Contains("Duration = 8", veoErr);
 
             Assert.True(VideoModelCapabilities.Validate(
-                "veo-3.1-generate-preview", "i2v", 8, "1080p", "16:9", 1, out _));
+                "veo-3.1-generate-preview", "i2v", 8, "1080p", "16:9", 1, "", out _));
 
             Assert.False(VideoModelCapabilities.Validate(
-                "fal-ai/pixverse/v6", "i2v", 5, "720p", "16:9", 0, out var pixErr));
+                "fal-ai/pixverse/v6", "i2v", 5, "720p", "16:9", 0, "animate", out var pixErr));
             Assert.Contains("t2v", pixErr, StringComparison.OrdinalIgnoreCase);
 
             Assert.False(VideoModelCapabilities.Validate(
-                "veo-3.1-lite-generate-preview", "t2v", 8, "4k", "16:9", 0, out var lite4kErr));
+                "veo-3.1-lite-generate-preview", "t2v", 8, "4k", "16:9", 0, "animate", out var lite4kErr));
             Assert.Contains("720p or 1080p", lite4kErr);
 
             Assert.False(VideoModelCapabilities.Validate(
-                "fal-ai/veo3.1/lite", "i2v", 8, "4k", "16:9", 0, out var falLite4kErr));
+                "fal-ai/veo3.1/lite", "i2v", 8, "4k", "16:9", 0, "animate", out var falLite4kErr));
             Assert.Contains("720p or 1080p", falLite4kErr);
 
             Assert.False(VideoModelCapabilities.Validate(
-                "veo-3.1-lite-generate-preview", "t2v", 8, "1080p", "16:9", 1, out var liteRefErr));
+                "veo-3.1-lite-generate-preview", "t2v", 8, "1080p", "16:9", 1, "animate", out var liteRefErr));
             Assert.Contains("Reference frames", liteRefErr);
 
+            Assert.False(VideoModelCapabilities.Validate(
+                "fal-ai/veo3.1/fast", "i2v", 4, "720p", "16:9", 0, "", out var emptyFalErr));
+            Assert.Contains("Prompt", emptyFalErr);
+
+            Assert.False(VideoModelCapabilities.Validate(
+                "veo-3.1-generate-preview", "t2v", 4, "720p", "16:9", 0, "   ", out var emptyT2vErr));
+            Assert.Contains("Prompt", emptyT2vErr);
+
             Assert.True(VideoModelCapabilities.Validate(
-                "fal-ai/veo3.1/lite", "i2v", 4, "720p", "16:9", 0, out _));
+                "fal-ai/veo3.1/lite", "i2v", 4, "720p", "16:9", 0, "animate", out _));
             Assert.True(VideoModelCapabilities.Validate(
-                "veo-3.1-lite-generate-preview", "t2v", 8, "1080p", "16:9", 0, out _));
+                "veo-3.1-lite-generate-preview", "t2v", 8, "1080p", "16:9", 0, "animate", out _));
+
+            Assert.True(VideoModelCapabilities.IsSupportedFrameRole(null));
+            Assert.True(VideoModelCapabilities.IsSupportedFrameRole("image"));
+            Assert.True(VideoModelCapabilities.IsSupportedFrameRole("start_frame"));
+            Assert.True(VideoModelCapabilities.IsSupportedFrameRole("end_frame"));
+            Assert.False(VideoModelCapabilities.IsSupportedFrameRole("poster"));
+            Assert.False(VideoModelCapabilities.IsSupportedFrameRole("video"));
+        }
+
+        [Fact]
+        public async Task ExecutePlanAsync_DetectsDeletedQueuedNodeBeforeExecution_AndAttachesHandlesUpfront()
+        {
+            var log = new List<string>();
+            FakeExecutableNode step2 = new()
+            {
+                DisplayName = "step2-queued",
+                ExecutionLog = log,
+            };
+            var step1 = new FakeExecutableNode
+            {
+                DisplayName = "step1-running",
+                ExecuteOverrideAsync = _ =>
+                {
+                    Assert.Equal(1, step2.AttachedHandleCount);
+                    step2.IsDisposed = true;
+                    return Task.CompletedTask;
+                }
+            };
+            step2.Upstream.Add(step1);
+
+            var plan = UpstreamCascadePlanner.BuildPlan(step2);
+            using var handle = new CascadeCancellationHandle();
+
+            await Assert.ThrowsAsync<OperationCanceledException>(() =>
+                UpstreamCascadePlanner.ExecutePlanAsync(plan, confirmBatch: null, cascadeHandle: handle));
+
+            Assert.Empty(log);
+            Assert.True(step1.CompletedNotified);
+            Assert.Equal(0, step2.AttachedHandleCount);
+        }
+
+        [Fact]
+        public async Task MediaNodeRuntimeState_ClearingThumbnail_DisposesOldBitmapAndNotifiesUi()
+        {
+            var tmpPng = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"rook_thumb_test_{Guid.NewGuid():N}.png");
+            try
+            {
+                using (var bmp = new System.Drawing.Bitmap(4, 4))
+                {
+                    bmp.Save(tmpPng, System.Drawing.Imaging.ImageFormat.Png);
+                }
+
+                using var state = new MediaNodeRuntimeState();
+                var loaded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                state.EnsureThumbnailLoadedAsync(tmpPng, a => a(), () => loaded.TrySetResult(true));
+
+                Assert.True(await loaded.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+                Assert.NotNull(state.GetThumbnailForUiThread());
+
+                int clearedCalls = 0;
+                state.EnsureThumbnailLoadedAsync(null, a => a(), () => clearedCalls++);
+
+                Assert.Null(state.GetThumbnailForUiThread());
+                Assert.Equal(1, clearedCalls);
+            }
+            finally
+            {
+                try { System.IO.File.Delete(tmpPng); } catch { }
+            }
+        }
+
+        [Fact]
+        public async Task ExecutePlanAsync_NotifiesFailedStep_AndSkipsDownstream()
+        {
+            var log = new List<string>();
+            var step1 = new FakeExecutableNode
+            {
+                DisplayName = "step1-fail",
+                ExecuteOverrideAsync = _ => throw new InvalidOperationException("provider 400"),
+            };
+            var step2 = new FakeExecutableNode
+            {
+                DisplayName = "step2-downstream",
+                ExecutionLog = log,
+            };
+            step2.Upstream.Add(step1);
+
+            var plan = UpstreamCascadePlanner.BuildPlan(step2);
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                UpstreamCascadePlanner.ExecutePlanAsync(plan, confirmBatch: null));
+
+            Assert.Equal("provider 400", step1.FailedMessage);
+            Assert.False(step1.CompletedNotified);
+            Assert.Empty(log);
+        }
+
+        [Fact]
+        public void CascadeCancellationHandle_DoesNotLeakOtherCascadeActiveJobId()
+        {
+            var sharedNode = new FakeExecutableNode
+            {
+                DisplayName = "shared",
+                SimulatedActiveJobId = Guid.NewGuid(),
+            };
+            using var handleA = new CascadeCancellationHandle();
+            handleA.SetActiveStep(sharedNode);
+
+            // Handle A has not submitted a job yet even though sharedNode holds a different job ID.
+            var (_, jobId) = handleA.CancelAndSnapshot();
+            Assert.Null(jobId);
         }
     }
 }

@@ -3101,14 +3101,34 @@ namespace Rook.InternalBridge
         private static uint? ParseDocumentSerialNumber(string? requestJson)
         {
             var args = ParseRequestArgs(requestJson);
-            if (args != null &&
-                args.TryGetValue("documentSerialNumber", out var serialElement) &&
-                serialElement.ValueKind == JsonValueKind.Number)
+            if (args == null)
             {
-                return serialElement.GetUInt32();
+                return null;
+            }
+
+            if (TryParsePositiveSerial(args, "documentSerialNumber", out var camelSn))
+            {
+                return camelSn;
+            }
+
+            if (TryParsePositiveSerial(args, "document_serial_number", out var snakeSn))
+            {
+                return snakeSn;
             }
 
             return null;
+        }
+
+        private static bool TryParsePositiveSerial(
+            Dictionary<string, JsonElement> args,
+            string key,
+            out uint serial)
+        {
+            serial = 0;
+            return args.TryGetValue(key, out var element)
+                && element.ValueKind == JsonValueKind.Number
+                && element.TryGetUInt32(out serial)
+                && serial > 0;
         }
 
         private static Dictionary<string, JsonElement>? ParseRequestArgs(string? requestJson)
