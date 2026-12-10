@@ -109,8 +109,8 @@ namespace Rook.GhMedia.Execution
 
                     // Read bytes into MemoryStream so we never hold a file lock on ArtifactStore blobs.
                     var bytes = File.ReadAllBytes(imagePath);
-                    using var ms = new MemoryStream(bytes);
-                    using var raw = Image.FromStream(ms, useEmbeddedColorManagement: false, validateImageData: true);
+                    using var raw = Rook.GhMedia.Imaging.ImageCodecHelper.DecodeTo32bppArgbBitmap(
+                        bytes, Path.GetExtension(imagePath));
                     loaded = DownscaleToThumbnail(raw, maxEdge: 512);
                 }
                 catch

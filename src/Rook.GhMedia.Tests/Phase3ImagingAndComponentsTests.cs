@@ -1,0 +1,252 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Rook.GhMedia.Execution;
+using Rook.GhMedia.Imaging;
+using Rook.GhMedia.Tokens;
+using Xunit;
+
+namespace Rook.GhMedia.Tests
+{
+    public class Phase3ImagingAndComponentsTests : IDisposable
+    {
+        private readonly string _tempDir;
+
+        public Phase3ImagingAndComponentsTests()
+        {
+            _tempDir = Path.Combine(Path.GetTempPath(), "rook-ghmedia-p3-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(_tempDir);
+        }
+
+        public void Dispose()
+        {
+            try { Directory.Delete(_tempDir, recursive: true); } catch { }
+        }
+
+        [Fact]
+        public void LocalImagePathValidator_RejectsUnsafeOrUnsupportedPaths_AndHashesContentOnSameSizeTimestamp()
+        {
+            var validPng = Path.Combine(_tempDir, "valid.png");
+            CreateSolidPng(validPng, 4, 4, Color.FromArgb(255, 10, 20, 30));
+
+            Assert.Equal(Path.GetFullPath(validPng), LocalImagePathValidator.ValidateLocalImagePath(validPng));
+
+            Assert.Throws<ArgumentException>(() => LocalImagePathValidator.ValidateLocalImagePath("relative.png"));
+            Assert.Throws<ArgumentException>(() => LocalImagePathValidator.ValidateLocalImagePath(@"\\server\share\img.png"));
+            Assert.Throws<ArgumentException>(() => LocalImagePathValidator.ValidateLocalImagePath("//server/share/img.png"));
+            Assert.Throws<ArgumentException>(() => LocalImagePathValidator.ValidateLocalImagePath(@"\??\C:\img.png"));
+            Assert.Throws<ArgumentException>(() => LocalImagePathValidator.ValidateLocalImagePath(_tempDir));
+            Assert.Throws<FileNotFoundException>(() => LocalImagePathValidator.ValidateLocalImagePath(Path.Combine(_tempDir, "missing.png")));
+
+            var gifPath = Path.Combine(_tempDir, "anim.gif");
+            File.WriteAllBytes(gifPath, new byte[] { 0x47, 0x49, 0x46, 0x38, 0x39, 0x61 });
+            var gifEx = Assert.Throws<ArgumentException>(() => LocalImagePathValidator.ValidateLocalImagePath(gifPath));
+            Assert.Contains(".gif", gifEx.Message, StringComparison.OrdinalIgnoreCase);
+
+            var emptyPath = Path.Combine(_tempDir, "empty.png");
+            File.WriteAllBytes(emptyPath, Array.Empty<byte>());
+            Assert.Throws<ArgumentException>(() => LocalImagePathValidator.ValidateLocalImagePath(emptyPath));
+
+            // Directory junction reparse-point check
+            var targetDir = Path.Combine(_tempDir, "target");
+            Directory.CreateDirectory(targetDir);
+            var targetImg = Path.Combine(targetDir, "pic.png");
+            File.Copy(validPng, targetImg);
+            var junctionDir = Path.Combine(_tempDir, "junction");
+            var psi = new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{junctionDir}\" \"{targetDir}\"")
+            {
+                CreateNoWindow = true,
+                UseShellExecute = false,
+            };
+            using (var proc = Process.Start(psi)!)
+            {
+                proc.WaitForExit(5000);
+            }
+            if (Directory.Exists(junctionDir))
+            {
+                var junctionImg = Path.Combine(junctionDir, "pic.png");
+                Assert.Throws<ArgumentException>(() => LocalImagePathValidator.ValidateLocalImagePath(junctionImg));
+            }
+
+            // Same size + same LastWriteTimeUtc content replacement must change content SHA-256
+            var fixedStamp = new DateTime(2026, 1, 15, 12, 0, 0, DateTimeKind.Utc);
+            var swapFile = Path.Combine(_tempDir, "swap.png");
+            File.WriteAllBytes(swapFile, new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 });
+            File.SetLastWriteTimeUtc(swapFile, fixedStamp);
+            var shaA = LocalImagePathValidator.ComputeFileSha256Hex(swapFile);
+
+            File.WriteAllBytes(swapFile, new byte[] { 1, 2, 3, 4, 5, 6, 7, 9 });
+            File.SetLastWriteTimeUtc(swapFile, fixedStamp);
+            var shaB = LocalImagePathValidator.ComputeFileSha256Hex(swapFile);
+            Assert.NotEqual(shaA, shaB);
+        }
+
+        [Fact]
+        public void ImageCompositor_ExactPixelMath_StraightAlpha_Rec709Mask_SplitAB_AndNegativeStride()
+        {
+            // 1) Straight source-over on semi-transparent overlay over transparent base + Rec. 709 luminance mask
+            using var baseBmp = new Bitmap(2, 1, PixelFormat.Format32bppArgb);
+            baseBmp.SetPixel(0, 0, Color.FromArgb(0, 0, 0, 0));         // fully transparent
+            baseBmp.SetPixel(1, 0, Color.FromArgb(255, 100, 100, 100)); // opaque gray
+
+            using var ovBmp = new Bitmap(2, 1, PixelFormat.Format32bppArgb);
+            ovBmp.SetPixel(0, 0, Color.FromArgb(128, 200, 100, 50));
+            ovBmp.SetPixel(1, 0, Color.FromArgb(255, 200, 0, 0));
+
+            using var maskBmp = new Bitmap(2, 1, PixelFormat.Format32bppArgb);
+            maskBmp.SetPixel(0, 0, Color.FromArgb(255, 255, 255, 255)); // L=1.0
+            maskBmp.SetPixel(1, 0, Color.FromArgb(255, 255, 0, 0));     // pure red -> L=0.2126
+
+            using var comp = ImageCompositor.Composite(baseBmp, ovBmp, maskBmp, CompositeBlendMode.Normal, 1.0, CompositeFitMode.Stretch);
+            var p0 = comp.GetPixel(0, 0);
+            Assert.Equal(128, p0.A);
+            Assert.Equal(200, p0.R);
+            Assert.Equal(100, p0.G);
+            Assert.Equal(50, p0.B);
+
+            var p1 = comp.GetPixel(1, 0);
+            // a_eff = 0.2126: R = round(0.2126*200 + 0.7874*100) = round(121.26) = 121
+            Assert.Equal(255, p1.A);
+            Assert.InRange(p1.R, 120, 122);
+            Assert.InRange(p1.G, 78, 80);
+
+            // 2) Odd-width SplitAB half-open columns [0, k) vs [k, W) ignoring mask
+            using var b3 = MakeSolidBitmap(5, 1, Color.FromArgb(255, 10, 20, 30));
+            using var o3 = MakeSolidBitmap(5, 1, Color.FromArgb(255, 200, 210, 220));
+            using var zeroMask = MakeSolidBitmap(5, 1, Color.FromArgb(255, 0, 0, 0));
+            using var split = ImageCompositor.Composite(b3, o3, zeroMask, CompositeBlendMode.SplitAB, opacity: 0.4, CompositeFitMode.Stretch);
+            // round(0.4 * 5) = 2 -> cols 0,1 = base, cols 2,3,4 = overlay
+            Assert.Equal(10, split.GetPixel(0, 0).R);
+            Assert.Equal(10, split.GetPixel(1, 0).R);
+            Assert.Equal(200, split.GetPixel(2, 0).R);
+            Assert.Equal(200, split.GetPixel(4, 0).R);
+
+            // 3) Negative-stride bottom-up buffer support
+            // Row 0 = blue, Row 1 = green stored bottom-up -> row 0 at bottom (offset 4), row 1 at top (offset 0).
+            byte[] baseBottomUp = { 0, 255, 0, 255, 255, 0, 0, 255 };
+            byte[] ovTopDown = { 0, 0, 255, 255, 0, 0, 0, 0 }; // row 0 opaque red, row 1 transparent
+            var rawOut = ImageCompositor.CompositeRawBuffers(
+                width: 1, height: 2,
+                baseBottomUp, baseStride: -4,
+                ovTopDown, ovStride: 4,
+                maskBuf: null, maskStride: 0,
+                CompositeBlendMode.Normal, 1.0);
+            // Output row 0 should be red (overlay), output row 1 should be green (base row 1).
+            Assert.Equal(255, rawOut[2]); // R of pixel 0
+            Assert.Equal(255, rawOut[5]); // G of pixel 1
+        }
+
+        [Fact]
+        public void ContactSheetBuilder_Enforces4096Px_10MiBPng_32ParentLimit_AndPreservesRepeatedCells()
+        {
+            // > 4096 px check before allocation (3 cols * 1400 + padding = 4248 > 4096)
+            Assert.Throws<ArgumentOutOfRangeException>(() =>
+                ContactSheetBuilder.ComputeLayout(imageCount: 3, columns: 3, padding: 12, cellWidth: 1400, 100, 100, false));
+
+            // > 10 MiB PNG check before base64
+            using var largeNoise = new Bitmap(16, 16, PixelFormat.Format32bppArgb);
+            Assert.Throws<InvalidOperationException>(() =>
+                ImageCodecHelper.EncodePngWithSizeLimit(largeNoise, maxBytes: 50));
+
+            // > 32 distinct parents rejected explicitly
+            var parents33 = Enumerable.Range(0, 33).Select(_ => (Guid?)Guid.NewGuid()).ToList();
+            var ex33 = Assert.Throws<InvalidOperationException>(() =>
+                ImageCodecHelper.ValidateAndDeduplicateParentIds(parents33));
+            Assert.Contains("32", ex33.Message);
+
+            // 40 cells referencing 20 distinct parents succeeds and preserves ordered recipe identity
+            var pool = Enumerable.Range(0, 20).Select(_ => Guid.NewGuid()).ToArray();
+            var tokens = Enumerable.Range(0, 40)
+                .Select(i => new MediaToken(MediaKind.Image, $"cell-{pool[i % 20]:N}", ArtifactId: pool[i % 20]))
+                .ToList();
+            var deduped = ImageCodecHelper.ValidateAndDeduplicateParentIds(tokens.Select(t => t.ArtifactId));
+            Assert.Equal(20, deduped.Count);
+
+            var reordered = tokens.Skip(1).Concat(tokens.Take(1)).ToList();
+            var h1 = RecipeHasher.Compute("contact_sheet", new Dictionary<string, object?> { ["columns"] = 4 }, tokens);
+            var h2 = RecipeHasher.Compute("contact_sheet", new Dictionary<string, object?> { ["columns"] = 4 }, reordered);
+            Assert.NotEqual(h1, h2);
+
+            // Visual layout check: #14161B background & left-aligned partial row (3 images, 2 columns)
+            using var imgA = MakeSolidBitmap(64, 64, Color.Red);
+            using var imgB = MakeSolidBitmap(64, 64, Color.Green);
+            using var imgC = MakeSolidBitmap(64, 64, Color.Blue);
+            using var sheet = ContactSheetBuilder.Build(
+                new[] { imgA, imgB, imgC },
+                new[] { "A", "B", "C" },
+                columns: 2, padding: 10, cellWidth: 64);
+
+            Assert.Equal(ContactSheetBuilder.SheetBackground.ToArgb(), sheet.GetPixel(2, 2).ToArgb());
+            // Empty bottom-right quadrant of row 1 keeps sheet background (#14161B)
+            Assert.Equal(ContactSheetBuilder.SheetBackground.ToArgb(), sheet.GetPixel(10 + 64 + 20, sheet.Height - 20).ToArgb());
+        }
+
+        [Fact]
+        public async Task PreviewSlotCoordinator_CancelsDelayedPriorGenerationWithoutAffectingSiblingSlots()
+        {
+            using var coordinator = new PreviewSlotCoordinator(maxConcurrency: 2);
+            var published = new Dictionary<int, string>();
+            var firstStarted = new ManualResetEventSlim(false);
+            var allowFirstCheck = new ManualResetEventSlim(false);
+            bool siblingCompleted = false;
+
+            // Slow gen-1 on slot 0
+            var task1 = coordinator.ScheduleAsync(0, async (ct, isCurrent) =>
+            {
+                firstStarted.Set();
+                allowFirstCheck.Wait(TimeSpan.FromSeconds(5));
+                await Task.Delay(20, CancellationToken.None);
+                if (!ct.IsCancellationRequested && isCurrent())
+                    published[0] = "stale-v1";
+            });
+
+            Assert.True(firstStarted.Wait(TimeSpan.FromSeconds(5)));
+
+            // Sibling slot 1 runs concurrently and must finish normally
+            var siblingTask = coordinator.ScheduleAsync(1, (ct, isCurrent) =>
+            {
+                if (!ct.IsCancellationRequested && isCurrent())
+                {
+                    published[1] = "sibling-ok";
+                    siblingCompleted = true;
+                }
+                return Task.CompletedTask;
+            });
+
+            // Replace slot 0 with gen-2
+            var task2 = coordinator.ScheduleAsync(0, (ct, isCurrent) =>
+            {
+                if (!ct.IsCancellationRequested && isCurrent())
+                    published[0] = "fresh-v2";
+                return Task.CompletedTask;
+            });
+
+            allowFirstCheck.Set();
+            await Task.WhenAll(task1, task2, siblingTask);
+
+            Assert.True(siblingCompleted);
+            Assert.Equal("fresh-v2", published[0]);
+            Assert.Equal("sibling-ok", published[1]);
+        }
+
+        private static Bitmap MakeSolidBitmap(int w, int h, Color c)
+        {
+            var bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+            using var g = Graphics.FromImage(bmp);
+            g.Clear(c);
+            return bmp;
+        }
+
+        private static void CreateSolidPng(string path, int w, int h, Color c)
+        {
+            using var bmp = MakeSolidBitmap(w, h, c);
+            bmp.Save(path, ImageFormat.Png);
+        }
+    }
+}

@@ -1,0 +1,386 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Grasshopper.Kernel;
+using Grasshopper.Kernel.Types;
+using Rook.GhMedia.Execution;
+using Rook.GhMedia.Imaging;
+using Rook.GhMedia.Tokens;
+
+namespace Rook.GhMedia.Components
+{
+    public sealed class CompositeComponent : MediaComponentBase
+    {
+        private sealed record PendingCompositeSpec(
+            string RecipeHash,
+            MediaToken Base,
+            MediaToken Overlay,
+            MediaToken? Mask,
+            CompositeBlendMode BlendMode,
+            double Opacity,
+            CompositeFitMode FitMode);
+
+        private readonly List<PendingCompositeSpec> _pendingSpecs = new();
+        private readonly List<MediaToken> _solvedTokens = new();
+        private readonly List<MediaToken?> _positionalTokens = new();
+        private readonly List<string> _consumedUpstreamHashes = new();
+        private readonly PreviewSlotCoordinator _previewCoordinator = new(maxConcurrency: 2);
+        private int _slotCounter;
+        private int _frozenReplayIndex;
+
+        public CompositeComponent()
+            : base(
+                "Rook Composite",
+                "RookComposite",
+                "Composites Base + Overlay with optional Rec. 709 Mask locally (Normal, Multiply, Screen, Overlay, SplitAB).")
+        {
+        }
+
+        public override Guid ComponentGuid => new("3E7C8F92-45C4-4A84-9F1A-200000000016");
+        public override GH_Exposure Exposure => GH_Exposure.primary;
+        protected override IReadOnlyCollection<string>? ConsumedUpstreamRecipeHashes => _consumedUpstreamHashes;
+
+        public override void RemovedFromDocument(GH_Document document)
+        {
+            _previewCoordinator.Dispose();
+            base.RemovedFromDocument(document);
+        }
+
+        public override void DocumentContextChanged(GH_Document document, GH_DocumentContext context)
+        {
+            if (context == GH_DocumentContext.Close)
+                _previewCoordinator.Dispose();
+            base.DocumentContextChanged(document, context);
+        }
+
+        protected override void RegisterInputParams(GH_InputParamManager pManager)
+        {
+            pManager.AddParameter(new ImageTokenParam(), "Base", "B", "Base ImageToken defining output dimensions.", GH_ParamAccess.item);
+            pManager.AddParameter(new ImageTokenParam(), "Overlay", "Ov", "Overlay ImageToken fitted onto Base.", GH_ParamAccess.item);
+            pManager.AddParameter(new ImageTokenParam(), "Mask", "M", "Optional grayscale/alpha Mask token (luminance * alpha; ignored for SplitAB).", GH_ParamAccess.item);
+            pManager[2].Optional = true;
+            pManager.AddTextParameter("BlendMode", "Mode", "Normal, Multiply, Screen, Overlay, or SplitAB.", GH_ParamAccess.item, "Normal");
+            pManager.AddNumberParameter("Opacity", "Op", "Overlay opacity or SplitAB wipe fraction in [0..1].", GH_ParamAccess.item, 1.0);
+            pManager.AddTextParameter("FitMode", "Fit", "Cover (default), Stretch, or Contain.", GH_ParamAccess.item, "Cover");
+            pManager.AddBooleanParameter("Run", "R", "Rising-edge trigger to cascade & import composite.", GH_ParamAccess.item, false);
+            pManager.AddBooleanParameter("Freeze", "F", "Freeze cached composite.", GH_ParamAccess.item, false);
+        }
+
+        protected override void RegisterOutputParams(GH_OutputParamManager pManager)
+        {
+            pManager.AddParameter(new ImageTokenParam(), "Image", "Img", "Composited ImageToken.", GH_ParamAccess.item);
+            pManager.AddTextParameter("ArtifactId", "Id", "Rook ArtifactStore GUID once imported.", GH_ParamAccess.item);
+            pManager.AddTextParameter("Status", "S", "Composite status.", GH_ParamAccess.item);
+        }
+
+        protected override void BeforeSolveInstance()
+        {
+            _pendingSpecs.Clear();
+            _solvedTokens.Clear();
+            _positionalTokens.Clear();
+            _consumedUpstreamHashes.Clear();
+            _slotCounter = 0;
+            _frozenReplayIndex = 0;
+            HasValidationError = false;
+            HasStaleOrUncachedWork = false;
+            PendingUncachedItemCount = 0;
+            ResetRunPinCollection();
+        }
+
+        protected override void SolveInstance(IGH_DataAccess DA)
+        {
+            IGH_Goo? baseGoo = null;
+            IGH_Goo? ovGoo = null;
+            IGH_Goo? maskGoo = null;
+            string blendRaw = "Normal";
+            double opacity = 1.0;
+            string fitRaw = "Cover";
+            bool run = false;
+            bool freezeInput = false;
+
+            if (!DA.GetData(0, ref baseGoo) || !TryExtractMediaToken(baseGoo, out var baseTok) || baseTok == null)
+            {
+                AddRuntimeMessage(GH_RuntimeMessageLevel.Warning, "Base image token is required.");
+                DA.SetData(2, "Missing Base");
+                return;
+            }
+            if (!DA.GetData(1, ref ovGoo) || !TryExtractMediaToken(ovGoo, out var ovTok) || ovTok == null)
+            {
+                AddRuntimeMessage(GH_RuntimeMessageLevel.Warning, "Overlay image token is required.");
+                DA.SetData(2, "Missing Overlay");
+                return;
+            }
+            DA.GetData(2, ref maskGoo);
+            TryExtractMediaToken(maskGoo, out var maskTok);
+
+            DA.GetData(3, ref blendRaw);
+            DA.GetData(4, ref opacity);
+            DA.GetData(5, ref fitRaw);
+            DA.GetData(6, ref run);
+            DA.GetData(7, ref freezeInput);
+
+            SetFrozenFromPin(freezeInput);
+            RecordRunPinInSolve(run);
+            int slotIndex = _slotCounter++;
+
+            if (IsFrozen && FrozenTokens.Count > 0)
+            {
+                var idx = _frozenReplayIndex++;
+                var replay = idx < FrozenTokens.Count ? FrozenTokens[idx] : null;
+                if (replay == null)
+                {
+                    DA.SetData(2, "Frozen (no cached item for slot)");
+                    return;
+                }
+                _solvedTokens.Add(replay);
+                DA.SetData(0, new ImageTokenGoo(replay));
+                DA.SetData(1, replay.ArtifactId?.ToString("D") ?? string.Empty);
+                DA.SetData(2, "Frozen");
+                return;
+            }
+
+            CompositeBlendMode blendMode;
+            CompositeFitMode fitMode;
+            try
+            {
+                blendMode = ImageCompositor.ParseBlendMode(blendRaw);
+                fitMode = ImageCompositor.ParseFitMode(fitRaw);
+                if (!double.IsFinite(opacity))
+                    throw new ArgumentException("Opacity must be finite.");
+                opacity = Math.Clamp(opacity, 0.0, 1.0);
+            }
+            catch (Exception ex)
+            {
+                _positionalTokens.Add(null);
+                HasValidationError = true;
+                SetNodeError(null, ShortError(ex.Message));
+                AddRuntimeMessage(GH_RuntimeMessageLevel.Error, ex.Message);
+                DA.SetData(2, RuntimeState.StatusText);
+                return;
+            }
+
+            _consumedUpstreamHashes.Add(baseTok.RecipeHash);
+            _consumedUpstreamHashes.Add(ovTok.RecipeHash);
+            if (maskTok != null) _consumedUpstreamHashes.Add(maskTok.RecipeHash);
+
+            var recipeHash = RecipeHasher.Compute("composite", new Dictionary<string, object?>
+            {
+                ["blend_mode"] = blendMode.ToString(),
+                ["opacity"] = opacity,
+                ["fit_mode"] = fitMode.ToString(),
+            }, new MediaToken?[] { baseTok, ovTok, maskTok });
+
+            RuntimeState.ModelBadge = $"{blendMode} {opacity:0.##}";
+
+            if (CacheStore.TryGet(recipeHash, out var cached) && cached != null)
+            {
+                _solvedTokens.Add(cached.Token);
+                _positionalTokens.Add(cached.Token);
+                DA.SetData(0, new ImageTokenGoo(cached.Token));
+                DA.SetData(1, cached.Token.ArtifactId?.ToString("D") ?? string.Empty);
+                DA.SetData(2, "Cached");
+                return;
+            }
+
+            var spec = new PendingCompositeSpec(recipeHash, baseTok, ovTok, maskTok, blendMode, opacity, fitMode);
+            _pendingSpecs.Add(spec);
+            HasStaleOrUncachedWork = true;
+            PendingUncachedItemCount = _pendingSpecs.Count;
+
+            var previewPath = GetTempPreviewPath(recipeHash);
+            var existingPreview = File.Exists(previewPath) ? previewPath : null;
+
+            var planned = new MediaToken(
+                MediaKind.Image,
+                recipeHash,
+                Role: "image",
+                ArtifactKind: "composite",
+                FilePath: existingPreview,
+                PreviewImagePath: existingPreview,
+                Summary: $"{blendMode} ({opacity:0.##})");
+            _solvedTokens.Add(planned);
+            _positionalTokens.Add(planned);
+
+            bool inputsHaveArtifactOrFile = HasResolvableSource(baseTok)
+                && HasResolvableSource(ovTok)
+                && (maskTok == null || HasResolvableSource(maskTok));
+            if (existingPreview == null && inputsHaveArtifactOrFile)
+            {
+                ScheduleOffThreadPreview(slotIndex, spec, previewPath);
+            }
+
+            DA.SetData(0, new ImageTokenGoo(planned));
+            DA.SetData(1, string.Empty);
+            DA.SetData(2, "Preview (click Run to import)");
+        }
+
+        protected override void AfterSolveInstance()
+        {
+            _previewCoordinator.PruneTrailingSlots(_slotCounter);
+            UpdatePreviewFromTokens(_solvedTokens);
+            RecordPositionalTokensForFreeze(_positionalTokens);
+
+            if (IsFrozen)
+            {
+                RuntimeState.Phase = MediaNodePhase.Frozen;
+                RuntimeState.StatusText = _solvedTokens.Any(t => t.IsMaterialized) ? "Frozen" : "Frozen (empty)";
+                FinalizeRunPinAfterSolve();
+                return;
+            }
+
+            if (HasValidationError)
+            {
+                FinalizeRunPinAfterSolve();
+                return;
+            }
+
+            if (LastErrorMessage != null && string.Equals(LastFailedSignature, GetCurrentFailureSignature(), StringComparison.Ordinal))
+            {
+                RuntimeState.Phase = MediaNodePhase.Error;
+                RuntimeState.StatusText = LastErrorMessage;
+                FinalizeRunPinAfterSolve();
+                return;
+            }
+
+            if (_pendingSpecs.Count > 0)
+            {
+                if (RuntimeState.Phase is not (MediaNodePhase.Running or MediaNodePhase.Queued))
+                {
+                    RuntimeState.Phase = MediaNodePhase.Stale;
+                    RuntimeState.StatusText = $"{_pendingSpecs.Count} stale";
+                }
+            }
+            else if (_solvedTokens.Count > 0)
+            {
+                RuntimeState.Phase = MediaNodePhase.Cached;
+                RuntimeState.StatusText = "Cached";
+            }
+            else
+            {
+                RuntimeState.Phase = MediaNodePhase.Idle;
+                RuntimeState.StatusText = "Idle";
+            }
+
+            FinalizeRunPinAfterSolve();
+        }
+
+        protected override string? GetCurrentFailureSignature()
+            => string.Join("|", _pendingSpecs.Select(s => s.RecipeHash));
+
+        public override IReadOnlyCollection<string> PendingOutputRecipeHashes
+            => _pendingSpecs.Select(s => s.RecipeHash).ToArray();
+
+        public override Func<CancellationToken, Task> CaptureExecutionSnapshot()
+        {
+            var snapshot = _pendingSpecs.ToList();
+            return ct => ExecuteSnapshotAsync(snapshot, ct);
+        }
+
+        public override Task ExecuteNodeAsync(CancellationToken ct)
+            => CaptureExecutionSnapshot()(ct);
+
+        private void ScheduleOffThreadPreview(int slotIndex, PendingCompositeSpec spec, string previewPath)
+        {
+            _ = _previewCoordinator.ScheduleAsync(slotIndex, async (ct, isCurrent) =>
+            {
+                var pngBytes = await RenderCompositePngAsync(spec, ct).ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
+                if (!isCurrent() || IsDisposed) return;
+
+                var dir = Path.GetDirectoryName(previewPath);
+                if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
+                var tmp = previewPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                File.WriteAllBytes(tmp, pngBytes);
+                File.Move(tmp, previewPath, overwrite: true);
+
+                if (isCurrent() && !IsDisposed)
+                    SafeExpireSolution();
+            });
+        }
+
+        private async Task ExecuteSnapshotAsync(List<PendingCompositeSpec> specs, CancellationToken ct)
+        {
+            if (IsFrozen || specs.Count == 0) return;
+
+            RuntimeState.Phase = MediaNodePhase.Running;
+            RuntimeState.StatusText = "Compositing...";
+
+            foreach (var spec in specs)
+            {
+                ct.ThrowIfCancellationRequested();
+                await CacheStore.RunCoalescedAsync(spec.RecipeHash, async () =>
+                {
+                    if (CacheStore.TryGet(spec.RecipeHash, out _))
+                        return;
+
+                    var distinctParents = ImageCodecHelper.ValidateAndDeduplicateParentIds(
+                        new[] { spec.Base.ArtifactId, spec.Overlay.ArtifactId, spec.Mask?.ArtifactId });
+
+                    var pngBytes = await RenderCompositePngAsync(spec, ct).ConfigureAwait(false);
+                    ct.ThrowIfCancellationRequested();
+
+                    var envelope = await MediaClient.ImportImageArtifactAsync(
+                        pngBytes,
+                        kind: "composite",
+                        role: "image",
+                        parentIds: distinctParents,
+                        metadata: new Dictionary<string, object?>
+                        {
+                            ["source"] = "gh_composite",
+                            ["blend_mode"] = spec.BlendMode.ToString(),
+                            ["opacity"] = spec.Opacity,
+                            ["fit_mode"] = spec.FitMode.ToString(),
+                        },
+                        ct: ct).ConfigureAwait(false);
+
+                    var token = MediaToken.FromArtifactEnvelope(
+                        envelope,
+                        MediaKind.Image,
+                        spec.RecipeHash,
+                        primaryRole: "image",
+                        summary: $"{spec.BlendMode} ({spec.Opacity:0.##})");
+                    CacheStore.Put(spec.RecipeHash, token);
+                }).ConfigureAwait(false);
+            }
+
+            RuntimeState.Phase = MediaNodePhase.Cached;
+            RuntimeState.StatusText = "Composite Ready";
+        }
+
+        private async Task<byte[]> RenderCompositePngAsync(PendingCompositeSpec spec, CancellationToken ct)
+        {
+            var basePath = await MediaBlobResolver.ResolveImageBlobPathAsync(spec.Base, MediaClient, CacheStore, ct).ConfigureAwait(false);
+            var ovPath = await MediaBlobResolver.ResolveImageBlobPathAsync(spec.Overlay, MediaClient, CacheStore, ct).ConfigureAwait(false);
+            string? maskPath = spec.Mask != null
+                ? await MediaBlobResolver.ResolveImageBlobPathAsync(spec.Mask, MediaClient, CacheStore, ct).ConfigureAwait(false)
+                : null;
+
+            ct.ThrowIfCancellationRequested();
+
+            using var baseBmp = ImageCodecHelper.DecodeFileTo32bppArgbBitmap(basePath);
+            using var ovBmp = ImageCodecHelper.DecodeFileTo32bppArgbBitmap(ovPath);
+            using var maskBmp = maskPath != null ? ImageCodecHelper.DecodeFileTo32bppArgbBitmap(maskPath) : null;
+            using var output = ImageCompositor.Composite(baseBmp, ovBmp, maskBmp, spec.BlendMode, spec.Opacity, spec.FitMode, ct);
+            return ImageCodecHelper.EncodePngWithSizeLimit(output);
+        }
+
+        private bool HasResolvableSource(MediaToken tok)
+        {
+            if (tok.ArtifactId is { } id && id != Guid.Empty)
+                return true;
+            if (!string.IsNullOrWhiteSpace(tok.FilePath) && File.Exists(tok.FilePath))
+                return true;
+            return CacheStore.TryGet(tok.RecipeHash, out _);
+        }
+
+        private static string GetTempPreviewPath(string hash)
+        {
+            var dir = Path.Combine(Path.GetTempPath(), "rook", "gh-composite-previews");
+            return Path.Combine(dir, hash[..Math.Min(24, hash.Length)] + ".png");
+        }
+    }
+}
