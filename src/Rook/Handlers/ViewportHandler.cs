@@ -123,45 +123,9 @@ namespace Rook.Handlers
                 //    named-view fallback). Otherwise a document with a
                 //    named view called "Top" captures different cameras
                 //    depending on captureBackend — a silent regression.
-                var requestedViewName = request.ViewName;
-                if (!string.IsNullOrEmpty(requestedViewName))
-                {
-                    var viewName = requestedViewName!;
-                    // Pre-check: if the requested view name matches the
-                    // currently active viewport's name, skip the reset.
-                    // `SetProjection(DefinedViewportProjection.Perspective,
-                    //   null, true)` unconditionally snaps the camera to
-                    // Rhino's hard-coded default orientation for that
-                    // projection, even when we're already in that
-                    // projection — which means "capture Perspective"
-                    // while the user IS in Perspective would throw away
-                    // their orbit/pan/zoom. The principle of least
-                    // surprise: if you're already in the view, capturing
-                    // it by name should be a no-op on the camera. This
-                    // collapses "pick Perspective while in Perspective"
-                    // into the same behavior as "Active view (live)".
-                    var currentName = view.ActiveViewport.Name;
-                    bool alreadyInRequestedView =
-                        !string.IsNullOrEmpty(currentName)
-                        && string.Equals(
-                            currentName, viewName,
-                            StringComparison.OrdinalIgnoreCase);
-
-                    if (alreadyInRequestedView)
-                    {
-                        resolvedViewName = currentName!;
-                    }
-                    else if (TrySetStandardView(view, viewName))
-                    {
-                        resolvedViewName = viewName;
-                    }
-                    else if (TryRestoreNamedView(doc, view, viewName))
-                    {
-                        resolvedViewName = viewName;
-                    }
-                    // Unknown view name: silently keep the current view
-                    // (matches legacy behavior).
-                }
+                var resolvedView = ApplyViewName(doc, view, request.ViewName);
+                if (!string.IsNullOrEmpty(resolvedView))
+                    resolvedViewName = resolvedView!;
 
                 // 2. Display mode: resolve via robust fallback chain and
                 //    record what actually ran (not the caller token).
@@ -503,8 +467,32 @@ namespace Rook.Handlers
             return null;
         }
 
+        internal static string? ApplyViewName(
+            RhinoDoc doc,
+            Rhino.Display.RhinoView view,
+            string? requestedViewName,
+            bool updateConstructionPlane = true)
+        {
+            if (string.IsNullOrWhiteSpace(requestedViewName))
+                return view.ActiveViewport.Name;
+
+            var viewName = requestedViewName!.Trim();
+            var currentName = view.ActiveViewport.Name;
+            if (!string.IsNullOrEmpty(currentName)
+                && string.Equals(currentName, viewName, StringComparison.OrdinalIgnoreCase))
+            {
+                return currentName;
+            }
+            if (TrySetStandardView(view, viewName, updateConstructionPlane)
+                || TryRestoreNamedView(doc, view, viewName, cameraOnly: !updateConstructionPlane))
+            {
+                return viewName;
+            }
+            return view.ActiveViewport.Name;
+        }
+
         private static bool TryRestoreNamedView(
-            RhinoDoc doc, Rhino.Display.RhinoView view, string viewName)
+            RhinoDoc doc, Rhino.Display.RhinoView view, string viewName, bool cameraOnly = false)
         {
             var namedViews = doc.NamedViews;
             for (int i = 0; i < namedViews.Count; i++)
@@ -512,7 +500,15 @@ namespace Rook.Handlers
                 if (string.Equals(
                     namedViews[i].Name, viewName, StringComparison.OrdinalIgnoreCase))
                 {
-                    namedViews.Restore(i, view.ActiveViewport);
+                    if (cameraOnly && namedViews[i]?.Viewport is { } namedVp)
+                    {
+                        view.ActiveViewport.SetViewProjection(namedVp, true);
+                        view.ActiveViewport.SetCameraLocations(namedVp.TargetPoint, namedVp.CameraLocation);
+                    }
+                    else
+                    {
+                        namedViews.Restore(i, view.ActiveViewport);
+                    }
                     view.Redraw();
                     return true;
                 }
@@ -521,7 +517,9 @@ namespace Rook.Handlers
         }
 
         private static bool TrySetStandardView(
-            Rhino.Display.RhinoView view, string viewName)
+            Rhino.Display.RhinoView view,
+            string viewName,
+            bool updateConstructionPlane = true)
         {
             // Map the same set as the native handler's ViewNameToCommand in
             // ViewportHandler.cpp. Use the SDK (not RunScript) to avoid
@@ -530,31 +528,31 @@ namespace Rook.Handlers
             {
                 case "top":
                     view.ActiveViewport.SetProjection(
-                        DefinedViewportProjection.Top, null, true);
+                        DefinedViewportProjection.Top, null, updateConstructionPlane);
                     break;
                 case "bottom":
                     view.ActiveViewport.SetProjection(
-                        DefinedViewportProjection.Bottom, null, true);
+                        DefinedViewportProjection.Bottom, null, updateConstructionPlane);
                     break;
                 case "front":
                     view.ActiveViewport.SetProjection(
-                        DefinedViewportProjection.Front, null, true);
+                        DefinedViewportProjection.Front, null, updateConstructionPlane);
                     break;
                 case "back":
                     view.ActiveViewport.SetProjection(
-                        DefinedViewportProjection.Back, null, true);
+                        DefinedViewportProjection.Back, null, updateConstructionPlane);
                     break;
                 case "left":
                     view.ActiveViewport.SetProjection(
-                        DefinedViewportProjection.Left, null, true);
+                        DefinedViewportProjection.Left, null, updateConstructionPlane);
                     break;
                 case "right":
                     view.ActiveViewport.SetProjection(
-                        DefinedViewportProjection.Right, null, true);
+                        DefinedViewportProjection.Right, null, updateConstructionPlane);
                     break;
                 case "perspective":
                     view.ActiveViewport.SetProjection(
-                        DefinedViewportProjection.Perspective, null, true);
+                        DefinedViewportProjection.Perspective, null, updateConstructionPlane);
                     break;
                 default:
                     return false;

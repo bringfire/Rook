@@ -54,7 +54,7 @@ namespace Rook.Services.Vision
         /// </summary>
         /// <param name="view">Rhino view to capture from.</param>
         /// <param name="maxEdge">Maximum edge length; larger viewports scale down.</param>
-        public static DepthMapResult GenerateDepthMap(RhinoView view, int maxEdge = 1024)
+        public static DepthMapResult GenerateDepthMap(RhinoView view, int maxEdge = 1024, Size? targetSize = null)
         {
             if (view == null)
             {
@@ -67,14 +67,24 @@ namespace Rook.Services.Vision
             var savedProjection = new Rhino.DocObjects.ViewportInfo(vp);
             var savedDisplayMode = vp.DisplayMode;
 
-            var size = view.Bounds.Size;
-            var scale = Math.Min(
-                maxEdge / (float)size.Width,
-                maxEdge / (float)size.Height);
-            scale = Math.Min(scale, 1.0f); // never upscale
-            var captureSize = new Size(
-                (int)(size.Width * scale),
-                (int)(size.Height * scale));
+            Size captureSize;
+            if (targetSize is { Width: > 0, Height: > 0 } explicitSize)
+            {
+                captureSize = new Size(
+                    Math.Max(100, Math.Min(4000, explicitSize.Width)),
+                    Math.Max(100, Math.Min(4000, explicitSize.Height)));
+            }
+            else
+            {
+                var size = view.Bounds.Size;
+                var scale = Math.Min(
+                    maxEdge / (float)size.Width,
+                    maxEdge / (float)size.Height);
+                scale = Math.Min(scale, 1.0f); // never upscale
+                captureSize = new Size(
+                    Math.Max(1, (int)(size.Width * scale)),
+                    Math.Max(1, (int)(size.Height * scale)));
+            }
 
             string resolvedMode = "fallback";
 

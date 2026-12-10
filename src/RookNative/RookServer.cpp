@@ -1199,6 +1199,9 @@ void CRookServer::RegisterRoutes()
     m_server->Post("/vision/capture-depth", [](const httplib::Request& req, httplib::Response& res) {
         Rook::Handlers::HandleVisionCaptureDepth(req, res);
     });
+    m_server->Post("/vision/capture-viewport", [](const httplib::Request& req, httplib::Response& res) {
+        Rook::Handlers::HandleVisionCaptureViewport(req, res);
+    });
     m_server->Post("/vision/director/publish-video", [](const httplib::Request& req, httplib::Response& res) {
         Rook::Handlers::HandleVisionDirectorPublishVideo(req, res);
     });
@@ -1221,6 +1224,9 @@ void CRookServer::RegisterRoutes()
     });
     m_server->Post("/vision/artifacts/import-image", [](const httplib::Request& req, httplib::Response& res) {
         Rook::Handlers::HandleVisionImportImage(req, res);
+    });
+    m_server->Post("/vision/artifacts/import-image-bytes", [](const httplib::Request& req, httplib::Response& res, const httplib::ContentReader& content_reader) {
+        Rook::Handlers::HandleVisionImportImageArtifact(req, res, content_reader);
     });
     m_server->Post(R"(/vision/artifacts/([^/]+)/approve)", [](const httplib::Request& req, httplib::Response& res) {
         Rook::Handlers::HandleVisionApproveArtifact(req, res);
