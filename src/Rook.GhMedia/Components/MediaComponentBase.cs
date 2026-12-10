@@ -75,6 +75,9 @@ namespace Rook.GhMedia.Components
         public virtual int PendingUncachedItemCount { get; protected set; }
         public virtual decimal? EstimatedPendingCostUsd => RuntimeState.EstimatedCostUsd;
         public virtual int UnknownCostItemCount => 0;
+        public virtual IReadOnlyCollection<string> PendingOutputRecipeHashes => Array.Empty<string>();
+        protected virtual IReadOnlyCollection<string>? ConsumedUpstreamRecipeHashes => null;
+        public string? CaptureFailureSignature() => GetCurrentFailureSignature();
 
         public override void CreateAttributes()
         {
@@ -242,7 +245,7 @@ namespace Rook.GhMedia.Components
                 }
             }
 
-            return deps;
+            return UpstreamCascadePlanner.FilterDependenciesByConsumedHashes(deps, ConsumedUpstreamRecipeHashes);
         }
 
         public void AttachCascadeHandle(CascadeCancellationHandle handle)
@@ -292,7 +295,30 @@ namespace Rook.GhMedia.Components
                 _activeJobId = jobId;
                 activeHandle = _executingCascadeHandle;
             }
-            activeHandle?.SetActiveJob(this, jobId);
+
+            if (jobId is { } jid && jid != Guid.Empty)
+            {
+                bool alreadyCancelled = activeHandle?.SetActiveJobAndCheckCancelled(this, jid) == true || _disposed;
+                if (alreadyCancelled)
+                {
+                    lock (_execLock)
+                    {
+                        if (_activeJobId == jid)
+                            _activeJobId = null;
+                    }
+                    _ = Task.Run(async () =>
+                    {
+                        using var cancelCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                        try { await CancelRemoteJobByIdAsync(jid, cancelCts.Token).ConfigureAwait(false); }
+                        catch { }
+                    });
+                    throw new OperationCanceledException("Job was cancelled during submission.");
+                }
+            }
+            else
+            {
+                _ = activeHandle?.SetActiveJobAndCheckCancelled(this, null);
+            }
         }
 
         public Guid? GetActiveJobIdSnapshot()
@@ -454,6 +480,7 @@ namespace Rook.GhMedia.Components
         public async Task ExecuteStepAsync(
             CascadeCancellationHandle? cascadeHandle,
             Func<CancellationToken, Task> executeSnapshotAsync,
+            string? capturedFailureSignature,
             CancellationToken ct)
         {
             await _nodeExecutionGate.WaitAsync(ct).ConfigureAwait(false);
@@ -469,7 +496,21 @@ namespace Rook.GhMedia.Components
                     _activeJobId = null;
                 }
                 cascadeHandle?.SetActiveStep(this);
-                await executeSnapshotAsync(ct).ConfigureAwait(false);
+                try
+                {
+                    await executeSnapshotAsync(ct).ConfigureAwait(false);
+                    NotifyCascadeStepCompleted();
+                }
+                catch (OperationCanceledException)
+                {
+                    NotifyCascadeStepCancelled();
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    NotifyCascadeStepFailed(capturedFailureSignature, ex.Message);
+                    throw;
+                }
             }
             finally
             {
@@ -489,9 +530,9 @@ namespace Rook.GhMedia.Components
             SafeExpireSolution();
         }
 
-        public virtual void NotifyCascadeStepFailed(string errorMessage)
+        public virtual void NotifyCascadeStepFailed(string? failureSignature, string errorMessage)
         {
-            SetNodeError(GetCurrentFailureSignature(), ShortError(errorMessage));
+            SetNodeError(failureSignature, ShortError(errorMessage));
             SafeExpireSolution();
         }
 

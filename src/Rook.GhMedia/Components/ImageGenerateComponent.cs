@@ -337,6 +337,17 @@ namespace Rook.GhMedia.Components
         protected override string? GetCurrentFailureSignature()
             => string.Join("|", _pendingSpecs.Select(s => s.RecipeHash));
 
+        public override IReadOnlyCollection<string> PendingOutputRecipeHashes
+            => _pendingSpecs.Select(s => s.RecipeHash).ToArray();
+
+        protected override IReadOnlyCollection<string>? ConsumedUpstreamRecipeHashes =>
+            _pendingSpecs
+                .SelectMany(s => new[] { s.InputToken }.Concat(s.ReferenceTokens))
+                .Where(t => t != null && !t.IsMaterialized)
+                .Select(t => t!.RecipeHash)
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+
         private void ScheduleEstimateIfNeeded(PendingImageSpec spec)
         {
             if (_estimateCache.ContainsKey(spec.RecipeHash))
@@ -433,16 +444,22 @@ namespace Rook.GhMedia.Components
                     if (IsDisposed)
                         throw new OperationCanceledException($"Node '{DisplayName}' was removed from the document.");
 
-                    var submit = await MediaClient.StartImageJobAsync(new ImageJobStartRequestDto(
-                        Model: spec.Model,
-                        Prompt: spec.Prompt,
-                        Resolution: spec.Resolution,
-                        AspectRatio: spec.AspectRatio,
-                        Seed: spec.Seed,
-                        InputImage: inputRef,
-                        ReferenceImages: refDtos,
-                        QuoteFingerprint: estimate.QuoteFingerprint,
-                        MaxEstimatedCostUsd: quotedCost), ct).ConfigureAwait(false);
+                    // Receive the submit acknowledgement with an independent bounded token so a mid-POST cancel
+                    // still captures the job_id and immediately issues remote cancellation in SetActiveJobId.
+                    JobSubmitDto submit;
+                    using (var submitCts = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
+                    {
+                        submit = await MediaClient.StartImageJobAsync(new ImageJobStartRequestDto(
+                            Model: spec.Model,
+                            Prompt: spec.Prompt,
+                            Resolution: spec.Resolution,
+                            AspectRatio: spec.AspectRatio,
+                            Seed: spec.Seed,
+                            InputImage: inputRef,
+                            ReferenceImages: refDtos,
+                            QuoteFingerprint: estimate.QuoteFingerprint,
+                            MaxEstimatedCostUsd: quotedCost), submitCts.Token).ConfigureAwait(false);
+                    }
 
                     SetActiveJobId(submit.JobId);
                     try

@@ -362,6 +362,17 @@ namespace Rook.GhMedia.Components
         protected override string? GetCurrentFailureSignature()
             => string.Join("|", _pendingSpecs.Select(s => s.RecipeHash));
 
+        public override IReadOnlyCollection<string> PendingOutputRecipeHashes
+            => _pendingSpecs.Select(s => s.RecipeHash).ToArray();
+
+        protected override IReadOnlyCollection<string>? ConsumedUpstreamRecipeHashes =>
+            _pendingSpecs
+                .SelectMany(s => new[] { s.StartFrame, s.EndFrame }.Concat(s.ReferenceFrames))
+                .Where(t => t != null && !t.IsMaterialized)
+                .Select(t => t!.RecipeHash)
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+
         private void ScheduleEstimateIfNeeded(PendingVideoSpec spec)
         {
             if (_estimateCache.ContainsKey(spec.RecipeHash))
@@ -479,19 +490,25 @@ namespace Rook.GhMedia.Components
                     if (IsDisposed)
                         throw new OperationCanceledException($"Node '{DisplayName}' was removed from the document.");
 
-                    var submit = await MediaClient.StartVideoJobAsync(new VideoJobStartRequestDto(
-                        Model: spec.Model,
-                        Mode: spec.Mode,
-                        DurationSeconds: spec.DurationSeconds,
-                        Resolution: spec.Resolution,
-                        AspectRatio: spec.AspectRatio,
-                        Prompt: spec.Prompt,
-                        StartFrame: startRef,
-                        EndFrame: endRef,
-                        ReferenceFrames: refDtos,
-                        QuoteFingerprint: estimate.QuoteFingerprint,
-                        EstimateFingerprint: estimate.EstimateFingerprint,
-                        MaxEstimatedCostUsd: quotedCost), ct).ConfigureAwait(false);
+                    // Receive the submit acknowledgement with an independent bounded token so a mid-POST cancel
+                    // still captures the job_id and immediately issues remote cancellation in SetActiveJobId.
+                    JobSubmitDto submit;
+                    using (var submitCts = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
+                    {
+                        submit = await MediaClient.StartVideoJobAsync(new VideoJobStartRequestDto(
+                            Model: spec.Model,
+                            Mode: spec.Mode,
+                            DurationSeconds: spec.DurationSeconds,
+                            Resolution: spec.Resolution,
+                            AspectRatio: spec.AspectRatio,
+                            Prompt: spec.Prompt,
+                            StartFrame: startRef,
+                            EndFrame: endRef,
+                            ReferenceFrames: refDtos,
+                            QuoteFingerprint: estimate.QuoteFingerprint,
+                            EstimateFingerprint: estimate.EstimateFingerprint,
+                            MaxEstimatedCostUsd: quotedCost), submitCts.Token).ConfigureAwait(false);
+                    }
 
                     SetActiveJobId(submit.JobId);
                     try
@@ -621,11 +638,18 @@ namespace Rook.GhMedia.Components
                 return false;
             }
             if ((string.Equals(model, "bytedance/seedance-2.0/image-to-video", StringComparison.OrdinalIgnoreCase)
-                 || string.Equals(model, "fal-ai/kling-video/v3/standard/image-to-video", StringComparison.OrdinalIgnoreCase))
-                && mode == "t2v")
+                 || string.Equals(model, "fal-ai/kling-video/v3/standard/image-to-video", StringComparison.OrdinalIgnoreCase)))
             {
-                error = $"Video model '{model}' requires StartFrame (i2v/interp).";
-                return false;
+                if (mode == "t2v")
+                {
+                    error = $"Video model '{model}' requires StartFrame (i2v/interp).";
+                    return false;
+                }
+                if (string.IsNullOrWhiteSpace(prompt))
+                {
+                    error = $"Video model '{model}' requires a non-empty Prompt.";
+                    return false;
+                }
             }
 
             bool isVeo31Lite = model.Contains("lite", StringComparison.OrdinalIgnoreCase);

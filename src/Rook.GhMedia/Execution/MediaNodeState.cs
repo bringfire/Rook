@@ -92,7 +92,11 @@ namespace Rook.GhMedia.Execution
             }
 
             if (string.Equals(_loadedThumbPath, imagePath, StringComparison.OrdinalIgnoreCase))
+            {
+                // Invalidate any slower in-flight load (e.g. rapid A -> B -> A paging before B finishes).
+                Interlocked.Increment(ref _thumbLoadVersion);
                 return;
+            }
 
             var loadVersion = Interlocked.Increment(ref _thumbLoadVersion);
             _ = Task.Run(() =>

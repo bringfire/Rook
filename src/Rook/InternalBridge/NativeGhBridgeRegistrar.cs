@@ -3106,29 +3106,34 @@ namespace Rook.InternalBridge
                 return null;
             }
 
-            if (TryParsePositiveSerial(args, "documentSerialNumber", out var camelSn))
+            uint? camelSn = TryReadOptionalPositiveSerial(args, "documentSerialNumber");
+            uint? snakeSn = TryReadOptionalPositiveSerial(args, "document_serial_number");
+
+            if (camelSn.HasValue && snakeSn.HasValue && camelSn.Value != snakeSn.Value)
             {
-                return camelSn;
+                throw new ArgumentException("Conflicting documentSerialNumber and document_serial_number.");
             }
 
-            if (TryParsePositiveSerial(args, "document_serial_number", out var snakeSn))
-            {
-                return snakeSn;
-            }
-
-            return null;
+            return camelSn ?? snakeSn;
         }
 
-        private static bool TryParsePositiveSerial(
+        private static uint? TryReadOptionalPositiveSerial(
             Dictionary<string, JsonElement> args,
-            string key,
-            out uint serial)
+            string key)
         {
-            serial = 0;
-            return args.TryGetValue(key, out var element)
-                && element.ValueKind == JsonValueKind.Number
-                && element.TryGetUInt32(out serial)
-                && serial > 0;
+            if (!args.TryGetValue(key, out var element) || element.ValueKind == JsonValueKind.Null)
+            {
+                return null;
+            }
+
+            if (element.ValueKind == JsonValueKind.Number
+                && element.TryGetUInt32(out var serial)
+                && serial > 0)
+            {
+                return serial;
+            }
+
+            throw new ArgumentException($"Invalid {key}: expected a positive 32-bit unsigned integer.");
         }
 
         private static Dictionary<string, JsonElement>? ParseRequestArgs(string? requestJson)

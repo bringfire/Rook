@@ -255,6 +255,9 @@ namespace Rook.GhMedia.Components
         protected override string? GetCurrentFailureSignature()
             => string.Join("|", _pendingSpecs.Select(s => s.RecipeHash));
 
+        public override IReadOnlyCollection<string> PendingOutputRecipeHashes
+            => _pendingSpecs.Select(s => s.RecipeHash).ToArray();
+
         private void ScheduleOffThreadPreviewRasterization(PendingMaskSpec spec, string previewPath)
         {
             var version = Interlocked.Increment(ref _previewVersion);

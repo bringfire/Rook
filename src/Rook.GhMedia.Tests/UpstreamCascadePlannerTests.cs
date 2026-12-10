@@ -24,14 +24,19 @@ namespace Rook.GhMedia.Tests
             public decimal? EstimatedPendingCostUsd { get; init; }
             public int UnknownCostItemCount { get; init; }
             public List<IRookExecutableNode> Upstream { get; } = new();
+            public List<string> PendingHashes { get; } = new();
+            public string? CurrentFailureSignature { get; set; }
             public List<string>? ExecutionLog { get; init; }
             public Func<CancellationToken, Task>? ExecuteOverrideAsync { get; init; }
             public Guid? SimulatedActiveJobId { get; set; }
             public string? FailedMessage { get; private set; }
+            public string? FailedSignature { get; private set; }
             public bool CancelledNotified { get; private set; }
             public bool CompletedNotified { get; private set; }
             public int AttachedHandleCount => _attachedHandles.Count;
 
+            public IReadOnlyCollection<string> PendingOutputRecipeHashes => PendingHashes;
+            public string? CaptureFailureSignature() => CurrentFailureSignature;
             public IReadOnlyList<IRookExecutableNode> GetUpstreamDependencies() => Upstream;
             public Guid? GetActiveJobIdSnapshot() => SimulatedActiveJobId;
 
@@ -54,7 +59,11 @@ namespace Rook.GhMedia.Tests
             }
 
             public void NotifyCascadeStepCompleted() => CompletedNotified = true;
-            public void NotifyCascadeStepFailed(string errorMessage) => FailedMessage = errorMessage;
+            public void NotifyCascadeStepFailed(string? failureSignature, string errorMessage)
+            {
+                FailedSignature = failureSignature;
+                FailedMessage = errorMessage;
+            }
             public void NotifyCascadeStepCancelled() => CancelledNotified = true;
         }
 
@@ -304,6 +313,119 @@ namespace Rook.GhMedia.Tests
             // Handle A has not submitted a job yet even though sharedNode holds a different job ID.
             var (_, jobId) = handleA.CancelAndSnapshot();
             Assert.Null(jobId);
+        }
+
+        [Fact]
+        public void CascadeCancellationHandle_SetActiveJobAndCheckCancelled_DetectsMidPostCancel()
+        {
+            var node = new FakeExecutableNode { DisplayName = "img-gen" };
+            var jobId = Guid.NewGuid();
+            using var handle = new CascadeCancellationHandle();
+            handle.SetActiveStep(node);
+
+            var (_, beforePostJobId) = handle.CancelAndSnapshot();
+            Assert.Null(beforePostJobId);
+
+            // Late HTTP submit response arrives after CancelAndSnapshot().
+            Assert.True(handle.SetActiveJobAndCheckCancelled(node, jobId));
+        }
+
+        [Fact]
+        public void FilterDependenciesByConsumedHashes_ExcludesInactiveStreamFilterBranches()
+        {
+            var activeProducer = new FakeExecutableNode { DisplayName = "active-branch" };
+            activeProducer.PendingHashes.Add("hash-active");
+            var unusedProducer = new FakeExecutableNode { DisplayName = "unused-branch", HasValidationError = true };
+            unusedProducer.PendingHashes.Add("hash-unused");
+
+            var filtered = UpstreamCascadePlanner.FilterDependenciesByConsumedHashes(
+                new IRookExecutableNode[] { activeProducer, unusedProducer },
+                new[] { "hash-active" });
+
+            var kept = Assert.Single(filtered);
+            Assert.Same(activeProducer, kept);
+
+            var noneConsumed = UpstreamCascadePlanner.FilterDependenciesByConsumedHashes(
+                new IRookExecutableNode[] { activeProducer, unusedProducer },
+                Array.Empty<string>());
+            Assert.Empty(noneConsumed);
+        }
+
+        [Fact]
+        public async Task ExecutePlanAsync_UsesCapturedFailureSignature_WhenPromptEditedMidRun()
+        {
+            var gatedNode = new FakeExecutableNode
+            {
+                DisplayName = "img-gen-run",
+                CurrentFailureSignature = "sig-prompt-A",
+                ExecuteOverrideAsync = _ => throw new InvalidOperationException("provider failed"),
+            };
+
+            var plan = UpstreamCascadePlanner.BuildPlan(gatedNode);
+            // Simulate user editing prompt from A -> B while running before failure lands.
+            gatedNode.CurrentFailureSignature = "sig-prompt-B";
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                UpstreamCascadePlanner.ExecutePlanAsync(plan, confirmBatch: null));
+
+            Assert.Equal("sig-prompt-A", gatedNode.FailedSignature);
+            Assert.Equal("provider failed", gatedNode.FailedMessage);
+        }
+
+        [Fact]
+        public async Task MediaNodeRuntimeState_RapidPagingSamePath_InvalidatesQueuedSlowLoad()
+        {
+            var tmpA = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"rook_thumb_a_{Guid.NewGuid():N}.png");
+            var tmpB = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"rook_thumb_b_{Guid.NewGuid():N}.png");
+            try
+            {
+                using (var bmp = new System.Drawing.Bitmap(4, 4))
+                    bmp.Save(tmpA, System.Drawing.Imaging.ImageFormat.Png);
+                using (var bmp = new System.Drawing.Bitmap(8, 8))
+                    bmp.Save(tmpB, System.Drawing.Imaging.ImageFormat.Png);
+
+                using var state = new MediaNodeRuntimeState();
+                var loadedA = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                state.EnsureThumbnailLoadedAsync(tmpA, a => a(), () => loadedA.TrySetResult(true));
+                Assert.True(await loadedA.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+                Assert.Equal(4, state.GetThumbnailForUiThread()!.Width);
+
+                // Defer B's UI callback, then rapidly switch back to A before B applies on UI thread.
+                var uiQueue = new Queue<Action>();
+                state.EnsureThumbnailLoadedAsync(tmpB, uiQueue.Enqueue, () => { });
+                state.EnsureThumbnailLoadedAsync(tmpA, a => a(), () => { });
+
+                // Wait briefly for B's background Task.Run to enqueue its UI callback.
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                while (uiQueue.Count == 0 && sw.Elapsed < TimeSpan.FromSeconds(5))
+                    await Task.Delay(20);
+
+                Assert.Single(uiQueue);
+                uiQueue.Dequeue()(); // Stale B callback must be ignored because A incremented _thumbLoadVersion.
+
+                Assert.Equal(4, state.GetThumbnailForUiThread()!.Width);
+            }
+            finally
+            {
+                try { System.IO.File.Delete(tmpA); } catch { }
+                try { System.IO.File.Delete(tmpB); } catch { }
+            }
+        }
+
+        [Fact]
+        public void VideoValidateModelCapabilities_RequiresPromptForSeedanceAndKlingI2v()
+        {
+            Assert.False(VideoModelCapabilities.Validate(
+                "bytedance/seedance-2.0/image-to-video", "i2v", 5, "720p", "16:9", 0, "", out var seedErr));
+            Assert.Contains("Prompt", seedErr);
+            Assert.True(VideoModelCapabilities.Validate(
+                "bytedance/seedance-2.0/image-to-video", "i2v", 5, "720p", "16:9", 0, "camera pan", out _));
+
+            Assert.False(VideoModelCapabilities.Validate(
+                "fal-ai/kling-video/v3/standard/image-to-video", "interp", 5, "720p", "16:9", 0, "   ", out var klingErr));
+            Assert.Contains("Prompt", klingErr);
+            Assert.True(VideoModelCapabilities.Validate(
+                "fal-ai/kling-video/v3/standard/image-to-video", "i2v", 5, "720p", "16:9", 0, "orbit", out _));
         }
     }
 }

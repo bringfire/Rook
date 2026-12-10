@@ -16,6 +16,8 @@ namespace Rook.GhMedia.Execution
         int PendingUncachedItemCount { get; }
         decimal? EstimatedPendingCostUsd { get; }
         int UnknownCostItemCount => 0;
+        IReadOnlyCollection<string> PendingOutputRecipeHashes => Array.Empty<string>();
+        string? CaptureFailureSignature() => null;
         IReadOnlyList<IRookExecutableNode> GetUpstreamDependencies();
         Task ExecuteNodeAsync(CancellationToken ct);
 
@@ -24,6 +26,7 @@ namespace Rook.GhMedia.Execution
         async Task ExecuteStepAsync(
             CascadeCancellationHandle? cascadeHandle,
             Func<CancellationToken, Task> executeSnapshotAsync,
+            string? capturedFailureSignature,
             CancellationToken ct)
         {
             ct.ThrowIfCancellationRequested();
@@ -34,6 +37,17 @@ namespace Rook.GhMedia.Execution
             try
             {
                 await executeSnapshotAsync(ct).ConfigureAwait(false);
+                NotifyCascadeStepCompleted();
+            }
+            catch (OperationCanceledException)
+            {
+                NotifyCascadeStepCancelled();
+                throw;
+            }
+            catch (Exception ex)
+            {
+                NotifyCascadeStepFailed(capturedFailureSignature, ex.Message);
+                throw;
             }
             finally
             {
@@ -42,7 +56,7 @@ namespace Rook.GhMedia.Execution
         }
 
         void NotifyCascadeStepCompleted() { }
-        void NotifyCascadeStepFailed(string errorMessage) { }
+        void NotifyCascadeStepFailed(string? failureSignature, string errorMessage) { }
         void NotifyCascadeStepCancelled() { }
         void AttachCascadeHandle(CascadeCancellationHandle handle) { }
         void DetachCascadeHandle(CascadeCancellationHandle handle) { }
@@ -61,6 +75,7 @@ namespace Rook.GhMedia.Execution
         private readonly CancellationTokenSource _cts = new();
         private IRookExecutableNode? _currentStepNode;
         private Guid? _currentJobId;
+        private bool _cancelled;
 
         public CancellationToken Token => _cts.Token;
         public bool IsCancellationRequested => _cts.IsCancellationRequested;
@@ -74,16 +89,29 @@ namespace Rook.GhMedia.Execution
             }
         }
 
-        public void SetActiveJob(IRookExecutableNode node, Guid? jobId)
+        public bool SetActiveJobAndCheckCancelled(IRookExecutableNode node, Guid? jobId)
         {
             lock (_lock)
             {
-                if (_currentStepNode == null || _currentStepNode.NodeId == node.NodeId)
+                if (jobId == null)
                 {
-                    _currentJobId = jobId;
+                    if (_currentStepNode == null || _currentStepNode.NodeId == node.NodeId)
+                        _currentJobId = null;
+                    return _cancelled;
                 }
+
+                if (_cancelled)
+                    return true;
+
+                if (_currentStepNode == null || _currentStepNode.NodeId == node.NodeId)
+                    _currentJobId = jobId;
+
+                return false;
             }
         }
+
+        public void SetActiveJob(IRookExecutableNode node, Guid? jobId)
+            => _ = SetActiveJobAndCheckCancelled(node, jobId);
 
         public (IRookExecutableNode? Node, Guid? JobId) CancelAndSnapshot()
         {
@@ -91,6 +119,7 @@ namespace Rook.GhMedia.Execution
             Guid? jobId;
             lock (_lock)
             {
+                _cancelled = true;
                 current = _currentStepNode;
                 jobId = _currentJobId;
                 try { _cts.Cancel(); } catch { }
@@ -114,7 +143,8 @@ namespace Rook.GhMedia.Execution
         Func<CancellationToken, Task> ExecuteSnapshotAsync,
         int UncachedItems,
         decimal EstimatedCostUsd,
-        int UnknownCostItems);
+        int UnknownCostItems,
+        string? FailureSignature = null);
 
     public sealed record CascadePlan(
         IReadOnlyList<IRookExecutableNode> ExecutionOrder,
@@ -187,7 +217,13 @@ namespace Rook.GhMedia.Execution
                     var cost = node.EstimatedPendingCostUsd is > 0m ? node.EstimatedPendingCostUsd.Value : 0m;
                     var unknown = Math.Max(0, node.UnknownCostItemCount);
                     ordered.Add(node);
-                    steps.Add(new CascadeStep(node, node.CaptureExecutionSnapshot(), count, cost, unknown));
+                    steps.Add(new CascadeStep(
+                        node,
+                        node.CaptureExecutionSnapshot(),
+                        count,
+                        cost,
+                        unknown,
+                        node.CaptureFailureSignature()));
                 }
             }
 
@@ -204,6 +240,32 @@ namespace Rook.GhMedia.Execution
             }
 
             return new CascadePlan(ordered, steps, totalItems, totalCost, totalUnknown);
+        }
+
+        internal static IReadOnlyList<IRookExecutableNode> FilterDependenciesByConsumedHashes(
+            IReadOnlyList<IRookExecutableNode> candidates,
+            IReadOnlyCollection<string>? consumedUpstreamRecipeHashes)
+        {
+            if (consumedUpstreamRecipeHashes == null)
+                return candidates;
+            if (consumedUpstreamRecipeHashes.Count == 0)
+                return Array.Empty<IRookExecutableNode>();
+
+            var needed = consumedUpstreamRecipeHashes as HashSet<string>
+                ?? new HashSet<string>(consumedUpstreamRecipeHashes, StringComparer.Ordinal);
+            var filtered = new List<IRookExecutableNode>(candidates.Count);
+            foreach (var candidate in candidates)
+            {
+                foreach (var hash in candidate.PendingOutputRecipeHashes)
+                {
+                    if (needed.Contains(hash))
+                    {
+                        filtered.Add(candidate);
+                        break;
+                    }
+                }
+            }
+            return filtered;
         }
 
         public static async Task ExecutePlanAsync(
@@ -242,21 +304,11 @@ namespace Rook.GhMedia.Execution
                     if (step.Node.IsDisposed)
                         throw new OperationCanceledException($"Node '{step.Node.DisplayName}' was removed from the document.");
 
-                    try
-                    {
-                        await step.Node.ExecuteStepAsync(cascadeHandle, step.ExecuteSnapshotAsync, ct).ConfigureAwait(false);
-                        step.Node.NotifyCascadeStepCompleted();
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        step.Node.NotifyCascadeStepCancelled();
-                        throw;
-                    }
-                    catch (Exception ex)
-                    {
-                        step.Node.NotifyCascadeStepFailed(ex.Message);
-                        throw;
-                    }
+                    await step.Node.ExecuteStepAsync(
+                        cascadeHandle,
+                        step.ExecuteSnapshotAsync,
+                        step.FailureSignature,
+                        ct).ConfigureAwait(false);
                 }
             }
             finally

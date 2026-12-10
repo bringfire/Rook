@@ -290,6 +290,17 @@ namespace Rook.GhMedia.Components
         protected override string? GetCurrentFailureSignature()
             => string.Join("|", _allSpecs.Select(s => s.ImageHash + ":" + (s.DepthHash ?? "")));
 
+        public override IReadOnlyCollection<string> PendingOutputRecipeHashes =>
+            _allSpecs
+                .SelectMany(s =>
+                {
+                    var list = new List<string>(2);
+                    if (s.NeedsImageCapture) list.Add(s.ImageHash);
+                    if (s.NeedsDepthCapture && s.DepthHash is { } dh) list.Add(dh);
+                    return list;
+                })
+                .ToArray();
+
         public override Func<CancellationToken, Task> CaptureExecutionSnapshot()
         {
             var forceRecapture = _forceDirectRecapture;

@@ -483,7 +483,8 @@ namespace Rook.Handlers
             {
                 return currentName;
             }
-            if (TrySetStandardView(view, viewName, updateConstructionPlane) || TryRestoreNamedView(doc, view, viewName))
+            if (TrySetStandardView(view, viewName, updateConstructionPlane)
+                || TryRestoreNamedView(doc, view, viewName, cameraOnly: !updateConstructionPlane))
             {
                 return viewName;
             }
@@ -491,7 +492,7 @@ namespace Rook.Handlers
         }
 
         private static bool TryRestoreNamedView(
-            RhinoDoc doc, Rhino.Display.RhinoView view, string viewName)
+            RhinoDoc doc, Rhino.Display.RhinoView view, string viewName, bool cameraOnly = false)
         {
             var namedViews = doc.NamedViews;
             for (int i = 0; i < namedViews.Count; i++)
@@ -499,7 +500,15 @@ namespace Rook.Handlers
                 if (string.Equals(
                     namedViews[i].Name, viewName, StringComparison.OrdinalIgnoreCase))
                 {
-                    namedViews.Restore(i, view.ActiveViewport);
+                    if (cameraOnly && namedViews[i]?.Viewport is { } namedVp)
+                    {
+                        view.ActiveViewport.SetViewProjection(namedVp, true);
+                        view.ActiveViewport.SetCameraLocations(namedVp.TargetPoint, namedVp.CameraLocation);
+                    }
+                    else
+                    {
+                        namedViews.Restore(i, view.ActiveViewport);
+                    }
                     view.Redraw();
                     return true;
                 }

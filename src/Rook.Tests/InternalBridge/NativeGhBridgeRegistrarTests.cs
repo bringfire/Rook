@@ -985,5 +985,40 @@ namespace Rook.Tests.InternalBridge
                 lastIdx = idx;
             }
         }
+
+        [Fact]
+        public void ParseDocumentSerialNumber_ValidatesAliasesAndRejectsInvalidValues()
+        {
+            var parseMethod = typeof(NativeGhBridgeRegistrar).GetMethod(
+                "ParseDocumentSerialNumber",
+                BindingFlags.Static | BindingFlags.NonPublic);
+            Assert.NotNull(parseMethod);
+
+            uint? InvokeParse(string? json)
+            {
+                try
+                {
+                    return (uint?)parseMethod!.Invoke(null, new object?[] { json });
+                }
+                catch (TargetInvocationException tie) when (tie.InnerException != null)
+                {
+                    throw tie.InnerException;
+                }
+            }
+
+            Assert.Null(InvokeParse(null));
+            Assert.Null(InvokeParse("{}"));
+            Assert.Null(InvokeParse("{\"documentSerialNumber\": null}"));
+
+            Assert.Equal(42u, InvokeParse("{\"documentSerialNumber\": 42}"));
+            Assert.Equal(7u, InvokeParse("{\"document_serial_number\": 7}"));
+            Assert.Equal(7u, InvokeParse("{\"documentSerialNumber\": 7, \"document_serial_number\": 7}"));
+
+            Assert.Throws<System.ArgumentException>(() => InvokeParse("{\"documentSerialNumber\": -1}"));
+            Assert.Throws<System.ArgumentException>(() => InvokeParse("{\"documentSerialNumber\": 0}"));
+            Assert.Throws<System.ArgumentException>(() => InvokeParse("{\"document_serial_number\": \"42\"}"));
+            Assert.Throws<System.ArgumentException>(() =>
+                InvokeParse("{\"documentSerialNumber\": 1, \"document_serial_number\": 2}"));
+        }
     }
 }

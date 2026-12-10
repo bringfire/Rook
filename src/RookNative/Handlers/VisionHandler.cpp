@@ -498,14 +498,18 @@ bool TryApplyViewForDepth(CRhinoDoc* pDoc, CRhinoViewport& vp, const std::string
     if (ToLowerAscii(resolvedName) == ToLowerAscii(requestedView))
         return true;
 
+    vp.m_v.m_bLockedProjection = false;
+    vp.m_v.m_vp.UnlockCamera();
+    vp.m_v.m_vp.UnlockFrustumSymmetry();
+
     const std::string lower = ToLowerAscii(requestedView);
-    if (lower == "top") { vp.SetToTopView(nullptr, false); resolvedName = "Top"; return true; }
-    if (lower == "bottom") { vp.SetToBottomView(nullptr, false); resolvedName = "Bottom"; return true; }
-    if (lower == "left") { vp.SetToLeftView(nullptr, false); resolvedName = "Left"; return true; }
-    if (lower == "right") { vp.SetToRightView(nullptr, false); resolvedName = "Right"; return true; }
-    if (lower == "front") { vp.SetToFrontView(nullptr, false); resolvedName = "Front"; return true; }
-    if (lower == "back") { vp.SetToBackView(nullptr, false); resolvedName = "Back"; return true; }
-    if (lower == "perspective") { vp.SetToPerspectiveView(nullptr, false); resolvedName = "Perspective"; return true; }
+    if (lower == "top") { if (!vp.SetToTopView(nullptr, false)) return false; resolvedName = "Top"; return true; }
+    if (lower == "bottom") { if (!vp.SetToBottomView(nullptr, false)) return false; resolvedName = "Bottom"; return true; }
+    if (lower == "left") { if (!vp.SetToLeftView(nullptr, false)) return false; resolvedName = "Left"; return true; }
+    if (lower == "right") { if (!vp.SetToRightView(nullptr, false)) return false; resolvedName = "Right"; return true; }
+    if (lower == "front") { if (!vp.SetToFrontView(nullptr, false)) return false; resolvedName = "Front"; return true; }
+    if (lower == "back") { if (!vp.SetToBackView(nullptr, false)) return false; resolvedName = "Back"; return true; }
+    if (lower == "perspective") { if (!vp.SetToPerspectiveView(nullptr, false)) return false; resolvedName = "Perspective"; return true; }
 
     const ON_wString wRequested = Utf8ToWide(requestedView);
     const int namedCount = pDoc->Properties().NamedViewCount();
@@ -514,7 +518,8 @@ bool TryApplyViewForDepth(CRhinoDoc* pDoc, CRhinoViewport& vp, const std::string
         const ON_3dmView* pNamed = pDoc->Properties().NamedView(i);
         if (pNamed && pNamed->m_name.CompareNoCase(wRequested) == 0)
         {
-            vp.SetVP(pNamed->m_vp, true, false);
+            if (!vp.SetVP(pNamed->m_vp, true, false))
+                return false;
             resolvedName = WideToUtf8(pNamed->m_name);
             return true;
         }
@@ -560,6 +565,9 @@ void TryPopulateNativeZBufferDepth(nlohmann::json& body, uint32_t docSn)
 
             CRhinoViewport captureViewport;
             captureViewport.CopyFrom(pView->ActiveViewport(), false, true);
+            captureViewport.m_v.m_bLockedProjection = false;
+            captureViewport.m_v.m_vp.UnlockCamera();
+            captureViewport.m_v.m_vp.UnlockFrustumSymmetry();
 
             try
             {
@@ -568,15 +576,19 @@ void TryPopulateNativeZBufferDepth(nlohmann::json& body, uint32_t docSn)
                 {
                     CRhinoViewport scratchVp;
                     scratchVp.CopyFrom(pView->ActiveViewport(), false, false);
-                    if (TryApplyViewForDepth(pDoc, scratchVp, viewName, resolvedViewName))
+                    std::string candidateName;
+                    if (TryApplyViewForDepth(pDoc, scratchVp, viewName, candidateName)
+                        && captureViewport.SetVP(scratchVp.VP(), true, false))
                     {
-                        captureViewport.SetVP(scratchVp.VP(), true, false);
+                        resolvedViewName = candidateName;
                     }
                 }
 
                 if (targetW >= 100 && targetW <= 4000 && targetH >= 100 && targetH <= 4000)
                 {
+                    captureViewport.SetScreenSize(targetW, targetH, false);
                     ON_Viewport aspectVp = captureViewport.VP();
+                    aspectVp.SetScreenPort(0, targetW, targetH, 0, 0, 1);
                     aspectVp.SetFrustumAspect(static_cast<double>(targetW) / static_cast<double>(targetH));
                     captureViewport.SetVP(aspectVp, false, false);
                 }
