@@ -745,12 +745,16 @@ extern "C" __declspec(dllexport) int RookNative_PopViewportSnapshotNoHistory(uin
 
     CRhinoDoc* pDoc = CRhinoDoc::FromRuntimeSerialNumber(snap.docSerial);
     CRhinoViewport* pVp = pDoc ? CRhinoViewport::FromViewportId(snap.viewportId) : nullptr;
+    bool resolvedFromDocDetail = false;
     if (!pVp && pDoc)
     {
         if (const CRhinoDetailViewObject* pDetail = CRhinoDetailViewObject::Cast(pDoc->LookupObject(snap.viewportId)))
+        {
             pVp = &const_cast<CRhinoDetailViewObject*>(pDetail)->Viewport();
+            resolvedFromDocDetail = true;
+        }
     }
-    if (!pDoc || !pVp || pVp->DocumentRuntimeSerialNumber() != pDoc->RuntimeSerialNumber())
+    if (!pDoc || !pVp || (!resolvedFromDocDetail && pVp->DocumentRuntimeSerialNumber() != pDoc->RuntimeSerialNumber()))
     {
         std::lock_guard<std::mutex> lock(Rook::Handlers::g_snapshotMutex);
         Rook::Handlers::g_snapshots.erase(handle);
