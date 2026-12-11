@@ -1770,6 +1770,251 @@ namespace Rook.Tests.Services.Vision.Fal
             finally { Directory.Delete(root, true); }
         }
 
+        [Fact]
+        public async Task Astra_pr659_regressions_result_get_and_layer_download_retries_do_not_resubmit()
+        {
+            var root = Path.Combine(Path.GetTempPath(), $"rook-pr659-p1-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(root);
+            try
+            {
+                var catalog = new FalCatalogCompiler().Compile(CuratedModelsRoot, Array.Empty<string>()).Catalog!;
+                var imageModel = catalog.Definitions.Single(d => d.ModelId == "google/nano-banana-3");
+                var layerModel = catalog.Definitions.Single(d => d.ModelId == "google/nano-banana-3/layer-decomposition");
+
+                // Part A: Retryable 503 on result GET recovers on same handle with 1 POST
+                var storeA = new ArtifactStore(Path.Combine(root, "artifacts-a"));
+                int postsA = 0, resultGetsA = 0;
+                var handlerA = new TestHttpHandler((req, _) =>
+                {
+                    if (req.Method == HttpMethod.Post)
+                    {
+                        Interlocked.Increment(ref postsA);
+                        return Task.FromResult(JsonOk("{\"request_id\":\"res-1\",\"status_url\":\"https://queue.fal.run/google/nano-banana-3/requests/res-1/status\",\"response_url\":\"https://queue.fal.run/google/nano-banana-3/requests/res-1\",\"cancel_url\":\"https://queue.fal.run/google/nano-banana-3/requests/res-1/cancel\"}"));
+                    }
+                    if (req.RequestUri!.AbsolutePath.EndsWith("/status"))
+                        return Task.FromResult(JsonOk("{\"status\":\"COMPLETED\"}"));
+                    if (req.RequestUri.Host == "fal.media")
+                        return Task.FromResult(BinaryOk(FalMediaPreparationTests.ValidPng, "image/png"));
+                    int n = Interlocked.Increment(ref resultGetsA);
+                    if (n == 1)
+                        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("{\"detail\":\"busy\"}") });
+                    return Task.FromResult(JsonOk("{\"images\":[{\"url\":\"https://fal.media/ok.png\",\"content_type\":\"image/png\"}]}"));
+                });
+                using (var httpA = new HttpClient(handlerA))
+                {
+                    var execA = new FalConfiguredExecutor(new FalApiClient(httpA), () => "test-key");
+                    var regA = new DefaultImageProviderRegistry(new[] { new ConfiguredFalImageRegistration(imageModel, execA, new FalAdapterRegistry(), new StubPricing()) });
+                    using var mgrA = new ImageJobManager(regA, storeA, null, null, TimeSpan.FromMilliseconds(10), 2,
+                        new ImageArtifactMaterializer(handlerA), null, new JsonlImageJobLedger(Path.Combine(root, "jobs-a.jsonl")));
+                    var t2iOp = imageModel.Operations.Single(o => o.OperationId == "text_to_image");
+                    var normA = new FalModelNormalizer().Normalize(t2iOp, new FalModelInput(new JsonObject { ["prompt"] = "pavilion" })).Request!;
+                    using var mediaA = FalMediaSnapshot.Capture(normA, new Dictionary<MediaRef, ResolvedMedia>(), new VideoPreparationResources());
+                    var quoteA = new FalQuoteService().Estimate(normA, mediaA).Quote!;
+                    var subA = await mgrA.SubmitAsync(new ImageJobStartRequest(
+                        new ImageGenerationRequest(imageModel.ModelId, "pavilion", "1K", "1:1", 1, Array.Empty<MediaRef>(), new FalModelOptions(normA.SuppliedInput, "text_to_image")),
+                        new Dictionary<MediaRef, ResolvedMedia>(), Array.Empty<Guid>(), configuredRequest: normA, configuredMedia: mediaA,
+                        configuredConfirmation: new FalSubmitConfirmation(quoteA.Fingerprint, quoteA.MaximumEstimatedCostUsd)), CancellationToken.None);
+                    var termA = await WaitTerminal(mgrA, subA.JobId!.Value);
+                    Assert.Equal(ImageJobState.Complete, termA.State);
+                    Assert.Equal(1, postsA);
+                    Assert.Equal(2, resultGetsA);
+                }
+
+                // Part B: 3-layer decomposition gets HTTP 503 on layer 2 first download, retries only that layer and completes with 1 POST
+                var storeB = new ArtifactStore(Path.Combine(root, "artifacts-b"));
+                int postsB = 0, layer0Gets = 0, layer1Gets = 0, layer2Gets = 0;
+                var mr = MediaRef.ForArtifact(Guid.NewGuid(), "image");
+                var handlerB = new TestHttpHandler((req, _) =>
+                {
+                    if (req.RequestUri!.Host == "rest.fal.ai")
+                        return Task.FromResult(JsonOk("{\"upload_url\":\"https://upload.fal.media/u\",\"file_url\":\"https://v3.fal.media/files/src.png\"}"));
+                    if (req.Method == HttpMethod.Put && req.RequestUri.Host == "upload.fal.media")
+                        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
+                    if (req.Method == HttpMethod.Post)
+                    {
+                        Interlocked.Increment(ref postsB);
+                        return Task.FromResult(JsonOk("{\"request_id\":\"decomp-1\",\"status_url\":\"https://queue.fal.run/google/nano-banana-3/requests/decomp-1/status\",\"response_url\":\"https://queue.fal.run/google/nano-banana-3/requests/decomp-1\",\"cancel_url\":\"https://queue.fal.run/google/nano-banana-3/requests/decomp-1/cancel\"}"));
+                    }
+                    if (req.RequestUri.AbsolutePath.EndsWith("/status"))
+                        return Task.FromResult(JsonOk("{\"status\":\"COMPLETED\"}"));
+                    if (req.RequestUri.Host == "fal.media")
+                    {
+                        var file = Path.GetFileName(req.RequestUri.AbsolutePath);
+                        if (file == "layer0.png") { Interlocked.Increment(ref layer0Gets); return Task.FromResult(BinaryOk(FalMediaPreparationTests.ValidPng, "image/png")); }
+                        if (file == "layer1.png") { Interlocked.Increment(ref layer1Gets); return Task.FromResult(BinaryOk(FalMediaPreparationTests.ValidPng, "image/png")); }
+                        if (file == "layer2.png")
+                        {
+                            int g2 = Interlocked.Increment(ref layer2Gets);
+                            if (g2 == 1)
+                                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("transient 503") });
+                            return Task.FromResult(BinaryOk(FalMediaPreparationTests.ValidPng, "image/png"));
+                        }
+                    }
+                    return Task.FromResult(JsonOk("{\"layers\":[{\"url\":\"https://fal.media/files/layer0.png\",\"content_type\":\"image/png\"},{\"url\":\"https://fal.media/files/layer1.png\",\"content_type\":\"image/png\"},{\"url\":\"https://fal.media/files/layer2.png\",\"content_type\":\"image/png\"}]}"));
+                });
+                using (var httpB = new HttpClient(handlerB))
+                {
+                    var execB = new FalConfiguredExecutor(new FalApiClient(httpB), () => "test-key");
+                    var regB = new DefaultImageProviderRegistry(new[] { new ConfiguredFalImageRegistration(layerModel, execB, new FalAdapterRegistry(), new StubPricing()) });
+                    using var mgrB = new ImageJobManager(regB, storeB, null, null, TimeSpan.FromMilliseconds(10), 2,
+                        new ImageArtifactMaterializer(handlerB), null, new JsonlImageJobLedger(Path.Combine(root, "jobs-b.jsonl")));
+                    var decompInput = new FalModelInput(new JsonObject { ["resolution"] = "2K" }, new JsonObject { ["num_layers"] = 3 },
+                        "image_to_image", new[] { new FalMediaInput("primary_image", 0, mr) });
+                    var normB = new FalModelNormalizer().Normalize(layerModel.Operations.Single(), decompInput).Request!;
+                    var resolvedB = new Dictionary<MediaRef, ResolvedMedia> { [mr] = new(FalMediaPreparationTests.ValidPng, "image/png") };
+                    using var mediaB = FalMediaSnapshot.Capture(normB, resolvedB, new VideoPreparationResources());
+                    var quoteB = new FalQuoteService().Estimate(normB, mediaB).Quote!;
+                    var subB = await mgrB.SubmitAsync(new ImageJobStartRequest(
+                        new ImageGenerationRequest(layerModel.ModelId, "", "2K", "auto", 1, new[] { mr }, new FalModelOptions(decompInput, "image_to_image")),
+                        resolvedB, Array.Empty<Guid>(), configuredRequest: normB, configuredMedia: mediaB,
+                        configuredConfirmation: new FalSubmitConfirmation(quoteB.Fingerprint, quoteB.MaximumEstimatedCostUsd)), CancellationToken.None);
+                    var termB = await WaitTerminal(mgrB, subB.JobId!.Value);
+                    Assert.Equal(ImageJobState.Complete, termB.State);
+                    Assert.Equal(1, postsB);
+                    Assert.Equal(1, layer0Gets);
+                    Assert.Equal(1, layer1Gets);
+                    Assert.Equal(2, layer2Gets);
+                    var artB = storeB.Get(termB.ResultArtifactId!.Value)!;
+                    Assert.Equal(new[] { "image", "layer_1", "layer_2" }, artB.Files.Select(f => f.Role));
+                }
+            }
+            finally { Directory.Delete(root, true); }
+        }
+
+        [Fact]
+        public async Task Astra_pr659_regressions_gallery_list_zero_bucket_scans_jpeg_eof_and_shutdown_admission()
+        {
+            var root = Path.Combine(Path.GetTempPath(), $"rook-pr659-p2-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(root);
+            try
+            {
+                // Part A: Gallery list_artifacts across multiple date buckets performs ZERO FindFinalizedDirs bucket scans
+                var store = new ArtifactStore(Path.Combine(root, "artifacts"));
+                var ledger = new JsonlImageJobLedger(Path.Combine(root, "jobs.jsonl"));
+
+                Artifact CreateInBucket(string dayBucket, Guid ownerJobId, string publication)
+                {
+                    var art = store.Create(VisionHandler.ArtifactKindGeneratedImage,
+                        new[] { new BlobInput("image", FalMediaPreparationTests.ValidPng, "png") },
+                        metadata: new Dictionary<string, JsonNode?> { ["image_job_id"] = ownerJobId.ToString("D") },
+                        flags: new Dictionary<string, JsonNode> { ["image_publication"] = JsonValue.Create(publication)! },
+                        ownerJobId: ownerJobId);
+                    ledger.Append(new ImageJobLedgerRecord(ImageJobLedgerRecordFactory.CurrentSchemaVersion, ownerJobId,
+                        "fal", "google/nano-banana-3", null, ImageJobState.Complete, art.Id, null,
+                        DateTimeOffset.UtcNow, DateTimeOffset.UtcNow));
+                    var currentDir = store.TryFindFinalizedDir(art.Id)!;
+                    var targetDayDir = Path.Combine(store.Root, dayBucket);
+                    Directory.CreateDirectory(targetDayDir);
+                    var targetDir = Path.Combine(targetDayDir, art.Id.ToString("D"));
+                    if (!string.Equals(currentDir, targetDir, StringComparison.OrdinalIgnoreCase))
+                        Directory.Move(currentDir, targetDir);
+                    return art;
+                }
+
+                var pubA = CreateInBucket("2026-12-09", Guid.NewGuid(), "published");
+                var provB = CreateInBucket("2026-12-10", Guid.NewGuid(), "provisional");
+                var vp = store.Create("captured_viewport", new[] { new BlobInput("viewport", FalMediaPreparationTests.ValidPng, "png") });
+
+                using (var mgr = new ImageJobManager(new DefaultImageProviderRegistry(Array.Empty<IImageProviderRegistration>()),
+                    store, null, null, null, 2, null, null, ledger))
+                {
+                    var handler = new VisionHandler(store, new TestSecrets(), new PromptEnhancer(), new ViewportHandler(),
+                        new DefaultImageProviderRegistry(Array.Empty<IImageProviderRegistration>()),
+                        imageArtifactIsVisible: art => mgr.IsArtifactVisible(art),
+                        imageArtifactIsVisibleWithDir: (art, dir) => dir != null ? mgr.IsImagePublicationVisible(art, dir) : mgr.IsArtifactVisible(art));
+
+                    store.ResetFindFinalizedDirsCallCountForTests();
+                    var listAll = handler.DispatchOffUi(new JsonObject { ["op"] = "list_artifacts" }.ToJsonString());
+                    Assert.True(listAll.Success);
+                    var arr = JsonNode.Parse(JsonSerializer.Serialize(listAll.Data))!["artifacts"]!.AsArray();
+                    Assert.Equal(3, arr.Count);
+                    var repaired = arr.First(x => string.Equals(x!["artifact_id"]!.GetValue<string>(), provB.Id.ToString("D"), StringComparison.OrdinalIgnoreCase))!;
+                    Assert.Equal("published", repaired["flags"]!["image_publication"]!.GetValue<string>());
+                    Assert.Equal(0, store.FindFinalizedDirsCallCountForTests);
+                }
+
+                // Part B: Truncated JPEG (after SOF0 or before EOI) and truncated WebP RIFF fail validation
+                var imgDir = Path.Combine(root, "imgs");
+                Directory.CreateDirectory(imgDir);
+                byte[] minimalJpeg =
+                {
+                    0xFF, 0xD8, // SOI
+                    0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x03, 0x00, 0x02, 0x01, 0x01, 0x11, 0x00, // SOF0 2x3
+                    0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, // SOS
+                    0xAA, 0xFF, 0x00, 0x55, // scan data with stuffed FF 00
+                    0xFF, 0xD9 // EOI
+                };
+                string JpegWrite(string name, byte[] b) { var p = Path.Combine(imgDir, name); File.WriteAllBytes(p, b); return p; }
+                Assert.True(ImageDimensionValidator.TryValidateFile(JpegWrite("ok.jpg", minimalJpeg), "image/jpeg", ImageDimensionValidator.MaxSingleOutputPixelArea, out var okJpg, out _));
+                Assert.Equal(new ValidatedImageDimensions(2, 3), okJpg);
+                Assert.False(ImageDimensionValidator.TryValidateFile(JpegWrite("after-sof.jpg", minimalJpeg.Take(15).ToArray()), "image/jpeg", ImageDimensionValidator.MaxSingleOutputPixelArea, out _, out _));
+                Assert.False(ImageDimensionValidator.TryValidateFile(JpegWrite("no-eoi.jpg", minimalJpeg.Take(minimalJpeg.Length - 2).ToArray()), "image/jpeg", ImageDimensionValidator.MaxSingleOutputPixelArea, out _, out _));
+                var badWebp = MakeLossyWebp(40, 20);
+                BitConverter.GetBytes(badWebp.Length + 100).CopyTo(badWebp, 4);
+                Assert.False(ImageDimensionValidator.TryValidateFile(JpegWrite("bad-riff.webp", badWebp), "image/webp", ImageDimensionValidator.MaxSingleOutputPixelArea, out _, out _));
+
+                // Part C: Dispose() overlapping blocked SubmitAsync ledger append never throws ObjectDisposedException or strands Queued job
+                var slowLedgerPath = Path.Combine(root, "slow-jobs.jsonl");
+                using var appendEntered = new ManualResetEventSlim(false);
+                using var releaseAppend = new ManualResetEventSlim(false);
+                var blockingLedger = new BlockingFirstAppendLedger(new JsonlImageJobLedger(slowLedgerPath), appendEntered, releaseAppend);
+                var slowReg = new DefaultImageProviderRegistry(new[] { new SimpleImageReg(new FakeImageProvider(), "fal", "fal-ai/nano-banana-2") });
+                var slowMgr = new ImageJobManager(slowReg, store, null, null, TimeSpan.FromMilliseconds(10), 2, null, null, blockingLedger);
+
+                var submitTask = Task.Run(() => slowMgr.SubmitAsync(
+                    new ImageJobStartRequest(new ImageGenerationRequest("fal-ai/nano-banana-2", "test", "1K", "1:1", 1, Array.Empty<MediaRef>(), new GeminiImageOptions()),
+                        new Dictionary<MediaRef, ResolvedMedia>(), Array.Empty<Guid>()),
+                    CancellationToken.None));
+                Assert.True(appendEntered.Wait(5000));
+
+                var disposeTask = Task.Run(() => slowMgr.Dispose());
+                await Task.Delay(80);
+                releaseAppend.Set();
+
+                var submitRes = await submitTask;
+                await disposeTask;
+                Assert.Null(submitRes.Error);
+                var submittedId = submitRes.JobId!.Value;
+                var durableRecords = new JsonlImageJobLedger(slowLedgerPath).ReadAll().Records;
+                var finalRec = durableRecords.Last(r => r.JobId == submittedId);
+                Assert.Equal(ImageJobState.Interrupted, finalRec.State);
+
+                // Exclusive job lock was released and deleted by worker unwind
+                Assert.False(File.Exists(Path.Combine(slowLedgerPath + ".locks", $"{submittedId:D}.lock")));
+            }
+            finally { Directory.Delete(root, true); }
+        }
+
+        private sealed class BlockingFirstAppendLedger : ICancellationAwareImageJobLedger
+        {
+            private readonly ICancellationAwareImageJobLedger _inner;
+            private readonly ManualResetEventSlim _entered;
+            private readonly ManualResetEventSlim _release;
+            private int _blockedOnce;
+
+            public BlockingFirstAppendLedger(ICancellationAwareImageJobLedger inner, ManualResetEventSlim entered, ManualResetEventSlim release)
+            {
+                _inner = inner;
+                _entered = entered;
+                _release = release;
+            }
+
+            public void Append(ImageJobLedgerRecord record) => Append(record, CancellationToken.None);
+
+            public void Append(ImageJobLedgerRecord record, CancellationToken ct)
+            {
+                if (Interlocked.Exchange(ref _blockedOnce, 1) == 0)
+                {
+                    _entered.Set();
+                    _release.Wait(5000);
+                }
+                _inner.Append(record, ct);
+            }
+
+            public ImageJobLedgerReadResult ReadAll() => _inner.ReadAll();
+            public ImageJobLedgerReadResult ReadAll(CancellationToken ct) => _inner.ReadAll(ct);
+        }
+
         // ─── Local Test Helpers ─────────────────────────────────────────────────
 
         private sealed class SimpleImageReg : IImageProviderRegistration

@@ -85,6 +85,10 @@ namespace Rook.Artifacts
             WriteIndented = true,
         };
 
+        private int _findFinalizedDirsCalls;
+        internal int FindFinalizedDirsCallCountForTests => Volatile.Read(ref _findFinalizedDirsCalls);
+        internal void ResetFindFinalizedDirsCallCountForTests() => Volatile.Write(ref _findFinalizedDirsCalls, 0);
+
         private readonly string _root;
         internal string Root => _root;
 
@@ -294,24 +298,37 @@ namespace Rook.Artifacts
             }
         }
 
+        internal static bool HasDeletingMarkerInDirectory(string artifactDir) =>
+            File.Exists(Path.Combine(artifactDir, DeletingMarkerFileName));
+
+        internal static bool HasAllBlobFilesInDirectory(Artifact artifact, string artifactDir)
+        {
+            if (artifact.Files.Count == 0 || HasDeletingMarkerInDirectory(artifactDir))
+                return false;
+            foreach (var f in artifact.Files)
+            {
+                if (TryResolveBlobPath(artifactDir, f) is null)
+                    return false;
+            }
+            return true;
+        }
+
+        internal Artifact? TryReadArtifactInDirectory(string artifactDir)
+        {
+            try { return ReadArtifact(artifactDir); }
+            catch { return null; }
+        }
+
         internal bool HasDeletingMarker(Guid id)
         {
             var dirs = FindFinalizedDirs(id);
-            return dirs.Count == 1 && File.Exists(Path.Combine(dirs[0], DeletingMarkerFileName));
+            return dirs.Count == 1 && HasDeletingMarkerInDirectory(dirs[0]);
         }
 
         internal bool HasAllBlobFiles(Artifact artifact)
         {
             var dirs = FindFinalizedDirs(artifact.Id);
-            if (dirs.Count != 1) return false;
-            var dir = dirs[0];
-            if (File.Exists(Path.Combine(dir, DeletingMarkerFileName))) return false;
-            foreach (var f in artifact.Files)
-            {
-                var blobPath = Path.Combine(dir, f.Path);
-                if (!File.Exists(blobPath)) return false;
-            }
-            return artifact.Files.Count > 0;
+            return dirs.Count == 1 && HasAllBlobFilesInDirectory(artifact, dirs[0]);
         }
 
         private static bool TryParseJobOwnedTempDir(string dirName, out Guid ownerJobId)
@@ -695,7 +712,10 @@ namespace Rook.Artifacts
         /// directory exists for <paramref name="id"/>.</exception>
         /// <exception cref="InvalidDataException">If the current manifest
         /// is corrupt or duplicate UUIDs exist across day buckets.</exception>
-        public Artifact SetFlag(Guid id, string name, JsonNode value)
+        public Artifact SetFlag(Guid id, string name, JsonNode value) =>
+            SetFlag(id, name, value, artifactDir: null);
+
+        internal Artifact SetFlag(Guid id, string name, JsonNode value, string? artifactDir)
         {
             ValidateFlagNameArg(name);
             if (value is null)
@@ -705,13 +725,16 @@ namespace Rook.Artifacts
                     "SetFlag requires a non-null value; v1 has no unset/remove affordance.");
             }
 
-            var dirs = FindFinalizedDirs(id);
-            if (dirs.Count == 0)
-                throw new KeyNotFoundException($"Artifact '{id}' not found.");
-            if (dirs.Count > 1) throw DuplicateUuid(id);
+            if (string.IsNullOrEmpty(artifactDir))
+            {
+                var dirs = FindFinalizedDirs(id);
+                if (dirs.Count == 0)
+                    throw new KeyNotFoundException($"Artifact '{id}' not found.");
+                if (dirs.Count > 1) throw DuplicateUuid(id);
+                artifactDir = dirs[0];
+            }
 
-            var artifactDir = dirs[0];
-            var existing = ReadArtifact(artifactDir);
+            var existing = ReadArtifact(artifactDir!);
 
             var newFlags = new Dictionary<string, JsonNode?>(StringComparer.Ordinal);
             foreach (var kvp in existing.Flags)
@@ -1070,6 +1093,7 @@ namespace Rook.Artifacts
 
         private List<string> FindFinalizedDirs(Guid id)
         {
+            Interlocked.Increment(ref _findFinalizedDirsCalls);
             var result = new List<string>();
             if (!Directory.Exists(_root)) return result;
 

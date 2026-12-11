@@ -432,7 +432,8 @@ p { margin: 8px 0; line-height: 1.4; }
                 imageProviderRegistry: RookSubsystemRoot.Instance.ImageJobs.Registry,
                 imageSubmissionExecutor: RookSubsystemRoot.Instance.ImageJobs.Executor,
                 videoArtifactIsVisible: artifact => RookSubsystemRoot.Instance.Video.Manager.IsArtifactVisible(artifact),
-                imageArtifactIsVisible: artifact => RookSubsystemRoot.Instance.ImageJobs.Manager is not Services.Vision.Image.Jobs.ImageJobManager mgr || mgr.IsArtifactVisible(artifact));
+                imageArtifactIsVisible: artifact => RookSubsystemRoot.Instance.ImageJobs.Manager is not Services.Vision.Image.Jobs.ImageJobManager mgr || mgr.IsArtifactVisible(artifact),
+                imageArtifactIsVisibleWithDir: (artifact, artifactDir) => RookSubsystemRoot.Instance.ImageJobs.Manager is not Services.Vision.Image.Jobs.ImageJobManager mgr || (artifactDir != null ? mgr.IsImagePublicationVisible(artifact, artifactDir) : mgr.IsArtifactVisible(artifact)));
         }
 
         // ─── Bridge handler ───────────────────────────────────────────
@@ -933,6 +934,9 @@ p { margin: 8px 0; line-height: 1.4; }
             return false;
         }
 
+        private static bool IsThumbnailSupportedExtension(string ext) =>
+            ext is ".png" or ".jpg" or ".jpeg" or ".gif" or ".bmp" or ".webp";
+
         private static VirtualResource BuildBoundedPlaceholder() =>
             new(new MemoryStream(BoundedPlaceholderSvgBytes), "image/svg+xml", 200, extraHeaders: "Cache-Control: no-store");
 
@@ -971,7 +975,7 @@ p { margin: 8px 0; line-height: 1.4; }
             }
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
             {
-                if (ext is not (".png" or ".jpg" or ".jpeg" or ".gif" or ".bmp"))
+                if (!IsThumbnailSupportedExtension(ext))
                     return BuildBoundedPlaceholder();
             }
             catch
@@ -979,7 +983,7 @@ p { margin: 8px 0; line-height: 1.4; }
                 return BuildBoundedPlaceholder();
             }
 
-            if (ext is not (".png" or ".jpg" or ".jpeg" or ".gif" or ".bmp"))
+            if (!IsThumbnailSupportedExtension(ext))
                 return BuildBoundedPlaceholder();
 
             EnqueueThumbnailWarm(sourcePath, cachePath, thumbsDir, artifactId, role, maxEdge);
@@ -1013,7 +1017,7 @@ p { margin: 8px 0; line-height: 1.4; }
                 var sourcePath = store.GetBlobAbsolutePath(artifactId, role);
                 if (string.IsNullOrEmpty(sourcePath) || !File.Exists(sourcePath)) return;
                 var ext = Path.GetExtension(sourcePath).ToLowerInvariant();
-                if (ext is not (".png" or ".jpg" or ".jpeg" or ".gif" or ".bmp")) return;
+                if (!IsThumbnailSupportedExtension(ext)) return;
                 var fileInfo = new FileInfo(sourcePath);
                 if (fileInfo.Exists
                     && fileInfo.Length <= 512L * 1024
@@ -1043,27 +1047,33 @@ p { margin: 8px 0; line-height: 1.4; }
             try
             {
                 if (File.Exists(cachePath) || !File.Exists(sourcePath)) return;
-                using var srcStream = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-                using var srcImage = System.Drawing.Image.FromStream(srcStream, useEmbeddedColorManagement: false, validateImageData: false);
-                if (srcImage.Width <= 0 || srcImage.Height <= 0)
-                {
-                    RecordFailedThumbnail(cachePath);
-                    return;
-                }
-
-                double scale = Math.Max(srcImage.Width, srcImage.Height) > maxEdge
-                    ? (double)maxEdge / Math.Max(srcImage.Width, srcImage.Height)
-                    : 1.0;
-                int targetW = Math.Max(1, (int)Math.Round(srcImage.Width * scale));
-                int targetH = Math.Max(1, (int)Math.Round(srcImage.Height * scale));
-
                 Directory.CreateDirectory(thumbsDir);
                 var tmpPath = Path.Combine(thumbsDir, $"{artifactId:D}_{role}_{maxEdge}.{Guid.NewGuid():N}.tmp");
                 try
                 {
-                    using (var thumb = new Bitmap(targetW, targetH, PixelFormat.Format32bppArgb))
-                    using (var g = Graphics.FromImage(thumb))
+                    if (Path.GetExtension(sourcePath).Equals(".webp", StringComparison.OrdinalIgnoreCase))
                     {
+                        using var webpThumb = WicWebpValidator.DecodeScaledBitmap(sourcePath, maxEdge);
+                        webpThumb.Save(tmpPath, ImageFormat.Png);
+                    }
+                    else
+                    {
+                        using var srcStream = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+                        using var srcImage = System.Drawing.Image.FromStream(srcStream, useEmbeddedColorManagement: false, validateImageData: false);
+                        if (srcImage.Width <= 0 || srcImage.Height <= 0)
+                        {
+                            RecordFailedThumbnail(cachePath);
+                            return;
+                        }
+
+                        double scale = Math.Max(srcImage.Width, srcImage.Height) > maxEdge
+                            ? (double)maxEdge / Math.Max(srcImage.Width, srcImage.Height)
+                            : 1.0;
+                        int targetW = Math.Max(1, (int)Math.Round(srcImage.Width * scale));
+                        int targetH = Math.Max(1, (int)Math.Round(srcImage.Height * scale));
+
+                        using var thumb = new Bitmap(targetW, targetH, PixelFormat.Format32bppArgb);
+                        using var g = Graphics.FromImage(thumb);
                         g.InterpolationMode = InterpolationMode.HighQualityBicubic;
                         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
                         g.SmoothingMode = SmoothingMode.HighQuality;

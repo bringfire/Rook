@@ -108,14 +108,29 @@ namespace Rook.Handlers
     {
         private readonly Func<Artifact, bool>? _videoArtifactIsVisible;
         private readonly Func<Artifact, bool>? _imageArtifactIsVisible;
-        private bool IsPublishedVideoVisible(Artifact artifact)
+        private readonly Func<Artifact, string?, bool>? _imageArtifactIsVisibleWithDir;
+        private bool IsPublishedVideoVisible(Artifact artifact) =>
+            IsPublishedVideoVisible(artifact, artifactDir: null);
+
+        private bool IsPublishedVideoVisible(Artifact artifact, string? artifactDir)
         {
             if (artifact is null) return false;
-            if (_artifactStore.HasDeletingMarker(artifact.Id) || !_artifactStore.HasAllBlobFiles(artifact))
+            if (artifactDir != null)
+            {
+                if (!ArtifactStore.HasAllBlobFilesInDirectory(artifact, artifactDir))
+                    return false;
+            }
+            else if (_artifactStore.HasDeletingMarker(artifact.Id) || !_artifactStore.HasAllBlobFiles(artifact))
+            {
                 return false;
+            }
             if (VideoPublicationService.IsAffectedArtifact(artifact))
             {
                 try { return _videoArtifactIsVisible?.Invoke(artifact) ?? false; } catch { return false; }
+            }
+            if (_imageArtifactIsVisibleWithDir != null)
+            {
+                try { return _imageArtifactIsVisibleWithDir(artifact, artifactDir); } catch { return false; }
             }
             if (_imageArtifactIsVisible == null) return true;
             try { return _imageArtifactIsVisible(artifact); } catch { return false; }
@@ -233,7 +248,8 @@ namespace Rook.Handlers
             ImageArtifactMaterializer? imageArtifactMaterializer = null,
             ImageSubmissionExecutor? imageSubmissionExecutor = null,
             Func<Artifact, bool>? videoArtifactIsVisible = null,
-            Func<Artifact, bool>? imageArtifactIsVisible = null)
+            Func<Artifact, bool>? imageArtifactIsVisible = null,
+            Func<Artifact, string?, bool>? imageArtifactIsVisibleWithDir = null)
             : this(
                 artifactStore,
                 secrets,
@@ -242,7 +258,8 @@ namespace Rook.Handlers
                 viewportHandler,
                 imageProviderRegistry,
                 imageArtifactMaterializer, imageSubmissionExecutor: imageSubmissionExecutor,
-                videoArtifactIsVisible: videoArtifactIsVisible, imageArtifactIsVisible: imageArtifactIsVisible)
+                videoArtifactIsVisible: videoArtifactIsVisible, imageArtifactIsVisible: imageArtifactIsVisible,
+                imageArtifactIsVisibleWithDir: imageArtifactIsVisibleWithDir)
         { }
 
         internal VisionHandler(
@@ -254,7 +271,8 @@ namespace Rook.Handlers
             ImageArtifactMaterializer? imageArtifactMaterializer = null,
             ImageSubmissionExecutor? imageSubmissionExecutor = null,
             Func<Artifact, bool>? videoArtifactIsVisible = null,
-            Func<Artifact, bool>? imageArtifactIsVisible = null)
+            Func<Artifact, bool>? imageArtifactIsVisible = null,
+            Func<Artifact, string?, bool>? imageArtifactIsVisibleWithDir = null)
             : this(
                 artifactStore,
                 new VisionSecretStore(generationSecrets),
@@ -263,7 +281,8 @@ namespace Rook.Handlers
                 viewportHandler,
                 imageProviderRegistry,
                 imageArtifactMaterializer, imageSubmissionExecutor: imageSubmissionExecutor,
-                videoArtifactIsVisible: videoArtifactIsVisible, imageArtifactIsVisible: imageArtifactIsVisible)
+                videoArtifactIsVisible: videoArtifactIsVisible, imageArtifactIsVisible: imageArtifactIsVisible,
+                imageArtifactIsVisibleWithDir: imageArtifactIsVisibleWithDir)
         { }
 
         private VisionHandler(
@@ -277,11 +296,13 @@ namespace Rook.Handlers
             ProviderCredentialMetadataCatalog? credentialMetadata = null,
             ImageSubmissionExecutor? imageSubmissionExecutor = null,
             Func<Artifact, bool>? videoArtifactIsVisible = null,
-            Func<Artifact, bool>? imageArtifactIsVisible = null)
+            Func<Artifact, bool>? imageArtifactIsVisible = null,
+            Func<Artifact, string?, bool>? imageArtifactIsVisibleWithDir = null)
         {
             _artifactStore = artifactStore ?? throw new ArgumentNullException(nameof(artifactStore));
             _videoArtifactIsVisible = videoArtifactIsVisible;
             _imageArtifactIsVisible = imageArtifactIsVisible;
+            _imageArtifactIsVisibleWithDir = imageArtifactIsVisibleWithDir;
             _secrets = secrets ?? throw new ArgumentNullException(nameof(secrets));
             _generationSecrets = generationSecrets;
             _enhancer = enhancer ?? throw new ArgumentNullException(nameof(enhancer));
@@ -2652,7 +2673,7 @@ namespace Rook.Handlers
                 results = results.Where(x => IsApproved(x.Artifact) == approvedFilter.Value);
             }
 
-            results = results.Where(x => IsPublishedVideoVisible(x.Artifact)).Take(appliedLimit);
+            results = results.Where(x => IsPublishedVideoVisible(x.Artifact, x.Directory)).Take(appliedLimit);
 
             // Compact summary — NOT the full envelope. Drops `metadata`
             // (which can carry a 16 KB prompt on a generated_image) and
@@ -2665,7 +2686,7 @@ namespace Rook.Handlers
             var summaries = new List<Dictionary<string, object?>>();
             foreach (var entry in results)
             {
-                summaries.Add(ArtifactListSummary(RefreshIfProvisionalImage(entry.Artifact), entry.Directory));
+                summaries.Add(ArtifactListSummary(RefreshIfProvisionalImage(entry.Artifact, entry.Directory), entry.Directory));
             }
 
             return Ok(new Dictionary<string, object?>
@@ -2683,13 +2704,15 @@ namespace Rook.Handlers
         /// directory scan). Full detail is available via the get-artifact
         /// route.
         /// </summary>
-        private Artifact RefreshIfProvisionalImage(Artifact artifact)
+        private Artifact RefreshIfProvisionalImage(Artifact artifact, string? artifactDir = null)
         {
             if (artifact.Kind == ArtifactKindGeneratedImage
                 && artifact.Flags.TryGetValue("image_publication", out var pubNode)
                 && string.Equals(pubNode?.ToString(), "provisional", StringComparison.Ordinal))
             {
-                return _artifactStore.Get(artifact.Id) ?? artifact;
+                return (artifactDir != null
+                    ? _artifactStore.TryReadArtifactInDirectory(artifactDir)
+                    : _artifactStore.Get(artifact.Id)) ?? artifact;
             }
             return artifact;
         }
@@ -2849,13 +2872,14 @@ namespace Rook.Handlers
                 sinceFilter = parsed;
             }
 
-            var match = _artifactStore.List()
-                .Where(IsPublishedVideoVisible)
-                .Where(a => string.Equals(a.Kind, kindFilter, StringComparison.Ordinal))
-                .Where(IsApproved)
-                .Where(a => !sinceFilter.HasValue || a.CreatedAt >= sinceFilter.Value)
-                .OrderByDescending(a => a.CreatedAt)
-                .ThenByDescending(a => a.Id)
+            var match = _artifactStore.ListWithDirectories()
+                .Where(x => string.Equals(x.Artifact.Kind, kindFilter, StringComparison.Ordinal))
+                .Where(x => IsApproved(x.Artifact))
+                .Where(x => !sinceFilter.HasValue || x.Artifact.CreatedAt >= sinceFilter.Value)
+                .OrderByDescending(x => x.Artifact.CreatedAt)
+                .ThenByDescending(x => x.Artifact.Id)
+                .Where(x => IsPublishedVideoVisible(x.Artifact, x.Directory))
+                .Select(x => x.Artifact)
                 .FirstOrDefault();
 
             return Ok(new Dictionary<string, object?>

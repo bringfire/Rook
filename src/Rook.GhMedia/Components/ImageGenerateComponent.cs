@@ -83,7 +83,8 @@ namespace Rook.GhMedia.Components
 
         protected override void RegisterInputParams(GH_InputParamManager pManager)
         {
-            pManager.AddTextParameter("Prompt", "P", "Text prompt describing the target render or edit.", GH_ParamAccess.item);
+            pManager.AddTextParameter("Prompt", "P", "Text prompt describing the target render or edit (optional for promptless operations such as google/nano-banana-3/upsample).", GH_ParamAccess.item);
+            pManager[0].Optional = true;
             pManager.AddTextParameter("Model", "M", "Rook image model id ('auto' picks fal-ai/flux-2 for T2I and fal-ai/nano-banana-2 for I2I).", GH_ParamAccess.item, "auto");
             pManager.AddParameter(new MediaTokenParam(), "Reference", "Ref", "Optional source/reference images (Viewport, Depth, or prior Images).", GH_ParamAccess.list);
             pManager[2].Optional = true;
@@ -132,8 +133,7 @@ namespace Rook.GhMedia.Components
             bool run = false;
             bool freezeInput = false;
 
-            if (!DA.GetData(0, ref prompt) || string.IsNullOrWhiteSpace(prompt))
-                return;
+            DA.GetData(0, ref prompt);
             DA.GetData(1, ref model);
             DA.GetDataList(2, refGoos);
             DA.GetData(3, ref maskGoo);
@@ -206,9 +206,34 @@ namespace Rook.GhMedia.Components
             string resolvedModel = string.Equals(rawModel, "auto", StringComparison.OrdinalIgnoreCase)
                 ? (refs.Count == 0 ? "fal-ai/flux-2" : "fal-ai/nano-banana-2")
                 : rawModel;
+            bool isPromptless = RookMediaHttpClient.IsPromptlessImageModel(resolvedModel);
 
             aspectRatio = string.IsNullOrWhiteSpace(aspectRatio) ? null : aspectRatio!.Trim();
             resolution = string.IsNullOrWhiteSpace(resolution) ? null : resolution!.Trim();
+
+            string effectivePrompt = prompt?.Trim() ?? string.Empty;
+            if (isPromptless)
+            {
+                if (refs.Count == 0)
+                {
+                    AddRuntimeMessage(GH_RuntimeMessageLevel.Remark, $"Model '{resolvedModel}' requires a Reference source image.");
+                    return;
+                }
+                if (!string.IsNullOrEmpty(effectivePrompt))
+                {
+                    AddRuntimeMessage(GH_RuntimeMessageLevel.Remark, $"Prompt is ignored by '{resolvedModel}' and excluded from request payload and cache key.");
+                    effectivePrompt = string.Empty;
+                }
+                if (aspectRatio != null)
+                {
+                    AddRuntimeMessage(GH_RuntimeMessageLevel.Remark, $"AspectRatio is ignored by '{resolvedModel}' and excluded from request payload and cache key.");
+                    aspectRatio = null;
+                }
+            }
+            else if (string.IsNullOrWhiteSpace(effectivePrompt))
+            {
+                return;
+            }
 
             if (string.Equals(resolvedModel, "fal-ai/flux-2", StringComparison.Ordinal))
             {
@@ -247,7 +272,7 @@ namespace Rook.GhMedia.Components
 
             var recipeParams = new Dictionary<string, object?>
             {
-                ["prompt"] = prompt.Trim(),
+                ["prompt"] = effectivePrompt,
                 ["model"] = resolvedModel,
                 ["aspect_ratio"] = aspectRatio,
                 ["resolution"] = resolution,
@@ -277,7 +302,7 @@ namespace Rook.GhMedia.Components
                 return;
             }
 
-            var spec = new PendingImageSpec(recipeHash, materializedCacheKey, parentSig, prompt.Trim(), resolvedModel, resolution, aspectRatio, effectiveSeed, inputToken, extraRefs, legacyV1Hash);
+            var spec = new PendingImageSpec(recipeHash, materializedCacheKey, parentSig, effectivePrompt, resolvedModel, resolution, aspectRatio, effectiveSeed, inputToken, extraRefs, legacyV1Hash);
             _pendingSpecs.Add(spec);
             HasStaleOrUncachedWork = true;
             PendingUncachedItemCount = _pendingSpecs.Count;
@@ -553,7 +578,9 @@ namespace Rook.GhMedia.Components
                             primaryRole: "image",
                             modelId: spec.Model,
                             estimatedCostUsd: quotedCost,
-                            summary: spec.Prompt.Length > 40 ? spec.Prompt[..37] + "..." : spec.Prompt);
+                            summary: !string.IsNullOrEmpty(spec.Prompt)
+                                ? (spec.Prompt.Length > 40 ? spec.Prompt[..37] + "..." : spec.Prompt)
+                                : spec.Model);
 
                         CacheStore.Put(actualCacheKey, token, actualParentSig);
                         if (!string.Equals(spec.MaterializedCacheKey, actualCacheKey, StringComparison.Ordinal))

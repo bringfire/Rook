@@ -381,13 +381,14 @@ namespace Rook.GhMedia.Client
             string? quoteFingerprint,
             decimal? maxCostUsd)
         {
+            bool isPromptless = IsPromptlessImageModel(model);
             var body = new JsonObject
             {
                 ["model"] = model,
             };
             if (!string.IsNullOrWhiteSpace(operation)) body["operation"] = operation;
-            if (!string.IsNullOrWhiteSpace(prompt)) body["prompt"] = prompt;
-            if (seed.HasValue) body["seed"] = seed.Value;
+            if (!isPromptless && !string.IsNullOrWhiteSpace(prompt)) body["prompt"] = prompt;
+            if (!isPromptless && seed.HasValue) body["seed"] = seed.Value;
 
             if (string.Equals(model, "fal-ai/flux-2", StringComparison.Ordinal))
             {
@@ -401,7 +402,7 @@ namespace Rook.GhMedia.Client
             else
             {
                 if (!string.IsNullOrWhiteSpace(resolution)) body["resolution"] = resolution;
-                if (!string.IsNullOrWhiteSpace(aspectRatio)) body["aspect_ratio"] = aspectRatio;
+                if (!isPromptless && !string.IsNullOrWhiteSpace(aspectRatio)) body["aspect_ratio"] = aspectRatio;
             }
 
             var media = new JsonArray();
@@ -432,6 +433,9 @@ namespace Rook.GhMedia.Client
             if (maxCostUsd.HasValue) body["max_estimated_cost_usd"] = maxCostUsd.Value;
             return body;
         }
+
+        internal static bool IsPromptlessImageModel(string? modelId) =>
+            string.Equals(modelId?.Trim(), "google/nano-banana-3/upsample", StringComparison.Ordinal);
 
         internal static string? MapFlux2ImageSize(string? aspectRatio)
         {

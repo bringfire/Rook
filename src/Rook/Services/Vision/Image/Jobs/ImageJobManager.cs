@@ -53,6 +53,9 @@ namespace Rook.Services.Vision.Image.Jobs
         private readonly CancellationTokenSource _shutdownCts = new();
         private readonly ConcurrentDictionary<Guid, RunningJob> _runningJobs = new();
         private readonly ConcurrentDictionary<Guid, ImageJobRecord> _records = new();
+        private readonly object _lifecycleGate = new();
+        private bool _shuttingDown;
+        private int _inFlightAdmissions;
         private int _disposeState;
         private int _resourcesDisposed;
 
@@ -207,17 +210,28 @@ namespace Rook.Services.Vision.Image.Jobs
                     configuredSnapshot = FalExecutionSnapshot.Create(canonical, configuredMedia, configuredQuote.Pricing);
                 }
 
-                var jobId = _idGenerator.NewJobId();
-                var now = _clock.UtcNow();
-                JobProcessLease? jobLease = JobProcessLease.TryAcquire(LocksDir, jobId);
-                if (jobLease == null)
-                    return Task.FromResult(ImageJobSubmitResult.Fail(new GenerationError(
-                        GenerationErrorCode.DependencyUnavailable,
-                        "Unable to acquire exclusive lease for new image job.",
-                        Retryable: true)));
-
+                bool admissionAcquired = false;
+                JobProcessLease? jobLease = null;
                 try
                 {
+                    lock (_lifecycleGate)
+                    {
+                        if (_shuttingDown || Volatile.Read(ref _disposeState) != 0)
+                            return Task.FromResult(ImageJobSubmitResult.Fail(new GenerationError(
+                                GenerationErrorCode.DependencyUnavailable, "Image job manager is shutting down.", false)));
+                        _inFlightAdmissions++;
+                        admissionAcquired = true;
+                    }
+
+                    var jobId = _idGenerator.NewJobId();
+                    var now = _clock.UtcNow();
+                    jobLease = JobProcessLease.TryAcquire(LocksDir, jobId);
+                    if (jobLease == null)
+                        return Task.FromResult(ImageJobSubmitResult.Fail(new GenerationError(
+                            GenerationErrorCode.DependencyUnavailable,
+                            "Unable to acquire exclusive lease for new image job.",
+                            Retryable: true)));
+
                     var initial = new ImageJobRecord(
                         jobId,
                         ImageJobState.Queued,
@@ -249,7 +263,19 @@ namespace Rook.Services.Vision.Image.Jobs
                     return Task.FromResult(ImageJobSubmitResult.Ok(jobId, ImageJobState.Queued)
                         .WithRouting(initial.Provider, initial.Model, initial.Routing, initial.FalDispatchState));
                 }
-                finally { jobLease?.Dispose(); }
+                finally
+                {
+                    jobLease?.Dispose();
+                    if (admissionAcquired)
+                    {
+                        lock (_lifecycleGate)
+                        {
+                            _inFlightAdmissions--;
+                            Monitor.PulseAll(_lifecycleGate);
+                        }
+                        DisposeSettledResources();
+                    }
+                }
             }
             catch (ArgumentException ex) when (configuredMedia != null)
             { return Task.FromResult(ImageJobSubmitResult.Fail(InvalidRequest(ex.Message))); }
@@ -502,7 +528,7 @@ namespace Rook.Services.Vision.Image.Jobs
                 _artifactStore.Delete(artifact.Id);
         }
 
-        private bool TryFinalizePublicationFlag(Guid artifactId)
+        private bool TryFinalizePublicationFlag(Guid artifactId, string? artifactDir = null)
         {
             try
             {
@@ -516,7 +542,7 @@ namespace Rook.Services.Vision.Image.Jobs
                 }
                 else
                 {
-                    _artifactStore.SetFlag(artifactId, "image_publication", JsonValue.Create("published")!);
+                    _artifactStore.SetFlag(artifactId, "image_publication", JsonValue.Create("published")!, artifactDir);
                 }
 
                 _pendingPublicationRepairs.TryRemove(artifactId, out _);
@@ -529,11 +555,28 @@ namespace Rook.Services.Vision.Image.Jobs
             }
         }
 
-        internal bool IsArtifactVisible(Artifact artifact)
+        internal bool IsArtifactVisible(Artifact artifact) =>
+            IsArtifactVisible(artifact, artifactDir: null);
+
+        internal bool IsArtifactVisible(Artifact artifact, string? artifactDir)
         {
             if (artifact is null) return false;
-            if (_artifactStore.HasDeletingMarker(artifact.Id)) return false;
-            if (!_artifactStore.HasAllBlobFiles(artifact)) return false;
+            if (artifactDir != null)
+            {
+                if (!ArtifactStore.HasAllBlobFilesInDirectory(artifact, artifactDir)) return false;
+            }
+            else
+            {
+                if (_artifactStore.HasDeletingMarker(artifact.Id)) return false;
+                if (!_artifactStore.HasAllBlobFiles(artifact)) return false;
+            }
+
+            return IsImagePublicationVisible(artifact, artifactDir);
+        }
+
+        internal bool IsImagePublicationVisible(Artifact artifact, string? artifactDir = null)
+        {
+            if (artifact is null) return false;
             if (artifact.Kind != VisionHandler.ArtifactKindGeneratedImage
                 || !TryGetOwningJobId(artifact, out var ownerJobId))
                 return true;
@@ -547,7 +590,7 @@ namespace Rook.Services.Vision.Image.Jobs
             bool markedProvisional = artifact.Flags.TryGetValue("image_publication", out var pubNode)
                 && string.Equals(pubNode?.ToString(), "provisional", StringComparison.Ordinal);
             if ((markedProvisional || _pendingPublicationRepairs.ContainsKey(artifact.Id))
-                && !TryFinalizePublicationFlag(artifact.Id))
+                && !TryFinalizePublicationFlag(artifact.Id, artifactDir))
             {
                 return false;
             }
@@ -698,8 +741,27 @@ namespace Rook.Services.Vision.Image.Jobs
 
         public void Dispose()
         {
-            if (Interlocked.CompareExchange(ref _disposeState, 1, 0) != 0) return;
+            lock (_lifecycleGate)
+            {
+                if (_shuttingDown || Interlocked.CompareExchange(ref _disposeState, 1, 0) != 0)
+                    return;
+                _shuttingDown = true;
+            }
+
             try { _shutdownCts.Cancel(); } catch { }
+
+            var deadline = DateTime.UtcNow.AddSeconds(2);
+            lock (_lifecycleGate)
+            {
+                while (_inFlightAdmissions > 0)
+                {
+                    var remaining = deadline - DateTime.UtcNow;
+                    if (remaining <= TimeSpan.Zero)
+                        break;
+                    Monitor.Wait(_lifecycleGate, remaining);
+                }
+            }
+
             var tasks = _runningJobs.Values
                 .Select(job => job.WorkerTask)
                 .Where(task => task != null)
@@ -707,16 +769,32 @@ namespace Rook.Services.Vision.Image.Jobs
                 .ToArray();
             if (tasks.Length > 0)
             {
-                try { Task.WaitAll(tasks, TimeSpan.FromSeconds(2)); } catch { }
+                var remaining = deadline - DateTime.UtcNow;
+                if (remaining > TimeSpan.Zero)
+                {
+                    try { Task.WaitAll(tasks, remaining); } catch { }
+                }
             }
+
             Volatile.Write(ref _disposeState, 2);
             DisposeSettledResources();
         }
 
         private void DisposeSettledResources()
         {
-            if (Volatile.Read(ref _disposeState) == 2 && _runningJobs.IsEmpty &&
-                Interlocked.Exchange(ref _resourcesDisposed, 1) == 0)
+            bool shouldDispose = false;
+            lock (_lifecycleGate)
+            {
+                if (Volatile.Read(ref _disposeState) == 2
+                    && _inFlightAdmissions == 0
+                    && _runningJobs.IsEmpty
+                    && Interlocked.Exchange(ref _resourcesDisposed, 1) == 0)
+                {
+                    shouldDispose = true;
+                }
+            }
+
+            if (shouldDispose)
             {
                 _shutdownCts.Dispose();
                 _concurrency.Dispose();
@@ -945,12 +1023,30 @@ namespace Rook.Services.Vision.Image.Jobs
                         break;
                     }
 
-                    var fetch = await FetchProviderResultAsync(
-                            provider,
-                            running.Model.ModelId,
-                            handle,
-                            ct, current.ConfiguredFalExecution?.Snapshot?.Binding)
-                        .ConfigureAwait(false);
+                    ProviderResultOutcome fetch;
+                    int resultRetryCount = 0;
+                    while (true)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        fetch = await FetchProviderResultAsync(
+                                provider,
+                                running.Model.ModelId,
+                                handle,
+                                ct, current.ConfiguredFalExecution?.Snapshot?.Binding)
+                            .ConfigureAwait(false);
+                        if (current.ConfiguredFalExecution != null
+                            && fetch is FailedResultOutcome failedResult
+                            && failedResult.Error.Retryable
+                            && !ct.IsCancellationRequested)
+                        {
+                            resultRetryCount++;
+                            var retryDelay = ComputeStatusRetryDelay(_pollInterval, resultRetryCount);
+                            if (retryDelay > TimeSpan.Zero)
+                                await Task.Delay(retryDelay, ct).ConfigureAwait(false);
+                            continue;
+                        }
+                        break;
+                    }
                     await CompleteResultAsync(running, current, fetch, ct)
                         .ConfigureAwait(false);
                 }
@@ -1151,9 +1247,27 @@ namespace Rook.Services.Vision.Image.Jobs
                         }
 
                         var stagedPath = Path.Combine(stagingDir, $"stage_{i:D2}.bin");
-                        var materializedFile = await ImageSubmissionExecutor.AwaitAsync(
-                                _materializer.MaterializeConfiguredToFileAsync(layerArtifact, stagedPath, fileCap, ct), ct)
-                            .ConfigureAwait(false);
+                        ImageArtifactFileMaterializationResult materializedFile;
+                        int downloadRetryCount = 0;
+                        while (true)
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            materializedFile = await ImageSubmissionExecutor.AwaitAsync(
+                                    _materializer.MaterializeConfiguredToFileAsync(layerArtifact, stagedPath, fileCap, ct), ct)
+                                .ConfigureAwait(false);
+                            if (!materializedFile.Success
+                                && materializedFile.Error is { Retryable: true }
+                                && !ct.IsCancellationRequested)
+                            {
+                                try { if (File.Exists(stagedPath)) File.Delete(stagedPath); } catch { }
+                                downloadRetryCount++;
+                                var retryDelay = ComputeStatusRetryDelay(_pollInterval, downloadRetryCount);
+                                if (retryDelay > TimeSpan.Zero)
+                                    await Task.Delay(retryDelay, ct).ConfigureAwait(false);
+                                continue;
+                            }
+                            break;
+                        }
                         if (!materializedFile.Success || materializedFile.FilePath is null || materializedFile.MimeType is null)
                         {
                             if (materializedFile.Error is { Code: GenerationErrorCode.Cancelled or GenerationErrorCode.Interrupted }

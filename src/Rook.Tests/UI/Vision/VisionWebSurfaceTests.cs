@@ -1760,16 +1760,72 @@ namespace Rook.Tests.UI.Vision
                 Assert.Equal(256, thumbImg.Height);
             }
 
-            // 2b. Large .webp returns bounded SVG placeholder (never serves unbounded 8K WebP on ?thumb=512)
+            // 2b. Corrupt .webp returns 503 then settles to bounded SVG placeholder once WIC decode fails
             var largeWebp = new byte[600 * 1024];
             Encoding.ASCII.GetBytes("RIFF").CopyTo(largeWebp, 0);
             Encoding.ASCII.GetBytes("WEBPVP8 ").CopyTo(largeWebp, 8);
             var webpArtifact = _store.Create("generated_image", new[] { new BlobInput("image", largeWebp, "webp") });
             var webpThumbRes = surface.ResolveVirtualResourceForTest(
                 new Uri($"https://app.rook.invalid/blob/{webpArtifact.Id:D}/image?thumb=512"))!;
-            Assert.Equal(200, webpThumbRes.StatusCode);
-            Assert.Equal("image/svg+xml", webpThumbRes.ContentType);
-            webpThumbRes.Content?.Dispose();
+            if (webpThumbRes.StatusCode == 503)
+            {
+                webpThumbRes.Content?.Dispose();
+                int? settledWebpStatus = null;
+                string? settledWebpType = null;
+                for (int i = 0; i < 60; i++)
+                {
+                    System.Threading.Thread.Sleep(40);
+                    var candidate = surface.ResolveVirtualResourceForTest(
+                        new Uri($"https://app.rook.invalid/blob/{webpArtifact.Id:D}/image?thumb=512"))!;
+                    if (candidate.StatusCode != 503)
+                    {
+                        settledWebpStatus = candidate.StatusCode;
+                        settledWebpType = candidate.ContentType;
+                        candidate.Content?.Dispose();
+                        break;
+                    }
+                    candidate.Content?.Dispose();
+                }
+                Assert.Equal(200, settledWebpStatus);
+                Assert.Equal("image/svg+xml", settledWebpType);
+            }
+            else
+            {
+                Assert.Equal(200, webpThumbRes.StatusCode);
+                Assert.Equal("image/svg+xml", webpThumbRes.ContentType);
+                webpThumbRes.Content?.Dispose();
+            }
+
+            // 2c. Valid >=1024px WebP generates cached 512px PNG thumbnail when Windows WebP codec is available
+            if (Rook.Services.Vision.Image.WicWebpValidator.IsWebpCodecAvailable())
+            {
+                byte[] valid1024Webp =
+                {
+                    0x52,0x49,0x46,0x46,0x3A,0x00,0x00,0x00,0x57,0x45,0x42,0x50,0x56,0x50,0x38,0x4C,
+                    0x2D,0x00,0x00,0x00,0x2F,0xFF,0xC3,0x7F,0x00,0x07,0x50,0xA8,0x52,0x14,0xB4,0xFF,
+                    0x01,0x81,0x40,0xB2,0xBF,0xF8,0x08,0x45,0xF4,0x3F,0xE3,0x3F,0xFF,0xF9,0xCF,0x7F,
+                    0xFE,0xF3,0x9F,0xFF,0xFC,0xE7,0x3F,0xFF,0xF9,0xCF,0x7F,0xFE,0xF3,0x9F,0xFF,0xFC,
+                    0x5F,0x00,
+                };
+                var validWebpArt = _store.Create("generated_image", new[] { new BlobInput("image", valid1024Webp, "webp") });
+                var webpCachePath = Path.Combine(_artifactsRoot, "thumbs", $"{validWebpArt.Id:D}_image_512.png");
+                var firstValidWebp = surface.ResolveVirtualResourceForTest(
+                    new Uri($"https://app.rook.invalid/blob/{validWebpArt.Id:D}/image?thumb=512"))!;
+                Assert.Equal(503, firstValidWebp.StatusCode);
+                firstValidWebp.Content?.Dispose();
+                for (int i = 0; i < 60 && !File.Exists(webpCachePath); i++)
+                    System.Threading.Thread.Sleep(40);
+                var warmedWebp = surface.ResolveVirtualResourceForTest(
+                    new Uri($"https://app.rook.invalid/blob/{validWebpArt.Id:D}/image?thumb=512"))!;
+                Assert.Equal(200, warmedWebp.StatusCode);
+                Assert.Equal("image/png", warmedWebp.ContentType);
+                using (warmedWebp.Content!)
+                using (var scaledImg = System.Drawing.Image.FromStream(warmedWebp.Content))
+                {
+                    Assert.Equal(512, scaledImg.Width);
+                    Assert.Equal(256, scaledImg.Height);
+                }
+            }
 
             // 3. Invisible via imageArtifactIsVisible returns 404
             visible = false;

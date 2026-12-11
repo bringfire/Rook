@@ -140,21 +140,41 @@ namespace Rook.Services.Vision.Image
         private static bool TryReadJpegDimensions(Stream stream, out ValidatedImageDimensions dimensions)
         {
             dimensions = default;
+            var reader = new BufferedStreamReader(stream);
             var sig = new byte[2];
-            if (ReadExact(stream, sig, 2) < 2 || sig[0] != 0xFF || sig[1] != 0xD8) return false;
+            if (reader.ReadExact(sig, 2) < 2 || sig[0] != 0xFF || sig[1] != 0xD8) return false;
 
-            var seg = new byte[9];
-            while (true)
+            var seg = new byte[7];
+            bool hasSof = false;
+            bool hasSos = false;
+            ValidatedImageDimensions candidate = default;
+            int? pendingMarker = null;
+
+            for (int segments = 0; segments < 65536; segments++)
             {
-                int b = stream.ReadByte();
-                if (b < 0) return false;
-                if (b != 0xFF) continue;
                 int marker;
-                do { marker = stream.ReadByte(); if (marker < 0) return false; } while (marker == 0xFF);
-                if (marker == 0x00 || (marker >= 0xD0 && marker <= 0xD9)) continue; // RST/SOI/EOI
-                if (marker == 0xDA) return false; // SOS reached before SOF
+                if (pendingMarker.HasValue)
+                {
+                    marker = pendingMarker.Value;
+                    pendingMarker = null;
+                }
+                else
+                {
+                    int b = reader.ReadByte();
+                    if (b != 0xFF) return false;
+                    do { marker = reader.ReadByte(); if (marker < 0) return false; } while (marker == 0xFF);
+                }
 
-                if (ReadExact(stream, seg, 2) < 2) return false;
+                if (marker == 0x00 || marker == 0xD8) return false;
+                if (marker == 0xD9)
+                {
+                    if (!hasSof || !hasSos) return false;
+                    dimensions = candidate;
+                    return true;
+                }
+                if ((marker >= 0xD0 && marker <= 0xD7) || marker == 0x01) continue; // RST / TEM
+
+                if (reader.ReadExact(seg, 2) < 2) return false;
                 int length = (seg[0] << 8) | seg[1];
                 if (length < 2) return false;
 
@@ -164,16 +184,128 @@ namespace Rook.Services.Vision.Image
                     || (marker >= 0xCD && marker <= 0xCF);
                 if (isSof)
                 {
-                    if (length < 7 || ReadExact(stream, seg, 5, offset: 2) < 5) return false;
+                    if (length < 7 || reader.ReadExact(seg, 5, offset: 2) < 5) return false;
                     int h = (seg[3] << 8) | seg[4];
                     int w = (seg[5] << 8) | seg[6];
                     if (w <= 0 || h <= 0) return false;
-                    dimensions = new ValidatedImageDimensions(w, h);
-                    return true;
+                    if (!hasSof)
+                    {
+                        candidate = new ValidatedImageDimensions(w, h);
+                        hasSof = true;
+                    }
+                    if (!reader.Skip(length - 7)) return false;
+                    continue;
                 }
 
-                long remaining = length - 2;
-                if (!SkipBytes(stream, remaining)) return false;
+                if (!reader.Skip(length - 2)) return false;
+
+                if (marker == 0xDA) // SOS
+                {
+                    if (!hasSof) return false;
+                    hasSos = true;
+                    if (!reader.ScanEntropyUntilNextMarker(out int nextMarker)) return false;
+                    if (nextMarker == 0xD9)
+                    {
+                        dimensions = candidate;
+                        return true;
+                    }
+                    pendingMarker = nextMarker;
+                }
+            }
+
+            return false;
+        }
+
+        private ref struct BufferedStreamReader
+        {
+            private readonly Stream _stream;
+            private readonly byte[] _buf;
+            private int _pos;
+            private int _len;
+
+            public BufferedStreamReader(Stream stream)
+            {
+                _stream = stream;
+                _buf = new byte[8192];
+                _pos = 0;
+                _len = 0;
+            }
+
+            public int ReadByte()
+            {
+                if (_pos >= _len && !Refill()) return -1;
+                return _buf[_pos++];
+            }
+
+            public int ReadExact(byte[] dest, int count, int offset = 0)
+            {
+                int total = 0;
+                while (total < count)
+                {
+                    int avail = _len - _pos;
+                    if (avail <= 0)
+                    {
+                        if (!Refill()) break;
+                        avail = _len - _pos;
+                    }
+                    int take = Math.Min(count - total, avail);
+                    Buffer.BlockCopy(_buf, _pos, dest, offset + total, take);
+                    _pos += take;
+                    total += take;
+                }
+                return total;
+            }
+
+            public bool Skip(long count)
+            {
+                if (count < 0) return false;
+                if (count == 0) return true;
+                int avail = _len - _pos;
+                if (count <= avail)
+                {
+                    _pos += (int)count;
+                    return true;
+                }
+                count -= avail;
+                _pos = _len;
+                return SkipBytes(_stream, count);
+            }
+
+            public bool ScanEntropyUntilNextMarker(out int nextMarker)
+            {
+                nextMarker = -1;
+                while (true)
+                {
+                    if (_pos >= _len && !Refill()) return false;
+                    int markerPrefix = Array.IndexOf<byte>(_buf, 0xFF, _pos, _len - _pos);
+                    if (markerPrefix < 0)
+                    {
+                        _pos = _len;
+                        continue;
+                    }
+
+                    _pos = markerPrefix + 1;
+                    int next;
+                    do
+                    {
+                        next = ReadByte();
+                        if (next < 0) return false;
+                    }
+                    while (next == 0xFF);
+
+                    if (next == 0x00 || (next >= 0xD0 && next <= 0xD7))
+                        continue;
+
+                    nextMarker = next;
+                    return true;
+                }
+            }
+
+            private bool Refill()
+            {
+                _pos = 0;
+                _len = _stream.Read(_buf, 0, _buf.Length);
+                return _len > 0;
             }
         }
 
@@ -186,6 +318,9 @@ namespace Rook.Services.Vision.Image
             if (hdr[0] != (byte)'R' || hdr[1] != (byte)'I' || hdr[2] != (byte)'F' || hdr[3] != (byte)'F'
                 || hdr[8] != (byte)'W' || hdr[9] != (byte)'E' || hdr[10] != (byte)'B' || hdr[11] != (byte)'P')
                 return false;
+            uint riffSize = (uint)(hdr[4] | (hdr[5] << 8) | (hdr[6] << 16) | (hdr[7] << 24));
+            if (riffSize < 12) return false;
+            if (stream.CanSeek && 8L + riffSize > stream.Length) return false;
 
             if (hdr[12] == (byte)'V' && hdr[13] == (byte)'P' && hdr[14] == (byte)'8' && hdr[15] == (byte)' ')
             {
