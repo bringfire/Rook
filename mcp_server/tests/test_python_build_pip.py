@@ -167,7 +167,13 @@ def test_all_online_operations_use_offline_bootstrapped_build_pip(tmp_path, monk
     assert labels[-3:] == ["pip-audit install", "pip-audit Rook temp venv", "pip-audit Chirp temp venv"]
     for call in calls[-2:]:
         assert call["file"] == str(Path(build_python).with_name("pip-audit.exe"))
-        assert call["argv"][-2:] == ["--ignore-vuln", "CVE-2025-69872"]
+        assert call["argv"][-10:] == [
+            "--ignore-vuln", "CVE-2025-69872",
+            "--ignore-vuln", "PYSEC-2026-4403",
+            "--ignore-vuln", "PYSEC-2026-4404",
+            "--ignore-vuln", "PYSEC-2026-4405",
+            "--ignore-vuln", "PYSEC-2026-4406",
+        ]
     lock = (tmp_path / "installer/runtime/requirements-bootstrap-lock.txt").read_text(encoding="utf-8-sig")
     assert f"pip==26.2.2 --hash=sha256:{hashlib.sha256(b'fixture pip').hexdigest()}" in lock
     assert "uv==" not in lock, "uv must never enter a lock that is installed into a venv"

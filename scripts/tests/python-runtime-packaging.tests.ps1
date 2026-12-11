@@ -107,6 +107,7 @@ function Test-WheelhouseBuilderEnforcesReleaseContracts {
     Assert-Contains -Text $content -Expected 'CVE-2025-69872' -Message 'Wheelhouse builder must document the DiskCache CVE mitigation.'
     Assert-Contains -Text $code -Expected '''--ignore-vuln'' , ''CVE-2025-69872''' -Message 'Wheelhouse builder must narrowly suppress only the documented DiskCache CVE after mitigation evidence.'
     Assert-Contains -Text $content -Expected 'security_mitigations' -Message 'Runtime manifest must include explicit security mitigation evidence.'
+    Assert-Contains -Text $content -Expected 'orjson_unpatched_2026' -Message 'Runtime manifest must document the time-bounded unpatched orjson exception.'
     Assert-Contains -Text $content -Expected 'license_provenance' -Message 'Runtime manifest must include Python and third-party package license/provenance evidence.'
     Assert-Contains -Text $content -Expected 'metadata.get("License-Expression"' -Message 'Wheel provenance collector must inspect modern wheel license metadata.'
     Assert-Contains -Text $content -Expected 'chirp_git_sha' -Message 'Manifest must include Chirp sibling repo git SHA.'
