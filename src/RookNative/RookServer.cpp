@@ -2231,7 +2231,7 @@ nlohmann::json GetNativeGrasshopperRoutes()
     return routes;
 }
 
-constexpr const char* kRookNativePluginVersion = "1.8.0";
+constexpr const char* kRookNativePluginVersion = "1.9.0";
 
 bool JsonBoolOr(const nlohmann::json& object, const char* name, bool fallback)
 {
