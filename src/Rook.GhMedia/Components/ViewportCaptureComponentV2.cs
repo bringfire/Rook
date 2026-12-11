@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Drawing;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json;
@@ -16,6 +17,7 @@ using Rook.GhMedia.Client;
 using Rook.GhMedia.Execution;
 using Rook.GhMedia.Masking;
 using Rook.GhMedia.Tokens;
+using Rook.GhMedia.UI;
 
 namespace Rook.GhMedia.Components
 {
@@ -142,12 +144,14 @@ namespace Rook.GhMedia.Components
             : base(
                 "Rook Viewport Capture",
                 "RookView",
-                "Captures a Rhino viewport (with optional detached Camera, native Z-buffer depth, and multi-mode Passes) into Rook's ArtifactStore.")
+                "Captures a Rhino viewport (with optional detached Camera, native Z-buffer depth, and multi-mode Passes) into Rook's ArtifactStore.",
+                "Capture")
         {
         }
 
         public override Guid ComponentGuid => new("3E7C8F92-45C4-4A84-9F1A-200000000011");
         public override GH_Exposure Exposure => GH_Exposure.primary;
+        protected override Bitmap Icon => RookMediaIcons.ViewportCapture();
 
         internal void ApplyUpgradedState(
             long captureRevision,

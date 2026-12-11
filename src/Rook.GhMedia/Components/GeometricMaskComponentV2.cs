@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -10,6 +11,7 @@ using Rhino.Geometry;
 using Rook.GhMedia.Execution;
 using Rook.GhMedia.Masking;
 using Rook.GhMedia.Tokens;
+using Rook.GhMedia.UI;
 
 namespace Rook.GhMedia.Components
 {
@@ -89,12 +91,14 @@ namespace Rook.GhMedia.Components
             : base(
                 "Rook Geometric Mask",
                 "RookMask",
-                "Projects unbaked Grasshopper geometry or Rhino layers/objects through an aligned CameraToken or viewport into an exact mask.")
+                "Projects unbaked Grasshopper geometry or Rhino layers/objects through an aligned CameraToken or viewport into an exact mask.",
+                "Capture")
         {
         }
 
         public override Guid ComponentGuid => new("3E7C8F92-45C4-4A84-9F1A-200000000012");
         public override GH_Exposure Exposure => GH_Exposure.primary;
+        protected override Bitmap Icon => RookMediaIcons.GeometricMask();
 
         internal void ApplyUpgradedState(bool isFrozenButton, IReadOnlyList<MediaToken?> frozenTokens, float? cardW, float? cardH)
             => RestoreUpgradeBaseState(isFrozenButton, frozenTokens, cardW, cardH);

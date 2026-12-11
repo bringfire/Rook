@@ -12,6 +12,7 @@ using Rook.GhMedia.Client;
 using Rook.GhMedia.Execution;
 using Rook.GhMedia.Imaging;
 using Rook.GhMedia.Tokens;
+using Rook.GhMedia.UI;
 
 namespace Rook.GhMedia.Components
 {
@@ -43,12 +44,14 @@ namespace Rook.GhMedia.Components
             : base(
                 "Rook Composite",
                 "RookComposite",
-                "Composites Base + Overlay with optional Rec. 709 Mask locally (Normal, Multiply, Screen, Overlay, SplitAB).")
+                "Composites Base + Overlay with optional Rec. 709 Mask locally (Normal, Multiply, Screen, Overlay, SplitAB).",
+                "Compose")
         {
         }
 
         public override Guid ComponentGuid => new("3E7C8F92-45C4-4A84-9F1A-200000000016");
         public override GH_Exposure Exposure => GH_Exposure.primary;
+        protected override Bitmap Icon => RookMediaIcons.Composite();
         protected override IReadOnlyCollection<string>? ConsumedUpstreamRecipeHashes => _consumedUpstreamHashes;
 
         public override IReadOnlyCollection<string>? GetConsumedUpstreamRecipeHashes(IReadOnlySet<string>? requiredOutputKeys = null)

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -10,6 +11,7 @@ using Grasshopper.Kernel;
 using Rook.GhMedia.Execution;
 using Rook.GhMedia.Imaging;
 using Rook.GhMedia.Tokens;
+using Rook.GhMedia.UI;
 
 namespace Rook.GhMedia.Components
 {
@@ -32,12 +34,14 @@ namespace Rook.GhMedia.Components
             : base(
                 "Rook Load Image",
                 "RookLoadImage",
-                "Loads an external local image (.png, .jpg, .jpeg, .webp — .gif excluded) or Vision Gallery GUID as an ImageToken.")
+                "Loads an external local image (.png, .jpg, .jpeg, .webp — .gif excluded) or Vision Gallery GUID as an ImageToken.",
+                "Capture")
         {
         }
 
         public override Guid ComponentGuid => new("3E7C8F92-45C4-4A84-9F1A-200000000015");
         public override GH_Exposure Exposure => GH_Exposure.primary;
+        protected override Bitmap Icon => RookMediaIcons.LoadImage();
 
         public override bool Write(GH_IWriter writer)
         {

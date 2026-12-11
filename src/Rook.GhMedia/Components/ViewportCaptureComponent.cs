@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Drawing;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
@@ -10,6 +11,7 @@ using Rhino;
 using Rook.GhMedia.Client;
 using Rook.GhMedia.Execution;
 using Rook.GhMedia.Tokens;
+using Rook.GhMedia.UI;
 
 namespace Rook.GhMedia.Components
 {
@@ -41,12 +43,14 @@ namespace Rook.GhMedia.Components
             : base(
                 "Rook Viewport Capture",
                 "RookView",
-                "Captures a Rhino viewport (and optional Arctic depth map) into Rook's ArtifactStore.")
+                "Captures a Rhino viewport (and optional Arctic depth map) into Rook's ArtifactStore.",
+                "Capture")
         {
         }
 
         public override Guid ComponentGuid => new("3E7C8F92-45C4-4A84-9F1A-200000000001");
         public override GH_Exposure Exposure => GH_Exposure.hidden;
+        protected override Bitmap Icon => RookMediaIcons.ViewportCapture();
 
         internal (bool IsFrozenButton, long CaptureRevision, IReadOnlyList<(MediaToken? Image, MediaToken? Depth)?> FrozenPairs, float? CardW, float? CardH) GetUpgradeSnapshot()
         {
