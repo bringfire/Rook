@@ -19,25 +19,25 @@
     "generator": "Visual Studio 17 2022",
     "platform": "x64",
     "configuration": "Release",
-    "msvc_toolset": "14.38.33130",
-    "cl_version": "19.38.33145.0",
-    "linker_version": "14.38",
+    "msvc_toolset": "14.44.35207",
+    "cl_version": "19.44.35229.0",
+    "linker_version": "14.44",
     "cxx_flags": "/DWIN32 /D_WINDOWS /W3 /GR /EHsc",
     "cxx_flags_release": "/MD /O2 /Ob2 /DNDEBUG",
     "runtime_dir": "win64/vc14/bin"
   },
   "shipped_dlls": {
-    "TKernel.dll": "C210E7C2386FB55A60E4BBA9D121682A471BCCF799B43311FC090FDFE9B6B57C",
-    "TKMath.dll": "F2E7030A50159F5828A2C76F377B6CB0ACF64C7F1E7D81EF63C8CCA796089E9C",
-    "TKG2d.dll": "004F27C9F7D6F6DC9CF98C06AFA9322065FCB817E0B43718A77E55D077EBBD45",
-    "TKG3d.dll": "0B1C37E4AC2DF0FDDC1A19F0EA6FC82C29013947B3CC7CC958A9B5D0DE6B436A",
-    "TKGeomBase.dll": "050B69CDEE1A3E096B67E380540974F1508671F497A3CE70350B250BC788386B",
-    "TKGeomAlgo.dll": "2BAC443F9B2060A59937A76FDA17A4BEC737FB71CB84747EE37BFFDAB967B42F",
-    "TKBRep.dll": "236AB7EB5126BC4BBA9E774D70115C9A42F524688C5312DABCCD200C78A889FA",
-    "TKTopAlgo.dll": "9A87E34BFD035B653223FA3C75BE51CFCE53A6AAA229AC1C3539BBF13CD09634",
-    "TKPrim.dll": "44B01805396BDA615135DB51544E4160DA6C23DC86532D6E16FFED51045A4F2E",
-    "TKBO.dll": "78C604C119862A695424514D9BA4F593057B8B43D089069B0A6B2BF91FF7EBC3",
-    "TKShHealing.dll": "412F727CE87519A410829CA5C89236EDE78A8172EAAF2103D82A692D37F689E1"
+    "TKernel.dll": "3E0D7EBD413C29D8AF15785EEABEA3377EE6C6CF2B46DB4CF8DC9648A905DED5",
+    "TKMath.dll": "4691A65BC9396EE0BE094E54A2FB06D947AFB39F01594F239800B93A0FF9C870",
+    "TKG2d.dll": "B1E6881F038303F120A45F5548D4AC43DD0B24BF2CDFBC6CC1E0AA0EDF1BFA67",
+    "TKG3d.dll": "F9FA9F25CE9EFCD2EF9A0F329DA27DA03BD4F9A6EBE8E422AEF5397AD066A5F7",
+    "TKGeomBase.dll": "65C7C6E098F2C10819A47B7C11E3FED7DE6BB03C3A4F99A802C2A347A741562F",
+    "TKGeomAlgo.dll": "849A30BC8CA8C8F74C5FF08F6FDD2D5D98C06EE709FB4D7F86D395C33E26D2C1",
+    "TKBRep.dll": "3075EBCD17C9ED5A291951553B9645ACB8F8E599C78045EB49C02AF112B7BEFA",
+    "TKTopAlgo.dll": "62AF279056B4EA0BF38813960A65BB8C11702ACD9F57FA669C8C98A1471B5327",
+    "TKPrim.dll": "736A371D61DC970C88FC13CC36A5D24AAB612D1A977137ED0195F0C55BE76EA1",
+    "TKBO.dll": "014F90C4B32864A15BAAC960CDE8B593D94067BA47ECEE6E6AB7EFEFA66285D4",
+    "TKShHealing.dll": "32CB060D6926EF37A3BE8D87A7349E3E6E6A668D4FE004DB0527D43FE83C070F"
   },
   "notice_files": {
     "LICENSE_LGPL_21.txt": "E237FA56668030E928551DDD60F05DF5FE957F75EAB874BBD017E085ED722E7C",
@@ -47,14 +47,14 @@
   },
   "provenance": {
     "status": "reconstructed",
-    "reconstructed_on": "2026-09-26",
+    "reconstructed_on": "2026-12-11",
     "evidence": [
-      "The 11 DLLs installed by the Rook 1.6.0 installer are byte-identical (sha256) to <OCCT>/build-rook/win64/vc14/bin.",
-      "The OCCT checkout is at the V8_0_0 tag commit; its only reflog entry is the clone (2026-06-14 08:48 -0400).",
+      "The 11 DLLs in C:\\occt-8.0.0\\win64\\vc14\\bin are byte-identical (sha256) to <OCCT>\\build-rook\\win64\\vc14\\bin (built 2026-12-07).",
+      "The OCCT checkout is at the V8_0_0 tag commit; its only reflog entry is the clone.",
       "The working tree is clean, has no patch directory, and no source file under src/, adm/ or CMakeLists.txt was modified after the clone.",
-      "The DLLs were linked on 2026-06-14 between 19:47 and 20:01 local time, after the clone, by MSVC linker 14.38.",
+      "The DLLs were linked on 2026-12-07 by Visual Studio 2022 MSVC 14.44.35207 (cl 19.44.35229.0, link 14.44) with BUILD_MODULE_DataExchange=OFF.",
       "Build options and toolchain are read from that build directory's CMakeCache.txt and CMakeCXXCompiler.cmake."
     ],
-    "limitation": "A clean tree, a clone-only reflog and file timestamps cannot exclude source edits that were made and reverted during the original build. No such edits are known."
+    "limitation": "A clean tree, a clone-only reflog and file timestamps cannot exclude source edits that were made and reverted during the December build. No such edits are known."
   }
 }
