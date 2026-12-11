@@ -882,7 +882,11 @@ def _rhino8_has_any_deployment() -> bool:
     plugin_dir = Path(os.environ.get("APPDATA", "")) / "McNeel" / "Rhinoceros" / "8.0" / "Plug-ins" / "RookNative"
     n_fn, _ = _read_hkcu_plugin_state("8.0", _NATIVE_GUID)
     c_fn, _ = _read_hkcu_plugin_state("8.0", _COMPANION_GUID)
-    return plugin_dir.exists() or bool(n_fn) or bool(c_fn)
+    has_binaries = any(
+        (plugin_dir / rel).exists()
+        for rel in ("RookNative.rhp", "net8.0/Rook.rhp", "net7.0/Rook.rhp", "net48/Rook.rhp")
+    )
+    return has_binaries or bool(n_fn) or bool(c_fn)
 
 
 def _rhino9_has_any_deployment() -> bool:

@@ -238,3 +238,29 @@ def test_doctor_plugins_fails_when_rhino9_installed_and_zero_deployed(monkeypatc
         res = doctor.run_doctor(check_plugins=True, skip_handshake=True)
         assert res.ok is False, f"Expected failure when zero plugins deployed for hosts={list(hosts)}"
         assert any(not c.ok for c in res.checks)
+
+
+def test_doctor_plugins_ignores_empty_leftover_rhino8_dir_when_only_rhino9_deployed(monkeypatch, tmp_path: Path):
+    appdata = tmp_path / "AppData"
+    monkeypatch.setenv("APPDATA", str(appdata))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "LocalAppData"))
+    monkeypatch.setenv("ROOK_INSTALL_ROOT", str(tmp_path / "install"))
+    monkeypatch.setenv("ROOK_DATA_DIR", str(tmp_path / "data"))
+    (tmp_path / "install").mkdir(parents=True, exist_ok=True)
+    # Leftover empty Rhino 8 RookNative directory (no .rhp binaries)
+    _touch(appdata / "McNeel" / "Rhinoceros" / "8.0" / "Plug-ins" / "RookNative" / "RookChatService.json", "{}")
+    pkg_base = appdata / "McNeel" / "Rhinoceros" / "packages" / "9.0" / "Rook"
+    active_dir = _populate_valid_rhino9_tree(pkg_base / "1.8.0", "1.8.0", with_chat=True)
+    _touch(pkg_base / "manifest.txt", "1.8.0\n")
+
+    def hkcu_r9_only(host: str, guid: str):
+        if host == "9.0" and guid == doctor._NATIVE_GUID:
+            return str(active_dir / "RookNative.rhp"), 1
+        if host == "9.0" and guid == doctor._COMPANION_GUID:
+            return str(active_dir / "net8.0" / "Rook.rhp"), 1
+        return None, None
+
+    monkeypatch.setattr(doctor, "_read_hkcu_plugin_state", hkcu_r9_only)
+    monkeypatch.setattr(doctor, "detect_installed_rhino_hosts", lambda: {"9": tmp_path / "r9.exe"})
+    res = doctor.run_doctor(check_plugins=True, check_chat_manifests=True, skip_handshake=True)
+    assert res.ok is True, [c for c in res.checks if not c.ok]
