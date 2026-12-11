@@ -140,7 +140,9 @@ namespace Rook.Services.Vision.Fal.Models
         public string UrlPointer => FalValues.String(_json, "url_pointer");
         public string? MimePointer => _json["mime_pointer"]?.GetValue<string>();
         public string? CollectionPointer => _json["collection_pointer"]?.GetValue<string>();
-        public int Cardinality => 1;
+        public int MinCardinality => _json["min_cardinality"]?.GetValue<int>() ?? 1;
+        public int MaxCardinality => _json["max_cardinality"]?.GetValue<int>() ?? 1;
+        public int Cardinality => MaxCardinality;
         public JsonObject ToJson() => (JsonObject)_json.DeepClone();
     }
 

@@ -1,5 +1,9 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -328,7 +332,8 @@ p { margin: 8px 0; line-height: 1.4; }
             BuildSharedImageJobHandler(),
             BuildSharedMediaImportHandler(),
             RookSubsystemRoot.Instance.SharedArtifactStore,
-            artifact => RookSubsystemRoot.Instance.Video.Manager.IsArtifactVisible(artifact))
+            artifact => RookSubsystemRoot.Instance.Video.Manager.IsArtifactVisible(artifact),
+            artifact => RookSubsystemRoot.Instance.ImageJobs.Manager is not Services.Vision.Image.Jobs.ImageJobManager mgr || mgr.IsArtifactVisible(artifact))
         { }
 
         /// <summary>
@@ -353,7 +358,8 @@ p { margin: 8px 0; line-height: 1.4; }
             ImageJobOpHandler? imageJobHandler,
             MediaImportOpHandler? mediaImportHandler,
             ArtifactStore artifactStore,
-            Func<Artifact, bool>? videoArtifactIsVisible = null)
+            Func<Artifact, bool>? videoArtifactIsVisible = null,
+            Func<Artifact, bool>? imageArtifactIsVisible = null)
         {
             _handler = handler ?? throw new ArgumentNullException(nameof(handler));
             _videoHandler = videoHandler;
@@ -361,6 +367,7 @@ p { margin: 8px 0; line-height: 1.4; }
             _mediaImportHandler = mediaImportHandler;
             _artifactStore = artifactStore ?? throw new ArgumentNullException(nameof(artifactStore));
             _videoArtifactIsVisible = videoArtifactIsVisible;
+            _imageArtifactIsVisible = imageArtifactIsVisible;
 
             // Register the single op-discriminated bridge method. Must
             // happen in the constructor so the handler is attached
@@ -390,6 +397,14 @@ p { margin: 8px 0; line-height: 1.4; }
         }
 
         private readonly Func<Artifact, bool>? _videoArtifactIsVisible;
+        private readonly Func<Artifact, bool>? _imageArtifactIsVisible;
+        private static readonly SemaphoreSlim ThumbnailDecodeSemaphore = new(2, 2);
+        private static readonly ConcurrentDictionary<string, byte> PendingThumbnails = new(StringComparer.Ordinal);
+        private static readonly byte[] BoundedPlaceholderSvgBytes = System.Text.Encoding.UTF8.GetBytes(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 256 160\">" +
+            "<rect width=\"256\" height=\"160\" fill=\"#23262d\"/>" +
+            "<text x=\"128\" y=\"84\" text-anchor=\"middle\" fill=\"#9aa3b2\" font-family=\"sans-serif\" font-size=\"13\">Preview</text>" +
+            "</svg>");
 
         private static ImageJobOpHandler BuildSharedImageJobHandler()
         {
@@ -416,7 +431,8 @@ p { margin: 8px 0; line-height: 1.4; }
                 viewportHandler: new ViewportHandler(),
                 imageProviderRegistry: RookSubsystemRoot.Instance.ImageJobs.Registry,
                 imageSubmissionExecutor: RookSubsystemRoot.Instance.ImageJobs.Executor,
-                videoArtifactIsVisible: artifact => RookSubsystemRoot.Instance.Video.Manager.IsArtifactVisible(artifact));
+                videoArtifactIsVisible: artifact => RookSubsystemRoot.Instance.Video.Manager.IsArtifactVisible(artifact),
+                imageArtifactIsVisible: artifact => RookSubsystemRoot.Instance.ImageJobs.Manager is not Services.Vision.Image.Jobs.ImageJobManager mgr || mgr.IsArtifactVisible(artifact));
         }
 
         // ─── Bridge handler ───────────────────────────────────────────
@@ -825,7 +841,13 @@ p { margin: 8px 0; line-height: 1.4; }
             try
             {
                 var artifact = _artifactStore.Get(artifactId);
-                if (artifact is null || VideoPublicationService.IsAffectedArtifact(artifact) && !(_videoArtifactIsVisible?.Invoke(artifact) ?? false))
+                bool visible = artifact != null
+                    && !_artifactStore.HasDeletingMarker(artifactId)
+                    && _artifactStore.HasAllBlobFiles(artifact)
+                    && (VideoPublicationService.IsAffectedArtifact(artifact)
+                        ? (_videoArtifactIsVisible?.Invoke(artifact) ?? false)
+                        : (_imageArtifactIsVisible == null || _imageArtifactIsVisible(artifact)));
+                if (!visible)
                     return BuildPlainText404("Artifact unavailable.");
                 absPath = _artifactStore.GetBlobAbsolutePath(artifactId, role);
             }
@@ -858,6 +880,9 @@ p { margin: 8px 0; line-height: 1.4; }
                 return BuildPlainText404("Blob resolution failed.");
             }
 
+            if (TryParseThumbnailEdge(uri, out int thumbMaxEdge))
+                return ServeBoundedThumbnail(artifactId, role, absPath, thumbMaxEdge);
+
             Stream stream;
             try
             {
@@ -887,6 +912,201 @@ p { margin: 8px 0; line-height: 1.4; }
         /// Cheap path-shape predicate — does the URI start with /blob/?
         /// Used to decide 404-vs-fallthrough when detailed parsing fails.
         /// </summary>
+        internal static bool TryParseThumbnailEdge(Uri uri, out int maxEdge)
+        {
+            maxEdge = 0;
+            var query = uri.Query;
+            if (string.IsNullOrEmpty(query)) return false;
+            foreach (var part in query.TrimStart('?').Split('&'))
+            {
+                var eq = part.IndexOf('=');
+                if (eq <= 0) continue;
+                var key = part.Substring(0, eq);
+                if (!string.Equals(key, "thumb", StringComparison.OrdinalIgnoreCase)) continue;
+                if (int.TryParse(part.Substring(eq + 1), System.Globalization.NumberStyles.Integer,
+                        System.Globalization.CultureInfo.InvariantCulture, out int requested) && requested > 0)
+                {
+                    maxEdge = Math.Max(64, Math.Min(VisionHandler.ThumbnailMaxEdge, requested));
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static VirtualResource BuildBoundedPlaceholder() =>
+            new(new MemoryStream(BoundedPlaceholderSvgBytes), "image/svg+xml", 200, extraHeaders: "Cache-Control: no-store");
+
+        private VirtualResource ServeBoundedThumbnail(
+            Guid artifactId,
+            string role,
+            string sourcePath,
+            int maxEdge)
+        {
+            var ext = Path.GetExtension(sourcePath).ToLowerInvariant();
+            var mime = GuessBlobContentType(sourcePath);
+            var thumbsDir = Path.Combine(_artifactStore.Root, "thumbs");
+            var cachePath = Path.Combine(thumbsDir, $"{artifactId:D}_{role}_{maxEdge}.png");
+
+            try
+            {
+                if (File.Exists(cachePath))
+                {
+                    var cachedStream = new FileStream(cachePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+                    return new VirtualResource(cachedStream, "image/png", 200, extraHeaders: "Cache-Control: no-store");
+                }
+                if (FailedThumbnails.ContainsKey(cachePath))
+                    return BuildBoundedPlaceholder();
+
+                // Already compact and bounded (including small WebPs) -> safe to serve directly.
+                var fileInfo = new FileInfo(sourcePath);
+                if (fileInfo.Exists
+                    && fileInfo.Length <= 512L * 1024
+                    && ImageDimensionValidator.TryReadDimensions(sourcePath, mime, out var dims)
+                    && dims.Width <= maxEdge
+                    && dims.Height <= maxEdge)
+                {
+                    var smallStream = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+                    return new VirtualResource(smallStream, mime, 200, extraHeaders: "Cache-Control: no-store");
+                }
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            {
+                if (ext is not (".png" or ".jpg" or ".jpeg" or ".gif" or ".bmp"))
+                    return BuildBoundedPlaceholder();
+            }
+            catch
+            {
+                return BuildBoundedPlaceholder();
+            }
+
+            if (ext is not (".png" or ".jpg" or ".jpeg" or ".gif" or ".bmp"))
+                return BuildBoundedPlaceholder();
+
+            EnqueueThumbnailWarm(sourcePath, cachePath, thumbsDir, artifactId, role, maxEdge);
+            return new VirtualResource(
+                new MemoryStream(Array.Empty<byte>()),
+                "text/plain",
+                503,
+                extraHeaders: "Retry-After: 1\r\nCache-Control: no-store");
+        }
+
+        private static void EnqueueThumbnailWarm(
+            string sourcePath,
+            string cachePath,
+            string thumbsDir,
+            Guid artifactId,
+            string role,
+            int maxEdge)
+        {
+            if (!PendingThumbnails.TryAdd(cachePath, 0)) return;
+            _ = Task.Run(() =>
+            {
+                try { GenerateThumbnailFile(sourcePath, cachePath, thumbsDir, artifactId, role, maxEdge); }
+                finally { PendingThumbnails.TryRemove(cachePath, out _); }
+            });
+        }
+
+        internal static void TryWarmThumbnail(ArtifactStore store, Guid artifactId, string role, int maxEdge)
+        {
+            try
+            {
+                var sourcePath = store.GetBlobAbsolutePath(artifactId, role);
+                if (string.IsNullOrEmpty(sourcePath) || !File.Exists(sourcePath)) return;
+                var ext = Path.GetExtension(sourcePath).ToLowerInvariant();
+                if (ext is not (".png" or ".jpg" or ".jpeg" or ".gif" or ".bmp")) return;
+                var fileInfo = new FileInfo(sourcePath);
+                if (fileInfo.Exists
+                    && fileInfo.Length <= 512L * 1024
+                    && ImageDimensionValidator.TryReadDimensions(sourcePath, GuessBlobContentType(sourcePath), out var dims)
+                    && dims.Width <= maxEdge
+                    && dims.Height <= maxEdge)
+                {
+                    return;
+                }
+                var thumbsDir = Path.Combine(store.Root, "thumbs");
+                var cachePath = Path.Combine(thumbsDir, $"{artifactId:D}_{role}_{maxEdge}.png");
+                if (File.Exists(cachePath)) return;
+                GenerateThumbnailFile(sourcePath, cachePath, thumbsDir, artifactId, role, maxEdge);
+            }
+            catch { /* best-effort warm */ }
+        }
+
+        private static void GenerateThumbnailFile(
+            string sourcePath,
+            string cachePath,
+            string thumbsDir,
+            Guid artifactId,
+            string role,
+            int maxEdge)
+        {
+            ThumbnailDecodeSemaphore.Wait();
+            try
+            {
+                if (File.Exists(cachePath) || !File.Exists(sourcePath)) return;
+                using var srcStream = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+                using var srcImage = System.Drawing.Image.FromStream(srcStream, useEmbeddedColorManagement: false, validateImageData: false);
+                if (srcImage.Width <= 0 || srcImage.Height <= 0)
+                {
+                    RecordFailedThumbnail(cachePath);
+                    return;
+                }
+
+                double scale = Math.Max(srcImage.Width, srcImage.Height) > maxEdge
+                    ? (double)maxEdge / Math.Max(srcImage.Width, srcImage.Height)
+                    : 1.0;
+                int targetW = Math.Max(1, (int)Math.Round(srcImage.Width * scale));
+                int targetH = Math.Max(1, (int)Math.Round(srcImage.Height * scale));
+
+                Directory.CreateDirectory(thumbsDir);
+                var tmpPath = Path.Combine(thumbsDir, $"{artifactId:D}_{role}_{maxEdge}.{Guid.NewGuid():N}.tmp");
+                try
+                {
+                    using (var thumb = new Bitmap(targetW, targetH, PixelFormat.Format32bppArgb))
+                    using (var g = Graphics.FromImage(thumb))
+                    {
+                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                        g.SmoothingMode = SmoothingMode.HighQuality;
+                        g.DrawImage(srcImage, 0, 0, targetW, targetH);
+                        thumb.Save(tmpPath, ImageFormat.Png);
+                    }
+
+                    if (!File.Exists(cachePath))
+                        File.Move(tmpPath, cachePath);
+                    else
+                        try { File.Delete(tmpPath); } catch { }
+                    FailedThumbnails.TryRemove(cachePath, out _);
+                }
+                finally
+                {
+                    try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+                }
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            {
+                // Transient file lock / I/O error: allow subsequent requests to retry.
+            }
+            catch
+            {
+                // Confirmed decode/format failure: serve placeholder on subsequent requests.
+                if (File.Exists(sourcePath))
+                    RecordFailedThumbnail(cachePath);
+            }
+            finally
+            {
+                ThumbnailDecodeSemaphore.Release();
+            }
+        }
+
+        private static readonly ConcurrentDictionary<string, byte> FailedThumbnails = new(StringComparer.OrdinalIgnoreCase);
+
+        private static void RecordFailedThumbnail(string cachePath)
+        {
+            if (FailedThumbnails.Count >= 2048)
+                FailedThumbnails.Clear();
+            FailedThumbnails[cachePath] = 0;
+        }
+
         internal static bool IsBlobPath(Uri uri)
         {
             var trimmed = uri.AbsolutePath.TrimStart('/');

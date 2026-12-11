@@ -1,1 +1,14 @@
-{ "schema_version": 1, "definitions": ["acceptance-image.json", "acceptance-video.json", "gpt-image-2.6-flare.json", "gpt-image-2.6-sunburst.json"] }
+{
+  "schema_version": 1,
+  "definitions": [
+    "acceptance-image.json",
+    "acceptance-video.json",
+    "gpt-image-2.6-flare.json",
+    "gpt-image-2.6-sunburst.json",
+    "nano-banana-3.json",
+    "nano-banana-3-upsample.json",
+    "nano-banana-3-segment.json",
+    "nano-banana-3-layer-decomposition.json",
+    "nano-banana-3-dense-perception.json"
+  ]
+}

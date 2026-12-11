@@ -114,6 +114,7 @@ function syncConfiguredImageForms() {
         const descriptors = configuredOperations(model), signature = JSON.stringify(descriptors);
         const old = configuredImageForms[surface], container = document.getElementById(`${surface}-configured-controls`);
         if (!container) continue;
+        if (old?.hasActiveJob?.()) continue;
         if (old?.signature !== signature) {
             old?.dispose(); delete configuredImageForms[surface];
             if (descriptors.length) {
@@ -132,6 +133,11 @@ async function generateConfiguredImage(form, studio) {
     const text = studio ? el.studioGenerateText : el.generateText;
     const spinner = studio ? el.studioGenerateSpinner : el.generateSpinner;
     const show = studio ? showStudioStatus : showStatus;
+    let resolveDetach;
+    const detachPromise = new Promise(r => { resolveDetach = r; });
+    const detachControl = { detached: false, promise: detachPromise, detach() { if (!this.detached) { this.detached = true; resolveDetach(); } } };
+    const modelSelect = studio ? el.studioModelSelect : el.modelSelect;
+    if (modelSelect) modelSelect.disabled = true;
     setGenerating(btn,text,spinner,true);
     try {
         const quote = await form.estimate('image_estimate');
@@ -144,16 +150,27 @@ async function generateConfiguredImage(form, studio) {
         const args = form.confirmedRequest();
         // Confirmation is single-use; another click requires a fresh estimate.
         form.invalidate();
-        const result = await awaitImageJobResult(args, studio ? showStudioImageJobStatus : showImageJobStatus, id => form.setJob(id));
+        const result = await awaitImageJobResult(
+            args,
+            studio ? showStudioImageJobStatus : showImageJobStatus,
+            id => form.setJob(id, () => detachControl.detach()),
+            detachControl);
+        if (result && result.detached) {
+            show(`Detached from job ${result.job_id}; job continues in background.`, 'info');
+            return;
+        }
         if (studio) {
-            latestStudioArtifactId=result.result_artifact_id;
-            el.studioResultImage.src=`/blob/${encodeURIComponent(result.result_artifact_id)}/image?ts=${Date.now()}`;
-            setStudioResultMode('generate');el.studioResultPanel.classList.remove('hidden');show('Image generated.','success');
-        } else renderGeneratedArtifact({artifact_id:result.result_artifact_id},'Image generated.');
+            renderStudioGeneratedArtifact(result.result_artifact_id, result.files, 'generate', 'Image generated.');
+        } else renderGeneratedArtifact({artifact_id:result.result_artifact_id, files:result.files},'Image generated.');
     } catch(e) {
         form.setValidation(e.field_errors || [{field:e.field || 'generation',message:e.message}]);
         show([errorToText(e),configuredCancellationNotice(e)].filter(Boolean).join(' · '),'error');
-    } finally {form.setJob(null);setGenerating(btn,text,spinner,false);}
+    } finally {
+        form.setJob(null);
+        if (modelSelect) modelSelect.disabled = false;
+        syncConfiguredImageForms();
+        setGenerating(btn,text,spinner,false);
+    }
 }
 
 // Display names for the closed operation and media-role vocabularies of configured models.
@@ -180,9 +197,13 @@ function configuredCancellationNotice(data) {
     const labels = {confirmed_cancelled:'Remote cancellation confirmed.', cancellation_requested:'Remote cancellation requested; not confirmed.', already_completed:'Compute completed remotely; local monitoring stopped.', already_terminal:`Remote operation already terminal${c.remote_terminal_state ? ': ' + c.remote_terminal_state : ''}.`, failed:'Remote cancellation failed; compute may continue.', unavailable:'Remote cancellation unavailable; compute may continue.',local_stop_only:'Local monitoring stopped; remote cancellation not confirmed.',not_requested:'Remote cancellation not requested.'};
     return `${c.local_stopped ? 'Local work stopped. ' : ''}${labels[c.remote_disposition] || 'Remote cancellation not confirmed.'}`;
 }
+const CONFIGURED_MAX_INPUT_BYTES = 30 * 1024 * 1024;
+const CONFIGURED_VIDEO_MAX_INPUT_BYTES = 8_000_000;
+const CONFIGURED_MAX_AGGREGATE_BYTES = 64 * 1024 * 1024;
+
 function createConfiguredModelForm(container, model, onChange) {
     let revision = 0, disposed = false, quote = null, controls, common, options, descriptor, mediaSlots = [], mediaRevision = 0;
-    const listeners = [], mediaListeners = [];
+    const listeners = [], mediaListeners = [], sizeBytesByChoice = new Map();
     const state = {get descriptor(){return descriptor;},get common(){return common;},get options(){return options;},readMedia};
     const named = (text) => { const span = document.createElement('span'); span.className = 'select-label'; span.textContent = text; return span; };
     const operation = document.createElement('select'); operation.dataset.configuredOperation = 'true';
@@ -197,14 +218,28 @@ function createConfiguredModelForm(container, model, onChange) {
     const price = document.createElement('div'); price.className = 'configured-price'; price.setAttribute('aria-live','polite');
     const estimateButton = document.createElement('button'); estimateButton.type = 'button'; estimateButton.className = 'btn btn-secondary'; estimateButton.textContent = 'Estimate cost';
     const cancelButton = document.createElement('button'); cancelButton.type = 'button'; cancelButton.className = 'btn btn-secondary'; cancelButton.textContent = 'Stop image job'; cancelButton.hidden = true;
-    let jobId = null;
-    container.replaceChildren(title,fields,media,errors,price,estimateButton,cancelButton);
+    const detachButton = document.createElement('button'); detachButton.type = 'button'; detachButton.className = 'btn btn-secondary'; detachButton.textContent = 'Detach'; detachButton.hidden = true;
+    let jobId = null, detachHandler = null;
+    container.replaceChildren(title,fields,media,errors,price,estimateButton,cancelButton,detachButton);
     function listen(node,event,fn,list = listeners){node.addEventListener(event,fn);list.push(()=>node.removeEventListener(event,fn));}
     function identity(){return `${descriptor.model_id}/${descriptor.operation_id}/${descriptor.definition_hash}/${descriptor.revision}`;}
     function invalidate(){revision++;quote=null;price.textContent='Obtain a fresh estimate before generation.';}
     function readMedia(){return mediaSlots.filter(s=>s.input.value).map(s=>({semantic_role:s.role,...JSON.parse(s.input.value)}));}
+    function validateMediaBudget(){
+        let total=0, hasAnySize=false;
+        for(const s of mediaSlots){
+            if(!s.input.value)continue;
+            const sz=sizeBytesByChoice.get(s.input.value);
+            if(typeof sz==='number'){hasAnySize=true;total+=sz;}
+        }
+        if(hasAnySize && total>CONFIGURED_MAX_AGGREGATE_BYTES){
+            errors.textContent='media: Selected images exceed the 64 MiB combined configured upload limit.';
+            return false;
+        }
+        return true;
+    }
     function context(){controls.updateContext({values:controls.effectiveValues(),media:readMedia()});}
-    function changed(){if(disposed)return;invalidate();errors.textContent='';context();onChange();}
+    function changed(){if(disposed)return;invalidate();errors.textContent='';validateMediaBudget();context();onChange();}
     function setValidation(values){const list=Array.isArray(values)?values:[];controls.setValidation(list);errors.textContent=list.map(e=>`${e.field}: ${e.message}`).join(' ');}
     async function refreshMedia(){
         const token=++mediaRevision;
@@ -212,20 +247,39 @@ function createConfiguredModelForm(container, model, onChange) {
             const results=await Promise.all(['generated_image','captured_viewport','preprocessed_image','imported_image','generated_video','imported_video'].map(kind=>bridgeCall('list_artifacts',{kind,limit:100})));
             if(disposed || token!==mediaRevision)return;
             const choices=new Map();
+            sizeBytesByChoice.clear();
+            const isVideoForm = descriptor?.submission_contract === 'video_job';
+            const runtimeMaxBytes = isVideoForm ? CONFIGURED_VIDEO_MAX_INPUT_BYTES : CONFIGURED_MAX_INPUT_BYTES;
+            const sizeBytesByKey = new Map();
             for(const data of results) for(const artifact of data.artifacts||[]) for(const file of artifact.files||[]) {
-                const allowedVideo=['start_frame','end_frame'].includes(file.role);
-                if(isVideoArtifactKind(artifact.kind) ? !allowedVideo : !(String(file.mime_type||'').startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp|tiff?)$/i.test(file.path || '') || ['image','input_image','viewport','depth_map','preprocessed_image'].includes(file.role)))continue;
+                const allowedVideo = ['start_frame','end_frame'].includes(file.role);
+                const allowedForVideoFormImage = ['image','input_image','start_frame','end_frame'].includes(file.role) || /^layer_\d+$/.test(file.role);
+                const isImageRole = /^layer_\d+$/.test(file.role) || ['image','input_image','viewport','depth_map','preprocessed_image'].includes(file.role);
+                if (isVideoForm) {
+                    if (isVideoArtifactKind(artifact.kind) ? !allowedVideo : !allowedForVideoFormImage) continue;
+                } else {
+                    if(isVideoArtifactKind(artifact.kind) ? !allowedVideo : !(String(file.mime_type||'').startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp|tiff?)$/i.test(file.path || '') || isImageRole))continue;
+                }
+                if(typeof file.size_bytes==='number' && file.size_bytes>runtimeMaxBytes)continue;
                 const value=JSON.stringify({artifact_id:artifact.artifact_id,artifact_role:file.role});
-                choices.set(value,`${artifact.kind} · ${artifact.artifact_id.slice(0,8)} · ${file.role}`);
+                const sizeNote=typeof file.size_bytes==='number' ? ` (${(file.size_bytes/(1024*1024)).toFixed(1)} MiB)` : '';
+                if(typeof file.size_bytes==='number'){sizeBytesByChoice.set(value,file.size_bytes);sizeBytesByKey.set(value,file.size_bytes);}
+                choices.set(value,`${artifact.kind} · ${artifact.artifact_id.slice(0,8)} · ${file.role}${sizeNote}`);
             }
             for(const slot of mediaSlots){
                 const prior=slot.input.value;slot.input.replaceChildren();
                 const empty=document.createElement('option');empty.value='';empty.textContent='None';slot.input.appendChild(empty);
-                for(const [value,label] of choices){const option=document.createElement('option');option.value=value;option.textContent=label;slot.input.appendChild(option);}
+                const slotMaxBytes = typeof slot.maxBytes === 'number' ? Math.min(slot.maxBytes, runtimeMaxBytes) : runtimeMaxBytes;
+                for(const [value,label] of choices){
+                    const sz = sizeBytesByKey.get(value);
+                    if (typeof sz === 'number' && sz > slotMaxBytes) continue;
+                    const option=document.createElement('option');option.value=value;option.textContent=label;slot.input.appendChild(option);
+                }
                 // Keep an explicit selected artifact while showing validation; never silently substitute it.
-                if(prior && !choices.has(prior)){const missing=document.createElement('option');missing.value=prior;missing.textContent='Previously selected artifact (refresh validation required)';slot.input.appendChild(missing);}
+                if(prior && !Array.from(slot.input.options).some(o=>o.value===prior)){const missing=document.createElement('option');missing.value=prior;missing.textContent='Previously selected artifact (refresh validation required)';slot.input.appendChild(missing);}
                 slot.input.value=prior;
             }
+            validateMediaBudget();
         }catch(e){if(!disposed && token===mediaRevision)errors.textContent=errorToText(e);}
     }
     function render(){
@@ -247,7 +301,7 @@ function createConfiguredModelForm(container, model, onChange) {
                 const label=document.createElement('label');label.appendChild(named(role.max_count>1 ? `${roleName} ${index+1}` : 'Choose from saved images'));
                 const input=document.createElement('select');input.dataset.mediaRole=role.role;
                 const empty=document.createElement('option');empty.value='';empty.textContent='None';input.appendChild(empty);
-                label.appendChild(input);group.appendChild(label);mediaSlots.push({role:role.role,input});listen(input,'change',changed,mediaListeners);
+                label.appendChild(input);group.appendChild(label);mediaSlots.push({role:role.role,maxBytes:typeof role.max_bytes==='number'?role.max_bytes:null,input});listen(input,'change',changed,mediaListeners);
             }
             media.appendChild(group);
         }
@@ -258,6 +312,7 @@ function createConfiguredModelForm(container, model, onChange) {
     async function estimate(op){
         if(disposed)throw new Error('Form is no longer active.');
         if(descriptor.selectable===false || descriptor.status==='disabled' || descriptor.pricing_available===false)throw new Error('Operation or pricing unavailable.');
+        if(!validateMediaBudget())throw new Error(errors.textContent);
         invalidate();const args=buildConfiguredModelRequest(state),key=JSON.stringify(args),id=identity(),token=revision;
         price.textContent='Checking estimate…';
         try{
@@ -281,9 +336,14 @@ function createConfiguredModelForm(container, model, onChange) {
         // Error cancellation envelopes can already have persisted the local stop.
         finally{try{await bridgeCall('image_jobs',{limit:50});const status=await bridgeCall('image_job_status',{job_id:jobId});const notice=configuredCancellationNotice(status);if(notice)errors.textContent=notice;}catch(_){} }
     });
+    listen(detachButton,'click',()=>{
+        if(!jobId || !detachHandler)return;
+        detachHandler();
+    });
     render();
     return {request:()=>buildConfiguredModelRequest(state),estimate,confirmedRequest,setValidation,refreshMedia,invalidate,
-        setJob(id){jobId=id;cancelButton.hidden=!id;},
+        setJob(id,onDetach = null){jobId=id;detachHandler=onDetach;operation.disabled=!!id;cancelButton.hidden=!id;detachButton.hidden=!id || !onDetach;},
+        hasActiveJob(){return !!jobId;},
         get descriptor(){return descriptor;},
         dispose(){disposed=true;invalidate();mediaRevision++;controls.dispose();mediaListeners.forEach(f=>f());listeners.forEach(f=>f());container.replaceChildren();}};
 }
@@ -300,7 +360,9 @@ let generateReferences = [];          // [{ source: "artifact", artifact_id, rol
 let studioSource = null;
 let studioReferences = [];
 let latestArtifactId = null;          // id of the most-recently generated image (Generate view)
+let latestArtifactRole = "image";     // active displayed layer/role in Generate view
 let latestStudioArtifactId = null;    // same, Studio view
+let latestStudioArtifactRole = "image";
 let galleryItems = [];                // cached list for modal lookup
 let mediaImportJobs = new Map();      // job_id -> latest media import job snapshot
 let mediaImportPollers = new Map();   // job_id -> timeout id
@@ -653,10 +715,90 @@ async function generateSyncImage(prompt, model) {
     }
 }
 
+function layerChipLabel(role, index) {
+    if (index === 0 || role === "image") return "Layer 0 (Background)";
+    const m = /^layer_(\d+)$/.exec(role || "");
+    if (m) return `Layer ${m[1]}`;
+    return role || `Layer ${index}`;
+}
+
+function renderLayerPreview({ switcherEl, imgEl, containerEl, artifactId, files, initialRole, onSelectRole }) {
+    const fileList = Array.isArray(files) && files.length > 0
+        ? files
+        : [{ role: initialRole || "image" }];
+    const activeRole = fileList.some(f => f.role === initialRole)
+        ? initialRole
+        : (fileList[0]?.role || "image");
+    const ts = Date.now();
+    const isMulti = fileList.length > 1;
+
+    const applyRole = (role) => {
+        if (onSelectRole) onSelectRole(role);
+        if (imgEl) {
+            imgEl.decoding = "async";
+            imgEl.src = `/blob/${encodeURIComponent(artifactId)}/${encodeURIComponent(role)}?ts=${ts}`;
+            imgEl.classList?.toggle?.("is-checkerboard", isMulti);
+        }
+        if (switcherEl) {
+            for (const chip of switcherEl.children || []) {
+                const pressed = chip.dataset?.layerRole === role;
+                chip.setAttribute?.("aria-pressed", pressed ? "true" : "false");
+            }
+        }
+    };
+
+    containerEl?.classList?.toggle?.("is-checkerboard", isMulti);
+    if (switcherEl) {
+        if (typeof switcherEl.replaceChildren === "function") switcherEl.replaceChildren();
+        else if (Array.isArray(switcherEl.children)) switcherEl.children.length = 0;
+        if (isMulti && typeof document?.createElement === "function" && typeof switcherEl.appendChild === "function") {
+            fileList.forEach((file, index) => {
+                const chip = document.createElement("button");
+                chip.type = "button";
+                chip.className = "layer-chip";
+                chip.dataset.layerRole = file.role;
+                chip.textContent = layerChipLabel(file.role, index);
+                chip.setAttribute?.("aria-pressed", file.role === activeRole ? "true" : "false");
+                chip.addEventListener?.("click", () => applyRole(file.role));
+                switcherEl.appendChild(chip);
+            });
+            switcherEl.classList?.remove?.("hidden");
+        } else {
+            switcherEl.classList?.add?.("hidden");
+        }
+    }
+
+    applyRole(activeRole);
+}
+
+function renderStudioGeneratedArtifact(artifactId, files, mode, successMessage) {
+    latestStudioArtifactId = artifactId;
+    renderLayerPreview({
+        switcherEl: el.studioLayerSwitcher || document.getElementById("studio-layer-switcher"),
+        imgEl: el.studioResultImage,
+        containerEl: el.studioResultImageContainer || document.getElementById("studio-result-image-container"),
+        artifactId,
+        files,
+        initialRole: "image",
+        onSelectRole: role => { latestStudioArtifactRole = role; },
+    });
+    if (typeof setStudioResultMode === "function") setStudioResultMode(mode || "generate");
+    el.studioResultPanel.classList.remove("hidden");
+    if (successMessage) showStudioStatus(successMessage, "success");
+}
+
 function renderGeneratedArtifact(artifact, successMessage) {
     latestArtifactId = artifact && artifact.artifact_id;
     if (latestArtifactId) {
-        el.resultImage.src = `/blob/${encodeURIComponent(latestArtifactId)}/image?ts=${Date.now()}`;
+        renderLayerPreview({
+            switcherEl: el.resultLayerSwitcher || document.getElementById("result-layer-switcher"),
+            imgEl: el.resultImage,
+            containerEl: el.resultImageContainer || document.getElementById("result-image-container"),
+            artifactId: latestArtifactId,
+            files: artifact.files,
+            initialRole: "image",
+            onSelectRole: role => { latestArtifactRole = role; },
+        });
         el.resultPanel.classList.remove("hidden");
         showStatus(successMessage || "Image generated.", "success");
     } else {
@@ -684,7 +826,7 @@ async function generateImageJob(prompt, model, sourcePath) {
         }
 
         const result = await awaitImageJobResult(args, showImageJobStatus);
-        renderGeneratedArtifact({ artifact_id: result.result_artifact_id }, imageResultNotice(result));
+        renderGeneratedArtifact({ artifact_id: result.result_artifact_id, files: result.files }, imageResultNotice(result));
     } catch (e) {
         applyImageCredentialWarning(e, model);
         showStatus(imageErrorMessage(e), "error");
@@ -693,7 +835,7 @@ async function generateImageJob(prompt, model, sourcePath) {
     }
 }
 
-async function awaitImageJobResult(args, statusHandler, onStart) {
+async function awaitImageJobResult(args, statusHandler, onStart, detachControl = null) {
     const start = await bridgeCall("image_generate_start", args);
     if (!start || typeof start.job_id !== "string" || start.job_id.length === 0) {
         throw new Error("Image job did not return a job id.");
@@ -701,8 +843,43 @@ async function awaitImageJobResult(args, statusHandler, onStart) {
     const jobId = start.job_id;
     if (onStart) onStart(jobId);
     let terminal = null;
-    for (let attempt = 0; attempt < 180; attempt++) {
-        const status = await bridgeCall("image_job_status", { job_id: jobId });
+    let attempt = 0;
+    let transientErrors = 0;
+    const canDetach = !!(detachControl && typeof detachControl.detach === "function");
+    let detachSignal = detachControl && detachControl.promise;
+    if (detachControl && !detachSignal && canDetach) {
+        let resolveFallback;
+        detachSignal = new Promise(resolve => { resolveFallback = resolve; });
+        const origDetach = detachControl.detach.bind(detachControl);
+        detachControl.detach = () => { origDetach(); resolveFallback(); };
+    }
+    const isDetached = () => !!(detachControl && detachControl.detached);
+    const raceWithDetach = (promise) => {
+        if (!detachSignal) return promise;
+        if (promise && typeof promise.catch === "function") promise.catch(() => {});
+        return Promise.race([promise, detachSignal.then(() => ({ __detached: true }))]);
+    };
+    while (!isDetached()) {
+        let status;
+        try {
+            status = await raceWithDetach(bridgeCall("image_job_status", { job_id: jobId }));
+            if (isDetached() || (status && status.__detached)) return { detached: true, job_id: jobId };
+            transientErrors = 0;
+        } catch (err) {
+            if (isDetached()) return { detached: true, job_id: jobId };
+            transientErrors++;
+            if (err.code === "invalid_request" || err.field === "job_id" || err.retryable === false) {
+                throw err;
+            }
+            if (!canDetach && transientErrors >= 20) {
+                throw err;
+            }
+            statusHandler({ state: "reconnecting", transient_error: err.message });
+            const waitedErr = await raceWithDetach(delay(Math.min(5000, 2500 + transientErrors * 500)));
+            if (isDetached() || (waitedErr && waitedErr.__detached)) return { detached: true, job_id: jobId };
+            attempt++;
+            continue;
+        }
         if (!status || typeof status.state !== "string" || status.state.length === 0) {
             throw new Error("Image job returned an invalid status.");
         }
@@ -711,9 +888,14 @@ async function awaitImageJobResult(args, statusHandler, onStart) {
             terminal = status;
             break;
         }
-        await delay(1000);
+        const pollMs = attempt < 10 ? 1000 : (attempt < 30 ? 2000 : 3000);
+        attempt++;
+        const waitedPoll = await raceWithDetach(delay(pollMs));
+        if (isDetached() || (waitedPoll && waitedPoll.__detached)) return { detached: true, job_id: jobId };
     }
-    if (!terminal) throw new Error("Image job did not finish before the UI timeout.");
+    if (isDetached() && !terminal) {
+        return { detached: true, job_id: jobId };
+    }
     if (terminal.state !== "complete") {
         const data = terminal.error || {};
         const error = new Error(data.message || `Image job ended with state ${terminal.state}.`);
@@ -721,7 +903,24 @@ async function awaitImageJobResult(args, statusHandler, onStart) {
         copyImageExecutionFields(error, data); copyImageExecutionFields(error, terminal);
         throw error;
     }
-    const result = await bridgeCall("image_job_result", { job_id: jobId });
+    let result = null;
+    for (let resultAttempt = 0; ; resultAttempt++) {
+        try {
+            const fetched = await raceWithDetach(bridgeCall("image_job_result", { job_id: jobId }));
+            if (isDetached() || (fetched && fetched.__detached)) return { detached: true, job_id: jobId };
+            result = fetched;
+            break;
+        } catch (err) {
+            if (isDetached()) return { detached: true, job_id: jobId };
+            if (err && err.retryable === true && resultAttempt < 10) {
+                statusHandler({ state: "reconnecting", transient_error: err.message });
+                const waitedRes = await raceWithDetach(delay(Math.min(3000, 400 * (resultAttempt + 1))));
+                if (isDetached() || (waitedRes && waitedRes.__detached)) return { detached: true, job_id: jobId };
+                continue;
+            }
+            throw err;
+        }
+    }
     if (!result || !result.result_artifact_id) {
         throw new Error("Image job completed without an artifact.");
     }
@@ -734,6 +933,7 @@ function showImageJobStatus(status) {
     if (state === "queued") showStatus("Image job queued...", "info");
     else if (state === "submitting") showStatus("Submitting image job...", "info");
     else if (state === "polling") showStatus("Image job running...", "info");
+    else if (state === "reconnecting") showStatus("Reconnecting to image job...", "info");
     else if (state === "materializing") showStatus("Saving generated image...", "info");
     else if (state === "complete") showStatus("Image job complete.", "success");
     else if (state === "cancelled") showStatus("Image job cancelled.", "error");
@@ -1471,11 +1671,12 @@ function setStudioResultMode(mode) {
 
 function studioUseResultAsSource() {
     if (!latestStudioArtifactId) return;
+    const role = latestStudioArtifactRole || "image";
     applyStudioSource({
         source: "artifact",
         artifact_id: latestStudioArtifactId,
-        role: "image",
-        previewSrc: `/blob/${encodeURIComponent(latestStudioArtifactId)}/image?ts=${Date.now()}`,
+        role,
+        previewSrc: `/blob/${encodeURIComponent(latestStudioArtifactId)}/${encodeURIComponent(role)}?ts=${Date.now()}`,
         label: "background removed",
     });
 }
@@ -1492,7 +1693,7 @@ async function studioSendResultToReconstruct() {
     if (!latestStudioArtifactId) return;
     try {
         const artifact = await bridgeCall("get_artifact", { artifact_id: latestStudioArtifactId });
-        if (artifact && artifact.artifact_id) Reconstruct.presetSource(artifact);
+        if (artifact && artifact.artifact_id) Reconstruct.presetSource(artifact, latestStudioArtifactRole || "image");
     } catch (e) {
         showStudioStatus(e.message, "error");
     }
@@ -1541,10 +1742,7 @@ async function studioRemoveBackground() {
             showStudioOperationStatus("Background removal returned no artifact.", "error");
             return;
         }
-        latestStudioArtifactId = resultArtifactId;
-        el.studioResultImage.src = `/blob/${encodeURIComponent(resultArtifactId)}/image?ts=${Date.now()}`;
-        setStudioResultMode("background_removed");
-        el.studioResultPanel.classList.remove("hidden");
+        renderStudioGeneratedArtifact(resultArtifactId, [{ role: "image" }], "background_removed", null);
         showStudioOperationStatus("Background removed.", "success");
     } catch (e) {
         showStudioOperationStatus(errorToText(e), "error");
@@ -1635,12 +1833,8 @@ async function studioGenerate() {
         }
 
         const artifact = await bridgeCall("generate", args);
-        latestStudioArtifactId = artifact.artifact_id;
-        if (artifact.artifact_id) {
-            el.studioResultImage.src = `/blob/${encodeURIComponent(artifact.artifact_id)}/image?ts=${Date.now()}`;
-            setStudioResultMode("generate");
-            el.studioResultPanel.classList.remove("hidden");
-            showStudioStatus(imageResultNotice(artifact), "success");
+        if (artifact && artifact.artifact_id) {
+            renderStudioGeneratedArtifact(artifact.artifact_id, artifact.files, "generate", imageResultNotice(artifact));
         } else {
             showStudioStatus("Generation returned no artifact.", "error");
         }
@@ -1660,6 +1854,7 @@ function showStudioImageJobStatus(status) {
     if (state === "queued") showStudioStatus("Image job queued...", "info");
     else if (state === "submitting") showStudioStatus("Submitting image job...", "info");
     else if (state === "polling") showStudioStatus("Image job running...", "info");
+    else if (state === "reconnecting") showStudioStatus("Reconnecting to image job...", "info");
     else if (state === "materializing") showStudioStatus("Saving generated image...", "info");
     else if (state === "complete") showStudioStatus("Image job complete.", "success");
     else if (state === "cancelled") showStudioStatus("Image job cancelled.", "error");
@@ -1670,12 +1865,8 @@ function showStudioImageJobStatus(status) {
 async function studioGenerateImageJob(args, model) {
     if (model && isSourceImageAsyncImageModel(model)) args.aspect_ratio = "match_input_image";
     const result = await awaitImageJobResult(args, showStudioImageJobStatus);
-    latestStudioArtifactId = result.result_artifact_id;
-    if (result.result_artifact_id) {
-        el.studioResultImage.src = `/blob/${encodeURIComponent(result.result_artifact_id)}/image?ts=${Date.now()}`;
-        setStudioResultMode("generate");
-        el.studioResultPanel.classList.remove("hidden");
-        showStudioStatus(imageResultNotice(result), "success");
+    if (result && result.result_artifact_id) {
+        renderStudioGeneratedArtifact(result.result_artifact_id, result.files, "generate", imageResultNotice(result));
     } else {
         showStudioStatus("Generation returned no artifact.", "error");
     }
@@ -1776,6 +1967,7 @@ async function loadGallery() {
             const thumbUrl = role
                 ? `/blob/${encodeURIComponent(id)}/${encodeURIComponent(role)}`
                 : "";
+            const boundedThumbUrl = thumbUrl ? `${thumbUrl}?thumb=512` : "";
             // PR-V3 Codex review: video gallery tiles MUST NOT eagerly
             // preload N MP4s when the user opens Gallery. Use the poster
             // image for the tile if the artifact has one; only fall back
@@ -1785,20 +1977,20 @@ async function loadGallery() {
                 ? (item.files || []).find(f => f.role === "poster")?.role
                 : null;
             const posterUrl = posterRole
-                ? `/blob/${encodeURIComponent(id)}/${encodeURIComponent(posterRole)}`
+                ? `/blob/${encodeURIComponent(id)}/${encodeURIComponent(posterRole)}?thumb=512`
                 : "";
             let thumbMarkup;
             if (isVideo) {
                 if (posterUrl) {
-                    thumbMarkup = `<img src="${posterUrl}" alt="Video poster">`;
+                    thumbMarkup = `<img src="${posterUrl}" loading="lazy" decoding="async" alt="Video poster">`;
                 } else if (thumbUrl) {
                     thumbMarkup = `<video src="${thumbUrl}" muted preload="none"></video>`;
                 } else {
                     thumbMarkup = '<div class="gallery-thumb-stub">no video</div>';
                 }
             } else {
-                thumbMarkup = thumbUrl
-                    ? `<img src="${thumbUrl}" alt="Artifact thumbnail">`
+                thumbMarkup = boundedThumbUrl
+                    ? `<img src="${boundedThumbUrl}" loading="lazy" decoding="async" alt="Artifact thumbnail">`
                     : '<div class="gallery-thumb-stub">no image</div>';
             }
             return `
@@ -1818,6 +2010,19 @@ async function loadGallery() {
 
         el.galleryGrid.querySelectorAll(".gallery-item").forEach(item => {
             item.addEventListener("click", () => openArtifactModal(item.dataset.id));
+        });
+        el.galleryGrid.querySelectorAll(".gallery-thumb-wrap img")?.forEach(img => {
+            let retries = 0;
+            const baseSrc = img.getAttribute("src") || "";
+            img.addEventListener("error", () => {
+                if (!baseSrc.includes("thumb=") || retries >= 20 || img.isConnected === false) return;
+                retries++;
+                const delayMs = Math.min(3000, Math.round(400 * Math.pow(1.4, Math.min(retries - 1, 8))));
+                setTimeout(() => {
+                    if (img.isConnected === false) return;
+                    img.setAttribute("src", `${baseSrc}&r=${retries}`);
+                }, delayMs);
+            });
         });
     } catch (e) {
         el.galleryGrid.innerHTML = `<div class="gallery-empty"><span>Error: ${escapeHtml(e.message)}</span></div>`;
@@ -2031,8 +2236,14 @@ async function openArtifactModal(id) {
     // artifacts use <video controls>. Both elements live in the modal
     // markup; we toggle the inactive one.
     const isVideo = isVideoArtifactKind(modalArtifact.kind);
+    const modalSwitcher = el.modalLayerSwitcher || document.getElementById("modal-layer-switcher");
     if (isVideo) {
+        if (modalSwitcher) {
+            if (typeof modalSwitcher.replaceChildren === "function") modalSwitcher.replaceChildren();
+            modalSwitcher.classList?.add?.("hidden");
+        }
         el.modalImage.classList.add("hidden");
+        el.modalImage.classList?.remove("is-checkerboard");
         el.modalImage.src = "";
         if (el.modalVideo) {
             el.modalVideo.classList.remove("hidden");
@@ -2049,7 +2260,15 @@ async function openArtifactModal(id) {
             el.modalVideo.classList.add("hidden");
         }
         el.modalImage.classList.remove("hidden");
-        el.modalImage.src = src;
+        renderLayerPreview({
+            switcherEl: modalSwitcher,
+            imgEl: el.modalImage,
+            containerEl: el.modalImage,
+            artifactId: id,
+            files: modalArtifact.files,
+            initialRole: modalDisplayRole || "image",
+            onSelectRole: role => { modalDisplayRole = role; },
+        });
     }
 
     el.modalPrompt.textContent = (modalArtifact.metadata && modalArtifact.metadata.prompt) || "";
@@ -2525,8 +2744,11 @@ function init() {
     el.generateSpinner = $("generate-spinner");
     el.statusMessage = $("status-message");
     el.resultPanel = $("result-panel");
+    el.resultImageContainer = $("result-image-container");
+    el.resultLayerSwitcher = $("result-layer-switcher");
     el.resultImage = $("result-image");
     el.approveBtn = $("approve-btn");
+    el.revealResultBtn = $("reveal-result-btn");
     el.newBtn = $("new-btn");
     el.enhanceBtn = $("enhance-btn");
     el.enhanceText = $("enhance-text");
@@ -2563,8 +2785,11 @@ function init() {
     el.studioGenerateSpinner = $("studio-generate-spinner");
     el.studioStatusMessage = $("studio-status-message");
     el.studioResultPanel = $("studio-result-panel");
+    el.studioResultImageContainer = $("studio-result-image-container");
+    el.studioLayerSwitcher = $("studio-layer-switcher");
     el.studioResultImage = $("studio-result-image");
     el.studioApproveBtn = $("studio-approve-btn");
+    el.studioRevealResultBtn = $("studio-reveal-result-btn");
     el.studioNewBtn = $("studio-new-btn");
     el.studioPickGalleryBtn = $("studio-pick-gallery-btn");
     el.studioPickerModal = $("studio-picker-modal");
@@ -2608,6 +2833,7 @@ function init() {
     el.modal = $("image-modal");
     el.modalImage = $("modal-image");
     el.modalVideo = $("modal-video"); // PR-V3 — kind-aware playback
+    el.modalLayerSwitcher = $("modal-layer-switcher");
     el.modalPrompt = $("modal-prompt");
     el.modalMeta = $("modal-meta");
     el.modalApproveBtn = $("modal-approve-btn");
@@ -2690,10 +2916,17 @@ function init() {
     el.studioEnhanceBtn.addEventListener("click", studioEnhancePrompt);
     el.studioGenerateBtn.addEventListener("click", studioGenerate);
     el.studioApproveBtn.addEventListener("click", () => approveCurrentArtifact(latestStudioArtifactId));
+    el.revealResultBtn?.addEventListener("click", () => {
+        if (latestArtifactId) bridgeCall("reveal_artifact_file", { artifact_id: latestArtifactId, role: latestArtifactRole || "image" }).catch(e => showStatus(e.message, "error"));
+    });
+    el.studioRevealResultBtn?.addEventListener("click", () => {
+        if (latestStudioArtifactId) bridgeCall("reveal_artifact_file", { artifact_id: latestStudioArtifactId, role: latestStudioArtifactRole || "image" }).catch(e => showStudioStatus(e.message, "error"));
+    });
     el.studioNewBtn.addEventListener("click", () => {
         el.studioResultPanel.classList.add("hidden");
         el.studioPrompt.value = "";
         latestStudioArtifactId = null;
+        latestStudioArtifactRole = "image";
         hideStudioStatus();
     });
     el.studioAddReferenceBtn.addEventListener("click", () =>
@@ -2757,8 +2990,9 @@ function init() {
     el.modalReconstructBtn?.addEventListener("click", () => {
         if (modalArtifact && canReconstructArtifact(modalArtifact)) {
             const artifact = modalArtifact;
+            const role = modalDisplayRole || "image";
             closeModal();
-            Reconstruct.presetSource(artifact);
+            Reconstruct.presetSource(artifact, role);
         }
     });
     el.modalRevealBtn.addEventListener("click", revealCurrentArtifact);
@@ -4477,11 +4711,12 @@ const Reconstruct = (() => {
         modelsLoaded = true;
     }
 
-    function fillSlot(slot, artifact) {
+    function fillSlot(slot, artifact, role = null) {
+        const effectiveRole = role || "image";
         slots[slot] = {
             artifact_id: artifact.artifact_id,
-            role: "image",
-            previewSrc: `/blob/${encodeURIComponent(artifact.artifact_id)}/image?ts=${Date.now()}`,
+            role: effectiveRole,
+            previewSrc: `/blob/${encodeURIComponent(artifact.artifact_id)}/${encodeURIComponent(effectiveRole)}?ts=${Date.now()}`,
             label: (artifact.metadata && artifact.metadata.prompt) || artifact.kind || artifact.artifact_id,
             kind: artifact.kind,
         };
@@ -4795,10 +5030,10 @@ const Reconstruct = (() => {
 
     // Source handoff from the Gallery "Send to 3D" shortcut: preselect the
     // chosen image artifact and navigate to this view. Single source path.
-    function presetSource(artifact) {
+    function presetSource(artifact, role = null) {
         if (!artifact) return;
         if (reconstructMode === "t3d") setReconstructMode("i3d"); // no-mode/T3D → I3D; MV3D stays
-        fillSlot("front", artifact);   // ALWAYS lands in the large pane
+        fillSlot("front", artifact, role);   // ALWAYS lands in the large pane
         switchView("reconstruct");
     }
 

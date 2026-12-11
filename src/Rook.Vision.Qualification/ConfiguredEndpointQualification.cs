@@ -181,8 +181,13 @@ namespace Rook.Vision.Qualification
             if (result is SuccessResultOutcome ok)
             {
                 row["result_count"] = ok.Envelope.Artifacts.Count;
-                row["result_role"] = ok.Envelope.Artifacts.Single().Role;
-                row["result_mime"] = ok.Envelope.Artifacts.Single().DeclaredMimeType;
+                if (ok.Envelope.Artifacts.Count == 1)
+                {
+                    row["result_role"] = ok.Envelope.Artifacts[0].Role;
+                    row["result_mime"] = ok.Envelope.Artifacts[0].DeclaredMimeType;
+                }
+                row["result_roles"] = new JsonArray(ok.Envelope.Artifacts.Select(a => (JsonNode?)JsonValue.Create(a.Role)).ToArray());
+                row["result_mimes"] = new JsonArray(ok.Envelope.Artifacts.Select(a => (JsonNode?)JsonValue.Create(a.DeclaredMimeType)).ToArray());
             }
         }
         private static JsonObject Finish(JsonObject row, JsonObject expected, FixtureTransport transport, VideoPreparationResources resources, bool ownsSnapshot = false)

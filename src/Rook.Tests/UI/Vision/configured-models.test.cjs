@@ -57,4 +57,365 @@ else {
  test('operation picker hides for a single operation and names operations in words',()=>{const h=harness();h.mount(descriptor());const pick=id=>descendants(h.get(id)).find(x=>x.dataset.configuredOperation);assert.equal(pick('form').parentNode.hidden,true);assert.equal(pick('form').options[0].textContent,'Text to image');const d=descriptor();h.context.model={model_id:d.model_id,operations:[d,descriptor({operation_id:'image_to_image',options:[]})]};h.run('createConfiguredModelForm(document.getElementById("form2"),model,()=>{})');assert.equal(pick('form2').parentNode.hidden,false);assert.deepEqual(pick('form2').options.map(o=>[o.value,o.textContent]),[['text_to_image','Text to image'],['image_to_image','Image to image']]);});
  test('media roles are named in words',()=>{const h=harness();h.mount(descriptor({media:[{role:'primary_image',min_count:1,max_count:1,ordered:false},{role:'reference_image',min_count:0,max_count:2,ordered:true}]}));assert.deepEqual(descendants(h.get('form')).filter(x=>x.tagName==='LEGEND').map(x=>x.textContent),['Image (required)','Reference images (up to 2, in order)']);});
  test('the paid-tier note hides while a configured model is selected',()=>{const h=harness();h.context.d=descriptor();h.run('modelCatalog=[normalizeImageModelDescriptor({model_id:d.model_id,provider_name:"fal",submission_mode:"async_image_job",operations:[d]})]; Object.assign(el,{modelSelect:document.getElementById("model-select")});el.modelSelect.value=d.model_id;syncConfiguredImageForms();');assert.ok(h.get('model-paid-hint').classList.contains('configured-legacy-hidden'));h.run('modelCatalog=[];syncConfiguredImageForms();');assert.ok(!h.get('model-paid-hint').classList.contains('configured-legacy-hidden'));});
+
+ // Nano Banana 3 & bounded preview/polling tests (Spec §5.3).
+ test('adaptive polling exceeds 180 ticks, tolerates queued waits & transient poll failures, and supports detach',async()=>{
+  let polls=0;
+  const delays=[];
+  const observedStates=[];
+  const h=harness({
+   image_job_status:async()=>{
+    polls++;
+    if(polls===5||polls===150)throw Object.assign(new Error('transient 503'),{code:'dependency_unavailable'});
+    if(polls<=100)return {success:true,data:{job_id:'j1',state:'queued'}};
+    if(polls<=210)return {success:true,data:{job_id:'j1',state:'polling'}};
+    return {success:true,data:{job_id:'j1',state:'complete'}};
+   },
+   image_job_result:async()=>({success:true,data:{result_artifact_id:'art-210',files:[{role:'image',path:'image.png'}]}})
+  });
+  h.context.delay=ms=>{delays.push(ms);return Promise.resolve();};
+  h.context.onStatus=s=>observedStates.push(s.state);
+  const res=await h.run('awaitImageJobResult({model:"google/nano-banana-3"}, onStatus)');
+  assert.equal(res.result_artifact_id,'art-210');
+  assert.equal(polls,211);
+  assert.equal(delays[0],1000);
+  assert.ok(delays.includes(2000));
+  assert.ok(delays.includes(3000));
+  assert.ok(observedStates.includes('queued'));
+
+  // Explicit detach exits without issuing image_job_cancel
+  let detachPolls=0;
+  const hd=harness({
+   image_job_status:async()=>{detachPolls++; if(detachPolls>=2)hd.context.ctrl.detached=true; return {success:true,data:{job_id:'j1',state:'polling'}};}
+  });
+  hd.context.delay=()=>Promise.resolve();
+  hd.context.ctrl={detached:false};
+  const detached=await hd.run('awaitImageJobResult({model:"google/nano-banana-3"},()=>{},null,ctrl)');
+  assert.equal(detached.detached,true);
+  assert.equal(hd.calls.filter(c=>c.op==='image_job_cancel').length,0);
+ });
+
+ test('layer switcher chips render single checkerboard preview and keep reveal role in sync across panel and modal',async()=>{
+  const h=harness({
+   get_artifact:async()=>({success:true,data:{artifact_id:'art-lay',kind:'generated_image',created_at:'2026-12-10T00:00:00Z',metadata:{prompt:'tower',model:'google/nano-banana-3/layer-decomposition'},files:[{role:'image',path:'image.png'},{role:'layer_1',path:'layer_1.png'},{role:'layer_2',path:'layer_2.png'}],flags:{}}})
+  });
+  h.run('Object.assign(el,{statusMessage:document.getElementById("status-message"),resultImage:document.getElementById("result-image"),resultImageContainer:document.getElementById("result-image-container"),resultLayerSwitcher:document.getElementById("result-layer-switcher"),resultPanel:document.getElementById("result-panel"),modal:document.getElementById("modal"),modalImage:document.getElementById("modal-image"),modalLayerSwitcher:document.getElementById("modal-layer-switcher"),modalPrompt:document.getElementById("modal-prompt"),modalMeta:document.getElementById("modal-meta"),modalApproveBtn:document.getElementById("modal-approve-btn"),modalDeleteBtn:document.getElementById("modal-delete-btn"),revealResultBtn:document.getElementById("reveal-result-btn")});');
+  h.run('el.revealResultBtn.addEventListener("click",()=>{if(latestArtifactId)bridgeCall("reveal_artifact_file",{artifact_id:latestArtifactId,role:latestArtifactRole||"image"});});');
+  h.run('renderGeneratedArtifact({artifact_id:"art-lay",files:[{role:"image",path:"image.png"},{role:"layer_1",path:"layer_1.png"},{role:"layer_2",path:"layer_2.png"}]},"Done")');
+
+  const chips=h.get('result-layer-switcher').children;
+  assert.equal(chips.length,3);
+  assert.equal(chips[0].textContent,'Layer 0 (Background)');
+  assert.equal(chips[1].textContent,'Layer 1');
+  assert.ok(h.get('result-image-container').classList.contains('is-checkerboard'));
+  assert.match(h.get('result-image').src,/^\/blob\/art-lay\/image\?ts=/);
+
+  await chips[1].fire('click');
+  assert.equal(h.run('latestArtifactRole'),'layer_1');
+  assert.match(h.get('result-image').src,/^\/blob\/art-lay\/layer_1\?ts=/);
+  await h.get('reveal-result-btn').fire('click');
+  assert.deepEqual(h.calls.find(c=>c.op==='reveal_artifact_file'),{op:'reveal_artifact_file',artifact_id:'art-lay',role:'layer_1'});
+
+  await h.run('openArtifactModal("art-lay")');
+  const modalChips=h.get('modal-layer-switcher').children;
+  assert.equal(modalChips.length,3);
+  await modalChips[2].fire('click');
+  assert.equal(h.run('modalDisplayRole'),'layer_2');
+  assert.match(h.get('modal-image').src,/^\/blob\/art-lay\/layer_2\?ts=/);
+ });
+
+ test('gallery tiles use ?thumb=512 with lazy loading and async decoding',async()=>{
+  const h=harness({
+   list_artifacts:async()=>({success:true,data:{artifacts:[
+    {artifact_id:'g-img',kind:'generated_image',created_at:'2026-12-10T00:00:00Z',files:[{role:'image',path:'image.png'},{role:'layer_1',path:'layer_1.png'}],flags:{}},
+    {artifact_id:'g-vid',kind:'generated_video',created_at:'2026-12-10T00:00:00Z',files:[{role:'video',path:'video.mp4'},{role:'poster',path:'poster.png'}],flags:{}}
+   ]}})
+  });
+  h.run('Object.assign(el,{galleryGrid:document.getElementById("gallery-grid"),galleryFilter:{value:"all"}});');
+  await h.run('loadGallery()');
+  const html=h.get('gallery-grid').innerHTML;
+  assert.match(html,/src="\/blob\/g-img\/image\?thumb=512" loading="lazy" decoding="async"/);
+  assert.match(html,/src="\/blob\/g-vid\/poster\?thumb=512" loading="lazy" decoding="async"/);
+ });
+
+ test('refreshMedia picks up layer_1 and enforces 30 MiB per-file and 64 MiB aggregate budgets',async()=>{
+  const mib=1024*1024;
+  const h=harness({
+   list_artifacts:async({kind})=>({success:true,data:{artifacts:kind==='generated_image'?[
+    {artifact_id:'aaaaaaaa-1111-1111-1111-111111111111',kind:'generated_image',files:[
+     {role:'image',mime_type:'image/png',size_bytes:1024},
+     {role:'layer_1',mime_type:'image/png',size_bytes:12*mib},
+     {role:'layer_2',mime_type:'image/png',size_bytes:31*mib}
+    ]},
+    {artifact_id:'bbbbbbbb-2222-2222-2222-222222222222',kind:'generated_image',files:[
+     {role:'image',mime_type:'image/png',size_bytes:20*mib}
+    ]}
+   ]:[]}})
+  });
+  const f=h.mount(descriptor({media:[{role:'reference_image',min_count:0,max_count:4,ordered:true}]}));
+  await f.refreshMedia();
+  const slots=descendants(h.get('form')).filter(x=>x.dataset.mediaRole==='reference_image');
+  const opts=slots[0].options.map(o=>o.value);
+  assert.ok(opts.includes(JSON.stringify({artifact_id:'aaaaaaaa-1111-1111-1111-111111111111',artifact_role:'layer_1'})));
+  assert.ok(!opts.includes(JSON.stringify({artifact_id:'aaaaaaaa-1111-1111-1111-111111111111',artifact_role:'layer_2'})));
+
+  const val20=JSON.stringify({artifact_id:'bbbbbbbb-2222-2222-2222-222222222222',artifact_role:'image'});
+  for(const s of slots){s.value=val20;await s.fire('change');}
+  assert.ok(descendants(h.get('form')).some(x=>/64 MiB/.test(x.textContent)));
+  await assert.rejects(f.estimate('image_estimate'),/64 MiB/);
+ });
+
+ test('promptless upsample, dense-perception task switch after target, and transparent jpeg validation behave cleanly',async()=>{
+  // 1. Promptless upsample
+  const upsample=descriptor({
+   model_id:'google/nano-banana-3/upsample',operation_id:'image_to_image',operations:['image_to_image'],
+   request_fields:[{key:'resolution',scope:'request',type:'enum',values:['2K','4K','8K'],default:'2K',ui:{group:'basic',order:0}}],
+   options:[],
+   media:[{role:'primary_image',min_count:1,max_count:1,ordered:false}]
+  });
+  const capUp=await capturePanelSubmission(upsample,{'request.resolution':'4K'},{
+   media:[{semantic_role:'primary_image',artifact_id:'a1',artifact_role:'image'}],
+   artifacts:[{artifact_id:'a1',kind:'imported_image',files:[{role:'image',path:'s.png'}]}]
+  });
+  assert.equal(capUp.submit.prompt,undefined);
+  assert.equal(capUp.submit.resolution,'4K');
+
+  // 2. dense-perception task switch after entering target shows inactive hint
+  const hd=harness();
+  const dp=descriptor({
+   model_id:'google/nano-banana-3/dense-perception',operation_id:'image_to_image',operations:['image_to_image'],
+   request_fields:[],
+   options:[
+    {key:'task',scope:'options',type:'enum',values:['instance_segmentation','metric_depth'],required:true,ui:{order:0}},
+    {key:'target',scope:'options',type:'string',default:'',max_length:256,ui:{order:1}}
+   ],
+   constraints:[{kind:'omit_when',field:'options.target',when:[{field:'options.task',operator:'eq',value:'metric_depth'}]}]
+  });
+  hd.mount(dp);
+  await input(hd.get('form'),'options.task','instance_segmentation');
+  await input(hd.get('form'),'options.target','window frames');
+  await input(hd.get('form'),'options.task','metric_depth');
+  const targetRow=descendants(hd.get('form')).find(x=>x.dataset.fieldRow==='options.target');
+  assert.ok(targetRow.classList.contains('model-control-inactive'));
+  assert.ok(descendants(hd.get('form')).some(x=>x.dataset.clear==='options.target'&&!x.hidden));
+
+  // 3. transparent background disables jpeg output_format
+  const ht=harness();
+  const nb3=descriptor({
+   model_id:'google/nano-banana-3',
+   options:[
+    {key:'background',scope:'options',type:'enum',values:['auto','transparent'],default:'auto',ui:{order:0}},
+    {key:'output_format',scope:'options',type:'enum',values:['png','jpeg'],default:'png',ui:{order:1}}
+   ],
+   constraints:[{kind:'allowed_values',field:'options.output_format',values:['png'],when:[{field:'options.background',operator:'eq',value:'transparent'}]}]
+  });
+  ht.mount(nb3);
+  await input(ht.get('form'),'options.background','transparent');
+  const fmtSelect=field(ht.get('form'),'options.output_format');
+  assert.equal(fmtSelect.options.find(o=>o.value==='jpeg').disabled,true);
+  assert.equal(fmtSelect.options.find(o=>o.value==='png').disabled,false);
+ });
+
+ test('polling survives >10 consecutive transient failures in reconnecting state, and Studio resets layer chips on single-image transitions',async()=>{
+  let polls=0;
+  const states=[];
+  const h=harness({
+   image_job_status:async()=>{
+    polls++;
+    if(polls<=12)throw Object.assign(new Error('bridge restarting'),{code:'dependency_unavailable'});
+    return {success:true,data:{job_id:'j-reconn',state:'complete'}};
+   },
+   image_job_result:async()=>({success:true,data:{result_artifact_id:'art-reconn',files:[{role:'image',path:'image.png'}]}})
+  });
+  h.context.delay=()=>Promise.resolve();
+  h.context.states=states;
+  const res=await h.run('awaitImageJobResult({model:"google/nano-banana-3"}, s=>states.push(s.state))');
+  assert.equal(res.result_artifact_id,'art-reconn');
+  assert.equal(states.filter(s=>s==='reconnecting').length,12);
+
+  // Studio: select layer_1 on a multi-layer result, then switch to single-image result -> chips cleared & role reset to "image"
+  const hs=harness();
+  hs.run('Object.assign(el,{studioStatusMessage:document.getElementById("studio-status-message"),studioResultImage:document.getElementById("studio-result-image"),studioResultImageContainer:document.getElementById("studio-result-image-container"),studioLayerSwitcher:document.getElementById("studio-layer-switcher"),studioResultPanel:document.getElementById("studio-result-panel"),studioRevealResultBtn:document.getElementById("studio-reveal-result-btn")});');
+  hs.run('el.studioRevealResultBtn.addEventListener("click",()=>{if(latestStudioArtifactId)bridgeCall("reveal_artifact_file",{artifact_id:latestStudioArtifactId,role:latestStudioArtifactRole||"image"});});');
+  hs.run('renderStudioGeneratedArtifact("art-multi",[{role:"image"},{role:"layer_1"}],"generate","Multi")');
+  await hs.get('studio-layer-switcher').children[1].fire('click');
+  assert.equal(hs.run('latestStudioArtifactRole'),'layer_1');
+  hs.run('renderStudioGeneratedArtifact("art-single",[{role:"image"}],"background_removed",null)');
+  assert.equal(hs.get('studio-layer-switcher').children.length,0);
+  assert.ok(hs.get('studio-layer-switcher').classList.contains('hidden'));
+  assert.equal(hs.run('latestStudioArtifactRole'),'image');
+  await hs.get('studio-reveal-result-btn').fire('click');
+  assert.deepEqual(hs.calls.find(c=>c.op==='reveal_artifact_file'),{op:'reveal_artifact_file',artifact_id:'art-single',role:'image'});
+ });
+
+ test('active configured job locks model switch and retains Stop and Detach controls across syncConfiguredImageForms',async()=>{
+  let resolveStatus;
+  const h=harness({
+   image_estimate:async()=>({success:true,data:quote}),
+   image_generate_start:async()=>({success:true,data:{job_id:'j-active-lock'}}),
+   image_job_status:()=>new Promise(res=>{resolveStatus=res;}),
+   image_job_result:async()=>({success:true,data:{result_artifact_id:'art-active-lock',files:[{role:'image',path:'image.png'}]}})
+  });
+  h.context.delay=()=>Promise.resolve();
+  h.context.window.confirm=()=>true;
+  const nb3=descriptor({model_id:'google/nano-banana-3',operation_id:'text_to_image',operations:['text_to_image'],request_fields:[{key:'prompt',scope:'request',type:'string',required:true,ui:{order:0}}],options:[]});
+  const alt=descriptor({model_id:'google/nano-banana-3/upsample',operation_id:'image_to_image',operations:['image_to_image'],request_fields:[{key:'resolution',scope:'request',type:'enum',values:['2K','4K'],default:'2K',ui:{order:0}}],options:[]});
+  h.context.__models=[
+   {model_id:nb3.model_id,provider_name:'fal',submission_mode:'async_image_job',operations:[nb3]},
+   {model_id:alt.model_id,provider_name:'fal',submission_mode:'async_image_job',operations:[alt]}
+  ];
+  h.run('Object.assign(el,{modelSelect:document.getElementById("model-select"),generateBtn:document.getElementById("generate-btn"),generateText:document.getElementById("generate-text"),generateSpinner:document.getElementById("generate-spinner"),statusMessage:document.getElementById("status-message"),resultImage:document.getElementById("result-image"),resultPanel:document.getElementById("result-panel")});modelCatalog=__models.map(normalizeImageModelDescriptor);el.modelSelect.value="google/nano-banana-3";syncConfiguredImageForms();');
+  await input(h.get('generate-configured-controls'),'request.prompt','courtyard');
+  const runPromise=h.run('generateConfiguredImage(configuredImageForms.generate,false)');
+  await new Promise(r=>setTimeout(r,20));
+  assert.equal(h.get('model-select').disabled,true);
+  const stopBtn=descendants(h.get('generate-configured-controls')).find(x=>x.textContent==='Stop image job');
+  const detachBtn=descendants(h.get('generate-configured-controls')).find(x=>x.textContent==='Detach');
+  assert.equal(stopBtn.hidden,false);
+  assert.equal(detachBtn.hidden,false);
+  // Even if model selection changes programmatically and syncConfiguredImageForms runs, active controls survive!
+  h.run('el.modelSelect.value="google/nano-banana-3/upsample";syncConfiguredImageForms();');
+  assert.equal(h.run('configuredImageForms.generate.hasActiveJob()'),true);
+  assert.equal(stopBtn.hidden,false);
+  assert.equal(detachBtn.hidden,false);
+  resolveStatus({success:true,data:{job_id:'j-active-lock',state:'complete'}});
+  await runPromise;
+  assert.equal(h.get('model-select').disabled,false);
+  assert.equal(h.run('configuredImageForms.generate.descriptor.model_id'),'google/nano-banana-3/upsample');
+ });
+
+ test('polling stops immediately on retryable:false, bounds non-detach outages, and video forms exclude layer_1/viewport media',async()=>{
+  // P2-4a: retryable: false aborts on first error without spinning
+  let permPolls=0;
+  const hPerm=harness({
+   image_job_status:async()=>{permPolls++;throw Object.assign(new Error('Unknown job'),{code:'dependency_unavailable',retryable:false});}
+  });
+  hPerm.context.delay=()=>Promise.resolve();
+  await assert.rejects(hPerm.run('awaitImageJobResult({model:"google/nano-banana-3"},()=>{})'),/Unknown job/);
+  assert.equal(permPolls,1);
+
+  // P2-4b: caller without detachControl exits after 20 consecutive transient errors; caller with detachControl keeps reconnecting
+  let noDetachPolls=0;
+  const hNoDetach=harness({
+   image_job_status:async()=>{noDetachPolls++;throw Object.assign(new Error('Bridge offline'),{code:'dependency_unavailable',retryable:true});}
+  });
+  hNoDetach.context.delay=()=>Promise.resolve();
+  await assert.rejects(hNoDetach.run('awaitImageJobResult({model:"google/nano-banana-3"},()=>{})'),/Bridge offline/);
+  assert.equal(noDetachPolls,20);
+
+  let detachPolls=0;
+  const hWithDetach=harness({
+   image_job_status:async()=>{
+    detachPolls++;
+    if(detachPolls<=25)throw Object.assign(new Error('Temporary outage'),{code:'dependency_unavailable',retryable:true});
+    return {success:true,data:{job_id:'j-25',state:'complete'}};
+   },
+   image_job_result:async()=>({success:true,data:{result_artifact_id:'art-25',files:[{role:'image',path:'image.png'}]}})
+  });
+  hWithDetach.context.delay=()=>Promise.resolve();
+  const res25=await hWithDetach.run('awaitImageJobResult({model:"google/nano-banana-3"},()=>{},null,{detached:false,detach(){this.detached=true;}})');
+  assert.equal(res25.result_artifact_id,'art-25');
+  assert.equal(detachPolls,26);
+
+  // P2-6: video_job refreshMedia aligns with ArtifactOnlyVideoMediaResolver (offers image/input_image/start_frame/layer_1, excludes viewport/video)
+  const hVid=harness({
+   list_artifacts:async()=>({success:true,data:{artifacts:[
+    {artifact_id:'img-layered',kind:'generated_image',files:[{role:'image',mime_type:'image/png'},{role:'layer_1',mime_type:'image/png'}]},
+    {artifact_id:'img-legacy',kind:'imported_image',files:[{role:'input_image',mime_type:'image/png'}]},
+    {artifact_id:'cap-vp',kind:'captured_viewport',files:[{role:'viewport',mime_type:'image/png'}]},
+    {artifact_id:'vid-1',kind:'generated_video',files:[{role:'video',mime_type:'video/mp4'},{role:'start_frame',mime_type:'image/png'}]}
+   ]}})
+  });
+  const vidForm=hVid.mount(descriptor({
+   model_id:'synthetic/video',operation_id:'image_to_video',operations:['image_to_video'],
+   submission_contract:'video_job',request_fields:[],options:[],
+   media:[{role:'start_frame',min_count:1,max_count:1,ordered:false}]
+  }));
+  await vidForm.refreshMedia();
+  const slot=descendants(hVid.get('form')).find(x=>x.dataset.mediaRole==='start_frame');
+  const offeredRoles=slot.options.filter(o=>o.value).map(o=>JSON.parse(o.value).artifact_role);
+  assert.ok(offeredRoles.includes('image'));
+  assert.ok(offeredRoles.includes('input_image'));
+  assert.ok(offeredRoles.includes('start_frame'));
+  assert.ok(offeredRoles.includes('layer_1'));
+  assert.ok(!offeredRoles.includes('viewport'));
+  assert.ok(!offeredRoles.includes('video'));
+ });
+
+ test('detach settles immediately over held status, retries retryable result reads, Send to 3D preserves role, and video caps at 8 MB',async()=>{
+  // P2-3: Detach settles immediately while image_job_status is suspended and ignores late completion
+  let releaseStatus;
+  let resultCalls=0;
+  const hDetach=harness({
+   image_generate_start:async()=>({success:true,data:{job_id:'j-detach-now'}}),
+   image_job_status:()=>new Promise(r=>{releaseStatus=r;}),
+   image_job_result:async()=>{resultCalls++;return {success:true,data:{result_artifact_id:'art-late',files:[{role:'image'}]}}; }
+  });
+  hDetach.context.ctrl={detached:false,detach(){this.detached=true;}};
+  const detachPromise=hDetach.run('awaitImageJobResult({model:"google/nano-banana-3"},()=>{},null,ctrl)');
+  await new Promise(r=>setTimeout(r,10));
+  hDetach.context.ctrl.detach();
+  const detachedOut=await Promise.race([detachPromise,new Promise((_,rej)=>setTimeout(()=>rej(new Error('Detach did not settle immediately')),100))]);
+  assert.deepEqual(plain(detachedOut),{detached:true,job_id:'j-detach-now'});
+  releaseStatus({success:true,data:{job_id:'j-detach-now',state:'complete'}});
+  await new Promise(r=>setTimeout(r,15));
+  assert.equal(resultCalls,0);
+
+  // P2-4: Retryable image_job_result error retries without re-starting generation
+  let startCalls=0, resAttempts=0;
+  const hResRetry=harness({
+   image_generate_start:async()=>{startCalls++;return {success:true,data:{job_id:'j-res-retry'}};},
+   image_job_status:async()=>({success:true,data:{job_id:'j-res-retry',state:'complete'}}),
+   image_job_result:async()=>{
+    resAttempts++;
+    if(resAttempts<=2)throw Object.assign(new Error('Marker pending'),{code:'dependency_unavailable',retryable:true});
+    return {success:true,data:{result_artifact_id:'art-repaired',files:[{role:'image',path:'image.png'}]}};
+   }
+  });
+  hResRetry.context.delay=()=>Promise.resolve();
+  const resOut=await hResRetry.run('awaitImageJobResult({model:"google/nano-banana-3"},()=>{})');
+  assert.equal(startCalls,1);
+  assert.equal(resAttempts,3);
+  assert.equal(resOut.result_artifact_id,'art-repaired');
+
+  // P2-5: Gallery Send to 3D preserves modalDisplayRole (e.g. layer_1) instead of hardcoding "image"
+  const hReconstruct=harness();
+  hReconstruct.context.document.querySelector=()=>hReconstruct.get('reconstruct-form-panel');
+  hReconstruct.run(`
+   Object.assign(el,{modal:document.getElementById("artifact-modal"),modalClose:document.getElementById("modal-close-btn"),modalApproveBtn:document.getElementById("modal-approve-btn"),modalReconstructBtn:document.getElementById("modal-reconstruct-btn"),modalRevealBtn:document.getElementById("modal-reveal-btn"),modalDeleteBtn:document.getElementById("modal-delete-btn"),modalPreviewWrap:document.getElementById("modal-preview-wrap"),modalLayerSwitcher:document.getElementById("modal-layer-switcher"),modalMeta:document.getElementById("modal-meta"),providerCredentials:null});
+   modalArtifact={artifact_id:"art-layers-3d",kind:"generated_image",files:[{role:"image"},{role:"layer_1"}],metadata:{prompt:"villa"}};
+   modalDisplayRole="layer_1";
+   const origPreset=Reconstruct.presetSource;
+   Reconstruct.presetSource=(a,r)=>{capturedRole=r;origPreset(a,r);};
+  `);
+  hReconstruct.context.switchView=()=>{};
+  hReconstruct.run('Reconstruct.cacheEls();el.modalReconstructBtn.addEventListener("click",()=>{const a=modalArtifact;const r=modalDisplayRole||"image";Reconstruct.presetSource(a,r);});');
+  await hReconstruct.get('modal-reconstruct-btn').fire('click');
+  assert.equal(hReconstruct.context.capturedRole,'layer_1');
+  assert.match(hReconstruct.get('reconstruct-source-thumb').src,/\/blob\/art-layers-3d\/layer_1\?/);
+
+  // P2-6 (Round 4): Configured video form applies 8,000,000-byte runtime cap & min(slot.max_bytes, 8,000,000)
+  const hVidCap=harness({
+   list_artifacts:async()=>({success:true,data:{artifacts:[
+    {artifact_id:'art-big',kind:'generated_image',files:[
+     {role:'layer_1',mime_type:'image/png',size_bytes:10*1024*1024},
+     {role:'layer_2',mime_type:'image/png',size_bytes:5*1024*1024},
+     {role:'layer_3',mime_type:'image/png',size_bytes:1*1024*1024}
+    ]}
+   ]}})
+  });
+  const capForm=hVidCap.mount(descriptor({
+   model_id:'synthetic/video',operation_id:'first_last_frame_to_video',operations:['first_last_frame_to_video'],
+   submission_contract:'video_job',request_fields:[],options:[],
+   media:[
+    {role:'start_frame',min_count:1,max_count:1,ordered:false},
+    {role:'end_frame',min_count:0,max_count:1,ordered:false,max_bytes:2000000}
+   ]
+  }));
+  await capForm.refreshMedia();
+  const startOpts=descendants(hVidCap.get('form')).find(x=>x.dataset.mediaRole==='start_frame').options.filter(o=>o.value).map(o=>JSON.parse(o.value).artifact_role);
+  const endOpts=descendants(hVidCap.get('form')).find(x=>x.dataset.mediaRole==='end_frame').options.filter(o=>o.value).map(o=>JSON.parse(o.value).artifact_role);
+  assert.deepEqual(startOpts,['layer_2','layer_3']);
+  assert.deepEqual(endOpts,['layer_3']);
+ });
 }

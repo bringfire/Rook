@@ -54,12 +54,13 @@ namespace Rook.Services.Vision.Image.Jobs
                 if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
                     Directory.CreateDirectory(dir);
 
+                using var crossProcessLock = AcquireCrossProcessLock(_filePath, ct);
                 ct.ThrowIfCancellationRequested();
                 using var stream = new FileStream(
                     _filePath,
                     FileMode.Append,
                     FileAccess.Write,
-                    FileShare.Read);
+                    FileShare.ReadWrite);
                 using var writer = new StreamWriter(stream, new UTF8Encoding(false));
                 writer.WriteLine(line);
                 writer.Flush();
@@ -83,7 +84,17 @@ namespace Rook.Services.Vision.Image.Jobs
             try
             {
                 ct.ThrowIfCancellationRequested();
-                lines = File.ReadAllLines(_filePath, Encoding.UTF8);
+                using var crossProcessLock = AcquireCrossProcessLock(_filePath, ct);
+                if (!File.Exists(_filePath))
+                    return new ImageJobLedgerReadResult(
+                        Array.Empty<ImageJobLedgerRecord>(),
+                        Array.Empty<ImageJobLedgerReadError>());
+                using var readStream = new FileStream(
+                    _filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                using var reader = new StreamReader(readStream, Encoding.UTF8);
+                var readLines = new List<string>();
+                while (reader.ReadLine() is { } line) readLines.Add(line);
+                lines = readLines.ToArray();
             }
             finally { _lock.Release(); }
 
@@ -106,6 +117,26 @@ namespace Rook.Services.Vision.Image.Jobs
             }
 
             return new ImageJobLedgerReadResult(byJobId.Values.ToArray(), errors);
+        }
+
+        private static FileStream AcquireCrossProcessLock(string ledgerPath, CancellationToken ct)
+        {
+            var lockPath = ledgerPath + ".lock";
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+            var delayMs = 2;
+            while (true)
+            {
+                ct.ThrowIfCancellationRequested();
+                try
+                {
+                    return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                }
+                catch (IOException) when (DateTime.UtcNow < deadline)
+                {
+                    Thread.Sleep(delayMs);
+                    delayMs = Math.Min(50, delayMs * 2);
+                }
+            }
         }
 
         private static ImageJobLedgerRecord SanitizeRecord(ImageJobLedgerRecord record)

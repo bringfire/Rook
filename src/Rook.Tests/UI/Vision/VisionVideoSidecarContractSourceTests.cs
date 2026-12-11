@@ -92,7 +92,7 @@ namespace Rook.Tests.UI.Vision
 
             Assert.Contains("const posterRole = isVideo", js);
             Assert.Contains("f.role === \"poster\"", js);
-            Assert.Contains("<img src=\"${posterUrl}\" alt=\"Video poster\">", js);
+            Assert.Contains("<img src=\"${posterUrl}\" loading=\"lazy\" decoding=\"async\" alt=\"Video poster\">", js);
             Assert.Contains("el.modalVideo.src = src;", js);
             Assert.Contains("modalDisplayRole = pickDisplayRole(modalArtifact);", js);
         }

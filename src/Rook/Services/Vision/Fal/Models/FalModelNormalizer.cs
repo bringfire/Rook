@@ -117,6 +117,7 @@ namespace Rook.Services.Vision.Fal.Models
                     if (text.Any(char.IsControl)) return "Expected plain text without control characters.";
                     if (field.Type == "enum" && !field.Values.Contains(text, StringComparer.Ordinal)) return "Value is not a declared enum choice.";
                     if (field.Type == "string" && (text.Length < (field.MinLength ?? 0) || text.Length > field.MaxLength)) return "Value violates the declared string length bounds.";
+                    if (field.Type == "string" && field.MinLength >= 1 && string.IsNullOrWhiteSpace(text)) return "Value cannot be whitespace when a non-empty string is required.";
                     break;
                 default: return "Unsupported compiled scalar type.";
             }

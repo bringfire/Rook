@@ -220,7 +220,8 @@ namespace Rook
                     SharedArtifactStore,
                     ledger,
                     sidecarBackfill,
-                    _vertexAccessTokenSource, VisionCatalog.Catalog, _configuredExecutor.Value, _falAdapters, _configuredRecovery.Value, VisionCatalog.Diagnostics),
+                    _vertexAccessTokenSource, VisionCatalog.Catalog, _configuredExecutor.Value, _falAdapters, _configuredRecovery.Value, VisionCatalog.Diagnostics,
+                    imageArtifactIsVisible: artifact => _imageJobs.Value.Manager is Services.Vision.Image.Jobs.ImageJobManager concrete ? concrete.IsArtifactVisible(artifact) : true),
                 LazyThreadSafetyMode.ExecutionAndPublication);
             _backfillScheduler = backfillScheduler
                 ?? new ThreadPoolVideoSidecarBackfillTaskScheduler();

@@ -15,13 +15,16 @@ namespace Rook.Services.Vision.Video
         private readonly ArtifactStore _store;
         private readonly VideoPreparationResources _resources;
         private readonly Func<Artifact, bool>? _videoArtifactIsVisible;
+        private readonly Func<Artifact, bool>? _imageArtifactIsVisible;
         private readonly Func<string, Stream> _openSource;
         public ArtifactOnlyVideoMediaResolver(ArtifactStore store) : this(store, VideoPreparationResources.Shared) { }
         internal ArtifactOnlyVideoMediaResolver(ArtifactStore store, VideoPreparationResources resources,
-            Func<Artifact, bool>? videoArtifactIsVisible = null, Func<string, Stream>? openSource = null)
+            Func<Artifact, bool>? videoArtifactIsVisible = null, Func<string, Stream>? openSource = null,
+            Func<Artifact, bool>? imageArtifactIsVisible = null)
         {
             _store = store ?? throw new ArgumentNullException(nameof(store)); _resources = resources;
             _videoArtifactIsVisible = videoArtifactIsVisible;
+            _imageArtifactIsVisible = imageArtifactIsVisible;
             _openSource = openSource ?? (path => new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
                 bufferSize: 1, FileOptions.Asynchronous | FileOptions.SequentialScan));
         }
@@ -73,10 +76,16 @@ namespace Rook.Services.Vision.Video
                         return new(null, Invalid("Path-kind MediaRef is not supported in V1b. Path validation is V2's adapter-boundary responsibility; use Artifact-kind image references.", field));
                     if (reference.ArtifactId is not { } id || id == Guid.Empty)
                         return new(null, Invalid("An image artifact reference is required.", field));
-                    if (reference.Role is not ("image" or "start_frame" or "end_frame"))
-                        return new(null, Invalid("Use an image sidecar role: image, start_frame, or end_frame.", field));
+                    if (!IsAllowedImageRole(reference.Role))
+                        return new(null, Invalid("Use an image sidecar role: image, input_image, start_frame, end_frame, or layer_<n>.", field));
                     var artifact = _store.Get(id);
-                    if (artifact == null || VideoPublicationService.IsAffectedArtifact(artifact) && _videoArtifactIsVisible?.Invoke(artifact) != true)
+                    bool visible = artifact != null
+                        && !_store.HasDeletingMarker(id)
+                        && _store.HasAllBlobFiles(artifact)
+                        && (VideoPublicationService.IsAffectedArtifact(artifact)
+                            ? _videoArtifactIsVisible?.Invoke(artifact) == true
+                            : (_imageArtifactIsVisible == null || _imageArtifactIsVisible(artifact)));
+                    if (!visible)
                         return new(null, Invalid("Video source is unavailable. Choose an image from a durably completed job.", field));
                     var path = _store.GetBlobAbsolutePath(id, reference.Role);
                     var mime = MimeTypeFromExtension(path);
@@ -99,6 +108,12 @@ namespace Rook.Services.Vision.Video
             { return new(null, Invalid("Video source could not be resolved. Choose an existing image artifact.", field)); }
             finally { if (!transferred) foreach (var source in sources.Values) source.Buffer.Dispose(); }
         }
+        private static bool IsAllowedImageRole(string? role) =>
+            role is "image" or "input_image" or "start_frame" or "end_frame"
+            || (role != null
+                && role.StartsWith("layer_", StringComparison.Ordinal)
+                && role.Length > 6
+                && role.Skip(6).All(char.IsDigit));
         private static GenerationError Invalid(string message, string field) => new(GenerationErrorCode.InvalidRequest, message, false, field);
         private static string MimeTypeFromExtension(string path) => Path.GetExtension(path).ToLowerInvariant() switch
         {

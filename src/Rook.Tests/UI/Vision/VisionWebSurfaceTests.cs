@@ -1697,5 +1697,167 @@ namespace Rook.Tests.UI.Vision
             Assert.Contains("Reconstruction op 'submit_job' timed out", message, StringComparison.Ordinal);
             Assert.DoesNotContain("Vision op", message);
         }
+
+        [Fact]
+        public void ResolveVirtualResource_LayerBlobAndThumbnailDownscaling_WorkWithVisibilityGating()
+        {
+            byte[] largePng;
+            using (var bmp = new System.Drawing.Bitmap(1024, 512))
+            using (var ms = new MemoryStream())
+            {
+                bmp.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
+                largePng = ms.ToArray();
+            }
+
+            var jobId = Guid.NewGuid();
+            var artifact = _store.Create(
+                kind: "generated_image",
+                blobs: new[]
+                {
+                    new BlobInput("image", largePng, "png"),
+                    new BlobInput("layer_1", largePng, "png"),
+                },
+                metadata: new Dictionary<string, JsonNode?>
+                {
+                    ["image_job_id"] = JsonValue.Create(jobId.ToString("D")),
+                });
+
+            bool visible = true;
+            var surface = new VisionWebSurface(
+                new VisionHandler(),
+                null,
+                null,
+                null,
+                _store,
+                imageArtifactIsVisible: _ => visible);
+
+            // 1. Secondary layer role layer_1 streams 200 image/png
+            var layerRes = surface.ResolveVirtualResourceForTest(
+                new Uri($"https://app.rook.invalid/blob/{artifact.Id:D}/layer_1"))!;
+            Assert.Equal(200, layerRes.StatusCode);
+            Assert.Equal("image/png", layerRes.ContentType);
+            layerRes.Content!.Dispose();
+
+            // 2. ?thumb=512 is non-blocking on cold 1024x512 PNG (returns 503 Retry-After: 1), then background warms 512x256
+            var coldThumbRes = surface.ResolveVirtualResourceForTest(
+                new Uri($"https://app.rook.invalid/blob/{artifact.Id:D}/image?thumb=512"))!;
+            Assert.Equal(503, coldThumbRes.StatusCode);
+            coldThumbRes.Content?.Dispose();
+
+            var cachedThumbPath = Path.Combine(_artifactsRoot, "thumbs", $"{artifact.Id:D}_image_512.png");
+            for (int i = 0; i < 60 && !File.Exists(cachedThumbPath); i++)
+                System.Threading.Thread.Sleep(50);
+            Assert.True(File.Exists(cachedThumbPath));
+
+            var thumbRes = surface.ResolveVirtualResourceForTest(
+                new Uri($"https://app.rook.invalid/blob/{artifact.Id:D}/image?thumb=512"))!;
+            Assert.Equal(200, thumbRes.StatusCode);
+            using (var thumbStream = thumbRes.Content!)
+            using (var thumbImg = System.Drawing.Image.FromStream(thumbStream))
+            {
+                Assert.True(thumbImg.Width <= 512 && thumbImg.Height <= 512);
+                Assert.Equal(512, thumbImg.Width);
+                Assert.Equal(256, thumbImg.Height);
+            }
+
+            // 2b. Large .webp returns bounded SVG placeholder (never serves unbounded 8K WebP on ?thumb=512)
+            var largeWebp = new byte[600 * 1024];
+            Encoding.ASCII.GetBytes("RIFF").CopyTo(largeWebp, 0);
+            Encoding.ASCII.GetBytes("WEBPVP8 ").CopyTo(largeWebp, 8);
+            var webpArtifact = _store.Create("generated_image", new[] { new BlobInput("image", largeWebp, "webp") });
+            var webpThumbRes = surface.ResolveVirtualResourceForTest(
+                new Uri($"https://app.rook.invalid/blob/{webpArtifact.Id:D}/image?thumb=512"))!;
+            Assert.Equal(200, webpThumbRes.StatusCode);
+            Assert.Equal("image/svg+xml", webpThumbRes.ContentType);
+            webpThumbRes.Content?.Dispose();
+
+            // 3. Invisible via imageArtifactIsVisible returns 404
+            visible = false;
+            Assert.Equal(404, surface.ResolveVirtualResourceForTest(
+                new Uri($"https://app.rook.invalid/blob/{artifact.Id:D}/image"))!.StatusCode);
+            Assert.Equal(404, surface.ResolveVirtualResourceForTest(
+                new Uri($"https://app.rook.invalid/blob/{artifact.Id:D}/layer_1?thumb=512"))!.StatusCode);
+
+            // 4. Deleting artifact cleans up cached thumbs/{id}_*.png (P2-14)
+            visible = true;
+            Assert.True(_store.Delete(artifact.Id));
+            Assert.False(File.Exists(cachedThumbPath));
+
+            // 5. Missing secondary blob returns 404 even if delegate returns true
+            var broken = _store.Create("generated_image", new[] { new BlobInput("image", largePng, "png"), new BlobInput("layer_1", largePng, "png") });
+            File.Delete(_store.GetBlobAbsolutePath(broken.Id, "layer_1")!);
+            Assert.Equal(404, surface.ResolveVirtualResourceForTest(
+                new Uri($"https://app.rook.invalid/blob/{broken.Id:D}/image"))!.StatusCode);
+
+            // 6. Corrupt raster >512KiB records decode failure and serves SVG placeholder instead of looping 503 (P2-6)
+            var corruptPng = new byte[600 * 1024];
+            Array.Clear(corruptPng, 0, corruptPng.Length);
+            var corruptArt = _store.Create("generated_image", new[] { new BlobInput("image", corruptPng, "png") });
+            var corruptFirst = surface.ResolveVirtualResourceForTest(
+                new Uri($"https://app.rook.invalid/blob/{corruptArt.Id:D}/image?thumb=512"))!;
+            Assert.Equal(503, corruptFirst.StatusCode);
+            corruptFirst.Content?.Dispose();
+            int? settledStatus = null;
+            string? settledType = null;
+            for (int i = 0; i < 60; i++)
+            {
+                System.Threading.Thread.Sleep(40);
+                var candidate = surface.ResolveVirtualResourceForTest(
+                    new Uri($"https://app.rook.invalid/blob/{corruptArt.Id:D}/image?thumb=512"))!;
+                if (candidate.StatusCode != 503)
+                {
+                    settledStatus = candidate.StatusCode;
+                    settledType = candidate.ContentType;
+                    candidate.Content?.Dispose();
+                    break;
+                }
+                candidate.Content?.Dispose();
+            }
+            Assert.Equal(200, settledStatus);
+            Assert.Equal("image/svg+xml", settledType);
+
+            // 7. Transient FileShare.None lock does NOT poison FailedThumbnails; warms 200 image/png once unlocked (P2-5)
+            byte[] lockedLargePng;
+            using (var bmp = new System.Drawing.Bitmap(900, 900))
+            using (var ms = new MemoryStream())
+            {
+                var rng = new Random(42);
+                for (int y = 0; y < 900; y += 3)
+                    for (int x = 0; x < 900; x += 3)
+                        bmp.SetPixel(x, y, System.Drawing.Color.FromArgb(rng.Next(256), rng.Next(256), rng.Next(256)));
+                bmp.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
+                lockedLargePng = ms.ToArray();
+            }
+            var lockedArt = _store.Create("generated_image", new[] { new BlobInput("image", lockedLargePng, "png") });
+            var lockedBlobPath = _store.GetBlobAbsolutePath(lockedArt.Id, "image")!;
+            var lockedCachePath = Path.Combine(_artifactsRoot, "thumbs", $"{lockedArt.Id:D}_image_512.png");
+            using (var lockStream = new FileStream(lockedBlobPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                var firstLocked = surface.ResolveVirtualResourceForTest(
+                    new Uri($"https://app.rook.invalid/blob/{lockedArt.Id:D}/image?thumb=512"))!;
+                Assert.Equal(503, firstLocked.StatusCode);
+                firstLocked.Content?.Dispose();
+                System.Threading.Thread.Sleep(250);
+            }
+            var afterUnlockCold = surface.ResolveVirtualResourceForTest(
+                new Uri($"https://app.rook.invalid/blob/{lockedArt.Id:D}/image?thumb=512"))!;
+            if (afterUnlockCold.StatusCode == 503)
+            {
+                afterUnlockCold.Content?.Dispose();
+                for (int i = 0; i < 60 && !File.Exists(lockedCachePath); i++)
+                    System.Threading.Thread.Sleep(40);
+                var afterWarm = surface.ResolveVirtualResourceForTest(
+                    new Uri($"https://app.rook.invalid/blob/{lockedArt.Id:D}/image?thumb=512"))!;
+                Assert.Equal(200, afterWarm.StatusCode);
+                Assert.Equal("image/png", afterWarm.ContentType);
+                afterWarm.Content?.Dispose();
+            }
+            else
+            {
+                Assert.Equal(200, afterUnlockCold.StatusCode);
+                Assert.Equal("image/png", afterUnlockCold.ContentType);
+                afterUnlockCold.Content?.Dispose();
+            }
+        }
     }
 }

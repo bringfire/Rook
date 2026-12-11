@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
@@ -80,11 +81,14 @@ namespace Rook.Services.Vision.Fal
             { return new FailedSubmitOutcome(new GenerationError(GenerationErrorCode.DependencyUnavailable, "Configured fal preparation or admission failed before dispatch.", false)); }
         }
 
+        private static readonly TimeSpan StatusOrCancelTimeout = TimeSpan.FromSeconds(30);
+        private static readonly TimeSpan ResultTimeout = TimeSpan.FromMinutes(2);
+
         public async Task<ProviderStatusOutcome> GetStatusAsync(FalOperationBinding binding, ProviderJobHandle handle, CancellationToken ct)
         {
             var invalid = FalConfiguredLifecycle.Validate(binding, handle);
             if (invalid != null) return new FailedStatusOutcome(invalid);
-            var call = await CallAsync(handle.StatusUrl!, HttpMethod.Get, ct).ConfigureAwait(false);
+            var call = await CallAsync(handle.StatusUrl!, HttpMethod.Get, ct, callTimeout: StatusOrCancelTimeout).ConfigureAwait(false);
             if (call.Error != null) return new FailedStatusOutcome(call.Error);
             try
             {
@@ -104,7 +108,7 @@ namespace Rook.Services.Vision.Fal
         {
             var invalid = FalConfiguredLifecycle.Validate(binding, handle);
             if (invalid != null) return new FailedCancelOutcome(invalid);
-            var call = await CallAsync(handle.CancelUrl!, HttpMethod.Put, ct, includeFailure: true).ConfigureAwait(false);
+            var call = await CallAsync(handle.CancelUrl!, HttpMethod.Put, ct, includeFailure: true, callTimeout: StatusOrCancelTimeout).ConfigureAwait(false);
             if (call.Error != null) return new FailedCancelOutcome(call.Error);
             try
             {
@@ -127,7 +131,7 @@ namespace Rook.Services.Vision.Fal
         {
             var invalid = FalConfiguredLifecycle.Validate(binding, handle);
             if (invalid != null) return new FailedResultOutcome(invalid);
-            var call = await CallAsync(handle.ResponseUrl!, HttpMethod.Get, ct).ConfigureAwait(false);
+            var call = await CallAsync(handle.ResponseUrl!, HttpMethod.Get, ct, callTimeout: ResultTimeout).ConfigureAwait(false);
             return call.Error != null ? new FailedResultOutcome(call.Error) : MapResult(binding, call.Response!.Body);
         }
 
@@ -140,16 +144,17 @@ namespace Rook.Services.Vision.Fal
             }
             catch (JsonException) { return new FailedResultOutcome(InvalidResponse()); }
         }
-        private async Task<(FalHttpResponse? Response, GenerationError? Error)> CallAsync(Uri url, HttpMethod method, CancellationToken ct, bool includeFailure = false)
+        private async Task<(FalHttpResponse? Response, GenerationError? Error)> CallAsync(Uri url, HttpMethod method, CancellationToken ct, bool includeFailure = false, TimeSpan? callTimeout = null)
         {
             var key = _apiKeyProvider(); if (string.IsNullOrWhiteSpace(key)) return (null, MissingKey());
             try
             {
-                var response = await _client.SendAsync(key!, method, url, null, ct).ConfigureAwait(false);
+                var response = await _client.SendAsync(key!, method, url, null, callTimeout, ct).ConfigureAwait(false);
                 return response.IsSuccessStatusCode || includeFailure ? (response, null) : (null, SanitizedHttpError(response));
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-            catch (Exception ex) when (ex is OperationCanceledException || ex is HttpRequestException)
+            catch (InvalidDataException) { return (null, InvalidResponse()); }
+            catch (Exception ex) when (ex is OperationCanceledException || ex is HttpRequestException || ex is IOException)
             { return (null, new GenerationError(GenerationErrorCode.DependencyUnavailable, "Configured fal lifecycle request failed or timed out.", true)); }
         }
         private static JsonObject ParseObject(string json) => JsonNode.Parse(json) as JsonObject ?? throw new JsonException();

@@ -56,7 +56,8 @@ namespace Rook.Services.Vision.Video
             IVertexAccessTokenSource? vertexAccessTokenSource = null,
             FalCatalogSnapshot? catalog = null, FalConfiguredExecutor? configuredExecutor = null,
             FalAdapterRegistry? adapters = null, FalExecutionRecovery? configuredRecovery = null,
-            IReadOnlyList<FalCatalogDiagnostic>? catalogDiagnostics = null)
+            IReadOnlyList<FalCatalogDiagnostic>? catalogDiagnostics = null,
+            Func<Artifact, bool>? imageArtifactIsVisible = null)
         {
             if (generationSecrets is null)
                 throw new ArgumentNullException(nameof(generationSecrets));
@@ -70,7 +71,8 @@ namespace Rook.Services.Vision.Video
 
             VideoJobManager? manager = null;
             var mediaResolver = new ArtifactOnlyVideoMediaResolver(artifactStore, VideoPreparationResources.Shared,
-                artifact => manager?.IsArtifactVisible(artifact) == true);
+                artifact => manager?.IsArtifactVisible(artifact) == true,
+                imageArtifactIsVisible: imageArtifactIsVisible);
             var framing = new VideoFramingPreparationService(mediaResolver, new VideoFramingCache());
             var actualLedger = ledger ?? new JsonlVideoJobLedger();
             var estimator = new VideoCostEstimator();

@@ -19,6 +19,14 @@ namespace Rook.Tests.Services.Vision.Fal
         private readonly VideoPreparationResources _resources = new();
         private FalMediaSnapshot Capture(FalNormalizedRequest request, IReadOnlyDictionary<MediaRef, ResolvedMedia> media) => FalMediaSnapshot.Capture(request, media, _resources);
         internal static readonly byte[] Png = { 137, 80, 78, 71, 13, 10, 26, 10, 1 };
+        internal static readonly byte[] ValidPng =
+        {
+            137, 80, 78, 71, 13, 10, 26, 10,
+            0, 0, 0, 13, 73, 72, 68, 82,
+            0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 31, 21, 196, 137,
+            0, 0, 0, 10, 73, 68, 65, 84, 120, 156, 99, 0, 1, 0, 0, 5, 0, 1, 13, 10, 45, 180,
+            0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130
+        };
         [Fact]
         public async Task Encoded_bundle_is_rejected_before_any_CDN_upload()
         {

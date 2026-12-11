@@ -540,7 +540,7 @@ namespace Rook.Tests.Services.Vision.Fal
                         : CancelDisposition == "cancellation_requested" ? new HttpResponseMessage(HttpStatusCode.Accepted) { Content = new StringContent("{\"status\":\"CANCELLATION_REQUESTED\"}") }
                         : Response("{\"status\":\"OK\"}");
                 }
-                if (request.RequestUri!.Host == "fal.media") return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(new byte[] { 1, 2, 3, 4 }) { Headers = { ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(request.RequestUri.AbsolutePath.EndsWith(".png") ? "image/png" : "video/mp4") } } };
+                if (request.RequestUri!.Host == "fal.media") return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(request.RequestUri.AbsolutePath.EndsWith(".png") ? FalMediaPreparationTests.ValidPng : new byte[] { 1, 2, 3, 4 }) { Headers = { ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(request.RequestUri.AbsolutePath.EndsWith(".png") ? "image/png" : "video/mp4") } } };
                 if (Complete && request.RequestUri.AbsolutePath.EndsWith("/status")) return Response("{\"status\":\"COMPLETED\"}");
                 if (Complete)
                 {

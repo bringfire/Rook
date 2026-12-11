@@ -259,7 +259,7 @@ namespace Rook.Tests.Handlers
                     Posts++; Payload = JsonNode.Parse(await request.Content!.ReadAsStringAsync())!.AsObject();
                     return Json(Video ? "{\"request_id\":\"id\",\"status_url\":\"https://queue.fal.run/fal-ai/synthetic/requests/id/status\",\"response_url\":\"https://queue.fal.run/fal-ai/synthetic/requests/id\",\"cancel_url\":\"https://queue.fal.run/fal-ai/synthetic/requests/id/cancel\"}" : "{\"images\":[{\"url\":\"https://fal.media/image.png\",\"content_type\":\"image/png\"}]}");
                 }
-                if (request.RequestUri!.Host == "fal.media") return new(HttpStatusCode.OK) { Content = new ByteArrayContent(new byte[] { 1, 2, 3, 4 }) { Headers = { ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(Video ? "video/mp4" : "image/png") } } };
+                if (request.RequestUri!.Host == "fal.media") return new(HttpStatusCode.OK) { Content = new ByteArrayContent(Video ? new byte[] { 1, 2, 3, 4 } : Rook.Tests.Services.Vision.Fal.FalMediaPreparationTests.ValidPng) { Headers = { ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(Video ? "video/mp4" : "image/png") } } };
                 return Json(request.RequestUri.AbsolutePath.EndsWith("/status") ? "{\"status\":\"COMPLETED\"}" : "{\"video\":{\"url\":\"https://fal.media/video.mp4\"}}");
             }
             private static HttpResponseMessage Json(string text) => new(HttpStatusCode.OK) { Content = new StringContent(text) };

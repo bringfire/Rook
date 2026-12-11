@@ -1,0 +1,672 @@
+{
+  "schema_version": 1,
+  "definition_id": "google-nano-banana-3",
+  "revision": "2026-12-09",
+  "model_id": "google/nano-banana-3",
+  "display_name": "Nano Banana 3",
+  "provider": "fal",
+  "status": "experimental",
+  "operations": [
+    {
+      "operation_id": "text_to_image",
+      "endpoint_id": "google/nano-banana-3",
+      "lifecycle_root": "google/nano-banana-3",
+      "invocation": "queue",
+      "adapter": {
+        "id": "fal.image.declarative",
+        "version": 1
+      },
+      "fields": [
+        {
+          "key": "prompt",
+          "scope": "request",
+          "type": "string",
+          "required": true,
+          "min_length": 1,
+          "max_length": 8000,
+          "label": "Prompt",
+          "description": "Text prompt describing the image to generate.",
+          "ui": {
+            "group": "basic",
+            "order": 0
+          },
+          "payload": {
+            "pointer": "/prompt",
+            "conversion": "identity"
+          }
+        },
+        {
+          "key": "resolution",
+          "scope": "request",
+          "type": "enum",
+          "values": [
+            "1K",
+            "2K",
+            "4K",
+            "8K"
+          ],
+          "default": "1K",
+          "label": "Resolution",
+          "description": "Output resolution tier. 4K and 8K take longer and incur higher token cost.",
+          "ui": {
+            "group": "basic",
+            "order": 1
+          },
+          "payload": {
+            "pointer": "/resolution",
+            "conversion": "identity"
+          }
+        },
+        {
+          "key": "aspect_ratio",
+          "scope": "request",
+          "type": "enum",
+          "values": [
+            "auto",
+            "21:9",
+            "16:9",
+            "3:2",
+            "4:3",
+            "5:4",
+            "1:1",
+            "4:5",
+            "3:4",
+            "2:3",
+            "9:16",
+            "4:1",
+            "1:4",
+            "8:1",
+            "1:8"
+          ],
+          "default": "auto",
+          "label": "Aspect ratio",
+          "description": "Target aspect ratio or auto selection.",
+          "ui": {
+            "group": "basic",
+            "order": 2
+          },
+          "payload": {
+            "pointer": "/aspect_ratio",
+            "conversion": "identity"
+          }
+        },
+        {
+          "key": "seed",
+          "scope": "request",
+          "type": "integer",
+          "min": 0,
+          "max": 2147483647,
+          "label": "Seed",
+          "description": "Optional deterministic seed.",
+          "ui": {
+            "group": "advanced",
+            "order": 0
+          },
+          "payload": {
+            "pointer": "/seed",
+            "conversion": "identity"
+          }
+        },
+        {
+          "key": "thinking_level",
+          "scope": "options",
+          "type": "enum",
+          "values": [
+            "minimal",
+            "medium",
+            "high"
+          ],
+          "default": "medium",
+          "label": "Thinking level",
+          "description": "Reasoning budget before image synthesis.",
+          "ui": {
+            "group": "basic",
+            "order": 3
+          },
+          "payload": {
+            "pointer": "/thinking_level",
+            "conversion": "identity"
+          }
+        },
+        {
+          "key": "background",
+          "scope": "options",
+          "type": "enum",
+          "values": [
+            "auto",
+            "transparent",
+            "opaque"
+          ],
+          "default": "auto",
+          "label": "Background",
+          "description": "Background transparency mode. Transparent output requires PNG format.",
+          "ui": {
+            "group": "basic",
+            "order": 4
+          },
+          "payload": {
+            "pointer": "/background",
+            "conversion": "identity"
+          }
+        },
+        {
+          "key": "output_format",
+          "scope": "options",
+          "type": "enum",
+          "values": [
+            "png",
+            "jpeg",
+            "webp"
+          ],
+          "default": "png",
+          "label": "Format",
+          "description": "Encoded image file format.",
+          "ui": {
+            "group": "basic",
+            "order": 5
+          },
+          "payload": {
+            "pointer": "/output_format",
+            "conversion": "identity"
+          }
+        },
+        {
+          "key": "system_prompt",
+          "scope": "options",
+          "type": "string",
+          "required": false,
+          "default": "",
+          "max_length": 4000,
+          "label": "System prompt",
+          "description": "Optional system guidance.",
+          "ui": {
+            "group": "advanced",
+            "order": 1
+          },
+          "payload": {
+            "pointer": "/system_prompt",
+            "conversion": "identity"
+          }
+        },
+        {
+          "key": "safety_tolerance",
+          "scope": "options",
+          "type": "enum",
+          "values": [
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6"
+          ],
+          "default": "4",
+          "label": "Safety tolerance",
+          "description": "Moderation strictness from 1 (strictest) to 6 (least strict).",
+          "ui": {
+            "group": "advanced",
+            "order": 2
+          },
+          "payload": {
+            "pointer": "/safety_tolerance",
+            "conversion": "identity"
+          }
+        },
+        {
+          "key": "enable_web_search",
+          "scope": "options",
+          "type": "boolean",
+          "default": false,
+          "label": "Enable web search",
+          "description": "Allow web search grounding when generating imagery.",
+          "ui": {
+            "group": "advanced",
+            "order": 3
+          },
+          "payload": {
+            "pointer": "/enable_web_search",
+            "conversion": "identity"
+          }
+        },
+        {
+          "key": "enable_image_search",
+          "scope": "options",
+          "type": "boolean",
+          "default": false,
+          "label": "Enable image search",
+          "description": "Allow reference image lookup during generation.",
+          "ui": {
+            "group": "advanced",
+            "order": 4
+          },
+          "payload": {
+            "pointer": "/enable_image_search",
+            "conversion": "identity"
+          }
+        }
+      ],
+      "media": [],
+      "constraints": [
+        {
+          "kind": "allowed_values",
+          "field": "options.output_format",
+          "when": [
+            {
+              "field": "options.background",
+              "operator": "eq",
+              "value": "transparent"
+            }
+          ],
+          "values": [
+            "png"
+          ]
+        }
+      ],
+      "constants": [
+        {
+          "pointer": "/num_images",
+          "value": 1
+        },
+        {
+          "pointer": "/limit_generations",
+          "value": true
+        }
+      ],
+      "result": {
+        "role": "generated_image",
+        "mime_family": "image",
+        "collection_pointer": "/images",
+        "cardinality": 1,
+        "url_pointer": "/images/0/url",
+        "mime_pointer": "/images/0/content_type"
+      },
+      "pricing": {
+        "strategy": "estimated_per_output",
+        "unit": "output",
+        "revision": "2026-12-09",
+        "rates": [
+          {
+            "selectors": {
+              "request.resolution": "1K"
+            },
+            "min_rate_usd": 0.03,
+            "rate_usd": 0.12
+          },
+          {
+            "selectors": {
+              "request.resolution": "2K"
+            },
+            "min_rate_usd": 0.04,
+            "rate_usd": 0.18
+          },
+          {
+            "selectors": {
+              "request.resolution": "4K"
+            },
+            "min_rate_usd": 0.08,
+            "rate_usd": 0.30
+          },
+          {
+            "selectors": {
+              "request.resolution": "8K"
+            },
+            "min_rate_usd": 0.15,
+            "rate_usd": 0.60
+          }
+        ],
+        "rounding": "none",
+        "source": "https://fal.ai/models/google/nano-banana-3/llms.txt",
+        "reviewed_on": "2026-12-09"
+      },
+      "evidence": {
+        "url": "https://fal.ai/models/google/nano-banana-3/llms.txt",
+        "reviewed_on": "2026-12-09",
+        "qualification": "unverified"
+      }
+    },
+    {
+      "operation_id": "image_to_image",
+      "endpoint_id": "google/nano-banana-3/edit",
+      "lifecycle_root": "google/nano-banana-3",
+      "invocation": "queue",
+      "adapter": {
+        "id": "fal.image.declarative",
+        "version": 1
+      },
+      "fields": [
+        {
+          "key": "prompt",
+          "scope": "request",
+          "type": "string",
+          "required": true,
+          "min_length": 1,
+          "max_length": 8000,
+          "label": "Prompt",
+          "description": "Edit instruction describing how to transform the primary image.",
+          "ui": {
+            "group": "basic",
+            "order": 0
+          },
+          "payload": {
+            "pointer": "/prompt",
+            "conversion": "identity"
+          }
+        },
+        {
+          "key": "resolution",
+          "scope": "request",
+          "type": "enum",
+          "values": [
+            "1K",
+            "2K",
+            "4K",
+            "8K"
+          ],
+          "default": "1K",
+          "label": "Resolution",
+          "description": "Output resolution tier. 4K and 8K take longer and incur higher token cost.",
+          "ui": {
+            "group": "basic",
+            "order": 1
+          },
+          "payload": {
+            "pointer": "/resolution",
+            "conversion": "identity"
+          }
+        },
+        {
+          "key": "aspect_ratio",
+          "scope": "request",
+          "type": "enum",
+          "values": [
+            "auto",
+            "21:9",
+            "16:9",
+            "3:2",
+            "4:3",
+            "5:4",
+            "1:1",
+            "4:5",
+            "3:4",
+            "2:3",
+            "9:16",
+            "4:1",
+            "1:4",
+            "8:1",
+            "1:8"
+          ],
+          "default": "auto",
+          "label": "Aspect ratio",
+          "description": "Target aspect ratio or auto inference from source.",
+          "ui": {
+            "group": "basic",
+            "order": 2
+          },
+          "payload": {
+            "pointer": "/aspect_ratio",
+            "conversion": "identity"
+          }
+        },
+        {
+          "key": "seed",
+          "scope": "request",
+          "type": "integer",
+          "min": 0,
+          "max": 2147483647,
+          "label": "Seed",
+          "description": "Optional deterministic seed.",
+          "ui": {
+            "group": "advanced",
+            "order": 0
+          },
+          "payload": {
+            "pointer": "/seed",
+            "conversion": "identity"
+          }
+        },
+        {
+          "key": "thinking_level",
+          "scope": "options",
+          "type": "enum",
+          "values": [
+            "minimal",
+            "medium",
+            "high"
+          ],
+          "default": "medium",
+          "label": "Thinking level",
+          "description": "Reasoning budget before image synthesis.",
+          "ui": {
+            "group": "basic",
+            "order": 3
+          },
+          "payload": {
+            "pointer": "/thinking_level",
+            "conversion": "identity"
+          }
+        },
+        {
+          "key": "background",
+          "scope": "options",
+          "type": "enum",
+          "values": [
+            "auto",
+            "transparent",
+            "opaque"
+          ],
+          "default": "auto",
+          "label": "Background",
+          "description": "Background transparency mode. Transparent output requires PNG format.",
+          "ui": {
+            "group": "basic",
+            "order": 4
+          },
+          "payload": {
+            "pointer": "/background",
+            "conversion": "identity"
+          }
+        },
+        {
+          "key": "output_format",
+          "scope": "options",
+          "type": "enum",
+          "values": [
+            "png",
+            "jpeg",
+            "webp"
+          ],
+          "default": "png",
+          "label": "Format",
+          "description": "Encoded image file format.",
+          "ui": {
+            "group": "basic",
+            "order": 5
+          },
+          "payload": {
+            "pointer": "/output_format",
+            "conversion": "identity"
+          }
+        },
+        {
+          "key": "system_prompt",
+          "scope": "options",
+          "type": "string",
+          "required": false,
+          "default": "",
+          "max_length": 4000,
+          "label": "System prompt",
+          "description": "Optional system guidance.",
+          "ui": {
+            "group": "advanced",
+            "order": 1
+          },
+          "payload": {
+            "pointer": "/system_prompt",
+            "conversion": "identity"
+          }
+        },
+        {
+          "key": "safety_tolerance",
+          "scope": "options",
+          "type": "enum",
+          "values": [
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6"
+          ],
+          "default": "4",
+          "label": "Safety tolerance",
+          "description": "Moderation strictness from 1 (strictest) to 6 (least strict).",
+          "ui": {
+            "group": "advanced",
+            "order": 2
+          },
+          "payload": {
+            "pointer": "/safety_tolerance",
+            "conversion": "identity"
+          }
+        },
+        {
+          "key": "enable_web_search",
+          "scope": "options",
+          "type": "boolean",
+          "default": false,
+          "label": "Enable web search",
+          "description": "Allow web search grounding during generation.",
+          "ui": {
+            "group": "advanced",
+            "order": 3
+          },
+          "payload": {
+            "pointer": "/enable_web_search",
+            "conversion": "identity"
+          }
+        },
+        {
+          "key": "enable_image_search",
+          "scope": "options",
+          "type": "boolean",
+          "default": false,
+          "label": "Enable image search",
+          "description": "Allow reference image lookup during generation.",
+          "ui": {
+            "group": "advanced",
+            "order": 4
+          },
+          "payload": {
+            "pointer": "/enable_image_search",
+            "conversion": "identity"
+          }
+        }
+      ],
+      "media": [
+        {
+          "role": "primary_image",
+          "min_count": 1,
+          "max_count": 1,
+          "ordered": false,
+          "preparation": "validated_original",
+          "transport": "fal_upload",
+          "max_bytes": 31457280,
+          "payload": {
+            "pointer": "/image_urls",
+            "conversion": "ordered_array"
+          }
+        },
+        {
+          "role": "reference_image",
+          "min_count": 0,
+          "max_count": 13,
+          "ordered": true,
+          "preparation": "validated_original",
+          "transport": "fal_upload",
+          "max_bytes": 31457280,
+          "payload": {
+            "pointer": "/image_urls",
+            "conversion": "ordered_array"
+          }
+        }
+      ],
+      "constraints": [
+        {
+          "kind": "allowed_values",
+          "field": "options.output_format",
+          "when": [
+            {
+              "field": "options.background",
+              "operator": "eq",
+              "value": "transparent"
+            }
+          ],
+          "values": [
+            "png"
+          ]
+        }
+      ],
+      "constants": [
+        {
+          "pointer": "/num_images",
+          "value": 1
+        },
+        {
+          "pointer": "/limit_generations",
+          "value": true
+        }
+      ],
+      "result": {
+        "role": "generated_image",
+        "mime_family": "image",
+        "collection_pointer": "/images",
+        "cardinality": 1,
+        "url_pointer": "/images/0/url",
+        "mime_pointer": "/images/0/content_type"
+      },
+      "pricing": {
+        "strategy": "estimated_per_output",
+        "unit": "output",
+        "revision": "2026-12-09",
+        "rates": [
+          {
+            "selectors": {
+              "request.resolution": "1K"
+            },
+            "min_rate_usd": 0.03,
+            "rate_usd": 0.12
+          },
+          {
+            "selectors": {
+              "request.resolution": "2K"
+            },
+            "min_rate_usd": 0.04,
+            "rate_usd": 0.18
+          },
+          {
+            "selectors": {
+              "request.resolution": "4K"
+            },
+            "min_rate_usd": 0.08,
+            "rate_usd": 0.30
+          },
+          {
+            "selectors": {
+              "request.resolution": "8K"
+            },
+            "min_rate_usd": 0.15,
+            "rate_usd": 0.60
+          }
+        ],
+        "rounding": "none",
+        "source": "https://fal.ai/models/google/nano-banana-3/edit/llms.txt",
+        "reviewed_on": "2026-12-09"
+      },
+      "evidence": {
+        "url": "https://fal.ai/models/google/nano-banana-3/edit/llms.txt",
+        "reviewed_on": "2026-12-09",
+        "qualification": "unverified"
+      }
+    }
+  ]
+}

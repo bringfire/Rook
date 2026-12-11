@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using System.Threading;
 
 namespace Rook.Artifacts
 {
@@ -50,6 +51,8 @@ namespace Rook.Artifacts
     {
         private const int CurrentSchemaVersion = 1;
         private const string ManifestFileName = "manifest.json";
+        private const string DeletingMarkerFileName = ".deleting";
+        private const string JobTempMarker = ".job-";
         private const string TempDirSuffix = ".tmp";
         // Atomic-teardown marker (issue #241): Delete renames the artifact
         // dir to {uuid}.deleting.tmp BEFORE recursive removal. The ".tmp"
@@ -83,6 +86,7 @@ namespace Rook.Artifacts
         };
 
         private readonly string _root;
+        internal string Root => _root;
 
         public ArtifactStore() : this(null) { }
 
@@ -140,7 +144,8 @@ namespace Rook.Artifacts
             IReadOnlyList<BlobInput> blobs,
             IReadOnlyList<Guid>? parentIds = null,
             IReadOnlyDictionary<string, JsonNode?>? metadata = null,
-            IReadOnlyDictionary<string, JsonNode?>? flags = null)
+            IReadOnlyDictionary<string, JsonNode?>? flags = null,
+            Guid? ownerJobId = null)
         {
             ValidateKindArg(kind);
             ValidateBlobsArg(blobs);
@@ -152,7 +157,9 @@ namespace Rook.Artifacts
             var dayDir = Path.Combine(_root, dayKey);
             var idStr = id.ToString("D");
             var finalDir = Path.Combine(dayDir, idStr);
-            var tmpDir = finalDir + TempDirSuffix;
+            var tmpDir = ownerJobId is { } ownerId && ownerId != Guid.Empty
+                ? Path.Combine(dayDir, $"{idStr}{JobTempMarker}{ownerId:D}{TempDirSuffix}")
+                : finalDir + TempDirSuffix;
 
             var files = blobs
                 .Select(b => new ArtifactFile(b.Role, $"{b.Role}.{b.FileExtension}"))
@@ -205,7 +212,8 @@ namespace Rook.Artifacts
             IReadOnlyList<BlobFileInput> files,
             IReadOnlyList<Guid>? parentIds = null,
             IReadOnlyDictionary<string, JsonNode?>? metadata = null,
-            IReadOnlyDictionary<string, JsonNode?>? flags = null)
+            IReadOnlyDictionary<string, JsonNode?>? flags = null,
+            Guid? ownerJobId = null)
         {
             ValidateKindArg(kind);
             ValidateFileInputsArg(files);
@@ -217,7 +225,9 @@ namespace Rook.Artifacts
             var dayDir = Path.Combine(_root, dayKey);
             var idStr = id.ToString("D");
             var finalDir = Path.Combine(dayDir, idStr);
-            var tmpDir = finalDir + TempDirSuffix;
+            var tmpDir = ownerJobId is { } ownerId && ownerId != Guid.Empty
+                ? Path.Combine(dayDir, $"{idStr}{JobTempMarker}{ownerId:D}{TempDirSuffix}")
+                : finalDir + TempDirSuffix;
 
             var artifactFiles = files
                 .Select(f => new ArtifactFile(f.Role, $"{f.Role}.{f.FileExtension}"))
@@ -284,6 +294,134 @@ namespace Rook.Artifacts
             }
         }
 
+        internal bool HasDeletingMarker(Guid id)
+        {
+            var dirs = FindFinalizedDirs(id);
+            return dirs.Count == 1 && File.Exists(Path.Combine(dirs[0], DeletingMarkerFileName));
+        }
+
+        internal bool HasAllBlobFiles(Artifact artifact)
+        {
+            var dirs = FindFinalizedDirs(artifact.Id);
+            if (dirs.Count != 1) return false;
+            var dir = dirs[0];
+            if (File.Exists(Path.Combine(dir, DeletingMarkerFileName))) return false;
+            foreach (var f in artifact.Files)
+            {
+                var blobPath = Path.Combine(dir, f.Path);
+                if (!File.Exists(blobPath)) return false;
+            }
+            return artifact.Files.Count > 0;
+        }
+
+        private static bool TryParseJobOwnedTempDir(string dirName, out Guid ownerJobId)
+        {
+            ownerJobId = Guid.Empty;
+            if (!dirName.EndsWith(TempDirSuffix, StringComparison.Ordinal)) return false;
+            var body = dirName.Substring(0, dirName.Length - TempDirSuffix.Length);
+            int marker = body.IndexOf(JobTempMarker, StringComparison.Ordinal);
+            if (marker != 36) return false;
+            if (!Guid.TryParseExact(body.Substring(0, 36), "D", out _)) return false;
+            var ownerPart = body.Substring(marker + JobTempMarker.Length);
+            return Guid.TryParseExact(ownerPart, "D", out ownerJobId) && ownerJobId != Guid.Empty;
+        }
+
+        internal void SweepAbandonedArtifacts(
+            Func<Guid, IDisposable?> tryAcquireJobLease,
+            Action<Artifact> reconcileArtifact)
+        {
+            if (!Directory.Exists(_root)) return;
+            var survivingIds = new HashSet<Guid>();
+            foreach (var dayDir in Directory.EnumerateDirectories(_root))
+            {
+                var dayName = Path.GetFileName(dayDir);
+                if (string.Equals(dayName, "thumbs", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(dayName, "staging", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                foreach (var dir in Directory.EnumerateDirectories(dayDir, "*" + TempDirSuffix))
+                {
+                    try
+                    {
+                        var dirName = Path.GetFileName(dir);
+                        if (dirName.EndsWith(DeletingTempSuffix, StringComparison.Ordinal))
+                        {
+                            Directory.Delete(dir, recursive: true);
+                            continue;
+                        }
+                        if (TryParseJobOwnedTempDir(dirName, out var ownerJobId))
+                        {
+                            using var lease = tryAcquireJobLease(ownerJobId);
+                            if (lease != null)
+                                Directory.Delete(dir, recursive: true);
+                        }
+                    }
+                    catch { /* best-effort */ }
+                }
+
+                foreach (var dir in Directory.EnumerateDirectories(dayDir))
+                {
+                    var name = Path.GetFileName(dir);
+                    if (!Guid.TryParseExact(name, "D", out var id)) continue;
+                    try
+                    {
+                        if (File.Exists(Path.Combine(dir, DeletingMarkerFileName)))
+                        {
+                            Delete(id);
+                            continue;
+                        }
+                        Artifact? artifact = null;
+                        try { artifact = ReadArtifact(dir); } catch { }
+                        if (artifact != null)
+                            reconcileArtifact(artifact);
+                        if (Directory.Exists(dir))
+                            survivingIds.Add(id);
+                    }
+                    catch
+                    {
+                        if (Directory.Exists(dir))
+                            survivingIds.Add(id);
+                    }
+                }
+            }
+
+            var stagingRoot = Path.Combine(_root, "staging");
+            if (Directory.Exists(stagingRoot))
+            {
+                const string stagePrefix = "rook-vision-stage-";
+                foreach (var stageDir in Directory.EnumerateDirectories(stagingRoot, stagePrefix + "*"))
+                {
+                    try
+                    {
+                        var suffix = Path.GetFileName(stageDir).Substring(stagePrefix.Length);
+                        if (!Guid.TryParseExact(suffix, "D", out var jobId) || jobId == Guid.Empty) continue;
+                        using var lease = tryAcquireJobLease(jobId);
+                        if (lease != null)
+                            Directory.Delete(stageDir, recursive: true);
+                    }
+                    catch { /* best-effort */ }
+                }
+            }
+
+            var thumbsDir = Path.Combine(_root, "thumbs");
+            if (Directory.Exists(thumbsDir))
+            {
+                foreach (var file in Directory.EnumerateFiles(thumbsDir, "*.png"))
+                {
+                    try
+                    {
+                        var fileName = Path.GetFileName(file);
+                        int sep = fileName.IndexOf('_');
+                        if (sep <= 0) continue;
+                        if (!Guid.TryParseExact(fileName.Substring(0, sep), "D", out var id)) continue;
+                        if (!survivingIds.Contains(id))
+                            File.Delete(file);
+                    }
+                    catch { /* best-effort */ }
+                }
+            }
+        }
+
         public Artifact? Get(Guid id)
         {
             var dirs = FindFinalizedDirs(id);
@@ -312,9 +450,20 @@ namespace Rook.Artifacts
             return items;
         }
 
+        internal IReadOnlyList<(Artifact Artifact, string Directory)> ListWithDirectories()
+        {
+            return EnumerateWithDirectories(null)
+                .OrderByDescending(x => x.Artifact.CreatedAt)
+                .ThenBy(x => x.Artifact.Id)
+                .ToList();
+        }
+
         internal IEnumerable<Artifact> Enumerate() => Enumerate(null);
 
         private IEnumerable<Artifact> Enumerate(List<string>? warnings)
+            => EnumerateWithDirectories(warnings).Select(x => x.Artifact);
+
+        private IEnumerable<(Artifact Artifact, string Directory)> EnumerateWithDirectories(List<string>? warnings)
         {
             if (!Directory.Exists(_root)) yield break;
 
@@ -358,7 +507,7 @@ namespace Rook.Artifacts
                     }
 
                     if (artifact is not null)
-                        yield return artifact;
+                        yield return (artifact, artifactDir);
                 }
             }
         }
@@ -398,6 +547,7 @@ namespace Rook.Artifacts
             if (corrupt)
             {
                 QuarantineDir(dir, id);
+                DeleteThumbnailsQuietly(id);
                 return true;
             }
 
@@ -405,28 +555,42 @@ namespace Rook.Artifacts
             try
             {
                 Directory.Move(dir, deleting); // atomic commit point
+                DeleteThumbnailsQuietly(id);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                // Open child handles (e.g. WebView2 streaming a gallery
-                // thumbnail) deny the parent rename even when the handle
-                // carries FileShare.Delete. Fall back to per-file teardown
-                // with MANIFEST LAST: blob streams are FileShare.Delete so
-                // File.Delete succeeds (POSIX unlink) mid-stream, and the
-                // manifest-last ordering means an interruption leaves a
-                // still-valid artifact — never a manifest-less corrupt dir
-                // (issue #241's origin class). A blob locked without
-                // FileShare.Delete throws here BEFORE the manifest is
-                // touched, so failure remains zero-mutation for the
-                // single-blob case and never strands corruption.
                 var manifest = Path.Combine(dir, ManifestFileName);
-                foreach (var file in Directory.EnumerateFiles(dir))
+                var deletingMarker = Path.Combine(dir, DeletingMarkerFileName);
+                bool hadDeletingMarker = File.Exists(deletingMarker);
+                File.WriteAllText(deletingMarker, id.ToString("D"));
+                bool removedAnyContent = false;
+                try
                 {
-                    if (string.Equals(file, manifest, StringComparison.OrdinalIgnoreCase))
-                        continue;
-                    File.Delete(file);
+                    foreach (var file in Directory.EnumerateFiles(dir))
+                    {
+                        var fileName = Path.GetFileName(file);
+                        if (string.Equals(fileName, ManifestFileName, StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(fileName, DeletingMarkerFileName, StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        File.Delete(file);
+                        removedAnyContent = true;
+                    }
+                    if (File.Exists(manifest))
+                    {
+                        File.Delete(manifest);
+                        removedAnyContent = true;
+                    }
+                    if (File.Exists(deletingMarker)) File.Delete(deletingMarker);
+                    DeleteThumbnailsQuietly(id);
                 }
-                File.Delete(manifest);
+                catch
+                {
+                    if (!hadDeletingMarker && !removedAnyContent)
+                    {
+                        try { if (File.Exists(deletingMarker)) File.Delete(deletingMarker); } catch { }
+                    }
+                    throw;
+                }
                 try
                 {
                     Directory.Delete(dir, recursive: false);
@@ -454,6 +618,16 @@ namespace Rook.Artifacts
             {
             }
             return true;
+        }
+
+        private void DeleteThumbnailsQuietly(Guid id)
+        {
+            var thumbsDir = Path.Combine(_root, "thumbs");
+            if (!Directory.Exists(thumbsDir)) return;
+            foreach (var thumb in Directory.EnumerateFiles(thumbsDir, $"{id:D}_*.png"))
+            {
+                try { File.Delete(thumb); } catch { }
+            }
         }
 
         private void QuarantineDir(string dir, Guid id)
@@ -567,11 +741,29 @@ namespace Rook.Artifacts
             // requires the destination to exist — which it does, because
             // the directory is finalized. destinationBackupFileName is
             // null: we already have the .tmp-before-replace step for
-            // crash safety, no need for a second backup.
-            File.Replace(
-                sourceFileName: tmpManifestPath,
-                destinationFileName: manifestPath,
-                destinationBackupFileName: null);
+            // crash safety, no need for a second backup. Retry transient
+            // sharing violations from concurrent readers before failing.
+            const int maxAttempts = 6;
+            for (var attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    File.Replace(
+                        sourceFileName: tmpManifestPath,
+                        destinationFileName: manifestPath,
+                        destinationBackupFileName: null);
+                    break;
+                }
+                catch (Exception ex) when ((ex is IOException || ex is UnauthorizedAccessException) && attempt < maxAttempts)
+                {
+                    Thread.Sleep(5 * attempt);
+                }
+                catch
+                {
+                    try { if (File.Exists(tmpManifestPath)) File.Delete(tmpManifestPath); } catch { }
+                    throw;
+                }
+            }
 
             return updated;
         }
@@ -855,6 +1047,27 @@ namespace Rook.Artifacts
 
         // ─── internals: scanning & reading ──────────────────────────
 
+        internal string? TryFindFinalizedDir(Guid id)
+        {
+            var dirs = FindFinalizedDirs(id);
+            if (dirs.Count == 0) return null;
+            if (dirs.Count > 1) throw DuplicateUuid(id);
+            return dirs[0];
+        }
+
+        internal static string? TryResolveBlobPath(string artifactDir, ArtifactFile file)
+        {
+            var artifactDirCanonical = CanonicalDir(artifactDir);
+            var resolved = Path.GetFullPath(Path.Combine(artifactDirCanonical, file.Path));
+            if (!resolved.StartsWith(
+                    artifactDirCanonical + Path.DirectorySeparatorChar,
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+            return File.Exists(resolved) ? resolved : null;
+        }
+
         private List<string> FindFinalizedDirs(Guid id)
         {
             var result = new List<string>();
@@ -869,6 +1082,28 @@ namespace Rook.Artifacts
             }
 
             return result;
+        }
+
+        private static string ReadManifestTextWithRetry(string manifestPath)
+        {
+            const int maxAttempts = 6;
+            for (var attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    using var stream = new FileStream(
+                        manifestPath,
+                        FileMode.Open,
+                        FileAccess.Read,
+                        FileShare.ReadWrite | FileShare.Delete);
+                    using var reader = new StreamReader(stream, Encoding.UTF8);
+                    return reader.ReadToEnd();
+                }
+                catch (Exception ex) when ((ex is IOException || ex is UnauthorizedAccessException) && attempt < maxAttempts)
+                {
+                    Thread.Sleep(5 * attempt);
+                }
+            }
         }
 
         private Artifact ReadArtifact(string artifactDir)
@@ -887,7 +1122,7 @@ namespace Rook.Artifacts
                     $"Finalized artifact directory '{artifactDir}' is missing '{ManifestFileName}'.");
             }
 
-            var content = File.ReadAllText(manifestPath);
+            var content = ReadManifestTextWithRetry(manifestPath);
             var node = JsonNode.Parse(content);
 
             if (node is not JsonObject root)

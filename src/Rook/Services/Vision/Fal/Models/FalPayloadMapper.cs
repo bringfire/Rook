@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Rook.Services.Vision.Generation;
+using Rook.Services.Vision.Image;
 
 namespace Rook.Services.Vision.Fal.Models
 {
@@ -63,27 +64,117 @@ namespace Rook.Services.Vision.Fal.Models
             if (binding == null) throw new ArgumentNullException(nameof(binding));
             if (response == null) throw new ArgumentNullException(nameof(response));
             var result = binding.Result;
-            if (result.CollectionPointer != null && (!(Read(response, result.CollectionPointer) is JsonArray array) || array.Count != 1))
-                return Failed("The declared result collection must contain exactly one output.");
-            if (!(Read(response, result.UrlPointer) is JsonValue value) || value.GetValueKind() != JsonValueKind.String
-                || !Uri.TryCreate(value.GetValue<string>(), UriKind.Absolute, out var url)
-                || (url.Scheme != Uri.UriSchemeHttp && url.Scheme != Uri.UriSchemeHttps) || url.UserInfo.Length != 0)
-                return Failed("The result must contain an absolute HTTP(S) artifact URL without credentials.");
-            string? mime = null;
-            if (result.MimePointer != null && Read(response, result.MimePointer) is JsonNode mimeNode)
+            if (result.CollectionPointer == null)
             {
-                if (!(mimeNode is JsonValue mimeValue) || mimeValue.GetValueKind() != JsonValueKind.String) return Failed("Result MIME must be a string when present.");
-                mime = mimeValue.GetValue<string>();
-                if (!AllowedMime(result.MimeFamily, mime)) return Failed("Result MIME does not match the declared artifact family.");
+                if (!TryExtractUrl(Read(response, result.UrlPointer), out var url, out var urlError))
+                    return Failed(urlError!);
+                if (!TryReadMime(result.MimeFamily, result.MimePointer != null ? Read(response, result.MimePointer) : null, out var mime, out var mimeError))
+                    return Failed(mimeError!);
+                var role = result.MimeFamily == "image" ? ImageMediaRoles.Image : result.MimeFamily;
+                var artifact = new ResultArtifact(role, new RemoteArtifactBody(url!), mime, new Dictionary<string, JsonNode>());
+                return new SuccessResultOutcome(new ProviderResultEnvelope(new[] { artifact }, new Dictionary<string, JsonNode>()));
             }
-            var artifact = new ResultArtifact(result.MimeFamily, new RemoteArtifactBody(url), mime, new Dictionary<string, JsonNode>());
-            return new SuccessResultOutcome(new ProviderResultEnvelope(new[] { artifact }, new Dictionary<string, JsonNode>()));
+
+            if (!(Read(response, result.CollectionPointer) is JsonArray array)
+                || array.Count < result.MinCardinality
+                || array.Count > result.MaxCardinality)
+            {
+                string expected = result.MinCardinality == result.MaxCardinality
+                    ? result.MinCardinality.ToString()
+                    : $"{result.MinCardinality} to {result.MaxCardinality}";
+                return Failed($"The declared result collection must contain {expected} output(s).");
+            }
+
+            string itemPrefix = result.CollectionPointer + "/0";
+            string urlSubpath = result.UrlPointer.Length > itemPrefix.Length
+                ? result.UrlPointer.Substring(itemPrefix.Length)
+                : string.Empty;
+            bool itemRelativeMime = result.MimePointer != null
+                && (string.Equals(result.MimePointer, itemPrefix, StringComparison.Ordinal)
+                    || result.MimePointer.StartsWith(itemPrefix + "/", StringComparison.Ordinal));
+            string? mimeSubpath = itemRelativeMime
+                ? (result.MimePointer!.Length > itemPrefix.Length ? result.MimePointer.Substring(itemPrefix.Length) : string.Empty)
+                : null;
+            JsonNode? rootMimeNode = !itemRelativeMime && result.MimePointer != null ? Read(response, result.MimePointer) : null;
+
+            var artifacts = new List<ResultArtifact>(array.Count);
+            for (int i = 0; i < array.Count; i++)
+            {
+                JsonNode? item = array[i];
+                if (item == null) return Failed("Result collection element cannot be null.");
+                JsonNode? urlNode = urlSubpath.Length == 0 ? item : Read(item, urlSubpath);
+                if (!TryExtractUrl(urlNode, out var itemUrl, out var urlError))
+                    return Failed(urlError!);
+
+                JsonNode? mimeNode = itemRelativeMime
+                    ? (mimeSubpath!.Length == 0 ? item : Read(item, mimeSubpath))
+                    : rootMimeNode;
+                if (!TryReadMime(result.MimeFamily, mimeNode, out var itemMime, out var mimeError))
+                    return Failed(mimeError!);
+
+                string role = i == 0
+                    ? (result.MimeFamily == "image" ? ImageMediaRoles.Image : result.MimeFamily)
+                    : $"layer_{i}";
+                artifacts.Add(new ResultArtifact(role, new RemoteArtifactBody(itemUrl!), itemMime, new Dictionary<string, JsonNode>()));
+            }
+
+            return new SuccessResultOutcome(new ProviderResultEnvelope(artifacts, new Dictionary<string, JsonNode>()));
+        }
+
+        private static bool TryExtractUrl(JsonNode? node, out Uri? url, out string? error)
+        {
+            url = null;
+            if (!(node is JsonValue value) || value.GetValueKind() != JsonValueKind.String
+                || !Uri.TryCreate(value.GetValue<string>(), UriKind.Absolute, out var parsed)
+                || !IsAllowedFalResultUrl(parsed))
+            {
+                error = "The result must contain an allowed HTTPS fal artifact URL without credentials.";
+                return false;
+            }
+            url = parsed;
+            error = null;
+            return true;
+        }
+
+        internal static bool IsAllowedFalResultUrl(Uri url)
+        {
+            if (url == null || !url.IsAbsoluteUri) return false;
+            if (!string.Equals(url.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) return false;
+            if (!url.IsDefaultPort || url.UserInfo.Length != 0 || url.IsLoopback) return false;
+            if (System.Net.IPAddress.TryParse(url.Host, out _)) return false;
+            if (string.Equals(url.Host, "fal.media", StringComparison.OrdinalIgnoreCase)
+                || url.Host.EndsWith(".fal.media", StringComparison.OrdinalIgnoreCase))
+                return true;
+            return string.Equals(url.Host, "storage.googleapis.com", StringComparison.OrdinalIgnoreCase)
+                && url.AbsolutePath.StartsWith("/falserverless/", StringComparison.Ordinal);
+        }
+
+        private static bool TryReadMime(string family, JsonNode? mimeNode, out string? mime, out string? error)
+        {
+            mime = null;
+            error = null;
+            if (mimeNode == null) return true;
+            if (!(mimeNode is JsonValue mimeValue) || mimeValue.GetValueKind() != JsonValueKind.String)
+            {
+                error = "Result MIME must be a string when present.";
+                return false;
+            }
+            var raw = mimeValue.GetValue<string>();
+            var normalized = raw.Split(';')[0].Trim().ToLowerInvariant();
+            if (normalized.Length == 0) return true;
+            if (!AllowedMime(family, normalized))
+            {
+                error = "Result MIME does not match the declared artifact family.";
+                return false;
+            }
+            mime = normalized;
+            return true;
         }
 
         private static bool AllowedMime(string family, string mime)
         {
             string normalized = mime.Split(';')[0].Trim().ToLowerInvariant();
-            return family == "image" ? new[] { "image/png", "image/jpeg", "image/webp", "image/gif", "image/avif" }.Contains(normalized)
+            return family == "image" ? new[] { "image/png", "image/jpeg", "image/webp", "image/gif" }.Contains(normalized)
                 : new[] { "video/mp4", "video/webm", "video/quicktime" }.Contains(normalized);
         }
         private static ProviderResultOutcome Failed(string message)
