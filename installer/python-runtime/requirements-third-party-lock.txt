@@ -5,7 +5,7 @@
 # Change versions/hashes only through reviewed dependency maintenance and audits.
 # Scoped firm-sign-in exception: MSAL 1.39.0; existing transitive pins retained.
 # Deliberate audit remediation: PyJWT 2.15.0; reviewed hashes.
-# Audit remediation: aiohttp 3.14.4, certifi 2026.10.19, filelock 4.2.4,
+# Audit remediation: aiohttp 3.14.4, certifi 2026.10.19, filelock 4.3.0,
 # Pillow 13.0.0, pip 26.2.2 and setuptools 84.1.0; official PyPI wheel hashes.
 # Audit remediation: LiteLLM 1.100.4 and pyasn1 0.6.5; official PyPI wheel hashes.
 # LiteLLM 1.100.4 requires boto3, which adds boto3 1.44.8, botocore 1.44.8,
@@ -40,7 +40,7 @@ dspy==3.3.1 --hash=sha256:250049f565f52c014609ce2d3ca0de17a6c9449ac961492d61a009
 duckdb==1.4.3 --hash=sha256:813f189039b46877b5517f1909c7b94a8fe01b4bde2640ab217537ea0fe9b59b
 fastapi==0.141.1 --hash=sha256:bfb91aa2d334c61cb35ba9a116fc123b3d3df31640b801cf57a7a78ec3f603b3
 fastuuid==0.14.0 --hash=sha256:e150eab56c95dc9e3fefc234a0eedb342fac433dacc273cd4d150a5b0871e1fa
-filelock==4.2.4 --hash=sha256:301241438c57936ef93f4243a94f2559022268bfcf9b375a9a72eb0f8db8358e
+filelock==4.3.0 --hash=sha256:f933f39f7e01249a4a49b9abab30edc6d4b874624c3de5dd0b0d137aa8adb979
 fonttools==4.65.0 --hash=sha256:9f201796c8e24e657be77c16fa664e798a46122144217f90838982937a964f0a
 frozenlist==1.8.0 --hash=sha256:ac913f8403b36a2c8610bbfd25b8013488533e71e62b4b4adce9c86c8cea905b
 fsspec==2026.7.0 --hash=sha256:b57ddbafedfaef7018c1ecab32aa200a9d7ca26b77965f64e48b70061249d279
