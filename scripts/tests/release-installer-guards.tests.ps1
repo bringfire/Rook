@@ -1,4 +1,4 @@
-﻿param(
+param(
     [switch]$SkipBuiltPayloadCheck,
     [ValidateSet('1', '2')]
     [string]$PrimeRuntimeSchemaVersion = '2'
@@ -30,6 +30,9 @@ $CompanionNet48Rhp = Join-Path $RepoRoot 'src\Rook\bin\Release\net48\Rook.rhp'
 $CompanionNet48RookBimDll = Join-Path $RepoRoot 'src\Rook\bin\Release\net48\RookBim.dll'
 $CompanionNet48WebView2Core = Join-Path $RepoRoot 'src\Rook\bin\Release\net48\Microsoft.Web.WebView2.Core.dll'
 $CompanionNet48WebView2Loader = Join-Path $RepoRoot 'src\Rook\bin\Release\net48\runtimes\win-x64\native\WebView2Loader.dll'
+$Gh2OutputDir = Join-Path $RepoRoot 'src\Rook.Gh2\bin\Release\net8.0-windows'
+$GhMediaOutputDir = Join-Path $RepoRoot 'src\Rook.GhMedia\bin\Release\net8.0-windows'
+$Gh2KnowledgeManifest = Join-Path $RepoRoot 'knowledge\gh2\manifest.json'
 $FfmpegValidationScript = Join-Path $RepoRoot 'scripts\validate-ffmpeg-bundle.ps1'
 $FfmpegBuildScript = Join-Path $RepoRoot 'scripts\ffmpeg\build-rook-ffmpeg.ps1'
 $FfmpegConfigureRecipe = Join-Path $RepoRoot 'scripts\ffmpeg\rook-ffmpeg-configure.txt'
@@ -115,8 +118,40 @@ function Test-InstallerPackagesMultiRuntimeCompanionPayloads {
     Assert-Contains -Text $content -Expected '{#CompanionNet48Dir}\*.dll' -Message 'Installer must package net48 companion dependency DLLs.'
     Assert-Contains -Text $content -Expected '{#CompanionNet48Dir}\runtimes\*' -Message 'Installer must package net48 companion runtime assets.'
     Assert-Contains -Text $content -Expected 'Source: "{#CompanionGh2Dir}\Rook.Gh2.dll"' -Message 'Installer must package Rook.Gh2.dll for Rhino 9.'
+    Assert-Contains -Text $content -Expected 'Source: "{#CompanionGh2Dir}\Rook.Gh2.deps.json"' -Message 'Installer must package Rook.Gh2.deps.json for Rhino 9.'
+    Assert-Contains -Text $content -Expected 'Source: "{#CompanionGh2Dir}\Rook.Gh2.Reader.dll"' -Message 'Installer must package Rook.Gh2.Reader.dll for Rhino 9.'
+    Assert-Contains -Text $content -Expected 'Source: "{#CompanionGh2Dir}\Rook.Gh2.Support.dll"' -Message 'Installer must package Rook.Gh2.Support.dll for Rhino 9.'
+    Assert-Contains -Text $content -Expected 'Source: "{#CompanionGh2Dir}\Rook.Gh2.GraphRoots.dll"' -Message 'Installer must package Rook.Gh2.GraphRoots.dll for Rhino 9.'
+    $r9ManagedLine = @($content -split '\r?\n' | Where-Object {
+        $_ -like 'Source: "{#CompanionNet8Dir}\*.dll"; DestDir: "{userappdata}\McNeel\Rhinoceros\packages\9.0\.rook-stage\{#MyAppVersion}\net8.0";*'
+    })
+    Assert-True -Condition ($r9ManagedLine.Count -eq 1) -Message "Expected exactly one Rhino 9 net8.0 wildcard DLL row; found $($r9ManagedLine.Count)."
+    $excludesMatch = [regex]::Match($r9ManagedLine[0], 'Excludes:\s*"([^"]+)"')
+    Assert-True -Condition $excludesMatch.Success -Message "Rhino 9 net8.0 wildcard row must specify Excludes: `"$($r9ManagedLine[0])`""
+    $actualExcludes = @($excludesMatch.Groups[1].Value -split ',' | ForEach-Object { $_.Trim() })
+    Assert-True -Condition (@($actualExcludes | Where-Object { [string]::IsNullOrWhiteSpace($_) }).Count -eq 0) -Message "Rhino 9 net8.0 Excludes list contains empty entry: $($excludesMatch.Groups[1].Value)"
+    $expectedExcludes = @(
+        'RookBim.dll', 'accoremgd.dll', 'acdbmgd.dll', 'acdbmgdbrep.dll', 'acmgd.dll',
+        'accui.dll', 'acdx.dll', 'acmr.dll', 'acseamless.dll', 'actcmgd.dll',
+        'acwindows.dll', 'aduimgd.dll', 'aduipalettes.dll', 'adwindows.dll'
+    )
+    $sortedActualExcludes = @($actualExcludes | Sort-Object -CaseSensitive)
+    $sortedExpectedExcludes = @($expectedExcludes | Sort-Object -CaseSensitive)
+    Assert-True -Condition (($sortedActualExcludes -join '|') -ceq ($sortedExpectedExcludes -join '|')) -Message "Rhino 9 net8.0 Excludes tokens mismatch. Expected: [$($sortedExpectedExcludes -join ', ')], actual: [$($sortedActualExcludes -join ', ')]"
+    foreach ($contractName in @('examined-types-table.json', 'limits.json', 'refusal-codes.json')) {
+        Assert-Contains -Text $content -Expected "Source: `"{#CompanionGh2Dir}\gh2-contracts\$contractName`"" -Message "Installer must package GH2 contract $contractName for Rhino 9."
+    }
     Assert-Contains -Text $content -Expected 'Source: "{#GhMediaDir}\Rook.GhMedia.gha"' -Message 'Installer must package Rook.GhMedia.gha.'
+    Assert-Contains -Text $content -Expected 'Source: "{#GhMediaDir}\Rook.GhMedia.deps.json"' -Message 'Installer must package Rook.GhMedia.deps.json.'
     Assert-Contains -Text $content -Expected 'Source: "{#KnowledgeDir}\gh2\*"' -Message 'Installer must package GH2 knowledge store.'
+
+    $requiredR9AndGhMediaLines = @($content -split '\r?\n' | Where-Object {
+        $_ -match '^Source:\s*"\{#(CompanionGh2Dir|GhMediaDir)\}\\' -and $_ -notmatch '\.pdb"'
+    })
+    Assert-True -Condition ($requiredR9AndGhMediaLines.Count -ge 10) -Message 'Expected required Rook.Gh2 and Rook.GhMedia installer Source lines.'
+    foreach ($line in $requiredR9AndGhMediaLines) {
+        Assert-NotContains -Text $line -Unexpected 'skipifsourcedoesntexist' -Message "Required Rook.Gh2 / Rook.GhMedia row must not use skipifsourcedoesntexist: $line"
+    }
 }
 
 function Test-LegacyRuiInstallerMigrationIsExact {
@@ -166,15 +201,47 @@ function Assert-RuntimeConfigDeclaresTfm {
 }
 
 function Test-BuiltCompanionPayloadsExist {
-    Assert-True -Condition (Test-Path $CompanionNet8Rhp) -Message "Built net8.0 companion payload is missing: $CompanionNet8Rhp"
-    Assert-True -Condition (Test-Path $CompanionNet8RookCadDll) -Message "Built RookCAD net8.0 module is missing: $CompanionNet8RookCadDll"
-    Assert-True -Condition (Test-Path $CompanionNet7Rhp) -Message "Built net7.0 fallback companion payload is missing: $CompanionNet7Rhp"
-    Assert-True -Condition (Test-Path $CompanionNet48Rhp) -Message "Built net48 companion payload is missing: $CompanionNet48Rhp"
-    Assert-True -Condition (Test-Path $CompanionNet48RookBimDll) -Message "Built RookBIM net48 module is missing: $CompanionNet48RookBimDll"
-    Assert-True -Condition (Test-Path $CompanionNet48WebView2Core) -Message "Built net48 WebView2 wrapper is missing: $CompanionNet48WebView2Core"
-    Assert-True -Condition (Test-Path $CompanionNet48WebView2Loader) -Message "Built net48 WebView2 loader is missing: $CompanionNet48WebView2Loader"
-    Assert-RuntimeConfigDeclaresTfm -RuntimeConfigPath $CompanionNet8RuntimeConfig -ExpectedTfm 'net8.0'
-    Assert-RuntimeConfigDeclaresTfm -RuntimeConfigPath $CompanionNet7RuntimeConfig -ExpectedTfm 'net7.0'
+    param([string]$Root = $RepoRoot)
+    $net8Rhp = Join-Path $Root 'src\Rook\bin\Release\net8.0\Rook.rhp'
+    $net8RookCad = Join-Path $Root 'src\Rook\bin\Release\net8.0\RookCad.dll'
+    $net7Rhp = Join-Path $Root 'src\Rook\bin\Release\net7.0\Rook.rhp'
+    $net48Rhp = Join-Path $Root 'src\Rook\bin\Release\net48\Rook.rhp'
+    $net48RookBim = Join-Path $Root 'src\Rook\bin\Release\net48\RookBim.dll'
+    $net48WebView2Core = Join-Path $Root 'src\Rook\bin\Release\net48\Microsoft.Web.WebView2.Core.dll'
+    $net48WebView2Loader = Join-Path $Root 'src\Rook\bin\Release\net48\runtimes\win-x64\native\WebView2Loader.dll'
+    $gh2Dir = Join-Path $Root 'src\Rook.Gh2\bin\Release\net8.0-windows'
+    $ghMediaDir = Join-Path $Root 'src\Rook.GhMedia\bin\Release\net8.0-windows'
+    $gh2Manifest = Join-Path $Root 'knowledge\gh2\manifest.json'
+    $net8RuntimeConfig = Join-Path $Root 'src\Rook\bin\Release\net8.0\Rook.runtimeconfig.json'
+    $net7RuntimeConfig = Join-Path $Root 'src\Rook\bin\Release\net7.0\Rook.runtimeconfig.json'
+
+    Assert-True -Condition (Test-Path $net8Rhp) -Message "Built net8.0 companion payload is missing: $net8Rhp"
+    Assert-True -Condition (Test-Path $net8RookCad) -Message "Built RookCAD net8.0 module is missing: $net8RookCad"
+    Assert-True -Condition (Test-Path $net7Rhp) -Message "Built net7.0 fallback companion payload is missing: $net7Rhp"
+    Assert-True -Condition (Test-Path $net48Rhp) -Message "Built net48 companion payload is missing: $net48Rhp"
+    Assert-True -Condition (Test-Path $net48RookBim) -Message "Built RookBIM net48 module is missing: $net48RookBim"
+    Assert-True -Condition (Test-Path $net48WebView2Core) -Message "Built net48 WebView2 wrapper is missing: $net48WebView2Core"
+    Assert-True -Condition (Test-Path $net48WebView2Loader) -Message "Built net48 WebView2 loader is missing: $net48WebView2Loader"
+    foreach ($gh2File in @(
+        'Rook.Gh2.dll',
+        'Rook.Gh2.deps.json',
+        'Rook.Gh2.Reader.dll',
+        'Rook.Gh2.Support.dll',
+        'Rook.Gh2.GraphRoots.dll',
+        'gh2-contracts\examined-types-table.json',
+        'gh2-contracts\limits.json',
+        'gh2-contracts\refusal-codes.json'
+    )) {
+        $p = Join-Path $gh2Dir $gh2File
+        Assert-True -Condition (Test-Path -LiteralPath $p -PathType Leaf) -Message "Built GH2 payload is missing: $p"
+    }
+    foreach ($ghMediaFile in @('Rook.GhMedia.gha', 'Rook.GhMedia.deps.json')) {
+        $p = Join-Path $ghMediaDir $ghMediaFile
+        Assert-True -Condition (Test-Path -LiteralPath $p -PathType Leaf) -Message "Built GhMedia payload is missing: $p"
+    }
+    Assert-True -Condition (Test-Path -LiteralPath $gh2Manifest -PathType Leaf) -Message "GH2 knowledge manifest is missing: $gh2Manifest"
+    Assert-RuntimeConfigDeclaresTfm -RuntimeConfigPath $net8RuntimeConfig -ExpectedTfm 'net8.0'
+    Assert-RuntimeConfigDeclaresTfm -RuntimeConfigPath $net7RuntimeConfig -ExpectedTfm 'net7.0'
 }
 
 function Test-InstallerPackagesBundledFfmpegPayload {
@@ -185,12 +252,49 @@ function Test-InstallerPackagesBundledFfmpegPayload {
         'ffmpeg.exe',
         'ffmpeg-provenance.json',
         'LICENSE.FFmpeg.txt',
+        'LICENSE.zlib.txt',
         'NOTICE.FFmpeg.txt',
         'SOURCE.FFmpeg.txt',
         'README.md'
     )) {
         Assert-FfmpegInstallerLine -FileName $fileName
     }
+}
+
+function Test-InstallerPackagesPerHostNoticesAndCustody {
+    $iss = Get-Content -LiteralPath $InstallerScript -Raw
+    $code = Get-Content -LiteralPath $InstallerCode -Raw
+    Assert-Contains -Text $iss -Expected 'DisableDirPage=yes' -Message 'Step 5B installer must lock DefaultDirName with DisableDirPage=yes.'
+
+    $noticeEntries = @(
+        @{ Source = '{#RepoRoot}\third_party\occt\LICENSE_LGPL_21.txt'; SubDir = 'notices\occt' },
+        @{ Source = '{#RepoRoot}\third_party\occt\OCCT_LGPL_EXCEPTION.txt'; SubDir = 'notices\occt' },
+        @{ Source = '{#RepoRoot}\third_party\occt\NOTICE.OCCT.txt'; SubDir = 'notices\occt' },
+        @{ Source = '{#RepoRoot}\third_party\occt\SOURCE.OCCT.txt'; SubDir = 'notices\occt' },
+        @{ Source = '{#RepoRoot}\src\RookNative\vendor\httplib\LICENSE'; SubDir = 'notices\cpp-httplib' },
+        @{ Source = '{#RepoRoot}\src\RookNative\vendor\nlohmann\LICENSE.MIT'; SubDir = 'notices\nlohmann-json' },
+        @{ Source = '{#RepoRoot}\src\Rook\UI\Vision\Resources\fonts\OFL-Archivo.txt'; SubDir = 'notices\fonts' },
+        @{ Source = '{#RepoRoot}\src\Rook\UI\Vision\Resources\fonts\OFL-CormorantGaramond.txt'; SubDir = 'notices\fonts' },
+        @{ Source = '{#RepoRoot}\src\Rook\UI\Vision\Resources\fonts\OFL-EBGaramond.txt'; SubDir = 'notices\fonts' },
+        @{ Source = '{#RepoRoot}\src\Rook\UI\Vision\Resources\fonts\OFL-JetBrainsMono.txt'; SubDir = 'notices\fonts' },
+        @{ Source = '{#RepoRoot}\src\Rook\UI\Vision\Resources\fonts\SOURCES.md'; SubDir = 'notices\fonts' }
+    )
+
+    foreach ($notice in $noticeEntries) {
+        $lines = @($iss -split '\r?\n' | Where-Object { $_ -like "Source: `"$($notice.Source)`";*" })
+        Assert-True -Condition ($lines.Count -eq 2) -Message "Installer must stage notice $($notice.Source) for both Rhino 8 and Rhino 9; found $($lines.Count)."
+        foreach ($line in $lines) {
+            Assert-Contains -Text $line -Expected 'Flags: ignoreversion uninsneveruninstall' -Message "Notice row must use ignoreversion uninsneveruninstall: $line"
+            Assert-NotContains -Text $line -Unexpected 'skipifsourcedoesntexist' -Message "Notice row must fail closed without skipifsourcedoesntexist: $line"
+        }
+        $r8Expected = "*DestDir: `"{userappdata}\McNeel\Rhinoceros\8.0\Plug-ins\.rook-stage\RookNative\$($notice.SubDir)`"*Components: plugins\rhino8*"
+        $r9Expected = "*DestDir: `"{userappdata}\McNeel\Rhinoceros\packages\9.0\.rook-stage\{#MyAppVersion}\$($notice.SubDir)`"*Components: plugins\rhino9*"
+        Assert-True -Condition ((@($lines | Where-Object { $_ -like $r8Expected })).Count -eq 1) -Message "Notice $($notice.Source) missing Rhino 8 staging row."
+        Assert-True -Condition ((@($lines | Where-Object { $_ -like $r9Expected })).Count -eq 1) -Message "Notice $($notice.Source) missing Rhino 9 staging row."
+    }
+
+    Assert-Contains -Text $code -Expected 'RollbackTransaction' -Message 'Installer must implement atomic rollback transaction.'
+    Assert-Contains -Text $code -Expected 'install-ownership.json' -Message 'Installer must persist install-ownership.json custody.'
 }
 
 function Test-InstallerPackagesBundledPythonRuntime {
@@ -574,24 +678,55 @@ function Test-PostInstallValidationUsesMultiRuntimeCompanionLayout {
 }
 
 function Test-ReleaseWorkflowDocsUseMultiRuntimeCompanionOutputs {
+    $skill = Get-Content -Path $BuildReleaseSkill -Raw
+    $claudeSkill = Get-Content -Path $ClaudeBuildReleaseSkill -Raw
+    $issDocs = Get-Content -Path $IssSourcePaths -Raw
+    $claudeIssDocs = Get-Content -Path $ClaudeIssSourcePaths -Raw
     $combined = @(
-        Get-Content -Path $BuildReleaseSkill -Raw
-        Get-Content -Path $IssSourcePaths -Raw
-        Get-Content -Path $ClaudeBuildReleaseSkill -Raw
-        Get-Content -Path $ClaudeIssSourcePaths -Raw
-        Get-Content -Path $BuildingDoc -Raw
-        Get-Content -Path $VersionLocations -Raw
+        $skill
+        $issDocs
+        $claudeSkill
+        $claudeIssDocs
+        (Get-Content -Path $BuildingDoc -Raw)
+        (Get-Content -Path $VersionLocations -Raw)
     ) -join "`n"
 
+    foreach ($docSpec in @(
+        @{ Name = 'Agents build-release SKILL.md'; Text = $skill },
+        @{ Name = 'Claude build-release SKILL.md'; Text = $claudeSkill }
+    )) {
+        $step5Match = [regex]::Match($docSpec.Text, '(?ms)^## Step 5:.*?(?=^## Step 6:)')
+        Assert-True -Condition $step5Match.Success -Message "$($docSpec.Name) must define ## Step 5 before ## Step 6."
+        $step5CodeMatch = [regex]::Match($step5Match.Value, '(?ms)```powershell\s*(?<code>.*?)```')
+        Assert-True -Condition $step5CodeMatch.Success -Message "$($docSpec.Name) ## Step 5 must contain an executable powershell build block."
+        $step5Code = $step5CodeMatch.Groups['code'].Value
+        foreach ($proj in @(
+            'src\Rook\Rook.csproj',
+            'src\RookCad\RookCad.csproj',
+            'src\RookBim\RookBim.csproj',
+            'src\Rook.Gh2\Rook.Gh2.csproj',
+            'src\Rook.GhMedia\Rook.GhMedia.csproj',
+            'src\Rook.Vision.Qualification\Rook.Vision.Qualification.csproj'
+        )) {
+            Assert-Contains -Text $step5Code -Expected $proj -Message "$($docSpec.Name) Step 5 build loop must include $proj."
+        }
+        Assert-Contains -Text $step5Code -Expected 'dotnet build $proj -c Release --no-incremental -p:RhinoPluginDir=__skip__' -Message "$($docSpec.Name) Step 5 build loop must run dotnet build with --no-incremental -p:RhinoPluginDir=__skip__."
+        Assert-Contains -Text $step5Code -Expected 'if ($LASTEXITCODE -ne 0)' -Message "$($docSpec.Name) Step 5 build loop must check LASTEXITCODE."
+    }
     Assert-Contains -Text $combined -Expected 'dotnet build src\Rook\Rook.csproj -c Release' -Message 'Release workflow docs must build all companion target frameworks.'
     Assert-Contains -Text $combined -Expected 'dotnet build src\RookBim\RookBim.csproj -c Release' -Message 'Release workflow docs must build the RookBIM module after the managed companion.'
     Assert-Contains -Text $combined -Expected 'src\Rook\bin\Release\net8.0\Rook.rhp' -Message 'Release workflow docs must reference the net8.0 companion output.'
     Assert-Contains -Text $combined -Expected 'src\Rook\bin\Release\net8.0\Rook.runtimeconfig.json' -Message 'Release workflow docs must mention the net8.0 runtimeconfig output.'
+    Assert-Contains -Text $combined -Expected 'src\Rook\bin\Release\net8.0\RookCad.dll' -Message 'Release workflow docs must require the RookCAD module in the net8.0 companion payload.'
     Assert-Contains -Text $combined -Expected 'src\Rook\bin\Release\net7.0\Rook.rhp' -Message 'Release workflow docs must reference the net7.0 companion output.'
     Assert-Contains -Text $combined -Expected 'src\Rook\bin\Release\net7.0\Rook.runtimeconfig.json' -Message 'Release workflow docs must mention the net7.0 runtimeconfig output.'
     Assert-Contains -Text $combined -Expected 'src\Rook\bin\Release\net48\Rook.rhp' -Message 'Release workflow docs must reference the net48 companion output.'
     Assert-Contains -Text $combined -Expected 'src\Rook\bin\Release\net48\RookBim.dll' -Message 'Release workflow docs must require the RookBIM module in the net48 companion payload.'
     Assert-Contains -Text $combined -Expected 'src\Rook\bin\Release\net48\runtimes' -Message 'Release workflow docs must copy net48 runtime assets for WebView2 panels.'
+    Assert-Contains -Text $skill -Expected 'src\Rook.Gh2\bin\Release\net8.0-windows\Rook.Gh2.dll' -Message 'Build-release SKILL.md must verify built Rook.Gh2.dll.'
+    Assert-Contains -Text $skill -Expected 'src\Rook.GhMedia\bin\Release\net8.0-windows\Rook.GhMedia.gha' -Message 'Build-release SKILL.md must verify built Rook.GhMedia.gha.'
+    Assert-Contains -Text $issDocs -Expected 'knowledge\gh2\manifest.json' -Message 'iss-source-paths.md must verify knowledge\gh2\manifest.json.'
+    Assert-Contains -Text $issDocs -Expected 'third_party\ffmpeg\LICENSE.zlib.txt' -Message 'iss-source-paths.md must verify FFmpeg LICENSE.zlib.txt.'
     Assert-Contains -Text $combined -Expected 'Rhino.Inside.Revit' -Message 'Release workflow docs must require Rhino.Inside.Revit smoke coverage for release validation.'
     Assert-Contains -Text $combined -Expected 'direct-registry' -Message 'Release workflow docs must call out the direct-registry loader assumption.'
     Assert-Contains -Text $combined -Expected 'companion self-report' -Message 'Release workflow docs must require managed companion self-report evidence.'
@@ -695,24 +830,38 @@ function Test-BuildReleaseWorkflowUsesReleaseBranchAndExactArtifacts {
 }
 
 function Test-BuildReleaseDocsRequirePerHostSmokeManifest {
-    $combined = @(
-        Get-Content -Path $BuildReleaseSkill -Raw
-        Get-Content -Path $ClaudeBuildReleaseSkill -Raw
-        Get-Content -Path $ReleaseArtifactValidator -Raw
-    ) -join "`n"
+    $skill = Get-Content -Path $BuildReleaseSkill -Raw
+    $claudeSkill = Get-Content -Path $ClaudeBuildReleaseSkill -Raw
+    $validator = Get-Content -Path $ReleaseArtifactValidator -Raw
 
-    Assert-Contains -Text $combined -Expected 'standalone_rhino' -Message 'Release smoke manifest must require a standalone Rhino host entry.'
-    Assert-Contains -Text $combined -Expected 'rhino_inside_revit' -Message 'Release smoke manifest must require a Rhino.Inside.Revit host entry.'
-    Assert-Contains -Text $combined -Expected 'host_runtime' -Message 'Release smoke manifest must record the runtime tested for each host.'
-    Assert-Contains -Text $combined -Expected 'plugin_manager_listed' -Message 'Release smoke manifest must record that Rhino Plugin Manager lists RookNative.'
-    Assert-Contains -Text $combined -Expected 'chat_service_manifest_path' -Message 'Release smoke manifest must record the installed chat service manifest path.'
-    Assert-Contains -Text $combined -Expected 'chat_service_health' -Message 'Release smoke manifest must record successful chat service health.'
-    Assert-Contains -Text $combined -Expected 'companion_self_report' -Message 'Release smoke manifest must record managed companion self-report evidence.'
-    Assert-Contains -Text $combined -Expected 'assemblyLocation' -Message 'Release smoke manifest must record self-reported companion assemblyLocation.'
-    Assert-Contains -Text $combined -Expected 'startupComplete' -Message 'Release smoke manifest must record self-reported companion startup completion.'
-    Assert-Contains -Text $combined -Expected 'statusUpdatedUtc' -Message 'Release smoke manifest must record self-reported companion status freshness.'
-    Assert-Contains -Text $combined -Expected 'release smoke manifest standalone_rhino' -Message 'Release artifact validator must validate standalone Rhino smoke evidence separately.'
-    Assert-Contains -Text $combined -Expected 'release smoke manifest rhino_inside_revit' -Message 'Release artifact validator must validate Rhino.Inside.Revit smoke evidence separately.'
+    foreach ($doc in @($skill, $claudeSkill, $validator)) {
+        foreach ($token in @(
+            'rhino8_standalone',
+            'rhino9_standalone',
+            'rhino_inside_revit',
+            'expected_host_major',
+            'host_runtime',
+            'plugin_manager_listed',
+            'chat_service_manifest_path',
+            'chat_service_health',
+            'companion_self_report',
+            'assemblyLocation',
+            'startupComplete',
+            'statusUpdatedUtc',
+            'ghmedia_loaded',
+            'ghmedia_component',
+            'gh2_bridge_ready',
+            'gh2_document',
+            'gh2_snapshot',
+            'rookbim_loaded',
+            'rookbim_assembly'
+        )) {
+            Assert-Contains -Text $doc -Expected $token -Message "Smoke contract document must require $token."
+        }
+    }
+    Assert-Contains -Text $validator -Expected 'release smoke manifest hosts.rhino8_standalone' -Message 'Release artifact validator must validate Rhino 8 standalone smoke evidence separately.'
+    Assert-Contains -Text $validator -Expected 'release smoke manifest hosts.rhino9_standalone' -Message 'Release artifact validator must validate Rhino 9 standalone smoke evidence separately.'
+    Assert-Contains -Text $validator -Expected 'release smoke manifest hosts.rhino_inside_revit' -Message 'Release artifact validator must validate Rhino.Inside.Revit smoke evidence separately.'
 }
 
 function Test-BuildReleaseWorkflowPublishesFfmpegSourceBundle {
@@ -746,8 +895,16 @@ function Test-ReleaseArtifactValidatorExists {
     Assert-Contains -Text $content -Expected 'git_sha' -Message 'Release artifact validator must bind artifacts to a git SHA.'
     Assert-Contains -Text $content -Expected 'System.Reflection.AssemblyName' -Message 'Release artifact validator must inspect managed assembly versions.'
     Assert-Contains -Text $content -Expected 'VersionInfo' -Message 'Release artifact validator must inspect native file version metadata.'
+    Assert-Contains -Text $content -Expected 'src\Rook\bin\Release\net8.0\RookCad.dll' -Message 'Release artifact validator must require the built RookCAD net8.0 module.'
     Assert-Contains -Text $content -Expected 'src\Rook\bin\Release\net48\RookBim.dll' -Message 'Release artifact validator must require the built RookBIM net48 module.'
+    Assert-Contains -Text $content -Expected 'Rook.Gh2.dll' -Message 'Release artifact validator must require Rook.Gh2.dll.'
+    Assert-Contains -Text $content -Expected 'Rook.GhMedia.gha' -Message 'Release artifact validator must require Rook.GhMedia.gha.'
+    Assert-Contains -Text $content -Expected 'knowledge\gh2' -Message 'Release artifact validator must verify GH2 knowledge manifest.'
+    Assert-Contains -Text $content -Expected 'RookSetupCode.inc' -Message 'Release artifact validator must check RookSetupCode.inc freshness under -RequireInstallerNewerThanScript.'
     Assert-Contains -Text $content -Expected 'rook_bim' -Message 'Release artifact validator must record RookBIM module identity in the release manifest.'
+    Assert-Contains -Text $content -Expected 'rook_gh2' -Message 'Release artifact validator must record Rook.Gh2 identity in the release manifest.'
+    Assert-Contains -Text $content -Expected 'rook_ghmedia' -Message 'Release artifact validator must record Rook.GhMedia identity in the release manifest.'
+    Assert-Contains -Text $content -Expected 'gh2_knowledge' -Message 'Release artifact validator must record GH2 knowledge identity in the release manifest.'
 }
 
 function Test-NativePdbRequirementIsConsistent {
@@ -840,9 +997,29 @@ function Test-InstallerDeletesStaleChildChatManifests {
     Assert-True -Condition $installDeleteMatch.Success -Message 'Installer must place [InstallDelete] before [Files] so stale stage directories are cleaned before payload extraction.'
     $installDeleteBlock = $installDeleteMatch.Groups['block'].Value
 
-    Assert-Contains -Text $installDeleteBlock -Expected 'Type: filesandordirs; Name: "{userappdata}\McNeel\Rhinoceros\8.0\Plug-ins\.rook-stage"; Components: plugins\rhino8' -Message 'Installer must clean Rhino 8 .rook-stage before extraction.'
-    Assert-Contains -Text $installDeleteBlock -Expected 'Type: filesandordirs; Name: "{userappdata}\McNeel\Rhinoceros\packages\9.0\.rook-stage"; Components: plugins\rhino9' -Message 'Installer must clean Rhino 9 .rook-stage before extraction.'
-    Assert-Contains -Text $installDeleteBlock -Expected 'Type: filesandordirs; Name: "{userappdata}\Grasshopper\Libraries\.rook-stage"; Components: ghmedia' -Message 'Installer must clean GhMedia .rook-stage before extraction.'
+    $actualInstallDeleteRows = @(
+        $installDeleteBlock -split '\r?\n' |
+            ForEach-Object { $_.Trim() } |
+            Where-Object { $_ -and -not $_.StartsWith(';') } |
+            Sort-Object -CaseSensitive
+    )
+    $expectedInstallDeleteRows = @(
+        'Type: filesandordirs; Name: "{app}\.claude-plugin"',
+        'Type: filesandordirs; Name: "{app}\.claude"',
+        'Type: filesandordirs; Name: "{app}\hooks"',
+        'Type: files; Name: "{app}\scripts\session-start.sh"',
+        'Type: filesandordirs; Name: "{app}\.agents\skills"; Components: codex',
+        'Type: filesandordirs; Name: "{app}\Skills"',
+        'Type: filesandordirs; Name: "{app}\.codex"',
+        'Type: files; Name: "{app}\.mcp.json"',
+        'Type: files; Name: "{app}\BUILDING.md"',
+        'Type: filesandordirs; Name: "{app}\python-wheelhouse"; Components: mcp chirp',
+        'Type: filesandordirs; Name: "{app}\kernel-wheelhouse"; Components: mcp',
+        'Type: filesandordirs; Name: "{userappdata}\McNeel\Rhinoceros\8.0\Plug-ins\.rook-stage"; Components: plugins\rhino8',
+        'Type: filesandordirs; Name: "{userappdata}\McNeel\Rhinoceros\packages\9.0\.rook-stage"; Components: plugins\rhino9',
+        'Type: filesandordirs; Name: "{userappdata}\Grasshopper\Libraries\.rook-stage"; Components: ghmedia'
+    ) | Sort-Object -CaseSensitive
+    Assert-True -Condition (($actualInstallDeleteRows -join "`n") -ceq ($expectedInstallDeleteRows -join "`n")) -Message "Installer [InstallDelete] rows drifted from approved set.`nActual:`n$($actualInstallDeleteRows -join "`n")"
 }
 
 function Test-InstallerExactRefreshesPythonWheelhouse {
@@ -956,8 +1133,9 @@ function Test-PrimeIncomingPromotionConsumers {
 Test-PrimeIncomingPromotionConsumers
 Test-InstallerPackagesBundledPythonRuntime
 function Test-StagedPrimeKernelWheelhouseMatchesLock {
-    $lockPath = Join-Path $RepoRoot 'installer\python-runtime\requirements-prime-kernel-lock.txt'
-    $wheelhouseDir = Join-Path $RepoRoot 'installer\runtime\prime\staging\v0.10.8-kernel-wheelhouse'
+    param([string]$Root = $RepoRoot)
+    $lockPath = Join-Path $Root 'installer\python-runtime\requirements-prime-kernel-lock.txt'
+    $wheelhouseDir = Join-Path $Root 'installer\runtime\prime\staging\v0.10.8-kernel-wheelhouse'
     Assert-True -Condition (Test-Path -LiteralPath $lockPath -PathType Leaf) -Message "Missing Prime kernel lock: $lockPath"
     Assert-True -Condition (Test-Path -LiteralPath $wheelhouseDir -PathType Container) -Message "Missing staged kernel wheelhouse: $wheelhouseDir"
     $lockedDigests = [regex]::Matches((Get-Content -LiteralPath $lockPath -Raw), '--hash=sha256:([0-9a-fA-F]{64})') | ForEach-Object { $_.Groups[1].Value.ToUpperInvariant() }
@@ -968,6 +1146,79 @@ function Test-StagedPrimeKernelWheelhouseMatchesLock {
     }
     foreach ($digest in $lockedDigests) {
         Assert-True -Condition ($stagedDigests.ContainsKey($digest)) -Message "Staged kernel wheelhouse is missing locked digest $digest."
+    }
+}
+
+function Invoke-BuiltPayloadSchemaGate {
+    param(
+        [ValidateSet('1', '2')]
+        [string]$SchemaVersion,
+        [string]$Root = $RepoRoot
+    )
+    Test-BuiltCompanionPayloadsExist -Root $Root
+    if ($SchemaVersion -eq '2') {
+        Test-StagedPrimeKernelWheelhouseMatchesLock -Root $Root
+    }
+}
+
+function Test-PrimeSchemaBranchBehavior {
+    $tempRoot = Join-Path ([IO.Path]::GetTempPath()) ("rook-prime-schema-branch-" + [Guid]::NewGuid().ToString('N'))
+    try {
+        New-Item -ItemType Directory -Path (Join-Path $tempRoot 'installer\python-runtime') -Force | Out-Null
+        $lockSrc = Join-Path $RepoRoot 'installer\python-runtime\requirements-prime-kernel-lock.txt'
+        $lockDst = Join-Path $tempRoot 'installer\python-runtime\requirements-prime-kernel-lock.txt'
+        Copy-Item -LiteralPath $lockSrc -Destination $lockDst -Force
+
+        # Populate minimal stub built payloads under $tempRoot so Invoke-BuiltPayloadSchemaGate runs end-to-end.
+        foreach ($rel in @(
+            'src\Rook\bin\Release\net8.0\Rook.rhp',
+            'src\Rook\bin\Release\net8.0\RookCad.dll',
+            'src\Rook\bin\Release\net7.0\Rook.rhp',
+            'src\Rook\bin\Release\net48\Rook.rhp',
+            'src\Rook\bin\Release\net48\RookBim.dll',
+            'src\Rook\bin\Release\net48\Microsoft.Web.WebView2.Core.dll',
+            'src\Rook\bin\Release\net48\runtimes\win-x64\native\WebView2Loader.dll',
+            'src\Rook.Gh2\bin\Release\net8.0-windows\Rook.Gh2.dll',
+            'src\Rook.Gh2\bin\Release\net8.0-windows\Rook.Gh2.deps.json',
+            'src\Rook.Gh2\bin\Release\net8.0-windows\Rook.Gh2.Reader.dll',
+            'src\Rook.Gh2\bin\Release\net8.0-windows\Rook.Gh2.Support.dll',
+            'src\Rook.Gh2\bin\Release\net8.0-windows\Rook.Gh2.GraphRoots.dll',
+            'src\Rook.Gh2\bin\Release\net8.0-windows\gh2-contracts\examined-types-table.json',
+            'src\Rook.Gh2\bin\Release\net8.0-windows\gh2-contracts\limits.json',
+            'src\Rook.Gh2\bin\Release\net8.0-windows\gh2-contracts\refusal-codes.json',
+            'src\Rook.GhMedia\bin\Release\net8.0-windows\Rook.GhMedia.gha',
+            'src\Rook.GhMedia\bin\Release\net8.0-windows\Rook.GhMedia.deps.json',
+            'knowledge\gh2\manifest.json'
+        )) {
+            $dst = Join-Path $tempRoot $rel
+            New-Item -ItemType Directory -Path (Split-Path -Parent $dst) -Force | Out-Null
+            Set-Content -LiteralPath $dst -Value 'stub' -Encoding ASCII
+        }
+        Set-Content -LiteralPath (Join-Path $tempRoot 'src\Rook\bin\Release\net8.0\Rook.runtimeconfig.json') -Value '{"runtimeOptions":{"tfm":"net8.0"}}' -Encoding ASCII
+        Set-Content -LiteralPath (Join-Path $tempRoot 'src\Rook\bin\Release\net7.0\Rook.runtimeconfig.json') -Value '{"runtimeOptions":{"tfm":"net7.0"}}' -Encoding ASCII
+
+        # Schema 1 passes without v0.10.8-kernel-wheelhouse.
+        Invoke-BuiltPayloadSchemaGate -SchemaVersion '1' -Root $tempRoot
+
+        # Schema 2 fails when v0.10.8-kernel-wheelhouse is missing.
+        $failedMissing = $false
+        try {
+            Invoke-BuiltPayloadSchemaGate -SchemaVersion '2' -Root $tempRoot
+        } catch {
+            $failedMissing = $_.Exception.Message -like '*Missing staged kernel wheelhouse*'
+        }
+        Assert-True -Condition $failedMissing -Message 'Schema 2 must fail when staged kernel wheelhouse is absent.'
+
+        # Schema 2 passes when v0.10.8-kernel-wheelhouse matches the lockfile.
+        $wheelhouseDir = Join-Path $tempRoot 'installer\runtime\prime\staging\v0.10.8-kernel-wheelhouse'
+        New-Item -ItemType Directory -Path $wheelhouseDir -Force | Out-Null
+        $dummyWheel = Join-Path $wheelhouseDir 'dummy_kernel-0.0.1-py3-none-any.whl'
+        Set-Content -LiteralPath $dummyWheel -Value 'dummy-wheel' -Encoding ASCII
+        $dummyHash = (Get-FileHash -LiteralPath $dummyWheel -Algorithm SHA256).Hash.ToLowerInvariant()
+        Set-Content -LiteralPath $lockDst -Value "dummy-kernel==0.0.1 --hash=sha256:$dummyHash" -Encoding ASCII
+        Invoke-BuiltPayloadSchemaGate -SchemaVersion '2' -Root $tempRoot
+    } finally {
+        Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
 function Test-InstallerIncludesExternalVisionCatalogs {
@@ -986,14 +1237,13 @@ Test-ChatServiceUserPythonFallbackIsDevOnly
 Test-InstallerPackagesMultiRuntimeCompanionPayloads
 Test-LegacyRuiInstallerMigrationIsExact
 if (-not $SkipBuiltPayloadCheck) {
-    Test-BuiltCompanionPayloadsExist
-    if ($PrimeRuntimeSchemaVersion -eq '2') {
-        Test-StagedPrimeKernelWheelhouseMatchesLock
-    }
+    Invoke-BuiltPayloadSchemaGate -SchemaVersion $PrimeRuntimeSchemaVersion -Root $RepoRoot
 } else {
     Write-Host 'Skipping built companion payload presence checks (source-only preflight).'
 }
 Test-InstallerPackagesBundledFfmpegPayload
+Test-InstallerPackagesPerHostNoticesAndCustody
+Test-PrimeSchemaBranchBehavior
 Test-FfmpegValidatorRequiresReleaseSourceBundleArgument
 Test-FfmpegBuildScriptUsesAgentlessSignatureVerification
 Test-FfmpegBuildRecipeTargetsOnlyFfmpegProgram

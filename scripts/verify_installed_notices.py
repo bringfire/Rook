@@ -1,10 +1,11 @@
 """Release smoke: verify the licence and notice files an installation actually carries (#598).
 
 Reads installer/THIRD_PARTY_NOTICES.txt (the installed index) and installer/RookSetup.iss.
-Every directly installed notice ("every installation" / "plugins") must exist at its
-installed location with exactly the bytes of the repository file the .iss packages.
-"when installed" entries (Prime runtime payload, private Python runtime) must exist
-when their payload is present. Writes a JSON evidence record; exits 1 on any failure.
+Every directly installed notice ("every installation") must exist at its installed location
+with exactly the bytes of the repository file the .iss packages.
+"when installed" entries (Rhino 8 plugins, Rhino 9 plugins, Prime runtime payload,
+private Python runtime) are gated strictly per installed host/payload and verified by
+exact SHA-256 or required existence. Writes a JSON evidence record; exits 1 on any failure.
 
 Stdlib only; run with the staged private Python: python -I scripts/verify_installed_notices.py
 """
@@ -21,6 +22,14 @@ from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+_PACKAGE_VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_CONTROL_FILENAMES = {"manifest", "manifest.txt", "manifest.yml"}
+_RESERVED_DEVICE_NAMES = (
+    {"con", "prn", "aux", "nul"}
+    | {f"com{i}" for i in range(1, 10)}
+    | {f"lpt{i}" for i in range(1, 10)}
+)
 
 
 def sha256(path: Path) -> str:
@@ -42,12 +51,46 @@ _STAGED_TO_LIVE_PREFIXES = (
     ),
 )
 
+_RHINO8_HUMAN_PREFIX = "%APPDATA%\\McNeel\\Rhinoceros\\8.0\\Plug-ins\\RookNative\\"
+_RHINO9_HUMAN_PREFIX = "%APPDATA%\\McNeel\\Rhinoceros\\packages\\9.0\\Rook\\<version>\\"
+_RHINO9_ISS_LIVE_PREFIX = "{userappdata}\\McNeel\\Rhinoceros\\packages\\9.0\\Rook\\{#MyAppVersion}\\"
+
 
 def _normalize_staged_destdir(destdir: str) -> str:
     for staged_prefix, live_prefix in _STAGED_TO_LIVE_PREFIXES:
         if destdir == staged_prefix or destdir.startswith(staged_prefix + "\\"):
             return live_prefix + destdir[len(staged_prefix):]
     return destdir
+
+
+def _validate_package_version_segment(ver: str, *, container_root: Path | None = None) -> str:
+    """Validate a Rhino 9 Yak package version directory segment for Windows safety."""
+    if not isinstance(ver, str) or not ver:
+        raise ValueError("Package version segment must be a non-empty string.")
+    if ver.endswith((".", " ")):
+        raise ValueError(f"Package version segment cannot end with a dot or space: {ver!r}")
+    if not _PACKAGE_VERSION_RE.match(ver):
+        raise ValueError(f"Package version segment contains invalid characters: {ver!r}")
+    low = ver.lower()
+    if low in _CONTROL_FILENAMES or low.split(".", 1)[0] in _RESERVED_DEVICE_NAMES:
+        raise ValueError(f"Package version segment uses a reserved name: {ver!r}")
+    if container_root is not None:
+        base_resolved = container_root.resolve(strict=False)
+        target_resolved = (base_resolved / ver).resolve(strict=False)
+        if target_resolved.parent != base_resolved or not target_resolved.is_relative_to(base_resolved):
+            raise ValueError(f"Package version segment escapes container root: {ver!r}")
+    return ver
+
+
+def _read_rhino9_manifest_version(manifest_txt: Path, *, container_root: Path) -> str:
+    """Read Rhino 9 manifest.txt strictly: UTF-8, strip <=1 BOM and trailing CR/LF only."""
+    if not manifest_txt.is_file():
+        raise ValueError(f"Rhino 9 manifest.txt is not a regular file: {manifest_txt}")
+    raw = manifest_txt.read_bytes().decode("utf-8", "strict")
+    if raw.startswith("\ufeff"):
+        raw = raw[1:]
+    ver = raw.rstrip("\r\n")
+    return _validate_package_version_segment(ver, container_root=container_root)
 
 
 def iss_sources(iss_text: str) -> dict[str, str]:
@@ -88,8 +131,11 @@ def verify(repo_root: Path, appdata: Path, localappdata: Path) -> dict:
     index_text = (repo_root / "installer" / "THIRD_PARTY_NOTICES.txt").read_text(encoding="utf-8")
     sources = iss_sources(iss_text)
     roots = {"{#RepoRoot}": repo_root, "{#FfmpegDir}": repo_root / "third_party" / "ffmpeg"}
-    human_to_iss = [("%LOCALAPPDATA%\\Rook\\app\\", "{app}\\"), ("%LOCALAPPDATA%\\", "{localappdata}\\"),
-                    ("%APPDATA%\\", "{userappdata}\\")]
+    human_to_iss = [
+        ("%LOCALAPPDATA%\\Rook\\app\\", "{app}\\"),
+        ("%LOCALAPPDATA%\\", "{localappdata}\\"),
+        ("%APPDATA%\\", "{userappdata}\\"),
+    ]
     human_to_disk = [("%LOCALAPPDATA%\\", localappdata), ("%APPDATA%\\", appdata)]
 
     def on_disk(human: str) -> Path:
@@ -97,6 +143,30 @@ def verify(repo_root: Path, appdata: Path, localappdata: Path) -> dict:
             if human.startswith(prefix):
                 return base.joinpath(*PureWindowsPath(human[len(prefix):]).parts)
         raise ValueError(f"unknown installed root: {human}")
+
+    def resolve_iss_expected(iss_location: str | None) -> tuple[str | None, Path | None, str | None]:
+        source = sources.get(iss_location or "")
+        if source is None:
+            return None, None, None
+        constant, relative = source.split("\\", 1)
+        expected = roots[constant].joinpath(*PureWindowsPath(relative).parts)
+        return source, expected, sha256(expected)
+
+    rhino8_present = (
+        appdata / "McNeel" / "Rhinoceros" / "8.0" / "Plug-ins" / "RookNative" / "RookNative.rhp"
+    ).is_file()
+
+    rook9_root = appdata / "McNeel" / "Rhinoceros" / "packages" / "9.0" / "Rook"
+    rook9_manifest = rook9_root / "manifest.txt"
+    rhino9_version: str | None = None
+    rhino9_manifest_error: str | None = None
+    rhino9_present = False
+    if rook9_manifest.exists():
+        try:
+            rhino9_version = _read_rhino9_manifest_version(rook9_manifest, container_root=rook9_root)
+            rhino9_present = (rook9_root / rhino9_version / "RookNative.rhp").is_file()
+        except (OSError, UnicodeError, ValueError) as exc:
+            rhino9_manifest_error = str(exc)
 
     results = []
     # The index itself is installed too; check it like any other direct notice.
@@ -136,25 +206,71 @@ def verify(repo_root: Path, appdata: Path, localappdata: Path) -> dict:
                 present = on_disk("%LOCALAPPDATA%\\Rook\\python\\cpython-3.11.9\\python.exe").is_file()
                 record.update(payload_present=present,
                               status="ok" if path.is_file() or not present else "missing")
+            elif mechanism == "Rhino 8 plugins":
+                iss_location = (
+                    "{userappdata}\\" + human[len("%APPDATA%\\"):]
+                    if human.startswith(_RHINO8_HUMAN_PREFIX)
+                    else None
+                )
+                source, expected, expected_hash = resolve_iss_expected(iss_location)
+                if source is None or expected is None or expected_hash is None:
+                    results.append({**record, "status": "not-in-iss"})
+                    continue
+                record.update(source=str(expected), expected_sha256=expected_hash, payload_present=rhino8_present)
+                if not rhino8_present:
+                    record["status"] = "ok"
+                else:
+                    installed = on_disk(human)
+                    record["resolved_installed"] = str(installed)
+                    if not installed.is_file():
+                        record["status"] = "missing"
+                    else:
+                        record["installed_sha256"] = sha256(installed)
+                        record["status"] = "ok" if record["installed_sha256"] == expected_hash else "differs"
+            elif mechanism == "Rhino 9 plugins":
+                iss_location = (
+                    _RHINO9_ISS_LIVE_PREFIX + human[len(_RHINO9_HUMAN_PREFIX):]
+                    if human.startswith(_RHINO9_HUMAN_PREFIX)
+                    else None
+                )
+                source, expected, expected_hash = resolve_iss_expected(iss_location)
+                if source is None or expected is None or expected_hash is None:
+                    results.append({**record, "status": "not-in-iss"})
+                    continue
+                record.update(source=str(expected), expected_sha256=expected_hash)
+                if rhino9_version is not None:
+                    record["active_version"] = rhino9_version
+                if rhino9_manifest_error is not None:
+                    record.update(payload_present=True, status="invalid-manifest", detail=rhino9_manifest_error)
+                elif not rhino9_present or rhino9_version is None:
+                    record.update(payload_present=False, status="ok")
+                else:
+                    resolved_human = human.replace("<version>", rhino9_version, 1)
+                    installed = on_disk(resolved_human)
+                    record.update(payload_present=True, resolved_installed=str(installed))
+                    if not installed.is_file():
+                        record["status"] = "missing"
+                    else:
+                        record["installed_sha256"] = sha256(installed)
+                        record["status"] = "ok" if record["installed_sha256"] == expected_hash else "differs"
             else:
                 record["status"] = f"unknown mechanism: {mechanism}"
             results.append(record)
             continue
+
         iss_location = next(
             (iss + human[len(h):] for h, iss in human_to_iss if human.startswith(h)), None)
-        source = sources.get(iss_location or "")
-        if source is None:
+        source, expected, expected_hash = resolve_iss_expected(iss_location)
+        if source is None or expected is None or expected_hash is None:
             results.append({**record, "status": "not-in-iss"})
             continue
-        constant, relative = source.split("\\", 1)
-        expected = roots[constant].joinpath(*PureWindowsPath(relative).parts)
         installed = on_disk(human)
-        record.update(source=str(expected), expected_sha256=sha256(expected))
+        record.update(source=str(expected), expected_sha256=expected_hash)
         if not installed.is_file():
             record["status"] = "missing"
         else:
             record["installed_sha256"] = sha256(installed)
-            record["status"] = "ok" if record["installed_sha256"] == record["expected_sha256"] else "differs"
+            record["status"] = "ok" if record["installed_sha256"] == expected_hash else "differs"
         results.append(record)
 
     return {

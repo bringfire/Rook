@@ -62,10 +62,17 @@ $ChirpRoot = (Resolve-Path -LiteralPath $ChirpRoot).Path
 if (git -C $ChirpRoot status --porcelain) { throw 'Selected Chirp checkout must be clean.' }
 $chirpGitSha = (git -C $ChirpRoot rev-parse HEAD).Trim()
 if ($LASTEXITCODE -ne 0) { throw 'Selected Chirp checkout is invalid.' }
+$isccCandidates = @(
+  "C:\Program Files\Inno Setup 7\ISCC.exe",
+  "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+)
+$IsccExe = $isccCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+if (-not $IsccExe) { throw "Missing Inno Setup ISCC.exe in: $($isccCandidates -join '; ')" }
+
 $requiredPaths = @(
   "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvarsall.bat",
   "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\MSVC\14.44.35207\atlmfc",
-  "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+  $IsccExe,
   (Join-Path $ChirpRoot 'pyproject.toml')
 )
 
@@ -342,12 +349,15 @@ $buildBat = Join-Path $env:TEMP "rook_build_native_release.bat"
 set "VSCMD_START_DIR=%CD%"
 call "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvarsall.bat" x64 -vcvars_ver=14.44
 set VCToolsVersion=14.44.35207
-msbuild "%~1" /p:Configuration=Release /p:Platform=x64 /p:VCToolsVersion=14.44.35207 /m /v:minimal
-echo EXIT_CODE=%ERRORLEVEL%
+msbuild "%~1" /t:Rebuild /p:Configuration=Release /p:Platform=x64 /p:VCToolsVersion=14.44.35207 /m /v:minimal
+set "MSBUILD_EXIT=%ERRORLEVEL%"
+echo EXIT_CODE=%MSBUILD_EXIT%
+exit /b %MSBUILD_EXIT%
 '@ | Set-Content -Path $buildBat -Encoding ASCII
 
-& $buildBat "$Repo\src\RookNative\RookNative.vcxproj" 2>&1 |
+& $buildBat (Join-Path $repoRoot 'src\RookNative\RookNative.vcxproj') 2>&1 |
   Select-String -Pattern "EXIT_CODE|Build succeeded|Build FAILED|error MSB|error C[0-9]"
+if ($LASTEXITCODE -ne 0) { throw "Native Rebuild failed with exit code $LASTEXITCODE" }
 ```
 
 **Key gotchas:**
@@ -361,32 +371,32 @@ Verify: `EXIT_CODE=0` in output and file exists:
 Test-Path src\RookNative\bin\Release\x64\RookNative.rhp
 ```
 
-## Step 5: Build C# Companion Plugin, RookCAD, and RookBIM Modules
+## Step 5: Build C# Companion Plugin, RookCAD, RookBIM, Rook.Gh2, and Rook.GhMedia
 
-Call `dotnet build` directly (C# doesn't need MFC):
+Call `dotnet build` directly with `--no-incremental` and `-p:RhinoPluginDir=__skip__` (C# doesn't need MFC):
 
 ```powershell
-dotnet build src\Rook\Rook.csproj -c Release -p:RhinoPluginDir=__skip__
-dotnet build src\RookCad\RookCad.csproj -c Release -p:RhinoPluginDir=__skip__
-dotnet build src\RookBim\RookBim.csproj -c Release -p:RhinoPluginDir=__skip__
+foreach ($proj in @(
+  'src\Rook\Rook.csproj',
+  'src\RookCad\RookCad.csproj',
+  'src\RookBim\RookBim.csproj',
+  'src\Rook.Gh2\Rook.Gh2.csproj',
+  'src\Rook.GhMedia\Rook.GhMedia.csproj',
+  'src\Rook.Vision.Qualification\Rook.Vision.Qualification.csproj'
+)) {
+  dotnet build $proj -c Release --no-incremental -p:RhinoPluginDir=__skip__
+  if ($LASTEXITCODE -ne 0) { throw "dotnet build failed for $proj" }
+}
 ```
 
-**Key gotcha:** The release installer must package all companion runtime
-outputs. Rhino 8 standalone loads a .NET Core payload; Rhino.Inside.Revit on
-Revit 2025+ needs the sibling `net8.0` payload, and .NET Framework hosts need
-the sibling `net48` payload. Both `RookCad.csproj` (for Rhino.Inside.AutoCAD 2025+
-on `net8.0`) and `RookBim.csproj` (for Rhino.Inside.Revit on `net48`) must be built
-after `Rook.csproj`: `RookCad` copies `RookCad.dll` into `net8.0` (while `Rook.csproj`
-also looks under `net8.0-windows` if built first), and `RookBim` copies `RookBim.dll`
-into `net48`. Note also that passing an empty `-p:RhinoPluginDir=` resets to `%APPDATA%`
-in `Rook.csproj`; use `-p:RhinoPluginDir=__skip__` when building without auto-deploy.
-The Inno direct-registry sibling layout is a release hypothesis, not proof; only the
-live Inno-install smoke can prove Rhino redirected from the registered child to
-the physical runtime sibling.
+**Key gotcha:** Rhino 8 reference assemblies remain a build-machine prerequisite for compiling `Rook.csproj` (`net8.0;net7.0;net48`) and `RookBim.csproj`, while customer installs support Rhino 9-only (`plugins\rhino9`) as well as Rhino 8-only and side-by-side dual-host setups.
+The release installer must package all companion runtime outputs: Rhino 8 (`net8.0`, `net7.0`, `net48` + `RookCad.dll` + `RookBim.dll`), Rhino 9 (`net8.0` + `RookCad.dll` + `Rook.Gh2.*` + `gh2-contracts\*`, zero `RookBim.dll` or Autodesk DLLs), and `Rook.GhMedia.{gha,deps.json}`.
+Both `RookCad.csproj` (for Rhino.Inside.AutoCAD 2025+ on `net8.0`) and `RookBim.csproj` (for Rhino.Inside.Revit on `net48`) must be built after `Rook.csproj`: `RookCad` copies `RookCad.dll` into `net8.0`, and `RookBim` copies `RookBim.dll` into `net48`. Note also that passing an empty `-p:RhinoPluginDir=` resets to `%APPDATA%` in `Rook.csproj`; use `-p:RhinoPluginDir=__skip__` when building without auto-deploy.
+The Inno direct-registry sibling layout is a release hypothesis, not proof; only the live Inno-install smoke can prove Rhino redirected from the registered child to the physical runtime sibling.
 
-Verify and enforce RookCAD boundary guards (ensures `RookCad.dll` is present in `net8.0`,
-absent from `net7.0`/`net48`, and zero Autodesk host DLLs leak into companion outputs):
+Verify required outputs, assembly/file versions (`$Version.0`), `.deps.json` targets, and RookCAD boundary guards (checking both Rhino 8 and Rhino 9 `net8.0` purity):
 ```powershell
+$expectedVer = "$Version.0"
 @(
   'src\Rook\bin\Release\net8.0\Rook.rhp',
   'src\Rook\bin\Release\net8.0\Rook.deps.json',
@@ -399,8 +409,46 @@ absent from `net7.0`/`net48`, and zero Autodesk host DLLs leak into companion ou
   'src\Rook\bin\Release\net7.0\runtimes',
   'src\Rook\bin\Release\net48\Rook.rhp',
   'src\Rook\bin\Release\net48\RookBim.dll',
-  'src\Rook\bin\Release\net48\runtimes'
-) | ForEach-Object { if (-not (Test-Path -LiteralPath $_)) { throw "Missing required companion release artifact: $_" } }
+  'src\Rook\bin\Release\net48\runtimes',
+  'src\Rook.Gh2\bin\Release\net8.0-windows\Rook.Gh2.dll',
+  'src\Rook.Gh2\bin\Release\net8.0-windows\Rook.Gh2.deps.json',
+  'src\Rook.Gh2\bin\Release\net8.0-windows\Rook.Gh2.Reader.dll',
+  'src\Rook.Gh2\bin\Release\net8.0-windows\Rook.Gh2.Support.dll',
+  'src\Rook.Gh2\bin\Release\net8.0-windows\Rook.Gh2.GraphRoots.dll',
+  'src\Rook.Gh2\bin\Release\net8.0-windows\gh2-contracts\examined-types-table.json',
+  'src\Rook.Gh2\bin\Release\net8.0-windows\gh2-contracts\limits.json',
+  'src\Rook.Gh2\bin\Release\net8.0-windows\gh2-contracts\refusal-codes.json',
+  'src\Rook.GhMedia\bin\Release\net8.0-windows\Rook.GhMedia.gha',
+  'src\Rook.GhMedia\bin\Release\net8.0-windows\Rook.GhMedia.deps.json',
+  'src\Rook.Vision.Qualification\bin\Release\net48\Rook.Vision.Qualification.exe'
+) | ForEach-Object { if (-not (Test-Path -LiteralPath $_)) { throw "Missing required companion/GH2 release artifact: $_" } }
+
+foreach ($asmPath in @(
+  'src\Rook\bin\Release\net8.0\RookCad.dll',
+  'src\Rook\bin\Release\net48\RookBim.dll',
+  'src\Rook.Gh2\bin\Release\net8.0-windows\Rook.Gh2.dll',
+  'src\Rook.Gh2\bin\Release\net8.0-windows\Rook.Gh2.Reader.dll',
+  'src\Rook.Gh2\bin\Release\net8.0-windows\Rook.Gh2.Support.dll',
+  'src\Rook.Gh2\bin\Release\net8.0-windows\Rook.Gh2.GraphRoots.dll',
+  'src\Rook.GhMedia\bin\Release\net8.0-windows\Rook.GhMedia.gha'
+)) {
+  $asmVer = [System.Reflection.AssemblyName]::GetAssemblyName((Resolve-Path -LiteralPath $asmPath).Path).Version.ToString()
+  $fileVer = (Get-Item -LiteralPath $asmPath).VersionInfo.FileVersion
+  if ($asmVer -ne $expectedVer -or $fileVer -ne $expectedVer) {
+    throw "Version mismatch for $asmPath`: AssemblyVersion=$asmVer FileVersion=$fileVer expected=$expectedVer"
+  }
+}
+
+foreach ($depsCheck in @(
+  @{ Path = 'src\Rook.Gh2\bin\Release\net8.0-windows\Rook.Gh2.deps.json'; Key = "Rook.Gh2/$Version" },
+  @{ Path = 'src\Rook.GhMedia\bin\Release\net8.0-windows\Rook.GhMedia.deps.json'; Key = "Rook.GhMedia/$Version" }
+)) {
+  $depsJson = Get-Content -LiteralPath $depsCheck.Path -Raw | ConvertFrom-Json
+  if ($null -eq $depsJson.targets.'.NETCoreApp,Version=v8.0'.PSObject.Properties[$depsCheck.Key]) {
+    throw "$($depsCheck.Path) is missing target $($depsCheck.Key)"
+  }
+}
+
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\tests\rookcad-boundary-guards.tests.ps1 -Configuration Release
 if ($LASTEXITCODE -ne 0) { throw "rookcad-boundary-guards.tests.ps1 failed." }
 ```
@@ -511,7 +559,7 @@ if ($LASTEXITCODE -ne 0) { throw "Release-installer payload guard failed" }
 ## Step 7: Run Inno Setup Compiler
 
 ```powershell
-& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DPrimeRuntimePayload=$PrimeRuntimePayload" "/DPrimeRuntimeSchemaVersion=$PrimeRuntimeSchemaVersion" "/DOcctRuntimeRoot=$OcctRuntimeRoot" (Join-Path $repoRoot 'installer/RookSetup.iss')
+& $IsccExe "/DPrimeRuntimePayload=$PrimeRuntimePayload" "/DPrimeRuntimeSchemaVersion=$PrimeRuntimeSchemaVersion" "/DOcctRuntimeRoot=$OcctRuntimeRoot" (Join-Path $repoRoot 'installer/RookSetup.iss')
 if ($LASTEXITCODE -ne 0) { throw 'ISCC failed; no runtime is published.' }
 ```
 
@@ -528,41 +576,56 @@ wheelhouse, knowledge stores, or Chirp payload was excluded.
 
 ## Step 8: Installer Live Smoke and Artifact Validation
 
-Install the generated EXE on the release machine and verify both Rhino hosts:
+Install the generated EXE on the **release build machine** (full dual-host installation) to produce the validator-checked `release-smoke-X.Y.Z.json` and `installed-notices-X.Y.Z.json` against the installed runtime (`python_runtime_manifest`, `install_state`, and lockfiles on disk). In addition, run the **owner-run clean-account (`rook-testing-user`) / VM installer smoke** as an independent clean-environment acceptance gate verifying fresh install/upgrade/uninstall without dev repo artifacts.
+
+`scripts\run_rhino_runtime_harness.py` only accepts `--rhino-exe` (defaulting to Rhino 8) and cleans up its owned process on exit, so use `--smoke ping-only` only for fast startup preflight, and collect each host's live evidence while that host process is alive:
 
 ```powershell
-# Standalone Rhino smoke
-python scripts\run_rhino_runtime_harness.py --smoke ping-only
+# Optional fast startup/ping preflight per host (terminates owned process on exit)
+python scripts\run_rhino_runtime_harness.py --rhino-exe "C:\Program Files\Rhino 8\System\Rhino.exe" --smoke ping-only
+python scripts\run_rhino_runtime_harness.py --rhino-exe "C:\Program Files\Rhino 9\System\Rhino.exe" --smoke ping-only
 
-# Manual release gate
-# 1. Launch Revit with Rhino.Inside.Revit.
-# 2. Start Rhino from the Rhino.Inside.Revit tab.
-# 3. Confirm RookNative and Rook load without CLR binding or TypeLoad errors.
-# 4. Run a non-mutating Rook ping from the discovered native port.
-# 5. Record the managed companion self-report from %LOCALAPPDATA%\Rook\discovery\companion-<pid>.json.
+# Live-host collection sequence (capture while each process is alive from its PID and port):
+# 1. Rhino 8 standalone (.NET 8): launch Rhino 8, verify /ping, Plugin Manager listing,
+#    companion self-report (%LOCALAPPDATA%\Rook\discovery\companion-<pid>.json -> net8.0\Rook.rhp),
+#    net8.0\RookChatService.json + GET /agent/chat/health on discovered chat port (service.status == 'ok' and service.rhinoProcessId == <pid>),
+#    and live GH1 GetCameraComponent (3E7C8F92-45C4-4A84-9F1A-200000000014) resolution -> ghmedia_loaded=true + ghmedia_component.
+# 2. Rhino 9 standalone (net8.0): launch Rhino 9, verify /ping, Plugin Manager listing,
+#    companion self-report (packages\9.0\Rook\<ver>\net8.0\Rook.rhp),
+#    net8.0\RookChatService.json + GET /agent/chat/health (service.rhinoProcessId == <pid>),
+#    gh2_status (gh2_bridge_ready=true), gh2_document open + gh2_snapshot sharing one docIdentity from that PID,
+#    and live GH1 GetCameraComponent resolution -> ghmedia_loaded=true + ghmedia_component.
+# 3. Rhino.Inside.Revit (net48): launch Revit with Rhino.Inside.Revit, start Rhino, verify /ping,
+#    companion self-report (net48\Rook.rhp), net48\RookChatService.json + GET /agent/chat/health (service.rhinoProcessId == <pid>),
+#    and live RookBim.dll assembly path/version + timestamp -> rookbim_loaded=true + rookbim_assembly.
 ```
 
-Do not publish the installer if the Rhino.Inside.Revit smoke was not run or did
-not pass. Do not cite Yak/package-manager layout docs as proof for this Inno
-installer shape. Record the Rhino, Revit, Rhino.Inside.Revit, Rook versions,
-and companion self-report evidence in the release notes. Do not use registry
-`FileName` values or `Get-Process.Modules` absence as proof of managed
-companion load.
+Do not publish the installer if Rhino 8 standalone (`.NET 8`), Rhino 9 standalone (`net8.0` + GH2), or Rhino.Inside.Revit (`net48` + `RookBim.dll`) smoke was not run or did not pass. Do not cite Yak/package-manager layout docs as proof for this Inno installer shape. Record the Rhino, Revit, Rhino.Inside.Revit, Rook versions, and companion self-report evidence in the release notes. Do not use registry `FileName` values or `Get-Process.Modules` absence as proof of managed companion load.
 
 Verify the licence and third-party notices the installation actually carries (#598).
 Every directly installed notice must exist at its installed location with exactly
 the bytes of the repository file the `.iss` packages: Rook's `LICENSE`, the notice
-index, and the OCCT, cpp-httplib, nlohmann/json, font and FFmpeg notices.
-"When installed" entries (the Prime runtime and private Python notices) must exist
-because this smoke installs the full product. Keep the evidence file with the smoke
-manifest:
+index, and all 15 per-host OCCT, cpp-httplib, nlohmann/json, font, FFmpeg, and zlib
+notices for BOTH Rhino 8 and Rhino 9. Keep the evidence file with the smoke manifest,
+and fail if any expected host or runtime notice reports `payload_present -ne $true`:
 
 ```powershell
-& $bundlePython -I scripts\verify_installed_notices.py --output installer\output\installed-notices-X.Y.Z.json
+& $bundlePython -I scripts\verify_installed_notices.py --output installer\output\installed-notices-$Version.json
 if ($LASTEXITCODE -ne 0) { throw 'Installed licence/notice files are missing or differ from their sources.' }
+$noticeEvidence = Get-Content -LiteralPath "installer\output\installed-notices-$Version.json" -Raw | ConvertFrom-Json
+if ($noticeEvidence.ok -ne $true) { throw 'Notice evidence ok must be true.' }
+$r8Notices = @($noticeEvidence.results | Where-Object { $_.label -eq 'when installed: Rhino 8 plugins' })
+$r9Notices = @($noticeEvidence.results | Where-Object { $_.label -eq 'when installed: Rhino 9 plugins' })
+if ($r8Notices.Count -ne 15 -or ($r8Notices | Where-Object { -not $_.payload_present -or $_.status -ne 'ok' })) { throw 'Full smoke must verify all 15 Rhino 8 notices.' }
+if ($r9Notices.Count -ne 15 -or ($r9Notices | Where-Object { -not $_.payload_present -or $_.status -ne 'ok' -or $_.active_version -ne $Version })) { throw 'Full smoke must verify all 15 Rhino 9 notices.' }
+$expectedPrimeLabel = if ($PrimeRuntimeSchemaVersion -eq '2') { 'when installed: Prime runtime payload v2' } else { 'when installed: Prime runtime payload v1' }
+foreach ($requiredLabel in @('when installed: private Python runtime', 'when installed: Prime runtime payload', $expectedPrimeLabel)) {
+  $rows = @($noticeEvidence.results | Where-Object { $_.label -eq $requiredLabel })
+  if ($rows.Count -eq 0 -or ($rows | Where-Object { -not $_.payload_present -or $_.status -ne 'ok' })) { throw "Full smoke missing $requiredLabel verification." }
+}
 ```
 
-This checks the installed files from the full smoke install. A plugins-only
+This checks the installed files from the full dual-host smoke install. A plugins-only
 installation is not exercised; its notice selection is covered by the `.iss`
 guard tests.
 
@@ -575,12 +638,11 @@ writing the smoke manifest:
 
 The command self-seeds `ROOK_INSTALL_ROOT`, `ROOK_DATA_DIR`, `ROOK_MODE`,
 `CHIRP_HOME`, `DSPY_CACHEDIR`, and restricted-pickle settings from the installed
-venv path before it validates the runtime.
+venv path before it validates the runtime across both Rhino 8 and Rhino 9 chat manifests.
 
 Copy the successful gate's `details` object into
 `installer\output\release-smoke-X.Y.Z.json`, then add the installer identity and
-host-specific standalone/Rhino.Inside evidence. Do not hand-author or guess the
-Python evidence fields.
+the unified `hosts` object. Do not hand-author or guess the Python evidence fields.
 
 Write a structured smoke manifest at `installer\output\release-smoke-X.Y.Z.json`
 with at least:
@@ -616,54 +678,109 @@ config_identity:
 no_index_install
 chirp_git_sha
 chirp_source_archive_sha256
-standalone_rhino:
-  rhino_version
-  host_runtime
-  native_port
-  ping_result
-  plugin_manager_listed
-  chat_service_manifest_path
-  chat_service_health
-  loaded_native_path
-  companion_self_report:
-    processId
-    processName
-    rhinoInside
-    assemblyLocation
-    runtimeChild
-    targetFramework
-    startupGateAttached
-    deferredLocalStartupComplete
-    startupComplete
-    bridgeRegistered
-    onLoadUtc
-    startupCompleteUtc
-    statusUpdatedUtc
-rhino_inside_revit:
-  rhino_version
-  revit_version
-  rhino_inside_version
-  host_runtime
-  native_port
-  ping_result
-  plugin_manager_listed
-  chat_service_manifest_path
-  chat_service_health
-  loaded_native_path
-  companion_self_report:
-    processId
-    processName
-    rhinoInside
-    assemblyLocation
-    runtimeChild
-    targetFramework
-    startupGateAttached
-    deferredLocalStartupComplete
-    startupComplete
-    bridgeRegistered
-    onLoadUtc
-    startupCompleteUtc
-    statusUpdatedUtc
+hosts:
+  rhino8_standalone:
+    expected_host_major: 8
+    rhino_version
+    host_runtime: net8.0
+    native_port
+    ping_result
+    plugin_manager_listed
+    chat_service_manifest_path
+    chat_service_health
+    loaded_native_path
+    ghmedia_loaded: true
+    ghmedia_component:
+      componentGuid
+      assemblyLocation
+      processId
+      capturedUtc
+    companion_self_report:
+      processId
+      processName
+      rhinoInside
+      assemblyLocation
+      runtimeChild
+      targetFramework
+      startupGateAttached
+      deferredLocalStartupComplete
+      startupComplete
+      bridgeRegistered
+      onLoadUtc
+      startupCompleteUtc
+      statusUpdatedUtc
+  rhino9_standalone:
+    expected_host_major: 9
+    rhino_version
+    host_runtime: net8.0
+    native_port
+    ping_result
+    plugin_manager_listed
+    chat_service_manifest_path
+    chat_service_health
+    loaded_native_path
+    gh2_bridge_ready: true
+    gh2_document:
+      ok
+      docIdentity
+      processId
+      capturedUtc
+    gh2_snapshot:
+      ok
+      docIdentity
+      processId
+      capturedUtc
+    ghmedia_loaded: true
+    ghmedia_component:
+      componentGuid
+      assemblyLocation
+      processId
+      capturedUtc
+    companion_self_report:
+      processId
+      processName
+      rhinoInside
+      assemblyLocation
+      runtimeChild
+      targetFramework
+      startupGateAttached
+      deferredLocalStartupComplete
+      startupComplete
+      bridgeRegistered
+      onLoadUtc
+      startupCompleteUtc
+      statusUpdatedUtc
+  rhino_inside_revit:
+    rhino_version
+    revit_version
+    rhino_inside_version
+    host_runtime: net48
+    native_port
+    ping_result
+    plugin_manager_listed
+    chat_service_manifest_path
+    chat_service_health
+    loaded_native_path
+    rookbim_loaded: true
+    rookbim_assembly:
+      processId
+      assemblyLocation
+      assemblyVersion
+      capturedUtc
+    companion_self_report:
+      processId
+      processName
+      rhinoInside
+      assemblyLocation
+      runtimeChild
+      targetFramework
+      startupGateAttached
+      deferredLocalStartupComplete
+      startupComplete
+      bridgeRegistered
+      onLoadUtc
+      startupCompleteUtc
+      statusUpdatedUtc
 ```
 
 Then validate artifact identity and emit the release manifest:
@@ -703,7 +820,8 @@ Create the public branch from the then-current `bringfire/rook-release` `origin/
 stop if either checkout is dirty or the public checkout is not based on that fetched
 commit.
 
-The byte-promoted inventory is exactly nine skill roots plus three singleton files,
+The byte-promoted inventory is exactly ten skill roots, three singleton files,
+plus the manifest-driven Grasshopper 2 curriculum docs/assets/downloads/sidebar,
 and two retired public paths are deleted:
 
 ```powershell
@@ -714,6 +832,7 @@ $publicSkillNames = @(
   'clean-layers',
   'design-grasshopper',
   'execute-grasshopper',
+  'grasshopper2',
   'plan-grasshopper',
   'project-setup',
   'twisted-column'
@@ -750,18 +869,180 @@ same relative paths. Exact-delete only the retired public skill roots
 `$retiredPublicPaths`; do not enumerate or delete other public directories. The plugin
 ships no hooks: the always-on guidance that the retired `SessionStart` hook injected now
 comes from the MCP server's `instructions`, which every client receives. Both
-manifests' `SEE LICENSE IN LICENSE` value must resolve to the promoted `LICENSE`. Public-only README, site, and release-note edits are
-separate reviewed changes in the public PR—not private-byte copies.
+manifests' `SEE LICENSE IN LICENSE` value must resolve to the promoted `LICENSE`.
 
-Generate source and candidate inventories for the promoted files containing relative
-path, byte length, and SHA-256. Require the path sets, lengths, and hashes to match
-exactly before committing or opening the public PR. The public PR must record:
+Next, drive the Grasshopper 2 curriculum documentation promotion strictly from
+`$privateSource\docs\gh2-curriculum\manifest.json`:
+
+```powershell
+function Assert-PhysicalContainment {
+  param(
+    [string]$TargetPath,
+    [string]$BaseDir,
+    [string]$RootDir,
+    [switch]$RequireExistingFile
+  )
+  $fullRoot = [IO.Path]::GetFullPath($RootDir).TrimEnd('\')
+  $fullBase = [IO.Path]::GetFullPath($BaseDir).TrimEnd('\')
+  $fullTarget = [IO.Path]::GetFullPath($TargetPath)
+  if ($fullBase -ine $fullRoot -and -not $fullBase.StartsWith($fullRoot + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
+    throw "Promotion category base escapes root directory: $fullBase (root: $fullRoot)"
+  }
+  if (-not $fullTarget.StartsWith($fullBase + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
+    throw "Path escapes physical base directory: $fullTarget (base: $fullBase)"
+  }
+  $rootItem = Get-Item -LiteralPath $fullRoot -Force -ErrorAction SilentlyContinue
+  if ($null -ne $rootItem -and (($rootItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)) {
+    throw "Reparse point not allowed in promotion root path: $fullRoot"
+  }
+  $relFromRoot = $fullTarget.Substring($fullRoot.Length + 1)
+  $cur = $fullRoot
+  foreach ($seg in ($relFromRoot -split '[\\/]')) {
+    if (-not $seg) { continue }
+    $cur = Join-Path $cur $seg
+    if (Test-Path -LiteralPath $cur) {
+      $item = Get-Item -LiteralPath $cur -Force
+      if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "Reparse point not allowed in promotion path: $cur"
+      }
+    }
+  }
+  if ($RequireExistingFile) {
+    if (-not (Test-Path -LiteralPath $fullTarget -PathType Leaf)) {
+      throw "Missing promotion source file: $fullTarget"
+    }
+    $leafItem = Get-Item -LiteralPath $fullTarget -Force
+    if (($leafItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+      throw "Reparse point not allowed for promotion source file: $fullTarget"
+    }
+  }
+}
+
+$privateFull = [IO.Path]::GetFullPath($privateSource)
+$curriculumRoot = [IO.Path]::GetFullPath((Join-Path $privateFull 'docs\gh2-curriculum'))
+$manifestPath = Join-Path $curriculumRoot 'manifest.json'
+$curriculumManifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+if ($curriculumManifest.pages.Count -ne 10 -or $curriculumManifest.assets.Count -ne 3 -or $curriculumManifest.downloads.Count -ne 7) {
+  throw "Unexpected GH2 curriculum manifest counts: pages=$($curriculumManifest.pages.Count) assets=$($curriculumManifest.assets.Count) downloads=$($curriculumManifest.downloads.Count)"
+}
+$basePrefix = [string]$curriculumManifest.basePath
+if ($basePrefix -cne '/rook-release/') {
+  throw "Unexpected GH2 curriculum manifest basePath '$basePrefix' (expected '/rook-release/')."
+}
+
+$publicFull = [IO.Path]::GetFullPath($publicRoot)
+$categoryBounds = @(
+  @{ Items = @($curriculumManifest.pages); SrcBase = $curriculumRoot; DstBase = [IO.Path]::GetFullPath((Join-Path $publicFull 'site\src\content\docs\modules\grasshopper2')) },
+  @{ Items = @($curriculumManifest.assets); SrcBase = [IO.Path]::GetFullPath((Join-Path $curriculumRoot 'assets')); DstBase = [IO.Path]::GetFullPath((Join-Path $publicFull 'site\public\assets\gh2')) },
+  @{ Items = @($curriculumManifest.downloads); SrcBase = [IO.Path]::GetFullPath((Join-Path $privateFull 'knowledge\gh2\examples\curriculum')); DstBase = [IO.Path]::GetFullPath((Join-Path $publicFull 'site\public\downloads\gh2')) }
+)
+
+$copyPlan = New-Object System.Collections.Generic.List[object]
+$seenDest = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+foreach ($cat in $categoryBounds) {
+  foreach ($item in $cat.Items) {
+    $itemUrl = [string]$item.url
+    if (-not $itemUrl.StartsWith($basePrefix, [System.StringComparison]::Ordinal)) {
+      throw "GH2 promotion URL must start with '$basePrefix': $itemUrl"
+    }
+    $srcFull = [IO.Path]::GetFullPath((Join-Path $curriculumRoot ([string]$item.source)))
+    Assert-PhysicalContainment -TargetPath $srcFull -BaseDir $cat.SrcBase -RootDir $privateFull -RequireExistingFile
+    $dstFull = [IO.Path]::GetFullPath((Join-Path $publicFull ([string]$item.dest)))
+    Assert-PhysicalContainment -TargetPath $dstFull -BaseDir $cat.DstBase -RootDir $publicFull
+    if (-not $seenDest.Add($dstFull)) { throw "Duplicate GH2 promotion destination: $dstFull" }
+    $copyPlan.Add([pscustomobject]@{ Source = $srcFull; Dest = $dstFull; RelDest = ([string]$item.dest).Replace('\', '/'); Url = $itemUrl })
+  }
+}
+
+$sidebarSrc = Join-Path $curriculumRoot 'sidebar-snippet.mjs'
+Assert-PhysicalContainment -TargetPath $sidebarSrc -BaseDir $curriculumRoot -RootDir $privateFull -RequireExistingFile
+$sidebarDst = [IO.Path]::GetFullPath((Join-Path $publicFull 'site\src\gh2-sidebar.mjs'))
+Assert-PhysicalContainment -TargetPath $sidebarDst -BaseDir $publicFull -RootDir $publicFull
+if (-not $seenDest.Add($sidebarDst)) { throw "Collision on $sidebarDst" }
+$copyPlan.Add([pscustomobject]@{ Source = $sidebarSrc; Dest = $sidebarDst; RelDest = 'site/src/gh2-sidebar.mjs'; Url = '' })
+
+$curriculumInventory = foreach ($entry in $copyPlan) {
+  New-Item -ItemType Directory -Path (Split-Path -Parent $entry.Dest) -Force | Out-Null
+  Copy-Item -LiteralPath $entry.Source -Destination $entry.Dest -Force
+  $srcHash = (Get-FileHash -LiteralPath $entry.Source -Algorithm SHA256).Hash
+  $dstHash = (Get-FileHash -LiteralPath $entry.Dest -Algorithm SHA256).Hash
+  if ($srcHash -cne $dstHash -or (Get-Item -LiteralPath $entry.Source).Length -ne (Get-Item -LiteralPath $entry.Dest).Length) {
+    throw "Promoted GH2 curriculum byte/hash mismatch at $($entry.RelDest)"
+  }
+  [ordered]@{ path = $entry.RelDest; bytes = (Get-Item -LiteralPath $entry.Dest).Length; sha256 = $dstHash }
+}
+```
+
+Integrate the promoted sidebar module into `$publicRoot\site\astro.config.mjs` as the
+reviewed public site config edit (never replacing `astro.config.mjs`): idempotently
+add `import { grasshopper2SidebarGroup } from './src/gh2-sidebar.mjs';` and ensure
+`grasshopper2SidebarGroup` is included inside the existing `sidebar: [...]` array.
+Other public-only README, site, and release-note edits are also separate reviewed
+changes in the public PR—not private-byte copies.
+
+Build and verify the public documentation site before committing:
+
+```powershell
+Push-Location (Join-Path $publicRoot 'site')
+try {
+  npm ci
+  if ($LASTEXITCODE -ne 0) { throw 'npm ci failed in rook-release/site' }
+  npx astro build
+  if ($LASTEXITCODE -ne 0) { throw 'npx astro build failed in rook-release/site' }
+} finally {
+  Pop-Location
+}
+
+$distRoot = (Resolve-Path -LiteralPath (Join-Path $publicRoot 'site\dist')).Path.TrimEnd('\')
+$distRelSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+foreach ($f in (Get-ChildItem -LiteralPath $distRoot -Recurse -File)) {
+  [void]$distRelSet.Add($f.FullName.Substring($distRoot.Length + 1).Replace('\', '/'))
+}
+$basePrefix = [string]$curriculumManifest.basePath
+$renderedHtml = New-Object System.Collections.Generic.List[string]
+foreach ($page in $curriculumManifest.pages) {
+  $pUrl = [string]$page.url
+  $relUrl = $pUrl.Substring($basePrefix.Length).Trim('/')
+  $pageRelHtml = "$relUrl/index.html"
+  if (-not $distRelSet.Contains($pageRelHtml)) { throw "Missing or case-mismatched rendered GH2 route in site/dist: $pageRelHtml" }
+  $htmlPath = Join-Path $distRoot ($pageRelHtml.Replace('/', '\'))
+  $html = Get-Content -LiteralPath $htmlPath -Raw
+  if (-not $html.Contains([string]$page.slug)) { throw "Rendered page $htmlPath missing sidebar slug $($page.slug)" }
+  $navHtml = (@([regex]::Matches($html, '<(?i:nav)\b[\s\S]*?</(?i:nav)>') | ForEach-Object { $_.Value }) -join "`n")
+  $sidebarHrefPattern = '<a\b[^>]*\bhref\s*=\s*[''"]' + [regex]::Escape($pUrl.TrimEnd('/')) + '/?[''"]'
+  if ($navHtml -cnotmatch $sidebarHrefPattern) {
+    throw "Rendered page $htmlPath missing sidebar navigation link href='$pUrl'"
+  }
+  $renderedHtml.Add($html)
+}
+$combinedRenderedHtml = $renderedHtml -join "`n"
+foreach ($dl in $curriculumManifest.downloads) {
+  $dlUrl = [string]$dl.url
+  $dlRel = $dlUrl.Substring($basePrefix.Length).TrimStart('/')
+  if (-not $distRelSet.Contains($dlRel)) {
+    throw "Missing or case-mismatched promoted .ghz file in site/dist: $dlRel"
+  }
+  $dlHrefPattern = '<a\b[^>]*\bhref\s*=\s*[''"]' + [regex]::Escape($dlUrl) + '[''"]'
+  if ($combinedRenderedHtml -cnotmatch $dlHrefPattern) {
+    throw "No rendered GH2 curriculum page contains exact-case download link href='$dlUrl'"
+  }
+}
+foreach ($asset in $curriculumManifest.assets) {
+  $relAsset = ([string]$asset.url).Substring($basePrefix.Length).TrimStart('/')
+  if (-not $distRelSet.Contains($relAsset)) { throw "Missing or case-mismatched built GH2 SVG asset in site/dist: $relAsset" }
+}
+```
+
+Generate source and candidate inventories for the promoted files (skills, singletons,
+and `$curriculumInventory`) containing destination-relative path, byte length, and
+SHA-256. Require the path sets, lengths, and hashes to match exactly before
+committing or opening the public PR. The public PR must record:
 
 - private release SHA and public base SHA;
 - public promotion commit SHA;
 - installer, FFmpeg source-bundle, OCCT source-bundle, smoke-manifest, release-manifest, and
   installed-notices evidence (`installer\output\installed-notices-X.Y.Z.json`) hashes; and
-- the complete promotion inventory.
+- the complete promotion inventory (including the GH2 curriculum pages, SVGs, `.ghz` downloads, and `site/src/gh2-sidebar.mjs`).
 
 After that PR is reviewed and merged, create the release in the public repository and
 target the reviewed public promotion commit:
