@@ -101,6 +101,46 @@ foreach ($config in $configs) {
             Fail "$rookCadOutDir contains forbidden Autodesk host DLLs: $($leaked -join ', ')"
         }
     }
+
+    $gh2OutDir = Join-Path $repoRoot "src\Rook.Gh2\bin\$config\net8.0-windows"
+    if (Test-Path -LiteralPath $gh2OutDir) {
+        $gh2Leaked = @(Get-ChildItem -LiteralPath $gh2OutDir -Recurse -File -Force -Filter "*.dll" |
+            Where-Object { ($forbiddenHostDlls -contains $_.Name.ToLowerInvariant()) -or ($_.Name -ieq "RookBim.dll") } |
+            ForEach-Object { $_.FullName.Substring($gh2OutDir.Length).TrimStart('\', '/') })
+        if ($gh2Leaked.Count -gt 0) {
+            Fail "$gh2OutDir contains forbidden Autodesk host or RookBim DLLs: $($gh2Leaked -join ', ')"
+        }
+    }
+}
+
+$deployContent = Get-Content -LiteralPath (Join-Path $repoRoot "scripts\deploy-local-testing.ps1") -Raw
+if ($deployContent -notmatch "Assert-RookCadCleanPayloadTree[^\r\n]*-ExpectedRuntimes @\('net8\.0'\)[^\r\n]*-SkipBimCheck") {
+    Fail "scripts/deploy-local-testing.ps1 must guard Rhino 9 payloads with Assert-RookCadCleanPayloadTree -ExpectedRuntimes @('net8.0') -SkipBimCheck."
+}
+
+$r9PkgBase = Join-Path $env:APPDATA "McNeel\Rhinoceros\packages\9.0\Rook"
+$r9Manifest = Join-Path $r9PkgBase "manifest.txt"
+if (Test-Path -LiteralPath $r9Manifest -PathType Leaf) {
+    $ver = (Get-Content -LiteralPath $r9Manifest -Raw -Encoding UTF8).Trim()
+    if ($ver -and ($ver -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')) {
+        Fail "Installed Rhino 9 manifest.txt has invalid version segment '$ver'."
+    }
+    if ($ver) {
+        $pkgDir = Join-Path $r9PkgBase $ver
+        if (Test-Path -LiteralPath $pkgDir -PathType Container) {
+            foreach ($badDir in @("net7.0", "net48")) {
+                if (Test-Path -LiteralPath (Join-Path $pkgDir $badDir) -PathType Container) {
+                    Fail "Installed Rhino 9 package $pkgDir must not contain $badDir."
+                }
+            }
+            $r9Leaked = @(Get-ChildItem -LiteralPath $pkgDir -Recurse -File -Force -Filter "*.dll" |
+                Where-Object { ($forbiddenHostDlls -contains $_.Name.ToLowerInvariant()) -or ($_.Name -ieq "RookBim.dll") } |
+                ForEach-Object { $_.FullName.Substring($pkgDir.Length).TrimStart('\', '/') })
+            if ($r9Leaked.Count -gt 0) {
+                Fail "Installed Rhino 9 package $pkgDir contains forbidden DLLs: $($r9Leaked -join ', ')"
+            }
+        }
+    }
 }
 
 Write-Host "rookcad boundary guards passed"

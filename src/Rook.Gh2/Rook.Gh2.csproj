@@ -6,6 +6,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
     <EnableDynamicLoading>true</EnableDynamicLoading>
+    <RookVersion Condition="'$(RookVersion)' == ''">$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)..\Rook\Rook.csproj')), '&lt;Version&gt;([^&lt;]+)&lt;/Version&gt;').Groups[1].Value)</RookVersion>
+    <Version>$(RookVersion)</Version>
     <Rhino9SystemDir Condition="'$(Rhino9SystemDir)' == ''">C:\Program Files\Rhino 9\System\netcore</Rhino9SystemDir>
     <Rhino9RootDir Condition="'$(Rhino9RootDir)' == ''">C:\Program Files\Rhino 9\System</Rhino9RootDir>
     <Rhino9Gh2Dir Condition="'$(Rhino9Gh2Dir)' == ''">C:\Program Files\Rhino 9\Plug-ins\Grasshopper2\net8.0</Rhino9Gh2Dir>

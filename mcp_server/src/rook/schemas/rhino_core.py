@@ -68,7 +68,13 @@ Prefer rhino_workbench_launch for new automation that needs an owned disposable 
                     "timeout": {
                         "type": "integer",
                         "description": "Max seconds to wait for owned workbench readiness (default: 90). Maps to readinessTimeoutSeconds."
-                    }
+                    },
+                    "rhino_version": {
+                        "type": "string",
+                        "enum": ["auto", "8", "9"],
+                        "default": "auto",
+                        "description": "Target Rhino major version ('auto', '8', or '9'; default 'auto' prefers Rhino 8 when installed, else Rhino 9)."
+                    },
                 },
                 "required": []
             }
@@ -78,7 +84,14 @@ Prefer rhino_workbench_launch for new automation that needs an owned disposable 
         description="Launch an OWNED, disposable Workbench Rhino and wait for it to bind. "
                     "Returns a session id you can route work to. Owned by this runtime only.",
         inputSchema={"type": "object", "properties": {
-            "readinessTimeoutSeconds": {"type": "integer", "description": "Bind wait (default 90)."}}},
+            "readinessTimeoutSeconds": {"type": "integer", "description": "Bind wait (default 90)."},
+            "rhino_version": {
+                "type": "string",
+                "enum": ["auto", "8", "9"],
+                "default": "auto",
+                "description": "Target Rhino major version ('auto', '8', or '9'; default 'auto').",
+            },
+        }},
     ),
     Tool(
         name="rhino_workbench_list",

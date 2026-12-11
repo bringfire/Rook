@@ -623,11 +623,11 @@ async def test_panel_lock_launch_unreachable_requires_external_scope(monkeypatch
         {"host": "127.0.0.1", "port": 9950, "processId": 7101, "pluginType": "native", "hostGenerationId": "22222222-2222-2222-2222-222222222222"},
     ])
 
-    async def failed_ping(endpoint, *args, **kwargs):
-        assert endpoint == "/ping"
+    async def failed_capabilities(endpoint, *args, **kwargs):
+        assert endpoint == "/capabilities"
         raise RuntimeError("panel target unreachable")
 
-    monkeypatch.setattr(server, "call_rhino", failed_ping)
+    monkeypatch.setattr(server, "call_rhino", failed_capabilities)
     with patch.object(server.workbench, "launch_owned_workbench",
                       new_callable=AsyncMock) as mock:
         result = await server.call_tool("rhino_launch", {})
@@ -658,11 +658,17 @@ async def test_panel_lock_launch_live_owner_returns_already_running_without_auto
         lambda: called.__setitem__("bind", True),
     )
 
-    async def reachable_ping(endpoint, *args, **kwargs):
-        assert endpoint == "/ping"
-        return {"success": True, "data": {"status": "ok"}}
+    async def reachable_capabilities(endpoint, *args, **kwargs):
+        assert endpoint == "/capabilities"
+        return {
+            "schemaVersion": 1,
+            "processId": 7101,
+            "hostGenerationId": HOST_GENERATION_ID,
+            "rhinoMajorVersion": 8,
+            "domains": [],
+        }
 
-    monkeypatch.setattr(server, "call_rhino", reachable_ping)
+    monkeypatch.setattr(server, "call_rhino", reachable_capabilities)
     with patch.object(server.workbench, "launch_owned_workbench",
                       new_callable=AsyncMock) as mock:
         result = await server.call_tool("rhino_launch", {})
@@ -689,17 +695,59 @@ async def test_panel_lock_launch_ping_failure_does_not_launch_workbench(monkeypa
         {"host": "127.0.0.1", "port": 9950, "processId": 7101, "pluginType": "native", "hostGenerationId": HOST_GENERATION_ID},
     ])
 
-    async def failed_ping(endpoint, *args, **kwargs):
-        assert endpoint == "/ping"
-        return {"success": False, "data": "ping failed"}
+    async def failed_capabilities(endpoint, *args, **kwargs):
+        assert endpoint == "/capabilities"
+        return {"success": False, "data": "capabilities failed"}
 
-    monkeypatch.setattr(server, "call_rhino", failed_ping)
+    monkeypatch.setattr(server, "call_rhino", failed_capabilities)
     with patch.object(server.workbench, "launch_owned_workbench",
                       new_callable=AsyncMock) as mock:
         result = await server.call_tool("rhino_launch", {"timeout": 0})
 
     assert "workbench_requires_external_scope" in result[0].text
     assert '"canonicalTool": "rhino_workbench_launch"' in result[0].text
+    mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_panel_lock_launch_rejects_same_major_pid_or_generation_mismatch(monkeypatch):
+    from rook import server, targeting
+
+    targeting.reset_targeting_state_for_tests()
+    targeting.initialize_from_environment({
+        "ROOK_MCP_TARGET_MODE": "panel_locked",
+        "ROOK_MCP_TARGET_HOST_GENERATION_ID": HOST_GENERATION_ID,
+        "ROOK_MCP_TARGET_PROCESS_ID": "7101",
+        "ROOK_MCP_TARGET_DOCUMENT_SERIAL_NUMBER": "42",
+    })
+    monkeypatch.setattr(targeting, "discover_instances", lambda: [
+        {"host": "127.0.0.1", "port": 9950, "processId": 7101, "pluginType": "native", "hostGenerationId": HOST_GENERATION_ID},
+    ])
+    called = {"bind": False}
+    monkeypatch.setattr(
+        targeting,
+        "bind_single_available_instance",
+        lambda: called.__setitem__("bind", True),
+    )
+
+    async def spoofed_same_major(endpoint, *args, **kwargs):
+        assert endpoint == "/capabilities"
+        return {
+            "schemaVersion": 1,
+            "processId": 8888,
+            "hostGenerationId": "99999999-9999-9999-9999-999999999999",
+            "rhinoMajorVersion": 8,
+            "domains": [],
+        }
+
+    monkeypatch.setattr(server, "call_rhino", spoofed_same_major)
+    with patch.object(server.workbench, "launch_owned_workbench",
+                      new_callable=AsyncMock) as mock:
+        result = await server.call_tool("rhino_launch", {})
+
+    assert "workbench_requires_external_scope" in result[0].text
+    assert '"already_running"' not in result[0].text
+    assert called["bind"] is False
     mock.assert_not_awaited()
 
 

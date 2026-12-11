@@ -1670,6 +1670,7 @@ def main() -> int:
     parser.add_argument("--uninstall", action="store_true", help="Run uninstall cleanup")
     parser.add_argument("--skip-chirp-install", action="store_true", help="Skip Chirp venv refresh while still using the supplied Chirp directory in generated config")
     parser.add_argument("--skip-validation", action="store_true", help="Skip post-install validation checks")
+    parser.add_argument("--skip-chat-manifest", action="store_true", help="Skip writing Rhino chat service manifest (caller manages host manifests)")
     args = parser.parse_args()
 
     if args.uninstall:
@@ -1788,7 +1789,9 @@ def main() -> int:
         return 1
 
     # Step 7: Write chat service manifest for Rhino panel
-    if not write_chat_service_manifest(mcp_server_dir, managed_python_path):
+    if args.skip_chat_manifest:
+        print("Skipping Rhino chat service manifest write (--skip-chat-manifest).")
+    elif not write_chat_service_manifest(mcp_server_dir, managed_python_path):
         print("\nERROR: Failed to write the Rhino chat service manifest.")
         print("Re-run the installer repair flow after verifying the RookNative plugin directory.")
         return 1

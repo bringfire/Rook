@@ -30,9 +30,14 @@ from .runtime_harness import (
 from .rhino_launch import (
     LaunchExecError,
     LaunchOutcome,
+    RhinoExeResolution,
+    VALID_RHINO_VERSIONS,
     build_launch_env,
     exec_failure_outcome,
+    read_exe_file_major,
+    read_registry_install_dirs,
     resolve_requested_scheme,
+    resolve_rhino_executable,
     start_rhino_process,
     wait_for_rook_readiness,
 )
@@ -93,6 +98,8 @@ _REASON_TO_CODE: dict[DiscoveryFailureReason, str] = {
 # Per-code retryability — the single field an agent reads to decide retry vs abandon.
 _RETRYABLE: dict[str, bool] = {
     "rhino_executable_not_found": False,
+    "rhino_version_mismatch": False,
+    "invalid_rhino_version": False,
     "workbench_launch_failed": False,
     "workbench_exited_before_bind": True,
     "workbench_exited_before_ready": True,
@@ -130,11 +137,24 @@ def _err(code: str, message: str, **extra: Any) -> dict[str, Any]:
         "code": code, "message": message, "retryable": _RETRYABLE.get(code, True), **extra}}
 
 
-def _resolve_rhino_exe() -> Path:
-    """Server-side resolution: ROOK_RHINO_EXE env override, else the default.
+def _resolve_rhino_exe(rhino_version: str = "auto") -> Path:
+    """Server-side resolution: ROOK_RHINO_EXE env override, else detected host or default.
     NEVER sourced from tool arguments (an agent must not launch an arbitrary path)."""
-    override = os.environ.get("ROOK_RHINO_EXE")
-    return Path(override) if override else DEFAULT_RHINO_EXE
+    resolution = _resolve_rhino_executable_result(rhino_version)
+    if resolution.path is not None:
+        return resolution.path
+    return DEFAULT_RHINO_EXE
+
+
+def _resolve_rhino_executable_result(rhino_version: str = "auto") -> RhinoExeResolution:
+    return resolve_rhino_executable(
+        rhino_version=rhino_version,
+        env=os.environ,
+        read_reg=read_registry_install_dirs,
+        read_file_major=read_exe_file_major,
+        path_exists=lambda p: Path(p).exists(),
+        default_auto_exe=DEFAULT_RHINO_EXE,
+    )
 
 
 def _validate_timeout(value: Any) -> float | None:
@@ -252,7 +272,15 @@ async def _observe_owned_artifacts(owned_rows) -> None:
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-async def launch_owned_workbench(readiness_timeout_seconds: int = 90) -> dict[str, Any]:
+async def launch_owned_workbench(
+    readiness_timeout_seconds: int = 90,
+    rhino_version: str = "auto",
+) -> dict[str, Any]:
+    if not isinstance(rhino_version, str) or rhino_version not in VALID_RHINO_VERSIONS:
+        return _err(
+            "invalid_rhino_version",
+            f"rhino_version must be 'auto', '8', or '9', got {rhino_version!r}.",
+        )
     timeout = _validate_timeout(readiness_timeout_seconds)
     if timeout is None:
         return _err("invalid_readiness_timeout",
@@ -268,7 +296,13 @@ async def launch_owned_workbench(readiness_timeout_seconds: int = 90) -> dict[st
     # launch a Rhino we then cannot durably claim (Codex finding 1).
     if (unusable := await _registry_unusable()) is not None:
         return unusable
-    exe = _resolve_rhino_exe()
+    resolution = _resolve_rhino_executable_result(rhino_version)
+    if not resolution.ok or resolution.path is None:
+        return _err(
+            resolution.error_code or "rhino_executable_not_found",
+            resolution.error_message or f"Rhino executable not found for rhino_version={rhino_version!r}.",
+        )
+    exe = resolution.path
     if not exe.exists():
         return _err("rhino_executable_not_found", f"Rhino executable not found: {exe}")
     launch_env = build_launch_env(os.environ)

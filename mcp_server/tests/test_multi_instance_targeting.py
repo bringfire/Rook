@@ -879,10 +879,18 @@ async def test_launch_already_running_leaves_stale_active_binding_unchanged(monk
     targeting.clear_active_target()
     targeting.set_active_target(targeting.InstanceRef(9950, 7101))
     try:
-        with patch.object(server, "call_rhino", new_callable=AsyncMock) as mock:
-            mock.return_value = {"success": True, "data": {"status": "ok"}}
-            result = await server.call_tool("rhino_launch", {})
+        cap_doc = {
+            "rhinoMajorVersion": 8,
+            "processId": 7102,
+            "hostGenerationId": HOST_GENERATION_ID,
+            "domains": [],
+        }
+        with patch.object(server, "call_rhino", new_callable=AsyncMock, return_value=cap_doc) as mock:
+            with patch.object(server.workbench, "launch_owned_workbench", new_callable=AsyncMock) as wb_mock:
+                result = await server.call_tool("rhino_launch", {})
 
+        assert wb_mock.await_count == 0
+        mock.assert_awaited_once_with("/capabilities")
         assert '"already_running"' in result[0].text
         assert '"canonicalTool": "rhino_workbench_launch"' in result[0].text
         assert '"auto_bound": true' not in result[0].text
