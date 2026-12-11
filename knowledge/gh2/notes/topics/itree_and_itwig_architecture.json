@@ -1,0 +1,30 @@
+{
+  "schemaVersion": "rook.gh2.knowledge_note/1",
+  "noteId": "gh2_topic_itree_and_itwig_architecture",
+  "noteType": "topic",
+  "title": "Immutable ITree, ITwig, and Pearls inside Grasshopper 2 data flows",
+  "tags": [
+    "itree",
+    "itwig",
+    "pearls",
+    "datatree",
+    "paths"
+  ],
+  "gh1Pitfall": "Attempting mutating Add/Clear operations on GH2 input or output trees inside scripts.",
+  "tiers": {
+    "quick": "GH2 data trees implement immutable ITree<T> composed of typed ITwig<T> branches ordered by Paths, carrying typed values and MetaData pearls without shared mutation.",
+    "context": "Because GH2 trees are immutable value snapshots, parallel solve steps and UI previews remain thread-safe. Parameter outputs and inputs expose twig counts, branch Paths, and item counts via gh2_inspect_output.",
+    "errors": [
+      "Passing a non-matching branch structure into multi-input operations causes twig pairing mismatches"
+    ],
+    "raw": {
+      "exampleFile": "unit-02-datatrees-and-modifiers.ghz",
+      "tools": [
+        "gh2_inspect_output",
+        "gh2_edit"
+      ]
+    }
+  },
+  "updatedAtUtc": "2026-12-10T06:30:00Z",
+  "contentSha256": "80deb864ce3a164057f0e9d1dabef58fce13a338b5cd41969bcef916d3f35cba"
+}

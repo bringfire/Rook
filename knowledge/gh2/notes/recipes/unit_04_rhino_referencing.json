@@ -1,0 +1,33 @@
+{
+  "schemaVersion": "rook.gh2.knowledge_note/1",
+  "noteId": "gh2_recipe_unit04_rhino_referencing",
+  "noteType": "recipe",
+  "title": "Unit 04: Reference live Rhino 9 geometry via gh2_reference with a safe fallback branch",
+  "tags": [
+    "curriculum",
+    "unit-04",
+    "gh2_reference",
+    "rhino",
+    "geometry"
+  ],
+  "gh1Pitfall": "Referencing Rhino geometry with upstream wires attached or leaving a graph with no standalone fallback when the Rhino object is missing.",
+  "tiers": {
+    "quick": "Target an unwired reference-capable GH2 parameter using gh2_reference(rhino_object_ids=[...]) and keep an independent fallback branch if the definition must load cleanly without a populated .3dm.",
+    "context": "gh2_reference binds live RhinoDoc object GUIDs directly into unwired geometry containers (such as Curve or Brep parameters) with epoch checking and live edit reactivity when the Rhino object moves or updates. When sharing definitions across sessions where the Rhino object may be absent, keep fallback geometry cleanly separated from the referenced branch.",
+    "errors": [
+      "Target parameter already has upstream incoming wires — gh2_reference refuses wired inputs",
+      "Deleted Rhino object produces a null leaf on the referenced parameter upon reopen"
+    ],
+    "raw": {
+      "tools": [
+        "gh2_reference",
+        "gh2_snapshot",
+        "gh2_inspect_output",
+        "gh2_errors"
+      ],
+      "exampleFile": "unit-04-rhino-referencing.ghz"
+    }
+  },
+  "updatedAtUtc": "2026-12-10T06:30:00Z",
+  "contentSha256": "c3b24e618ee6fc0b4ab0c280e0fea39aef95226e80174544d1c7a5ae0ab64f37"
+}

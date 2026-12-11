@@ -1,0 +1,34 @@
+{
+  "schemaVersion": "rook.gh2.knowledge_note/1",
+  "noteId": "gh2_recipe_unit06_clusters_groups",
+  "noteType": "recipe",
+  "title": "Unit 06: Organize canvas with create_group and encapsulate reusable subgraphs via gh2_cluster",
+  "tags": [
+    "curriculum",
+    "unit-06",
+    "gh2_cluster",
+    "create_group",
+    "cluster",
+    "group"
+  ],
+  "gh1Pitfall": "Expecting in-place nested cluster mutations instead of treating clusters as encapsulated boundary-pinned units.",
+  "tiers": {
+    "quick": "Wire components cleanly on the root canvas, visually organize sections with gh2_edit(ops=[{'op':'create_group', ...}]), and encapsulate crossing selections with gh2_cluster(name=...).",
+    "context": "gh2_cluster packages selected root objects along crossing incoming and outgoing wires, generating deterministic cluster boundary input/output pins that behave identically online and in offline rook_gh2_reader.extract_topology cluster extraction.",
+    "errors": [
+      "Selecting zero internal objects or objects without valid selection IDs fails cluster creation",
+      "Nested cluster internals are read-only via gh2_snapshot and cannot be mutated directly in-place"
+    ],
+    "raw": {
+      "tools": [
+        "gh2_cluster",
+        "gh2_edit",
+        "gh2_snapshot",
+        "gh2_graphroots_snapshot"
+      ],
+      "exampleFile": "unit-06-clusters-and-groups.ghz"
+    }
+  },
+  "updatedAtUtc": "2026-12-10T06:30:00Z",
+  "contentSha256": "05f4c75243eff5ca6b3e2e30049e4f9f97de6c83e5f96840807edde764a31925"
+}

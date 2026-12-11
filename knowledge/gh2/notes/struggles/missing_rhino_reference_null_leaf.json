@@ -1,0 +1,31 @@
+{
+  "schemaVersion": "rook.gh2.knowledge_note/1",
+  "noteId": "gh2_struggle_missing_rhino_reference_null_leaf",
+  "noteType": "struggle",
+  "title": "Missing referenced RhinoDoc GUIDs evaluate to null leaves upon .ghz reopen",
+  "tags": [
+    "reference",
+    "gh2_reference",
+    "null",
+    "reopen",
+    "unit-04"
+  ],
+  "gh1Pitfall": "Assuming baked or saved .ghz files embed volatile RhinoDoc referenced geometry permanently unless internalized.",
+  "tiers": {
+    "quick": "When a .ghz file references live RhinoDoc GUIDs via gh2_reference, opening that .ghz in an empty .3dm where those GUIDs do not exist produces null reference leaves unless a self-contained fallback branch exists.",
+    "context": "Unlike set_persistent_data (which serializes geometry/numbers into the .ghz archive itself), gh2_reference stores Rhino object GUID pointers. Keep standalone curriculum or shared templates runnable cleanly by keeping an independent persistent/parametric branch or internalizing fixed inputs.",
+    "errors": [
+      "Downstream geometry consumers report null input warnings when opened without the source .3dm"
+    ],
+    "raw": {
+      "tools": [
+        "gh2_reference",
+        "gh2_edit",
+        "gh2_errors"
+      ],
+      "exampleFile": "unit-04-rhino-referencing.ghz"
+    }
+  },
+  "updatedAtUtc": "2026-12-10T06:30:00Z",
+  "contentSha256": "819e881f8a7ea790addb419be6db246f44865638a1c1b3a2a8205c2d93f617f3"
+}

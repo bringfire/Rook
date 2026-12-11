@@ -244,6 +244,39 @@ namespace RookCad.AutoCad
             return ReservedDosNames.Contains(stem);
         }
 
+        public static bool TryValidateLocalFilePath(
+            string? rawPath,
+            string requiredExtension,
+            out string canonicalFullPath,
+            out CadApiResponse? error,
+            string fieldName = "outputPath")
+        {
+            return TryValidateLocalFilePath(
+                rawPath,
+                new[] { requiredExtension },
+                requiredExtension,
+                out canonicalFullPath,
+                out error,
+                fieldName);
+        }
+
+        public static bool TryValidateLocalFilePath(
+            string? rawPath,
+            string[] allowedExtensions,
+            string extensionLabel,
+            out string canonicalFullPath,
+            out CadApiResponse? error,
+            string fieldName = "outputPath")
+        {
+            return TryValidateLocalFilePathWithExtensions(
+                rawPath,
+                allowedExtensions,
+                extensionLabel,
+                out canonicalFullPath,
+                out error,
+                fieldName);
+        }
+
         public static bool TryValidateLocalDwgPath(
             string? rawPath,
             out string canonicalFullPath,
@@ -412,7 +445,7 @@ namespace RookCad.AutoCad
             {
                 error = CadApiResponse.Fail(
                     CadErrorCode.InvalidPathPolicy,
-                    $"CAD path '{fieldName}' must be a rooted local or mapped drive path (UNC and extended device paths are rejected).",
+                    $"CAD path '{fieldName}' must be a rooted local drive path (UNC and extended device paths are rejected).",
                     400);
                 return false;
             }
@@ -422,6 +455,15 @@ namespace RookCad.AutoCad
                 error = CadApiResponse.Fail(
                     CadErrorCode.InvalidPathPolicy,
                     $"CAD path '{fieldName}' must be a drive-rooted path (e.g. C:\\proj\\drawing.dwg).",
+                    400);
+                return false;
+            }
+
+            if (trimmed.IndexOf(':', 2) >= 2)
+            {
+                error = CadApiResponse.Fail(
+                    CadErrorCode.InvalidPathPolicy,
+                    $"CAD path '{fieldName}' contains disallowed alternate data stream or colon syntax.",
                     400);
                 return false;
             }
@@ -449,11 +491,32 @@ namespace RookCad.AutoCad
                 return false;
             }
 
+            try
+            {
+                var root = Path.GetPathRoot(fullPath);
+                if (!string.IsNullOrEmpty(root))
+                {
+                    var driveInfo = new DriveInfo(root);
+                    if (driveInfo.DriveType == DriveType.Network)
+                    {
+                        error = CadApiResponse.Fail(
+                            CadErrorCode.InvalidPathPolicy,
+                            $"CAD path '{fieldName}' targets a mapped network drive ('{root}'), which is disallowed.",
+                            400);
+                        return false;
+                    }
+                }
+            }
+            catch
+            {
+                // Ignore transient DriveInfo queries cleanly; handle validation below guards access.
+            }
+
             canonicalFullPath = fullPath;
             return true;
         }
 
-        private static bool HasReparsePointOnExistingSegments(
+        internal static bool HasReparsePointOnExistingSegments(
             string fullPath,
             out string? reparseSegment,
             out string? attrError)
@@ -521,7 +584,27 @@ namespace RookCad.AutoCad
             out byte[] headerBytes,
             out CadApiResponse? error)
         {
+            return TryCaptureWriteDenyingSnapshot(
+                sourcePath,
+                stagedDestPath,
+                maxRemainingBytes: null,
+                out identity,
+                out _,
+                out headerBytes,
+                out error);
+        }
+
+        public static bool TryCaptureWriteDenyingSnapshot(
+            string sourcePath,
+            string stagedDestPath,
+            long? maxRemainingBytes,
+            out WindowsFileIdentity identity,
+            out long bytesCopied,
+            out byte[] headerBytes,
+            out CadApiResponse? error)
+        {
             identity = default;
+            bytesCopied = 0;
             headerBytes = Array.Empty<byte>();
             error = null;
 
@@ -540,6 +623,17 @@ namespace RookCad.AutoCad
                     FileShare.Read | FileShare.Delete,
                     bufferSize: 65536,
                     FileOptions.SequentialScan);
+
+                if (maxRemainingBytes.HasValue && sourceStream.Length > maxRemainingBytes.Value)
+                {
+                    error = CadApiResponse.Fail(
+                        CadErrorCode.ResourceLimitExceeded,
+                        $"Source DWG/xref '{sourcePath}' ({sourceStream.Length} bytes) exceeds remaining byte budget ({maxRemainingBytes.Value} bytes).",
+                        422,
+                        retryable: false,
+                        outcome: "not_committed");
+                    return false;
+                }
 
                 if (!TryGetIdentityFromHandle(sourceStream.SafeFileHandle, sourceStream.Length, out identity, out var idErr))
                 {
@@ -560,7 +654,25 @@ namespace RookCad.AutoCad
                     bufferSize: 65536,
                     FileOptions.SequentialScan))
                 {
-                    sourceStream.CopyTo(destStream);
+                    var copyBuf = new byte[81920];
+                    int readCount;
+                    while ((readCount = sourceStream.Read(copyBuf, 0, copyBuf.Length)) > 0)
+                    {
+                        bytesCopied += readCount;
+                        if (maxRemainingBytes.HasValue && bytesCopied > maxRemainingBytes.Value)
+                        {
+                            error = CadApiResponse.Fail(
+                                CadErrorCode.ResourceLimitExceeded,
+                                $"Copying source DWG/xref '{sourcePath}' exceeded remaining byte budget ({maxRemainingBytes.Value} bytes).",
+                                422,
+                                retryable: false,
+                                outcome: "not_committed");
+                            return false;
+                        }
+
+                        destStream.Write(copyBuf, 0, readCount);
+                    }
+
                     destStream.Flush(flushToDisk: false);
                     destStream.Position = 0;
 
@@ -1328,9 +1440,13 @@ namespace RookCad.AutoCad
         internal readonly struct DestinationBaselineSnapshot
         {
             public bool ExistedAtPreflight { get; init; }
+            public bool IsDirectoryCollision { get; init; }
             public bool HasIdentity { get; init; }
             public WindowsFileIdentity Identity { get; init; }
             public int IdentityError { get; init; }
+            public bool HasParentIdentity { get; init; }
+            public WindowsFileIdentity ParentDirectoryIdentity { get; init; }
+            public int ParentIdentityError { get; init; }
         }
 
         internal readonly struct InspectedDependencySnapshot
@@ -1341,11 +1457,37 @@ namespace RookCad.AutoCad
 
         internal static DestinationBaselineSnapshot CaptureDestinationBaseline(string destPath)
         {
+            var hasParent = false;
+            var parentErr = 0;
+            WindowsFileIdentity parentId = default;
+            var parentDir = !string.IsNullOrWhiteSpace(destPath) ? Path.GetDirectoryName(destPath) : null;
+            if (!string.IsNullOrEmpty(parentDir) && TryGetOpenFileIdentity(parentDir!, out var pId, out parentErr))
+            {
+                hasParent = true;
+                parentId = pId;
+            }
+
+            if (!string.IsNullOrWhiteSpace(destPath) && Directory.Exists(destPath))
+            {
+                return new DestinationBaselineSnapshot
+                {
+                    ExistedAtPreflight = true,
+                    IsDirectoryCollision = true,
+                    HasIdentity = false,
+                    HasParentIdentity = hasParent,
+                    ParentDirectoryIdentity = parentId,
+                    ParentIdentityError = parentErr,
+                };
+            }
+
             if (string.IsNullOrWhiteSpace(destPath) || !File.Exists(destPath))
             {
                 return new DestinationBaselineSnapshot
                 {
                     ExistedAtPreflight = false,
+                    HasParentIdentity = hasParent,
+                    ParentDirectoryIdentity = parentId,
+                    ParentIdentityError = parentErr,
                 };
             }
 
@@ -1357,6 +1499,9 @@ namespace RookCad.AutoCad
                     HasIdentity = true,
                     Identity = id,
                     IdentityError = 0,
+                    HasParentIdentity = hasParent,
+                    ParentDirectoryIdentity = parentId,
+                    ParentIdentityError = parentErr,
                 };
             }
 
@@ -1365,6 +1510,9 @@ namespace RookCad.AutoCad
                 return new DestinationBaselineSnapshot
                 {
                     ExistedAtPreflight = false,
+                    HasParentIdentity = hasParent,
+                    ParentDirectoryIdentity = parentId,
+                    ParentIdentityError = parentErr,
                 };
             }
 
@@ -1373,7 +1521,67 @@ namespace RookCad.AutoCad
                 ExistedAtPreflight = true,
                 HasIdentity = false,
                 IdentityError = err,
+                HasParentIdentity = hasParent,
+                ParentDirectoryIdentity = parentId,
+                ParentIdentityError = parentErr,
             };
+        }
+
+        internal static bool VerifyParentDirectoryMatchesBaseline(
+            string targetFilePath,
+            DestinationBaselineSnapshot baseline,
+            out CadApiResponse? error)
+        {
+            error = null;
+            if (HasReparsePointOnExistingSegments(targetFilePath, out var repSeg, out var repErr) || repErr != null)
+            {
+                error = CadApiResponse.Fail(
+                    CadErrorCode.InvalidPathPolicy,
+                    repErr != null
+                        ? $"Failed reparse-point safety check for '{targetFilePath}': {repErr}"
+                        : $"Path '{targetFilePath}' traverses reparse point '{repSeg}', which is disallowed.",
+                    400,
+                    retryable: false,
+                    outcome: "not_committed");
+                return false;
+            }
+
+            if (!baseline.HasParentIdentity)
+            {
+                error = CadApiResponse.Fail(
+                    CadErrorCode.FileModifiedConcurrently,
+                    $"Parent directory identity for '{targetFilePath}' was not captured at preflight (win32:{baseline.ParentIdentityError}).",
+                    409,
+                    retryable: true,
+                    outcome: "not_committed");
+                return false;
+            }
+
+            var parentDir = Path.GetDirectoryName(targetFilePath);
+            if (string.IsNullOrEmpty(parentDir) ||
+                !TryGetOpenFileIdentity(parentDir!, out var currentParentId, out _))
+            {
+                error = CadApiResponse.Fail(
+                    CadErrorCode.FileModifiedConcurrently,
+                    $"Parent directory identity for '{targetFilePath}' could not be verified before publication.",
+                    409,
+                    retryable: true,
+                    outcome: "not_committed");
+                return false;
+            }
+
+            if (!currentParentId.SameFileAs(baseline.ParentDirectoryIdentity))
+            {
+                error = CadApiResponse.Fail(
+                    CadErrorCode.FileModifiedConcurrently,
+                    $"Parent directory for '{targetFilePath}' changed concurrently since preflight.",
+                    409,
+                    retryable: true,
+                    outcome: "not_committed");
+                return false;
+            }
+
+            return true;
         }
 
         internal static bool EvaluateDestinationBaseline(

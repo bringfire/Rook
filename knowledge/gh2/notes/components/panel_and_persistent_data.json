@@ -1,0 +1,31 @@
+{
+  "schemaVersion": "rook.gh2.knowledge_note/1",
+  "noteId": "gh2_component_panel_and_persistent_data",
+  "noteType": "component",
+  "title": "Panels and persistent parameter data seeding via gh2_edit",
+  "tags": [
+    "panel",
+    "persistent_data",
+    "set_panel",
+    "set_persistent_data",
+    "gh2_edit"
+  ],
+  "gh1Pitfall": "Expecting panel text alone to seed typed numeric trees without parameter persistent data.",
+  "tiers": {
+    "quick": "Use set_panel on Panel components for display/text inputs and set_persistent_data(values=..., meta=...) on typed Parameters to seed exact lists, trees, and MetaData.",
+    "context": "In GH2, Panel components display outputs cleanly and accept set_panel text, whereas NumberParameter / TextParameter / Colour nodes store typed persistent trees via set_persistent_data. Both support gh2_undo cleanly.",
+    "errors": [
+      "Using set_panel on a NumberParameter instead of set_persistent_data fails type checks"
+    ],
+    "raw": {
+      "tools": [
+        "gh2_library",
+        "gh2_edit",
+        "gh2_inspect_output"
+      ],
+      "exampleFile": "unit-03-metadata-pipelines.ghz"
+    }
+  },
+  "updatedAtUtc": "2026-12-10T06:30:00Z",
+  "contentSha256": "2bf7e13e891411af636248a4f58d78f0ddd99c66f5e34bdb41becb964e7c1b23"
+}

@@ -1,0 +1,31 @@
+{
+  "schemaVersion": "rook.gh2.knowledge_note/1",
+  "noteId": "gh2_component_bake_context_replace",
+  "noteType": "component",
+  "title": "BakeContext update modes, Replace BakeKey ownership, and stamp bounds",
+  "tags": [
+    "bake",
+    "bake_key",
+    "replace",
+    "provenance",
+    "gh2_bake"
+  ],
+  "gh1Pitfall": "Assuming manual Rhino layer deletions automatically update GH2 provenance without verification.",
+  "tiers": {
+    "quick": "Pass execution_id, update_mode='replace', and bake_key on gh2_bake to atomically replace prior baked GUIDs and stamp <=512-byte rook.provenance.v1 JSON metadata.",
+    "context": "Each Replace bake tracks ownership by (rhinoDocSerial, docId, sourceParamId, bakeKey). Rook claims an execution intent before RhinoDoc mutation, rolls back on errors, and bounds rook.provenance.v1 UTF-8 serialization to <=512 bytes (preserving aid even when long paths/keys truncate).",
+    "errors": [
+      "Duplicate concurrent execution_id returns 409 execution_id_in_flight_or_indeterminate until committed"
+    ],
+    "raw": {
+      "tools": [
+        "gh2_bake",
+        "gh2_provenance",
+        "gh2_graphroots_push"
+      ],
+      "exampleFile": "unit-07-baking-provenance-graphroots.ghz"
+    }
+  },
+  "updatedAtUtc": "2026-12-10T06:30:00Z",
+  "contentSha256": "ba0e81b8ddc58ed43c8a4cc9997adca33bad0298aa28fcc8d70b7b3d8afa05b5"
+}

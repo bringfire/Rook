@@ -1731,29 +1731,32 @@ namespace RookCad.AutoCad
             IReadOnlyList<KeyValuePair<string, string>>? userStrings,
             string? internalReservedKeyToSkip)
         {
-            if (userStrings == null || userStrings.Count == 0 || string.IsNullOrWhiteSpace(internalReservedKeyToSkip))
+            if (userStrings == null || userStrings.Count == 0)
             {
                 return userStrings;
             }
 
-            var trimmedSkip = internalReservedKeyToSkip!.Trim();
-            if (!trimmedSkip.StartsWith("rook_", StringComparison.OrdinalIgnoreCase))
-            {
-                return userStrings;
-            }
+            var trimmedSkip = !string.IsNullOrWhiteSpace(internalReservedKeyToSkip) &&
+                              internalReservedKeyToSkip!.Trim().StartsWith("rook_", StringComparison.OrdinalIgnoreCase)
+                ? internalReservedKeyToSkip.Trim()
+                : null;
 
+            var anyFiltered = false;
             var filtered = new List<KeyValuePair<string, string>>(userStrings.Count);
             foreach (var kv in userStrings)
             {
-                if (string.Equals(kv.Key?.Trim(), trimmedSkip, StringComparison.OrdinalIgnoreCase))
+                var kTrim = kv.Key?.Trim() ?? string.Empty;
+                if (kTrim.StartsWith("rook_cad_", StringComparison.OrdinalIgnoreCase) ||
+                    (trimmedSkip != null && string.Equals(kTrim, trimmedSkip, StringComparison.OrdinalIgnoreCase)))
                 {
+                    anyFiltered = true;
                     continue;
                 }
 
                 filtered.Add(kv);
             }
 
-            return filtered;
+            return anyFiltered ? filtered : userStrings;
         }
 
         public static int ComputeXDataRegAppOverheadBytes(string regAppName, Encoding enc)

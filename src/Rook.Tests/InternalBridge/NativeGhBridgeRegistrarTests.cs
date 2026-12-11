@@ -741,6 +741,7 @@ namespace Rook.Tests.InternalBridge
 
         [Theory]
         [InlineData("capture_depth")]
+        [InlineData("capture_viewport")]
         [InlineData("generate")]
         [InlineData("enhance_prompt")]
         [InlineData("list_artifacts")]
@@ -749,6 +750,7 @@ namespace Rook.Tests.InternalBridge
         [InlineData("delete_artifact")]
         [InlineData("consume_approved")]
         [InlineData("import_image")]
+        [InlineData("import_image_artifact")]
         public void ExpectedVisionOps_ContainsAllImageOps(string op)
         {
             // Regression — image ops must continue to route after V2.
@@ -802,14 +804,14 @@ namespace Rook.Tests.InternalBridge
         }
 
         [Fact]
-        public void ExpectedVisionOps_HasExactly26Ops()
+        public void ExpectedVisionOps_HasExactly28Ops()
         {
-            // Pinned count: 9 image + 1 Director publish + 5 V2 video
+            // Pinned count: 11 image + 1 Director publish + 5 V2 video
             // + 2 V4 video list ops + 2 presentation ops + 7 image catalog/job ops.
             // If this drifts, either a new op landed (update both the
             // count and the per-op test above) or one was removed
             // (intentional retirement).
-            Assert.Equal(26, NativeGhBridgeRegistrar.ExpectedVisionOps.Count);
+            Assert.Equal(28, NativeGhBridgeRegistrar.ExpectedVisionOps.Count);
         }
 
         [Fact]
@@ -982,6 +984,41 @@ namespace Rook.Tests.InternalBridge
                     $"op '{op}' should appear after '{ordered[System.Math.Max(0, System.Array.IndexOf(ordered, op) - 1)]}'");
                 lastIdx = idx;
             }
+        }
+
+        [Fact]
+        public void ParseDocumentSerialNumber_ValidatesAliasesAndRejectsInvalidValues()
+        {
+            var parseMethod = typeof(NativeGhBridgeRegistrar).GetMethod(
+                "ParseDocumentSerialNumber",
+                BindingFlags.Static | BindingFlags.NonPublic);
+            Assert.NotNull(parseMethod);
+
+            uint? InvokeParse(string? json)
+            {
+                try
+                {
+                    return (uint?)parseMethod!.Invoke(null, new object?[] { json });
+                }
+                catch (TargetInvocationException tie) when (tie.InnerException != null)
+                {
+                    throw tie.InnerException;
+                }
+            }
+
+            Assert.Null(InvokeParse(null));
+            Assert.Null(InvokeParse("{}"));
+            Assert.Null(InvokeParse("{\"documentSerialNumber\": null}"));
+
+            Assert.Equal(42u, InvokeParse("{\"documentSerialNumber\": 42}"));
+            Assert.Equal(7u, InvokeParse("{\"document_serial_number\": 7}"));
+            Assert.Equal(7u, InvokeParse("{\"documentSerialNumber\": 7, \"document_serial_number\": 7}"));
+
+            Assert.Throws<System.ArgumentException>(() => InvokeParse("{\"documentSerialNumber\": -1}"));
+            Assert.Throws<System.ArgumentException>(() => InvokeParse("{\"documentSerialNumber\": 0}"));
+            Assert.Throws<System.ArgumentException>(() => InvokeParse("{\"document_serial_number\": \"42\"}"));
+            Assert.Throws<System.ArgumentException>(() =>
+                InvokeParse("{\"documentSerialNumber\": 1, \"document_serial_number\": 2}"));
         }
     }
 }

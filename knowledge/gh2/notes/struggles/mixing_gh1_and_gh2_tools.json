@@ -1,0 +1,31 @@
+{
+  "schemaVersion": "rook.gh2.knowledge_note/1",
+  "noteId": "gh2_struggle_mixing_gh1_and_gh2_tools",
+  "noteType": "struggle",
+  "title": "Do not mix gh_* (Grasshopper 1) and gh2_* (Grasshopper 2) tools on the same definition",
+  "tags": [
+    "gh1",
+    "gh2",
+    "routing",
+    "ghz",
+    "ghx"
+  ],
+  "gh1Pitfall": "Rhino 9 runs both GH1 and GH2, tempting callers to pass .ghz paths to gh_document_open or .ghx paths to gh2_document.",
+  "tiers": {
+    "quick": "Route by file format and generation: .ghz / GH2 definitions use gh2_* tools and gh2_knowledge_query; .gh / .ghx definitions use gh_* tools and gh_knowledge_query.",
+    "context": "Rook's GH2 guard explicitly rejects .gh and .ghx files and redirects them to GH1, even inside Rhino 9. Conversely, GH1 endpoints cannot open .ghz archives. Always match the active Grasshopper generation before invoking document, edit, or knowledge tools.",
+    "errors": [
+      "Passing a .gh or .ghx file to gh2_document triggers explicit GH1 redirect refusal"
+    ],
+    "raw": {
+      "tools": [
+        "gh2_document",
+        "gh_document_open",
+        "gh2_knowledge_query",
+        "gh_knowledge_query"
+      ]
+    }
+  },
+  "updatedAtUtc": "2026-12-10T06:30:00Z",
+  "contentSha256": "ef81fbf6b09f902f73f86ee8ca41fd4fda0b4834120ec51615e58b66ebe3fe33"
+}

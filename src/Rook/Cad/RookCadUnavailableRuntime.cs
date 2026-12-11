@@ -92,6 +92,12 @@ namespace Rook.Cad
         public CadApiResponse EditDwg(CadDiagnosticContext diagnostics, CadEditDwgRequest request) =>
             FailUnavailable();
 
+        public CadApiResponse ImportToRhino(CadDiagnosticContext diagnostics, CadImportToRhinoRequest request) =>
+            FailUnavailable();
+
+        public CadApiResponse Diff(CadDiagnosticContext diagnostics, CadDiffRequest request) =>
+            FailUnavailable();
+
         private CadApiResponse FailUnavailable()
         {
             var errorCode = string.Equals(reasonCode, "not_rhino_inside_autocad", StringComparison.Ordinal)

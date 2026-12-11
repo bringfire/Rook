@@ -1,0 +1,31 @@
+{
+  "schemaVersion": "rook.gh2.knowledge_note/1",
+  "noteId": "gh2_component_cluster_packaging",
+  "noteType": "component",
+  "title": "Grasshopper 2 Cluster boundary pins and shared cluster hashing",
+  "tags": [
+    "cluster",
+    "gh2_cluster",
+    "shared_clusters",
+    "boundary_pins",
+    "graphroots"
+  ],
+  "gh1Pitfall": "Copying GH1 cluster workflows verbatim without verifying auto-generated boundary pins and read-only nested inspection.",
+  "tiers": {
+    "quick": "Select root-canvas components and invoke gh2_cluster(name=...) to package them into a Cluster with auto-generated input/output pins returned in the response.",
+    "context": "Rook Slice 2 creates Clusters around crossing wires and returns generated boundary pin IDs and names cleanly. Nested cluster documents are inspectable read-only in gh2_snapshot and portable across live and offline GraphRoots exports (including carrier/hash-only shared cluster storage).",
+    "errors": [
+      "Attempting gh2_edit inside a nested Cluster document is unsupported; flatten or rebuild on root canvas"
+    ],
+    "raw": {
+      "tools": [
+        "gh2_cluster",
+        "gh2_snapshot",
+        "gh2_graphroots_snapshot"
+      ],
+      "exampleFile": "unit-06-clusters-and-groups.ghz"
+    }
+  },
+  "updatedAtUtc": "2026-12-10T06:30:00Z",
+  "contentSha256": "b84a180704ad242f1344279631a4b1d632bbad6f5b845a2fcedf14faf4d7542e"
+}
