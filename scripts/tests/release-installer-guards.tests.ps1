@@ -705,7 +705,8 @@ function Test-ReleaseWorkflowDocsUseMultiRuntimeCompanionOutputs {
             'src\RookCad\RookCad.csproj',
             'src\RookBim\RookBim.csproj',
             'src\Rook.Gh2\Rook.Gh2.csproj',
-            'src\Rook.GhMedia\Rook.GhMedia.csproj'
+            'src\Rook.GhMedia\Rook.GhMedia.csproj',
+            'src\Rook.Vision.Qualification\Rook.Vision.Qualification.csproj'
         )) {
             Assert-Contains -Text $step5Code -Expected $proj -Message "$($docSpec.Name) Step 5 build loop must include $proj."
         }

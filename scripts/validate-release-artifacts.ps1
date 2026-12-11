@@ -348,11 +348,11 @@ function Assert-SmokeHostSuccess {
 
         $gh2Doc = Require-JsonField -Json $HostManifest -Field 'gh2_document' -Label $Label
         Assert-BooleanField -Json $gh2Doc -Field 'ok' -Label "$Label.gh2_document" -Expected $true
-        $docIdentityRaw = Require-JsonField -Json $gh2Doc -Field 'docIdentity' -Label "$Label.gh2_document"
-        if (-not ($docIdentityRaw -is [string]) -or [string]::IsNullOrWhiteSpace($docIdentityRaw)) {
+        $docProp = $gh2Doc.PSObject.Properties['docIdentity']
+        if ($null -eq $docProp -or -not ($docProp.Value -is [string]) -or [string]::IsNullOrWhiteSpace($docProp.Value)) {
             Fail "$Label.gh2_document.docIdentity must be a non-empty string"
         }
-        $docIdentity = [string]$docIdentityRaw
+        $docIdentity = [string]$docProp.Value
         $docPid = Assert-PositiveIntField -Json $gh2Doc -Field 'processId' -Label "$Label.gh2_document"
         if ($docPid -ne $companionPid) {
             Fail "$Label.gh2_document.processId ($docPid) must match companion_self_report.processId ($companionPid)"
@@ -364,11 +364,11 @@ function Assert-SmokeHostSuccess {
 
         $gh2Snapshot = Require-JsonField -Json $HostManifest -Field 'gh2_snapshot' -Label $Label
         Assert-BooleanField -Json $gh2Snapshot -Field 'ok' -Label "$Label.gh2_snapshot" -Expected $true
-        $snapDocIdentityRaw = Require-JsonField -Json $gh2Snapshot -Field 'docIdentity' -Label "$Label.gh2_snapshot"
-        if (-not ($snapDocIdentityRaw -is [string]) -or [string]::IsNullOrWhiteSpace($snapDocIdentityRaw)) {
+        $snapDocProp = $gh2Snapshot.PSObject.Properties['docIdentity']
+        if ($null -eq $snapDocProp -or -not ($snapDocProp.Value -is [string]) -or [string]::IsNullOrWhiteSpace($snapDocProp.Value)) {
             Fail "$Label.gh2_snapshot.docIdentity must be a non-empty string"
         }
-        $snapDocIdentity = [string]$snapDocIdentityRaw
+        $snapDocIdentity = [string]$snapDocProp.Value
         if ($snapDocIdentity -cne $docIdentity) {
             Fail "$Label.gh2_snapshot.docIdentity ($snapDocIdentity) must match gh2_document.docIdentity ($docIdentity)"
         }

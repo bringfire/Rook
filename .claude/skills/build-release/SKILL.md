@@ -381,7 +381,8 @@ foreach ($proj in @(
   'src\RookCad\RookCad.csproj',
   'src\RookBim\RookBim.csproj',
   'src\Rook.Gh2\Rook.Gh2.csproj',
-  'src\Rook.GhMedia\Rook.GhMedia.csproj'
+  'src\Rook.GhMedia\Rook.GhMedia.csproj',
+  'src\Rook.Vision.Qualification\Rook.Vision.Qualification.csproj'
 )) {
   dotnet build $proj -c Release --no-incremental -p:RhinoPluginDir=__skip__
   if ($LASTEXITCODE -ne 0) { throw "dotnet build failed for $proj" }
@@ -418,7 +419,8 @@ $expectedVer = "$Version.0"
   'src\Rook.Gh2\bin\Release\net8.0-windows\gh2-contracts\limits.json',
   'src\Rook.Gh2\bin\Release\net8.0-windows\gh2-contracts\refusal-codes.json',
   'src\Rook.GhMedia\bin\Release\net8.0-windows\Rook.GhMedia.gha',
-  'src\Rook.GhMedia\bin\Release\net8.0-windows\Rook.GhMedia.deps.json'
+  'src\Rook.GhMedia\bin\Release\net8.0-windows\Rook.GhMedia.deps.json',
+  'src\Rook.Vision.Qualification\bin\Release\net48\Rook.Vision.Qualification.exe'
 ) | ForEach-Object { if (-not (Test-Path -LiteralPath $_)) { throw "Missing required companion/GH2 release artifact: $_" } }
 
 foreach ($asmPath in @(

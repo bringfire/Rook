@@ -1047,6 +1047,15 @@ function Test-ValidatorRejectsGh2AndRookBimSmokeMismatches {
                 $smoke.hosts.rhino9_standalone.gh2_snapshot.docIdentity = @()
             }
             Expected = 'docIdentity'
+        },
+        @{
+            Name = 'single-element array docIdentity on document vs string snapshot'
+            Mutate = {
+                param($smoke)
+                $smoke.hosts.rhino9_standalone.gh2_document.docIdentity = @('doc-001')
+                $smoke.hosts.rhino9_standalone.gh2_snapshot.docIdentity = 'doc-001'
+            }
+            Expected = 'docIdentity'
         }
     )) {
         $fix = New-ValidatorFixture
