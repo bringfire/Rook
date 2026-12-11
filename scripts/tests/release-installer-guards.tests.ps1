@@ -9,6 +9,7 @@ $ErrorActionPreference = 'Stop'
 $TestRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoRoot = Split-Path -Parent (Split-Path -Parent $TestRoot)
 $InstallerScript = Join-Path $RepoRoot 'installer\RookSetup.iss'
+$InstallerCode = Join-Path $RepoRoot 'installer\RookSetupCode.inc'
 $BuildReleaseSkill = Join-Path $RepoRoot '.agents\skills\build-release\SKILL.md'
 $IssSourcePaths = Join-Path $RepoRoot '.agents\skills\build-release\references\iss-source-paths.md'
 $ClaudeBuildReleaseSkill = Join-Path $RepoRoot '.claude\skills\build-release\SKILL.md'
@@ -73,14 +74,16 @@ function Assert-FfmpegInstallerLine {
     $sourcePrefix = "Source: `"{#FfmpegDir}\$FileName`""
     $matchingLines = @(Get-Content -Path $InstallerScript | Where-Object { $_ -like "$sourcePrefix*" })
 
-    Assert-True -Condition ($matchingLines.Count -eq 1) -Message "Installer must include exactly one bundled FFmpeg source line for $FileName; found $($matchingLines.Count)."
+    Assert-True -Condition ($matchingLines.Count -eq 2) -Message "Installer must include bundled FFmpeg source lines for both Rhino 8 and Rhino 9 for $FileName; found $($matchingLines.Count)."
 
-    $line = $matchingLines[0]
-    Assert-Contains -Text $line -Expected $sourcePrefix -Message "Installer FFmpeg line must use the bundled source path for $FileName."
-    Assert-Contains -Text $line -Expected 'DestDir: "{userappdata}\McNeel\Rhinoceros\8.0\Plug-ins\RookNative\ffmpeg"' -Message "Installer FFmpeg line must install $FileName under the RookNative ffmpeg directory."
-    Assert-Contains -Text $line -Expected 'Components: plugins' -Message "Installer FFmpeg line must be gated by the plugins component for $FileName."
-    Assert-Contains -Text $line -Expected 'Flags: ignoreversion' -Message "Installer FFmpeg line must use ignoreversion for $FileName."
-    Assert-NotContains -Text $line -Unexpected 'skipifsourcedoesntexist' -Message "Release installer must fail packaging when bundled FFmpeg payload file is missing: $FileName."
+    foreach ($line in $matchingLines) {
+        Assert-Contains -Text $line -Expected $sourcePrefix -Message "Installer FFmpeg line must use the bundled source path for $FileName."
+        Assert-Contains -Text $line -Expected 'Flags: ignoreversion' -Message "Installer FFmpeg line must use ignoreversion for $FileName."
+        Assert-Contains -Text $line -Expected 'uninsneveruninstall' -Message "Installer FFmpeg line must use uninsneveruninstall for $FileName."
+        Assert-NotContains -Text $line -Unexpected 'skipifsourcedoesntexist' -Message "Release installer must fail packaging when bundled FFmpeg payload file is missing: $FileName."
+    }
+    Assert-True -Condition ((@($matchingLines | Where-Object { $_ -like '*DestDir: "{userappdata}\McNeel\Rhinoceros\8.0\Plug-ins\.rook-stage\RookNative\ffmpeg"*Components: plugins\rhino8*' })).Count -eq 1) -Message "Installer must stage FFmpeg $FileName for Rhino 8."
+    Assert-True -Condition ((@($matchingLines | Where-Object { $_ -like '*DestDir: "{userappdata}\McNeel\Rhinoceros\packages\9.0\.rook-stage\{#MyAppVersion}\ffmpeg"*Components: plugins\rhino9*' })).Count -eq 1) -Message "Installer must stage FFmpeg $FileName for Rhino 9."
 }
 
 function Test-InstallerPackagesMultiRuntimeCompanionPayloads {
@@ -89,10 +92,14 @@ function Test-InstallerPackagesMultiRuntimeCompanionPayloads {
     Assert-Contains -Text $content -Expected '#define CompanionNet8Dir RepoRoot + "\src\Rook\bin\Release\net8.0"' -Message 'Installer must define the net8.0 companion output for Rhino.Inside/Revit .NET 8 hosts.'
     Assert-Contains -Text $content -Expected '#define CompanionNet7Dir RepoRoot + "\src\Rook\bin\Release\net7.0"' -Message 'Installer must define the net7.0 companion output.'
     Assert-Contains -Text $content -Expected '#define CompanionNet48Dir RepoRoot + "\src\Rook\bin\Release\net48"' -Message 'Installer must define the net48 companion output for Rhino.Inside/Revit .NET Framework hosts.'
+    Assert-Contains -Text $content -Expected '#define CompanionGh2Dir RepoRoot + "\src\Rook.Gh2\bin\Release\net8.0-windows"' -Message 'Installer must define the GH2 build output.'
+    Assert-Contains -Text $content -Expected '#define GhMediaDir RepoRoot + "\src\Rook.GhMedia\bin\Release\net8.0-windows"' -Message 'Installer must define the GhMedia build output.'
 
     foreach ($runtime in @('net8.0', 'net7.0', 'net48')) {
-        Assert-Contains -Text $content -Expected "DestDir: `"{userappdata}\McNeel\Rhinoceros\8.0\Plug-ins\RookNative\$runtime`"" -Message "Installer must deploy the companion into the $runtime runtime subfolder."
+        Assert-Contains -Text $content -Expected "DestDir: `"{userappdata}\McNeel\Rhinoceros\8.0\Plug-ins\.rook-stage\RookNative\$runtime`"" -Message "Installer must stage the Rhino 8 companion into the $runtime runtime subfolder."
     }
+    Assert-Contains -Text $content -Expected 'DestDir: "{userappdata}\McNeel\Rhinoceros\packages\9.0\.rook-stage\{#MyAppVersion}\net8.0"' -Message 'Installer must stage the Rhino 9 companion into the net8.0 runtime subfolder.'
+    Assert-Contains -Text $content -Expected 'DestDir: "{userappdata}\Grasshopper\Libraries\.rook-stage\Rook.GhMedia"' -Message 'Installer must stage Rook.GhMedia into the Grasshopper Libraries stage directory.'
 
     Assert-Contains -Text $content -Expected 'Source: "{#CompanionNet8Dir}\Rook.rhp"' -Message 'Installer must package the net8.0 Rook.rhp payload.'
     Assert-Contains -Text $content -Expected 'Source: "{#CompanionNet7Dir}\Rook.rhp"' -Message 'Installer must package the net7.0 fallback Rook.rhp payload.'
@@ -107,26 +114,23 @@ function Test-InstallerPackagesMultiRuntimeCompanionPayloads {
     Assert-Contains -Text $content -Expected '{#CompanionNet48Dir}\Rook.rhp' -Message 'Installer must package the net48 companion RHP.'
     Assert-Contains -Text $content -Expected '{#CompanionNet48Dir}\*.dll' -Message 'Installer must package net48 companion dependency DLLs.'
     Assert-Contains -Text $content -Expected '{#CompanionNet48Dir}\runtimes\*' -Message 'Installer must package net48 companion runtime assets.'
+    Assert-Contains -Text $content -Expected 'Source: "{#CompanionGh2Dir}\Rook.Gh2.dll"' -Message 'Installer must package Rook.Gh2.dll for Rhino 9.'
+    Assert-Contains -Text $content -Expected 'Source: "{#GhMediaDir}\Rook.GhMedia.gha"' -Message 'Installer must package Rook.GhMedia.gha.'
+    Assert-Contains -Text $content -Expected 'Source: "{#KnowledgeDir}\gh2\*"' -Message 'Installer must package GH2 knowledge store.'
 }
 
 function Test-LegacyRuiInstallerMigrationIsExact {
     $content = Get-Content -Path $InstallerScript -Raw
+    $codeContent = Get-Content -Path $InstallerCode -Raw
     $installDelete = [regex]::Match($content, '(?ms)^\[InstallDelete\]\s*(.*?)(?=^\[|\z)').Groups[1].Value
     $files = [regex]::Match($content, '(?ms)^\[Files\]\s*(.*?)(?=^\[|\z)').Groups[1].Value
-    $registry = [regex]::Match($content, '(?ms)^\[Registry\]\s*(.*?)(?=^\[|\z)').Groups[1].Value
-
-    foreach ($runtime in @('net8.0', 'net7.0', 'net48')) {
-        $line = "Type: files; Name: `"{userappdata}\McNeel\Rhinoceros\8.0\Plug-ins\RookNative\$runtime\Rook.rui`""
-        Assert-Contains -Text $installDelete -Expected $line -Message "Missing exact $runtime RUI deletion."
-        Assert-True -Condition (@($installDelete -split '\r?\n' | Where-Object { $_ -eq $line }).Count -eq 1) -Message "Expected one unconditional $runtime RUI deletion."
-    }
 
     Assert-NotContains -Text $files -Unexpected 'Rook.rui' -Message 'Installer files must not package Rook.rui.'
-    $ruiRegistryLine = 'Root: HKCU; Subkey: "Software\McNeel\Rhinoceros\8.0\Plug-Ins\B7E4A8C9-1F62-4C7E-9A2B-5D4E8F1C3A7B"; ValueType: none; ValueName: "RuiFile"; Flags: deletevalue dontcreatekey'
-    $ruiRegistryLines = @($registry -split '\r?\n' | Where-Object { $_ -like '*ValueName: "RuiFile"*' })
-    Assert-True -Condition ($ruiRegistryLines.Count -eq 1 -and $ruiRegistryLines[0] -eq $ruiRegistryLine) -Message 'Installer must exact-delete only the obsolete RuiFile registry value.'
-    Assert-Contains -Text $content -Expected "RegValueExists(HKCU, BaseKey, 'RuiFile')" -Message 'Installer verification must require RuiFile absence.'
-    Assert-NotContains -Text $content -Unexpected 'RuiFile: String;' -Message 'Installer verification must not retain a RuiFile variable.'
+    Assert-NotContains -Text $installDelete -Unexpected '8.0\Plug-ins\RookNative' -Message 'Step 5B [InstallDelete] must not touch live Rhino 8 plugin paths.'
+    Assert-Contains -Text $codeContent -Expected "if HostRegVersion = '8.0' then" -Message 'Rhino 8 registration commit must delete obsolete RuiFile.'
+    Assert-Contains -Text $codeContent -Expected "RegDeleteValue(HKCU, CompBase, 'RuiFile');" -Message 'Rhino 8 registration commit must exact-delete only the obsolete RuiFile registry value.'
+    Assert-Contains -Text $codeContent -Expected "RegValueExists(HKCU, BaseKey, 'RuiFile')" -Message 'Installer verification must require RuiFile absence.'
+    Assert-NotContains -Text $codeContent -Unexpected 'RuiFile: String;' -Message 'Installer verification must not retain a RuiFile variable.'
 
     $building = Get-Content -Path $BuildingDoc -Raw
     Assert-NotContains -Text $building -Unexpected 'Copy-Item "src\Rook\bin\Release\net8.0\Rook.rui"' -Message 'Build guidance must not copy net8.0 RUI.'
@@ -192,6 +196,8 @@ function Test-InstallerPackagesBundledFfmpegPayload {
 function Test-InstallerPackagesBundledPythonRuntime {
     $content = Get-Content -Path $InstallerScript -Raw
 
+    Assert-Contains -Text $content -Expected 'AppId={{D4F7B8E2-9C1A-4E6B-8D3F-2A5C7E9B1D4F}' -Message 'Step 5B installer must use v2 AppId to avoid appending legacy 1.8.0 unins000.dat.'
+    Assert-Contains -Text $content -Expected '#ifndef PythonRuntimeDir' -Message 'Installer must allow PythonRuntimeDir override for compile tests.'
     Assert-Contains -Text $content -Expected '#define PythonRuntimeDir RepoRoot + "\installer\runtime\python\cpython-3.11.9"' -Message 'Installer must define staged private Python runtime directory.'
     Assert-Contains -Text $content -Expected '#define PythonWheelhouseDir RepoRoot + "\installer\runtime\python-wheelhouse"' -Message 'Installer must define staged wheelhouse directory.'
     Assert-Contains -Text $content -Expected '#define PrimeKernelWheelhouseDir RepoRoot + "\installer\runtime\prime\staging\v0.10.8-kernel-wheelhouse"' -Message 'Installer must define staged Prime kernel wheelhouse directory.'
@@ -219,7 +225,7 @@ function Test-InstallerPackagesBundledPythonRuntime {
 }
 
 function Test-PublicInstallerDoesNotRequireUserPython {
-    $content = Get-Content -Path $InstallerScript -Raw
+    $content = (Get-Content -Path $InstallerScript -Raw) + "`n" + (Get-Content -Path $InstallerCode -Raw)
 
     Assert-NotContains -Text $content -Unexpected 'Python MCP Server (requires Python 3.10+)' -Message 'Public MCP component must not require user Python.'
     Assert-NotContains -Text $content -Unexpected 'Chirp — LLM-powered Grasshopper components (requires MCP + Python 3.10+)' -Message 'Public Chirp component must not require user Python.'
@@ -229,7 +235,7 @@ function Test-PublicInstallerDoesNotRequireUserPython {
 }
 
 function Test-InstallerDoesNotCollectApiKey {
-    $content = Get-Content -Path $InstallerScript -Raw
+    $content = (Get-Content -Path $InstallerScript -Raw) + "`n" + (Get-Content -Path $InstallerCode -Raw)
 
     Assert-NotContains -Text $content -Unexpected 'ApiKeyPage' -Message 'Installer must not define an API key wizard page.'
     Assert-NotContains -Text $content -Unexpected 'CreateInputQueryPage' -Message 'Installer must not prompt for any text input.'
@@ -245,7 +251,7 @@ function Test-InstallerDoesNotCollectApiKey {
 }
 
 function Test-InstallerFailsWhenPostInstallFails {
-    $content = Get-Content -Path $InstallerScript -Raw
+    $content = (Get-Content -Path $InstallerScript -Raw) + "`n" + (Get-Content -Path $InstallerCode -Raw)
     $runSectionMatch = [regex]::Match($content, '(?ms)^\[Run\]\s*(?<body>.*?)(?=^\[|$)')
     $runSection = if ($runSectionMatch.Success) { $runSectionMatch.Groups['body'].Value } else { '' }
 
@@ -255,12 +261,14 @@ function Test-InstallerFailsWhenPostInstallFails {
     Assert-Contains -Text $content -Expected 'Exec(PythonExe, Args, '''', SW_HIDE, ewWaitUntilTerminated, ResultCode)' -Message 'Installer post-install runner must capture the child process exit code.'
     Assert-Contains -Text $content -Expected 'ResultCode <> 0' -Message 'Installer must explicitly reject a nonzero post_install.py exit code.'
     Assert-Contains -Text $content -Expected 'Abort;' -Message 'Installer must abort when post_install.py fails instead of reporting success.'
+    Assert-Contains -Text $content -Expected 'function GetCustomSetupExitCode(): Integer;' -Message 'Installer must return non-zero exit code on silent post-install rollback.'
+    Assert-Contains -Text $content -Expected 'function ShouldSkipPage(PageID: Integer): Boolean;' -Message 'Installer must skip wpFinished when post-install rolls back.'
     Assert-NotContains -Text $content -Unexpected 'Rook Python setup failed' -Message 'Installer must not misdiagnose client/finalization failures as Python setup failures.'
     Assert-Contains -Text $content -Expected 'Rook post-install finalization failed' -Message 'Installer failure dialog must name post-install finalization, not only Python setup.'
 }
 
 function Test-InstallerExplainsOfflineWheelhouseProgress {
-    $content = Get-Content -Path $InstallerScript -Raw
+    $content = (Get-Content -Path $InstallerScript -Raw) + "`n" + (Get-Content -Path $InstallerCode -Raw)
 
     Assert-Contains -Text $content -Expected 'installing bundled wheels offline (no internet download required)' -Message 'Installer progress must explain the long Python finalization is offline wheelhouse work, not dependency download.'
     Assert-Contains -Text $content -Expected 'WizardForm.StatusLabel.Update' -Message 'Installer must repaint the progress label before long post-install work starts.'
@@ -278,12 +286,13 @@ function Test-InstallerExplainsOfflineWheelhouseProgress {
 }
 
 function Test-UninstallUsesRecordedPrivatePython {
-    $content = Get-Content -Path $InstallerScript -Raw
+    $content = (Get-Content -Path $InstallerScript -Raw) + "`n" + (Get-Content -Path $InstallerCode -Raw)
 
     Assert-Contains -Text $content -Expected 'python_path.txt' -Message 'Installer must record private Python path for uninstall cleanup.'
     Assert-Contains -Text $content -Expected '{localappdata}\Rook\python\cpython-3.11.9\python.exe' -Message 'Uninstall must have a deterministic private Python fallback path.'
     Assert-Contains -Text $content -Expected 'CurUninstallStepChanged' -Message 'Installer must run uninstall cleanup from the uninstall hook.'
     Assert-Contains -Text $content -Expected '--uninstall' -Message 'Uninstall cleanup must invoke post_install.py --uninstall.'
+    Assert-Contains -Text $content -Expected 'install-ownership.json' -Message 'Uninstall custody must be driven by install-ownership.json.'
     Assert-NotContains -Text $content -Unexpected 'PythonExe := GetPythonPath()' -Message 'Uninstall must not depend on user Python discovery.'
 }
 
@@ -365,12 +374,15 @@ function Test-InstallerPackagesNativeVcRuntimeAppLocal {
         'vcruntime140_1.dll'
     )) {
         Assert-Contains -Text $releaseDocs -Expected "Microsoft.VC143.CRT\$dll" -Message "Release source checklist must include VC CRT runtime DLL: $dll."
-        $line = (Get-Content -Path $InstallerScript | Where-Object { $_ -like "Source: `"{#VcRedistCrtDir}\$dll`";*" }) -join "`n"
-        Assert-Contains -Text $line -Expected "Source: `"{#VcRedistCrtDir}\$dll`"" -Message "Installer must package VC CRT runtime DLL app-local: $dll."
-        Assert-Contains -Text $line -Expected 'DestDir: "{userappdata}\McNeel\Rhinoceros\8.0\Plug-ins\RookNative"' -Message "Installer must install VC CRT runtime DLL beside RookNative.rhp: $dll."
-        Assert-Contains -Text $line -Expected 'Components: plugins' -Message "VC CRT runtime DLL must be gated by the plugins component: $dll."
-        Assert-Contains -Text $line -Expected 'Flags: ignoreversion' -Message "VC CRT runtime DLL must use ignoreversion: $dll."
-        Assert-NotContains -Text $line -Unexpected 'skipifsourcedoesntexist' -Message "Release installer must fail packaging when VC CRT runtime DLL is missing: $dll."
+        $lines = @(Get-Content -Path $InstallerScript | Where-Object { $_ -like "Source: `"{#VcRedistCrtDir}\$dll`";*" })
+        Assert-True -Condition ($lines.Count -eq 2) -Message "Installer must stage VC CRT runtime DLL $dll for both Rhino 8 and Rhino 9."
+        foreach ($line in $lines) {
+            Assert-Contains -Text $line -Expected "Source: `"{#VcRedistCrtDir}\$dll`"" -Message "Installer must package VC CRT runtime DLL app-local: $dll."
+            Assert-Contains -Text $line -Expected 'Flags: ignoreversion uninsneveruninstall' -Message "VC CRT runtime DLL must use ignoreversion uninsneveruninstall: $dll."
+            Assert-NotContains -Text $line -Unexpected 'skipifsourcedoesntexist' -Message "Release installer must fail packaging when VC CRT runtime DLL is missing: $dll."
+        }
+        Assert-True -Condition ((@($lines | Where-Object { $_ -like '*DestDir: "{userappdata}\McNeel\Rhinoceros\8.0\Plug-ins\.rook-stage\RookNative"*Components: plugins\rhino8*' })).Count -eq 1) -Message "Installer must stage VC CRT DLL $dll for Rhino 8."
+        Assert-True -Condition ((@($lines | Where-Object { $_ -like '*DestDir: "{userappdata}\McNeel\Rhinoceros\packages\9.0\.rook-stage\{#MyAppVersion}"*Components: plugins\rhino9*' })).Count -eq 1) -Message "Installer must stage VC CRT DLL $dll for Rhino 9."
     }
 
     foreach ($dll in @(
@@ -378,12 +390,15 @@ function Test-InstallerPackagesNativeVcRuntimeAppLocal {
         'mfc140u.dll'
     )) {
         Assert-Contains -Text $releaseDocs -Expected "Microsoft.VC143.MFC\$dll" -Message "Release source checklist must include VC MFC runtime DLL: $dll."
-        $line = (Get-Content -Path $InstallerScript | Where-Object { $_ -like "Source: `"{#VcRedistMfcDir}\$dll`";*" }) -join "`n"
-        Assert-Contains -Text $line -Expected "Source: `"{#VcRedistMfcDir}\$dll`"" -Message "Installer must package VC MFC runtime DLL app-local: $dll."
-        Assert-Contains -Text $line -Expected 'DestDir: "{userappdata}\McNeel\Rhinoceros\8.0\Plug-ins\RookNative"' -Message "Installer must install VC MFC runtime DLL beside RookNative.rhp: $dll."
-        Assert-Contains -Text $line -Expected 'Components: plugins' -Message "VC MFC runtime DLL must be gated by the plugins component: $dll."
-        Assert-Contains -Text $line -Expected 'Flags: ignoreversion' -Message "VC MFC runtime DLL must use ignoreversion: $dll."
-        Assert-NotContains -Text $line -Unexpected 'skipifsourcedoesntexist' -Message "Release installer must fail packaging when VC MFC runtime DLL is missing: $dll."
+        $lines = @(Get-Content -Path $InstallerScript | Where-Object { $_ -like "Source: `"{#VcRedistMfcDir}\$dll`";*" })
+        Assert-True -Condition ($lines.Count -eq 2) -Message "Installer must stage VC MFC runtime DLL $dll for both Rhino 8 and Rhino 9."
+        foreach ($line in $lines) {
+            Assert-Contains -Text $line -Expected "Source: `"{#VcRedistMfcDir}\$dll`"" -Message "Installer must package VC MFC runtime DLL app-local: $dll."
+            Assert-Contains -Text $line -Expected 'Flags: ignoreversion uninsneveruninstall' -Message "VC MFC runtime DLL must use ignoreversion uninsneveruninstall: $dll."
+            Assert-NotContains -Text $line -Unexpected 'skipifsourcedoesntexist' -Message "Release installer must fail packaging when VC MFC runtime DLL is missing: $dll."
+        }
+        Assert-True -Condition ((@($lines | Where-Object { $_ -like '*DestDir: "{userappdata}\McNeel\Rhinoceros\8.0\Plug-ins\.rook-stage\RookNative"*Components: plugins\rhino8*' })).Count -eq 1) -Message "Installer must stage VC MFC DLL $dll for Rhino 8."
+        Assert-True -Condition ((@($lines | Where-Object { $_ -like '*DestDir: "{userappdata}\McNeel\Rhinoceros\packages\9.0\.rook-stage\{#MyAppVersion}"*Components: plugins\rhino9*' })).Count -eq 1) -Message "Installer must stage VC MFC DLL $dll for Rhino 9."
     }
 }
 
@@ -415,43 +430,42 @@ function Test-InstallerPackagesOcctRuntimeAppLocal {
         'TKShHealing.dll'
     )) {
         Assert-Contains -Text $releaseDocs -Expected $dll -Message "Release source checklist must include OCCT runtime DLL: $dll."
-        $line = (Get-Content -Path $InstallerScript | Where-Object { $_ -like "Source: `"{#OcctRuntimeRoot}\$dll`";*" }) -join "`n"
-        Assert-Contains -Text $line -Expected "Source: `"{#OcctRuntimeRoot}\$dll`"" -Message "Installer must package OCCT runtime DLL app-local: $dll."
-        Assert-Contains -Text $line -Expected 'DestDir: "{userappdata}\McNeel\Rhinoceros\8.0\Plug-ins\RookNative"' -Message "Installer must install OCCT runtime DLL beside RookNative.rhp: $dll."
-        Assert-Contains -Text $line -Expected 'Components: plugins' -Message "OCCT runtime DLL must be gated by the plugins component: $dll."
-        Assert-Contains -Text $line -Expected 'Flags: ignoreversion' -Message "OCCT runtime DLL must use ignoreversion: $dll."
-        Assert-NotContains -Text $line -Unexpected 'skipifsourcedoesntexist' -Message "Release installer must fail packaging when OCCT runtime DLL is missing: $dll."
+        $lines = @(Get-Content -Path $InstallerScript | Where-Object { $_ -like "Source: `"{#OcctRuntimeRoot}\$dll`";*" })
+        Assert-True -Condition ($lines.Count -eq 2) -Message "Installer must stage OCCT runtime DLL $dll for both Rhino 8 and Rhino 9."
+        foreach ($line in $lines) {
+            Assert-Contains -Text $line -Expected "Source: `"{#OcctRuntimeRoot}\$dll`"" -Message "Installer must package OCCT runtime DLL app-local: $dll."
+            Assert-Contains -Text $line -Expected 'Flags: ignoreversion uninsneveruninstall' -Message "OCCT runtime DLL must use ignoreversion uninsneveruninstall: $dll."
+            Assert-NotContains -Text $line -Unexpected 'skipifsourcedoesntexist' -Message "Release installer must fail packaging when OCCT runtime DLL is missing: $dll."
+        }
+        Assert-True -Condition ((@($lines | Where-Object { $_ -like '*DestDir: "{userappdata}\McNeel\Rhinoceros\8.0\Plug-ins\.rook-stage\RookNative"*Components: plugins\rhino8*' })).Count -eq 1) -Message "Installer must stage OCCT runtime DLL $dll for Rhino 8."
+        Assert-True -Condition ((@($lines | Where-Object { $_ -like '*DestDir: "{userappdata}\McNeel\Rhinoceros\packages\9.0\.rook-stage\{#MyAppVersion}"*Components: plugins\rhino9*' })).Count -eq 1) -Message "Installer must stage OCCT runtime DLL $dll for Rhino 9."
     }
 }
 
 function Test-InstallerRegistersRhinoPluginFileNamesUnderPluginSubkey {
-    $content = Get-Content -Path $InstallerScript -Raw
+    $issActive = ((Get-Content -Path $InstallerScript -Raw) -split '\r?\n' | Where-Object { $_ -notmatch '^\s*;' }) -join "`n"
+    $codeContent = Get-Content -Path $InstallerCode -Raw
 
-    Assert-Contains -Text $content -Expected 'Plug-Ins\A38E0E8F-E06E-40D2-A6BD-7EDBC2CB1906\PlugIn"; ValueType: string; ValueName: "FileName"' -Message 'Native plugin FileName must be written under the Rhino PlugIn subkey.'
-    Assert-Contains -Text $content -Expected 'Plug-Ins\B7E4A8C9-1F62-4C7E-9A2B-5D4E8F1C3A7B\PlugIn"; ValueType: string; ValueName: "FileName"' -Message 'Companion FileName must be written under the Rhino PlugIn subkey.'
-
-    $fileNameLines = Get-Content -Path $InstallerScript | Where-Object { $_ -like 'Root: HKCU; Subkey:*ValueName: "FileName"*' }
-    foreach ($line in $fileNameLines) {
-        Assert-Contains -Text $line -Expected '\PlugIn";' -Message "Installer registry FileName line is not under the PlugIn subkey: $line"
-    }
+    Assert-NotContains -Text $issActive -Unexpected '[Registry]' -Message 'Step 5B installer must not define static [Registry] plugin rows; HKCU writes occur atomically in ssPostInstall.'
+    Assert-Contains -Text $codeContent -Expected "ROOK_NATIVE_GUID = 'A38E0E8F-E06E-40D2-A6BD-7EDBC2CB1906'" -Message 'Installer must define native plugin GUID.'
+    Assert-Contains -Text $codeContent -Expected "ROOK_COMPANION_GUID = 'B7E4A8C9-1F62-4C7E-9A2B-5D4E8F1C3A7B'" -Message 'Installer must define companion plugin GUID.'
+    Assert-Contains -Text $codeContent -Expected "RegWriteStringValue(HKCU, NativeBase + '\PlugIn', 'FileName', NativePath)" -Message 'Native plugin FileName must be written under the Rhino PlugIn subkey.'
+    Assert-Contains -Text $codeContent -Expected "RegWriteStringValue(HKCU, CompBase + '\PlugIn', 'FileName', CompanionPath)" -Message 'Companion FileName must be written under the Rhino PlugIn subkey.'
 }
 
 function Test-InstallerWritesRhinoPluginEnumerationMetadata {
-    $content = Get-Content -Path $InstallerScript -Raw
+    $content = Get-Content -Path $InstallerCode -Raw
 
-    foreach ($guid in @(
-        'A38E0E8F-E06E-40D2-A6BD-7EDBC2CB1906',
-        'B7E4A8C9-1F62-4C7E-9A2B-5D4E8F1C3A7B'
-    )) {
-        Assert-Contains -Text $content -Expected "Plug-Ins\$guid`"; ValueType: string; ValueName: `"EnglishName`"" -Message "Installer must pre-populate EnglishName so Rhino can enumerate plugin $guid before first load."
-        Assert-Contains -Text $content -Expected "Plug-Ins\$guid`"; ValueType: string; ValueName: `"Organization`"" -Message "Installer must pre-populate Organization so Rhino can enumerate plugin $guid before first load."
-        Assert-Contains -Text $content -Expected "Plug-Ins\$guid`"; ValueType: string; ValueName: `"Description`"" -Message "Installer must pre-populate Description so Rhino can enumerate plugin $guid before first load."
-        Assert-Contains -Text $content -Expected "Plug-Ins\$guid`"; ValueType: string; ValueName: `"RegPath`"" -Message "Installer must pre-populate RegPath so Rhino can enumerate plugin $guid before first load."
-        Assert-Contains -Text $content -Expected "Plug-Ins\$guid`"; ValueType: dword; ValueName: `"AddToHelpMenu`"; ValueData: `"0`"" -Message "Installer must pre-populate AddToHelpMenu for plugin $guid."
-        Assert-Contains -Text $content -Expected "Plug-Ins\$guid`"; ValueType: dword; ValueName: `"DirectoryInstall`"; ValueData: `"0`"" -Message "Installer must pre-populate DirectoryInstall for plugin $guid."
+    foreach ($prefix in @('NativeBase', 'CompBase')) {
+        Assert-Contains -Text $content -Expected "RegWriteStringValue(HKCU, $prefix, 'EnglishName'" -Message "Installer must pre-populate EnglishName for $prefix."
+        Assert-Contains -Text $content -Expected "RegWriteStringValue(HKCU, $prefix, 'Organization', 'Bringfire')" -Message "Installer must pre-populate Organization for $prefix."
+        Assert-Contains -Text $content -Expected "RegWriteStringValue(HKCU, $prefix, 'Description'" -Message "Installer must pre-populate Description for $prefix."
+        Assert-Contains -Text $content -Expected "RegWriteStringValue(HKCU, $prefix, 'RegPath'" -Message "Installer must pre-populate RegPath for $prefix."
+        Assert-Contains -Text $content -Expected "RegWriteDWordValue(HKCU, $prefix, 'AddToHelpMenu', 0)" -Message "Installer must pre-populate AddToHelpMenu for $prefix."
+        Assert-Contains -Text $content -Expected "RegWriteDWordValue(HKCU, $prefix, 'DirectoryInstall', 0)" -Message "Installer must pre-populate DirectoryInstall for $prefix."
     }
-
-    Assert-Contains -Text $content -Expected 'Plug-Ins\A38E0E8F-E06E-40D2-A6BD-7EDBC2CB1906\CommandList"; ValueType: string; ValueName: "AIGumball"; ValueData: "2;AIGumball"' -Message 'Installer must pre-populate the native command list entry that Rhino records after a successful load.'
+    Assert-Contains -Text $content -Expected "RegWriteDWordValue(HKCU, CompBase, 'LoadProtection', 1)" -Message 'Installer must set Companion LoadProtection=1.'
+    Assert-Contains -Text $content -Expected "RegWriteStringValue(HKCU, NativeBase + '\CommandList', 'AIGumball', '2;AIGumball')" -Message 'Installer must pre-populate native AIGumball command entry.'
     foreach ($command in @(
         'RestartRookChatService',
         'ShowRookChat',
@@ -459,7 +473,7 @@ function Test-InstallerWritesRhinoPluginEnumerationMetadata {
         'ShowRookVision',
         'UVBoxMapping'
     )) {
-        Assert-Contains -Text $content -Expected "Plug-Ins\B7E4A8C9-1F62-4C7E-9A2B-5D4E8F1C3A7B\CommandList`"; ValueType: string; ValueName: `"$command`"; ValueData: `"2;$command`"" -Message "Installer must pre-populate companion command list entry $command."
+        Assert-Contains -Text $content -Expected "RegWriteStringValue(HKCU, CompBase + '\CommandList', '$command', '2;$command')" -Message "Installer must pre-populate companion command list entry $command."
     }
 
     Assert-Contains -Text $content -Expected 'RequiredStringValues: TArrayOfString;' -Message 'Installer post-install verification must check required plugin metadata, not only sparse load fields.'
@@ -467,7 +481,7 @@ function Test-InstallerWritesRhinoPluginEnumerationMetadata {
 }
 
 function Test-InstallerBlocksWhenRhinoOrRevitAreRunning {
-    $content = Get-Content -Path $InstallerScript -Raw
+    $content = Get-Content -Path $InstallerCode -Raw
 
     Assert-Contains -Text $content -Expected 'function IsProcessRunning(const ImageName: String): Boolean;' -Message 'Installer must define a process-running check.'
     Assert-Contains -Text $content -Expected 'function IsRhinoHostRunning(): Boolean;' -Message 'Installer must define a Rhino/Revit host-running check.'
@@ -479,7 +493,7 @@ function Test-InstallerBlocksWhenRhinoOrRevitAreRunning {
 }
 
 function Test-InstallerWarnsRegistrationIsPerWindowsUser {
-    $installerContent = Get-Content -Path $InstallerScript -Raw
+    $installerContent = Get-Content -Path $InstallerCode -Raw
     $readmeContent = Get-Content -Path (Join-Path $RepoRoot 'installer\pre-install-readme.txt') -Raw
 
     Assert-Contains -Text $installerContent -Expected 'Rook installs Rhino plug-ins for the current Windows user only.' -Message 'Installer must warn that Rhino registration is per-user.'
@@ -488,15 +502,16 @@ function Test-InstallerWarnsRegistrationIsPerWindowsUser {
 }
 
 function Test-InstallerVerifiesRhinoPluginRegistrationAfterInstall {
-    $content = Get-Content -Path $InstallerScript -Raw
+    $content = Get-Content -Path $InstallerCode -Raw
 
-    Assert-Contains -Text $content -Expected 'function VerifyPluginRegistration(const Guid, FileName: String; IsDotNet: Cardinal; LoadMode: Cardinal): Boolean;' -Message 'Installer must define registry verification for Rhino plugins.'
-    Assert-Contains -Text $content -Expected 'procedure VerifyRhinoPluginInstall();' -Message 'Installer must run post-install Rhino plugin verification.'
-    Assert-Contains -Text $content -Expected 'VerifyPluginRegistration(''A38E0E8F-E06E-40D2-A6BD-7EDBC2CB1906''' -Message 'Installer must verify native Rhino registry registration.'
-    Assert-Contains -Text $content -Expected 'VerifyPluginRegistration(''B7E4A8C9-1F62-4C7E-9A2B-5D4E8F1C3A7B''' -Message 'Installer must verify companion Rhino registry registration.'
-    Assert-Contains -Text $content -Expected 'CompanionPath := ExpandConstant(''{userappdata}\McNeel\Rhinoceros\8.0\Plug-ins\RookNative\net8.0\Rook.rhp'');' -Message 'Installer verification must use the net8.0 companion runtime child as the direct-registry anchor.'
-    Assert-Contains -Text $content -Expected 'ValueName: "FileName"; ValueData: "{userappdata}\McNeel\Rhinoceros\8.0\Plug-ins\RookNative\net8.0\Rook.rhp"' -Message 'Installer must register the net8.0 companion runtime child RHP anchor.'
-    Assert-NotContains -Text $content -Unexpected 'ValueName: "FileName"; ValueData: "{userappdata}\McNeel\Rhinoceros\8.0\Plug-ins\RookNative\net7.0\Rook.rhp"' -Message 'Installer must not register the net7.0 companion runtime child as the standalone Rhino anchor.'
+    Assert-Contains -Text $content -Expected 'function VerifyPluginRegistration(const HostRegVersion, Guid, FileName: String; IsDotNet: Cardinal; LoadMode: Cardinal): Boolean;' -Message 'Installer must define parameterized registry verification for Rhino plugins.'
+    Assert-Contains -Text $content -Expected 'function VerifyRhinoPluginInstall(): Boolean;' -Message 'Installer must run post-install Rhino plugin verification.'
+    Assert-Contains -Text $content -Expected "VerifyPluginRegistration('8.0', ROOK_NATIVE_GUID, R8Dir + '\RookNative.rhp', 0, 1)" -Message 'Installer must verify native Rhino 8 registry registration.'
+    Assert-Contains -Text $content -Expected "VerifyPluginRegistration('8.0', ROOK_COMPANION_GUID, R8Dir + '\net8.0\Rook.rhp', 1, 2)" -Message 'Installer must verify companion Rhino 8 net8.0 registry registration.'
+    Assert-Contains -Text $content -Expected "VerifyPluginRegistration('9.0', ROOK_NATIVE_GUID, R9Dir + '\RookNative.rhp', 0, 1)" -Message 'Installer must verify native Rhino 9 registry registration.'
+    Assert-Contains -Text $content -Expected "VerifyPluginRegistration('9.0', ROOK_COMPANION_GUID, R9Dir + '\net8.0\Rook.rhp', 1, 2)" -Message 'Installer must verify companion Rhino 9 net8.0 registry registration.'
+    Assert-Contains -Text $content -Expected "WriteHostPluginRegistry('8.0', R8Live + '\RookNative.rhp', R8Live + '\net8.0\Rook.rhp')" -Message 'Installer must register the net8.0 companion runtime child RHP anchor.'
+    Assert-NotContains -Text $content -Unexpected "WriteHostPluginRegistry('8.0', R8Live + '\RookNative.rhp', R8Live + '\net7.0\Rook.rhp')" -Message 'Installer must not register the net7.0 companion runtime child as the standalone Rhino anchor.'
     Assert-Contains -Text $content -Expected 'Rook copied the plug-in files, but Rhino registration verification failed.' -Message 'Installer must surface a clear post-install registration failure.'
     Assert-Contains -Text $content -Expected 'Restart Rhino after installation.' -Message 'Installer must remind users to restart Rhino after installer-time registry writes.'
 }
@@ -786,7 +801,7 @@ function Test-LegacyGitHubReleaseWorkflowIsDisabled {
 }
 
 function Test-InstallerUsesRookProcessPreflight {
-    $content = Get-Content -Path $InstallerScript -Raw
+    $content = (Get-Content -Path $InstallerScript -Raw) + "`n" + (Get-Content -Path $InstallerCode -Raw)
 
     Assert-Contains -Text $content -Expected 'CloseApplications=no' -Message 'Installer must disable Inno Restart Manager close-app behavior.'
     Assert-Contains -Text $content -Expected 'RestartApplications=no' -Message 'Installer must not restart raw python -m rook processes after install.'
@@ -822,13 +837,12 @@ function Test-InstallerUsesRookProcessPreflight {
 function Test-InstallerDeletesStaleChildChatManifests {
     $content = Get-Content -Path $InstallerScript -Raw
     $installDeleteMatch = [regex]::Match($content, '(?ms)^\[InstallDelete\]\s*(?<block>.*?)(?=^\[Files\])')
-    Assert-True -Condition $installDeleteMatch.Success -Message 'Installer must place [InstallDelete] before [Files] so stale child manifests are removed before payload copy.'
+    Assert-True -Condition $installDeleteMatch.Success -Message 'Installer must place [InstallDelete] before [Files] so stale stage directories are cleaned before payload extraction.'
     $installDeleteBlock = $installDeleteMatch.Groups['block'].Value
 
-    foreach ($runtime in @('net8.0', 'net7.0', 'net48')) {
-        $expectedLine = "Type: files; Name: `"{userappdata}\McNeel\Rhinoceros\8.0\Plug-ins\RookNative\$runtime\RookChatService.json`""
-        Assert-Contains -Text $installDeleteBlock -Expected $expectedLine -Message "Installer must delete stale $runtime child chat manifest with Type: files in [InstallDelete] before [Files]."
-    }
+    Assert-Contains -Text $installDeleteBlock -Expected 'Type: filesandordirs; Name: "{userappdata}\McNeel\Rhinoceros\8.0\Plug-ins\.rook-stage"; Components: plugins\rhino8' -Message 'Installer must clean Rhino 8 .rook-stage before extraction.'
+    Assert-Contains -Text $installDeleteBlock -Expected 'Type: filesandordirs; Name: "{userappdata}\McNeel\Rhinoceros\packages\9.0\.rook-stage"; Components: plugins\rhino9' -Message 'Installer must clean Rhino 9 .rook-stage before extraction.'
+    Assert-Contains -Text $installDeleteBlock -Expected 'Type: filesandordirs; Name: "{userappdata}\Grasshopper\Libraries\.rook-stage"; Components: ghmedia' -Message 'Installer must clean GhMedia .rook-stage before extraction.'
 }
 
 function Test-InstallerExactRefreshesPythonWheelhouse {
@@ -899,7 +913,8 @@ function Test-InstallerExactRefreshesPrimeKernelWheelhouse {
 
 function Test-PrimeIncomingPromotionConsumers {
     $content = Get-Content -LiteralPath $InstallerScript -Raw
-    $active = ($content -split '\r?\n' | Where-Object { $_ -notmatch '^\s*;' }) -join "`n"
+    $codeContent = Get-Content -LiteralPath $InstallerCode -Raw
+    $active = (($content -split '\r?\n' | Where-Object { $_ -notmatch '^\s*;' }) -join "`n") + "`n" + $codeContent
     Assert-Contains $active '#ifndef PrimeRuntimePayload' 'ISCC must require an explicit assembled Prime payload.'
     $copies = @($active -split '\n' | Where-Object { $_ -match '^Source:.*\{#PrimeRuntimePayload\}' })
     Assert-True ($copies.Count -eq 1) 'Only one complete Prime payload copy is permitted.'

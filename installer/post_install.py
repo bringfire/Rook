@@ -42,6 +42,8 @@ _INSTALL_LOGGING_CONFIGURED = False
 _INSTALL_LOG_PATH: Path | None = None
 _SHA256_UPPER_RE = re.compile(r"^[0-9A-F]{64}$")
 _FILE_ATTRIBUTE_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+_UNINSTALL_RUNTIME_ROOT: Path | None = None
+_ACTIVE_TX_BACKUP_ID: str | None = None
 
 
 def _is_reparse_or_symlink(path: Path) -> bool:
@@ -468,6 +470,45 @@ def _collect_rebuild_guard_health(label: str, guard) -> tuple[list[str], bool]:
     return close_failures, thread_died
 
 
+def _tx_venv_backup_dir(
+    layout: python_runtime_install.RuntimeLayout, runtime_name: str
+) -> Path | None:
+    if not _ACTIVE_TX_BACKUP_ID:
+        return None
+    if runtime_name == "rook":
+        return layout.rook_root / f".tx-backup-{_ACTIVE_TX_BACKUP_ID}" / "venv"
+    if runtime_name == "chirp":
+        return layout.chirp_venv.parent / f".venv.tx-backup-{_ACTIVE_TX_BACKUP_ID}"
+    return None
+
+
+def _is_existing_venv_healthy(
+    layout: python_runtime_install.RuntimeLayout,
+    venv_dir: Path,
+    lock: Path,
+) -> bool:
+    venv_python = get_venv_python(venv_dir)
+    if not _venv_python_is_usable(venv_python):
+        return False
+    env = python_runtime_install.build_sanitized_python_env(require_virtualenv=True)
+    try:
+        check = _run_install_command([str(venv_python), "-m", "pip", "check"], env=env, timeout=300)
+        if check.returncode != 0:
+            return False
+        freeze = _run_install_command(
+            [str(venv_python), "-m", "pip", "freeze", "--all"], env=env, timeout=300
+        )
+        if freeze.returncode != 0:
+            return False
+        if python_runtime_install.freeze_mismatches(
+            freeze.stdout, [layout.bootstrap_lock, lock]
+        ):
+            return False
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return False
+    return True
+
+
 def _install_from_wheelhouse_once(
     label: str,
     layout: python_runtime_install.RuntimeLayout,
@@ -481,13 +522,32 @@ def _install_from_wheelhouse_once(
     force_recreate: bool = False,
 ) -> tuple[Path | None, str | None]:
     install_state = python_runtime_install.read_install_state(layout.install_state)
-    if python_runtime_install.needs_venv_recreate(
-        install_state,
-        runtime_name,
-        python_identity_hash,
-        lockfile_sha256,
-    ) or force_recreate:
-        if venv_dir.exists():
+    recreate_needed = (
+        python_runtime_install.needs_venv_recreate(
+            install_state,
+            runtime_name,
+            python_identity_hash,
+            lockfile_sha256,
+        )
+        or force_recreate
+    )
+    tx_backup_dir = _tx_venv_backup_dir(layout, runtime_name)
+    if tx_backup_dir is not None and (not recreate_needed) and venv_dir.exists():
+        if _is_existing_venv_healthy(layout, venv_dir, lock):
+            print(f"{label} virtual environment at {venv_dir} already matches locks; reusing without mutation.")
+            return get_venv_python(venv_dir), None
+        recreate_needed = True
+
+    if venv_dir.exists() and (recreate_needed or tx_backup_dir is not None):
+        if tx_backup_dir is not None and not tx_backup_dir.exists():
+            print(f"Snapshotting {label} virtual environment before update -> {tx_backup_dir}")
+            try:
+                tx_backup_dir.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(venv_dir, tx_backup_dir)
+            except OSError as exc:
+                print(f"Could not snapshot {label} virtual environment at {venv_dir}: {exc}")
+                return None, "remove"
+        elif recreate_needed:
             print(
                 f"Recreating {label} virtual environment because Python runtime "
                 "identity or lockfile changed..."
@@ -1056,21 +1116,17 @@ def configure_claude_code(
     return _register_mcp_via_file(python_path, mcp_dir, env_vars)
 
 
-def write_chat_service_manifest(mcp_server_dir: Path, python_path: str) -> bool:
-    """Write RookChatService.json to the Rhino plugin directory.
-
-    The C# companion plugin needs this manifest to launch the Python chat
-    service from the Rhino panel. Without it, the chat panel shows
-    'Chat service unavailable'.
-    """
-    plugin_dir = (
-        Path(os.environ.get("APPDATA", ""))
-        / "McNeel" / "Rhinoceros" / "8.0" / "Plug-ins" / "RookNative"
-    )
-
+def _write_chat_manifests_to_dir(
+    plugin_dir: Path,
+    mcp_server_dir: Path,
+    python_path: str,
+    runtimes: tuple[str, ...],
+    *,
+    record_summary: bool,
+) -> list[str] | None:
     if not plugin_dir.exists():
         print(f"Plugin directory not found: {plugin_dir} - skipping chat manifest")
-        return False
+        return None
 
     manifest = python_runtime_install.build_chat_service_manifest(
         mcp_server_dir=mcp_server_dir,
@@ -1080,8 +1136,8 @@ def write_chat_service_manifest(mcp_server_dir: Path, python_path: str) -> bool:
 
     payload = json.dumps(manifest, indent=2)
     targets = [plugin_dir / "RookChatService.json"]
-    known_children = set(MANAGED_COMPANION_RUNTIMES)
-    for runtime in MANAGED_COMPANION_RUNTIMES:
+    known_children = set(runtimes)
+    for runtime in runtimes:
         child_dir = plugin_dir / runtime
         if child_dir.is_dir():
             targets.append(child_dir / "RookChatService.json")
@@ -1099,17 +1155,42 @@ def write_chat_service_manifest(mcp_server_dir: Path, python_path: str) -> bool:
                 manifest_path,
                 exc,
             )
-            return False
+            return None
         print(f"Wrote chat service manifest: {manifest_path}")
         _INSTALL_LOGGER.info("wrote chat service manifest: %s", manifest_path)
-    # python_path is the managed venv's Scripts/python.exe; climb to the
-    # Rook runtime root for the summary sidecar.
-    runtime_root = Path(python_path).parent.parent.parent
-    _update_install_summary(
-        runtime_root,
-        chat_service_manifest_paths=[str(manifest_path) for manifest_path in targets],
+    written_paths = [str(manifest_path) for manifest_path in targets]
+    if record_summary:
+        # python_path is the managed venv's Scripts/python.exe; climb to the
+        # Rook runtime root for the summary sidecar.
+        runtime_root = Path(python_path).parent.parent.parent
+        _update_install_summary(
+            runtime_root,
+            chat_service_manifest_paths=written_paths,
+        )
+    return written_paths
+
+
+def write_chat_service_manifest(mcp_server_dir: Path, python_path: str) -> bool:
+    """Write RookChatService.json to the Rhino plugin directory.
+
+    The C# companion plugin needs this manifest to launch the Python chat
+    service from the Rhino panel. Without it, the chat panel shows
+    'Chat service unavailable'.
+    """
+    plugin_dir = (
+        Path(os.environ.get("APPDATA", ""))
+        / "McNeel" / "Rhinoceros" / "8.0" / "Plug-ins" / "RookNative"
     )
-    return True
+    return (
+        _write_chat_manifests_to_dir(
+            plugin_dir,
+            mcp_server_dir,
+            python_path,
+            MANAGED_COMPANION_RUNTIMES,
+            record_summary=True,
+        )
+        is not None
+    )
 
 
 def configure_claude_desktop(
@@ -1402,6 +1483,71 @@ def managed_companion_payloads(plugin_dir: Path) -> list[tuple[str, Path]]:
     return [(runtime, plugin_dir / runtime / "Rook.rhp") for runtime in MANAGED_COMPANION_RUNTIMES]
 
 
+def _is_unreadable_json_config(path: Path) -> bool:
+    """Return True if an existing config file cannot be decoded as a JSON object."""
+    if not path.exists():
+        return False
+    raw: str | None = None
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        try:
+            raw = path.read_text(encoding="cp1252")
+        except (UnicodeDecodeError, OSError):
+            return True
+    except OSError:
+        return True
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        return True
+    return not isinstance(parsed, dict)
+
+
+def _validate_chat_manifest_file(path: Path) -> tuple[bool, str | None]:
+    if not path.is_file():
+        return False, f"missing {path}"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        return False, f"{path}: {exc}"
+    if not isinstance(data, dict) or data.get("module") != "rook.agent.chat.service_main":
+        return False, f"{path}: invalid module"
+    return True, None
+
+
+def _collect_active_chat_manifest_paths(*, rhino8: bool, rhino9: bool) -> list[str]:
+    appdata = Path(os.environ.get("APPDATA", ""))
+    paths: list[str] = []
+    if rhino8:
+        r8_dir = appdata / "McNeel" / "Rhinoceros" / "8.0" / "Plug-ins" / "RookNative"
+        root_manifest = r8_dir / "RookChatService.json"
+        if root_manifest.is_file():
+            paths.append(str(root_manifest))
+        for runtime in MANAGED_COMPANION_RUNTIMES:
+            child_manifest = r8_dir / runtime / "RookChatService.json"
+            if child_manifest.is_file():
+                paths.append(str(child_manifest))
+    if rhino9:
+        r9_base = appdata / "McNeel" / "Rhinoceros" / "packages" / "9.0" / "Rook"
+        manifest_txt = r9_base / "manifest.txt"
+        if manifest_txt.is_file():
+            ver = manifest_txt.read_text(encoding="utf-8").strip()
+            if (
+                ver
+                and re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", ver)
+                and not ver.endswith((".", " "))
+                and ver.lower() not in {"manifest", "manifest.txt", "manifest.yml"}
+            ):
+                active_dir = (r9_base / ver).resolve(strict=False)
+                base_resolved = r9_base.resolve(strict=False)
+                if active_dir.parent == base_resolved:
+                    for rel in (active_dir / "RookChatService.json", active_dir / "net8.0" / "RookChatService.json"):
+                        if rel.is_file():
+                            paths.append(str(rel))
+    return paths
+
+
 def _consume_doctor_payload(payload: dict) -> tuple[list[tuple[str, bool]], list[str]]:
     """Split doctor checks into fatal validation entries and warnings.
 
@@ -1423,6 +1569,39 @@ def _consume_doctor_payload(payload: dict) -> tuple[list[tuple[str, bool]], list
     return checks, warnings
 
 
+def _filter_doctor_client_checks(
+    doctor_checks: list[tuple[str, bool]],
+    doctor_warnings: list[str],
+    *,
+    install_claude: bool,
+    install_codex: bool,
+    fix_clients: bool,
+) -> tuple[list[tuple[str, bool]], list[str]]:
+    filtered_checks: list[tuple[str, bool]] = []
+    warnings = list(doctor_warnings)
+    claude_names = {"Claude Code config", "Claude Desktop config"}
+    codex_names = {"Codex config", "Codex skills installed"}
+    for name, ok in doctor_checks:
+        if not ok:
+            if name in claude_names and not install_claude:
+                warnings.append(f"{name}: skipped (Claude integration not selected)")
+                continue
+            if name in codex_names and not install_codex:
+                warnings.append(f"{name}: skipped (Codex integration not selected)")
+                continue
+            if install_claude and not fix_clients and name in claude_names:
+                target = (
+                    Path.home() / ".claude.json"
+                    if name == "Claude Code config"
+                    else Path(os.environ.get("APPDATA", "")) / "Claude" / "claude_desktop_config.json"
+                )
+                if _is_unreadable_json_config(target):
+                    warnings.append(f"{name}: existing config unreadable; left untouched")
+                    continue
+        filtered_checks.append((name, ok))
+    return filtered_checks, warnings
+
+
 def validate(
     install_dir: Path,
     runtime_root: Path,
@@ -1431,18 +1610,49 @@ def validate(
     install_claude: bool,
     install_codex: bool,
     chirp_dir: Path | None = None,
+    *,
+    install_rhino8: bool = False,
+    install_rhino9: bool = False,
+    install_ghmedia: bool = False,
+    install_knowledge: bool = False,
+    rhino9_candidate_dir: Path | None = None,
+    rhino9_candidate_version: str | None = None,
+    ghmedia_candidate_dir: Path | None = None,
+    check_chat_manifests: bool = False,
+    fix_clients: bool = True,
 ) -> bool:
     """Run basic validation checks."""
     checks = []
     warnings: list[str] = []
     venv_dir, data_dir, logs_dir = get_runtime_paths(runtime_root)
 
-    if install_plugins:
+    if install_plugins or install_rhino8:
         plugin_dir = Path(os.environ.get("APPDATA", "")) / "McNeel" / "Rhinoceros" / "8.0" / "Plug-ins" / "RookNative"
         native = plugin_dir / "RookNative.rhp"
         checks.append(("RookNative.rhp deployed", native.exists()))
         for runtime, companion in managed_companion_payloads(plugin_dir):
             checks.append((f"Rook.rhp {runtime} deployed", companion.exists()))
+        if install_rhino8 and check_chat_manifests:
+            ok_root, detail_root = _validate_chat_manifest_file(plugin_dir / "RookChatService.json")
+            checks.append(("Rhino 8 root RookChatService.json", ok_root))
+            if not ok_root and detail_root:
+                warnings.append(detail_root)
+            for runtime in MANAGED_COMPANION_RUNTIMES:
+                rt_dir = plugin_dir / runtime
+                if rt_dir.is_dir():
+                    ok_rt, detail_rt = _validate_chat_manifest_file(rt_dir / "RookChatService.json")
+                    checks.append((f"Rhino 8 {runtime} RookChatService.json", ok_rt))
+                    if not ok_rt and detail_rt:
+                        warnings.append(detail_rt)
+
+    if ghmedia_candidate_dir is not None:
+        checks.append(("Rook.GhMedia.gha candidate", (ghmedia_candidate_dir / "Rook.GhMedia.gha").is_file()))
+        checks.append(("Rook.GhMedia.deps.json candidate", (ghmedia_candidate_dir / "Rook.GhMedia.deps.json").is_file()))
+
+    if install_knowledge:
+        checks.append(("Knowledge commands dir", (install_dir / "knowledge" / "commands").is_dir()))
+        checks.append(("Knowledge gh dir", (install_dir / "knowledge" / "gh").is_dir()))
+        checks.append(("Knowledge gh2 manifest.json", (install_dir / "knowledge" / "gh2" / "manifest.json").is_file()))
 
     checks.append(("Managed runtime venv", venv_dir.exists()))
     checks.append(("Managed runtime data dir", data_dir.exists()))
@@ -1483,10 +1693,26 @@ def validate(
         doctor_cmd.append("--claude")
     if install_codex:
         doctor_cmd.append("--codex")
-    if install_claude or install_codex:
+    if fix_clients and (install_claude or install_codex):
         doctor_cmd.append("--fix")
-    if install_plugins:
-        doctor_cmd.append("--plugins")
+
+    if rhino9_candidate_dir is not None:
+        doctor_cmd.extend(["--rhino9-candidate-dir", str(rhino9_candidate_dir)])
+        if rhino9_candidate_version:
+            doctor_cmd.extend(["--rhino9-candidate-version", rhino9_candidate_version])
+        if check_chat_manifests:
+            doctor_cmd.append("--check-chat-manifests")
+    else:
+        if install_rhino8:
+            doctor_cmd.append("--rhino8")
+        if install_rhino9:
+            doctor_cmd.append("--rhino9")
+        if install_ghmedia:
+            doctor_cmd.append("--ghmedia")
+        if check_chat_manifests and (install_rhino9 or install_plugins):
+            doctor_cmd.append("--check-chat-manifests")
+        if install_plugins and not (install_rhino8 or install_rhino9):
+            doctor_cmd.append("--plugins")
 
     if not doctor_cwd.exists():
         checks.append(("rook doctor payload cwd", False))
@@ -1507,6 +1733,13 @@ def validate(
             else:
                 payload = json.loads(doctor_result.stdout)
                 doctor_checks, doctor_warnings = _consume_doctor_payload(payload)
+                doctor_checks, doctor_warnings = _filter_doctor_client_checks(
+                    doctor_checks,
+                    doctor_warnings,
+                    install_claude=install_claude,
+                    install_codex=install_codex,
+                    fix_clients=fix_clients,
+                )
                 checks.extend(doctor_checks)
                 warnings.extend(doctor_warnings)
         except Exception as exc:
@@ -1628,7 +1861,7 @@ def uninstall_cleanup() -> None:
         except Exception as e:
             print(f"Warning: could not clean {codex_config}: {e}")
 
-    runtime_root = get_runtime_root()
+    runtime_root = _UNINSTALL_RUNTIME_ROOT or get_runtime_root()
     temp_root = Path(tempfile.gettempdir()) / "rook"
 
     for path, label in [
@@ -1657,6 +1890,7 @@ def uninstall_cleanup() -> None:
 
 
 def main() -> int:
+    global _UNINSTALL_RUNTIME_ROOT, _ACTIVE_TX_BACKUP_ID
     parser = argparse.ArgumentParser(description="Rook post-install setup")
     parser.add_argument("--install-dir", required=False, help="Rook install directory")
     parser.add_argument("--mcp-server-dir", required=False, help="MCP server directory")
@@ -1667,6 +1901,17 @@ def main() -> int:
     parser.add_argument("--claude", action="store_true", help="Configure Claude Code/Desktop MCP registration (skills/hooks come from the marketplace plugin, not this installer)")
     parser.add_argument("--codex", action="store_true", help="Configure OpenAI Codex CLI")
     parser.add_argument("--plugins", action="store_true", help="Validate Rhino plugin deployment")
+    parser.add_argument("--rhino8", action="store_true", help="Validate Rhino 8 plugin deployment")
+    parser.add_argument("--rhino9", action="store_true", help="Validate Rhino 9 plugin + GH2 deployment")
+    parser.add_argument("--rhino8-candidate-dir", default=None, help="Staged Rhino 8 candidate dir for chat manifest generation")
+    parser.add_argument("--rhino9-candidate-dir", default=None, help="Staged Rhino 9 candidate dir for chat manifest/doctor validation")
+    parser.add_argument("--rhino9-candidate-version", default=None, help="Expected version of Rhino 9 staged candidate")
+    parser.add_argument("--ghmedia", action="store_true", help="Validate Rook.GhMedia.gha deployment")
+    parser.add_argument("--ghmedia-candidate-dir", default=None, help="Staged GhMedia candidate dir")
+    parser.add_argument("--knowledge", action="store_true", help="Validate knowledge stores deployment")
+    parser.add_argument("--check-chat-manifests", action="store_true", help="Validate live RookChatService.json manifests")
+    parser.add_argument("--verify-only", action="store_true", help="Run steady-state validation only without mutating venvs/Prime/configs")
+    parser.add_argument("--tx-backup-id", default=None, help="Transaction backup identifier for safe venv rollback")
     parser.add_argument("--uninstall", action="store_true", help="Run uninstall cleanup")
     parser.add_argument("--skip-chirp-install", action="store_true", help="Skip Chirp venv refresh while still using the supplied Chirp directory in generated config")
     parser.add_argument("--skip-validation", action="store_true", help="Skip post-install validation checks")
@@ -1675,7 +1920,12 @@ def main() -> int:
 
     if args.uninstall:
         _close_install_logging()
-        uninstall_cleanup()
+        prev_uninstall_root = _UNINSTALL_RUNTIME_ROOT
+        _UNINSTALL_RUNTIME_ROOT = get_runtime_root(args.runtime_root) if args.runtime_root else None
+        try:
+            uninstall_cleanup()
+        finally:
+            _UNINSTALL_RUNTIME_ROOT = prev_uninstall_root
         return 0
 
     if not args.install_dir or not args.mcp_server_dir:
@@ -1685,7 +1935,53 @@ def main() -> int:
     mcp_server_dir = Path(args.mcp_server_dir)
     runtime_root = get_runtime_root(args.runtime_root)
     chirp_dir = Path(args.chirp_dir) if args.chirp_dir else None
+    rhino8_candidate_dir = Path(args.rhino8_candidate_dir) if args.rhino8_candidate_dir else None
+    rhino9_candidate_dir = Path(args.rhino9_candidate_dir) if args.rhino9_candidate_dir else None
+    ghmedia_candidate_dir = Path(args.ghmedia_candidate_dir) if args.ghmedia_candidate_dir else None
     _configure_install_logging(runtime_root)
+
+    if args.verify_only:
+        layout = python_runtime_install.RuntimeLayout.from_rook_root(
+            runtime_root, PRIVATE_PYTHON_VERSION
+        )
+        managed_python = get_venv_python(layout.rook_venv)
+        if not managed_python.is_file():
+            print(f"\nERROR: Managed Python interpreter missing for verification: {managed_python}")
+            _INSTALL_LOGGER.error("verify-only missing managed python: %s", managed_python)
+            return 1
+        managed_python_path = str(managed_python).replace("\\", "/")
+        check_manifests = bool(
+            (args.check_chat_manifests or args.rhino8 or args.rhino9)
+            and not args.skip_chat_manifest
+        )
+        all_ok = validate(
+            install_dir,
+            runtime_root,
+            managed_python_path,
+            install_plugins=args.plugins,
+            install_claude=args.claude,
+            install_codex=args.codex,
+            chirp_dir=chirp_dir,
+            install_rhino8=args.rhino8,
+            install_rhino9=args.rhino9,
+            install_ghmedia=args.ghmedia,
+            install_knowledge=args.knowledge,
+            check_chat_manifests=check_manifests,
+            fix_clients=False,
+        )
+        if not all_ok:
+            print("\nSetup failed steady-state verification.")
+            return 1
+        if check_manifests:
+            active_paths = _collect_active_chat_manifest_paths(
+                rhino8=args.rhino8, rhino9=args.rhino9
+            )
+            if active_paths:
+                _update_install_summary(
+                    runtime_root, chat_service_manifest_paths=active_paths
+                )
+        return 0
+
     _update_install_summary(
         runtime_root, phase_reached="finalizer-started", final_outcome="running"
     )
@@ -1696,135 +1992,201 @@ def main() -> int:
     print(f"Install root:  {install_dir}")
     print(f"Runtime root:  {runtime_root}")
 
-    cleanup_retired_codex_skills(runtime_root)
+    prev_tx_backup_id = _ACTIVE_TX_BACKUP_ID
+    _ACTIVE_TX_BACKUP_ID = args.tx_backup_id or None
+    prime_pointer = install_dir / "prime" / "current.json"
+    prime_had_prior = False
+    prime_prior_bytes: bytes | None = None
+    prime_promoted = False
+    completed_ok = False
+    try:
+        cleanup_retired_codex_skills(runtime_root)
 
-    # Step 1: Install MCP server
-    managed_python = install_mcp_server(mcp_server_dir, runtime_root)
-    if not managed_python:
-        print("\nWARNING: MCP server installation failed.")
-        print("You can install manually later by creating a venv under %LOCALAPPDATA%\\Rook\\venv")
-        return 1
-    managed_python_path = str(managed_python).replace("\\", "/")
-
-    if args.prime_incoming_dir:
-        incoming_root = Path(args.prime_incoming_dir)
-        # Provision and probe any v2 kernel environment BEFORE switching current.json
-        # so a missing wheel, hash mismatch, or failed probe preserves any existing runtime.
-        try:
-            v2_kernel = _incoming_v2_kernel_spec(incoming_root)
-        except (OSError, ValueError) as exc:
-            print(f"\nERROR: Incoming Prime runtime metadata check failed: {exc}")
-            _INSTALL_LOGGER.error("incoming v2 kernel spec error: %r", exc)
+        # Step 1: Install MCP server
+        managed_python = install_mcp_server(mcp_server_dir, runtime_root)
+        if not managed_python:
+            print("\nWARNING: MCP server installation failed.")
+            print("You can install manually later by creating a venv under %LOCALAPPDATA%\\Rook\\venv")
             return 1
-        if v2_kernel is not None:
-            expected_runtime_id = python_runtime_install.sha256_file(incoming_root / "runtime-manifest.json").upper()
-            verify_result = subprocess.run(
-                [str(managed_python), "-I", "-m", "rook.agent.chat.prime_runtime_artifact", "verify",
-                 "--runtime-root", str(incoming_root), "--expected-runtime-id", expected_runtime_id],
+        managed_python_path = str(managed_python).replace("\\", "/")
+
+        if args.prime_incoming_dir:
+            incoming_root = Path(args.prime_incoming_dir)
+            # Provision and probe any v2 kernel environment BEFORE switching current.json
+            # so a missing wheel, hash mismatch, or failed probe preserves any existing runtime.
+            try:
+                v2_kernel = _incoming_v2_kernel_spec(incoming_root)
+            except (OSError, ValueError) as exc:
+                print(f"\nERROR: Incoming Prime runtime metadata check failed: {exc}")
+                _INSTALL_LOGGER.error("incoming v2 kernel spec error: %r", exc)
+                return 1
+            if v2_kernel is not None:
+                expected_runtime_id = python_runtime_install.sha256_file(incoming_root / "runtime-manifest.json").upper()
+                verify_result = subprocess.run(
+                    [str(managed_python), "-I", "-m", "rook.agent.chat.prime_runtime_artifact", "verify",
+                     "--runtime-root", str(incoming_root), "--expected-runtime-id", expected_runtime_id],
+                    shell=False,
+                    check=False,
+                )
+                if verify_result.returncode != 0:
+                    print("\nERROR: Incoming Prime v2 runtime verification failed; kernel and current runtime were not changed.")
+                    return 1
+                kernel_env_id, kernel_lock_sha256 = v2_kernel
+                lock_override = Path(args.prime_kernel_lock) if args.prime_kernel_lock else None
+                if not install_prime_kernel_env(
+                    install_dir,
+                    runtime_root,
+                    kernel_env_id=kernel_env_id,
+                    expected_lock_sha256=kernel_lock_sha256,
+                    lock_path=lock_override,
+                ):
+                    print("\nERROR: Prime kernel venv installation failed; current runtime and chat service manifest were not changed.")
+                    return 1
+            prime_had_prior = prime_pointer.exists()
+            if prime_had_prior:
+                try:
+                    prime_prior_bytes = prime_pointer.read_bytes()
+                except OSError as exc:
+                    print(f"\nERROR: Could not snapshot existing Prime pointer {prime_pointer}: {exc}")
+                    return 1
+            result = subprocess.run(
+                [str(managed_python), "-I", "-m", "rook.agent.chat.prime_runtime_artifact", "promote",
+                 "--incoming-root", str(incoming_root), "--prime-root", str(install_dir / "prime")],
                 shell=False,
                 check=False,
             )
-            if verify_result.returncode != 0:
-                print("\nERROR: Incoming Prime v2 runtime verification failed; kernel and current runtime were not changed.")
+            if result.returncode != 0:
+                print("\nERROR: Prime runtime promotion failed; chat service manifest was not published.")
                 return 1
-            kernel_env_id, kernel_lock_sha256 = v2_kernel
-            lock_override = Path(args.prime_kernel_lock) if args.prime_kernel_lock else None
-            if not install_prime_kernel_env(
+            prime_promoted = True
+
+        # Step 2: Install Chirp (if selected)
+        if chirp_dir:
+            if not chirp_dir.exists():
+                print(f"\nERROR: Selected Chirp install directory is missing: {chirp_dir}")
+                return 1
+            if args.skip_chirp_install:
+                print("Skipping Chirp venv refresh.")
+            elif not install_chirp(chirp_dir, runtime_root):
+                print("\nERROR: Chirp installation failed.")
+                print("Re-run the installer repair flow after verifying the bundled runtime payload.")
+                return 1
+
+        # Step 3: Generate user-level MCP config (includes CHIRP_HOME if Chirp installed)
+        _, data_dir, _ = get_runtime_paths(runtime_root)
+        if args.claude:
+            if not configure_claude_code(install_dir, data_dir, managed_python_path, mcp_server_dir, chirp_dir):
+                print("\nERROR: Failed to configure Claude Code MCP registration.")
+                return 1
+        else:
+            print("Claude Code/Desktop not selected - skipping Claude config.")
+
+        # Step 4: Configure Claude Desktop
+        if args.claude:
+            if not configure_claude_desktop(install_dir, data_dir, managed_python_path, mcp_server_dir, chirp_dir):
+                print("\nERROR: Failed to configure Claude Desktop MCP registration.")
+                return 1
+
+        # Step 5: Configure OpenAI Codex CLI (if requested or detected)
+        if args.codex:
+            if not configure_codex(install_dir, data_dir, managed_python_path, mcp_server_dir, chirp_dir):
+                print("\nERROR: Failed to configure Codex MCP registration.")
+                return 1
+        else:
+            print("Codex not selected - skipping Codex config.")
+
+        # Step 6: Copy curated Codex skills to ~/.codex/skills (Claude Code skills/hooks come from the marketplace plugin)
+        if not install_user_assets(install_dir, install_claude=args.claude, install_codex=args.codex):
+            print("\nERROR: Failed to copy selected user agent assets.")
+            return 1
+
+        # Step 7: Write chat service manifest for Rhino panel
+        if args.skip_chat_manifest:
+            print("Skipping Rhino chat service manifest write (--skip-chat-manifest).")
+        elif rhino8_candidate_dir is not None or rhino9_candidate_dir is not None:
+            if rhino8_candidate_dir is not None:
+                if (
+                    _write_chat_manifests_to_dir(
+                        rhino8_candidate_dir,
+                        mcp_server_dir,
+                        managed_python_path,
+                        MANAGED_COMPANION_RUNTIMES,
+                        record_summary=False,
+                    )
+                    is None
+                ):
+                    print("\nERROR: Failed to write Rhino 8 candidate chat service manifest.")
+                    return 1
+            if rhino9_candidate_dir is not None:
+                if (
+                    _write_chat_manifests_to_dir(
+                        rhino9_candidate_dir,
+                        mcp_server_dir,
+                        managed_python_path,
+                        ("net8.0",),
+                        record_summary=False,
+                    )
+                    is None
+                ):
+                    print("\nERROR: Failed to write Rhino 9 candidate chat service manifest.")
+                    return 1
+        elif not write_chat_service_manifest(mcp_server_dir, managed_python_path):
+            print("\nERROR: Failed to write the Rhino chat service manifest.")
+            print("Re-run the installer repair flow after verifying the RookNative plugin directory.")
+            return 1
+
+        # Step 8: Create .env.example templates
+        create_env_examples(install_dir, chirp_dir)
+
+        # Step 9: Validate
+        if args.skip_validation:
+            print("\nValidation skipped by request.")
+        else:
+            all_ok = validate(
                 install_dir,
                 runtime_root,
-                kernel_env_id=kernel_env_id,
-                expected_lock_sha256=kernel_lock_sha256,
-                lock_path=lock_override,
-            ):
-                print("\nERROR: Prime kernel venv installation failed; current runtime and chat service manifest were not changed.")
+                managed_python_path,
+                install_plugins=args.plugins,
+                install_claude=args.claude,
+                install_codex=args.codex,
+                chirp_dir=chirp_dir,
+                install_rhino8=args.rhino8,
+                install_rhino9=args.rhino9,
+                install_ghmedia=args.ghmedia,
+                install_knowledge=args.knowledge,
+                rhino9_candidate_dir=rhino9_candidate_dir,
+                rhino9_candidate_version=args.rhino9_candidate_version,
+                ghmedia_candidate_dir=ghmedia_candidate_dir,
+                check_chat_manifests=(
+                    args.check_chat_manifests or (rhino9_candidate_dir is not None and not args.skip_chat_manifest)
+                ),
+            )
+
+            if not all_ok:
+                print("\nSetup failed validation.")
                 return 1
-        result = subprocess.run(
-            [str(managed_python), "-I", "-m", "rook.agent.chat.prime_runtime_artifact", "promote",
-             "--incoming-root", str(incoming_root), "--prime-root", str(install_dir / "prime")],
-            shell=False,
-            check=False,
-        )
-        if result.returncode != 0:
-            print("\nERROR: Prime runtime promotion failed; chat service manifest was not published.")
-            return 1
 
-    # Step 2: Install Chirp (if selected)
-    if chirp_dir:
-        if not chirp_dir.exists():
-            print(f"\nERROR: Selected Chirp install directory is missing: {chirp_dir}")
-            return 1
-        if args.skip_chirp_install:
-            print("Skipping Chirp venv refresh.")
-        elif not install_chirp(chirp_dir, runtime_root):
-            print("\nERROR: Chirp installation failed.")
-            print("Re-run the installer repair flow after verifying the bundled runtime payload.")
-            return 1
-
-    # Step 3: Generate user-level MCP config (includes CHIRP_HOME if Chirp installed)
-    _, data_dir, _ = get_runtime_paths(runtime_root)
-    if args.claude:
-        if not configure_claude_code(install_dir, data_dir, managed_python_path, mcp_server_dir, chirp_dir):
-            print("\nERROR: Failed to configure Claude Code MCP registration.")
-            return 1
-    else:
-        print("Claude Code/Desktop not selected - skipping Claude config.")
-
-    # Step 4: Configure Claude Desktop
-    if args.claude:
-        if not configure_claude_desktop(install_dir, data_dir, managed_python_path, mcp_server_dir, chirp_dir):
-            print("\nERROR: Failed to configure Claude Desktop MCP registration.")
-            return 1
-
-    # Step 5: Configure OpenAI Codex CLI (if requested or detected)
-    if args.codex:
-        if not configure_codex(install_dir, data_dir, managed_python_path, mcp_server_dir, chirp_dir):
-            print("\nERROR: Failed to configure Codex MCP registration.")
-            return 1
-    else:
-        print("Codex not selected - skipping Codex config.")
-
-    # Step 6: Copy curated Codex skills to ~/.codex/skills (Claude Code skills/hooks come from the marketplace plugin)
-    if not install_user_assets(install_dir, install_claude=args.claude, install_codex=args.codex):
-        print("\nERROR: Failed to copy selected user agent assets.")
-        return 1
-
-    # Step 7: Write chat service manifest for Rhino panel
-    if args.skip_chat_manifest:
-        print("Skipping Rhino chat service manifest write (--skip-chat-manifest).")
-    elif not write_chat_service_manifest(mcp_server_dir, managed_python_path):
-        print("\nERROR: Failed to write the Rhino chat service manifest.")
-        print("Re-run the installer repair flow after verifying the RookNative plugin directory.")
-        return 1
-
-    # Step 8: Create .env.example templates
-    create_env_examples(install_dir, chirp_dir)
-
-    # Step 9: Validate
-    if args.skip_validation:
-        print("\nValidation skipped by request.")
-    else:
-        all_ok = validate(
-            install_dir,
-            runtime_root,
-            managed_python_path,
-            install_plugins=args.plugins,
-            install_claude=args.claude,
-            install_codex=args.codex,
-            chirp_dir=chirp_dir,
-        )
-
-        if not all_ok:
-            print("\nSetup failed validation.")
-            return 1
-
-    print("\nSetup complete!")
-    print("Next steps:")
-    print("  1. Open (or restart) Rhino 8")
-    print("  2. Open Claude Code and type: rhino_ping")
-    print("  3. You're connected!")
-    if chirp_dir:
-        print("  4. Ask Claude to create a Chirp component on the GH canvas!")
-    return 0
+        print("\nSetup complete!")
+        print("Next steps:")
+        print("  1. Open (or restart) Rhino 8")
+        print("  2. Open Claude Code and type: rhino_ping")
+        print("  3. You're connected!")
+        if chirp_dir:
+            print("  4. Ask Claude to create a Chirp component on the GH canvas!")
+        completed_ok = True
+        return 0
+    finally:
+        _ACTIVE_TX_BACKUP_ID = prev_tx_backup_id
+        if prime_promoted and not completed_ok:
+            try:
+                if prime_had_prior and prime_prior_bytes is not None:
+                    tmp_pointer = prime_pointer.with_name(f"current.json.restore-{uuid.uuid4().hex[:8]}")
+                    tmp_pointer.write_bytes(prime_prior_bytes)
+                    os.replace(tmp_pointer, prime_pointer)
+                else:
+                    prime_pointer.unlink(missing_ok=True)
+            except OSError as exc:
+                _INSTALL_LOGGER.error("Prime pointer rollback failed at %s: %r", prime_pointer, exc)
 
 
 def _last_gasp_args_from_argv(argv: list[str]) -> argparse.Namespace:
