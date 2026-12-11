@@ -146,6 +146,19 @@ namespace Rook.Handlers
                 "millimeters", "centimeters", "meters", "inches", "feet",
             };
 
+        private static readonly HashSet<string> AllowedImportTargetUnits =
+            new HashSet<string>(StringComparer.Ordinal)
+            {
+                "mm", "millimeter", "millimeters",
+                "cm", "centimeter", "centimeters",
+                "m", "meter", "meters",
+                "km", "kilometer", "kilometers",
+                "in", "inch", "inches",
+                "ft", "foot", "feet",
+                "yd", "yard", "yards",
+                "mi", "mile", "miles",
+            };
+
         private static readonly HashSet<string> AllowedUnsupportedPolicies =
             new HashSet<string>(StringComparer.Ordinal) { "skip_and_report", "fail" };
 
@@ -1996,7 +2009,7 @@ namespace Rook.Handlers
             }
 
             var targetUnits = GetOptionalStrictNonEmptyString(args, "targetUnits")?.ToLowerInvariant();
-            if (targetUnits != null && !AllowedTargetUnits.Contains(targetUnits))
+            if (targetUnits != null && !AllowedImportTargetUnits.Contains(targetUnits))
             {
                 throw new ArgumentException("CAD import_to_rhino 'targetUnits' must be a supported Rhino length unit.");
             }

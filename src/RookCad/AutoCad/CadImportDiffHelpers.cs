@@ -583,13 +583,18 @@ namespace RookCad.AutoCad
             }
 
             resolvedSourceInsunits = dbInsunits;
-            error = CadApiResponse.Fail(
+            error = CreateMissingSourceUnitsError(dbInsunits.ToString());
+            return false;
+        }
+
+        public static CadApiResponse CreateMissingSourceUnitsError(string insunitsLabel)
+        {
+            return CadApiResponse.Fail(
                 CadErrorCode.InvalidRequest,
-                $"AutoCAD drawing INSUNITS is '{dbInsunits}'; pass explicit 'sourceUnits' (e.g., millimeters, meters, inches, feet, us_survey_feet).",
-                422,
+                $"AutoCAD drawing INSUNITS is '{insunitsLabel}'; pass explicit 'sourceUnits' (e.g., millimeters, meters, inches, feet, us_survey_feet).",
+                400,
                 retryable: false,
                 outcome: "not_started");
-            return false;
         }
 
         public static bool TryResolveImportTargetUnits(
@@ -926,13 +931,20 @@ namespace RookCad.AutoCad
             IReadOnlyList<CadImportAttributeEntry> blockAttributes)
         {
             var result = new Dictionary<string, string>(StringComparer.Ordinal);
+            var importedOrdinaryKeys = new SortedSet<string>(StringComparer.Ordinal);
             foreach (var kv in ordinaryUserPairs)
             {
                 if (!string.IsNullOrEmpty(kv.Key) &&
                     !kv.Key.StartsWith("rook_", StringComparison.OrdinalIgnoreCase))
                 {
                     result[kv.Key] = kv.Value ?? string.Empty;
+                    importedOrdinaryKeys.Add(kv.Key);
                 }
+            }
+
+            if (importedOrdinaryKeys.Count > 0)
+            {
+                result["rook_cad_imported_keys"] = JsonSerializer.Serialize(importedOrdinaryKeys);
             }
 
             if (blockAttributes.Count > 0)
@@ -963,6 +975,88 @@ namespace RookCad.AutoCad
             }
 
             return result;
+        }
+
+        public static HashSet<string> ComputeKeysToClearOnReplace(IReadOnlyDictionary<string, string> existingUserStrings)
+        {
+            var keysToClear = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (existingUserStrings == null || existingUserStrings.Count == 0)
+            {
+                return keysToClear;
+            }
+
+            var prevImportedKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (existingUserStrings.TryGetValue("rook_cad_imported_keys", out var prevJson) &&
+                !string.IsNullOrWhiteSpace(prevJson))
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(prevJson);
+                    if (doc.RootElement.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var elem in doc.RootElement.EnumerateArray())
+                        {
+                            if (elem.ValueKind == JsonValueKind.String)
+                            {
+                                var k = elem.GetString();
+                                if (!string.IsNullOrEmpty(k))
+                                {
+                                    prevImportedKeys.Add(k!);
+                                }
+                            }
+                        }
+                    }
+                }
+                catch (JsonException)
+                {
+                }
+            }
+
+            foreach (var k in existingUserStrings.Keys)
+            {
+                if (string.IsNullOrEmpty(k))
+                {
+                    continue;
+                }
+
+                if (k.StartsWith("rook_", StringComparison.OrdinalIgnoreCase) || prevImportedKeys.Contains(k))
+                {
+                    keysToClear.Add(k);
+                }
+            }
+
+            return keysToClear;
+        }
+
+        public static Dictionary<string, string> MergeReplacedUserStrings(
+            IReadOnlyDictionary<string, string> existingUserStrings,
+            IReadOnlyDictionary<string, string> incomingUserStrings)
+        {
+            var merged = new Dictionary<string, string>(StringComparer.Ordinal);
+            var keysToClear = ComputeKeysToClearOnReplace(existingUserStrings);
+            if (existingUserStrings != null)
+            {
+                foreach (var kv in existingUserStrings)
+                {
+                    if (!string.IsNullOrEmpty(kv.Key) && !keysToClear.Contains(kv.Key))
+                    {
+                        merged[kv.Key] = kv.Value ?? string.Empty;
+                    }
+                }
+            }
+
+            if (incomingUserStrings != null)
+            {
+                foreach (var kv in incomingUserStrings)
+                {
+                    if (!string.IsNullOrEmpty(kv.Key))
+                    {
+                        merged[kv.Key] = kv.Value ?? string.Empty;
+                    }
+                }
+            }
+
+            return merged;
         }
 
         // --- GUID Reconciliation Planner ---

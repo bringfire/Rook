@@ -2032,11 +2032,21 @@ namespace RookCad.AutoCad
         {
             var next = existing.Duplicate();
             var existingStrings = next.GetUserStrings();
-            if (existingStrings != null)
+            if (existingStrings != null && existingStrings.Count > 0)
             {
+                var existingDict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var k in existingStrings.AllKeys)
                 {
-                    if (!string.IsNullOrEmpty(k) && k!.StartsWith("rook_", StringComparison.OrdinalIgnoreCase))
+                    if (!string.IsNullOrEmpty(k))
+                    {
+                        existingDict[k!] = existingStrings[k] ?? string.Empty;
+                    }
+                }
+
+                var keysToClear = CadImportDiffHelpers.ComputeKeysToClearOnReplace(existingDict);
+                foreach (var k in existingStrings.AllKeys)
+                {
+                    if (!string.IsNullOrEmpty(k) && keysToClear.Contains(k!))
                     {
                         next.SetUserString(k, null);
                     }
