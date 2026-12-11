@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Drawing;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -10,6 +11,7 @@ using Rhino;
 using Rook.GhMedia.Client;
 using Rook.GhMedia.Execution;
 using Rook.GhMedia.Tokens;
+using Rook.GhMedia.UI;
 
 namespace Rook.GhMedia.Components
 {
@@ -38,11 +40,13 @@ namespace Rook.GhMedia.Components
             : base(
                 "Rook Image Generate",
                 "RookImage",
-                "Generates or edits images asynchronously via Rook's image pipeline with recipe-hash caching.")
+                "Generates or edits images asynchronously via Rook's image pipeline with recipe-hash caching.",
+                "Generate")
         {
         }
 
         public override Guid ComponentGuid => new("3E7C8F92-45C4-4A84-9F1A-200000000003");
+        protected override Bitmap Icon => RookMediaIcons.ImageGenerate();
         public override bool IsPaidGenerationNode => true;
 
         public override decimal? EstimatedPendingCostUsd

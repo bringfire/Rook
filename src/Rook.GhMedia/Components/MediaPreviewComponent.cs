@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Drawing;
 using System.Threading;
 using System.Threading.Tasks;
 using Grasshopper.Kernel;
@@ -18,12 +19,14 @@ namespace Rook.GhMedia.Components
             : base(
                 "Rook Media Preview",
                 "RookPreview",
-                "Resizable visual preview card for Images, Masks, and Video posters with Data Tree paging and Studio hand-off.")
+                "Resizable visual preview card for Images, Masks, and Video posters with Data Tree paging and Studio hand-off.",
+                "Compose")
         {
         }
 
         public override Guid ComponentGuid => new("3E7C8F92-45C4-4A84-9F1A-200000000005");
         public override bool SupportsRunAndFreeze => false;
+        protected override Bitmap Icon => RookMediaIcons.MediaPreview();
 
         public override void CreateAttributes()
         {

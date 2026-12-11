@@ -12,6 +12,7 @@ using Rook.GhMedia.Client;
 using Rook.GhMedia.Execution;
 using Rook.GhMedia.Imaging;
 using Rook.GhMedia.Tokens;
+using Rook.GhMedia.UI;
 
 namespace Rook.GhMedia.Components
 {
@@ -42,12 +43,14 @@ namespace Rook.GhMedia.Components
             : base(
                 "Rook Contact Sheet",
                 "RookContactSheet",
-                "Builds a high-resolution labeled grid contact sheet locally from ImageTokens.")
+                "Builds a high-resolution labeled grid contact sheet locally from ImageTokens.",
+                "Compose")
         {
         }
 
         public override Guid ComponentGuid => new("3E7C8F92-45C4-4A84-9F1A-200000000017");
         public override GH_Exposure Exposure => GH_Exposure.primary;
+        protected override Bitmap Icon => RookMediaIcons.ContactSheet();
         protected override IReadOnlyCollection<string>? ConsumedUpstreamRecipeHashes => _consumedUpstreamHashes;
 
         public override IReadOnlyCollection<string>? GetConsumedUpstreamRecipeHashes(IReadOnlySet<string>? requiredOutputKeys = null)

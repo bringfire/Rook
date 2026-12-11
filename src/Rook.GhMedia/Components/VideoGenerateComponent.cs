@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Drawing;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -10,6 +11,7 @@ using Rhino;
 using Rook.GhMedia.Client;
 using Rook.GhMedia.Execution;
 using Rook.GhMedia.Tokens;
+using Rook.GhMedia.UI;
 
 namespace Rook.GhMedia.Components
 {
@@ -40,11 +42,13 @@ namespace Rook.GhMedia.Components
             : base(
                 "Rook Video Generate",
                 "RookVideo",
-                "Generates video clips (T2V, I2V, or Start+End interpolation) and outputs display Poster + exact EndFrame for NLE chaining.")
+                "Generates video clips (T2V, I2V, or Start+End interpolation) and outputs display Poster + exact EndFrame for NLE chaining.",
+                "Generate")
         {
         }
 
         public override Guid ComponentGuid => new("3E7C8F92-45C4-4A84-9F1A-200000000004");
+        protected override Bitmap Icon => RookMediaIcons.VideoGenerate();
         public override bool IsPaidGenerationNode => true;
 
         public override decimal? EstimatedPendingCostUsd

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Drawing;
 using System.Globalization;
 using System.Linq;
 using System.Threading;
@@ -10,6 +11,7 @@ using Rhino.DocObjects;
 using Rhino.Geometry;
 using Rook.GhMedia.Camera;
 using Rook.GhMedia.Tokens;
+using Rook.GhMedia.UI;
 
 namespace Rook.GhMedia.Components
 {
@@ -43,12 +45,13 @@ namespace Rook.GhMedia.Components
                 "RookGetCamera",
                 "Reads the exact optical camera state from a Rhino viewport or Named View, with optional throttled LiveTrack.",
                 "Rook",
-                "Media")
+                "Camera")
         {
         }
 
         public override Guid ComponentGuid => new("3E7C8F92-45C4-4A84-9F1A-200000000014");
         public override GH_Exposure Exposure => GH_Exposure.primary;
+        protected override Bitmap Icon => RookMediaIcons.GetCamera();
 
         protected override void RegisterInputParams(GH_InputParamManager pManager)
         {

@@ -55,8 +55,8 @@ namespace Rook.GhMedia.Components
         protected internal string? LastFailedSignature { get; private set; }
         protected internal string? LastErrorMessage { get; private set; }
 
-        protected MediaComponentBase(string name, string nickname, string description)
-            : base(name, nickname, description, "Rook", "Media")
+        protected MediaComponentBase(string name, string nickname, string description, string subCategory = "Media")
+            : base(name, nickname, description, "Rook", subCategory)
         {
         }
 

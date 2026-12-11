@@ -10,6 +10,7 @@ using Rhino.Display;
 using Rhino.Geometry;
 using Rook.GhMedia.Camera;
 using Rook.GhMedia.Tokens;
+using Rook.GhMedia.UI;
 
 namespace Rook.GhMedia.Components
 {
@@ -27,12 +28,13 @@ namespace Rook.GhMedia.Components
                 "RookCamera",
                 "Constructs a canonical Rook camera with 3D frustum preview and optional LiveDrive.",
                 "Rook",
-                "Media")
+                "Camera")
         {
         }
 
         public override Guid ComponentGuid => new("3E7C8F92-45C4-4A84-9F1A-200000000013");
         public override GH_Exposure Exposure => GH_Exposure.primary;
+        protected override Bitmap Icon => RookMediaIcons.Camera();
         public override bool IsPreviewCapable => true;
         public override BoundingBox ClippingBox => _clippingBox;
 
