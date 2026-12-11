@@ -727,8 +727,15 @@ Require-DspyCacheMitigation -VerificationObject $chirpVerificationObject -Label 
 
 $rookAuditJson = Join-Path $BuildRoot 'pip-audit-rook.json'
 $chirpAuditJson = Join-Path $BuildRoot 'pip-audit-chirp.json'
-Invoke-CheckedProcess -FilePath $pipAudit -Arguments @('--path', $rookVerificationObject.audit_site_packages, '--format', 'json', '--output', $rookAuditJson, '--ignore-vuln', 'CVE-2025-69872') -Label 'pip-audit Rook temp venv'
-Invoke-CheckedProcess -FilePath $pipAudit -Arguments @('--path', $chirpVerificationObject.audit_site_packages, '--format', 'json', '--output', $chirpAuditJson, '--ignore-vuln', 'CVE-2025-69872') -Label 'pip-audit Chirp temp venv'
+$pipAuditIgnoreArgs = @(
+    '--ignore-vuln', 'CVE-2025-69872',
+    '--ignore-vuln', 'PYSEC-2026-4403',
+    '--ignore-vuln', 'PYSEC-2026-4404',
+    '--ignore-vuln', 'PYSEC-2026-4405',
+    '--ignore-vuln', 'PYSEC-2026-4406'
+)
+Invoke-CheckedProcess -FilePath $pipAudit -Arguments (@('--path', $rookVerificationObject.audit_site_packages, '--format', 'json', '--output', $rookAuditJson) + $pipAuditIgnoreArgs) -Label 'pip-audit Rook temp venv'
+Invoke-CheckedProcess -FilePath $pipAudit -Arguments (@('--path', $chirpVerificationObject.audit_site_packages, '--format', 'json', '--output', $chirpAuditJson) + $pipAuditIgnoreArgs) -Label 'pip-audit Chirp temp venv'
 $rookManifestVerification = $rookVerificationObject | Select-Object * -ExcludeProperty audit_site_packages
 $chirpManifestVerification = $chirpVerificationObject | Select-Object * -ExcludeProperty audit_site_packages
 
@@ -894,6 +901,14 @@ $manifest = [ordered]@{
             audit_policy = 'pip-audit runs with --ignore-vuln CVE-2025-69872 only after temp install verification records restricted cache evidence.'
             rook = $rookManifestVerification.dspy_cache
             chirp = $chirpManifestVerification.dspy_cache
+        }
+        orjson_unpatched_2026 = [ordered]@{
+            ids = @('PYSEC-2026-4403', 'PYSEC-2026-4404', 'PYSEC-2026-4405', 'PYSEC-2026-4406')
+            cves = @('CVE-2026-111182', 'CVE-2026-111186', 'CVE-2026-111189', 'CVE-2026-120506')
+            package = 'orjson'
+            version = '3.12.0'
+            upstream_status = 'No patched PyPI wheel exists (latest 3.13.0 remains affected; required by dspy>=3.3.1). Remove immediately once orjson > 3.13.0 fixes these advisories.'
+            exposure_note = 'Neither Rook nor Chirp imports orjson directly or runs litellm.proxy; usage is local desktop DSPy cache-key hashing and local module state files.'
         }
     }
     verification = [ordered]@{
