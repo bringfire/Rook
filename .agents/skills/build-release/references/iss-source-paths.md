@@ -17,13 +17,13 @@ final runtime publication and `current.json`; file-copy rules never write them.
 
 | Required relative path | Producer |
 | --- | --- |
-| `pi.exe` | Complete upstream Windows ZIP |
+| `pi.exe` *(Prime schema v1)* / `prime-agent.exe` *(Prime schema v2)* | Complete upstream Windows archive |
 | `skills/goal/SKILL.md` | Complete upstream skills |
-| `dist/prime-agent-runtime/**` | Complete upstream Python runtime subtree |
+| `dist/prime-agent-runtime/**` *(Prime schema v1)* / `prime-agent-runtime/**` *(Prime schema v2)* | Complete upstream Python runtime subtree |
 | `skills/rook-full/**` | Tracked Rook Markdown skill |
-| `tools/uv/uv.exe` | Preadmitted official uv archive |
-| `tools/uv/LICENSE-APACHE` and `tools/uv/LICENSE-MIT` | Preadmitted uv notices |
-| `notices/prime-agent/LICENSE` | Reviewed tracked Prime legal notice |
+| `tools/uv/uv.exe` *(Prime schema v1)* | Preadmitted official uv archive |
+| `tools/uv/LICENSE-APACHE` and `tools/uv/LICENSE-MIT` *(Prime schema v1)* | Preadmitted uv notices |
+| `notices/prime-agent/LICENSE` *(v1 & v2)* and `notices/prime-agent/THIRD-PARTY-NOTICES.txt` *(Prime schema v2)* | Reviewed tracked Prime legal notices |
 | `runtime-manifest.json` | Rook Windows assembly over all payload bytes |
 
 These paths are a checklist, not a selected-file copy list. WSL, Node, npm, Bun,
@@ -38,6 +38,7 @@ zip, unzip, and build scripts do not become customer prerequisites.
 | `src/Rook/bin/Release/net8.0/Rook.rhp` | C# .NET 8 build output |
 | `src/Rook/bin/Release/net8.0/Rook.deps.json` | C# .NET 8 dependency manifest |
 | `src/Rook/bin/Release/net8.0/Rook.runtimeconfig.json` | C# runtime metadata; must declare net8.0 |
+| `src/Rook/bin/Release/net8.0/RookCad.dll` | RookCAD Rhino.Inside.AutoCAD module; produced by `src/RookCad/RookCad.csproj` post-build copy |
 | `src/Rook/bin/Release/net8.0/*.dll` | C# .NET 8 dependency DLLs |
 | `src/Rook/bin/Release/net8.0/runtimes/` | C# .NET 8 runtime assets |
 | `src/Rook/bin/Release/net7.0/Rook.rhp` | C# .NET Core build output |
@@ -49,13 +50,26 @@ zip, unzip, and build scripts do not become customer prerequisites.
 | `src/Rook/bin/Release/net48/RookBim.dll` | RookBIM Rhino.Inside/Revit module; produced by `src/RookBim/RookBim.csproj` post-build copy |
 | `src/Rook/bin/Release/net48/*.dll` | C# .NET Framework dependency DLLs |
 | `src/Rook/bin/Release/net48/runtimes/` | C# .NET Framework runtime assets, including WebView2 native loader |
+| `src/Rook.Gh2/bin/Release/net8.0-windows/Rook.Gh2.dll` | Grasshopper 2 Rhino 9 bridge assembly |
+| `src/Rook.Gh2/bin/Release/net8.0-windows/Rook.Gh2.deps.json` | Grasshopper 2 dependency manifest |
+| `src/Rook.Gh2/bin/Release/net8.0-windows/Rook.Gh2.Reader.dll` | GH2 clean-room `.ghz` reader assembly |
+| `src/Rook.Gh2/bin/Release/net8.0-windows/Rook.Gh2.Support.dll` | GH2 support assembly |
+| `src/Rook.Gh2/bin/Release/net8.0-windows/Rook.Gh2.GraphRoots.dll` | GH2 GraphRoots assembly |
+| `src/Rook.Gh2/bin/Release/net8.0-windows/gh2-contracts/examined-types-table.json` | GH2 examined-types contract |
+| `src/Rook.Gh2/bin/Release/net8.0-windows/gh2-contracts/limits.json` | GH2 limits contract |
+| `src/Rook.Gh2/bin/Release/net8.0-windows/gh2-contracts/refusal-codes.json` | GH2 refusal-codes contract |
+| `src/Rook.GhMedia/bin/Release/net8.0-windows/Rook.GhMedia.gha` | Grasshopper Generative Media Nodes assembly |
+| `src/Rook.GhMedia/bin/Release/net8.0-windows/Rook.GhMedia.deps.json` | GhMedia dependency manifest |
 
-**CRITICAL:** The installer must package sibling `net8.0`, `net7.0`, and `net48`
-companion outputs. The registry `FileName` points at the `net7.0` child RHP.
-For direct registry installs, sibling-runtime redirection is not release-proven
-by package-manager/Yak layout docs. The live Inno-install smoke must prove which
-physical `Rook.rhp` path Rhino loads under standalone Rhino, Rhino.Inside.Revit
-on Revit 2025+, and Rhino.Inside.Revit on Revit 2024 or older.
+**CRITICAL:** The installer must stage sibling `net8.0`, `net7.0`, and `net48`
+companion outputs for Rhino 8 (`8.0\Plug-ins\.rook-stage\RookNative`), `net8.0` +
+`Rook.Gh2.*` + `gh2-contracts\*` for Rhino 9 (`packages\9.0\.rook-stage\{#MyAppVersion}`),
+and `Rook.GhMedia.{gha,deps.json}` for Grasshopper (`Libraries\.rook-stage\Rook.GhMedia`).
+`RookSetupCode.inc` atomically registers the `net8.0\Rook.rhp` companion `FileName`
+anchor per selected host (`LoadProtection=1`). For direct-registry installs, sibling-runtime
+redirection is not release-proven by package-manager/Yak layout docs. The live Inno-install
+smoke must prove which physical `Rook.rhp` path Rhino loads under Rhino 8 standalone (`.NET 8`),
+Rhino 9 standalone (`net8.0`), and Rhino.Inside.Revit (`net48`).
 
 ## Native VC Runtime Payload (build-machine prerequisite)
 
@@ -172,6 +186,7 @@ published beside the installer.
 | `third_party/ffmpeg/ffmpeg.exe` | Rook-owned minimal LGPL-only Windows FFmpeg binary |
 | `third_party/ffmpeg/ffmpeg-provenance.json` | Machine-readable provenance, checksum, version, configure, source-bundle, and fixture metadata |
 | `third_party/ffmpeg/LICENSE.FFmpeg.txt` | License file for the bundled payload |
+| `third_party/ffmpeg/LICENSE.zlib.txt` | zlib license for statically linked zlib inside `ffmpeg.exe` |
 | `third_party/ffmpeg/NOTICE.FFmpeg.txt` | Attribution and notice text |
 | `third_party/ffmpeg/SOURCE.FFmpeg.txt` | Corresponding source-compliance information |
 | `third_party/ffmpeg/README.md` | Installed payload summary |
@@ -192,6 +207,7 @@ The committed recipe and policy files are release inputs and must also exist:
 |-----|-------|
 | `knowledge/commands/` | Must be non-empty (196+ Rhino command files) |
 | `knowledge/gh/` | Must be non-empty; excludes `sessions/` subdir |
+| `knowledge/gh2/` | Must contain `manifest.json`, 27+ notes, and 7 curriculum `.ghz` files; excludes `sessions/` subdir |
 
 ## Claude / Codex Agent Assets
 
@@ -246,11 +262,23 @@ $files = @(
   "src\Rook\bin\Release\net8.0\Rook.rhp",
   "src\Rook\bin\Release\net8.0\Rook.deps.json",
   "src\Rook\bin\Release\net8.0\Rook.runtimeconfig.json",
+  "src\Rook\bin\Release\net8.0\RookCad.dll",
   "src\Rook\bin\Release\net7.0\Rook.rhp",
   "src\Rook\bin\Release\net7.0\Rook.deps.json",
   "src\Rook\bin\Release\net7.0\Rook.runtimeconfig.json",
   "src\Rook\bin\Release\net48\Rook.rhp",
   "src\Rook\bin\Release\net48\RookBim.dll",
+  "src\Rook.Gh2\bin\Release\net8.0-windows\Rook.Gh2.dll",
+  "src\Rook.Gh2\bin\Release\net8.0-windows\Rook.Gh2.deps.json",
+  "src\Rook.Gh2\bin\Release\net8.0-windows\Rook.Gh2.Reader.dll",
+  "src\Rook.Gh2\bin\Release\net8.0-windows\Rook.Gh2.Support.dll",
+  "src\Rook.Gh2\bin\Release\net8.0-windows\Rook.Gh2.GraphRoots.dll",
+  "src\Rook.Gh2\bin\Release\net8.0-windows\gh2-contracts\examined-types-table.json",
+  "src\Rook.Gh2\bin\Release\net8.0-windows\gh2-contracts\limits.json",
+  "src\Rook.Gh2\bin\Release\net8.0-windows\gh2-contracts\refusal-codes.json",
+  "src\Rook.GhMedia\bin\Release\net8.0-windows\Rook.GhMedia.gha",
+  "src\Rook.GhMedia\bin\Release\net8.0-windows\Rook.GhMedia.deps.json",
+  "knowledge\gh2\manifest.json",
   "mcp_server\pyproject.toml",
   "..\Chirp\pyproject.toml",
   "installer\runtime\python\cpython-3.11.9\python.exe",
@@ -271,6 +299,7 @@ $files = @(
   "third_party\ffmpeg\ffmpeg.exe",
   "third_party\ffmpeg\ffmpeg-provenance.json",
   "third_party\ffmpeg\LICENSE.FFmpeg.txt",
+  "third_party\ffmpeg\LICENSE.zlib.txt",
   "third_party\ffmpeg\NOTICE.FFmpeg.txt",
   "third_party\ffmpeg\SOURCE.FFmpeg.txt",
   "third_party\ffmpeg\README.md",
@@ -359,6 +388,7 @@ $directories = @(
   "installer\runtime\python-wheelhouse",
   "knowledge\commands",
   "knowledge\gh",
+  "knowledge\gh2",
   "installer\agent-assets\codex-skills",
   "src\Rook\bin\Release\net8.0\runtimes",
   "src\Rook\bin\Release\net7.0\runtimes",

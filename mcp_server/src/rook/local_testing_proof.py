@@ -21,6 +21,7 @@ except ModuleNotFoundError:  # Python 3.10 support floor.
     tomllib = None  # type: ignore[assignment]
 
 from .bridge import _is_pid_alive, call_rhino, rhino_request_context
+from .doctor import _validate_package_version_segment
 from .learning.command_knowledge_store import CommandKnowledgeStore
 from .preflight import preflight_rhino_command
 from . import runtime_paths as runtime_paths_module
@@ -728,6 +729,31 @@ def verify_chat_manifest(
     }
 
 
+def _read_rhino9_manifest_version(manifest_txt: Path, *, container_root: Path) -> str:
+    if not manifest_txt.is_file():
+        raise ProofFailure(
+            "chat_manifest_stale",
+            f"Rhino 9 manifest.txt is not a regular file: {manifest_txt}",
+        )
+    try:
+        raw = manifest_txt.read_bytes().decode("utf-8", "strict")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ProofFailure(
+            "chat_manifest_stale",
+            f"Rhino 9 manifest.txt could not be decoded as UTF-8: {manifest_txt}",
+        ) from exc
+    if raw.startswith("\ufeff"):
+        raw = raw[1:]
+    ver = raw.rstrip("\r\n")
+    try:
+        return _validate_package_version_segment(ver, container_root=container_root)
+    except ValueError as exc:
+        raise ProofFailure(
+            "chat_manifest_stale",
+            f"Rhino 9 manifest.txt contains an invalid package version: {exc}",
+        ) from exc
+
+
 def verify_effective_configs(
     *,
     paths: Any,
@@ -739,7 +765,6 @@ def verify_effective_configs(
         raise ProofFailure("runtime_path_mismatch", "APPDATA is not set")
     appdata = Path(appdata_value)
     home = Path.home()
-    plugin_dir = appdata / "McNeel" / "Rhinoceros" / "8.0" / "Plug-ins" / "RookNative"
     checked: dict[str, Any] = {}
     warnings: list[dict[str, str]] = []
 
@@ -791,14 +816,98 @@ def verify_effective_configs(
             {"mcp_config_warnings": warnings},
         )
 
+    chat_manifests: dict[str, Any] = {}
+    primary_chat_manifest: dict[str, Any] | None = None
+
+    r8_dir = appdata / "McNeel" / "Rhinoceros" / "8.0" / "Plug-ins" / "RookNative"
+    r8_native_present = (r8_dir / "RookNative.rhp").is_file()
+    r8_runtimes = ("net8.0", "net7.0", "net48")
+    r8_has_any_manifest = (r8_dir / "RookChatService.json").is_file() or any(
+        (r8_dir / rt / "RookChatService.json").is_file() for rt in r8_runtimes
+    )
+    if r8_native_present:
+        r8_root_manifest = verify_chat_manifest(
+            plugin_dir=r8_dir,
+            venv_python=venv_python,
+            install_root=paths.install_root,
+        )
+        r8_runtime_manifests = {
+            rt: verify_chat_manifest(
+                plugin_dir=r8_dir / rt,
+                venv_python=venv_python,
+                install_root=paths.install_root,
+            )
+            for rt in r8_runtimes
+        }
+        chat_manifests["rhino8"] = {
+            "root": r8_root_manifest,
+            "runtimes": r8_runtime_manifests,
+        }
+        primary_chat_manifest = r8_root_manifest
+    elif r8_has_any_manifest:
+        r8_root_manifest = (
+            verify_chat_manifest(
+                plugin_dir=r8_dir,
+                venv_python=venv_python,
+                install_root=paths.install_root,
+            )
+            if (r8_dir / "RookChatService.json").is_file()
+            else None
+        )
+        r8_runtime_manifests = {
+            rt: verify_chat_manifest(
+                plugin_dir=r8_dir / rt,
+                venv_python=venv_python,
+                install_root=paths.install_root,
+            )
+            for rt in r8_runtimes
+            if (r8_dir / rt / "RookChatService.json").is_file()
+        }
+        chat_manifests["rhino8"] = {
+            "root": r8_root_manifest,
+            "runtimes": r8_runtime_manifests,
+        }
+        primary_chat_manifest = r8_root_manifest or next(iter(r8_runtime_manifests.values()))
+
+    r9_root = appdata / "McNeel" / "Rhinoceros" / "packages" / "9.0" / "Rook"
+    r9_manifest_txt = r9_root / "manifest.txt"
+    if r9_manifest_txt.exists():
+        r9_version = _read_rhino9_manifest_version(r9_manifest_txt, container_root=r9_root)
+        r9_dir = r9_root / r9_version
+        if not r9_dir.is_dir():
+            raise ProofFailure(
+                "chat_manifest_missing",
+                f"Rhino 9 active package directory missing: {r9_dir}",
+            )
+        r9_root_manifest = verify_chat_manifest(
+            plugin_dir=r9_dir,
+            venv_python=venv_python,
+            install_root=paths.install_root,
+        )
+        r9_net8_manifest = verify_chat_manifest(
+            plugin_dir=r9_dir / "net8.0",
+            venv_python=venv_python,
+            install_root=paths.install_root,
+        )
+        chat_manifests["rhino9"] = {
+            "active_version": r9_version,
+            "root": r9_root_manifest,
+            "runtimes": {"net8.0": r9_net8_manifest},
+        }
+        if primary_chat_manifest is None:
+            primary_chat_manifest = r9_root_manifest
+
+    if primary_chat_manifest is None:
+        raise ProofFailure(
+            "chat_manifest_missing",
+            "no installed Rhino host chat service manifests were found to verify",
+        )
+
     return {
         "mcp_configs": checked,
         "mcp_config_warnings": warnings,
-        "chat_manifest": verify_chat_manifest(
-            plugin_dir=plugin_dir,
-            venv_python=venv_python,
-            install_root=paths.install_root,
-        ),
+        "chat_manifest": primary_chat_manifest,
+        "chat_manifests": chat_manifests,
     }
 
 

@@ -27,6 +27,8 @@ if a third-party package, version, source, or hash changes.
 <Version>OLD</Version>  <!-- -> NEW -->
 ```
 
+> Note: `src/RookCad/RookCad.csproj`, `src/Rook.Gh2/Rook.Gh2.csproj`, `gh2/reader-cs/Rook.Gh2.Reader/Rook.Gh2.Reader.csproj`, `gh2/support-cs/Rook.Gh2.Support/Rook.Gh2.Support.csproj`, `gh2/graphroots-cs/Rook.Gh2.GraphRoots/Rook.Gh2.GraphRoots.csproj`, and `src/Rook.GhMedia/Rook.GhMedia.csproj` automatically inherit `<Version>$(RookVersion)</Version>` from `src/Rook/Rook.csproj`, so the release version bump remains 10 files / 14 edits.
+
 ## 5. `src/RookBim/RookBim.csproj` — 1 edit
 
 ```xml

@@ -110,6 +110,46 @@ function Assert-ManagedAssemblyVersion {
     }
 }
 
+function Assert-ManagedFileVersion {
+    param([string]$Path, [string]$Expected)
+    $versionInfo = (Get-Item -LiteralPath $Path).VersionInfo
+    if ($versionInfo.FileVersion -ne $Expected) {
+        Fail "managed FileVersion mismatch for $Path. Expected $Expected, actual $($versionInfo.FileVersion)"
+    }
+}
+
+function Assert-DepsJsonProjectTarget {
+    param(
+        [string]$Path,
+        [string]$ProjectName,
+        [string]$ReleaseVersion,
+        [string]$ExpectedTargetName = '.NETCoreApp,Version=v8.0'
+    )
+    try {
+        $deps = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
+    } catch {
+        Fail "$Path is not valid JSON: $($_.Exception.Message)"
+    }
+    $runtimeTarget = Require-JsonField -Json $deps -Field 'runtimeTarget' -Label $Path
+    $actualTarget = [string](Require-JsonField -Json $runtimeTarget -Field 'name' -Label "$Path.runtimeTarget")
+    if ($actualTarget -ne $ExpectedTargetName) {
+        Fail "$Path runtimeTarget.name must be $ExpectedTargetName; actual value: $actualTarget"
+    }
+    $targets = Require-JsonField -Json $deps -Field 'targets' -Label $Path
+    $targetMap = $targets.PSObject.Properties[$ExpectedTargetName]
+    if ($null -eq $targetMap -or $null -eq $targetMap.Value) {
+        Fail "$Path is missing target '$ExpectedTargetName'"
+    }
+    $expectedKey = "$ProjectName/$ReleaseVersion"
+    if ($null -eq $targetMap.Value.PSObject.Properties[$expectedKey]) {
+        Fail "$Path target '$ExpectedTargetName' is missing '$expectedKey'"
+    }
+    $libraries = Require-JsonField -Json $deps -Field 'libraries' -Label $Path
+    if ($null -eq $libraries.PSObject.Properties[$expectedKey]) {
+        Fail "$Path libraries is missing '$expectedKey'"
+    }
+}
+
 function Assert-NativeFileVersion {
     param([string]$Path, [string]$Expected)
     $versionInfo = (Get-Item -LiteralPath $Path).VersionInfo
@@ -147,22 +187,92 @@ function Assert-GitCommitExists {
     }
 }
 
+function Assert-PositiveIntField {
+    param([object]$Json, [string]$Field, [string]$Label)
+    $prop = $Json.PSObject.Properties[$Field]
+    if ($null -eq $prop -or $null -eq $prop.Value) {
+        Fail "$Label field '$Field' is missing"
+    }
+    $value = $prop.Value
+    if ($value -isnot [int] -and $value -isnot [long]) {
+        Fail "$Label.$Field must be an integer; actual type/value: $value"
+    }
+    $parsed = [long]$value
+    if ($parsed -le 0) {
+        Fail "$Label.$Field must be greater than 0; actual value: $value"
+    }
+    return $parsed
+}
+
 function Assert-SmokeHostSuccess {
     param(
         [object]$HostManifest,
         [string]$Label,
-        [string[]]$RequiredVersionFields,
-        [bool]$ExpectedRhinoInside,
+        [ValidateSet('rhino8_standalone', 'rhino9_standalone', 'rhino_inside_revit')]
+        [string]$HostKind,
+        [string]$ExpectedVersion,
+        [string]$ExpectedFileVersion,
         [DateTimeOffset]$SmokeStartedAt
     )
 
-    foreach ($field in $RequiredVersionFields) {
-        $null = Require-JsonField -Json $HostManifest -Field $field -Label $Label
+    $hostRuntimeProp = $HostManifest.PSObject.Properties['host_runtime']
+    $rawHostRuntime = if ($null -ne $hostRuntimeProp -and $null -ne $hostRuntimeProp.Value) { ([string]$hostRuntimeProp.Value).Trim() } else { '' }
+    $ghmediaLoadedProp = $HostManifest.PSObject.Properties['ghmedia_loaded']
+    if ($rawHostRuntime -eq 'net48' -and $null -ne $ghmediaLoadedProp) {
+        if (-not ($ghmediaLoadedProp.Value -is [bool]) -or $ghmediaLoadedProp.Value -ne $false) {
+            Fail "$Label cannot assert ghmedia_loaded=true (or non-false/non-boolean value) on host_runtime 'net48'"
+        }
     }
 
     $hostRuntime = ([string](Require-JsonField -Json $HostManifest -Field 'host_runtime' -Label $Label)).Trim()
-    if ($hostRuntime -notin @('net8.0', 'net7.0', 'net48')) {
-        Fail "$Label field 'host_runtime' must be net8.0, net7.0, or net48; actual value: $hostRuntime"
+    $rhinoVersion = [string](Require-JsonField -Json $HostManifest -Field 'rhino_version' -Label $Label)
+    $escapedVersion = [regex]::Escape($ExpectedVersion)
+
+    $expectedHostRuntime = 'net8.0'
+    $expectedRhinoInside = $false
+    $expectedProcessName = 'Rhino'
+    $expectedTargetFrameworkPattern = '^\.NETCoreApp,Version=v8\.0'
+    $expectedNativePattern = '(?i)\\8\.0\\Plug-ins\\RookNative\\RookNative\.rhp$'
+    $expectedCompanionPattern = '(?i)\\8\.0\\Plug-ins\\RookNative\\net8\.0\\Rook\.rhp$'
+
+    if ($HostKind -eq 'rhino8_standalone') {
+        $expectedMajor = Assert-PositiveIntField -Json $HostManifest -Field 'expected_host_major' -Label $Label
+        if ($expectedMajor -ne 8) {
+            Fail "$Label field 'expected_host_major' must be 8; actual value: $expectedMajor"
+        }
+        if ($rhinoVersion -notmatch '^8\.') {
+            Fail "$Label field 'rhino_version' must start with '8.'; actual value: $rhinoVersion"
+        }
+        if ($hostRuntime -ne 'net8.0') {
+            Fail "$Label field 'host_runtime' must be net8.0; actual value: $hostRuntime"
+        }
+    } elseif ($HostKind -eq 'rhino9_standalone') {
+        $expectedMajor = Assert-PositiveIntField -Json $HostManifest -Field 'expected_host_major' -Label $Label
+        if ($expectedMajor -ne 9) {
+            Fail "$Label field 'expected_host_major' must be 9; actual value: $expectedMajor"
+        }
+        if ($rhinoVersion -notmatch '^9\.') {
+            Fail "$Label field 'rhino_version' must start with '9.'; actual value: $rhinoVersion"
+        }
+        if ($hostRuntime -ne 'net8.0') {
+            Fail "$Label field 'host_runtime' must be net8.0; actual value: $hostRuntime"
+        }
+        $expectedNativePattern = "(?i)\\packages\\9\.0\\Rook\\$escapedVersion\\RookNative\.rhp$"
+        $expectedCompanionPattern = "(?i)\\packages\\9\.0\\Rook\\$escapedVersion\\net8\.0\\Rook\.rhp$"
+    } else {
+        $null = Require-JsonField -Json $HostManifest -Field 'revit_version' -Label $Label
+        $null = Require-JsonField -Json $HostManifest -Field 'rhino_inside_version' -Label $Label
+        if ($rhinoVersion -notmatch '^8\.') {
+            Fail "$Label field 'rhino_version' must start with '8.'; actual value: $rhinoVersion"
+        }
+        if ($hostRuntime -ne 'net48') {
+            Fail "$Label field 'host_runtime' must be net48; actual value: $hostRuntime"
+        }
+        $expectedHostRuntime = 'net48'
+        $expectedRhinoInside = $true
+        $expectedProcessName = 'Revit'
+        $expectedTargetFrameworkPattern = '^\.NETFramework,Version=v4\.8'
+        $expectedCompanionPattern = '(?i)\\8\.0\\Plug-ins\\RookNative\\net48\\Rook\.rhp$'
     }
 
     $pingResult = ([string](Require-JsonField -Json $HostManifest -Field 'ping_result' -Label $Label)).Trim()
@@ -171,16 +281,9 @@ function Assert-SmokeHostSuccess {
         Fail "$Label field 'ping_result' must be a success value (pong, ok, or success); actual value: $pingResult"
     }
 
-    $pluginManagerListedValue = Require-JsonField -Json $HostManifest -Field 'plugin_manager_listed' -Label $Label
-    $pluginManagerListed = $false
-    if (-not [bool]::TryParse(([string]$pluginManagerListedValue), [ref]$pluginManagerListed) -or -not $pluginManagerListed) {
-        Fail "$Label field 'plugin_manager_listed' must be true to prove Rhino enumerated RookNative; actual value: $pluginManagerListedValue"
-    }
+    Assert-BooleanField -Json $HostManifest -Field 'plugin_manager_listed' -Label $Label -Expected $true
 
     $chatManifestPath = ([string](Require-JsonField -Json $HostManifest -Field 'chat_service_manifest_path' -Label $Label)).Replace('/', '\')
-    if ($chatManifestPath -notmatch '(?i)\\RookNative\\RookChatService\.json$') {
-        Fail "$Label field 'chat_service_manifest_path' must point to the installed RookNative\\RookChatService.json; actual value: $($HostManifest.chat_service_manifest_path)"
-    }
 
     $chatServiceHealth = ([string](Require-JsonField -Json $HostManifest -Field 'chat_service_health' -Label $Label)).Trim()
     $successHealthValues = @('ok', 'healthy', 'success')
@@ -188,23 +291,116 @@ function Assert-SmokeHostSuccess {
         Fail "$Label field 'chat_service_health' must be a success value (ok, healthy, or success); actual value: $chatServiceHealth"
     }
 
-    $nativePortValue = Require-JsonField -Json $HostManifest -Field 'native_port' -Label $Label
-    $nativePort = 0
-    if (-not [int]::TryParse(([string]$nativePortValue), [ref]$nativePort) -or $nativePort -lt 1 -or $nativePort -gt 65535) {
-        Fail "$Label field 'native_port' must be between 1 and 65535; actual value: $nativePortValue"
+    $nativePortProp = $HostManifest.PSObject.Properties['native_port']
+    if ($null -eq $nativePortProp -or $null -eq $nativePortProp.Value) {
+        Fail "$Label field 'native_port' is missing"
+    }
+    $nativePortValue = $nativePortProp.Value
+    if (($nativePortValue -isnot [int] -and $nativePortValue -isnot [long]) -or [long]$nativePortValue -lt 1 -or [long]$nativePortValue -gt 65535) {
+        Fail "$Label field 'native_port' must be an integer between 1 and 65535; actual value: $nativePortValue"
     }
 
     $nativePath = ([string](Require-JsonField -Json $HostManifest -Field 'loaded_native_path' -Label $Label)).Replace('/', '\')
-    if ($nativePath -notmatch '(?i)\\RookNative\\RookNative\.rhp$') {
-        Fail "$Label field 'loaded_native_path' must point to the installed RookNative\\RookNative.rhp; actual value: $($HostManifest.loaded_native_path)"
+    if ($nativePath -notmatch $expectedNativePattern) {
+        Fail "$Label field 'loaded_native_path' must match $expectedNativePattern; actual value: $($HostManifest.loaded_native_path)"
     }
 
+    $selfReport = Require-JsonField -Json $HostManifest -Field 'companion_self_report' -Label $Label
     Assert-CompanionSelfReport `
-        -SelfReport (Require-JsonField -Json $HostManifest -Field 'companion_self_report' -Label $Label) `
+        -SelfReport $selfReport `
         -Label "$Label companion_self_report" `
-        -HostRuntime $hostRuntime `
-        -ExpectedRhinoInside $ExpectedRhinoInside `
+        -HostRuntime $expectedHostRuntime `
+        -ExpectedRhinoInside $expectedRhinoInside `
+        -ExpectedProcessName $expectedProcessName `
+        -ExpectedTargetFrameworkPattern $expectedTargetFrameworkPattern `
+        -ExpectedCompanionPattern $expectedCompanionPattern `
         -SmokeStartedAt $SmokeStartedAt
+
+    $companionAssemblyPath = ([string]$selfReport.assemblyLocation).Replace('/', '\')
+    $expectedChatManifestPath = Join-Path (Split-Path -Parent $companionAssemblyPath) 'RookChatService.json'
+    Assert-NormalizedPathEquals -Actual $chatManifestPath -Expected $expectedChatManifestPath -Label "$Label chat_service_manifest_path"
+
+    $companionPid = [long]$selfReport.processId
+
+    if ($HostKind -in @('rhino8_standalone', 'rhino9_standalone')) {
+        Assert-BooleanField -Json $HostManifest -Field 'ghmedia_loaded' -Label $Label -Expected $true
+        $ghMediaComponent = Require-JsonField -Json $HostManifest -Field 'ghmedia_component' -Label $Label
+        $componentGuid = ([string](Require-JsonField -Json $ghMediaComponent -Field 'componentGuid' -Label "$Label.ghmedia_component")).Trim()
+        if ($componentGuid -cne '3E7C8F92-45C4-4A84-9F1A-200000000014' -and $componentGuid.ToUpperInvariant() -cne '3E7C8F92-45C4-4A84-9F1A-200000000014') {
+            Fail "$Label.ghmedia_component.componentGuid mismatch; actual value: $componentGuid"
+        }
+        $ghMediaAsmPath = ([string](Require-JsonField -Json $ghMediaComponent -Field 'assemblyLocation' -Label "$Label.ghmedia_component")).Replace('/', '\')
+        if ($ghMediaAsmPath -notmatch '(?i)\\Grasshopper\\Libraries\\Rook\.GhMedia\\Rook\.GhMedia\.gha$') {
+            Fail "$Label.ghmedia_component.assemblyLocation must point to installed Rook.GhMedia.gha; actual value: $($ghMediaComponent.assemblyLocation)"
+        }
+        $ghMediaPid = Assert-PositiveIntField -Json $ghMediaComponent -Field 'processId' -Label "$Label.ghmedia_component"
+        if ($ghMediaPid -ne $companionPid) {
+            Fail "$Label.ghmedia_component.processId ($ghMediaPid) must match companion_self_report.processId ($companionPid)"
+        }
+        $ghMediaCaptured = Require-TimestampField -Json $ghMediaComponent -Field 'capturedUtc' -Label "$Label.ghmedia_component"
+        if ($ghMediaCaptured -lt $SmokeStartedAt) {
+            Fail "$Label.ghmedia_component.capturedUtc must be at or after release smoke start $($SmokeStartedAt.ToString('o'))"
+        }
+    }
+
+    if ($HostKind -eq 'rhino9_standalone') {
+        Assert-BooleanField -Json $HostManifest -Field 'gh2_bridge_ready' -Label $Label -Expected $true
+
+        $gh2Doc = Require-JsonField -Json $HostManifest -Field 'gh2_document' -Label $Label
+        Assert-BooleanField -Json $gh2Doc -Field 'ok' -Label "$Label.gh2_document" -Expected $true
+        $docIdentityRaw = Require-JsonField -Json $gh2Doc -Field 'docIdentity' -Label "$Label.gh2_document"
+        if (-not ($docIdentityRaw -is [string]) -or [string]::IsNullOrWhiteSpace($docIdentityRaw)) {
+            Fail "$Label.gh2_document.docIdentity must be a non-empty string"
+        }
+        $docIdentity = [string]$docIdentityRaw
+        $docPid = Assert-PositiveIntField -Json $gh2Doc -Field 'processId' -Label "$Label.gh2_document"
+        if ($docPid -ne $companionPid) {
+            Fail "$Label.gh2_document.processId ($docPid) must match companion_self_report.processId ($companionPid)"
+        }
+        $docCaptured = Require-TimestampField -Json $gh2Doc -Field 'capturedUtc' -Label "$Label.gh2_document"
+        if ($docCaptured -lt $SmokeStartedAt) {
+            Fail "$Label.gh2_document.capturedUtc must be at or after release smoke start $($SmokeStartedAt.ToString('o'))"
+        }
+
+        $gh2Snapshot = Require-JsonField -Json $HostManifest -Field 'gh2_snapshot' -Label $Label
+        Assert-BooleanField -Json $gh2Snapshot -Field 'ok' -Label "$Label.gh2_snapshot" -Expected $true
+        $snapDocIdentityRaw = Require-JsonField -Json $gh2Snapshot -Field 'docIdentity' -Label "$Label.gh2_snapshot"
+        if (-not ($snapDocIdentityRaw -is [string]) -or [string]::IsNullOrWhiteSpace($snapDocIdentityRaw)) {
+            Fail "$Label.gh2_snapshot.docIdentity must be a non-empty string"
+        }
+        $snapDocIdentity = [string]$snapDocIdentityRaw
+        if ($snapDocIdentity -cne $docIdentity) {
+            Fail "$Label.gh2_snapshot.docIdentity ($snapDocIdentity) must match gh2_document.docIdentity ($docIdentity)"
+        }
+        $snapPid = Assert-PositiveIntField -Json $gh2Snapshot -Field 'processId' -Label "$Label.gh2_snapshot"
+        if ($snapPid -ne $companionPid) {
+            Fail "$Label.gh2_snapshot.processId ($snapPid) must match companion_self_report.processId ($companionPid)"
+        }
+        $snapCaptured = Require-TimestampField -Json $gh2Snapshot -Field 'capturedUtc' -Label "$Label.gh2_snapshot"
+        if ($snapCaptured -lt $SmokeStartedAt) {
+            Fail "$Label.gh2_snapshot.capturedUtc must be at or after release smoke start $($SmokeStartedAt.ToString('o'))"
+        }
+    }
+
+    if ($HostKind -eq 'rhino_inside_revit') {
+        Assert-BooleanField -Json $HostManifest -Field 'rookbim_loaded' -Label $Label -Expected $true
+        $rookBimAsm = Require-JsonField -Json $HostManifest -Field 'rookbim_assembly' -Label $Label
+        $bimPid = Assert-PositiveIntField -Json $rookBimAsm -Field 'processId' -Label "$Label.rookbim_assembly"
+        if ($bimPid -ne $companionPid) {
+            Fail "$Label.rookbim_assembly.processId ($bimPid) must match companion_self_report.processId ($companionPid)"
+        }
+        $expectedBimPath = Join-Path (Split-Path -Parent $companionAssemblyPath) 'RookBim.dll'
+        $actualBimPath = [string](Require-JsonField -Json $rookBimAsm -Field 'assemblyLocation' -Label "$Label.rookbim_assembly")
+        Assert-NormalizedPathEquals -Actual $actualBimPath -Expected $expectedBimPath -Label "$Label.rookbim_assembly.assemblyLocation"
+        $actualBimVer = [string](Require-JsonField -Json $rookBimAsm -Field 'assemblyVersion' -Label "$Label.rookbim_assembly")
+        if ($actualBimVer -cne $ExpectedFileVersion) {
+            Fail "$Label.rookbim_assembly.assemblyVersion mismatch. Expected $ExpectedFileVersion, actual $actualBimVer"
+        }
+        $bimCaptured = Require-TimestampField -Json $rookBimAsm -Field 'capturedUtc' -Label "$Label.rookbim_assembly"
+        if ($bimCaptured -lt $SmokeStartedAt) {
+            Fail "$Label.rookbim_assembly.capturedUtc must be at or after release smoke start $($SmokeStartedAt.ToString('o'))"
+        }
+    }
 }
 
 function Assert-BooleanField {
@@ -215,10 +411,13 @@ function Assert-BooleanField {
         [bool]$Expected
     )
 
-    $value = Require-JsonField -Json $Json -Field $Field -Label $Label
-    $parsed = $false
-    if (-not [bool]::TryParse(([string]$value), [ref]$parsed) -or $parsed -ne $Expected) {
-        Fail "$Label.$Field must be $Expected; actual value: $value"
+    $prop = $Json.PSObject.Properties[$Field]
+    if ($null -eq $prop -or $null -eq $prop.Value) {
+        Fail "$Label field '$Field' is missing"
+    }
+    $value = $prop.Value
+    if ($value -isnot [bool] -or $value -ne $Expected) {
+        Fail "$Label.$Field must be JSON boolean $Expected; actual value: $value"
     }
 }
 
@@ -335,6 +534,9 @@ function Assert-CompanionSelfReport {
         [string]$Label,
         [string]$HostRuntime,
         [bool]$ExpectedRhinoInside,
+        [string]$ExpectedProcessName,
+        [string]$ExpectedTargetFrameworkPattern,
+        [string]$ExpectedCompanionPattern,
         [DateTimeOffset]$SmokeStartedAt
     )
 
@@ -356,7 +558,16 @@ function Assert-CompanionSelfReport {
         $null = Require-JsonField -Json $SelfReport -Field $field -Label $Label
     }
 
+    $null = Assert-PositiveIntField -Json $SelfReport -Field 'processId' -Label $Label
+    $processName = ([string]$SelfReport.processName).Trim()
+    if ($processName -ne $ExpectedProcessName) {
+        Fail "$Label.processName must be '$ExpectedProcessName'; actual value: $processName"
+    }
     Assert-BooleanField -Json $SelfReport -Field 'rhinoInside' -Label $Label -Expected $ExpectedRhinoInside
+    $startupGateProp = $SelfReport.PSObject.Properties['startupGateAttached']
+    if ($null -eq $startupGateProp -or $startupGateProp.Value -isnot [bool]) {
+        Fail "$Label.startupGateAttached must be a JSON boolean; actual value: $($SelfReport.startupGateAttached)"
+    }
     Assert-BooleanField -Json $SelfReport -Field 'deferredLocalStartupComplete' -Label $Label -Expected $true
     Assert-BooleanField -Json $SelfReport -Field 'startupComplete' -Label $Label -Expected $true
     Assert-BooleanField -Json $SelfReport -Field 'bridgeRegistered' -Label $Label -Expected $true
@@ -366,13 +577,18 @@ function Assert-CompanionSelfReport {
         Fail "$Label.runtimeChild must match host_runtime $HostRuntime; actual value: $runtimeChild"
     }
 
-    $runtimePattern = [regex]::Escape($HostRuntime)
-    $companionPattern = "(?i)\\RookNative\\$runtimePattern\\Rook\.rhp$"
-    $assemblyLocation = ([string](Require-JsonField -Json $SelfReport -Field 'assemblyLocation' -Label $Label)).Replace('/', '\')
-    if ($assemblyLocation -notmatch $companionPattern) {
-        Fail "$Label.assemblyLocation must point to the self-reported runtime child RookNative\\$HostRuntime\\Rook.rhp; actual value: $($SelfReport.assemblyLocation)"
+    $targetFramework = ([string](Require-JsonField -Json $SelfReport -Field 'targetFramework' -Label $Label)).Trim()
+    if ($targetFramework -notmatch $ExpectedTargetFrameworkPattern) {
+        Fail "$Label.targetFramework must match $ExpectedTargetFrameworkPattern; actual value: $targetFramework"
     }
 
+    $assemblyLocation = ([string](Require-JsonField -Json $SelfReport -Field 'assemblyLocation' -Label $Label)).Replace('/', '\')
+    if ($assemblyLocation -notmatch $ExpectedCompanionPattern) {
+        Fail "$Label.assemblyLocation must match $ExpectedCompanionPattern; actual value: $($SelfReport.assemblyLocation)"
+    }
+
+    $null = Require-TimestampField -Json $SelfReport -Field 'onLoadUtc' -Label $Label
+    $null = Require-TimestampField -Json $SelfReport -Field 'startupCompleteUtc' -Label $Label
     $statusUpdatedUtc = Require-TimestampField -Json $SelfReport -Field 'statusUpdatedUtc' -Label $Label
     if ($statusUpdatedUtc -lt $SmokeStartedAt) {
         Fail "$Label.statusUpdatedUtc must be at or after release smoke start $($SmokeStartedAt.ToString('o')); actual value: $($statusUpdatedUtc.ToString('o'))"
@@ -609,7 +825,9 @@ if ($installerItem.Length -lt $MinInstallerBytes) {
 Assert-FileNewerThanBuildStart -Path $installerPathResolved -StartedAt $buildStartedAtValue
 if ($RequireInstallerNewerThanScript) {
     $installerScriptPath = Require-File -Path (Join-Path $RepoRoot 'installer\RookSetup.iss') -Label 'installer script'
-    Assert-FileNotOlderThanSource -Path $installerPathResolved -SourcePath $installerScriptPath -Label 'installer'
+    Assert-FileNotOlderThanSource -Path $installerPathResolved -SourcePath $installerScriptPath -Label 'installer (RookSetup.iss)'
+    $installerCodePath = Require-File -Path (Join-Path $RepoRoot 'installer\RookSetupCode.inc') -Label 'installer Pascal code'
+    Assert-FileNotOlderThanSource -Path $installerPathResolved -SourcePath $installerCodePath -Label 'installer (RookSetupCode.inc)'
 }
 $installerSha256 = Get-Sha256 -Path $installerPathResolved
 
@@ -626,6 +844,7 @@ $managedArtifacts = @(
 foreach ($artifact in $managedArtifacts) {
     $managedPath = Require-File -Path $artifact.Path -Label "$($artifact.Runtime) managed RHP"
     Assert-ManagedAssemblyVersion -Path $managedPath -Expected $expectedFileVersion
+    Assert-ManagedFileVersion -Path $managedPath -Expected $expectedFileVersion
     Assert-FileNewerThanBuildStart -Path $managedPath -StartedAt $buildStartedAtValue
     if ($artifact.RuntimeConfig) {
         $runtimeConfigPath = Require-File -Path $artifact.RuntimeConfig -Label "$($artifact.Runtime) runtimeconfig"
@@ -635,11 +854,121 @@ foreach ($artifact in $managedArtifacts) {
 
 $rookCadPath = Require-File -Path (Join-Path $RepoRoot 'src\Rook\bin\Release\net8.0\RookCad.dll') -Label 'RookCAD net8.0 module'
 Assert-ManagedAssemblyVersion -Path $rookCadPath -Expected $expectedFileVersion
+Assert-ManagedFileVersion -Path $rookCadPath -Expected $expectedFileVersion
 Assert-FileNewerThanBuildStart -Path $rookCadPath -StartedAt $buildStartedAtValue
 
 $rookBimPath = Require-File -Path (Join-Path $RepoRoot 'src\Rook\bin\Release\net48\RookBim.dll') -Label 'RookBIM net48 module'
 Assert-ManagedAssemblyVersion -Path $rookBimPath -Expected $expectedFileVersion
+Assert-ManagedFileVersion -Path $rookBimPath -Expected $expectedFileVersion
 Assert-FileNewerThanBuildStart -Path $rookBimPath -StartedAt $buildStartedAtValue
+
+$gh2OutputDir = Join-Path $RepoRoot 'src\Rook.Gh2\bin\Release\net8.0-windows'
+$gh2AssemblySpecs = @(
+    @{ Name = 'Rook.Gh2'; Path = Join-Path $gh2OutputDir 'Rook.Gh2.dll'; Label = 'Rook.Gh2 assembly' },
+    @{ Name = 'Rook.Gh2.Reader'; Path = Join-Path $gh2OutputDir 'Rook.Gh2.Reader.dll'; Label = 'Rook.Gh2.Reader assembly' },
+    @{ Name = 'Rook.Gh2.Support'; Path = Join-Path $gh2OutputDir 'Rook.Gh2.Support.dll'; Label = 'Rook.Gh2.Support assembly' },
+    @{ Name = 'Rook.Gh2.GraphRoots'; Path = Join-Path $gh2OutputDir 'Rook.Gh2.GraphRoots.dll'; Label = 'Rook.Gh2.GraphRoots assembly' }
+)
+$gh2ManifestEntries = @()
+foreach ($spec in $gh2AssemblySpecs) {
+    $resolvedGh2Path = Require-File -Path $spec.Path -Label $spec.Label
+    Assert-ManagedAssemblyVersion -Path $resolvedGh2Path -Expected $expectedFileVersion
+    Assert-ManagedFileVersion -Path $resolvedGh2Path -Expected $expectedFileVersion
+    Assert-FileNewerThanBuildStart -Path $resolvedGh2Path -StartedAt $buildStartedAtValue
+    $gh2ManifestEntries += [ordered]@{
+        name = $spec.Name
+        path = $resolvedGh2Path
+        assembly_version = $expectedFileVersion
+        file_version = $expectedFileVersion
+        sha256 = Get-Sha256 -Path $resolvedGh2Path
+    }
+}
+$gh2DepsPath = Require-File -Path (Join-Path $gh2OutputDir 'Rook.Gh2.deps.json') -Label 'Rook.Gh2 deps.json'
+Assert-DepsJsonProjectTarget -Path $gh2DepsPath -ProjectName 'Rook.Gh2' -ReleaseVersion $Version
+Assert-FileNewerThanBuildStart -Path $gh2DepsPath -StartedAt $buildStartedAtValue
+
+$gh2ContractNames = @('examined-types-table.json', 'limits.json', 'refusal-codes.json')
+$gh2ContractsManifest = @()
+foreach ($contractName in $gh2ContractNames) {
+    $sourceContractPath = Require-File -Path (Join-Path $RepoRoot "gh2\contracts\$contractName") -Label "GH2 source contract $contractName"
+    $builtContractPath = Require-File -Path (Join-Path $gh2OutputDir "gh2-contracts\$contractName") -Label "GH2 built contract $contractName"
+    $contractRaw = Get-Content -LiteralPath $builtContractPath -Raw
+    if ([string]::IsNullOrWhiteSpace($contractRaw) -or -not $contractRaw.TrimStart().StartsWith('{')) {
+        Fail "GH2 built contract $contractName is empty, null, or non-object JSON"
+    }
+    try {
+        $parsedContract = $contractRaw | ConvertFrom-Json
+    } catch {
+        Fail "GH2 built contract $contractName is not valid JSON: $($_.Exception.Message)"
+    }
+    if ($null -eq $parsedContract -or $parsedContract.GetType().FullName -cne 'System.Management.Automation.PSCustomObject') {
+        Fail "GH2 built contract $contractName is empty, null, or non-object JSON"
+    }
+    $sourceContractSha = Get-Sha256 -Path $sourceContractPath
+    $builtContractSha = Get-Sha256 -Path $builtContractPath
+    if ($builtContractSha -ne $sourceContractSha) {
+        Fail "GH2 built contract $contractName SHA-256 mismatch with source $sourceContractPath. Expected $sourceContractSha, actual $builtContractSha"
+    }
+    $gh2ContractsManifest += [ordered]@{
+        name = $contractName
+        path = $builtContractPath
+        sha256 = $builtContractSha
+    }
+}
+
+$ghMediaDir = Join-Path $RepoRoot 'src\Rook.GhMedia\bin\Release\net8.0-windows'
+$ghMediaPath = Require-File -Path (Join-Path $ghMediaDir 'Rook.GhMedia.gha') -Label 'Rook.GhMedia assembly'
+Assert-ManagedAssemblyVersion -Path $ghMediaPath -Expected $expectedFileVersion
+Assert-ManagedFileVersion -Path $ghMediaPath -Expected $expectedFileVersion
+Assert-FileNewerThanBuildStart -Path $ghMediaPath -StartedAt $buildStartedAtValue
+$ghMediaDepsPath = Require-File -Path (Join-Path $ghMediaDir 'Rook.GhMedia.deps.json') -Label 'Rook.GhMedia deps.json'
+Assert-DepsJsonProjectTarget -Path $ghMediaDepsPath -ProjectName 'Rook.GhMedia' -ReleaseVersion $Version
+Assert-FileNewerThanBuildStart -Path $ghMediaDepsPath -StartedAt $buildStartedAtValue
+
+$gh2KnowledgeDir = Join-Path $RepoRoot 'knowledge\gh2'
+$gh2KnowledgeManifestPath = Require-File -Path (Join-Path $gh2KnowledgeDir 'manifest.json') -Label 'GH2 knowledge manifest'
+$gh2KnowledgeRaw = Get-Content -LiteralPath $gh2KnowledgeManifestPath -Raw
+if ([string]::IsNullOrWhiteSpace($gh2KnowledgeRaw) -or -not $gh2KnowledgeRaw.TrimStart().StartsWith('{')) {
+    Fail 'GH2 knowledge manifest is empty, null, or non-object JSON'
+}
+try {
+    $gh2KnowledgeManifest = $gh2KnowledgeRaw | ConvertFrom-Json
+} catch {
+    Fail "GH2 knowledge manifest is not valid JSON: $($_.Exception.Message)"
+}
+if ($null -eq $gh2KnowledgeManifest -or $gh2KnowledgeManifest.GetType().FullName -cne 'System.Management.Automation.PSCustomObject') {
+    Fail 'GH2 knowledge manifest is empty, null, or non-object JSON'
+}
+if ([string]$gh2KnowledgeManifest.schemaVersion -cne 'rook.gh2.knowledge/1') {
+    Fail "GH2 knowledge manifest schemaVersion must be rook.gh2.knowledge/1; actual value: $($gh2KnowledgeManifest.schemaVersion)"
+}
+if ([int]$gh2KnowledgeManifest.noteCount -lt 25) {
+    Fail "GH2 knowledge manifest noteCount must be >= 25; actual value: $($gh2KnowledgeManifest.noteCount)"
+}
+$curriculumUnits = @($gh2KnowledgeManifest.curriculumUnits)
+if ($curriculumUnits.Count -ne 7) {
+    Fail "GH2 knowledge manifest must list 7 curriculumUnits; actual count: $($curriculumUnits.Count)"
+}
+$curriculumDir = Require-Directory -Path (Join-Path $gh2KnowledgeDir 'examples\curriculum') -Label 'GH2 curriculum directory'
+$seenUnits = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+$curriculumDigests = Require-JsonField -Json $gh2KnowledgeManifest -Field 'curriculumUnitDigests' -Label 'GH2 knowledge manifest'
+foreach ($unitName in $curriculumUnits) {
+    if ($unitName -notmatch '^[A-Za-z0-9._-]+\.ghz$') {
+        Fail "GH2 curriculum unit name must be a direct .ghz filename; actual value: $unitName"
+    }
+    if (-not $seenUnits.Add($unitName)) {
+        Fail "GH2 knowledge manifest lists duplicate curriculum unit: $unitName"
+    }
+    $unitPath = Require-File -Path (Join-Path $curriculumDir $unitName) -Label "GH2 curriculum unit $unitName"
+    if ((Split-Path -Parent $unitPath) -ine $curriculumDir) {
+        Fail "GH2 curriculum unit $unitName escaped $curriculumDir"
+    }
+    $expectedUnitSha = Normalize-Sha256 -Value ([string](Require-JsonField -Json $curriculumDigests -Field $unitName -Label 'GH2 knowledge manifest.curriculumUnitDigests')) -Label "curriculumUnitDigests.$unitName"
+    $actualUnitSha = Get-Sha256 -Path $unitPath
+    if ($actualUnitSha -ne $expectedUnitSha) {
+        Fail "GH2 curriculum unit $unitName checksum mismatch. Expected $expectedUnitSha, actual $actualUnitSha"
+    }
+}
 
 $sourceBundleManifestPathResolved = Require-File -Path $FfmpegSourceBundleManifestPath -Label 'FFmpeg source-bundle manifest'
 $sourceBundleManifest = Get-Content -LiteralPath $sourceBundleManifestPathResolved -Raw | ConvertFrom-Json
@@ -678,15 +1007,22 @@ if ($occtSourceCommit -cne [string]$occtProvenance.source.commit) {
 
 $smokeManifestPathResolved = Require-File -Path $SmokeManifestPath -Label 'release smoke manifest'
 $smokeManifest = Get-Content -LiteralPath $smokeManifestPathResolved -Raw | ConvertFrom-Json
+if ($null -ne $smokeManifest.PSObject.Properties['standalone_rhino'] -or $null -ne $smokeManifest.PSObject.Properties['rhino_version']) {
+    Fail 'release smoke manifest uses legacy standalone_rhino format; expected unified hosts.{rhino8_standalone, rhino9_standalone, rhino_inside_revit}'
+}
 foreach ($field in @(
     'git_sha',
     'installer_sha256',
     'rook_version',
     'smoke_started_utc',
-    'standalone_rhino',
-    'rhino_inside_revit'
+    'hosts'
 )) {
     $null = Require-JsonField -Json $smokeManifest -Field $field -Label 'release smoke manifest'
+}
+
+$smokeHosts = Require-JsonField -Json $smokeManifest -Field 'hosts' -Label 'release smoke manifest'
+foreach ($hostKey in @('rhino8_standalone', 'rhino9_standalone', 'rhino_inside_revit')) {
+    $null = Require-JsonField -Json $smokeHosts -Field $hostKey -Label 'release smoke manifest.hosts'
 }
 
 $smokeStartedAt = Require-TimestampField -Json $smokeManifest -Field 'smoke_started_utc' -Label 'release smoke manifest'
@@ -700,8 +1036,9 @@ if (([string]$smokeManifest.installer_sha256).ToUpperInvariant() -ne $installerS
 if ([string]$smokeManifest.rook_version -ne $Version) {
     Fail "smoke manifest rook_version does not match release version. Expected $Version, actual $($smokeManifest.rook_version)"
 }
-Assert-SmokeHostSuccess -HostManifest $smokeManifest.standalone_rhino -Label 'release smoke manifest standalone_rhino' -RequiredVersionFields @('rhino_version') -ExpectedRhinoInside $false -SmokeStartedAt $smokeStartedAt
-Assert-SmokeHostSuccess -HostManifest $smokeManifest.rhino_inside_revit -Label 'release smoke manifest rhino_inside_revit' -RequiredVersionFields @('rhino_version', 'revit_version', 'rhino_inside_version') -ExpectedRhinoInside $true -SmokeStartedAt $smokeStartedAt
+Assert-SmokeHostSuccess -HostManifest $smokeHosts.rhino8_standalone -Label 'release smoke manifest hosts.rhino8_standalone' -HostKind 'rhino8_standalone' -ExpectedVersion $Version -ExpectedFileVersion $expectedFileVersion -SmokeStartedAt $smokeStartedAt
+Assert-SmokeHostSuccess -HostManifest $smokeHosts.rhino9_standalone -Label 'release smoke manifest hosts.rhino9_standalone' -HostKind 'rhino9_standalone' -ExpectedVersion $Version -ExpectedFileVersion $expectedFileVersion -SmokeStartedAt $smokeStartedAt
+Assert-SmokeHostSuccess -HostManifest $smokeHosts.rhino_inside_revit -Label 'release smoke manifest hosts.rhino_inside_revit' -HostKind 'rhino_inside_revit' -ExpectedVersion $Version -ExpectedFileVersion $expectedFileVersion -SmokeStartedAt $smokeStartedAt
 $pythonRuntimeEvidence = Assert-PythonRuntimeEvidence -SmokeManifest $smokeManifest
 
 # Use the frozen verification host and production compiler, never another schema.
@@ -751,11 +1088,41 @@ $releaseManifest = [ordered]@{
             sha256 = Get-Sha256 -Path $path
         }
     })
+    rook_cad = [ordered]@{
+        runtime = 'net8.0'
+        path = $rookCadPath
+        assembly_version = $expectedFileVersion
+        file_version = $expectedFileVersion
+        sha256 = Get-Sha256 -Path $rookCadPath
+    }
     rook_bim = [ordered]@{
         runtime = 'net48'
         path = $rookBimPath
         assembly_version = $expectedFileVersion
+        file_version = $expectedFileVersion
         sha256 = Get-Sha256 -Path $rookBimPath
+    }
+    rook_gh2 = [ordered]@{
+        runtime = 'net8.0-windows'
+        assemblies = $gh2ManifestEntries
+        deps_path = $gh2DepsPath
+        deps_sha256 = Get-Sha256 -Path $gh2DepsPath
+        contracts = $gh2ContractsManifest
+    }
+    rook_ghmedia = [ordered]@{
+        runtime = 'net8.0-windows'
+        path = $ghMediaPath
+        assembly_version = $expectedFileVersion
+        file_version = $expectedFileVersion
+        sha256 = Get-Sha256 -Path $ghMediaPath
+        deps_path = $ghMediaDepsPath
+        deps_sha256 = Get-Sha256 -Path $ghMediaDepsPath
+    }
+    gh2_knowledge = [ordered]@{
+        manifest_path = $gh2KnowledgeManifestPath
+        manifest_sha256 = Get-Sha256 -Path $gh2KnowledgeManifestPath
+        note_count = [int]$gh2KnowledgeManifest.noteCount
+        curriculum_unit_count = $curriculumUnits.Count
     }
 }
 

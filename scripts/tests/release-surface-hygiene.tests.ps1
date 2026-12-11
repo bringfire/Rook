@@ -212,10 +212,16 @@ function Test-Guidance {
     Assert-Contains -Text $claudePostInstall -Expected "Only if I'm using the Claude Code command line" -Message 'Claude post-install prompt may offer /plugin commands only as the command-line fallback.'
     Assert-NotContains -Text $claudePostInstall -Unexpected 'you can run slash commands' -Message 'Claude post-install prompt must not have the agent install the plugin by slash command.'
     Assert-NotContains -Text $codexPostInstall -Unexpected '/plugin' -Message 'Codex post-install prompt must not mention Claude plugin commands.'
+    $expectedTenSkills = @('capture-convention', 'chirp', 'chirp-cascade', 'clean-layers', 'design-grasshopper', 'execute-grasshopper', 'grasshopper2', 'plan-grasshopper', 'project-setup', 'twisted-column')
     foreach ($postInstall in @($claudePostInstall, $codexPostInstall)) {
         Assert-Contains -Text $postInstall -Expected 'never ask me to use a terminal' -Message 'Post-install prompts must keep users out of the terminal.'
         Assert-Contains -Text $postInstall -Expected 'rook_tools_call' -Message 'Post-install prompts must warn about approving the rook_tools_call gateway.'
-        Assert-Contains -Text $postInstall -Expected 'mark this step PASS when all nine are listed' -Message 'Post-install prompts must let the skills step pass from session evidence.'
+        Assert-Contains -Text $postInstall -Expected 'mark this step PASS when all ten are listed' -Message 'Post-install prompts must let the skills step pass from session evidence.'
+        Assert-Contains -Text $postInstall -Expected 'Rhino 8 or Rhino 9' -Message 'Post-install prompts must support both Rhino 8 and Rhino 9.'
+        $skillListMatch = [regex]::Match($postInstall, 'I expect ten:\s*([^.(]+)')
+        Assert-True -Condition $skillListMatch.Success -Message 'Post-install prompt must enumerate the ten expected skills.'
+        $listedSkills = @($skillListMatch.Groups[1].Value -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        Assert-True -Condition (($listedSkills -join "`n") -eq ($expectedTenSkills -join "`n")) -Message "Post-install prompt skill list ($($listedSkills -join ', ')) must exactly equal the ten promoted skills."
     }
     Assert-Contains -Text $claudePostInstall -Expected "Rook's desktop registration is probably missing" -Message 'Claude post-install prompt must recognise missing desktop registration.'
     Assert-Contains -Text $claudePostInstall -Expected 'the one exception is the read-only file check in step 1' -Message 'Claude post-install prompt must explicitly permit its read-only file check.'
@@ -226,9 +232,12 @@ function Test-Workflow {
     $claudeSkill = Get-RepoPath '.claude/skills/build-release/SKILL.md'
     $agentReference = Get-RepoPath '.agents/skills/build-release/references/version-locations.md'
     $claudeReference = Get-RepoPath '.claude/skills/build-release/references/version-locations.md'
+    $agentIssPaths = Get-RepoPath '.agents/skills/build-release/references/iss-source-paths.md'
+    $claudeIssPaths = Get-RepoPath '.claude/skills/build-release/references/iss-source-paths.md'
 
     Assert-True -Condition ([System.Linq.Enumerable]::SequenceEqual([byte[]][IO.File]::ReadAllBytes($agentSkill), [byte[]][IO.File]::ReadAllBytes($claudeSkill))) -Message 'Build-release SKILL.md mirrors differ.'
     Assert-True -Condition ([System.Linq.Enumerable]::SequenceEqual([byte[]][IO.File]::ReadAllBytes($agentReference), [byte[]][IO.File]::ReadAllBytes($claudeReference))) -Message 'Version-location mirrors differ.'
+    Assert-True -Condition ([System.Linq.Enumerable]::SequenceEqual([byte[]][IO.File]::ReadAllBytes($agentIssPaths), [byte[]][IO.File]::ReadAllBytes($claudeIssPaths))) -Message 'iss-source-paths.md mirrors differ.'
 
     $workflow = (Get-Content -LiteralPath $agentSkill -Raw) + "`n" + (Get-Content -LiteralPath $agentReference -Raw)
     Assert-Contains -Text $workflow -Expected '10 files / 14 edits' -Message 'Release workflow must own ten files and fourteen edits.'
@@ -263,15 +272,27 @@ function Test-Workflow {
         Assert-Contains -Text $workflow -Expected $requiredContract -Message "Release workflow omits $requiredContract."
     }
 
-    $expectedSkills = @('capture-convention', 'chirp', 'chirp-cascade', 'clean-layers', 'design-grasshopper', 'execute-grasshopper', 'plan-grasshopper', 'project-setup', 'twisted-column')
+    $expectedSkills = @('capture-convention', 'chirp', 'chirp-cascade', 'clean-layers', 'design-grasshopper', 'execute-grasshopper', 'grasshopper2', 'plan-grasshopper', 'project-setup', 'twisted-column')
     $expectedSingletons = @('.claude-plugin/plugin.json', '.claude-plugin/marketplace.json', 'LICENSE')
     $expectedRetired = @('hooks/hooks.json', 'scripts/session-start.sh')
     $actualSkills = @(Get-LiteralPowerShellArray -Text $workflow -VariableName 'publicSkillNames')
     $actualSingletons = @(Get-LiteralPowerShellArray -Text $workflow -VariableName 'singletonPaths')
     $actualRetired = @(Get-LiteralPowerShellArray -Text $workflow -VariableName 'retiredPublicPaths')
-    Assert-True -Condition (($actualSkills -join "`n") -eq ($expectedSkills -join "`n")) -Message 'Public skill promotion inventory must equal the nine approved roots in order.'
+    Assert-True -Condition (($actualSkills -join "`n") -eq ($expectedSkills -join "`n")) -Message 'Public skill promotion inventory must equal the ten approved roots in order.'
     Assert-True -Condition (($actualSingletons -join "`n") -eq ($expectedSingletons -join "`n")) -Message 'Public singleton promotion inventory must equal the three self-contained paths in order.'
     Assert-True -Condition (($actualRetired -join "`n") -eq ($expectedRetired -join "`n")) -Message 'Public promotion must delete the retired hook paths from rook-release.'
+
+    foreach ($gh2DocContract in @(
+        'docs\gh2-curriculum',
+        'manifest.json',
+        'sidebar-snippet.mjs',
+        'gh2-sidebar.mjs',
+        'astro.config.mjs',
+        'grasshopper2SidebarGroup',
+        'npx astro build'
+    )) {
+        Assert-Contains -Text $workflow -Expected $gh2DocContract -Message "Step 9 GH2 curriculum promotion omits $gh2DocContract."
+    }
 
     Assert-Contains -Text $workflow -Expected 'gh -R bringfire/rook-release release create' -Message 'Release must be created explicitly in rook-release.'
     Assert-NotContains -Text $workflow -Unexpected "gh release create v`$Version" -Message 'Workflow must not create a release in the private repository.'

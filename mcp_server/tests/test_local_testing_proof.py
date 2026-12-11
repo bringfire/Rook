@@ -3014,3 +3014,321 @@ def test_slow_provider_preserves_body_and_cleanup_failures(monkeypatch, tmp_path
     assert captured.value.failure_label == "slow_provider_cleanup_failed"
     assert captured.value.details["body_failure"]["message"] == "body failed"
     assert captured.value.details["cleanup_failure"]["message"] == "cleanup failed"
+
+
+def _write_release_chat_manifest(
+    target_dir: Path,
+    *,
+    venv_python: Path,
+    install_root: Path,
+    data_root: Path,
+    chirp_home: Path,
+) -> None:
+    target_dir.mkdir(parents=True, exist_ok=True)
+    (target_dir / "RookChatService.json").write_text(
+        json.dumps(
+            {
+                "pythonPath": str(venv_python),
+                "workingDirectory": str(install_root / "mcp_server"),
+                "module": "rook.agent.chat.service_main",
+                "pythonPathEntries": [],
+                "environment": {
+                    "ROOK_INSTALL_ROOT": str(install_root),
+                    "ROOK_DATA_DIR": str(data_root),
+                    "ROOK_MODE": "release",
+                    "PYTHONHOME": "",
+                    "PYTHONPATH": "",
+                    "DSPY_CACHEDIR": str(data_root / "dspy-cache"),
+                    "ROOK_DSPY_RESTRICT_PICKLE": "1",
+                    "CHIRP_HOME": str(chirp_home),
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def _setup_dual_host_effective_env(
+    monkeypatch,
+    tmp_path: Path,
+    *,
+    rhino8: bool,
+    rhino9: bool,
+    rhino9_version: str = "1.8.0",
+) -> dict[str, Path]:
+    home = tmp_path / "home"
+    appdata = tmp_path / "AppData" / "Roaming"
+    local_appdata = tmp_path / "AppData" / "Local"
+    rook_root = local_appdata / "Rook"
+    install_root = rook_root / "app"
+    data_root = rook_root / "data"
+    chirp_home = install_root / "chirp"
+    venv_python = rook_root / "venv" / "Scripts" / "python.exe"
+
+    home.mkdir(parents=True, exist_ok=True)
+    venv_python.parent.mkdir(parents=True, exist_ok=True)
+    venv_python.write_bytes(b"MZ")
+    install_root.mkdir(parents=True, exist_ok=True)
+    data_root.mkdir(parents=True, exist_ok=True)
+    chirp_home.mkdir(parents=True, exist_ok=True)
+
+    codex_config = home / ".codex" / "config.toml"
+    codex_config.parent.mkdir(parents=True, exist_ok=True)
+
+    def toml_path(path: Path) -> str:
+        return str(path).replace("\\", "\\\\")
+
+    codex_config.write_text(
+        f'''
+[mcp_servers.rook]
+command = "{toml_path(venv_python)}"
+args = ["-m", "rook"]
+cwd = "{toml_path(install_root / "mcp_server")}"
+
+[mcp_servers.rook.env]
+ROOK_INSTALL_ROOT = "{toml_path(install_root)}"
+ROOK_DATA_DIR = "{toml_path(data_root)}"
+ROOK_MODE = "release"
+PYTHONHOME = ""
+PYTHONPATH = ""
+DSPY_CACHEDIR = "{toml_path(data_root / "dspy-cache")}"
+ROOK_DSPY_RESTRICT_PICKLE = "1"
+CHIRP_HOME = "{toml_path(chirp_home)}"
+''',
+        encoding="utf-8",
+    )
+
+    r8_dir = appdata / "McNeel" / "Rhinoceros" / "8.0" / "Plug-ins" / "RookNative"
+    if rhino8:
+        r8_dir.mkdir(parents=True, exist_ok=True)
+        (r8_dir / "RookNative.rhp").write_bytes(b"MZ")
+        _write_release_chat_manifest(
+            r8_dir,
+            venv_python=venv_python,
+            install_root=install_root,
+            data_root=data_root,
+            chirp_home=chirp_home,
+        )
+        for rt in ("net8.0", "net7.0", "net48"):
+            _write_release_chat_manifest(
+                r8_dir / rt,
+                venv_python=venv_python,
+                install_root=install_root,
+                data_root=data_root,
+                chirp_home=chirp_home,
+            )
+
+    r9_root = appdata / "McNeel" / "Rhinoceros" / "packages" / "9.0" / "Rook"
+    r9_dir = r9_root / rhino9_version
+    if rhino9:
+        r9_root.mkdir(parents=True, exist_ok=True)
+        (r9_root / "manifest.txt").write_text(f"{rhino9_version}\n", encoding="utf-8")
+        r9_dir.mkdir(parents=True, exist_ok=True)
+        (r9_dir / "RookNative.rhp").write_bytes(b"MZ")
+        _write_release_chat_manifest(
+            r9_dir,
+            venv_python=venv_python,
+            install_root=install_root,
+            data_root=data_root,
+            chirp_home=chirp_home,
+        )
+        _write_release_chat_manifest(
+            r9_dir / "net8.0",
+            venv_python=venv_python,
+            install_root=install_root,
+            data_root=data_root,
+            chirp_home=chirp_home,
+        )
+
+    monkeypatch.setenv("APPDATA", str(appdata))
+    monkeypatch.setenv("LOCALAPPDATA", str(local_appdata))
+    monkeypatch.setattr(proof.Path, "home", classmethod(lambda cls: home))
+    return {
+        "appdata": appdata,
+        "local_appdata": local_appdata,
+        "rook_root": rook_root,
+        "install_root": install_root,
+        "data_root": data_root,
+        "chirp_home": chirp_home,
+        "venv_python": venv_python,
+        "r8_dir": r8_dir,
+        "r9_root": r9_root,
+        "r9_dir": r9_dir,
+    }
+
+
+def _patch_installed_runtime_checks(monkeypatch, env_paths: dict[str, Path]) -> None:
+    import rook as rook_pkg
+
+    rook_site_pkg = (
+        env_paths["rook_root"] / "venv" / "Lib" / "site-packages" / "rook" / "__init__.py"
+    )
+    rook_site_pkg.parent.mkdir(parents=True, exist_ok=True)
+    rook_site_pkg.write_text("", encoding="utf-8")
+    monkeypatch.setattr(rook_pkg, "__file__", str(rook_site_pkg))
+    monkeypatch.setattr(proof.sys, "executable", str(env_paths["venv_python"]))
+    monkeypatch.setenv("ROOK_INSTALL_ROOT", str(env_paths["install_root"]))
+    monkeypatch.setenv("ROOK_DATA_DIR", str(env_paths["data_root"]))
+    monkeypatch.setenv("ROOK_MODE", "release")
+    monkeypatch.setenv("CHIRP_HOME", str(env_paths["chirp_home"]))
+    monkeypatch.setenv("DSPY_CACHEDIR", str(env_paths["data_root"] / "dspy-cache"))
+    monkeypatch.setenv("ROOK_DSPY_RESTRICT_PICKLE", "1")
+    proof.runtime_paths_module._cached_runtime_paths = None
+    monkeypatch.setattr(
+        proof,
+        "resolve_runtime_paths",
+        lambda: SimpleNamespace(
+            mode="release",
+            install_root=env_paths["install_root"],
+            data_root=env_paths["data_root"],
+            runtime_root=env_paths["rook_root"],
+        ),
+    )
+    monkeypatch.setattr(
+        proof,
+        "verify_rook_dspy_cache",
+        lambda data_root: {
+            "restrict_pickle": True,
+            "disk_cache_dir": str(data_root / "dspy-cache"),
+        },
+    )
+    monkeypatch.setattr(
+        proof,
+        "verify_chirp_runtime",
+        lambda chirp_root: {
+            "chirp_file": str(chirp_root / ".venv" / "Lib" / "site-packages" / "chirp" / "__init__.py"),
+            "chirp_dspy_cache": {
+                "restrict_pickle": True,
+                "disk_cache_dir": str(chirp_root / "data" / "dspy-cache"),
+            },
+        },
+    )
+    monkeypatch.setattr(
+        proof,
+        "verify_command_knowledge_runtime",
+        lambda: {"grasshopper_source": "bundled"},
+    )
+    (env_paths["install_root"] / "python-runtime-manifest.json").write_text(
+        json.dumps(
+            {
+                "chirp_git_sha": "c" * 40,
+                "chirp_source_archive_sha256": "d" * 64,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (env_paths["data_root"] / "install-state.json").write_text(
+        json.dumps(
+            {
+                "rook": {"pip_check": "No broken requirements found."},
+                "chirp": {"pip_check": "No broken requirements found."},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_verify_effective_configs_supports_rhino9_only_and_dual_host(
+    monkeypatch, tmp_path: Path
+):
+    env_r9 = _setup_dual_host_effective_env(
+        monkeypatch, tmp_path / "r9only", rhino8=False, rhino9=True
+    )
+    details_r9 = proof.verify_effective_configs(
+        paths=SimpleNamespace(install_root=env_r9["install_root"], data_root=env_r9["data_root"]),
+        venv_python=env_r9["venv_python"],
+        chirp_home=env_r9["chirp_home"],
+    )
+    assert "rhino8" not in details_r9["chat_manifests"]
+    assert details_r9["chat_manifests"]["rhino9"]["active_version"] == "1.8.0"
+    assert details_r9["chat_manifest"]["manifest_path"].endswith("1.8.0\\RookChatService.json")
+
+    env_dual = _setup_dual_host_effective_env(
+        monkeypatch, tmp_path / "dual", rhino8=True, rhino9=True
+    )
+    _patch_installed_runtime_checks(monkeypatch, env_dual)
+    out_json = tmp_path / "smoke-out.json"
+    exit_code = proof.main(["python-smoke-evidence", "--out", str(out_json)])
+    assert exit_code == 0
+    payload = json.loads(out_json.read_text(encoding="utf-8"))
+    assert payload["success"] is True
+    assert payload["details"]["config_identity"] == {
+        "chat_service_python_path": str(env_dual["venv_python"]),
+        "chirp_home": str(env_dual["chirp_home"]),
+        "release_pythonpath_entries": False,
+    }
+
+
+def test_python_smoke_evidence_cli_rejects_deleted_r8_child_dir(
+    monkeypatch, tmp_path: Path
+):
+    import shutil
+
+    env_paths = _setup_dual_host_effective_env(
+        monkeypatch, tmp_path, rhino8=True, rhino9=True
+    )
+    _patch_installed_runtime_checks(monkeypatch, env_paths)
+    shutil.rmtree(env_paths["r8_dir"] / "net7.0")
+
+    out_json = tmp_path / "r8-damaged.json"
+    exit_code = proof.main(["python-smoke-evidence", "--out", str(out_json)])
+    payload = json.loads(out_json.read_text(encoding="utf-8"))
+
+    assert exit_code == 1
+    assert payload["success"] is False
+    assert payload["failure_label"] == "chat_manifest_missing"
+
+
+def test_python_smoke_evidence_cli_rejects_dangling_r9_pointer_even_with_healthy_r8(
+    monkeypatch, tmp_path: Path
+):
+    import shutil
+
+    env_paths = _setup_dual_host_effective_env(
+        monkeypatch, tmp_path, rhino8=True, rhino9=True
+    )
+    _patch_installed_runtime_checks(monkeypatch, env_paths)
+    shutil.rmtree(env_paths["r9_dir"])
+
+    out_json = tmp_path / "r9-dangling.json"
+    exit_code = proof.main(["python-smoke-evidence", "--out", str(out_json)])
+    payload = json.loads(out_json.read_text(encoding="utf-8"))
+
+    assert exit_code == 1
+    assert payload["success"] is False
+    assert payload["failure_label"] == "chat_manifest_missing"
+
+
+def test_verify_effective_configs_rejects_invalid_r9_manifest_and_missing_r9_child(
+    monkeypatch, tmp_path: Path
+):
+    env_bad_space = _setup_dual_host_effective_env(
+        monkeypatch, tmp_path / "space", rhino8=True, rhino9=True
+    )
+    (env_bad_space["r9_root"] / "manifest.txt").write_bytes(b"1.8.0 \n")
+    with pytest.raises(proof.ProofFailure) as exc_space:
+        proof.verify_effective_configs(
+            paths=SimpleNamespace(
+                install_root=env_bad_space["install_root"],
+                data_root=env_bad_space["data_root"],
+            ),
+            venv_python=env_bad_space["venv_python"],
+            chirp_home=env_bad_space["chirp_home"],
+        )
+    assert exc_space.value.failure_label == "chat_manifest_stale"
+
+    env_missing_net8 = _setup_dual_host_effective_env(
+        monkeypatch, tmp_path / "missing-net8", rhino8=True, rhino9=True
+    )
+    (env_missing_net8["r9_dir"] / "net8.0" / "RookChatService.json").unlink()
+    with pytest.raises(proof.ProofFailure) as exc_net8:
+        proof.verify_effective_configs(
+            paths=SimpleNamespace(
+                install_root=env_missing_net8["install_root"],
+                data_root=env_missing_net8["data_root"],
+            ),
+            venv_python=env_missing_net8["venv_python"],
+            chirp_home=env_missing_net8["chirp_home"],
+        )
+    assert exc_net8.value.failure_label == "chat_manifest_missing"
+

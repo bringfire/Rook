@@ -15,34 +15,48 @@ Open CASCADE Technology (OCCT) 8.0.0
   The corresponding source of the shipped DLLs is published beside every Rook
   installer as rook-occt-8.0.0-source-bundle.zip:
   https://github.com/bringfire/rook-release/releases
-  Notice: %APPDATA%\McNeel\Rhinoceros\8.0\Plug-ins\RookNative\notices\occt\LICENSE_LGPL_21.txt  [plugins]
-  Notice: %APPDATA%\McNeel\Rhinoceros\8.0\Plug-ins\RookNative\notices\occt\OCCT_LGPL_EXCEPTION.txt  [plugins]
-  Notice: %APPDATA%\McNeel\Rhinoceros\8.0\Plug-ins\RookNative\notices\occt\NOTICE.OCCT.txt  [plugins]
-  Notice: %APPDATA%\McNeel\Rhinoceros\8.0\Plug-ins\RookNative\notices\occt\SOURCE.OCCT.txt  [plugins]
+  Notice: %APPDATA%\McNeel\Rhinoceros\8.0\Plug-ins\RookNative\notices\occt\LICENSE_LGPL_21.txt  [when installed: Rhino 8 plugins]
+  Notice: %APPDATA%\McNeel\Rhinoceros\8.0\Plug-ins\RookNative\notices\occt\OCCT_LGPL_EXCEPTION.txt  [when installed: Rhino 8 plugins]
+  Notice: %APPDATA%\McNeel\Rhinoceros\8.0\Plug-ins\RookNative\notices\occt\NOTICE.OCCT.txt  [when installed: Rhino 8 plugins]
+  Notice: %APPDATA%\McNeel\Rhinoceros\8.0\Plug-ins\RookNative\notices\occt\SOURCE.OCCT.txt  [when installed: Rhino 8 plugins]
+  Notice: %APPDATA%\McNeel\Rhinoceros\packages\9.0\Rook\<version>\notices\occt\LICENSE_LGPL_21.txt  [when installed: Rhino 9 plugins]
+  Notice: %APPDATA%\McNeel\Rhinoceros\packages\9.0\Rook\<version>\notices\occt\OCCT_LGPL_EXCEPTION.txt  [when installed: Rhino 9 plugins]
+  Notice: %APPDATA%\McNeel\Rhinoceros\packages\9.0\Rook\<version>\notices\occt\NOTICE.OCCT.txt  [when installed: Rhino 9 plugins]
+  Notice: %APPDATA%\McNeel\Rhinoceros\packages\9.0\Rook\<version>\notices\occt\SOURCE.OCCT.txt  [when installed: Rhino 9 plugins]
 
 cpp-httplib 0.18.3
   MIT. Compiled into RookNative.rhp, with local changes documented in the Rook
   repository at src/RookNative/vendor/httplib/ROOK-PATCHES.md.
-  Notice: %APPDATA%\McNeel\Rhinoceros\8.0\Plug-ins\RookNative\notices\cpp-httplib\LICENSE  [plugins]
+  Notice: %APPDATA%\McNeel\Rhinoceros\8.0\Plug-ins\RookNative\notices\cpp-httplib\LICENSE  [when installed: Rhino 8 plugins]
+  Notice: %APPDATA%\McNeel\Rhinoceros\packages\9.0\Rook\<version>\notices\cpp-httplib\LICENSE  [when installed: Rhino 9 plugins]
 
 JSON for Modern C++ (nlohmann/json) 3.11.3
   MIT. Compiled into RookNative.rhp.
-  Notice: %APPDATA%\McNeel\Rhinoceros\8.0\Plug-ins\RookNative\notices\nlohmann-json\LICENSE.MIT  [plugins]
+  Notice: %APPDATA%\McNeel\Rhinoceros\8.0\Plug-ins\RookNative\notices\nlohmann-json\LICENSE.MIT  [when installed: Rhino 8 plugins]
+  Notice: %APPDATA%\McNeel\Rhinoceros\packages\9.0\Rook\<version>\notices\nlohmann-json\LICENSE.MIT  [when installed: Rhino 9 plugins]
 
 Fonts: Archivo, Cormorant Garamond, EB Garamond, JetBrains Mono
   SIL Open Font License 1.1. Embedded in Rook.rhp for the Vision panel.
-  Notice: %APPDATA%\McNeel\Rhinoceros\8.0\Plug-ins\RookNative\notices\fonts\OFL-Archivo.txt  [plugins]
-  Notice: %APPDATA%\McNeel\Rhinoceros\8.0\Plug-ins\RookNative\notices\fonts\OFL-CormorantGaramond.txt  [plugins]
-  Notice: %APPDATA%\McNeel\Rhinoceros\8.0\Plug-ins\RookNative\notices\fonts\OFL-EBGaramond.txt  [plugins]
-  Notice: %APPDATA%\McNeel\Rhinoceros\8.0\Plug-ins\RookNative\notices\fonts\OFL-JetBrainsMono.txt  [plugins]
-  Notice: %APPDATA%\McNeel\Rhinoceros\8.0\Plug-ins\RookNative\notices\fonts\SOURCES.md  [plugins]
+  Notice: %APPDATA%\McNeel\Rhinoceros\8.0\Plug-ins\RookNative\notices\fonts\OFL-Archivo.txt  [when installed: Rhino 8 plugins]
+  Notice: %APPDATA%\McNeel\Rhinoceros\8.0\Plug-ins\RookNative\notices\fonts\OFL-CormorantGaramond.txt  [when installed: Rhino 8 plugins]
+  Notice: %APPDATA%\McNeel\Rhinoceros\8.0\Plug-ins\RookNative\notices\fonts\OFL-EBGaramond.txt  [when installed: Rhino 8 plugins]
+  Notice: %APPDATA%\McNeel\Rhinoceros\8.0\Plug-ins\RookNative\notices\fonts\OFL-JetBrainsMono.txt  [when installed: Rhino 8 plugins]
+  Notice: %APPDATA%\McNeel\Rhinoceros\8.0\Plug-ins\RookNative\notices\fonts\SOURCES.md  [when installed: Rhino 8 plugins]
+  Notice: %APPDATA%\McNeel\Rhinoceros\packages\9.0\Rook\<version>\notices\fonts\OFL-Archivo.txt  [when installed: Rhino 9 plugins]
+  Notice: %APPDATA%\McNeel\Rhinoceros\packages\9.0\Rook\<version>\notices\fonts\OFL-CormorantGaramond.txt  [when installed: Rhino 9 plugins]
+  Notice: %APPDATA%\McNeel\Rhinoceros\packages\9.0\Rook\<version>\notices\fonts\OFL-EBGaramond.txt  [when installed: Rhino 9 plugins]
+  Notice: %APPDATA%\McNeel\Rhinoceros\packages\9.0\Rook\<version>\notices\fonts\OFL-JetBrainsMono.txt  [when installed: Rhino 9 plugins]
+  Notice: %APPDATA%\McNeel\Rhinoceros\packages\9.0\Rook\<version>\notices\fonts\SOURCES.md  [when installed: Rhino 9 plugins]
 
 FFmpeg 8.1.1
   LGPL-2.1 or later. Run as ffmpeg.exe by RookNative for video frame extraction.
   Its source bundle is published beside every Rook installer.
-  Notice: %APPDATA%\McNeel\Rhinoceros\8.0\Plug-ins\RookNative\ffmpeg\LICENSE.FFmpeg.txt  [plugins]
-  Notice: %APPDATA%\McNeel\Rhinoceros\8.0\Plug-ins\RookNative\ffmpeg\NOTICE.FFmpeg.txt  [plugins]
-  Notice: %APPDATA%\McNeel\Rhinoceros\8.0\Plug-ins\RookNative\ffmpeg\SOURCE.FFmpeg.txt  [plugins]
+  Notice: %APPDATA%\McNeel\Rhinoceros\8.0\Plug-ins\RookNative\ffmpeg\LICENSE.FFmpeg.txt  [when installed: Rhino 8 plugins]
+  Notice: %APPDATA%\McNeel\Rhinoceros\8.0\Plug-ins\RookNative\ffmpeg\NOTICE.FFmpeg.txt  [when installed: Rhino 8 plugins]
+  Notice: %APPDATA%\McNeel\Rhinoceros\8.0\Plug-ins\RookNative\ffmpeg\SOURCE.FFmpeg.txt  [when installed: Rhino 8 plugins]
+  Notice: %APPDATA%\McNeel\Rhinoceros\packages\9.0\Rook\<version>\ffmpeg\LICENSE.FFmpeg.txt  [when installed: Rhino 9 plugins]
+  Notice: %APPDATA%\McNeel\Rhinoceros\packages\9.0\Rook\<version>\ffmpeg\NOTICE.FFmpeg.txt  [when installed: Rhino 9 plugins]
+  Notice: %APPDATA%\McNeel\Rhinoceros\packages\9.0\Rook\<version>\ffmpeg\SOURCE.FFmpeg.txt  [when installed: Rhino 9 plugins]
 
 Prime agent runtime (RookChat)
   MIT. Schema v2 (Rust prime-agent) ships consolidated third-party notices;
@@ -62,4 +76,5 @@ Python 3.11.9 and Python packages
 zlib 1.3.2
   zlib license. Statically linked inside the separate FFmpeg executable.
   Official source: https://zlib.net/zlib-1.3.2.tar.xz
-  Notice: %APPDATA%\McNeel\Rhinoceros\8.0\Plug-ins\RookNative\ffmpeg\LICENSE.zlib.txt  [plugins]
+  Notice: %APPDATA%\McNeel\Rhinoceros\8.0\Plug-ins\RookNative\ffmpeg\LICENSE.zlib.txt  [when installed: Rhino 8 plugins]
+  Notice: %APPDATA%\McNeel\Rhinoceros\packages\9.0\Rook\<version>\ffmpeg\LICENSE.zlib.txt  [when installed: Rhino 9 plugins]
