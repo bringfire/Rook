@@ -138,6 +138,9 @@ namespace Rook.GhMedia.Tests
             Assert.Equal(16, cat16.Height);
             ExtractRgbaAndCountOpaque(cat16, out int catOpaque);
             Assert.True(catOpaque > 40);
+
+            Assert.False(string.IsNullOrWhiteSpace(RookGhMediaPriority.CategoryShortName));
+            Assert.True(RookGhMediaPriority.CategoryShortName.Length < RookGhMediaPriority.CategoryFullName.Length);
         }
     }
 }

@@ -9,11 +9,15 @@ namespace Rook.GhMedia
     /// </summary>
     public sealed class RookGhMediaPriority : GH_AssemblyPriority
     {
+        internal const string CategoryFullName = "Rook";
+        internal const string CategoryShortName = "Rk";
+        internal const char CategorySymbol = 'R';
+
         public override GH_LoadingInstruction PriorityLoad()
         {
-            Instances.ComponentServer.AddCategoryShortName("Rook", "Rook");
-            Instances.ComponentServer.AddCategorySymbolName("Rook", 'R');
-            Instances.ComponentServer.AddCategoryIcon("Rook", RookMediaIcons.CategoryIcon16());
+            Instances.ComponentServer.AddCategoryShortName(CategoryFullName, CategoryShortName);
+            Instances.ComponentServer.AddCategorySymbolName(CategoryFullName, CategorySymbol);
+            Instances.ComponentServer.AddCategoryIcon(CategoryFullName, RookMediaIcons.CategoryIcon16());
             return GH_LoadingInstruction.Proceed;
         }
     }
