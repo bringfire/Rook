@@ -19,7 +19,7 @@ The bundle contains:
 Upstream:  https://github.com/Open-Cascade-SAS/OCCT
 Tag:       V8_0_0
 Commit:    d3056ef80c9668f395da40f5fd7be186cae4501f
-Toolchain: Visual Studio 2022 17.8, MSVC 14.38.33130, x64, Release, shared libraries
+Toolchain: Visual Studio 2022, MSVC 14.44.35207, x64, Release, shared libraries
 
 The build provenance was reconstructed after the fact from the build directory
 that produced the shipped DLLs; occt-provenance.json records the evidence and its

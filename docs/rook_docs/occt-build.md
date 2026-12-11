@@ -79,19 +79,19 @@ licence, the exception, `NOTICE.OCCT.txt` and `SOURCE.OCCT.txt`
 
 `third_party/occt/occt-provenance.json` is the pin: tag `V8_0_0`, commit
 `d3056ef80c9668f395da40f5fd7be186cae4501f`, the sha256 of the commit's full file listing,
-the toolchain (VS 2022 17.8, MSVC 14.38.33130, x64, Release, shared), and the sha256 of each
-shipped DLL. The configure recipe is `scripts/occt/rook-occt-configure.txt`.
+the toolchain (VS 2022, MSVC 14.44.35207, cl 19.44.35229.0, x64, Release, shared), and the
+sha256 of each shipped DLL. The configure recipe is `scripts/occt/rook-occt-configure.txt`.
 
-This provenance was **reconstructed on 2026-09-26**, not recorded at build time. The
+This provenance was **reconstructed on 2026-12-11**, not recorded at build time. The
 evidence:
-- The DLLs installed by Rook 1.6.0 are byte-identical to `<OCCT>\build-rook\win64\vc14\bin`.
+- The 11 DLLs in `C:\occt-8.0.0\win64\vc14\bin` are byte-identical to `<OCCT>\build-rook\win64\vc14\bin` (built `2026-12-07` with `BUILD_MODULE_DataExchange=OFF`).
 - The checkout's only reflog entry is the clone at the tag commit, its tree is clean, and no
   source file was modified after the clone.
 - The recipe is read from that build directory's `CMakeCache.txt` and
   `CMakeCXXCompiler.cmake`.
 
 **Limitation:** a clean tree and a clone-only reflog cannot exclude edits that were made
-and reverted during the June build. No such edits are known.
+and reverted during the December build. No such edits are known.
 
 ### Source bundle, published with every release
 
