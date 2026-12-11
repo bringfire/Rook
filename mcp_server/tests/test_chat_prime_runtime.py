@@ -14,8 +14,8 @@ from acp import PROTOCOL_VERSION
 from importlib.metadata import version
 
 from rook.agent.chat.acp_storage import RookBinding
-from .test_prime_runtime_artifact import PAYLOAD, metadata, write_payload
-from rook.agent.chat import prime_runtime_artifact as artifact
+from .test_prime_runtime_artifact import PAYLOAD, PAYLOAD_V2, materialize_v2, metadata, write_payload
+from rook.agent.chat import prime_runtime, prime_runtime_artifact as artifact
 from rook.agent.chat.prime_runtime import (
     MAX_ROOT_SKILL_UTF8_BYTES,
     MAX_WINDOWS_COMMAND_LINE_UTF16_UNITS,
@@ -331,14 +331,12 @@ assert callable(goal.get)
     assert child["PYTHONDONTWRITEBYTECODE"] == "1"
     assert not any(k.upper() == "PYTHONPYCACHEPREFIX" for k in child)
 
-    # Control: the same ordinary import without the owned policy writes pyc,
+    # Control: the same ordinary import without the owned policy writes pyc inside root,
     # and the verifier must continue to reject that extra executable file.
     uncontrolled = {k: v for k, v in child.items() if k.upper() != "PYTHONDONTWRITEBYTECODE"}
-    # Contain even standard-library caches within this disposable tree.
-    uncontrolled["PYTHONPYCACHEPREFIX"] = str(root / "control-cache")
     imported = subprocess.run(command, cwd=tmp_path, env=uncontrolled, capture_output=True, text=True, timeout=10, shell=False)
     assert imported.returncode == 0, imported.stderr
-    assert any("/skills/goal/src/goal/" in p.as_posix() for p in (root / "control-cache").rglob("*.pyc"))
+    assert any("/skills/goal/src/goal/__pycache__/" in p.as_posix() for p in root.rglob("*.pyc"))
     with pytest.raises(RuntimeUnavailable, match="manifest file set"):
         load_and_verify_runtime(prime, runtime_id)
 
@@ -678,3 +676,206 @@ def test_adoption_keeps_historical_selection_and_configuration_binding(tmp_path,
     with pytest.raises(RuntimeUnavailable):
         catalog.get(previous_id)
     assert catalog.latest().runtime_id == new_id
+
+
+def test_v2_runtime_contract_argv_and_scrubbed_environment(tmp_path: Path) -> None:
+    install_root = tmp_path / "prime"
+    kernel_env_id = "A" * 64
+    kernel_lock_sha = "B" * 64
+    kernel_root = install_root / "kernel-venvs" / kernel_env_id
+    (kernel_root / "Scripts").mkdir(parents=True)
+    kernel_py = kernel_root / "Scripts/python.exe"
+    kernel_py.write_bytes(b"cpython-3.11.9 fixture")
+    artifact.write_kernel_env_manifest(
+        kernel_root,
+        kernel_env_id=kernel_env_id,
+        kernel_lock_sha256=kernel_lock_sha,
+    )
+
+    incoming, runtime_id = materialize_v2(
+        install_root / ".incoming/v2",
+        files={
+            **PAYLOAD_V2,
+            "skills/rook-full/SKILL.md": b"# Rook Full v2\n",
+        },
+        kernel_env_id=kernel_env_id,
+        kernel_lock_sha256=kernel_lock_sha,
+    )
+    artifact.promote_incoming_runtime(incoming, install_root)
+
+    contract = load_and_verify_runtime(install_root, runtime_id)
+    assert contract.schema_version == 2
+    assert contract.executable_path == install_root / "runtimes" / runtime_id / "prime-agent.exe"
+    assert contract.uv_version is None
+    assert contract.uv_executable_path is None
+    assert contract.kernel_env_id == kernel_env_id
+    assert contract.kernel_lock_sha256 == kernel_lock_sha
+    assert contract.kernel_python_version == "3.11.9"
+    assert contract.kernel_python_path == kernel_py.resolve()
+    assert prime_runtime.supports_configuration(contract)
+
+    # Missing or invalid daemon_socket refuses on v2; v1 without daemon_socket keeps working.
+    session_path = tmp_path / "sessions/s1.jsonl"
+    with pytest.raises(PrimeLaunchError, match="daemon_socket_required"):
+        build_prime_argv(contract, session_path, "openai/gpt-5", "medium", False)
+
+    argv = build_prime_argv(
+        contract,
+        session_path,
+        "openai/gpt-5",
+        "medium",
+        False,
+        daemon_socket=r"\\.\pipe\rook-prime-test",
+    )
+    assert argv[0] == str(contract.executable_path)
+    assert _pair(argv, "--mode") == "acp"
+    assert _pair(argv, "--daemon-socket") == r"\\.\pipe\rook-prime-test"
+    assert "--no-spawn-daemon" in argv
+    assert "--client-owned" in argv
+    assert "--no-approve" not in argv
+    assert "--no-extensions" not in argv
+    assert "--tools" not in argv
+    assert _pair(argv, "--configuration-policy") == "rookchat"
+    assert _pair(argv, "--resume") == str(session_path.resolve())
+
+    data_root = tmp_path / "data"
+    state_dir = data_root / "rookchat/acp/v1/daemons/svc1"
+    cache_dir = state_dir / "cache"
+    ambient = {
+        "PATH": r"C:\Windows\System32",
+        "OPENAI_API_KEY": "sk-ambient",
+        "ANTHROPIC_API_KEY": "sk-ant-ambient",
+        "ANTHROPIC_OAUTH_TOKEN": "oat-ambient",
+        "PRIME_API_KEY": "pk-ambient",
+        "PRIME_TEAM_ID": "team-ambient",
+        "OPENROUTER_API_KEY": "or-ambient",
+        "GROQ_API_KEY": "gq-ambient",
+        "HF_TOKEN": "hf-ambient",
+        "GITHUB_TOKEN": "gh-ambient",
+        "GH_TOKEN": "ghp-ambient",
+        "GEMINI_ACCESS_TOKEN": "gem-ambient",
+        "GCLOUD_PROJECT": "proj-ambient",
+        "AWS_PROFILE": "prof-ambient",
+        "AWS_SECRET_ACCESS_KEY": "aws-ambient",
+        "PYTHONPATH": r"C:\evil",
+        "VIRTUAL_ENV": r"C:\evil-venv",
+        "UV_INDEX": "https://evil.invalid",
+    }
+    env = prime_runtime.build_prime_v2_env(
+        ambient,
+        contract,
+        data_root=data_root,
+        daemon_state_dir=state_dir,
+        daemon_cache_dir=cache_dir,
+        daemon_socket=r"\\.\pipe\rook-prime-test",
+    )
+    for scrubbed in (
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_OAUTH_TOKEN",
+        "PRIME_API_KEY",
+        "PRIME_TEAM_ID",
+        "OPENROUTER_API_KEY",
+        "GROQ_API_KEY",
+        "HF_TOKEN",
+        "GITHUB_TOKEN",
+        "GH_TOKEN",
+        "GEMINI_ACCESS_TOKEN",
+        "GCLOUD_PROJECT",
+        "AWS_PROFILE",
+        "AWS_SECRET_ACCESS_KEY",
+        "PYTHONPATH",
+        "VIRTUAL_ENV",
+        "UV_INDEX",
+    ):
+        assert scrubbed not in env
+    assert env["PRIME_AGENT_CODING_AGENT_DIR"] == str(data_root / "prime-config")
+    assert env["PRIME_AGENT_DAEMON_STATE_DIR"] == str(state_dir)
+    assert env["PRIME_AGENT_CACHE_DIR"] == str(cache_dir)
+    assert env["PRIME_AGENT_AUTH_LOCK_DIR"] == str(data_root / "rookchat/acp/v1/prime-auth-locks")
+    assert env["PRIME_AGENT_SESSION_LEASES_DIR"] == str(data_root / "rookchat/acp/v1/prime-session-leases")
+    assert env["PRIME_AGENT_SESSION_ARTIFACTS_DIR"] == str(data_root / "rookchat/acp/v1/prime-session-artifacts")
+    assert env["PRIME_AGENT_NO_PROJECT_SETTINGS"] == "1"
+    assert env["PRIME_AGENT_EXPLICIT_RESOURCES_ONLY"] == "1"
+    assert env["PRIME_AGENT_CONFIGURATION_POLICY"] == "rookchat"
+    assert env["PRIME_AGENT_ACP_CLIENT_OWNED"] == "1"
+    assert env["PRIME_AGENT_TELEMETRY"] == "0"
+    assert env["DO_NOT_TRACK"] == "1"
+    assert env["PYTHONDONTWRITEBYTECODE"] == "1"
+    assert env["PRIME_AGENT_KERNEL_PYTHON"] == str(kernel_py.resolve())
+    assert env["PRIME_AGENT_DAEMON_SOCKET"] == r"\\.\pipe\rook-prime-test"
+
+    cfg_env = prime_runtime.build_configuration_env(ambient, contract, data_root)
+    assert "PRIME_TEAM_ID" not in cfg_env
+    assert cfg_env["PRIME_AGENT_CODING_AGENT_DIR"] == str(data_root / "prime-config")
+    assert cfg_env["PRIME_AGENT_KERNEL_PYTHON"] == str(kernel_py.resolve())
+
+
+def test_prime_child_environments_scrub_rook_session_nonce_for_v1_and_v2(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from rook.agent.chat import service_main
+
+    prime_v1 = tmp_path / "prime-v1"
+    v1_id, _ = _write_runtime(prime_v1)
+    v1_contract = load_and_verify_runtime(prime_v1, v1_id)
+
+    prime_v2 = tmp_path / "prime-v2"
+    kernel_env_id = "C" * 64
+    kernel_lock_sha = "D" * 64
+    kernel_root = prime_v2 / "kernel-venvs" / kernel_env_id
+    (kernel_root / "Scripts").mkdir(parents=True)
+    (kernel_root / "Scripts/python.exe").write_bytes(b"cpython-3.11.9 fixture")
+    artifact.write_kernel_env_manifest(
+        kernel_root,
+        kernel_env_id=kernel_env_id,
+        kernel_lock_sha256=kernel_lock_sha,
+    )
+    incoming_v2, v2_id = materialize_v2(
+        prime_v2 / ".incoming/v2",
+        kernel_env_id=kernel_env_id,
+        kernel_lock_sha256=kernel_lock_sha,
+    )
+    artifact.promote_incoming_runtime(incoming_v2, prime_v2)
+    v2_contract = load_and_verify_runtime(prime_v2, v2_id)
+
+    data_root = tmp_path / "data"
+    state_dir = data_root / "rookchat/acp/v1/daemons/svc1"
+    cache_dir = state_dir / "cache"
+    ambient = {
+        "PATH": r"C:\Windows\System32",
+        "ROOK_DATA_DIR": str(data_root),
+        "ROOK_SESSION_NONCE": "panel-secret-upper",
+        "rook_session_nonce": "panel-secret-lower",
+        "Rook_Session_Nonce": "panel-secret-mixed",
+    }
+
+    for env in (
+        prime_runtime.build_prime_child_env(ambient, v1_contract),
+        prime_runtime.build_configuration_env(ambient, v1_contract, data_root),
+        prime_runtime.build_prime_v2_env(
+            ambient,
+            v2_contract,
+            data_root=data_root,
+            daemon_state_dir=state_dir,
+            daemon_cache_dir=cache_dir,
+            daemon_socket=r"\\.\pipe\rook-prime-test",
+        ),
+        prime_runtime.build_configuration_env(ambient, v2_contract, data_root),
+    ):
+        assert not any(k.upper() == "ROOK_SESSION_NONCE" for k in env)
+
+    captured: list[dict[str, str]] = []
+
+    async def fake_run_service(_args, _loaded_env, captured_env, owner_handle=None):
+        del owner_handle
+        captured.append(dict(captured_env))
+
+    monkeypatch.setenv("ROOK_SESSION_NONCE", "service-main-secret")
+    monkeypatch.delenv("ROOK_LOG_FILE", raising=False)
+    monkeypatch.setattr(service_main, "_load_env", lambda: None)
+    monkeypatch.setattr(service_main, "_run_service", fake_run_service)
+    monkeypatch.setattr(sys, "argv", ["service_main.py", "--owner", "external"])
+    service_main.main()
+    assert len(captured) == 1
+    assert not any(k.upper() == "ROOK_SESSION_NONCE" for k in captured[0])

@@ -52,6 +52,17 @@ _DAEMON_TOPOLOGY = re.compile(
     r"(?:\b(?:DaemonClient|PrimeDaemonClient|DaemonAgentConnection|daemonTransport|daemon_transport|daemonSocket|"
     r"daemon_socket|PrimeWorkerProcess|workerProcess|worker_process|prime_worker)\b|--daemon-socket)"
 )
+_DAEMON_TOPOLOGY_V2_PYTHON = re.compile(
+    r"\b(?:DaemonClient|PrimeDaemonClient|DaemonAgentConnection|daemonTransport|daemon_transport|"
+    r"PrimeWorkerProcess|workerProcess|worker_process|prime_worker)\b"
+)
+_V2_DAEMON_SOCKET_ALLOWED_PATHS = frozenset(
+    {
+        "mcp_server/src/rook/agent/chat/acp_conversation.py",
+        "mcp_server/src/rook/agent/chat/prime_daemon.py",
+        "mcp_server/src/rook/agent/chat/prime_runtime.py",
+    }
+)
 _PROCESS_START_AUTHORITY = re.compile(
     r"\b(?:processStartUtcTicks|process_start_utc_ticks|processStartTicks|process_start_ticks)\b"
 )
@@ -127,11 +138,14 @@ def scan(root: Path) -> list[Finding]:
             ("obsolete_route", _OBSOLETE_ROUTE, "obsolete RookChat HTTP route remains"),
         ]
         if is_chat_surface:
+            daemon_pattern = (
+                _DAEMON_TOPOLOGY_V2_PYTHON if relative in _V2_DAEMON_SOCKET_ALLOWED_PATHS else _DAEMON_TOPOLOGY
+            )
             checks.extend(
                 (
                     ("legacy_direct_claude", _LEGACY_DIRECT_CLAUDE, "legacy direct-Claude RookChat implementation remains"),
                     ("private_prime_transport", _PRIVATE_PRIME_TRANSPORT, "private Prime transport remains"),
-                    ("daemon_topology", _DAEMON_TOPOLOGY, "daemon or worker topology remains"),
+                    ("daemon_topology", daemon_pattern, "daemon or worker topology remains"),
                     ("process_start_authority", _PROCESS_START_AUTHORITY, "process-start identity authority remains"),
                     ("backend_abstraction", _BACKEND_ABSTRACTION, "RookChat backend abstraction remains"),
                     ("process_surveillance", _PROCESS_SURVEILLANCE, "process surveillance remains"),

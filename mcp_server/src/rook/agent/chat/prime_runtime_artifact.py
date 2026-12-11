@@ -21,6 +21,10 @@ from pathlib import Path, PurePosixPath
 
 UPSTREAM_COMMIT = "c718bf3c30fd8da206ed551837cbb54f7ad15948"
 PRIME_COMMIT = "08c2610b4822af1b37350c8f03f3281a19311b59"
+UPSTREAM_COMMIT_V2 = "821925f705ce9f20ac8a9d5a0ff1ec834d89d01c"
+PRIME_COMMIT_V2 = "6ddc30e21680fe34a53099b0b7fbb13535242c27"
+KERNEL_PYTHON_VERSION = "3.11.9"
+KERNEL_MANIFEST_FILENAME = "prime-kernel-manifest.json"
 UV_SOURCE = "https://github.com/astral-sh/uv/releases/download/0.12.3/uv-x86_64-pc-windows-msvc.zip"
 UV_ARCHIVE_SHA256 = "B23350C79E8AD0192B8124AF13A0F17E8D4E4549524785E1AEF389AE5A06990E"
 MAX_MANIFEST_BYTES = 16 * 1024 * 1024
@@ -33,6 +37,29 @@ FIXED_FIELDS = {
     "schemaVersion": 1, "platform": "windows", "architecture": "amd64",
     "acpProtocolVersion": 1, "pythonAcpSdkVersion": "0.12.1", "executable": "pi.exe",
     "goalSkill": "skills/goal", "rookSkill": "skills/rook-full", "claimKeyVersion": 1,
+}
+FIXED_FIELDS_V2 = {
+    "schemaVersion": 2, "platform": "windows", "architecture": "amd64",
+    "acpProtocolVersion": 1, "pythonAcpSdkVersion": "0.12.1", "executable": "prime-agent.exe",
+    "goalSkill": "skills/goal", "rookSkill": "skills/rook-full", "claimKeyVersion": 1,
+    "kernelPythonVersion": KERNEL_PYTHON_VERSION,
+}
+REQUIRED_FILES_V2 = {
+    "prime-agent.exe",
+    "package.json",
+    "README.md",
+    "LICENSE",
+    "THIRD-PARTY-NOTICES.txt",
+    "models.bundled.json",
+    "mcp-services.bundled.json",
+    "skills/goal/SKILL.md",
+    "skills/goal/pyproject.toml",
+    "skills/rook-full/SKILL.md",
+    "prime-agent-runtime/pyproject.toml",
+    "prime-agent-runtime/src/rlm/__init__.py",
+    "prime-agent-runtime/src/rlm/repl.py",
+    "notices/prime-agent/LICENSE",
+    "notices/prime-agent/THIRD-PARTY-NOTICES.txt",
 }
 UV = {
     "version": "0.12.3", "executable": "tools/uv/uv.exe", "source": UV_SOURCE,
@@ -165,17 +192,44 @@ def _read_canonical(path: Path, limit: int) -> tuple[dict, bytes]:
         raise RuntimeUnavailable("JSON is unreadable or noncanonical") from exc
 
 
-def _validate_manifest(manifest: Mapping, rows: list[dict[str, object]]) -> None:
-    if set(manifest) != set(FIXED_FIELDS) | {"upstreamCommit", "compatibilityPatchCommit", "rookSkillManifestSha256", "uv", "pythonRuntime", "files"}:
-        raise RuntimeUnavailable("runtime manifest keys are invalid")
-    for key, expected in FIXED_FIELDS.items():
-        if type(manifest[key]) is not type(expected) or manifest[key] != expected:
-            raise RuntimeUnavailable(f"runtime field {key} is unsupported")
+def _validate_commits(manifest: Mapping) -> tuple[str, str | None]:
     upstream, patch = manifest["upstreamCommit"], manifest["compatibilityPatchCommit"]
     if type(upstream) is not str or not COMMIT_PATTERN.fullmatch(upstream):
         raise RuntimeUnavailable("runtime upstreamCommit is invalid")
     if patch is not None and (type(patch) is not str or not COMMIT_PATTERN.fullmatch(patch)):
         raise RuntimeUnavailable("runtime compatibilityPatchCommit is invalid")
+    return upstream, patch
+
+
+def _validate_fixed_fields(manifest: Mapping, fixed_fields: Mapping[str, object]) -> None:
+    for key, expected in fixed_fields.items():
+        if type(manifest[key]) is not type(expected) or manifest[key] != expected:
+            raise RuntimeUnavailable(f"runtime field {key} is unsupported")
+
+
+def _validate_canonical_files(listed: object, rows: list[dict[str, object]]) -> None:
+    if type(listed) is not list or not 0 < len(listed) <= MAX_FILE_ROWS:
+        raise RuntimeUnavailable("manifest file list is invalid")
+    previous = ""
+    folded = set()
+    for row in listed:
+        if type(row) is not dict or set(row) != {"path", "bytes", "sha256"}:
+            raise RuntimeUnavailable("manifest entry is invalid")
+        path = safe_relative_path(row["path"])
+        if (path <= previous or path.casefold() in folded or type(row["bytes"]) is not int or row["bytes"] < 0
+                or type(row["sha256"]) is not str or not ID_PATTERN.fullmatch(row["sha256"])):
+            raise RuntimeUnavailable("manifest entry is not canonical")
+        previous = path
+        folded.add(path.casefold())
+    if listed != rows:
+        raise RuntimeUnavailable("manifest file set or bytes differ")
+
+
+def _validate_manifest_v1(manifest: Mapping, rows: list[dict[str, object]]) -> None:
+    if set(manifest) != set(FIXED_FIELDS) | {"upstreamCommit", "compatibilityPatchCommit", "rookSkillManifestSha256", "uv", "pythonRuntime", "files"}:
+        raise RuntimeUnavailable("runtime manifest keys are invalid")
+    _validate_fixed_fields(manifest, FIXED_FIELDS)
+    upstream, patch = _validate_commits(manifest)
     uv = manifest["uv"]
     if type(uv) is not dict or set(uv) != {"version", "executable", "source", "sourceArchiveSha256", "licenses"}:
         raise RuntimeUnavailable("runtime uv keys are invalid")
@@ -195,28 +249,57 @@ def _validate_manifest(manifest: Mapping, rows: list[dict[str, object]]) -> None
         raise RuntimeUnavailable("runtime Python subtree identity differs")
     if manifest["rookSkillManifestSha256"] != subtree_sha256(rows, "skills/rook-full/"):
         raise RuntimeUnavailable("Rook skill manifest identity differs")
-    listed = manifest["files"]
-    if type(listed) is not list or not 0 < len(listed) <= MAX_FILE_ROWS:
-        raise RuntimeUnavailable("manifest file list is invalid")
-    previous = ""
-    folded = set()
-    for row in listed:
-        if type(row) is not dict or set(row) != {"path", "bytes", "sha256"}:
-            raise RuntimeUnavailable("manifest entry is invalid")
-        path = safe_relative_path(row["path"])
-        if (path <= previous or path.casefold() in folded or type(row["bytes"]) is not int or row["bytes"] < 0
-                or type(row["sha256"]) is not str or not ID_PATTERN.fullmatch(row["sha256"])):
-            raise RuntimeUnavailable("manifest entry is not canonical")
-        previous = path
-        folded.add(path.casefold())
-    if listed != rows:
-        raise RuntimeUnavailable("manifest file set or bytes differ")
+    _validate_canonical_files(manifest["files"], rows)
     names = {row["path"] for row in rows}
     required = {"pi.exe", "package.json", "README.md", "CHANGELOG.md", "skills/goal/SKILL.md",
                 "skills/rook-full/SKILL.md", "tools/uv/uv.exe", "tools/uv/LICENSE-APACHE",
                 "tools/uv/LICENSE-MIT", "notices/prime-agent/LICENSE"}
     if not required <= names or any(not any(str(n).startswith(p) for n in names) for p in ("assets/", "docs/", "examples/")):
         raise RuntimeUnavailable("required runtime artifact file is missing")
+
+
+def _validate_manifest_v2(manifest: Mapping, rows: list[dict[str, object]]) -> None:
+    if set(manifest) != set(FIXED_FIELDS_V2) | {
+        "upstreamCommit", "compatibilityPatchCommit", "rookSkillManifestSha256",
+        "pythonRuntime", "kernelEnv", "files",
+    }:
+        raise RuntimeUnavailable("runtime manifest keys are invalid")
+    _validate_fixed_fields(manifest, FIXED_FIELDS_V2)
+    upstream, patch = _validate_commits(manifest)
+    python_runtime = manifest["pythonRuntime"]
+    if type(python_runtime) is not dict or set(python_runtime) != {"root", "sourceCommit", "manifestSha256"}:
+        raise RuntimeUnavailable("runtime pythonRuntime keys are invalid")
+    if python_runtime != {
+        "root": "prime-agent-runtime",
+        "sourceCommit": patch or upstream,
+        "manifestSha256": subtree_sha256(rows, "prime-agent-runtime/"),
+    }:
+        raise RuntimeUnavailable("runtime Python subtree identity differs")
+    kernel_env = manifest["kernelEnv"]
+    if type(kernel_env) is not dict or set(kernel_env) != {"kernelEnvId", "kernelLockSha256", "kernelPythonVersion"}:
+        raise RuntimeUnavailable("runtime kernelEnv keys are invalid")
+    if (type(kernel_env["kernelEnvId"]) is not str or not ID_PATTERN.fullmatch(kernel_env["kernelEnvId"])
+            or type(kernel_env["kernelLockSha256"]) is not str or not ID_PATTERN.fullmatch(kernel_env["kernelLockSha256"])
+            or type(kernel_env["kernelPythonVersion"]) is not str or kernel_env["kernelPythonVersion"] != KERNEL_PYTHON_VERSION):
+        raise RuntimeUnavailable("runtime kernelEnv identity is invalid")
+    if manifest["rookSkillManifestSha256"] != subtree_sha256(rows, "skills/rook-full/"):
+        raise RuntimeUnavailable("Rook skill manifest identity differs")
+    _validate_canonical_files(manifest["files"], rows)
+    names = {row["path"] for row in rows}
+    if not REQUIRED_FILES_V2 <= names:
+        raise RuntimeUnavailable("required runtime artifact file is missing")
+
+
+def _validate_manifest(manifest: Mapping, rows: list[dict[str, object]]) -> None:
+    schema_version = manifest.get("schemaVersion")
+    if type(schema_version) is not int:
+        raise RuntimeUnavailable("runtime field schemaVersion is unsupported")
+    if schema_version == 1:
+        _validate_manifest_v1(manifest, rows)
+    elif schema_version == 2:
+        _validate_manifest_v2(manifest, rows)
+    else:
+        raise RuntimeUnavailable("runtime field schemaVersion is unsupported")
 
 
 def _verified_root_skill(root: Path, rows: Sequence[Mapping[str, object]]) -> str:
@@ -236,6 +319,20 @@ def _verified_root_skill(root: Path, rows: Sequence[Mapping[str, object]]) -> st
         raise RuntimeUnavailable("root Rook skill is unavailable") from exc
 
 
+def _write_manifest_file(root: Path, manifest: Mapping[str, object], rows: list[dict[str, object]]) -> str:
+    _validate_manifest(manifest, rows)
+    _verified_root_skill(root, rows)
+    data = canonical_json_bytes(manifest)
+    if len(data) > MAX_MANIFEST_BYTES:
+        raise RuntimeUnavailable("runtime manifest exceeds byte limit")
+    try:
+        with (root / "runtime-manifest.json").open("xb") as stream:
+            stream.write(data)
+    except OSError as exc:
+        raise RuntimeUnavailable("runtime manifest create-only publication failed") from exc
+    return sha256_bytes(data)
+
+
 def create_runtime_manifest(payload_root: Path, metadata: RuntimeManifestMetadata) -> str:
     root = require_direct_path(payload_root, directory=True)
     rows = payload_rows(root)
@@ -248,17 +345,98 @@ def create_runtime_manifest(payload_root: Path, metadata: RuntimeManifestMetadat
                           "manifestSha256": subtree_sha256(rows, "dist/prime-agent-runtime/")},
         "files": rows,
     }
-    _validate_manifest(manifest, rows)
-    _verified_root_skill(root, rows)
-    data = canonical_json_bytes(manifest)
-    if len(data) > MAX_MANIFEST_BYTES:
-        raise RuntimeUnavailable("runtime manifest exceeds byte limit")
+    return _write_manifest_file(root, manifest, rows)
+
+
+def create_runtime_manifest_v2(
+    payload_root: Path,
+    metadata: RuntimeManifestMetadata,
+    *,
+    kernel_env_id: str,
+    kernel_lock_sha256: str,
+    upstream_commit: str = UPSTREAM_COMMIT_V2,
+    compatibility_patch_commit: str | None = PRIME_COMMIT_V2,
+) -> str:
+    root = require_direct_path(payload_root, directory=True)
+    rows = payload_rows(root)
+    manifest = {
+        **FIXED_FIELDS_V2,
+        "upstreamCommit": upstream_commit,
+        "compatibilityPatchCommit": compatibility_patch_commit,
+        "acpProtocolVersion": metadata.acp_protocol_version,
+        "pythonAcpSdkVersion": metadata.python_acp_sdk_version,
+        "rookSkillManifestSha256": metadata.rook_skill_manifest_sha256,
+        "pythonRuntime": {
+            "root": "prime-agent-runtime",
+            "sourceCommit": compatibility_patch_commit or upstream_commit,
+            "manifestSha256": subtree_sha256(rows, "prime-agent-runtime/"),
+        },
+        "kernelEnv": {
+            "kernelEnvId": kernel_env_id,
+            "kernelLockSha256": kernel_lock_sha256,
+            "kernelPythonVersion": KERNEL_PYTHON_VERSION,
+        },
+        "files": rows,
+    }
+    return _write_manifest_file(root, manifest, rows)
+
+
+def write_kernel_env_manifest(
+    kernel_venv_root: Path,
+    *,
+    kernel_env_id: str,
+    kernel_lock_sha256: str,
+    kernel_python_version: str = KERNEL_PYTHON_VERSION,
+) -> Path:
+    if (type(kernel_env_id) is not str or not ID_PATTERN.fullmatch(kernel_env_id)
+            or type(kernel_lock_sha256) is not str or not ID_PATTERN.fullmatch(kernel_lock_sha256)
+            or type(kernel_python_version) is not str or kernel_python_version != KERNEL_PYTHON_VERSION):
+        raise RuntimeUnavailable("kernel environment manifest fields are invalid")
+    root = require_direct_path(kernel_venv_root, directory=True)
+    pointer = root / KERNEL_MANIFEST_FILENAME
+    if pointer.exists() or pointer.is_symlink():
+        require_direct_path(pointer)
+    data = canonical_json_bytes({
+        "schemaVersion": 1,
+        "kernelEnvId": kernel_env_id,
+        "kernelLockSha256": kernel_lock_sha256,
+        "kernelPythonVersion": kernel_python_version,
+    })
+    temporary = root / f".{KERNEL_MANIFEST_FILENAME}-{uuid.uuid4().hex}.tmp"
     try:
-        with (root / "runtime-manifest.json").open("xb") as stream:
+        with temporary.open("xb") as stream:
             stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, pointer)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return pointer
+
+
+def verify_kernel_env_manifest(
+    kernel_venv_root: Path,
+    expected_kernel_env_id: str,
+    expected_kernel_lock_sha256: str,
+) -> Mapping[str, object]:
+    if (type(expected_kernel_env_id) is not str or not ID_PATTERN.fullmatch(expected_kernel_env_id)
+            or type(expected_kernel_lock_sha256) is not str or not ID_PATTERN.fullmatch(expected_kernel_lock_sha256)):
+        raise RuntimeUnavailable("expected kernel environment identity is invalid")
+    try:
+        root = require_direct_path(kernel_venv_root, directory=True)
+        require_direct_path(root / "Scripts/python.exe")
+        manifest, _ = _read_canonical(root / KERNEL_MANIFEST_FILENAME, 4096)
     except OSError as exc:
-        raise RuntimeUnavailable("runtime manifest create-only publication failed") from exc
-    return sha256_bytes(data)
+        raise RuntimeUnavailable("kernel environment cannot be read") from exc
+    if set(manifest) != {"schemaVersion", "kernelEnvId", "kernelLockSha256", "kernelPythonVersion"}:
+        raise RuntimeUnavailable("kernel environment manifest keys are invalid")
+    if type(manifest["schemaVersion"]) is not int or manifest["schemaVersion"] != 1:
+        raise RuntimeUnavailable("kernel environment schemaVersion is unsupported")
+    if (type(manifest["kernelEnvId"]) is not str or manifest["kernelEnvId"] != expected_kernel_env_id
+            or type(manifest["kernelLockSha256"]) is not str or manifest["kernelLockSha256"] != expected_kernel_lock_sha256
+            or type(manifest["kernelPythonVersion"]) is not str or manifest["kernelPythonVersion"] != KERNEL_PYTHON_VERSION):
+        raise RuntimeUnavailable("kernel environment identity differs")
+    return manifest
 
 
 def verify_runtime_payload(runtime_root: Path, expected_runtime_id: str | None = None) -> VerifiedRuntimePayload:

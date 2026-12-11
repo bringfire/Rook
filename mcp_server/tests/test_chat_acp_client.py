@@ -302,3 +302,59 @@ async def test_task7_settings_filter_does_not_swallow_unrelated_serialization_er
     finally:
         client.clear_prompt(generation)
         projection.close_producer()
+
+
+@pytest.mark.asyncio
+async def test_v2_config_options_snapshot_clearing_and_namespaced_meta():
+    client = RookChatAcpClient()
+    client.begin_session(1)
+
+    initial_options = [
+        {"id": "model", "name": "Model", "type": "select", "category": "model", "currentValue": '["openai","gpt-5"]', "options": []},
+        {"id": "thought_level", "name": "Thought", "type": "select", "category": "thought_level", "currentValue": "high", "options": []},
+    ]
+    client.complete_session("acp-v2", None, config_options=initial_options)
+    assert client.effective_settings == {"provider": "openai", "model": "gpt-5", "reasoning": "high"}
+
+    generation = PromptGeneration(1, "acp-v2", "prompt-v2")
+    projection = _projection(generation)
+    client.activate_prompt(generation, projection, asyncio.Event())
+
+    from types import SimpleNamespace
+    try:
+        # Replacement snapshot without thought_level clears reasoning to None and updates model.
+        await client.session_update(
+            "acp-v2",
+            SimpleNamespace(
+                session_update="config_option_update",
+                config_options=[
+                    {"id": "model", "name": "Model", "type": "select", "category": "model", "currentValue": '["anthropic","claude-sonnet"]', "options": [{"value": "x", "name": "huge"}]},
+                ],
+                field_meta=None,
+            ),
+        )
+        assert client.effective_settings == {"provider": "anthropic", "model": "claude-sonnet", "reasoning": None}
+
+        # Invalid non-2-tuple JSON resets model fields cleanly without crashing.
+        await client.session_update(
+            "acp-v2",
+            SimpleNamespace(
+                session_update="config_option_update",
+                config_options=[{"id": "model", "category": "model", "currentValue": "not-json"}],
+                field_meta=None,
+            ),
+        )
+        assert client.effective_settings == {"provider": None, "model": None, "reasoning": None}
+
+        client.observe_prime_meta({
+            "ai.primeintellect.prime-agent": {
+                "goal": {"status": "achieved", "progress": 1.0},
+                "compaction": {"tokensBefore": 1200},
+            }
+        })
+        assert client.prime_meta.goal == {"status": "achieved", "progress": 1.0}
+        assert client.prime_meta.compaction == {"tokensBefore": 1200}
+        assert client.prime_meta.unknown.records == ()
+    finally:
+        client.clear_prompt(generation)
+        projection.close_producer()

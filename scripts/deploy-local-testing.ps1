@@ -893,6 +893,60 @@ function Sync-ReleasePythonPayload {
     }
 }
 
+function Sync-PrimeKernelPayload {
+    $manifestPath = Join-Path $PrimeRuntimePayload 'runtime-manifest.json'
+    if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+        throw "Prime runtime manifest not found: $manifestPath"
+    }
+    $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $schemaVersion = [int]$manifest.schemaVersion
+    if ($schemaVersion -ne 2) {
+        Write-Host "Skipping Prime kernel wheelhouse sync (selected runtime is schemaVersion $schemaVersion)."
+        return
+    }
+
+    $sourceKernelWheelhouse = Join-Path $RepoRoot 'installer\runtime\prime\staging\v0.10.8-kernel-wheelhouse'
+    $sourceKernelLock = Join-Path $RepoRoot 'installer\python-runtime\requirements-prime-kernel-lock.txt'
+
+    if (-not (Test-Path -LiteralPath $sourceKernelWheelhouse -PathType Container)) {
+        throw "Staged Prime kernel wheelhouse not found: $sourceKernelWheelhouse"
+    }
+    if (-not (Test-Path -LiteralPath $sourceKernelLock -PathType Leaf)) {
+        throw "Required Prime kernel lockfile not found: $sourceKernelLock"
+    }
+
+    $expectedLockSha = ([string]$manifest.kernelEnv.kernelLockSha256).ToUpperInvariant()
+    $actualLockSha = (Get-FileHash -LiteralPath $sourceKernelLock -Algorithm SHA256).Hash.ToUpperInvariant()
+    if ($actualLockSha -ne $expectedLockSha) {
+        throw "Prime kernel lock SHA-256 mismatch against runtime manifest (expected $expectedLockSha, got $actualLockSha)."
+    }
+
+    $wheelHashes = @{}
+    foreach ($wheel in (Get-ChildItem -LiteralPath $sourceKernelWheelhouse -Filter '*.whl' -File)) {
+        $hash = (Get-FileHash -LiteralPath $wheel.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        $wheelHashes[$hash] = $wheel.Name
+    }
+    $lockedCount = 0
+    foreach ($line in (Get-Content -LiteralPath $sourceKernelLock -Encoding UTF8)) {
+        $trimmed = $line.Trim()
+        if (-not $trimmed -or $trimmed.StartsWith('#')) { continue }
+        if ($trimmed -notmatch '--hash=sha256:([0-9a-fA-F]{64})\s*$') {
+            throw "Prime kernel lock row is not SHA-256 pinned: $trimmed"
+        }
+        $rowSha = $Matches[1].ToLowerInvariant()
+        if (-not $wheelHashes.ContainsKey($rowSha)) {
+            throw "Staged Prime kernel wheelhouse is missing locked wheel for '$trimmed'."
+        }
+        $lockedCount++
+    }
+    if ($lockedCount -eq 0) {
+        throw "Prime kernel lockfile contains no locked packages: $sourceKernelLock"
+    }
+
+    Sync-Directory $sourceKernelWheelhouse (Join-Path $InstallRoot 'kernel-wheelhouse')
+    Copy-RequiredFile $sourceKernelLock (Join-Path $InstallRoot 'requirements-prime-kernel-lock.txt')
+}
+
 function Sync-ChirpPayload {
     if (-not (Test-Path (Join-Path $ChirpSourceRoot 'pyproject.toml'))) {
         throw "Chirp sibling repo not found or incomplete: $ChirpSourceRoot"
@@ -2021,6 +2075,7 @@ if ($RuntimeContract.IsDev) {
 } else {
     Write-Step "Sync sealed Python release payload"
     Sync-ReleasePythonPayload
+    Sync-PrimeKernelPayload
     $PrimeIncomingDir = Stage-PrimeRuntimePayload
     Write-Step "Refresh MCP, Chirp, and config installs"
     Invoke-PostInstallConfig

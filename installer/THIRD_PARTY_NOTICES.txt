@@ -45,10 +45,12 @@ FFmpeg 8.1.1
   Notice: %APPDATA%\McNeel\Rhinoceros\8.0\Plug-ins\RookNative\ffmpeg\SOURCE.FFmpeg.txt  [plugins]
 
 Prime agent runtime (RookChat)
-  MIT. Includes uv (MIT or Apache-2.0).
+  MIT. Schema v2 (Rust prime-agent) ships consolidated third-party notices;
+  historical schema v1 payloads also include uv (MIT or Apache-2.0).
   Notice: %LOCALAPPDATA%\Rook\app\prime\runtimes\<runtime-id>\notices\prime-agent\LICENSE  [when installed: Prime runtime payload]
-  Notice: %LOCALAPPDATA%\Rook\app\prime\runtimes\<runtime-id>\tools\uv\LICENSE-MIT  [when installed: Prime runtime payload]
-  Notice: %LOCALAPPDATA%\Rook\app\prime\runtimes\<runtime-id>\tools\uv\LICENSE-APACHE  [when installed: Prime runtime payload]
+  Notice: %LOCALAPPDATA%\Rook\app\prime\runtimes\<runtime-id>\notices\prime-agent\THIRD-PARTY-NOTICES.txt  [when installed: Prime runtime payload v2]
+  Notice: %LOCALAPPDATA%\Rook\app\prime\runtimes\<runtime-id>\tools\uv\LICENSE-MIT  [when installed: Prime runtime payload v1]
+  Notice: %LOCALAPPDATA%\Rook\app\prime\runtimes\<runtime-id>\tools\uv\LICENSE-APACHE  [when installed: Prime runtime payload v1]
 
 Python 3.11.9 and Python packages
   The private CPython runtime is under the PSF License. Each Python package

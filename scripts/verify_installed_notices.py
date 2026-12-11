@@ -45,6 +45,20 @@ def index_notices(index_text: str) -> list[tuple[str, str]]:
     ]
 
 
+def _prime_runtime_schema(runtime_dir: Path) -> int | None:
+    manifest_path = runtime_dir / "runtime-manifest.json"
+    if not manifest_path.is_file():
+        return None
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8", errors="strict"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(manifest, dict):
+        return None
+    schema = manifest.get("schemaVersion")
+    return schema if type(schema) is int and schema in (1, 2) else None
+
+
 def verify(repo_root: Path, appdata: Path, localappdata: Path) -> dict:
     iss_text = (repo_root / "installer" / "RookSetup.iss").read_text(encoding="utf-8-sig")
     index_text = (repo_root / "installer" / "THIRD_PARTY_NOTICES.txt").read_text(encoding="utf-8")
@@ -67,14 +81,30 @@ def verify(repo_root: Path, appdata: Path, localappdata: Path) -> dict:
         record = {"installed": human, "label": label}
         if label.startswith("when installed"):
             mechanism = label.split(":", 1)[1].strip()
-            if mechanism == "Prime runtime payload":
+            if mechanism in {"Prime runtime payload", "Prime runtime payload v1", "Prime runtime payload v2"}:
                 runtimes = on_disk(human.split("<runtime-id>")[0].rstrip("\\"))
                 suffix = human.split("<runtime-id>\\", 1)[1]
-                present = sorted(runtimes.glob("*")) if runtimes.is_dir() else []
-                found = [str(d.joinpath(*PureWindowsPath(suffix).parts)) for d in present
-                         if d.joinpath(*PureWindowsPath(suffix).parts).is_file()]
-                record.update(payload_present=bool(present), found=found,
-                              status="ok" if found or not present else "missing")
+                suffix_parts = PureWindowsPath(suffix).parts
+                present = sorted(d for d in runtimes.iterdir() if d.is_dir()) if runtimes.is_dir() else []
+                schemas = {d: _prime_runtime_schema(d) for d in present}
+                invalid_manifests = [str(d) for d, schema in schemas.items() if schema is None]
+                target_schema = {"Prime runtime payload v1": 1, "Prime runtime payload v2": 2}.get(mechanism)
+                matching = [d for d in present if target_schema is None or schemas[d] == target_schema]
+                found = [str(d.joinpath(*suffix_parts)) for d in matching if d.joinpath(*suffix_parts).is_file()]
+                missing = [str(d.joinpath(*suffix_parts)) for d in matching if not d.joinpath(*suffix_parts).is_file()]
+                if invalid_manifests and mechanism == "Prime runtime payload":
+                    status = "invalid-manifest"
+                elif missing:
+                    status = "missing"
+                else:
+                    status = "ok"
+                record.update(
+                    payload_present=bool(matching),
+                    found=found,
+                    missing=missing,
+                    invalid_manifests=invalid_manifests if mechanism == "Prime runtime payload" else [],
+                    status=status,
+                )
             elif mechanism == "private Python runtime":
                 # Keyed on the runtime itself: the manifest's folder ({app}) exists even
                 # on a plugins-only install, which has no Python runtime at all.

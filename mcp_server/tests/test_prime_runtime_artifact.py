@@ -369,3 +369,132 @@ def test_complete_manifest_matches_hand_frozen_oracle(tmp_path, monkeypatch):
     assert (root / "runtime-manifest.json").read_bytes() == expected
     assert result == expected_id
     assert artifact.verify_runtime_payload(root, expected_id).runtime_id == expected_id
+
+
+PAYLOAD_V2 = {
+    "prime-agent.exe": b"fixture v2 executable, never launched",
+    "package.json": b'{"name":"prime-agent"}\n',
+    "README.md": b"readme\n",
+    "LICENSE": b"MIT\n",
+    "THIRD-PARTY-NOTICES.txt": b"notices\n",
+    "models.bundled.json": b'{"providers":{}}\n',
+    "mcp-services.bundled.json": b'{"services":{}}\n',
+    "skills/goal/SKILL.md": b"# Goal\n",
+    "skills/goal/pyproject.toml": b"[project]\nname='goal'\n",
+    "skills/rook-full/SKILL.md": b"# Rook Full\n",
+    "skills/rook-full/references/gh.md": b"# GH\n",
+    "prime-agent-runtime/pyproject.toml": b"[project]\nname='prime-agent-runtime'\n",
+    "prime-agent-runtime/src/rlm/__init__.py": b"# rlm init\n",
+    "prime-agent-runtime/src/rlm/repl.py": b"# rlm repl\n",
+    "notices/prime-agent/LICENSE": b"fixture Prime notice\n",
+    "notices/prime-agent/THIRD-PARTY-NOTICES.txt": b"fixture Prime 3p notices\n",
+}
+
+
+def materialize_v2(
+    root: Path,
+    files: dict[str, bytes] | None = None,
+    *,
+    kernel_env_id: str | None = None,
+    kernel_lock_sha256: str | None = None,
+) -> tuple[Path, str]:
+    chosen = PAYLOAD_V2 if files is None else files
+    write_payload(root, chosen)
+    k_id = kernel_env_id or ("B" * 64)
+    k_lock = kernel_lock_sha256 or ("C" * 64)
+    runtime_id = artifact.create_runtime_manifest_v2(
+        root,
+        metadata(chosen),
+        kernel_env_id=k_id,
+        kernel_lock_sha256=k_lock,
+    )
+    return root, runtime_id
+
+
+def test_v2_manifest_roundtrip_and_dual_schema_coexistence(tmp_path):
+    prime = tmp_path / "prime"
+    incoming_v1, id_v1 = materialize(prime / ".incoming" / "v1")
+    incoming_v2, id_v2 = materialize_v2(prime / ".incoming" / "v2")
+
+    assert artifact.promote_incoming_runtime(incoming_v1, prime) == id_v1
+    assert artifact.verify_runtime_payload(prime / "runtimes" / id_v1, id_v1).manifest["schemaVersion"] == 1
+
+    assert artifact.promote_incoming_runtime(incoming_v2, prime) == id_v2
+    verified_v2 = artifact.verify_runtime_payload(prime / "runtimes" / id_v2, id_v2)
+    assert verified_v2.manifest["schemaVersion"] == 2
+    assert verified_v2.manifest["executable"] == "prime-agent.exe"
+    assert verified_v2.manifest["kernelPythonVersion"] == "3.11.9"
+    assert verified_v2.manifest["kernelEnv"] == {
+        "kernelEnvId": "B" * 64,
+        "kernelLockSha256": "C" * 64,
+        "kernelPythonVersion": "3.11.9",
+    }
+    assert verified_v2.manifest["pythonRuntime"] == {
+        "root": "prime-agent-runtime",
+        "sourceCommit": artifact.PRIME_COMMIT_V2,
+        "manifestSha256": subtree_id(PAYLOAD_V2, "prime-agent-runtime/"),
+    }
+    assert artifact.read_current_runtime_id(prime) == id_v2
+    assert artifact.verify_runtime_payload(prime / "runtimes" / id_v1, id_v1).runtime_id == id_v1
+
+
+@pytest.mark.parametrize(
+    "missing_rel",
+    ["models.bundled.json", "prime-agent-runtime/src/rlm/repl.py", "skills/goal/pyproject.toml"],
+)
+def test_v2_manifest_rejects_missing_required_file(tmp_path, missing_rel):
+    files = {k: v for k, v in PAYLOAD_V2.items() if k != missing_rel}
+    root = write_payload(tmp_path / "missing", files)
+    with pytest.raises(artifact.RuntimeUnavailable, match="required runtime artifact file is missing"):
+        artifact.create_runtime_manifest_v2(
+            root, metadata(files), kernel_env_id="B" * 64, kernel_lock_sha256="C" * 64,
+        )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda m: m.update(schemaVersion=3),
+        lambda m: m.update(executable="pi.exe"),
+        lambda m: m["kernelEnv"].update(kernelEnvId="bad"),
+        lambda m: m["kernelEnv"].update(kernelPythonVersion="3.12.0"),
+        lambda m: m["kernelEnv"].update(extra=True),
+        lambda m: m["pythonRuntime"].update(manifestSha256="0" * 64),
+        lambda m: m.update(uv={"version": "0.12.3"}),
+    ],
+)
+def test_v2_schema_or_identity_mutation_refuses(tmp_path, change):
+    root, _ = materialize_v2(tmp_path / "v2-bad")
+    bad_id = rewrite(root, change)
+    with pytest.raises(artifact.RuntimeUnavailable):
+        artifact.verify_runtime_payload(root, bad_id)
+
+
+def test_kernel_env_manifest_write_and_verify(tmp_path):
+    venv = tmp_path / "kernel-venv"
+    (venv / "Scripts").mkdir(parents=True)
+    (venv / "Scripts" / "python.exe").write_bytes(b"python311-fixture")
+    k_id = "D" * 64
+    k_lock = "E" * 64
+
+    manifest_path = artifact.write_kernel_env_manifest(
+        venv, kernel_env_id=k_id, kernel_lock_sha256=k_lock,
+    )
+    assert manifest_path.name == artifact.KERNEL_MANIFEST_FILENAME
+    verified = artifact.verify_kernel_env_manifest(venv, k_id, k_lock)
+    assert verified == {
+        "schemaVersion": 1,
+        "kernelEnvId": k_id,
+        "kernelLockSha256": k_lock,
+        "kernelPythonVersion": "3.11.9",
+    }
+
+    with pytest.raises(artifact.RuntimeUnavailable):
+        artifact.verify_kernel_env_manifest(venv, "F" * 64, k_lock)
+
+    with pytest.raises(artifact.RuntimeUnavailable):
+        artifact.verify_kernel_env_manifest(venv, k_id, "F" * 64)
+
+    (venv / "Scripts" / "python.exe").unlink()
+    with pytest.raises(artifact.RuntimeUnavailable):
+        artifact.verify_kernel_env_manifest(venv, k_id, k_lock)

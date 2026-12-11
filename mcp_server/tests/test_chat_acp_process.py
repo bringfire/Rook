@@ -506,3 +506,215 @@ def test_service_captures_prime_environment_before_loading_dotenv(monkeypatch):
     prime_environment = observed["prime_base_environment"]
     assert prime_environment["PRE_DOTENV"] == "original"
     assert "DOTENV_ONLY" not in prime_environment
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case,meta,pid_state,bridge_returncode,expected_confirmed",
+    [
+        (
+            "gone_confirmed",
+            {"ai.primeintellect.prime-agent": {"ownedWorkerExit": {"processState": "gone", "workerPid": 4242, "workerProcessStartId": "win:1"}}},
+            "gone",
+            0,
+            True,
+        ),
+        (
+            "daemon_reported_live",
+            {"ai.primeintellect.prime-agent": {"ownedWorkerExit": {"processState": "live", "workerPid": 4242, "workerProcessStartId": "win:1"}}},
+            "gone",
+            0,
+            False,
+        ),
+        (
+            "daemon_reported_unknown",
+            {"ai.primeintellect.prime-agent": {"ownedWorkerExit": {"processState": "unknown", "workerPid": 4242}}},
+            "gone",
+            0,
+            False,
+        ),
+        (
+            "missing_worker_meta",
+            {},
+            "gone",
+            0,
+            False,
+        ),
+        (
+            "os_pid_still_live",
+            {"ai.primeintellect.prime-agent": {"ownedWorkerExit": {"processState": "gone", "workerPid": 4242, "workerProcessStartId": "win:1"}}},
+            "live",
+            0,
+            False,
+        ),
+        (
+            "nonzero_bridge_exit",
+            {"ai.primeintellect.prime-agent": {"ownedWorkerExit": {"processState": "gone", "workerPid": 4242, "workerProcessStartId": "win:1"}}},
+            "gone",
+            1,
+            False,
+        ),
+    ],
+)
+async def test_v2_worker_exit_confirmation_gates_claim_release(
+    tmp_path: Path, monkeypatch, case: str, meta: dict, pid_state: str, bridge_returncode: int, expected_confirmed: bool
+) -> None:
+    del case
+    monkeypatch.setattr("rook.agent.chat.acp_process.wait_process_pid_gone", lambda *_a, **_k: pid_state)
+    claim = OpenClaim.acquire(tmp_path / "claims", str(tmp_path / "session.jsonl"))
+
+    class V2Connection:
+        async def close_session(self, _session_id):
+            return SimpleNamespace(field_meta=meta)
+
+    class V2Context:
+        async def __aexit__(self, *_args):
+            return None
+
+    class ExitedBridge:
+        returncode = bridge_returncode
+        stderr = None
+
+        async def wait(self):
+            return bridge_returncode
+
+    proc = OwnedAcpProcess(
+        PrimeLaunch(argv=(sys.executable,), environment={}, cwd=tmp_path, schema_version=2, daemon_generation_id=7),
+        claim,
+        1,
+        RookChatAcpClient(),
+        V2Context(),
+        V2Connection(),
+        ExitedBridge(),
+    )
+    proc.session_id = "acp-v2-session"
+
+    result = await proc.retire(send_close=True, release_claim=True)
+    assert result.child_exit_observed is True
+    assert result.worker_exit_confirmed is expected_confirmed
+    assert result.clean is expected_confirmed
+    assert claim.path.exists() is (not expected_confirmed)
+    if claim.path.exists():
+        claim.release_after_observed_exit()
+
+
+@pytest.mark.asyncio
+async def test_v2_failed_handshake_retains_claim_and_unconfirmed_worker_exit(tmp_path: Path) -> None:
+    claim = OpenClaim.acquire(tmp_path / "claims", str(tmp_path / "session.jsonl"))
+
+    class V2Connection:
+        async def close_session(self, _session_id):
+            raise AssertionError("close_session must not be called when session_id is None")
+
+    class V2Context:
+        async def __aexit__(self, *_args):
+            return None
+
+    class ExitedBridge:
+        returncode = 0
+        stderr = None
+
+        async def wait(self):
+            return 0
+
+    proc = OwnedAcpProcess(
+        PrimeLaunch(argv=(sys.executable,), environment={}, cwd=tmp_path, schema_version=2, daemon_generation_id=7),
+        claim,
+        1,
+        RookChatAcpClient(),
+        V2Context(),
+        V2Connection(),
+        ExitedBridge(),
+    )
+    assert proc.session_id is None
+
+    result = await proc.retire(send_close=False, release_claim=True)
+    assert result.child_exit_observed is True
+    assert result.worker_exit_confirmed is False
+    assert result.clean is False
+    assert claim.path.exists() is True
+    claim.release_after_observed_exit()
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(os.name != "nt", reason="Win32 Job bridge cleanup test")
+async def test_spawn_job_scoped_acp_process_cleans_up_bridge_if_connect_fails(tmp_path: Path, monkeypatch) -> None:
+    from rook.agent.chat import acp_process
+    from rook.agent.chat.win32_job_launcher import spawn_job_scoped_process_async, wait_process_pid_gone
+
+    spawned: list = []
+
+    async def capture_spawn(*args, **kwargs):
+        proc = await spawn_job_scoped_process_async(*args, **kwargs)
+        spawned.append(proc)
+        return proc
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("connect_to_agent failed")
+
+    monkeypatch.setattr(acp_process, "spawn_job_scoped_process_async", capture_spawn)
+    monkeypatch.setattr(acp_process, "connect_to_agent", boom)
+
+    with pytest.raises(RuntimeError, match="connect_to_agent failed"):
+        async with acp_process.spawn_job_scoped_acp_process(
+            object(),
+            sys.executable,
+            "-c",
+            "import time; time.sleep(30)",
+            cwd=tmp_path,
+            env=os.environ,
+        ):
+            pass
+
+    assert len(spawned) == 1
+    assert wait_process_pid_gone(spawned[0].pid, 5.0, spawned[0].process_start_id) == "gone"
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(os.name != "nt", reason="Win32 Job bridge cancellation test")
+async def test_spawn_job_scoped_acp_process_closes_job_if_cancelled_during_failed_connect_cleanup(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from rook.agent.chat import acp_process
+    from rook.agent.chat.win32_job_launcher import spawn_job_scoped_process_async, wait_process_pid_gone
+
+    spawned: list = []
+    wait_entered = asyncio.Event()
+
+    async def capture_spawn(*args, **kwargs):
+        proc = await spawn_job_scoped_process_async(*args, **kwargs)
+        orig_wait = proc.wait
+
+        async def slow_wait():
+            wait_entered.set()
+            return await orig_wait()
+
+        proc.wait = slow_wait  # type: ignore[method-assign]
+        spawned.append(proc)
+        return proc
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("connect_to_agent failed")
+
+    monkeypatch.setattr(acp_process, "spawn_job_scoped_process_async", capture_spawn)
+    monkeypatch.setattr(acp_process, "connect_to_agent", boom)
+
+    async def enter_and_exit() -> None:
+        async with acp_process.spawn_job_scoped_acp_process(
+            object(),
+            sys.executable,
+            "-c",
+            "import time; time.sleep(30)",
+            cwd=tmp_path,
+            env=os.environ,
+        ):
+            pass
+
+    task = asyncio.create_task(enter_and_exit())
+    await asyncio.wait_for(wait_entered.wait(), timeout=5.0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, timeout=2.0)
+
+    assert len(spawned) == 1
+    assert wait_process_pid_gone(spawned[0].pid, 5.0, spawned[0].process_start_id) == "gone"

@@ -452,3 +452,25 @@ def test_cache_bounds_existing_files_before_reading_retained_payloads(tmp_path: 
     assert history.available
     assert [turn["sequence"] for turn in history.turns] == [3]
     assert [path.name for path in root.glob("*.json")] == ["00000003.json"]
+
+
+def test_config_option_update_projects_minimal_payload_without_catalog_dump() -> None:
+    from acp.schema import ConfigOptionUpdate
+    from rook.agent.chat.acp_presentation import _project_event
+
+    update = ConfigOptionUpdate.model_validate({
+        "sessionUpdate": "config_option_update",
+        "configOptions": [
+            {
+                "id": "model",
+                "name": "Model",
+                "type": "select",
+                "category": "model",
+                "currentValue": '["openai","gpt-5"]',
+                "options": [{"value": '["openai","gpt-5"]', "name": "GPT-5"}] * 20,
+            }
+        ],
+    })
+    projected = _project_event(0, update)
+    assert projected.kind == "config_option_update"
+    assert projected.payload == {"sessionUpdate": "config_option_update"}

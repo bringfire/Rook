@@ -1235,3 +1235,409 @@ async def test_shutdown_attempts_every_retirement_when_one_fails(tmp_path: Path)
     assert results[0] == CloseResult("unclean", False)
     assert results[1] == CloseResult("clean", True)
     assert factory.processes[1].retire_finished.is_set()
+
+
+@pytest.mark.asyncio
+async def test_v2_live_delete_refuses_without_worker_exit_confirmation(tmp_path: Path):
+    manager, store, _catalog, factory, paths = _manager(tmp_path)
+    saved = tmp_path / "saved"
+    saved.mkdir()
+    view = await manager.create(CreateConversationRequest(_binding(), str(saved), None, None))
+    first = await manager.start_prompt(view.conversation_id, PromptInput("first", ()), NullSink())
+    await first.result_task
+
+    fake_proc = factory.processes[0]
+
+    async def unconfirmed_retire(*, send_close=True, release_claim=True):
+        del send_close, release_claim
+        return RetirementResult(
+            clean=False,
+            child_exit_observed=True,
+            stderr_total_bytes=0,
+            stderr_truncated=False,
+            stderr_failure_code=None,
+            worker_exit_confirmed=False,
+        )
+
+    fake_proc.retire = unconfirmed_retire
+    with pytest.raises(SessionRecoveryRequired):
+        await manager.delete(view.conversation_id)
+
+    # Record, session file, presentation, and claim all survive for recovery.
+    assert store.get(view.conversation_id) is not None
+    assert Path(store.get(view.conversation_id).session_path).exists()
+    assert paths.presentation_path(view.conversation_id).exists()
+    assert list(paths.claims_root.glob("*"))
+
+
+@pytest.mark.asyncio
+async def test_daemon_exit_callback_retires_matching_generation_and_shutdown_orders_daemon(tmp_path: Path):
+    from types import SimpleNamespace
+    from rook.agent.chat.acp_process import PrimeLaunch
+
+    daemon_events: list[str] = []
+
+    class FakeDaemonManager:
+        def __init__(self):
+            self._cb = None
+
+        def register_exit_callback(self, cb):
+            self._cb = cb
+
+        async def shutdown(self):
+            daemon_events.append("daemon_shutdown")
+
+    daemon_mgr = FakeDaemonManager()
+    factory = FakeProcessFactory()
+    paths = _paths(tmp_path)
+    manager = AcpConversationManager(
+        AssociationStore(paths),
+        FakeRuntimeCatalog(_contract(tmp_path)),
+        factory,
+        PresentationCache(paths.presentation_root),
+        target_available=lambda _binding: True,
+        daemon_manager=daemon_mgr,
+    )
+    saved1 = tmp_path / "saved1"
+    saved2 = tmp_path / "saved2"
+    saved1.mkdir()
+    saved2.mkdir()
+    await manager.create(CreateConversationRequest(_binding(), str(saved1), None, None))
+    await manager.create(CreateConversationRequest(_binding(), str(saved2), None, None))
+    factory.processes[0].launch = PrimeLaunch(argv=(), environment={}, cwd=saved1, schema_version=2, daemon_generation_id=10)
+    factory.processes[1].launch = PrimeLaunch(argv=(), environment={}, cwd=saved2, schema_version=2, daemon_generation_id=99)
+
+    await daemon_mgr._cb(SimpleNamespace(generation_id=10))
+    assert factory.processes[0].retire_send_close == [False]
+    assert factory.processes[1].retire_send_close == []
+
+    # Claim on crashed daemon generation stays intact for recovery, while shutdown closes daemon last.
+    await manager.shutdown()
+    assert factory.processes[1].retire_finished.is_set()
+    assert daemon_events == ["daemon_shutdown"]
+
+
+@pytest.mark.asyncio
+async def test_v2_close_unconfirmed_worker_exit_raises_recovery_required_and_http_409(tmp_path: Path):
+    from aiohttp.test_utils import TestClient, TestServer
+    from rook.agent.chat import server
+    from rook.agent.chat.acp_process import PrimeLaunch
+
+    factory = FakeProcessFactory()
+    paths = _paths(tmp_path)
+    store = AssociationStore(paths)
+    manager = AcpConversationManager(
+        store,
+        FakeRuntimeCatalog(_contract(tmp_path)),
+        factory,
+        PresentationCache(paths.presentation_root),
+        target_available=lambda _binding: True,
+    )
+    saved = tmp_path / "saved-v2-close"
+    saved.mkdir()
+    view = await manager.create(CreateConversationRequest(_binding(), str(saved), None, None))
+    prompt = await manager.start_prompt(view.conversation_id, PromptInput("first", ()), NullSink())
+    await prompt.result_task
+
+    fake_proc = factory.processes[0]
+    fake_proc.launch = PrimeLaunch(argv=(), environment={}, cwd=saved, schema_version=2, daemon_generation_id=1)
+
+    async def unconfirmed_retire(*, send_close=True, release_claim=True):
+        del send_close, release_claim
+        return RetirementResult(
+            clean=False,
+            child_exit_observed=True,
+            stderr_total_bytes=0,
+            stderr_truncated=False,
+            stderr_failure_code=None,
+            worker_exit_confirmed=False,
+        )
+
+    fake_proc.retire = unconfirmed_retire
+    client = TestClient(TestServer(server.create_chat_app(manager, expected_nonce="v2-close-nonce")))
+    await client.start_server()
+    try:
+        response = await client.post(
+            f"/agent/chat/conversations/{view.conversation_id}/close",
+            json={},
+            headers={"X-Rook-Session": "v2-close-nonce"},
+        )
+        assert response.status == 409
+        payload = await response.json()
+        assert payload["error"]["code"] == "session_recovery_required"
+        assert list(paths.claims_root.glob("*"))
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_drains_detached_close_before_daemon_shutdown(tmp_path: Path):
+    from rook.agent.chat.acp_process import PrimeLaunch
+
+    events: list[str] = []
+
+    class FakeDaemonManager:
+        def register_exit_callback(self, _cb):
+            return None
+
+        async def shutdown(self):
+            events.append("daemon_shutdown")
+
+    factory = FakeProcessFactory()
+    paths = _paths(tmp_path)
+    manager = AcpConversationManager(
+        AssociationStore(paths),
+        FakeRuntimeCatalog(_contract(tmp_path)),
+        factory,
+        PresentationCache(paths.presentation_root),
+        target_available=lambda _binding: True,
+        daemon_manager=FakeDaemonManager(),
+    )
+    saved = tmp_path / "saved-drain"
+    saved.mkdir()
+    view = await manager.create(CreateConversationRequest(_binding(), str(saved), None, None))
+    fake_proc = factory.processes[0]
+    fake_proc.launch = PrimeLaunch(argv=(), environment={}, cwd=saved, schema_version=2, daemon_generation_id=1)
+
+    entered_retire = asyncio.Event()
+    release_retire = asyncio.Event()
+
+    async def slow_retire(*, send_close=True, release_claim=True):
+        del send_close, release_claim
+        entered_retire.set()
+        await release_retire.wait()
+        events.append("retire_done")
+        return RetirementResult(True, True, 0, False, None, worker_exit_confirmed=True)
+
+    fake_proc.retire = slow_retire
+    close_task = asyncio.create_task(manager.close(view.conversation_id))
+    await asyncio.wait_for(entered_retire.wait(), timeout=2.0)
+
+    shutdown_task = asyncio.create_task(manager.shutdown())
+    await asyncio.sleep(0.05)
+    assert events == []
+    assert not shutdown_task.done()
+
+    release_retire.set()
+    await asyncio.gather(close_task, shutdown_task)
+    assert events == ["retire_done", "daemon_shutdown"]
+
+
+@pytest.mark.asyncio
+async def test_shutdown_waits_for_close_during_transport_watch_teardown(tmp_path: Path):
+    from rook.agent.chat.acp_process import PrimeLaunch
+
+    events: list[str] = []
+
+    class FakeDaemonManager:
+        def register_exit_callback(self, _cb):
+            return None
+
+        async def shutdown(self):
+            events.append("daemon_shutdown")
+
+    factory = FakeProcessFactory()
+    paths = _paths(tmp_path)
+    manager = AcpConversationManager(
+        AssociationStore(paths),
+        FakeRuntimeCatalog(_contract(tmp_path)),
+        factory,
+        PresentationCache(paths.presentation_root),
+        target_available=lambda _binding: True,
+        daemon_manager=FakeDaemonManager(),
+    )
+    saved = tmp_path / "saved-watch-race"
+    saved.mkdir()
+    view = await manager.create(CreateConversationRequest(_binding(), str(saved), None, None))
+    fake_proc = factory.processes[0]
+    fake_proc.launch = PrimeLaunch(argv=(), environment={}, cwd=saved, schema_version=2, daemon_generation_id=1)
+
+    entered_watch_stop = asyncio.Event()
+    release_watch_stop = asyncio.Event()
+    orig_stop = manager._stop_transport_watch
+
+    async def slow_stop_watch(resident):
+        entered_watch_stop.set()
+        await release_watch_stop.wait()
+        await orig_stop(resident)
+
+    async def fast_retire(*, send_close=True, release_claim=True):
+        del send_close, release_claim
+        events.append("retire_done")
+        return RetirementResult(True, True, 0, False, None, worker_exit_confirmed=True)
+
+    manager._stop_transport_watch = slow_stop_watch  # type: ignore[method-assign]
+    fake_proc.retire = fast_retire
+
+    close_task = asyncio.create_task(manager.close(view.conversation_id))
+    await asyncio.wait_for(entered_watch_stop.wait(), timeout=2.0)
+
+    shutdown_task = asyncio.create_task(manager.shutdown())
+    await asyncio.sleep(0.05)
+    assert events == []
+    assert not shutdown_task.done()
+
+    release_watch_stop.set()
+    await asyncio.gather(close_task, shutdown_task)
+    assert events == ["retire_done", "daemon_shutdown"]
+
+
+@pytest.mark.asyncio
+async def test_daemon_exit_during_create_prevents_publishing_dead_generation(tmp_path: Path):
+    from types import SimpleNamespace
+    from rook.agent.chat.acp_process import PrimeLaunch
+    from rook.agent.chat.prime_runtime import RuntimeUnavailable
+
+    class FakeDaemonManager:
+        def __init__(self):
+            self._cb = None
+            self.dead = False
+
+        def register_exit_callback(self, cb):
+            self._cb = cb
+
+        def is_generation_id_live(self, _runtime_id, generation_id):
+            return not self.dead and generation_id == 10
+
+        async def shutdown(self):
+            return None
+
+    daemon_mgr = FakeDaemonManager()
+    factory = FakeProcessFactory()
+    paths = _paths(tmp_path)
+    manager = AcpConversationManager(
+        AssociationStore(paths),
+        FakeRuntimeCatalog(_contract(tmp_path)),
+        factory,
+        PresentationCache(paths.presentation_root),
+        target_available=lambda _binding: True,
+        daemon_manager=daemon_mgr,
+    )
+    saved = tmp_path / "saved-dead-gen"
+    saved.mkdir()
+
+    orig_insert = manager._insert_resident
+
+    async def insert_after_daemon_crash(resident):
+        resident.process.launch = PrimeLaunch(
+            argv=(),
+            environment={},
+            cwd=saved,
+            schema_version=2,
+            daemon_generation_id=10,
+        )
+        daemon_mgr.dead = True
+        await daemon_mgr._cb(SimpleNamespace(generation_id=10))
+        return await orig_insert(resident)
+
+    manager._insert_resident = insert_after_daemon_crash  # type: ignore[method-assign]
+    with pytest.raises(RuntimeUnavailable, match="exited before publication"):
+        await manager.create(CreateConversationRequest(_binding(), str(saved), None, None))
+
+    assert manager._resident == {}
+    assert factory.processes[0].retire_send_close == [False]
+
+
+@pytest.mark.asyncio
+async def test_shutdown_waits_for_inflight_create_and_reopen_before_daemon_shutdown(tmp_path: Path):
+    import typing
+    from rook.agent.chat.prime_runtime import RuntimeUnavailable
+
+    hints = typing.get_type_hints(AcpConversationManager._track_inflight)
+    assert "return" in hints
+
+    events: list[str] = []
+
+    class FakeDaemonManager:
+        def register_exit_callback(self, _cb):
+            return None
+
+        async def shutdown(self):
+            events.append("daemon_shutdown")
+
+    factory = FakeProcessFactory(block_new_session=True)
+    paths = _paths(tmp_path)
+    store = AssociationStore(paths)
+    saved = tmp_path / "saved-launch-race"
+    saved.mkdir()
+
+    # First exercise in-flight create() vs shutdown().
+    manager = AcpConversationManager(
+        store,
+        FakeRuntimeCatalog(_contract(tmp_path)),
+        factory,
+        PresentationCache(paths.presentation_root),
+        target_available=lambda _binding: True,
+        daemon_manager=FakeDaemonManager(),
+    )
+    create_task = asyncio.create_task(manager.create(CreateConversationRequest(_binding(), str(saved), None, None)))
+    await asyncio.wait_for(factory.process_created.wait(), timeout=2.0)
+    proc1 = factory.processes[0]
+    orig_retire1 = proc1.retire
+
+    async def tracked_retire1(*, send_close=True, release_claim=True):
+        result = await orig_retire1(send_close=send_close, release_claim=release_claim)
+        events.append(f"retire_{send_close}")
+        return result
+
+    proc1.retire = tracked_retire1  # type: ignore[method-assign]
+    await asyncio.wait_for(proc1.new_session_started.wait(), timeout=2.0)
+
+    shutdown_task = asyncio.create_task(manager.shutdown())
+    await asyncio.sleep(0.05)
+    assert events == []
+    assert not shutdown_task.done()
+
+    proc1.release_new_session.set()
+    with pytest.raises(RuntimeUnavailable):
+        await create_task
+    await asyncio.wait_for(shutdown_task, timeout=2.0)
+    assert events == ["retire_True", "daemon_shutdown"]
+
+    # Now create & close a durable conversation cleanly, then exercise in-flight reopen() vs shutdown().
+    reopen_manager = AcpConversationManager(
+        store,
+        FakeRuntimeCatalog(_contract(tmp_path)),
+        FakeProcessFactory(),
+        PresentationCache(paths.presentation_root),
+        target_available=lambda _binding: True,
+        daemon_manager=FakeDaemonManager(),
+    )
+    view = await reopen_manager.create(CreateConversationRequest(_binding(), str(saved), None, None))
+    prompt = await reopen_manager.start_prompt(view.conversation_id, PromptInput("hi", ()), NullSink())
+    await prompt.result_task
+    await reopen_manager.close(view.conversation_id)
+
+    events.clear()
+    reopen_factory = FakeProcessFactory(block_new_session=True)
+    reopen_mgr2 = AcpConversationManager(
+        store,
+        FakeRuntimeCatalog(_contract(tmp_path)),
+        reopen_factory,
+        PresentationCache(paths.presentation_root),
+        target_available=lambda _binding: True,
+        daemon_manager=FakeDaemonManager(),
+    )
+    reopen_task = asyncio.create_task(reopen_mgr2.reopen(view.conversation_id))
+    await asyncio.wait_for(reopen_factory.process_created.wait(), timeout=2.0)
+    proc2 = reopen_factory.processes[0]
+    orig_retire2 = proc2.retire
+
+    async def tracked_retire2(*, send_close=True, release_claim=True):
+        result = await orig_retire2(send_close=send_close, release_claim=release_claim)
+        events.append(f"retire_{send_close}")
+        return result
+
+    proc2.retire = tracked_retire2  # type: ignore[method-assign]
+    await asyncio.wait_for(proc2.new_session_started.wait(), timeout=2.0)
+
+    shutdown_task2 = asyncio.create_task(reopen_mgr2.shutdown())
+    await asyncio.sleep(0.05)
+    assert events == []
+    assert not shutdown_task2.done()
+
+    proc2.release_new_session.set()
+    with pytest.raises(RuntimeUnavailable):
+        await reopen_task
+    await asyncio.wait_for(shutdown_task2, timeout=2.0)
+    assert events == ["retire_True", "daemon_shutdown"]

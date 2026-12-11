@@ -2,13 +2,16 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import io
+import json
 import stat
+import tarfile
 import zipfile
 from pathlib import Path
 
 import pytest
 
-from .test_prime_runtime_artifact import PAYLOAD, digest
+from .test_prime_runtime_artifact import PAYLOAD, PAYLOAD_V2, digest
 
 
 REPO = Path(__file__).resolve().parents[2]
@@ -198,3 +201,121 @@ def test_tracked_prime_notice_identity():
     data = (REPO / "third_party/prime-agent/LICENSE").read_bytes()
     assert len(data) == 1105
     assert hashlib.sha256(data).hexdigest().upper() == "B288615FB31DC504623582FB790A28E6D86BC2F5C1396845AF555E43386DA5A0"
+
+
+def targz_bytes(path: Path, files: dict[str, bytes]) -> None:
+    with tarfile.open(path, "w:gz") as archive:
+        for name, data in files.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            info.mode = 0o644
+            archive.addfile(info, io.BytesIO(data))
+
+
+def inputs_v2(
+    tmp_path: Path,
+    *,
+    as_zip: bool = False,
+    wrap_dir: str | None = None,
+    monkeypatch=None,
+) -> tuple[list[str], object]:
+    files = {
+        name: data
+        for name, data in PAYLOAD_V2.items()
+        if not name.startswith(("notices/", "skills/rook-full/"))
+    }
+    if wrap_dir:
+        files = {f"{wrap_dir}/{name}": data for name, data in files.items()}
+    archive = tmp_path / ("prime-v2.zip" if as_zip else "prime-v2.tar.gz")
+    if as_zip:
+        zip_bytes(archive, files)
+    else:
+        targz_bytes(archive, files)
+    skill = tmp_path / "rook-full"
+    (skill / "references").mkdir(parents=True, exist_ok=True)
+    (skill / "SKILL.md").write_bytes(b"# Rook\n")
+    (skill / "references/gh.md").write_bytes(b"reference\n")
+    packager = load_packager()
+    if monkeypatch is not None:
+        monkeypatch.setattr(packager, "PRIME_LICENSE_V2_SHA256", digest(PAYLOAD_V2["LICENSE"]))
+    argv = [
+        "--schema-version", "2",
+        "--prime-archive", str(archive),
+        "--expected-prime-sha256", digest(archive.read_bytes()),
+        "--rook-skill", str(skill),
+        "--kernel-env-id", "D" * 64,
+        "--kernel-lock-sha256", "E" * 64,
+        "--output-runtimes-root", str(tmp_path / "runtimes"),
+    ]
+    return argv, packager
+
+
+@pytest.mark.parametrize("as_zip,wrap_dir", [(False, None), (False, "prime-agent-0.10.8-win32-x64"), (True, None)])
+def test_packager_v2_targz_wrapped_and_zip_and_identical_reuse(tmp_path, monkeypatch, as_zip, wrap_dir):
+    argv, packager = inputs_v2(tmp_path, as_zip=as_zip, wrap_dir=wrap_dir, monkeypatch=monkeypatch)
+    assert packager.main(argv) == 0
+    roots = runtime_dirs(tmp_path)
+    assert len(roots) == 1
+    root = roots[0]
+    manifest = json.loads((root / "runtime-manifest.json").read_bytes())
+    assert manifest["schemaVersion"] == 2
+    assert manifest["executable"] == "prime-agent.exe"
+    assert manifest["kernelPythonVersion"] == "3.11.9"
+    assert manifest["kernelEnv"] == {
+        "kernelEnvId": "D" * 64,
+        "kernelLockSha256": "E" * 64,
+        "kernelPythonVersion": "3.11.9",
+    }
+    assert (root / "notices/prime-agent/LICENSE").read_bytes() == PAYLOAD_V2["LICENSE"]
+    assert (root / "notices/prime-agent/THIRD-PARTY-NOTICES.txt").read_bytes() == PAYLOAD_V2["THIRD-PARTY-NOTICES.txt"]
+    assert (root / "skills/rook-full/references/gh.md").read_bytes() == b"reference\n"
+    assert not (root / "tools/uv").exists()
+    assert packager.main(argv) == 0
+
+
+@pytest.mark.parametrize("bad_name", ["../escape", "/rooted", "a/../file", "bad\\file"])
+def test_packager_v2_targz_path_escape_refused(tmp_path, monkeypatch, bad_name):
+    argv, packager = inputs_v2(tmp_path, monkeypatch=monkeypatch)
+    archive = value(argv, "--prime-archive")
+    files = {
+        name: data
+        for name, data in PAYLOAD_V2.items()
+        if not name.startswith(("notices/", "skills/rook-full/"))
+    }
+    files[bad_name] = b"bad"
+    targz_bytes(archive, files)
+    argv[argv.index("--expected-prime-sha256") + 1] = digest(archive.read_bytes())
+    assert packager.main(argv) == 1
+    assert not runtime_dirs(tmp_path)
+    assert not (tmp_path / "escape").exists()
+
+
+def test_packager_v2_targz_symlink_refused(tmp_path, monkeypatch):
+    argv, packager = inputs_v2(tmp_path, monkeypatch=monkeypatch)
+    archive = value(argv, "--prime-archive")
+    with tarfile.open(archive, "w:gz") as tar:
+        for name, data in PAYLOAD_V2.items():
+            if not name.startswith(("notices/", "skills/rook-full/")):
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+        sym = tarfile.TarInfo("evil-link")
+        sym.type = tarfile.SYMTYPE
+        sym.linkname = "prime-agent.exe"
+        tar.addfile(sym)
+    argv[argv.index("--expected-prime-sha256") + 1] = digest(archive.read_bytes())
+    assert packager.main(argv) == 1
+    assert not runtime_dirs(tmp_path)
+
+
+def test_packager_v2_rejects_bad_kernel_id_and_unverified_license(tmp_path, monkeypatch, capsys):
+    argv, packager = inputs_v2(tmp_path, monkeypatch=monkeypatch)
+    bad_kernel = list(argv)
+    bad_kernel[bad_kernel.index("--kernel-env-id") + 1] = "not-a-sha"
+    assert packager.main(bad_kernel) == 1
+    assert "kernelEnvId" in capsys.readouterr().err
+
+    unpatched = load_packager()
+    assert unpatched.main(argv) == 1
+    assert "legal notice" in capsys.readouterr().err
+    assert not runtime_dirs(tmp_path)

@@ -199,6 +199,9 @@ namespace Rook.UI.Chat
         private static readonly TimeSpan StartupTimeout = TimeSpan.FromSeconds(60);
         private static readonly TimeSpan StartupPollInterval = TimeSpan.FromMilliseconds(250);
         private static readonly TimeSpan ShutdownGateTimeout = TimeSpan.FromSeconds(5);
+        internal static readonly TimeSpan ShutdownCloseDrainTimeout = TimeSpan.FromSeconds(45);
+        internal static readonly TimeSpan GracefulShutdownExitTimeout = TimeSpan.FromSeconds(45);
+        private static readonly TimeSpan GracefulShutdownRequestTimeout = TimeSpan.FromSeconds(3);
 
         private Process? _ownedProcess;
         private CancellationTokenSource? _logTailerCts;
@@ -396,16 +399,203 @@ namespace Rook.UI.Chat
                 {
                     RhinoApp.WriteLine("Rook: chat service shutdown skipped semaphore wait after timeout; proceeding with best-effort cleanup.");
                 }
-                ConversationCloseCoordinator.Instance
-                    .DrainAsync(ShutdownGateTimeout)
-                    .GetAwaiter()
-                    .GetResult();
-                StopServicesBestEffort();
+                ExecuteGracefulShutdown(
+                    drainTimeout => Task.Run(() => ConversationCloseCoordinator.Instance.DrainAsync(drainTimeout)).GetAwaiter().GetResult(),
+                    HasRunningOwnedService,
+                    RequestGracefulServiceShutdown,
+                    WaitForOwnedServicesExit,
+                    StopServicesBestEffort,
+                    ShutdownCloseDrainTimeout,
+                    GracefulShutdownExitTimeout);
+                CleanupRetiredServiceState();
             }
             finally
             {
                 if (entered)
                     _gate.Release();
+            }
+        }
+
+        internal static bool ExecuteGracefulShutdown(
+            Func<TimeSpan, bool> drainCloses,
+            Func<bool> hasRunningService,
+            Func<bool> requestGracefulServiceShutdown,
+            Func<TimeSpan, bool> waitForServiceExit,
+            Action hardKillFallback,
+            TimeSpan closeDrainTimeout,
+            TimeSpan gracefulExitTimeout)
+        {
+            var drained = drainCloses(closeDrainTimeout);
+            if (!hasRunningService())
+            {
+                return drained;
+            }
+
+            var gracefulRequested = false;
+            try
+            {
+                gracefulRequested = requestGracefulServiceShutdown();
+            }
+            catch
+            {
+                gracefulRequested = false;
+            }
+
+            if ((gracefulRequested || !drained) && waitForServiceExit(gracefulExitTimeout))
+            {
+                return true;
+            }
+
+            hardKillFallback();
+            return false;
+        }
+
+        private bool HasRunningOwnedService()
+        {
+            try
+            {
+                if (_ownedProcess != null && !_ownedProcess.HasExited)
+                {
+                    return true;
+                }
+            }
+            catch
+            {
+            }
+
+            foreach (var entry in GetOwnedDiscoveryRecords())
+            {
+                try
+                {
+                    using var process = Process.GetProcessById(entry.Record.Pid);
+                    if (!process.HasExited)
+                    {
+                        return true;
+                    }
+                }
+                catch
+                {
+                    // Process is already gone.
+                }
+            }
+
+            return false;
+        }
+
+        private bool RequestGracefulServiceShutdown()
+        {
+            var nonce = SessionNonce;
+            if (string.IsNullOrEmpty(nonce))
+            {
+                return false;
+            }
+
+            return Task.Run(async () =>
+            {
+                try
+                {
+                    using var cts = new CancellationTokenSource(GracefulShutdownRequestTimeout);
+                    var baseUri = await ResolveHealthyBaseUriAsync(cts.Token).ConfigureAwait(false);
+                    if (baseUri == null)
+                    {
+                        return false;
+                    }
+
+                    using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(baseUri, "/agent/chat/shutdown"));
+                    request.Headers.Add(NonceHeaderNameOrDefault(), nonce);
+                    using var response = await _httpClient.SendAsync(request, cts.Token).ConfigureAwait(false);
+                    return response.IsSuccessStatusCode;
+                }
+                catch
+                {
+                    return false;
+                }
+            }).GetAwaiter().GetResult();
+        }
+
+        private static string NonceHeaderNameOrDefault() => "X-Rook-Session";
+
+        private bool WaitForOwnedServicesExit(TimeSpan timeout)
+        {
+            var deadline = DateTime.UtcNow + timeout;
+            try
+            {
+                if (_ownedProcess != null && !_ownedProcess.HasExited)
+                {
+                    var remaining = (int)Math.Max(0, (deadline - DateTime.UtcNow).TotalMilliseconds);
+                    _ownedProcess.WaitForExit(remaining);
+                }
+            }
+            catch
+            {
+            }
+
+            foreach (var entry in GetOwnedDiscoveryRecords())
+            {
+                try
+                {
+                    if (_ownedProcess != null && _ownedProcess.Id == entry.Record.Pid)
+                    {
+                        continue;
+                    }
+
+                    using var process = Process.GetProcessById(entry.Record.Pid);
+                    if (!process.HasExited)
+                    {
+                        var remaining = (int)Math.Max(0, (deadline - DateTime.UtcNow).TotalMilliseconds);
+                        process.WaitForExit(remaining);
+                    }
+                }
+                catch
+                {
+                    // Already exited.
+                }
+            }
+
+            return !HasRunningOwnedService();
+        }
+
+        private void CleanupRetiredServiceState()
+        {
+            StopLogTailer();
+            if (_ownedProcess != null)
+            {
+                try
+                {
+                    if (_ownedProcess.HasExited)
+                    {
+                        _ownedProcess.Dispose();
+                        _ownedProcess = null;
+                    }
+                }
+                catch
+                {
+                }
+            }
+
+            foreach (var entry in GetOwnedDiscoveryRecords())
+            {
+                var alive = false;
+                try
+                {
+                    using var process = Process.GetProcessById(entry.Record.Pid);
+                    alive = !process.HasExited;
+                }
+                catch
+                {
+                    alive = false;
+                }
+
+                if (!alive)
+                {
+                    try
+                    {
+                        File.Delete(entry.Path);
+                    }
+                    catch
+                    {
+                    }
+                }
             }
         }
 
@@ -1412,10 +1602,11 @@ namespace Rook.UI.Chat
 
             try
             {
+                var rhinoStartUtc = Process.GetCurrentProcess().StartTime.ToFileTimeUtc();
                 var psi = new ProcessStartInfo
                 {
                     FileName = manifest.PythonPath,
-                    Arguments = $"-m {manifest.Module} --port 0 --owner {manifest.Owner} --rhino-process-id {CurrentRhinoProcessId}",
+                    Arguments = $"-m {manifest.Module} --port 0 --owner {manifest.Owner} --rhino-process-id {CurrentRhinoProcessId} --rhino-process-start-utc {rhinoStartUtc}",
                     WorkingDirectory = manifest.WorkingDirectory,
                     UseShellExecute = true,
                     WindowStyle = ProcessWindowStyle.Hidden,

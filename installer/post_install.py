@@ -25,6 +25,7 @@ import sys
 import tempfile
 import time
 import traceback
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -39,6 +40,89 @@ INSTALL_COMMAND_TIMEOUT_SECONDS = 1800
 _INSTALL_LOGGER = logging.getLogger("rook.post_install")
 _INSTALL_LOGGING_CONFIGURED = False
 _INSTALL_LOG_PATH: Path | None = None
+_SHA256_UPPER_RE = re.compile(r"^[0-9A-F]{64}$")
+_FILE_ATTRIBUTE_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+
+
+def _is_reparse_or_symlink(path: Path) -> bool:
+    if path.is_symlink():
+        return True
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    return bool(stat.S_ISLNK(info.st_mode) or (getattr(info, "st_file_attributes", 0) & _FILE_ATTRIBUTE_REPARSE_POINT))
+
+
+def _verify_existing_prime_kernel(
+    venv_dir: Path,
+    kernel_env_id: str,
+    expected_lock_sha256: str,
+    *,
+    layout: python_runtime_install.RuntimeLayout,
+    lock: Path,
+) -> Path | None:
+    if not venv_dir.exists() or _is_reparse_or_symlink(venv_dir) or not venv_dir.is_dir():
+        return None
+    py = get_venv_python(venv_dir)
+    manifest_file = venv_dir / "prime-kernel-manifest.json"
+    if _is_reparse_or_symlink(py.parent) or _is_reparse_or_symlink(py) or not py.is_file():
+        return None
+    if _is_reparse_or_symlink(manifest_file) or not manifest_file.is_file():
+        return None
+    if _is_reparse_or_symlink(layout.bootstrap_lock) or not layout.bootstrap_lock.is_file():
+        return None
+    try:
+        raw_bytes = manifest_file.read_bytes()
+        manifest = json.loads(raw_bytes.decode("utf-8", errors="strict"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return None
+    if (
+        not isinstance(manifest, dict)
+        or set(manifest) != {"schemaVersion", "kernelEnvId", "kernelLockSha256", "kernelPythonVersion"}
+        or manifest.get("schemaVersion") != 1
+        or manifest.get("kernelEnvId") != kernel_env_id
+        or manifest.get("kernelLockSha256") != expected_lock_sha256
+        or manifest.get("kernelPythonVersion") != PRIVATE_PYTHON_VERSION
+    ):
+        return None
+    canonical = (
+        json.dumps(manifest, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8") + b"\n"
+    )
+    if raw_bytes != canonical:
+        return None
+    env = python_runtime_install.build_sanitized_python_env(require_virtualenv=True)
+    try:
+        if not _probe_prime_kernel_python(py, env):
+            return None
+        freeze = _run_install_command(
+            [str(py), "-m", "pip", "freeze", "--all"],
+            env=env,
+            timeout=300,
+        )
+        if freeze.returncode != 0:
+            return None
+        if python_runtime_install.freeze_mismatches(freeze.stdout or "", [layout.bootstrap_lock, lock]):
+            return None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    return py
+
+
+def _probe_prime_kernel_python(py: Path, env: dict[str, str]) -> bool:
+    probe = _run_install_command(
+        [
+            str(py),
+            "-I",
+            "-c",
+            "import sys, rlm.repl, mcp, jwt, dill; "
+            "assert sys.implementation.name == 'cpython'; "
+            "print(f'{sys.version_info[0]}.{sys.version_info[1]}.{sys.version_info[2]}')",
+        ],
+        env=env,
+        timeout=120,
+    )
+    return probe.returncode == 0 and (probe.stdout or "").strip() == PRIVATE_PYTHON_VERSION
 
 
 def _codex_on_path() -> bool:
@@ -183,7 +267,12 @@ def _run_install_command(
     return result
 
 
-def _ensure_private_runtime_inputs(layout: python_runtime_install.RuntimeLayout, lock: Path) -> bool:
+def _ensure_private_runtime_inputs(
+    layout: python_runtime_install.RuntimeLayout,
+    lock: Path,
+    *,
+    wheelhouse: Path | None = None,
+) -> bool:
     required = [
         (layout.private_python, "private Python runtime"),
         (layout.wheelhouse, "Python wheelhouse"),
@@ -192,6 +281,8 @@ def _ensure_private_runtime_inputs(layout: python_runtime_install.RuntimeLayout,
         (layout.runtime_manifest, "Python runtime manifest"),
         (lock, "requirements lock"),
     ]
+    if wheelhouse is not None and wheelhouse != layout.wheelhouse:
+        required.append((wheelhouse, "Prime kernel wheelhouse"))
     for path, label in required:
         if not path.exists():
             print(f"Missing {label}: {path}")
@@ -386,6 +477,7 @@ def _install_from_wheelhouse_once(
     python_identity_hash: str,
     lockfile_sha256: str,
     *,
+    wheelhouse: Path | None = None,
     force_recreate: bool = False,
 ) -> tuple[Path | None, str | None]:
     install_state = python_runtime_install.read_install_state(layout.install_state)
@@ -413,19 +505,20 @@ def _install_from_wheelhouse_once(
 
     cache_dir = layout.uv_cache_dir(runtime_name)
     _remove_uv_cache(label, cache_dir)
+    install_wheelhouse = wheelhouse if wheelhouse is not None else layout.wheelhouse
     try:
         # Bootstrap (pip + setuptools) first, then the runtime lock: the venv ends
         # up with the same distributions the pip-based installer produced.
-        for stage, requirements, description in (
-            ("bootstrap", layout.bootstrap_lock, "pip bootstrap tools"),
-            ("install", lock, "runtime packages"),
+        for stage, source_wheelhouse, requirements, description in (
+            ("bootstrap", layout.wheelhouse, layout.bootstrap_lock, "pip bootstrap tools"),
+            ("install", install_wheelhouse, lock, "runtime packages"),
         ):
             print(
                 f"Installing {label} {description} from bundled wheelhouse into {venv_dir} "
                 "(offline; no internet download required)..."
             )
             command = python_runtime_install.build_offline_uv_install_command(
-                uv.executable, venv_python, layout.wheelhouse, requirements, cache_dir
+                uv.executable, venv_python, source_wheelhouse, requirements, cache_dir
             )
             python_runtime_install.assert_offline_uv_command(command)
             result = _run_install_command(
@@ -476,8 +569,10 @@ def _install_from_wheelhouse(
     venv_dir: Path,
     lock: Path,
     runtime_name: str,
+    *,
+    wheelhouse: Path | None = None,
 ) -> Path | None:
-    if not _ensure_private_runtime_inputs(layout, lock):
+    if not _ensure_private_runtime_inputs(layout, lock, wheelhouse=wheelhouse):
         existing_python = get_venv_python(venv_dir)
         if _venv_python_is_usable(existing_python):
             _INSTALL_LOGGER.warning(
@@ -521,6 +616,7 @@ def _install_from_wheelhouse(
             runtime_name,
             python_identity_hash,
             lockfile_sha256,
+            wheelhouse=wheelhouse,
         )
     close_failures, thread_died = _collect_rebuild_guard_health(label, guard)
     guard_close_failures.extend(close_failures)
@@ -542,6 +638,7 @@ def _install_from_wheelhouse(
                 runtime_name,
                 python_identity_hash,
                 lockfile_sha256,
+                wheelhouse=wheelhouse,
                 force_recreate=True,
             )
         close_failures, thread_died = _collect_rebuild_guard_health(label, guard)
@@ -679,6 +776,197 @@ def install_chirp(chirp_dir: Path, runtime_root: Path) -> bool:
         )
         is not None
     )
+
+
+def install_prime_kernel_env(
+    install_dir: Path,
+    runtime_root: Path,
+    *,
+    kernel_env_id: str,
+    expected_lock_sha256: str,
+    lock_path: Path | None = None,
+    wheelhouse_path: Path | None = None,
+) -> Path | None:
+    """Provision the isolated CPython 3.11.9 kernel venv required by a v2 Prime runtime."""
+    if (
+        not isinstance(kernel_env_id, str)
+        or _SHA256_UPPER_RE.fullmatch(kernel_env_id) is None
+        or not isinstance(expected_lock_sha256, str)
+        or _SHA256_UPPER_RE.fullmatch(expected_lock_sha256) is None
+    ):
+        print("ERROR: Prime kernel identifier or lock digest is invalid.")
+        _INSTALL_LOGGER.error("invalid prime kernel identifier or lock sha256")
+        return None
+
+    prime_root = install_dir / "prime"
+    kernel_venvs_root = prime_root / "kernel-venvs"
+    venv_dir = kernel_venvs_root / kernel_env_id
+    if venv_dir.parent != kernel_venvs_root or venv_dir.name != kernel_env_id:
+        print("ERROR: Prime kernel venv path escaped kernel-venvs root.")
+        return None
+    for guarded_path in (install_dir, prime_root, kernel_venvs_root, venv_dir):
+        if guarded_path.exists() and _is_reparse_or_symlink(guarded_path):
+            print(f"ERROR: Prime kernel directory chain contains an unsafe symlink/reparse point: {guarded_path}")
+            _INSTALL_LOGGER.error("unsafe symlink/reparse in kernel path: %s", guarded_path)
+            return None
+
+    layout = python_runtime_install.RuntimeLayout.from_rook_root(
+        runtime_root, PRIVATE_PYTHON_VERSION
+    )
+    if lock_path is not None:
+        lock = lock_path
+    elif (install_dir / "requirements-prime-kernel-lock.txt").exists():
+        lock = install_dir / "requirements-prime-kernel-lock.txt"
+    else:
+        lock = layout.prime_kernel_lock
+    if lock is None or lock.is_symlink() or not lock.is_file():
+        print(f"ERROR: Prime kernel requirements lock is unavailable: {lock}")
+        _INSTALL_LOGGER.error("prime kernel lock missing or symlink: %s", lock)
+        return None
+    actual_sha = python_runtime_install.sha256_file(lock).upper()
+    if actual_sha != expected_lock_sha256:
+        print(
+            f"ERROR: Prime kernel lock SHA-256 mismatch "
+            f"(expected {expected_lock_sha256}, got {actual_sha})."
+        )
+        _INSTALL_LOGGER.error(
+            "prime kernel lock SHA-256 mismatch: expected %s got %s",
+            expected_lock_sha256,
+            actual_sha,
+        )
+        return None
+
+    runtime_name = f"prime_kernel_{kernel_env_id}"
+    existing_kernel = _verify_existing_prime_kernel(
+        venv_dir,
+        kernel_env_id,
+        expected_lock_sha256,
+        layout=layout,
+        lock=lock,
+    )
+    if existing_kernel is not None:
+        if (
+            not _is_reparse_or_symlink(layout.runtime_manifest)
+            and layout.runtime_manifest.is_file()
+        ):
+            state = python_runtime_install.read_install_state(layout.install_state)
+            state.pop("schema_version", None)
+            if runtime_name not in state:
+                state[runtime_name] = {
+                    "venv_path": str(venv_dir),
+                    "python_path": str(existing_kernel),
+                    "python_identity_hash": python_runtime_install.sha256_file(layout.runtime_manifest),
+                    "lockfile_path": str(lock),
+                    "lockfile_sha256": python_runtime_install.sha256_file(lock),
+                    "verified_at_utc": _utc_now(),
+                }
+                python_runtime_install.write_install_state(layout.install_state, state)
+        return existing_kernel
+
+    if wheelhouse_path is not None:
+        kernel_wheelhouse = wheelhouse_path
+    elif (install_dir / "kernel-wheelhouse").exists():
+        kernel_wheelhouse = install_dir / "kernel-wheelhouse"
+    else:
+        kernel_wheelhouse = layout.prime_kernel_wheelhouse
+    if not _ensure_private_runtime_inputs(layout, lock, wheelhouse=kernel_wheelhouse):
+        print("ERROR: Private runtime/wheelhouse inputs incomplete for Prime kernel venv.")
+        _INSTALL_LOGGER.error("prime kernel runtime inputs incomplete")
+        return None
+
+    backup_dir: Path | None = None
+    if venv_dir.exists():
+        backup_dir = kernel_venvs_root / f".{kernel_env_id}.bak-{uuid.uuid4().hex[:8]}"
+        os.replace(venv_dir, backup_dir)
+
+    def _restore_backup() -> None:
+        if backup_dir is not None and backup_dir.exists():
+            if venv_dir.exists():
+                shutil.rmtree(venv_dir, ignore_errors=True)
+            if not venv_dir.exists():
+                os.replace(backup_dir, venv_dir)
+
+    try:
+        venv_python = _install_from_wheelhouse(
+            "prime-kernel",
+            layout,
+            venv_dir,
+            lock,
+            runtime_name,
+            wheelhouse=kernel_wheelhouse,
+        )
+        if venv_python is None:
+            _restore_backup()
+            return None
+
+        if not _probe_prime_kernel_python(
+            venv_python,
+            python_runtime_install.build_sanitized_python_env(require_virtualenv=True),
+        ):
+            print(
+                f"ERROR: Prime kernel environment CPython {PRIVATE_PYTHON_VERSION}/import probe failed."
+            )
+            _INSTALL_LOGGER.error("prime kernel import/version probe failed")
+            _restore_backup()
+            return None
+
+        python_runtime_install.write_prime_kernel_manifest(
+            venv_dir,
+            kernel_env_id=kernel_env_id,
+            kernel_lock_sha256=expected_lock_sha256,
+            kernel_python_version=PRIVATE_PYTHON_VERSION,
+        )
+    except BaseException:
+        _restore_backup()
+        raise
+    if backup_dir is not None and backup_dir.exists():
+        shutil.rmtree(backup_dir, ignore_errors=True)
+    return venv_python
+
+
+def _parse_v2_kernel_spec(manifest_path: Path) -> tuple[str, str] | None:
+    if _is_reparse_or_symlink(manifest_path.parent) or _is_reparse_or_symlink(manifest_path) or not manifest_path.is_file():
+        raise ValueError(f"Prime runtime manifest missing or unsafe: {manifest_path}")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict):
+        raise ValueError("Prime runtime manifest is not a JSON object")
+    schema = manifest.get("schemaVersion")
+    if schema == 1:
+        return None
+    if schema != 2:
+        raise ValueError(f"unsupported Prime runtime schemaVersion: {schema!r}")
+    kernel_env = manifest.get("kernelEnv")
+    if not isinstance(kernel_env, dict):
+        raise ValueError("v2 Prime manifest lacks kernelEnv")
+    kernel_env_id = kernel_env.get("kernelEnvId")
+    kernel_lock_sha256 = kernel_env.get("kernelLockSha256")
+    if (
+        not isinstance(kernel_env_id, str)
+        or _SHA256_UPPER_RE.fullmatch(kernel_env_id) is None
+        or not isinstance(kernel_lock_sha256, str)
+        or _SHA256_UPPER_RE.fullmatch(kernel_lock_sha256) is None
+    ):
+        raise ValueError("v2 Prime manifest kernelEnv fields are invalid")
+    return kernel_env_id, kernel_lock_sha256
+
+
+def _incoming_v2_kernel_spec(incoming_dir: Path) -> tuple[str, str] | None:
+    """Return (kernelEnvId, kernelLockSha256) from an unpromoted incoming v2 runtime payload."""
+    return _parse_v2_kernel_spec(incoming_dir / "runtime-manifest.json")
+
+
+def _promoted_v2_kernel_spec(prime_root: Path) -> tuple[str, str] | None:
+    """Return (kernelEnvId, kernelLockSha256) if current.json points to a v2 runtime."""
+    pointer_path = prime_root / "current.json"
+    if not pointer_path.exists():
+        return None
+    if pointer_path.is_symlink() or not pointer_path.is_file():
+        raise ValueError(f"invalid Prime current.json pointer: {pointer_path}")
+    pointer = json.loads(pointer_path.read_text(encoding="utf-8"))
+    if not isinstance(pointer, dict) or not isinstance(pointer.get("runtimeId"), str):
+        raise ValueError("Prime current.json lacks valid runtimeId")
+    runtime_id = pointer["runtimeId"]
+    return _parse_v2_kernel_spec(prime_root / "runtimes" / runtime_id / "runtime-manifest.json")
 
 
 def _build_mcp_env(
@@ -1375,6 +1663,7 @@ def main() -> int:
     parser.add_argument("--runtime-root", required=False, help="Managed Rook runtime root")
     parser.add_argument("--chirp-dir", default=None, help="Chirp adapter directory")
     parser.add_argument("--prime-incoming-dir", help="Verified Prime payload staged beneath the installed prime/.incoming root")
+    parser.add_argument("--prime-kernel-lock", default=None, help="Optional Prime CPython kernel requirements lock file override")
     parser.add_argument("--claude", action="store_true", help="Configure Claude Code/Desktop MCP registration (skills/hooks come from the marketplace plugin, not this installer)")
     parser.add_argument("--codex", action="store_true", help="Configure OpenAI Codex CLI")
     parser.add_argument("--plugins", action="store_true", help="Validate Rhino plugin deployment")
@@ -1417,9 +1706,40 @@ def main() -> int:
     managed_python_path = str(managed_python).replace("\\", "/")
 
     if args.prime_incoming_dir:
+        incoming_root = Path(args.prime_incoming_dir)
+        # Provision and probe any v2 kernel environment BEFORE switching current.json
+        # so a missing wheel, hash mismatch, or failed probe preserves any existing runtime.
+        try:
+            v2_kernel = _incoming_v2_kernel_spec(incoming_root)
+        except (OSError, ValueError) as exc:
+            print(f"\nERROR: Incoming Prime runtime metadata check failed: {exc}")
+            _INSTALL_LOGGER.error("incoming v2 kernel spec error: %r", exc)
+            return 1
+        if v2_kernel is not None:
+            expected_runtime_id = python_runtime_install.sha256_file(incoming_root / "runtime-manifest.json").upper()
+            verify_result = subprocess.run(
+                [str(managed_python), "-I", "-m", "rook.agent.chat.prime_runtime_artifact", "verify",
+                 "--runtime-root", str(incoming_root), "--expected-runtime-id", expected_runtime_id],
+                shell=False,
+                check=False,
+            )
+            if verify_result.returncode != 0:
+                print("\nERROR: Incoming Prime v2 runtime verification failed; kernel and current runtime were not changed.")
+                return 1
+            kernel_env_id, kernel_lock_sha256 = v2_kernel
+            lock_override = Path(args.prime_kernel_lock) if args.prime_kernel_lock else None
+            if not install_prime_kernel_env(
+                install_dir,
+                runtime_root,
+                kernel_env_id=kernel_env_id,
+                expected_lock_sha256=kernel_lock_sha256,
+                lock_path=lock_override,
+            ):
+                print("\nERROR: Prime kernel venv installation failed; current runtime and chat service manifest were not changed.")
+                return 1
         result = subprocess.run(
             [str(managed_python), "-I", "-m", "rook.agent.chat.prime_runtime_artifact", "promote",
-             "--incoming-root", str(Path(args.prime_incoming_dir)), "--prime-root", str(install_dir / "prime")],
+             "--incoming-root", str(incoming_root), "--prime-root", str(install_dir / "prime")],
             shell=False,
             check=False,
         )
