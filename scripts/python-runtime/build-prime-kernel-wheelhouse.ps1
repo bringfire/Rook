@@ -379,17 +379,25 @@ print("KERNEL_READY_OK")
         $PublishedMeta = $true
     }
     catch {
-        if ($PublishedMeta) {
+        if ($PublishedMeta -and (Test-Path -LiteralPath $MetadataOutAbs)) {
             Remove-Item -LiteralPath $MetadataOutAbs -Force -ErrorAction SilentlyContinue
-            if ($BackupMeta -and (Test-Path -LiteralPath $BackupMeta)) { [IO.File]::Move($BackupMeta, $MetadataOutAbs) }
         }
-        if ($PublishedLock) {
+        if ($BackupMeta -and (Test-Path -LiteralPath $BackupMeta) -and -not (Test-Path -LiteralPath $MetadataOutAbs)) {
+            [IO.File]::Move($BackupMeta, $MetadataOutAbs)
+        }
+
+        if ($PublishedLock -and (Test-Path -LiteralPath $OutputLockAbs)) {
             Remove-Item -LiteralPath $OutputLockAbs -Force -ErrorAction SilentlyContinue
-            if ($BackupLock -and (Test-Path -LiteralPath $BackupLock)) { [IO.File]::Move($BackupLock, $OutputLockAbs) }
         }
-        if ($PublishedWheelhouse) {
+        if ($BackupLock -and (Test-Path -LiteralPath $BackupLock) -and -not (Test-Path -LiteralPath $OutputLockAbs)) {
+            [IO.File]::Move($BackupLock, $OutputLockAbs)
+        }
+
+        if ($PublishedWheelhouse -and (Test-Path -LiteralPath $WheelhouseTargetAbs)) {
             Remove-Item -LiteralPath $WheelhouseTargetAbs -Recurse -Force -ErrorAction SilentlyContinue
-            if ($BackupWheelhouse -and (Test-Path -LiteralPath $BackupWheelhouse)) { [IO.Directory]::Move($BackupWheelhouse, $WheelhouseTargetAbs) }
+        }
+        if ($BackupWheelhouse -and (Test-Path -LiteralPath $BackupWheelhouse) -and -not (Test-Path -LiteralPath $WheelhouseTargetAbs)) {
+            [IO.Directory]::Move($BackupWheelhouse, $WheelhouseTargetAbs)
         }
         throw
     }

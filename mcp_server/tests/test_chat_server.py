@@ -6,6 +6,7 @@ import asyncio
 import base64
 import json
 from io import BytesIO
+import contextlib
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -702,6 +703,25 @@ async def test_application_cleanup_delegates_only_to_manager_shutdown(tmp_path: 
 
 @pytest.mark.asyncio
 async def test_shutdown_route_requires_session_nonce_and_triggers_graceful_exit(tmp_path: Path):
+    for configured_nonce, header_value in (("", None), ("", "unexpected"), ("secret-nonce", None)):
+        manager = FakeManager(tmp_path)
+        triggered = asyncio.Event()
+        app = chat_server.create_chat_app(
+            manager,
+            expected_nonce=configured_nonce,
+            shutdown_trigger=triggered.set,
+        )
+        server = TestServer(app)
+        client = TestClient(server)
+        await client.start_server()
+        try:
+            headers = {chat_server.SESSION_HEADER: header_value} if header_value is not None else None
+            unauth = await client.post("/agent/chat/shutdown", headers=headers)
+            assert unauth.status == 403
+            assert not triggered.is_set()
+        finally:
+            await client.close()
+
     manager = FakeManager(tmp_path)
     triggered = asyncio.Event()
     app = chat_server.create_chat_app(
@@ -713,10 +733,6 @@ async def test_shutdown_route_requires_session_nonce_and_triggers_graceful_exit(
     client = TestClient(server)
     await client.start_server()
     try:
-        unauth = await client.post("/agent/chat/shutdown")
-        assert unauth.status == 403
-        assert not triggered.is_set()
-
         auth = await client.post(
             "/agent/chat/shutdown",
             headers={chat_server.SESSION_HEADER: "secret-nonce"},
@@ -727,3 +743,74 @@ async def test_shutdown_route_requires_session_nonce_and_triggers_graceful_exit(
     finally:
         await client.close()
     assert manager.shutdown_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_on_shutdown_cancels_active_prompt_before_handler_drain(tmp_path: Path):
+    import aiohttp
+    from aiohttp import web
+
+    prompt_entered = asyncio.Event()
+    manager_shutdown_released = asyncio.Event()
+
+    class _StreamingManager(FakeManager):
+        async def start_prompt(self, conversation_id: str, prompt: PromptInput, sink):
+            self.prompted.append((conversation_id, prompt))
+
+            async def complete():
+                await sink.write(ProjectedEvent(1, "agent_message_chunk", "m1", "partial", None))
+                prompt_entered.set()
+                await manager_shutdown_released.wait()
+                return PromptResult("cancelled", "cancelled", "delivered", True)
+
+            return _CompletedSupervisor(complete())
+
+        async def shutdown(self):
+            self.shutdown_calls += 1
+            manager_shutdown_released.set()
+            return ()
+
+    manager = _StreamingManager(tmp_path)
+    shutdown_event = asyncio.Event()
+    app = chat_server.create_chat_app(
+        manager,
+        expected_nonce="stream-nonce",
+        shutdown_trigger=shutdown_event.set,
+    )
+    # Match AppRunner production config: 60s shutdown_timeout would stall cleanup
+    # if manager.shutdown ran in on_cleanup instead of on_shutdown.
+    runner = web.AppRunner(app, handler_cancellation=True, shutdown_timeout=60.0)
+    await runner.setup()
+    try:
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+        base = f"http://127.0.0.1:{port}"
+        async with aiohttp.ClientSession() as http:
+            async def _stream_prompt() -> list[dict]:
+                async with http.post(
+                    f"{base}/agent/chat/conversations/{VALID_CONVERSATION_ID}/prompt",
+                    headers={chat_server.SESSION_HEADER: "stream-nonce"},
+                    json={"text": "hello", "images": []},
+                ) as resp:
+                    assert resp.status == 200
+                    raw = await resp.read()
+                    return [json.loads(line) for line in raw.decode("utf-8").splitlines() if line]
+
+            prompt_task = asyncio.create_task(_stream_prompt())
+            await asyncio.wait_for(prompt_entered.wait(), timeout=2.0)
+
+            async with http.post(
+                f"{base}/agent/chat/shutdown",
+                headers={chat_server.SESSION_HEADER: "stream-nonce"},
+            ) as resp:
+                assert resp.status == 202
+            await asyncio.wait_for(shutdown_event.wait(), timeout=2.0)
+
+            await asyncio.wait_for(runner.cleanup(), timeout=5.0)
+            events = await asyncio.wait_for(prompt_task, timeout=2.0)
+            assert any(evt.get("type") == "terminal" and evt.get("stopReason") == "cancelled" for evt in events)
+            assert manager.shutdown_calls == 1
+    finally:
+        with contextlib.suppress(Exception):
+            await runner.cleanup()

@@ -175,8 +175,9 @@ async def cors_and_session_middleware(request: web.Request, handler):
             response = web.json_response({"success": False, "error": {"code": "vertex_internal_request_invalid", "message": "The internal Vertex token request is invalid."}}, status=exc.status)
         return internal_finish(response)
     configuration = request.path.startswith("/agent/chat/configuration")
+    shutdown_route = request.path == "/agent/chat/shutdown"
     def finish(response):
-        if configuration:
+        if configuration or shutdown_route:
             response.headers["Cache-Control"] = "no-store"
         return _with_cors(response)
 
@@ -188,7 +189,7 @@ async def cors_and_session_middleware(request: web.Request, handler):
         return finish(_error_response("origin_refused", "Origin is not allowed", 403))
 
     expected_nonce = request.app.get(_SESSION_NONCE_KEY, "")
-    if configuration and not expected_nonce:
+    if (configuration or shutdown_route) and not expected_nonce:
         return finish(_error_response("invalid_session_token", "Missing or invalid session token", 403))
     if expected_nonce and request.path != "/agent/chat/health":
         if request.headers.get(SESSION_HEADER, "") != expected_nonce:
@@ -675,7 +676,7 @@ def create_chat_app(
     register_chat_routes(app)
     register_configuration_routes(app, configuration)
     register_knowledge_routes(app)
-    app.on_cleanup.append(_shutdown_manager)
+    app.on_shutdown.append(_shutdown_manager)
     return app
 
 

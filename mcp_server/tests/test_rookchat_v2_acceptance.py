@@ -494,7 +494,10 @@ def provisioned_v2_runtime(tmp_path_factory: pytest.TempPathFactory):
                 continue
 
     if not STAGED_V2_META.is_file() or not STAGED_V2_RUNTIMES.is_dir() or not STAGED_V2_KERNEL_WHEELHOUSE.is_dir():
-        pytest.fail("Staged v0.10.8 runtime/wheelhouse assets missing from repo")
+        msg = "Staged v0.10.8 runtime/wheelhouse assets missing from repo"
+        if os.environ.get("ROOK_ACCEPTANCE_REQUIRE_LIVE") == "1":
+            pytest.fail(msg)
+        pytest.skip(msg)
 
     meta = json.loads(STAGED_V2_META.read_text(encoding="utf-8-sig"))
     runtime_dirs = [p for p in STAGED_V2_RUNTIMES.iterdir() if p.is_dir()]
