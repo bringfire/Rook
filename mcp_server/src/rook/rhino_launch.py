@@ -27,7 +27,13 @@ import time
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path, PureWindowsPath
-from typing import Any, Awaitable, Callable, Protocol
+from typing import Any, Awaitable, Callable, Mapping, Protocol
+
+from .rhino_host_detect import (
+    detect_installed_rhino_hosts,
+    read_exe_file_major,
+    read_registry_install_dirs,
+)
 
 import httpx
 
@@ -668,3 +674,98 @@ def wait_for_rook_readiness(started: StartedRhino, *, discovery, ping=None,
                             canResetSchemeRecoveryState=CAN_RESET_SCHEME_RECOVERY_STATE, evidence=ev,
                             pid=record.pid, port=record.port, discoveryRecordPath=str(record.path))
     return ReadinessResult(outcome=outcome, record=record)
+
+
+# --------------------------------------------------------------------------------------
+# Dual-host Rhino executable resolution (Win32 FileVersion + 64-bit HKLM)
+# --------------------------------------------------------------------------------------
+
+VALID_RHINO_VERSIONS = ("auto", "8", "9")
+
+
+@dataclass(frozen=True)
+class RhinoExeResolution:
+    ok: bool
+    path: Path | None = None
+    resolved_major: int | None = None
+    error_code: str | None = None
+    error_message: str | None = None
+
+
+def resolve_rhino_executable(
+    rhino_version: str = "auto",
+    *,
+    env: Mapping[str, str] | None = None,
+    read_reg: Callable[[str], Mapping[str, str] | None] | None = None,
+    read_file_major: Callable[[Path | str], int | None] | None = None,
+    path_exists: Callable[[Path], bool] | None = None,
+    program_files: str | None = None,
+    default_auto_exe: Path | None = None,
+) -> RhinoExeResolution:
+    """Resolve target Rhino executable using ROOK_RHINO_EXE or HKLM + FileVersion."""
+    if not isinstance(rhino_version, str) or rhino_version not in VALID_RHINO_VERSIONS:
+        return RhinoExeResolution(
+            ok=False,
+            error_code="invalid_rhino_version",
+            error_message=f"rhino_version must be 'auto', '8', or '9', got {rhino_version!r}.",
+        )
+
+    effective_env = env if env is not None else os.environ
+    major_reader = read_file_major or read_exe_file_major
+    exists_fn = path_exists or (lambda p: p.exists())
+
+    override = str(effective_env.get("ROOK_RHINO_EXE") or "").strip()
+    if override:
+        exe = Path(override)
+        if not exists_fn(exe):
+            return RhinoExeResolution(
+                ok=False,
+                path=exe,
+                error_code="rhino_executable_not_found",
+                error_message=f"Rhino executable not found: {exe}",
+            )
+        actual_major = major_reader(exe)
+        if rhino_version in ("8", "9"):
+            expected_major = int(rhino_version)
+            if actual_major is None or actual_major != expected_major:
+                return RhinoExeResolution(
+                    ok=False,
+                    path=exe,
+                    resolved_major=actual_major,
+                    error_code="rhino_version_mismatch",
+                    error_message=(
+                        f"ROOK_RHINO_EXE ({exe}) reports FileVersion major {actual_major}, "
+                        f"which does not match requested rhino_version={rhino_version!r}."
+                    ),
+                )
+        return RhinoExeResolution(ok=True, path=exe, resolved_major=actual_major)
+
+    installed = detect_installed_rhino_hosts(
+        read_reg=read_reg,
+        read_file_major=major_reader,
+        path_exists=exists_fn,
+        program_files=program_files,
+    )
+
+    if rhino_version in ("8", "9"):
+        chosen = installed.get(rhino_version)
+        if chosen is None:
+            return RhinoExeResolution(
+                ok=False,
+                error_code="rhino_executable_not_found",
+                error_message=f"Rhino {rhino_version} installation was not found in 64-bit HKLM.",
+            )
+        return RhinoExeResolution(ok=True, path=chosen, resolved_major=int(rhino_version))
+
+    # "auto": prefer Rhino 8 if installed, else Rhino 9.
+    for key_str in ("8", "9"):
+        if key_str in installed:
+            return RhinoExeResolution(ok=True, path=installed[key_str], resolved_major=int(key_str))
+
+    if default_auto_exe is not None:
+        return RhinoExeResolution(ok=True, path=default_auto_exe, resolved_major=8)
+    return RhinoExeResolution(
+        ok=False,
+        error_code="rhino_executable_not_found",
+        error_message="No installed Rhino 8 or Rhino 9 executable was detected.",
+    )

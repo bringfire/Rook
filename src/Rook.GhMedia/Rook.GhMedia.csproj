@@ -9,7 +9,8 @@
     <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>Rook.GhMedia</AssemblyName>
     <RootNamespace>Rook.GhMedia</RootNamespace>
-    <Version>0.1.0</Version>
+    <RookVersion Condition="'$(RookVersion)' == ''">$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)..\Rook\Rook.csproj')), '&lt;Version&gt;([^&lt;]+)&lt;/Version&gt;').Groups[1].Value)</RookVersion>
+    <Version>$(RookVersion)</Version>
     <Company>Bringfire</Company>
     <Authors>Bringfire</Authors>
     <Description>Node-based generative media workflows for Rhino 8 and Grasshopper powered by Rook</Description>

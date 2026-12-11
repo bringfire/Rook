@@ -3,6 +3,8 @@
   <!-- R1: the C# reader of Grasshopper 2 .ghz files. Base class library only: no PackageReference. -->
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
+    <RookVersion Condition="'$(RookVersion)' == ''">$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)..\..\..\src\Rook\Rook.csproj')), '&lt;Version&gt;([^&lt;]+)&lt;/Version&gt;').Groups[1].Value)</RookVersion>
+    <Version>$(RookVersion)</Version>
     <AssemblyName>Rook.Gh2.Reader</AssemblyName>
     <RootNamespace>Rook.Gh2.Reader</RootNamespace>
     <Nullable>enable</Nullable>

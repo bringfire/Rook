@@ -1020,5 +1020,22 @@ namespace Rook.Tests.InternalBridge
             Assert.Throws<System.ArgumentException>(() =>
                 InvokeParse("{\"documentSerialNumber\": 1, \"document_serial_number\": 2}"));
         }
+
+        [Fact]
+        public void Gh2BridgeAbiMarker_IsSynchronizedAndEmittedInAssemblyMetadata()
+        {
+            var nativeProxy = ReadNativeProxySource();
+
+            Assert.Equal(1u, NativeGh2BridgeLoader.Gh2BridgeAbiVersion);
+            Assert.Equal("ROOK_GH2_BRIDGE_ABI=1;", NativeGh2BridgeLoader.Gh2BridgeAbiMarker);
+            Assert.Contains("constexpr uint32_t kGh2BridgeAbiVersion = 1;", nativeProxy);
+            Assert.Contains("ROOK_GH2_BRIDGE_ABI=1;", nativeProxy);
+
+            var abiMetadata = typeof(NativeGh2BridgeLoader).Assembly
+                .GetCustomAttributes(typeof(AssemblyMetadataAttribute), inherit: false)
+                .Cast<AssemblyMetadataAttribute>()
+                .Single(a => a.Key == "RookGh2BridgeAbi");
+            Assert.Equal(NativeGh2BridgeLoader.Gh2BridgeAbiMarker, abiMetadata.Value);
+        }
     }
 }

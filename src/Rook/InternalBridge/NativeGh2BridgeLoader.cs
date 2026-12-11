@@ -11,6 +11,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using Rhino;
 
+[assembly: System.Reflection.AssemblyMetadata("RookGh2BridgeAbi", Rook.InternalBridge.NativeGh2BridgeLoader.Gh2BridgeAbiMarker)]
+
 namespace Rook.InternalBridge
 {
     /// <summary>
@@ -20,7 +22,8 @@ namespace Rook.InternalBridge
     /// </summary>
     public static class NativeGh2BridgeLoader
     {
-        private const uint Gh2BridgeAbiVersion = 1;
+        internal const uint Gh2BridgeAbiVersion = 1;
+        internal const string Gh2BridgeAbiMarker = "ROOK_GH2_BRIDGE_ABI=1;";
         private const string ModuleFileName = "Rook.Gh2.dll";
         private const string EntryTypeName = "Rook.Gh2.Gh2BridgeEntry";
         private const string DispatchMethodName = "Dispatch";

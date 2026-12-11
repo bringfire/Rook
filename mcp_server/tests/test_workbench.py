@@ -526,11 +526,11 @@ async def test_rhino_launch_delegates_to_workbench_with_default_timeout(monkeypa
 
     targeting.reset_targeting_state_for_tests()
 
-    async def unreachable_ping(endpoint, *args, **kwargs):
-        assert endpoint == "/ping"
+    async def unreachable_cap(endpoint, *args, **kwargs):
+        assert endpoint == "/capabilities"
         raise RuntimeError("not reachable")
 
-    monkeypatch.setattr(server, "call_rhino", unreachable_ping)
+    monkeypatch.setattr(server, "call_rhino", unreachable_cap)
     monkeypatch.setattr(os.path, "exists", lambda path: False)
     with patch.object(server.workbench, "launch_owned_workbench",
                       new_callable=AsyncMock) as mock:
@@ -558,11 +558,11 @@ async def test_rhino_launch_maps_timeout_to_readiness_timeout(monkeypatch):
 
     targeting.reset_targeting_state_for_tests()
 
-    async def unreachable_ping(endpoint, *args, **kwargs):
-        assert endpoint == "/ping"
+    async def unreachable_cap(endpoint, *args, **kwargs):
+        assert endpoint == "/capabilities"
         raise RuntimeError("not reachable")
 
-    monkeypatch.setattr(server, "call_rhino", unreachable_ping)
+    monkeypatch.setattr(server, "call_rhino", unreachable_cap)
     monkeypatch.setattr(os.path, "exists", lambda path: False)
     with patch.object(server.workbench, "launch_owned_workbench",
                       new_callable=AsyncMock) as mock:
@@ -589,11 +589,11 @@ async def test_rhino_launch_invalid_timeout_uses_owned_launcher_validation(monke
 
     targeting.reset_targeting_state_for_tests()
 
-    async def unreachable_ping(endpoint, *args, **kwargs):
-        assert endpoint == "/ping"
+    async def unreachable_cap(endpoint, *args, **kwargs):
+        assert endpoint == "/capabilities"
         raise RuntimeError("not reachable")
 
-    monkeypatch.setattr(server, "call_rhino", unreachable_ping)
+    monkeypatch.setattr(server, "call_rhino", unreachable_cap)
     monkeypatch.setattr(os.path, "exists", lambda path: False)
     with patch.object(server.workbench, "launch_owned_workbench",
                       new_callable=AsyncMock) as mock:
@@ -620,11 +620,17 @@ async def test_rhino_launch_external_reachable_returns_already_running_without_l
     targeting.reset_targeting_state_for_tests()
     called = {"bind": False}
 
-    async def reachable_ping(endpoint, *args, **kwargs):
-        assert endpoint == "/ping"
-        return {"success": True, "data": {"status": "ok"}}
+    async def reachable_cap(endpoint, *args, **kwargs):
+        assert endpoint == "/capabilities"
+        return {
+            "schemaVersion": 1,
+            "processId": 7101,
+            "hostGenerationId": "11111111-1111-1111-1111-111111111111",
+            "rhinoMajorVersion": 8,
+            "domains": [],
+        }
 
-    monkeypatch.setattr(server, "call_rhino", reachable_ping)
+    monkeypatch.setattr(server, "call_rhino", reachable_cap)
     monkeypatch.setattr(
         targeting,
         "bind_single_available_instance",
@@ -674,11 +680,11 @@ async def test_rhino_launch_structured_failure_envelope_replaces_legacy_string(m
 
     targeting.reset_targeting_state_for_tests()
 
-    async def unreachable_ping(endpoint, *args, **kwargs):
-        assert endpoint == "/ping"
+    async def unreachable_cap(endpoint, *args, **kwargs):
+        assert endpoint == "/capabilities"
         raise RuntimeError("not reachable")
 
-    monkeypatch.setattr(server, "call_rhino", unreachable_ping)
+    monkeypatch.setattr(server, "call_rhino", unreachable_cap)
     monkeypatch.setattr(os.path, "exists", lambda path: False)
     with patch.object(server.workbench, "launch_owned_workbench",
                       new_callable=AsyncMock) as mock:
@@ -713,11 +719,11 @@ async def test_rhino_launch_launch_success_may_auto_bind(monkeypatch):
 
     targeting.reset_targeting_state_for_tests()
 
-    async def unreachable_ping(endpoint, *args, **kwargs):
-        assert endpoint == "/ping"
+    async def unreachable_cap(endpoint, *args, **kwargs):
+        assert endpoint == "/capabilities"
         raise RuntimeError("not reachable")
 
-    monkeypatch.setattr(server, "call_rhino", unreachable_ping)
+    monkeypatch.setattr(server, "call_rhino", unreachable_cap)
     monkeypatch.setattr(os.path, "exists", lambda path: False)
     monkeypatch.setattr(targeting, "should_auto_bind_launched_instance", lambda: True)
     monkeypatch.setattr(

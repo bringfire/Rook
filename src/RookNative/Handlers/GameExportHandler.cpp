@@ -96,7 +96,7 @@ static nlohmann::json BuildManifest(CRhinoDoc* pDoc, const std::string& filePath
 
     // Source info
     nlohmann::json source;
-    source["rhinoVersion"] = "8";
+    source["rhinoVersion"] = std::to_string(RhinoApp().ExeVersion());
     auto pathObj = fs::path(filePath);
     source["file"] = pathObj.filename().string();
     // UTC timestamp

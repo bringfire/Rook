@@ -1074,6 +1074,8 @@ bool IsGh2BridgeRegistered()
 
 static_assert(kGhBridgeAbiVersion == 19, "Keep kRookGhBridgeAbiMarker synchronized with kGhBridgeAbiVersion");
 extern "C" __declspec(dllexport) const char kRookGhBridgeAbiMarker[] = "ROOK_GH_BRIDGE_ABI=19;";
+static_assert(kGh2BridgeAbiVersion == 1, "Keep kRookGh2BridgeAbiMarker synchronized with kGh2BridgeAbiVersion");
+extern "C" __declspec(dllexport) const char kRookGh2BridgeAbiMarker[] = "ROOK_GH2_BRIDGE_ABI=1;";
 
 void ClearGrasshopperBridgeRegistration()
 {
