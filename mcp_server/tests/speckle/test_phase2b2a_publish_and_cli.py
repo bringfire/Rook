@@ -2701,3 +2701,238 @@ async def test_pr658_final_review_bubbled_null_redacted_recheck_marker_and_async
     assert res_async_ok is not None and res_async_ok["status"] == "committed"
     assert expired_ledger["backlinkCompleted"] is True
     assert len(observed_threads) == 1 and observed_threads[0] != loop_tid
+
+
+@pytest.mark.asyncio
+async def test_pr658_http403_graphql_recovery_and_unverified_state_redaction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from rook import runtime_paths
+
+    data_root = tmp_path / "rook_data"
+    monkeypatch.setenv("ROOK_DATA_DIR", str(data_root))
+    monkeypatch.setenv("ROOK_INSTALL_ROOT", str(tmp_path / "install_root"))
+    monkeypatch.setattr(runtime_paths, "_cached_runtime_paths", None)
+
+    ap_parent = tmp_path / "AppDataMed"
+    _seed_accounts_db(ap_parent, user_id="uid-1", token="tok-1")
+    monkeypatch.setenv("SPECKLE_USERDATA_PATH", str(ap_parent / "Speckle"))
+
+    storage = PrincipalStorage.for_principal(
+        canonical_origin="https://app.speckle.systems", user_id="uid-1", data_root=data_root
+    )
+    storage.ensure_dirs()
+    acc_obj = SpeckleAccount(
+        canonical_origin="https://app.speckle.systems",
+        user_id="uid-1",
+        email="uid-1@example.com",
+        name="uid-1",
+        is_default=True,
+        source="Accounts.db",
+        token="tok-1",
+        principal_key=storage.principal_key,
+    )
+
+    def _rhino_fn(tag: str) -> Any:
+        async def _call(endpoint: str, method: str = "GET", data: Any = None, **_kw: Any) -> dict[str, Any]:
+            if endpoint == "/document":
+                return {
+                    "success": True,
+                    "data": {
+                        "documentSerialNumber": 1,
+                        "hostGenerationId": "gen-m",
+                        "units": "meters",
+                        "name": "Med.3dm",
+                        "path": str(tmp_path / "Med.3dm"),
+                    },
+                }
+            if endpoint == "/speckle/prepare-publish":
+                if not data.get("dryRunDigestOnly"):
+                    target_file = Path(data["stagingDir"]) / data["fileName"]
+                    target_file.parent.mkdir(parents=True, exist_ok=True)
+                    target_file.write_bytes(b"M-" + tag.encode("ascii"))
+                    sha = hashlib.sha256(target_file.read_bytes()).hexdigest()
+                    return {
+                        "success": True,
+                        "data": {
+                            "hostGenerationId": "gen-m",
+                            "documentSerialNumber": 1,
+                            "filePath": str(target_file),
+                            "fileSizeBytes": target_file.stat().st_size,
+                            "fileSha256": sha,
+                            "selectionStateDigest": f"digest-{tag}",
+                            "docUnits": "meters",
+                            "objects": [{"id": "obj-1", "objectType": "Brep", "layerPath": "Default"}],
+                            "definitionMembers": [],
+                            "excludedObjects": [],
+                        },
+                    }
+                return {
+                    "success": True,
+                    "data": {
+                        "hostGenerationId": "gen-m",
+                        "documentSerialNumber": 1,
+                        "selectionStateDigest": f"digest-{tag}",
+                    },
+                }
+            raise AssertionError(endpoint)
+
+        return _call
+
+    class _Http403And503Cloud(_FakeCloudBackend):
+        def __init__(self) -> None:
+            super().__init__(user_id="uid-1")
+            self.start_mode: str | None = None
+            self.last_upload_name: str | None = None
+            self.force_503 = False
+
+        def handle_graphql(self, query: str, variables: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+            if "generateUploadUrl" in query:
+                self.last_upload_name = variables["input"]["fileName"]
+            if "startFileIngestion" in query and self.start_mode:
+                super().handle_graphql(query, variables)
+                last_ing = next(reversed(self.ingestions.values()))
+                if self.last_upload_name:
+                    last_ing["sourceData"] = {
+                        "fileName": self.last_upload_name,
+                        "fileSizeBytes": len(self.put_calls[-1]["content"]) if self.put_calls else 0,
+                    }
+                if self.start_mode == "http403_child_path":
+                    return 403, {
+                        "data": {"fileUploadMutations": {"startFileIngestion": None}},
+                        "errors": [
+                            {
+                                "message": "Forbidden child",
+                                "path": ["fileUploadMutations", "startFileIngestion", "id"],
+                            }
+                        ],
+                    }
+                if self.start_mode == "http403_partial_id":
+                    return 403, {
+                        "data": {"fileUploadMutations": {"startFileIngestion": {"id": last_ing["id"]}}},
+                        "errors": [{"message": "Forbidden nested", "extensions": {"code": "FORBIDDEN"}}],
+                    }
+            if self.force_503 and ("ingestion(id: $ingestionId)" in query or "version(id: $versionId)" in query):
+                return 503, {"errors": [{"message": "Down", "extensions": {"code": "INTERNAL_SERVER_ERROR"}}]}
+            return super().handle_graphql(query, variables)
+
+    cloud = _Http403And503Cloud()
+    cl = cloud.make_client(acc_obj, storage)
+    try:
+        await authorize_staging_project(storage, cl, project_id="proj-1", prefix="rook/")
+        await register_staging_model(storage, cl, project_id="proj-1", model_id="mod-1")
+    finally:
+        await cl.aclose()
+
+    # 1a. Medium #1: HTTP 403 with bubbled null + child error path preserves ingestion_submitting and recovers
+    cloud.start_mode = "http403_child_path"
+    res_403_path = await handle_speckle_publish(
+        {"project_id": "proj-1", "model_id": "mod-1", "operation_id": "op-m403-path"},
+        data_root=data_root,
+        client_factory=cloud.make_client,
+        call_rhino_fn=_rhino_fn("403p"),
+    )
+    assert res_403_path["success"] is False
+    assert res_403_path["data"]["errorCode"] == "unauthorized"
+    assert res_403_path["data"]["operationId"] == "op-m403-path"
+    assert json.loads(storage.op_ledger_path("op-m403-path").read_text(encoding="utf-8"))["state"] == "ingestion_submitting"
+
+    cloud.start_mode = None
+    res_403_path_rec = await handle_speckle_publish(
+        {"project_id": "proj-1", "model_id": "mod-1", "operation_id": "op-m403-path"},
+        data_root=data_root,
+        client_factory=cloud.make_client,
+        call_rhino_fn=_rhino_fn("403p"),
+    )
+    assert res_403_path_rec["success"] is True and res_403_path_rec["data"]["status"] == "verified"
+    assert cloud.start_ingestion_calls == 1
+
+    # 1b. Medium #1: HTTP 403 returning startFileIngestion.id preserves ingestion_started with ingestionId
+    cloud.start_mode = "http403_partial_id"
+    res_403_id = await handle_speckle_publish(
+        {"project_id": "proj-1", "model_id": "mod-1", "operation_id": "op-m403-id"},
+        data_root=data_root,
+        client_factory=cloud.make_client,
+        call_rhino_fn=_rhino_fn("403i"),
+    )
+    assert res_403_id["success"] is False and res_403_id["data"]["errorCode"] == "unauthorized"
+    l403_id = json.loads(storage.op_ledger_path("op-m403-id").read_text(encoding="utf-8"))
+    assert l403_id["state"] == "ingestion_started" and l403_id["ingestionId"] == "ing-2"
+
+    # 2. Medium #2: NO local tombstone + HTTP 503 on ingestion_started / version_committed replay redacts cached metadata
+    cloud.start_mode = None
+    for p in storage.revoked_dir.glob("*.json"):
+        p.unlink()
+    assert get_revocation(storage, project_id="proj-1") is None
+
+    med_fp = speckle_publish.compute_intent_fingerprint(
+        principal_key=storage.principal_key,
+        canonical_origin=storage.canonical_origin,
+        project_id="proj-1",
+        model_id="mod-1",
+        source="rhino",
+        ids=None,
+        exclude_references=True,
+        message=None,
+        expected_head_version_id=None,
+    )
+    for st_name, op_name, extra_fields in [
+        ("ingestion_started", "op-unver-ing-503", {"ingestionId": "ing-2", "fileId": "file-up-1"}),
+        ("version_committed", "op-unver-vc-503", {"ingestionId": "ing-2", "fileId": "file-up-1", "versionId": "ver-new-1"}),
+    ]:
+        atomic_write_json(
+            storage.op_ledger_path(op_name),
+            {
+                "schemaVersion": speckle_publish.PUBLISH_LEDGER_SCHEMA_VERSION,
+                "operationId": op_name,
+                "principalKey": storage.principal_key,
+                "userId": "uid-1",
+                "canonicalOrigin": storage.canonical_origin,
+                "projectId": "proj-1",
+                "modelId": "mod-1",
+                "modelName": "rook/phase2b2a-qual",
+                "intentFingerprint": med_fp,
+                "uploadFileName": f"rook-op_{op_name}.3dm",
+                "reservedBaseMessage": "Med",
+                "reservedMessage": f"Med\n\nrook-op:{op_name}",
+                "cleanupPending": False,
+                "state": st_name,
+                **extra_fields,
+            },
+            storage.speckle_root,
+        )
+
+    cloud.force_503 = True
+    for op_name in ("op-unver-ing-503", "op-unver-vc-503"):
+        r_mcp = await handle_speckle_publish(
+            {"project_id": "proj-1", "model_id": "mod-1", "operation_id": op_name},
+            data_root=data_root,
+            client_factory=cloud.make_client,
+            call_rhino_fn=_rhino_fn("503"),
+        )
+        assert r_mcp["success"] is True
+        assert r_mcp["data"]["status"] == "pending_reconciliation"
+        assert r_mcp["data"]["authorizationState"] == "unverified_retryable"
+        for secret_key in ("modelName", "fileId", "ingestionId", "versionId"):
+            assert secret_key not in r_mcp["data"]
+
+        rc_cli, out_cli = await speckle_cli.run_cli_async(
+            [
+                "reconcile",
+                "--server",
+                "https://app.speckle.systems",
+                "--project",
+                "proj-1",
+                "--model",
+                "mod-1",
+                "--operation-id",
+                op_name,
+            ],
+            data_root=data_root,
+            client_factory=cloud.make_client,
+        )
+        assert rc_cli == 0 and out_cli["success"] is True
+        assert out_cli["data"]["status"] == "pending_reconciliation"
+        assert out_cli["data"]["authorizationState"] == "unverified_retryable"
+        for secret_key in ("modelName", "fileId", "ingestionId", "versionId"):
+            assert secret_key not in out_cli["data"]

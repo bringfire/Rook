@@ -494,10 +494,30 @@ class SpeckleClient:
                 status_code=response.status_code,
                 reason="graphql_http_auth_error",
             )
+            partial_data: Any = None
+            error_paths: list[Sequence[Any]] = []
+            try:
+                err_payload = response.json()
+            except (ValueError, TypeError):
+                err_payload = None
+            if isinstance(err_payload, Mapping):
+                raw_data = err_payload.get("data")
+                if isinstance(raw_data, Mapping):
+                    partial_data = raw_data
+                raw_errors = err_payload.get("errors")
+                if isinstance(raw_errors, list):
+                    error_paths = [
+                        e["path"]
+                        for e in raw_errors
+                        if isinstance(e, Mapping) and isinstance(e.get("path"), list)
+                    ]
             raise SpeckleClientError(
                 "unauthorized",
                 f"Speckle API returned {response.status_code}",
                 status_code=response.status_code,
+                extra={"httpStatus": response.status_code},
+                _internal_partial_data=partial_data,
+                _internal_gql_error_paths=error_paths,
             )
         if response.status_code == 404:
             raise SpeckleClientError(

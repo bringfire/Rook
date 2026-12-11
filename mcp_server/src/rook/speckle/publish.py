@@ -1069,6 +1069,7 @@ async def _poll_ingestion_if_needed(
     ingestion_id: str,
     poll_seconds: float,
     deadline: float,
+    access_verified_out: list[bool] | None = None,
 ) -> tuple[str, str | None, str | None]:
     """Check and optionally poll an ingestion until terminal or budget exhausted."""
     poll_end = min(deadline, time.monotonic() + max(0.0, poll_seconds))
@@ -1092,6 +1093,8 @@ async def _poll_ingestion_if_needed(
             )
         except asyncio.TimeoutError:
             return "pending", None, "deadline_exceeded"
+        if access_verified_out is not None and not access_verified_out:
+            access_verified_out.append(True)
         if (
             str(ing.get("projectId") or "") != str(ledger["projectId"])
             or str(ing.get("modelId") or "") != str(ledger["modelId"])
@@ -1137,6 +1140,7 @@ async def _reconcile_locked(
     deadline: float,
     gh2_storage_root: Path | None = None,
     poll_seconds: float = 0.0,
+    project_access_verified: bool = False,
 ) -> dict[str, Any]:
     state = str(ledger.get("state") or "")
     upload_name = ledger.get("uploadFileName")
@@ -1144,7 +1148,7 @@ async def _reconcile_locked(
     model_id = str(ledger.get("modelId") or "")
 
     def _retry_pending_or_redacted(reason: str) -> dict[str, Any]:
-        if project_id and get_revocation(storage, project_id=project_id) is not None:
+        if not project_access_verified or (project_id and get_revocation(storage, project_id=project_id) is not None):
             return _unverified_access_pending_response(
                 storage=storage,
                 project_id=project_id,
@@ -1177,6 +1181,7 @@ async def _reconcile_locked(
                         reason=reason,
                     )
                 raise
+            project_access_verified = True
 
     if state in {"preparing", "prepared", "upload_started", "put_completed"}:
         if ledger.get("cleanupPending", True) or ledger.get("indeterminatePrepare"):
@@ -1244,6 +1249,7 @@ async def _reconcile_locked(
                 reason = "deadline_exceeded" if exc.code == "operation_timeout" else exc.code
                 return _retry_pending_or_redacted(reason)
             raise
+        project_access_verified = True
         matches = _match_submitting_ingestion(
             listed.get("items") or [],
             upload_file_name=str(upload_name or ""),
@@ -1282,6 +1288,7 @@ async def _reconcile_locked(
             _save_ledger(storage, ledger)
             return _retry_pending_or_redacted("deadline_exceeded")
 
+        poll_access_ok: list[bool] = []
         try:
             outcome, vid, detail = await _poll_ingestion_if_needed(
                 storage=storage,
@@ -1290,6 +1297,7 @@ async def _reconcile_locked(
                 ingestion_id=ingestion_id,
                 poll_seconds=poll_seconds,
                 deadline=deadline,
+                access_verified_out=poll_access_ok,
             )
         except SpeckleClientError as exc:
             if exc.retryable or exc.code == "operation_timeout":
@@ -1297,6 +1305,8 @@ async def _reconcile_locked(
                 reason = "deadline_exceeded" if exc.code == "operation_timeout" else exc.code
                 return _retry_pending_or_redacted(reason)
             raise
+        if poll_access_ok:
+            project_access_verified = True
         if outcome == "failed":
             ledger["state"] = "failed_terminal"
             ledger["errorCode"] = "ingestion_failed"
@@ -1492,6 +1502,7 @@ async def publish_from_rhino(
                 deadline=eff_deadline,
                 gh2_storage_root=gh2_storage_root,
                 poll_seconds=min(wait_timeout, _remaining_seconds(eff_deadline)),
+                project_access_verified=False,
             )
 
         if offline_replay_mode or bridge is None:
@@ -1868,6 +1879,7 @@ async def publish_from_rhino(
                 deadline=eff_deadline,
                 gh2_storage_root=gh2_storage_root,
                 poll_seconds=min(wait_timeout, _remaining_seconds(eff_deadline)),
+                project_access_verified=True,
             )
         except Exception as exc:
             # Always sweep temp .3dm/.tmp.* when pre-PUT or PUT raises (post-PUT already cleaned up)
