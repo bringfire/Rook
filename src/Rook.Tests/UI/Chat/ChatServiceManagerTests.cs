@@ -268,11 +268,74 @@ namespace Rook.Tests.UI.Chat
             var source = ReadSourceFile("src", "Rook", "UI", "Chat", "ChatServiceManager.cs");
             var shutdown = ExtractMethod(source, "public void Shutdown()");
             var drain = shutdown.IndexOf("ConversationCloseCoordinator.Instance", StringComparison.Ordinal);
-            var stop = shutdown.IndexOf("StopServicesBestEffort()", StringComparison.Ordinal);
+            var stop = shutdown.IndexOf("StopServicesBestEffort", StringComparison.Ordinal);
 
             Assert.True(drain >= 0);
             Assert.True(stop > drain);
-            Assert.Contains("DrainAsync(ShutdownGateTimeout)", shutdown);
+            Assert.Contains("ShutdownCloseDrainTimeout", shutdown);
+            Assert.Contains("GracefulShutdownExitTimeout", shutdown);
+            Assert.Contains("ExecuteGracefulShutdown(", shutdown);
+            Assert.True(ChatServiceManager.ShutdownCloseDrainTimeout >= TimeSpan.FromSeconds(45));
+            Assert.True(ChatServiceManager.GracefulShutdownExitTimeout >= TimeSpan.FromSeconds(45));
+        }
+
+        [Fact]
+        public void ExecuteGracefulShutdown_waits_past_old_5s_budget_and_skips_hard_kill_when_service_exits_cleanly()
+        {
+            var drainCalls = 0;
+            TimeSpan? observedDrainTimeout = null;
+            TimeSpan? observedExitTimeout = null;
+            var gracefulRequests = 0;
+            var hardKills = 0;
+            var running = true;
+
+            var graceful = ChatServiceManager.ExecuteGracefulShutdown(
+                timeout =>
+                {
+                    drainCalls++;
+                    observedDrainTimeout = timeout;
+                    return true;
+                },
+                () => running,
+                () =>
+                {
+                    gracefulRequests++;
+                    return true;
+                },
+                timeout =>
+                {
+                    observedExitTimeout = timeout;
+                    running = false;
+                    return true;
+                },
+                () => hardKills++,
+                TimeSpan.FromSeconds(45),
+                TimeSpan.FromSeconds(45));
+
+            Assert.True(graceful);
+            Assert.Equal(1, drainCalls);
+            Assert.Equal(TimeSpan.FromSeconds(45), observedDrainTimeout);
+            Assert.Equal(1, gracefulRequests);
+            Assert.Equal(TimeSpan.FromSeconds(45), observedExitTimeout);
+            Assert.Equal(0, hardKills);
+        }
+
+        [Fact]
+        public void ExecuteGracefulShutdown_invokes_hard_kill_fallback_only_when_service_fails_to_exit()
+        {
+            var hardKills = 0;
+
+            var graceful = ChatServiceManager.ExecuteGracefulShutdown(
+                _ => false,
+                () => true,
+                () => true,
+                _ => false,
+                () => hardKills++,
+                TimeSpan.FromSeconds(45),
+                TimeSpan.FromSeconds(45));
+
+            Assert.False(graceful);
+            Assert.Equal(1, hardKills);
         }
 
         private static string CreateTempFile(string fileName)

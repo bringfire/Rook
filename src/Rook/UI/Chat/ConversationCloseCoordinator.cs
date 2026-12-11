@@ -31,7 +31,7 @@ namespace Rook.UI.Chat
         private static readonly Lazy<ConversationCloseCoordinator> LazyInstance =
             new(() => new ConversationCloseCoordinator(DefaultCloseAsync));
 
-        private static readonly TimeSpan CloseDeadline = TimeSpan.FromSeconds(20);
+        internal static readonly TimeSpan CloseDeadline = TimeSpan.FromSeconds(45);
         private readonly object _gate = new();
         private readonly Dictionary<string, Task> _pending = new(StringComparer.Ordinal);
         private readonly Func<Uri, string, string?, CancellationToken, Task> _closeAsync;

@@ -56,6 +56,31 @@ scripts/qualification/*.py text eol=lf
 scripts/qualification/fixtures/*.py text eol=lf
 scripts/qualification/fixtures/*.json text eol=lf
 scripts/qualification/protocols/*.json text eol=lf
+# Remaining precontact-v6 sourceInputs pinned to LF so raw SHA-256 custody matches regardless of core.autocrlf.
+installer/RookSetup.iss text eol=lf
+installer/post_install.py text eol=lf
+installer/python_runtime_install.py text eol=lf
+mcp_server/src/rook/agent/chat/acp_client.py text eol=lf
+mcp_server/src/rook/agent/chat/acp_conversation.py text eol=lf
+mcp_server/src/rook/agent/chat/acp_images.py text eol=lf
+mcp_server/src/rook/agent/chat/acp_presentation.py text eol=lf
+mcp_server/src/rook/agent/chat/acp_process.py text eol=lf
+mcp_server/src/rook/agent/chat/acp_storage.py text eol=lf
+mcp_server/src/rook/agent/chat/configuration_http.py text eol=lf
+mcp_server/src/rook/agent/chat/configuration_process.py text eol=lf
+mcp_server/src/rook/agent/chat/configuration_storage.py text eol=lf
+mcp_server/src/rook/agent/chat/prime_runtime.py text eol=lf
+mcp_server/src/rook/agent/chat/prime_runtime_artifact.py text eol=lf
+mcp_server/src/rook/agent/chat/server.py text eol=lf
+mcp_server/src/rook/agent/chat/service_main.py text eol=lf
+mcp_server/src/rook/gh_document_custody.py text eol=lf
+mcp_server/src/rook/server.py text eol=lf
+mcp_server/src/rook/targeting.py text eol=lf
+mcp_server/tests/test_chat_acp_conversation.py text eol=lf
+mcp_server/tests/test_chat_acp_process.py text eol=lf
+mcp_server/tests/test_rookchat_prime_acp_qualification.py text eol=lf
+scripts/tests/release-installer-guards.tests.ps1 text eol=lf
+scripts/verify-rookchat-acp-cutover.py text eol=lf
 # Third-party licence texts ship byte-for-byte as published upstream (#598).
 third_party/occt/*.txt -text -whitespace
 src/RookNative/vendor/httplib/LICENSE -text -whitespace

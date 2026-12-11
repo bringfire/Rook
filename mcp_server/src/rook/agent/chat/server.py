@@ -12,7 +12,7 @@ import tempfile
 import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from aiohttp import web
 
@@ -66,6 +66,9 @@ _OWNER_KEY: web.AppKey[str] = web.AppKey("_owner", str)
 _RHINO_PROCESS_ID_KEY: web.AppKey[int] = web.AppKey("_rhino_process_id", int)
 _SESSION_NONCE_KEY: web.AppKey[str] = web.AppKey("_session_nonce", str)
 _RUNTIME_AVAILABLE_KEY: web.AppKey[bool] = web.AppKey("_runtime_available", bool)
+_SHUTDOWN_TRIGGER_KEY: web.AppKey[Callable[[], None] | None] = web.AppKey(
+    "_shutdown_trigger", object
+)
 
 
 class _HttpContractError(ValueError):
@@ -567,6 +570,16 @@ async def handle_delete(request: web.Request) -> web.Response:
         return _exception_response(exc)
 
 
+async def handle_shutdown(request: web.Request) -> web.Response:
+    trigger = request.app.get(_SHUTDOWN_TRIGGER_KEY)
+    loop = asyncio.get_running_loop()
+    if trigger is not None:
+        loop.call_soon(trigger)
+    else:
+        loop.call_soon(lambda: asyncio.create_task(request.app[_ACP_MANAGER_KEY].shutdown()))
+    return web.json_response({"status": "shutting_down"}, status=202)
+
+
 _knowledge_store = None
 _command_knowledge_store = None
 
@@ -620,6 +633,7 @@ def register_chat_routes(app: web.Application) -> None:
     app.router.add_post("/agent/chat/conversations/{conversation_id}/cancel", handle_cancel)
     app.router.add_post("/agent/chat/conversations/{conversation_id}/close", handle_close)
     app.router.add_delete("/agent/chat/conversations/{conversation_id}", handle_delete)
+    app.router.add_post("/agent/chat/shutdown", handle_shutdown)
 
 
 def register_knowledge_routes(app: web.Application) -> None:
@@ -642,6 +656,7 @@ def create_chat_app(
     configuration: ConfigurationHttp | None = None,
     vertex_token_service: VertexTokenLeaseService | None = None,
     vertex_configuration: VertexConfigurationHttp | None = None,
+    shutdown_trigger: Callable[[], None] | None = None,
 ) -> web.Application:
     app = web.Application(
         middlewares=[cors_and_session_middleware], client_max_size=MAX_HTTP_BODY_BYTES
@@ -651,6 +666,7 @@ def create_chat_app(
     app[_OWNER_KEY] = owner
     app[_RHINO_PROCESS_ID_KEY] = rhino_process_id
     app[_RUNTIME_AVAILABLE_KEY] = runtime_available
+    app[_SHUTDOWN_TRIGGER_KEY] = shutdown_trigger
     nonce = expected_nonce if expected_nonce is not None else os.environ.get(NONCE_ENV_VAR, "")
     if nonce:
         app[_SESSION_NONCE_KEY] = nonce
@@ -756,6 +772,7 @@ async def start_chat_server(
 
     async def run() -> None:
         global _app_runner, _discovery_path, _startup_future
+        shutdown_event = asyncio.Event()
         app = create_chat_app(
             manager,
             expected_nonce=expected_nonce,
@@ -764,6 +781,7 @@ async def start_chat_server(
             rhino_process_id=rhino_process_id,
             runtime_available=runtime_available,
             configuration=configuration,
+            shutdown_trigger=shutdown_event.set,
         )
         runner = web.AppRunner(app, handler_cancellation=True)
         _app_runner = runner
@@ -786,8 +804,7 @@ async def start_chat_server(
                 _startup_future.set_exception(exc)
             raise
         try:
-            while True:
-                await asyncio.sleep(3600)
+            await shutdown_event.wait()
         finally:
             _remove_discovery_file(_discovery_path)
             _discovery_path = None

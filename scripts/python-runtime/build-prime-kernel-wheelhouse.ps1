@@ -55,15 +55,23 @@ if ($LASTEXITCODE -ne 0 -or $PyVer -ne '3.11.9') {
     Fail "Expected CPython 3.11.9, got $PyVer from $PythonExe"
 }
 
-$Scratch = Join-Path ([IO.Path]::GetTempPath()) ('rook-prime-kernel-' + [Guid]::NewGuid().ToString('N'))
+$RunId = [Guid]::NewGuid().ToString('N')
+$Scratch = Join-Path ([IO.Path]::GetTempPath()) ('rook-prime-kernel-' + $RunId)
+$WheelhouseTargetAbs = [IO.Path]::GetFullPath($WheelhouseOut)
+$OutputLockAbs = [IO.Path]::GetFullPath($OutputLock)
+$MetadataOutAbs = [IO.Path]::GetFullPath($MetadataOut)
+$WheelhouseParent = Split-Path -Parent $WheelhouseTargetAbs
+$OutputLockParent = Split-Path -Parent $OutputLockAbs
+$MetadataParent = Split-Path -Parent $MetadataOutAbs
 New-Item -ItemType Directory -Path $Scratch -Force | Out-Null
+New-Item -ItemType Directory -Path $WheelhouseParent -Force | Out-Null
+$StagingWheelhouse = Join-Path $WheelhouseParent ('.kernel-wheelhouse-stage-' + $RunId)
+$StagingLockDest = Join-Path $OutputLockParent ('.kernel-lock-stage-' + $RunId + '.txt')
+$StagingMeta = Join-Path $MetadataParent ('.kernel-meta-stage-' + $RunId + '.json')
 
 try {
-    if (Test-Path -LiteralPath $WheelhouseOut) {
-        Remove-Item -LiteralPath $WheelhouseOut -Recurse -Force
-    }
-    New-Item -ItemType Directory -Path $WheelhouseOut -Force | Out-Null
-    $WheelhouseAbs = (Resolve-Path -LiteralPath $WheelhouseOut).Path
+    New-Item -ItemType Directory -Path $StagingWheelhouse -Force | Out-Null
+    $WheelhouseAbs = (Resolve-Path -LiteralPath $StagingWheelhouse).Path
 
     # Copy prime-agent-runtime cleanly without touching the git worktree.
     $SrcCopy = Join-Path $Scratch 'prime-agent-runtime'
@@ -149,16 +157,14 @@ j_out.write_text(json.dumps(pins), encoding='utf-8')
         Fail "pip download failed (exit $LASTEXITCODE) resolving CPython 3.11 kernel closure against Rook constraints"
     }
 
-    # Generate canonical hash lock + verify offline installation & probe.
+    # Generate canonical hash lock in scratch + verify offline installation & probe before publishing.
     $VerifyVenv = Join-Path $Scratch 'verify-venv'
     & $PythonExe -m venv $VerifyVenv
     if ($LASTEXITCODE -ne 0) {
         Fail "Failed creating verification venv"
     }
     $VerifyPython = Join-Path $VerifyVenv 'Scripts\python.exe'
-
-    New-Item -ItemType Directory -Path (Split-Path -Parent $OutputLock) -Force | Out-Null
-    New-Item -ItemType Directory -Path (Split-Path -Parent $MetadataOut) -Force | Out-Null
+    $StagingLock = Join-Path $Scratch 'requirements-prime-kernel-lock.txt'
 
     $MetaJson = & $PythonExe -c "
 import hashlib, json, re, sys
@@ -230,13 +236,13 @@ print(json.dumps({
     'deltaWheelhouseBytes': delta_bytes,
     'deltaWheelNames': delta_names,
 }))
-" $WheelhouseAbs $LockInfoFile $OutputLock
+" $WheelhouseAbs $LockInfoFile $StagingLock
     if ($LASTEXITCODE -ne 0) {
         Fail "Failed emitting requirements-prime-kernel-lock.txt"
     }
 
     & $VerifyPython -I -m pip --isolated --disable-pip-version-check --no-cache-dir install `
-        --no-index --find-links $WheelhouseAbs --require-hashes --no-deps -r $OutputLock
+        --no-index --find-links $WheelhouseAbs --require-hashes --no-deps -r $StagingLock
     if ($LASTEXITCODE -ne 0) {
         Fail "Offline verification install into scratch venv failed"
     }
@@ -333,16 +339,81 @@ print("KERNEL_READY_OK")
     $ExpandedSiteBytes = ((Get-ChildItem -LiteralPath (Join-Path $VerifyVenv 'Lib\site-packages') -Recurse -File | Measure-Object Length -Sum).Sum)
     $ExpandedVenvBytes = ((Get-ChildItem -LiteralPath $VerifyVenv -Recurse -File | Measure-Object Length -Sum).Sum)
 
+    New-Item -ItemType Directory -Path $OutputLockParent -Force | Out-Null
+    New-Item -ItemType Directory -Path $MetadataParent -Force | Out-Null
+    [IO.File]::WriteAllBytes($StagingLockDest, [IO.File]::ReadAllBytes($StagingLock))
+
     $Meta = $MetaJson | ConvertFrom-Json
     $Meta | Add-Member -NotePropertyName expandedSitePackagesBytes -NotePropertyValue ([int64]$ExpandedSiteBytes)
     $Meta | Add-Member -NotePropertyName expandedVenvBytes -NotePropertyValue ([int64]$ExpandedVenvBytes)
-    $Meta | Add-Member -NotePropertyName lockFilePath -NotePropertyValue $OutputLock
-    $Meta | Add-Member -NotePropertyName wheelhousePath -NotePropertyValue $WheelhouseAbs
-    $Meta | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $MetadataOut -Encoding UTF8
+    $Meta | Add-Member -NotePropertyName lockFilePath -NotePropertyValue $OutputLockAbs
+    $Meta | Add-Member -NotePropertyName wheelhousePath -NotePropertyValue $WheelhouseTargetAbs
+    $Meta | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $StagingMeta -Encoding UTF8
+
+    $BackupWheelhouse = $null
+    $BackupLock = $null
+    $BackupMeta = $null
+    $PublishedWheelhouse = $false
+    $PublishedLock = $false
+    $PublishedMeta = $false
+    try {
+        if (Test-Path -LiteralPath $WheelhouseTargetAbs) {
+            $BackupWheelhouse = Join-Path $WheelhouseParent ('.kernel-wheelhouse-bak-' + $RunId)
+            [IO.Directory]::Move($WheelhouseTargetAbs, $BackupWheelhouse)
+        }
+        [IO.Directory]::Move($WheelhouseAbs, $WheelhouseTargetAbs)
+        $PublishedWheelhouse = $true
+
+        if (Test-Path -LiteralPath $OutputLockAbs) {
+            $BackupLock = Join-Path $OutputLockParent ('.kernel-lock-bak-' + $RunId + '.txt')
+            [IO.File]::Move($OutputLockAbs, $BackupLock)
+        }
+        [IO.File]::Move($StagingLockDest, $OutputLockAbs)
+        $PublishedLock = $true
+
+        if (Test-Path -LiteralPath $MetadataOutAbs) {
+            $BackupMeta = Join-Path $MetadataParent ('.kernel-meta-bak-' + $RunId + '.json')
+            [IO.File]::Move($MetadataOutAbs, $BackupMeta)
+        }
+        [IO.File]::Move($StagingMeta, $MetadataOutAbs)
+        $PublishedMeta = $true
+    }
+    catch {
+        if ($PublishedMeta) {
+            Remove-Item -LiteralPath $MetadataOutAbs -Force -ErrorAction SilentlyContinue
+            if ($BackupMeta -and (Test-Path -LiteralPath $BackupMeta)) { [IO.File]::Move($BackupMeta, $MetadataOutAbs) }
+        }
+        if ($PublishedLock) {
+            Remove-Item -LiteralPath $OutputLockAbs -Force -ErrorAction SilentlyContinue
+            if ($BackupLock -and (Test-Path -LiteralPath $BackupLock)) { [IO.File]::Move($BackupLock, $OutputLockAbs) }
+        }
+        if ($PublishedWheelhouse) {
+            Remove-Item -LiteralPath $WheelhouseTargetAbs -Recurse -Force -ErrorAction SilentlyContinue
+            if ($BackupWheelhouse -and (Test-Path -LiteralPath $BackupWheelhouse)) { [IO.Directory]::Move($BackupWheelhouse, $WheelhouseTargetAbs) }
+        }
+        throw
+    }
+
+    if ($BackupWheelhouse -and (Test-Path -LiteralPath $BackupWheelhouse)) {
+        Remove-Item -LiteralPath $BackupWheelhouse -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if ($BackupLock -and (Test-Path -LiteralPath $BackupLock)) {
+        Remove-Item -LiteralPath $BackupLock -Force -ErrorAction SilentlyContinue
+    }
+    if ($BackupMeta -and (Test-Path -LiteralPath $BackupMeta)) {
+        Remove-Item -LiteralPath $BackupMeta -Force -ErrorAction SilentlyContinue
+    }
     Write-Output ($Meta | ConvertTo-Json -Depth 4)
 }
 finally {
-    if (Test-Path -LiteralPath $Scratch) {
-        Remove-Item -LiteralPath $Scratch -Recurse -Force -ErrorAction SilentlyContinue
+    foreach ($tempDir in @($Scratch, $StagingWheelhouse)) {
+        if (Test-Path -LiteralPath $tempDir) {
+            Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+    foreach ($tempFile in @($StagingLockDest, $StagingMeta)) {
+        if (Test-Path -LiteralPath $tempFile) {
+            Remove-Item -LiteralPath $tempFile -Force -ErrorAction SilentlyContinue
+        }
     }
 }

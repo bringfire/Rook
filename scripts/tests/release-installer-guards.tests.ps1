@@ -1,5 +1,7 @@
 ﻿param(
-    [switch]$SkipBuiltPayloadCheck
+    [switch]$SkipBuiltPayloadCheck,
+    [ValidateSet('1', '2')]
+    [string]$PrimeRuntimeSchemaVersion = '2'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -929,6 +931,10 @@ function Test-PrimeIncomingPromotionConsumers {
         }
     }
     Assert-Contains $skill '"/DPrimeRuntimePayload=$PrimeRuntimePayload"' 'ISCC must receive the already verified payload.'
+    Assert-Contains $skill '"/DPrimeRuntimeSchemaVersion=$PrimeRuntimeSchemaVersion"' 'ISCC must receive the selected Prime schema version.'
+    Assert-Contains $skill '-PrimeRuntimeSchemaVersion $PrimeRuntimeSchemaVersion' 'Release guard must receive the selected Prime schema version.'
+    Assert-Contains $content '#ifndef PrimeRuntimeSchemaVersion' 'Installer script must default PrimeRuntimeSchemaVersion cleanly.'
+    Assert-Contains $content '#if PrimeRuntimeSchemaVersion == "2"' 'Installer script must gate v2 kernel wheelhouse and lockfile on schema 2.'
     Assert-True ($skill.IndexOf('<!-- prime-payload-admission -->') -lt $skill.IndexOf('## Step 6:')) 'Admission must precede source-path verification.'
 }
 
@@ -966,7 +972,9 @@ Test-InstallerPackagesMultiRuntimeCompanionPayloads
 Test-LegacyRuiInstallerMigrationIsExact
 if (-not $SkipBuiltPayloadCheck) {
     Test-BuiltCompanionPayloadsExist
-    Test-StagedPrimeKernelWheelhouseMatchesLock
+    if ($PrimeRuntimeSchemaVersion -eq '2') {
+        Test-StagedPrimeKernelWheelhouseMatchesLock
+    }
 } else {
     Write-Host 'Skipping built companion payload presence checks (source-only preflight).'
 }

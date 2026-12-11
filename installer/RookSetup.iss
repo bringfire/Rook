@@ -34,14 +34,19 @@
 #define CodexCuratedSkillsDir RepoRoot + "\installer\agent-assets\codex-skills"
 #define ChirpDir     RepoRoot + "\..\Chirp"
 #define PythonRuntimeDir RepoRoot + "\installer\runtime\python\cpython-3.11.9"
+#ifndef PrimeRuntimeSchemaVersion
+#define PrimeRuntimeSchemaVersion "2"
+#endif
 #define PythonWheelhouseDir RepoRoot + "\installer\runtime\python-wheelhouse"
-#define PrimeKernelWheelhouseDir RepoRoot + "\installer\runtime\prime\staging\v0.10.8-kernel-wheelhouse"
 #define PythonRuntimeManifest RepoRoot + "\installer\runtime\python-runtime-manifest.json"
 #define BootstrapLockfile RepoRoot + "\installer\runtime\requirements-bootstrap-lock.txt"
 #define InstallerToolsLockfile RepoRoot + "\installer\runtime\requirements-installer-tools-lock.txt"
 #define RookLockfile RepoRoot + "\installer\runtime\requirements-rook-lock.txt"
 #define ChirpLockfile RepoRoot + "\installer\runtime\requirements-chirp-lock.txt"
+#if PrimeRuntimeSchemaVersion == "2"
+#define PrimeKernelWheelhouseDir RepoRoot + "\installer\runtime\prime\staging\v0.10.8-kernel-wheelhouse"
 #define PrimeKernelLockfile RepoRoot + "\installer\python-runtime\requirements-prime-kernel-lock.txt"
+#endif
 #ifndef PrimeRuntimePayload
   #error PrimeRuntimePayload must identify the complete verified Prime runtime payload
 #endif
@@ -215,13 +220,15 @@ Source: "{#PythonRuntimeDir}\*"; DestDir: "{localappdata}\Rook\python\cpython-3.
 ; compressed: the same estimate shrinks those raw executables by ~73%. Actual ISCC
 ; size and compile-time changes are measured on the release build, not here.
 Source: "{#PythonWheelhouseDir}\*"; DestDir: "{app}\python-wheelhouse"; Components: mcp chirp; Flags: ignoreversion nocompression
-Source: "{#PrimeKernelWheelhouseDir}\*"; DestDir: "{app}\kernel-wheelhouse"; Components: mcp; Flags: ignoreversion nocompression
 Source: "{#PythonRuntimeManifest}"; DestDir: "{app}"; Components: mcp; Flags: ignoreversion
 Source: "{#BootstrapLockfile}"; DestDir: "{app}"; Components: mcp chirp; Flags: ignoreversion
 Source: "{#InstallerToolsLockfile}"; DestDir: "{app}"; Components: mcp chirp; Flags: ignoreversion
 Source: "{#RookLockfile}"; DestDir: "{app}"; Components: mcp; Flags: ignoreversion
 Source: "{#ChirpLockfile}"; DestDir: "{app}"; Components: chirp; Flags: ignoreversion
+#if PrimeRuntimeSchemaVersion == "2"
+Source: "{#PrimeKernelWheelhouseDir}\*"; DestDir: "{app}\kernel-wheelhouse"; Components: mcp; Flags: ignoreversion nocompression
 Source: "{#PrimeKernelLockfile}"; DestDir: "{app}"; Components: mcp; Flags: ignoreversion
+#endif
 
 ; --- Chirp Adapter Service ---
 Source: "{#ChirpDir}\pyproject.toml"; DestDir: "{app}\chirp"; Components: chirp; Flags: ignoreversion

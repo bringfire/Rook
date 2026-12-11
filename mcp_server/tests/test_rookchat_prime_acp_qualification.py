@@ -3598,14 +3598,27 @@ def test_v2_qualification_daemon_context_verifies_ownership_and_guards_unverifie
         return subprocess.CompletedProcess(argv, 0, stdout=b"{}", stderr=b"")
 
     monkeypatch.setattr(precontact.subprocess, "run", fake_run_ok)
-    with precontact._start_v2_qualification_daemon(protocol) as yielded:
+    daemon_state: dict[str, object] = {}
+    with precontact._start_v2_qualification_daemon(protocol, daemon_state) as yielded:
         assert yielded is proc_ok
     assert any("ping" in cmd and pipe in cmd for cmd in commands_seen)
     assert any("shutdown" in cmd and "--force" in cmd and pipe in cmd for cmd in commands_seen)
     assert proc_ok.closed is True
     assert gone_calls == [(4321, 5.0, 987654)]
+    assert daemon_state["exitStatus"] == "gone"
 
-    # Case 2: unverified pipe identity -> raises QualificationRefused, skips pipe shutdown, closes owned Job only.
+    # Case 2: confirmed live or unknown daemon exit refuses Slice B and preserves status.
+    for unconfirmed_status in ("live", "unknown"):
+        bad_state: dict[str, object] = {}
+        monkeypatch.setattr(launcher, "wait_process_pid_gone", lambda *_a, **_k: unconfirmed_status)
+        with pytest.raises(QualificationRefused, match="exit unconfirmed"):
+            with precontact._start_v2_qualification_daemon(protocol, bad_state):
+                pass
+        assert bad_state["exitStatus"] == unconfirmed_status
+
+    monkeypatch.setattr(launcher, "wait_process_pid_gone", lambda pid, timeout, start_id=None: gone_calls.append((pid, timeout, start_id)) or "gone")
+
+    # Case 3: unverified pipe identity -> raises QualificationRefused, skips pipe shutdown, closes owned Job only.
     proc_bad = _FakeProc()
     monkeypatch.setattr(launcher, "spawn_job_scoped_process", lambda *_a, **_k: proc_bad)
     commands_bad: list[list[str]] = []
@@ -3627,10 +3640,10 @@ def test_v2_qualification_daemon_context_verifies_ownership_and_guards_unverifie
     assert proc_bad.closed is True
 
 
-def test_slice_a_managed_trx_count_uses_436_for_v2_and_97_for_v1(tmp_path: Path, monkeypatch) -> None:
+def test_slice_a_managed_trx_count_uses_439_for_v2_and_97_for_v1(tmp_path: Path, monkeypatch) -> None:
     precontact = _precontact()
     assert precontact.SLICE_A_MANAGED_TEST_COUNT == 97
-    assert precontact.SLICE_A_MANAGED_TEST_COUNT_V2 == 436
+    assert precontact.SLICE_A_MANAGED_TEST_COUNT_V2 == 439
 
     def _write_trx(dir_path: Path, count: int) -> None:
         dir_path.mkdir(parents=True)
@@ -3650,8 +3663,8 @@ def test_slice_a_managed_trx_count_uses_436_for_v2_and_97_for_v1(tmp_path: Path,
         (dir_path / "managed.trx").write_text(xml, encoding="utf-8")
 
     v2_dir = tmp_path / "trx_v2"
-    _write_trx(v2_dir, 436)
-    assert precontact._validate_managed_trx(v2_dir, expected_count=436)
+    _write_trx(v2_dir, 439)
+    assert precontact._validate_managed_trx(v2_dir, expected_count=439)
     with pytest.raises(_symbol(_common(), "QualificationRefused")):
         precontact._validate_managed_trx(v2_dir, expected_count=97)
 
@@ -3677,3 +3690,14 @@ def test_slice_a_managed_trx_count_uses_436_for_v2_and_97_for_v1(tmp_path: Path,
     assert "not test_task7_real_prime_writer_sdk_http_and_panel_fixture" in cmd_map["python-acp-boundary"].argv
     managed_spec = cmd_map["managed-chat-panel"]
     assert "Task7_original_producer_values_survive_managed_http_parser" in managed_spec.argv[-1]
+
+
+def test_v6_source_inputs_all_have_explicit_lf_eol_attributes() -> None:
+    v6 = json.loads((REPO / "scripts/qualification/protocols/rookchat-prime-acp-precontact-v6.json").read_text(encoding="utf-8"))
+    for row in v6["sourceInputs"]:
+        rel = row["path"]
+        attr = subprocess.check_output(
+            ["git", "check-attr", "eol", "--", rel], cwd=REPO, text=True
+        ).strip()
+        assert attr.endswith(": eol: lf"), f"{rel} missing eol=lf attribute: {attr}"
+        assert b"\r\n" not in (REPO / rel).read_bytes(), f"{rel} has CRLF bytes in working tree"

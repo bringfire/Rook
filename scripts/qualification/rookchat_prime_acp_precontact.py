@@ -154,6 +154,7 @@ class SliceBServices:
     daemon_tripwire: Any
     provider_journal: Any
     proxy_journal: Any
+    daemon_state: dict[str, Any] | None = None
 
 
 SliceBPreparer = Callable[..., PreparedSliceB]
@@ -561,7 +562,7 @@ async def _start_owned_process(
 
 
 @contextlib.contextmanager
-def _start_v2_qualification_daemon(protocol: dict[str, Any]):
+def _start_v2_qualification_daemon(protocol: dict[str, Any], daemon_state: dict[str, Any] | None = None):
     import time
     from rook.agent.chat.win32_job_launcher import spawn_job_scoped_process, wait_process_pid_gone
 
@@ -582,9 +583,10 @@ def _start_v2_qualification_daemon(protocol: dict[str, Any]):
         env=env,
         capture_stdio=False,
     )
+    ready = False
+    body_succeeded = False
     try:
         deadline = time.monotonic() + 10.0
-        ready = False
         while time.monotonic() < deadline:
             if daemon_proc.returncode is not None:
                 raise QualificationRefused(f"v2 qualification daemon exited during startup ({daemon_proc.returncode})")
@@ -613,6 +615,7 @@ def _start_v2_qualification_daemon(protocol: dict[str, Any]):
         if not ready:
             raise QualificationRefused("v2 qualification daemon did not answer ping with verified identity")
         yield daemon_proc
+        body_succeeded = True
     finally:
         if ready:
             with contextlib.suppress(Exception):
@@ -626,7 +629,13 @@ def _start_v2_qualification_daemon(protocol: dict[str, Any]):
                 )
         with contextlib.suppress(Exception):
             daemon_proc.close()
-        wait_process_pid_gone(daemon_proc.pid, 5.0, daemon_proc.process_start_id)
+        exit_status = wait_process_pid_gone(daemon_proc.pid, 5.0, daemon_proc.process_start_id)
+        if daemon_state is not None:
+            daemon_state["exitStatus"] = exit_status
+            daemon_state["pid"] = daemon_proc.pid
+            daemon_state["processStartId"] = daemon_proc.process_start_id
+        if body_succeeded and exit_status != "gone":
+            raise QualificationRefused(f"v2 qualification daemon exit unconfirmed: {exit_status}")
 
 
 @contextmanager
@@ -653,10 +662,12 @@ def _start_slice_b_services(
         max_records=limits["maxProxyLedgerRecords"],
         max_bytes=limits["maxProxyLedgerBytes"],
     )
+    daemon_state: dict[str, Any] = {}
     services = SliceBServices(
         daemon_tripwire=NamedPipeTripwire(protocol["network"]["daemonSocket"]),
         provider_journal=provider_journal,
         proxy_journal=proxy_journal,
+        daemon_state=daemon_state if protocol["schemaVersion"] == 2 else None,
     )
     with contextlib.ExitStack() as stack:
         stack.enter_context(
@@ -677,7 +688,7 @@ def _start_slice_b_services(
             )
             stack.enter_context(services.daemon_tripwire)
         else:
-            stack.enter_context(_start_v2_qualification_daemon(protocol))
+            stack.enter_context(_start_v2_qualification_daemon(protocol, daemon_state))
         yield services
 
 
@@ -1051,6 +1062,7 @@ async def run_installed_slice_b(
         ),
         "conversationId": workspace.provisional_association.conversation_id,
         "cancelStopReason": cancel_stop,
+        "daemonExitStatus": getattr(services, "daemon_state", None).get("exitStatus") if getattr(services, "daemon_state", None) is not None else None,
         "childEnvironment": prepared.environment,
         "childEnvironmentSha256": sha256_bytes(canonical_json_bytes(prepared.environment)),
         "daemonContacts": services.daemon_tripwire.contact_count,
@@ -1074,7 +1086,7 @@ async def run_installed_slice_b(
 
 SLICE_A_RHINO_SYSTEM_DIR = Path("C:/Program Files/Rhino 8/System")
 SLICE_A_MANAGED_TEST_COUNT = 97
-SLICE_A_MANAGED_TEST_COUNT_V2 = 436
+SLICE_A_MANAGED_TEST_COUNT_V2 = 439
 MANAGED_TRX_MAX_BYTES = 1_048_576
 
 

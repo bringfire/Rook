@@ -462,7 +462,11 @@ if ($originProbeExit -ne 0) { throw 'Sealed-wheel verifier origin refused.' }
 & $verificationPython -I -m rook.agent.chat.prime_runtime_artifact verify --runtime-root $PrimeRuntimePayload --expected-runtime-id $payload.Name
 if ($LASTEXITCODE -ne 0) { throw 'Prime runtime payload verification refused.' }
 $payloadManifest = Get-Content -LiteralPath (Join-Path $PrimeRuntimePayload 'runtime-manifest.json') -Raw | ConvertFrom-Json
-if ($payloadManifest.schemaVersion -eq 2) {
+$PrimeRuntimeSchemaVersion = [string]$payloadManifest.schemaVersion
+if ($PrimeRuntimeSchemaVersion -notin @('1', '2')) {
+    throw "Unsupported Prime runtime schemaVersion: $PrimeRuntimeSchemaVersion"
+}
+if ($PrimeRuntimeSchemaVersion -eq '2') {
     $PrimeKernelLockfile = Join-Path $repoRoot 'installer\python-runtime\requirements-prime-kernel-lock.txt'
     $PrimeKernelWheelhouseDir = Join-Path $repoRoot 'installer\runtime\prime\staging\v0.10.8-kernel-wheelhouse'
     if (-not (Test-Path -LiteralPath $PrimeKernelLockfile -PathType Leaf)) { throw "Missing Prime kernel lockfile: $PrimeKernelLockfile" }
@@ -500,14 +504,14 @@ Now run the complete installer guard without the source-only switch so the built
 companion payloads are required:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\tests\release-installer-guards.tests.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\tests\release-installer-guards.tests.ps1 -PrimeRuntimeSchemaVersion $PrimeRuntimeSchemaVersion
 if ($LASTEXITCODE -ne 0) { throw "Release-installer payload guard failed" }
 ```
 
 ## Step 7: Run Inno Setup Compiler
 
 ```powershell
-& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DPrimeRuntimePayload=$PrimeRuntimePayload" "/DOcctRuntimeRoot=$OcctRuntimeRoot" (Join-Path $repoRoot 'installer/RookSetup.iss')
+& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DPrimeRuntimePayload=$PrimeRuntimePayload" "/DPrimeRuntimeSchemaVersion=$PrimeRuntimeSchemaVersion" "/DOcctRuntimeRoot=$OcctRuntimeRoot" (Join-Path $repoRoot 'installer/RookSetup.iss')
 if ($LASTEXITCODE -ne 0) { throw 'ISCC failed; no runtime is published.' }
 ```
 

@@ -93,12 +93,7 @@ def _verify_existing_prime_kernel(
         return None
     env = python_runtime_install.build_sanitized_python_env(require_virtualenv=True)
     try:
-        probe = _run_install_command(
-            [str(py), "-I", "-c", "import rlm.repl, mcp, jwt, dill; print('ok')"],
-            env=env,
-            timeout=120,
-        )
-        if probe.returncode != 0 or "ok" not in (probe.stdout or "").splitlines():
+        if not _probe_prime_kernel_python(py, env):
             return None
         freeze = _run_install_command(
             [str(py), "-m", "pip", "freeze", "--all"],
@@ -112,6 +107,22 @@ def _verify_existing_prime_kernel(
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
     return py
+
+
+def _probe_prime_kernel_python(py: Path, env: dict[str, str]) -> bool:
+    probe = _run_install_command(
+        [
+            str(py),
+            "-I",
+            "-c",
+            "import sys, rlm.repl, mcp, jwt, dill; "
+            "assert sys.implementation.name == 'cpython'; "
+            "print(f'{sys.version_info[0]}.{sys.version_info[1]}.{sys.version_info[2]}')",
+        ],
+        env=env,
+        timeout=120,
+    )
+    return probe.returncode == 0 and (probe.stdout or "").strip() == PRIVATE_PYTHON_VERSION
 
 
 def _codex_on_path() -> bool:
@@ -888,16 +899,14 @@ def install_prime_kernel_env(
             _restore_backup()
             return None
 
-        probe = _run_install_command(
-            [str(venv_python), "-I", "-c", "import rlm.repl, mcp, jwt, dill; print('ok')"],
-            env=python_runtime_install.build_sanitized_python_env(require_virtualenv=True),
-            timeout=120,
-        )
-        if probe.returncode != 0 or "ok" not in (probe.stdout or "").splitlines():
-            print("ERROR: Prime kernel environment import probe failed.")
-            _INSTALL_LOGGER.error(
-                "prime kernel import probe failed (exit %s)", probe.returncode
+        if not _probe_prime_kernel_python(
+            venv_python,
+            python_runtime_install.build_sanitized_python_env(require_virtualenv=True),
+        ):
+            print(
+                f"ERROR: Prime kernel environment CPython {PRIVATE_PYTHON_VERSION}/import probe failed."
             )
+            _INSTALL_LOGGER.error("prime kernel import/version probe failed")
             _restore_backup()
             return None
 

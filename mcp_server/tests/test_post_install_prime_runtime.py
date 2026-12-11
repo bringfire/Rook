@@ -186,8 +186,9 @@ def test_post_install_v2_promotion_provisions_kernel_env_before_chat_manifest(tm
     def fake_probe(argv, *, env, timeout=0):
         assert argv[1:3] == ["-I", "-c"]
         assert "rlm.repl" in argv[3]
+        assert "sys.implementation.name == 'cpython'" in argv[3]
         events.append("kernel_probe")
-        return subprocess.CompletedProcess(argv, 0, stdout="ok\n", stderr="")
+        return subprocess.CompletedProcess(argv, 0, stdout="3.11.9\n", stderr="")
 
     monkeypatch.setattr(module, "_run_install_command", fake_probe)
 
@@ -311,7 +312,7 @@ def test_post_install_kernel_install_state_is_keyed_per_kernel_env_id(tmp_path, 
     monkeypatch.setattr(
         module,
         "_run_install_command",
-        lambda argv, **kwargs: subprocess.CompletedProcess(argv, 0, stdout="ok\n", stderr=""),
+        lambda argv, **kwargs: subprocess.CompletedProcess(argv, 0, stdout="3.11.9\n", stderr=""),
     )
 
     alt_id = "1" * 64
@@ -350,7 +351,7 @@ def test_post_install_v2_upgrade_preserves_working_shared_kernel_on_legacy_state
 
     def run_reuse_checks(argv, **kwargs):
         if "-c" in argv:
-            return subprocess.CompletedProcess(argv, 0, stdout="ok\n", stderr="")
+            return subprocess.CompletedProcess(argv, 0, stdout="3.11.9\n", stderr="")
         if "freeze" in argv:
             return subprocess.CompletedProcess(
                 argv, 0, stdout="pip==26.2.2\nprime-agent-runtime==0.10.8\nmcp==2.3.0\n", stderr=""
@@ -395,7 +396,7 @@ def test_post_install_v2_upgrade_preserves_working_shared_kernel_on_legacy_state
         module,
         "_run_install_command",
         lambda argv, **kwargs: subprocess.CompletedProcess(
-            argv, 0, stdout=("ok\n" if "-c" in argv else "pip==26.2.2\nprime-agent-runtime==0.10.8\n"), stderr=""
+            argv, 0, stdout=("3.11.9\n" if "-c" in argv else "pip==26.2.2\nprime-agent-runtime==0.10.8\n"), stderr=""
         ),
     )
     assert module.install_prime_kernel_env(install, runtime_root, kernel_env_id=kernel_env_id, expected_lock_sha256=lock_sha) is None
@@ -479,3 +480,69 @@ def test_post_install_rejects_malformed_kernel_env_id_traversal(tmp_path, monkey
         is None
     )
     assert sentinel.read_text(encoding="utf-8") == "safe"
+
+
+def test_post_install_rejects_wrong_cpython_patch_in_both_reuse_and_fresh_probes(tmp_path, monkeypatch):
+    module, runtime_root, install, _, lock_sha, kernel_env_id, incoming, runtime_id, rook_python = (
+        _setup_v2_post_install_fixture(tmp_path, monkeypatch)
+    )
+    venv_dir = install / "prime" / "kernel-venvs" / kernel_env_id
+    py = venv_dir / "Scripts/python.exe"
+    py.parent.mkdir(parents=True, exist_ok=True)
+    py.write_bytes(b"wrong-patch-python")
+    artifact.write_kernel_env_manifest(
+        venv_dir,
+        kernel_env_id=kernel_env_id,
+        kernel_lock_sha256=lock_sha,
+        kernel_python_version=module.PRIVATE_PYTHON_VERSION,
+    )
+
+    monkeypatch.setattr(module, "_configure_install_logging", lambda *a: None)
+    monkeypatch.setattr(module, "_update_install_summary", lambda *a, **k: None)
+    monkeypatch.setattr(module, "cleanup_retired_codex_skills", lambda *a: None)
+    monkeypatch.setattr(module, "install_mcp_server", lambda *a: rook_python)
+    monkeypatch.setattr(module, "install_user_assets", lambda *a, **k: True)
+    monkeypatch.setattr(module, "create_env_examples", lambda *a: None)
+
+    rebuilds = []
+    promote_called = []
+
+    def fake_wheelhouse(label, layout, target_venv, lock, runtime_name, *, wheelhouse=None):
+        rebuilds.append("rebuilt")
+        target_venv.mkdir(parents=True, exist_ok=True)
+        out_py = target_venv / "Scripts/python.exe"
+        out_py.parent.mkdir(parents=True, exist_ok=True)
+        out_py.write_bytes(b"rebuilt-wrong-patch")
+        return out_py
+
+    monkeypatch.setattr(module, "_install_from_wheelhouse", fake_wheelhouse)
+    monkeypatch.setattr(
+        module,
+        "_run_install_command",
+        lambda argv, **kwargs: subprocess.CompletedProcess(argv, 0, stdout="3.11.8\n", stderr=""),
+    )
+
+    def fake_run(argv, **kwargs):
+        if "verify" in argv:
+            artifact.verify_runtime_payload(incoming, runtime_id)
+            return subprocess.CompletedProcess(argv, 0)
+        promote_called.append(True)
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(module.subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "post_install.py",
+            "--install-dir", str(install),
+            "--mcp-server-dir", str(install / "mcp_server"),
+            "--runtime-root", str(runtime_root),
+            "--prime-incoming-dir", str(incoming),
+            "--skip-validation",
+        ],
+    )
+    assert module.main() == 1
+    assert rebuilds == ["rebuilt"]
+    assert not promote_called
+    assert not (install / "prime/current.json").exists()

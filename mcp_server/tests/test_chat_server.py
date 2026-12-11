@@ -698,3 +698,32 @@ async def test_application_cleanup_delegates_only_to_manager_shutdown(tmp_path: 
     async with _client(manager):
         pass
     assert manager.shutdown_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_shutdown_route_requires_session_nonce_and_triggers_graceful_exit(tmp_path: Path):
+    manager = FakeManager(tmp_path)
+    triggered = asyncio.Event()
+    app = chat_server.create_chat_app(
+        manager,
+        expected_nonce="secret-nonce",
+        shutdown_trigger=triggered.set,
+    )
+    server = TestServer(app)
+    client = TestClient(server)
+    await client.start_server()
+    try:
+        unauth = await client.post("/agent/chat/shutdown")
+        assert unauth.status == 403
+        assert not triggered.is_set()
+
+        auth = await client.post(
+            "/agent/chat/shutdown",
+            headers={chat_server.SESSION_HEADER: "secret-nonce"},
+        )
+        assert auth.status == 202
+        assert await auth.json() == {"status": "shutting_down"}
+        await asyncio.wait_for(triggered.wait(), timeout=2.0)
+    finally:
+        await client.close()
+    assert manager.shutdown_calls == 1
