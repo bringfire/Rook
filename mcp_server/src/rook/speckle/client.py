@@ -242,6 +242,7 @@ class SpeckleClientError(RuntimeError):
         retryable: bool = False,
         reason: str | None = None,
         extra: Mapping[str, Any] | None = None,
+        _internal_partial_data: Any = None,
     ) -> None:
         super().__init__(message)
         self.code = code
@@ -250,6 +251,8 @@ class SpeckleClientError(RuntimeError):
         self.retryable = retryable
         self.reason = reason
         self.extra: dict[str, Any] = dict(extra) if extra else {}
+        self._internal_partial_data: Any = _internal_partial_data
+        self._acknowledged_ingestion_id: str | None = None
 
 
 class SpeckleClient:
@@ -371,9 +374,7 @@ class SpeckleClient:
         http_status: int = 200,
     ) -> None:
         auth_hits = [hit for hit in (self._classify_auth_graphql_error(e) for e in errors) if hit is not None]
-        extra_base: dict[str, Any] = {}
-        if isinstance(partial_data, dict):
-            extra_base["partialData"] = partial_data
+        internal_partial = partial_data if isinstance(partial_data, Mapping) else None
         if auth_hits:
             status = 401 if any(code_status == 401 for code_status, _ in auth_hits) else 403
             safe_code = next(
@@ -389,7 +390,8 @@ class SpeckleClient:
                 "unauthorized",
                 f"Speckle API denied access ({safe_code})",
                 status_code=status,
-                extra=extra_base or None,
+                extra={"graphqlCode": safe_code, "httpStatus": http_status},
+                _internal_partial_data=internal_partial,
             )
         first_err = errors[0] if isinstance(errors[0], Mapping) else {}
         ext = first_err.get("extensions") if isinstance(first_err, Mapping) else None
@@ -399,7 +401,7 @@ class SpeckleClient:
             default="GRAPHQL_ERROR",
         )
         msg_text = str(first_err.get("message") or "") if isinstance(first_err, Mapping) else ""
-        extra: dict[str, Any] = {**extra_base, "graphqlCode": safe_code, "httpStatus": http_status}
+        extra: dict[str, Any] = {"graphqlCode": safe_code, "httpStatus": http_status}
         if safe_code in {"BRANCH_NOT_FOUND", "MODEL_NOT_FOUND", "NOT_FOUND"} or (
             "not found" in msg_text.lower() and safe_code in {"INTERNAL_SERVER_ERROR", "GRAPHQL_ERROR"}
         ):
@@ -408,6 +410,7 @@ class SpeckleClient:
                 f"Speckle GraphQL resource not found ({safe_code})",
                 status_code=404,
                 extra=extra,
+                _internal_partial_data=internal_partial,
             )
         if safe_code in {
             "BAD_USER_INPUT",
@@ -423,12 +426,15 @@ class SpeckleClient:
                 status_code=400,
                 retryable=False,
                 extra=extra,
+                _internal_partial_data=internal_partial,
             )
         raise SpeckleClientError(
             "network_error",
             f"Speckle GraphQL error ({safe_code})",
             status_code=http_status if http_status >= 400 else None,
+            retryable=(http_status >= 500),
             extra=extra,
+            _internal_partial_data=internal_partial,
         )
 
     async def graphql(
@@ -1101,13 +1107,19 @@ class SpeckleClient:
                 timeout_seconds=timeout_seconds,
             )
         except SpeckleClientError as exc:
-            # Preserve an acknowledged ingestion ID when a non-auth partial GraphQL error occurred
-            partial_data = (exc.extra or {}).get("partialData") if isinstance(exc.extra, Mapping) else None
-            if exc.code != "unauthorized" and isinstance(partial_data, Mapping):
-                partial_ing = (partial_data.get("fileUploadMutations") or {}).get("startFileIngestion")
-                if isinstance(partial_ing, dict) and str(partial_ing.get("id") or "").strip():
+            # Preserve an acknowledged ingestion ID even if a nested field failed authorization.
+            partial_data = getattr(exc, "_internal_partial_data", None)
+            partial_ing = (
+                (partial_data.get("fileUploadMutations") or {}).get("startFileIngestion")
+                if isinstance(partial_data, Mapping)
+                else None
+            )
+            ack_id = str(partial_ing.get("id") or "").strip() if isinstance(partial_ing, Mapping) else ""
+            if ack_id:
+                if exc.code != "unauthorized":
                     self._clear_auth_revocation(project_id=project_id)
-                    return partial_ing
+                    return dict(partial_ing)
+                exc._acknowledged_ingestion_id = ack_id
             raise
         ing = (data.get("fileUploadMutations") or {}).get("startFileIngestion")
         if not isinstance(ing, dict) or not ing.get("id"):

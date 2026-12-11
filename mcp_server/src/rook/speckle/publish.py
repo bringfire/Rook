@@ -17,6 +17,7 @@ import uuid
 from ..gh2_graphroots.ledger import (
     append_external_artifact_refs,
     lookup_artifact_ownership,
+    lookup_artifacts_ownership_batch,
     provenance_db_path,
 )
 from ..gh2_graphroots.models import parse_provenance_stamp
@@ -486,6 +487,7 @@ def _harvest_provenance_from_prepare(
     prep: Mapping[str, Any],
     *,
     gh2_storage_root: Path | None = None,
+    deadline: float | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any] | None, list[dict[str, Any]]]:
     """Harvest elements, upstream Speckle refs, and verified GH2 GraphRoots links."""
     roots = list(prep.get("objects") or [])
@@ -503,6 +505,8 @@ def _harvest_provenance_from_prepare(
     seen_target_aids: set[str] = set()
     owned_exec_records: dict[str, dict[str, Any]] = {}
     copied_refs: list[dict[str, Any]] = []
+    stamped_entries: list[tuple[bool, str, dict[str, Any]]] = []
+    candidate_aids: list[str] = []
 
     for entry, is_member in combined:
         obj_id = str(entry.get("id") or "")
@@ -543,6 +547,42 @@ def _harvest_provenance_from_prepare(
         stamp = parse_provenance_stamp(entry.get("provenanceV1Raw"))
         if stamp is None:
             continue
+        stamped_entries.append((is_member, obj_id, stamp))
+        stamp_aid = _norm_guid(stamp.get("aid"))
+        if stamp_aid:
+            candidate_aids.append(stamp_aid)
+
+    artifacts_by_aid: dict[str, dict[str, Any]] = {}
+    executions_by_eid: dict[str, dict[str, Any]] = {}
+    db_exists = provenance_db_path(gh2_storage_root).is_file() if stamped_entries else False
+    ownership_error: str | None = None
+    if stamped_entries and db_exists and candidate_aids:
+        sqlite_timeout = 5.0
+        if deadline is not None:
+            rem = _remaining_seconds(deadline)
+            if rem <= 0.0:
+                raise SpeckleClientError(
+                    "operation_timeout",
+                    "Publish operation exceeded 50s wall-clock deadline during GH2 provenance harvest.",
+                    retryable=True,
+                )
+            sqlite_timeout = min(5.0, max(0.05, rem * 0.5))
+        try:
+            artifacts_by_aid, executions_by_eid, db_exists = lookup_artifacts_ownership_batch(
+                artifact_ids=candidate_aids,
+                storage_root=gh2_storage_root,
+                timeout_seconds=sqlite_timeout,
+            )
+        except Exception as exc:
+            ownership_error = str(exc)
+
+    for is_member, obj_id, stamp in stamped_entries:
+        if deadline is not None and _remaining_seconds(deadline) <= 0.0:
+            raise SpeckleClientError(
+                "operation_timeout",
+                "Publish operation exceeded 50s wall-clock deadline during GH2 provenance harvest.",
+                retryable=True,
+            )
 
         stamp_exec = _norm_guid(stamp.get("exec"))
         stamp_aid = _norm_guid(stamp.get("aid"))
@@ -550,19 +590,12 @@ def _harvest_provenance_from_prepare(
         stamp_ver = _norm_guid(stamp.get("ver"))
         obj_norm = _norm_guid(obj_id)
 
-        art_row: dict[str, Any] | None = None
-        exec_row: dict[str, Any] | None = None
-        db_exists = provenance_db_path(gh2_storage_root).is_file()
-        ownership_error: str | None = None
-        try:
-            if db_exists and stamp_aid:
-                art_row, exec_row, db_exists = lookup_artifact_ownership(
-                    artifact_id=stamp_aid,
-                    storage_root=gh2_storage_root,
-                )
-        except (ValueError, OSError, Exception) as exc:
-            ownership_error = str(exc)
-            art_row = None
+        art_row = artifacts_by_aid.get(stamp_aid) if (ownership_error is None and db_exists and stamp_aid) else None
+        exec_row = (
+            executions_by_eid.get(_norm_guid(art_row.get("executionId")))
+            if art_row is not None
+            else None
+        )
 
         is_owned = bool(
             ownership_error is None
@@ -605,11 +638,14 @@ def _harvest_provenance_from_prepare(
                     "inputsDigestSha256": exec_row.get("inputsDigestSha256"),
                 }
         else:
-            state_label = (
-                "ledger_read_error"
-                if ownership_error is not None
-                else ("copied_from_artifact" if db_exists else "unverified_no_ledger")
-            )
+            if ownership_error is not None:
+                state_label = "ledger_read_error"
+            elif not db_exists:
+                state_label = "unverified_no_ledger"
+            elif art_row is None:
+                state_label = "unverified_unknown_artifact"
+            else:
+                state_label = "copied_from_artifact"
             copied_entry: dict[str, Any] = {
                 "rhinoObjectGuid": obj_id,
                 "inDefinition": is_member,
@@ -773,14 +809,30 @@ def _committed_response(
     }
 
 
+def _build_reconcile_command(
+    canonical_origin: str,
+    project_id: str,
+    model_id: str,
+    operation_id: str,
+    *,
+    user_id: str | None = None,
+) -> str:
+    bound_uid = str(user_id or "").strip()
+    account_flag = f" --account-id {bound_uid}" if bound_uid else ""
+    return (
+        f"rook-mcp speckle reconcile --server {canonical_origin}"
+        f"{account_flag} "
+        f"--project {project_id} "
+        f"--model {model_id} --operation-id {operation_id}"
+    )
+
+
 def _pending_response(
     ledger: Mapping[str, Any],
     *,
     reason: str,
     user_id: str | None = None,
 ) -> dict[str, Any]:
-    bound_uid = str(user_id or ledger.get("userId") or "").strip()
-    account_flag = f" --account-id {bound_uid}" if bound_uid else ""
     return {
         "success": True,
         "data": {
@@ -798,11 +850,12 @@ def _pending_response(
             "fileId": ledger.get("fileId"),
             "cleanupPending": bool(ledger.get("cleanupPending", False)),
             "warnings": list(ledger.get("warnings") or []),
-            "reconcileCommand": (
-                f"rook-mcp speckle reconcile --server {ledger['canonicalOrigin']}"
-                f"{account_flag} "
-                f"--project {ledger['projectId']} "
-                f"--model {ledger['modelId']} --operation-id {ledger['operationId']}"
+            "reconcileCommand": _build_reconcile_command(
+                str(ledger["canonicalOrigin"]),
+                str(ledger["projectId"]),
+                str(ledger["modelId"]),
+                str(ledger["operationId"]),
+                user_id=user_id or str(ledger.get("userId") or ""),
             ),
         },
     }
@@ -1013,6 +1066,26 @@ async def _reconcile_locked(
 ) -> dict[str, Any]:
     state = str(ledger.get("state") or "")
     upload_name = ledger.get("uploadFileName")
+    project_id = str(ledger.get("projectId") or "")
+    model_id = str(ledger.get("modelId") or "")
+
+    if state in {"preparing", "prepared", "upload_started", "put_completed", "failed_terminal"}:
+        if project_id and get_revocation(storage, project_id=project_id) is not None:
+            try:
+                rem_rev = _ensure_deadline(deadline, stage="revocation_reverify")
+                await _await_with_deadline(
+                    client.get_project_publish_info(
+                        project_id=project_id,
+                        timeout_seconds=min(30.0, rem_rev),
+                    ),
+                    deadline,
+                    stage="revocation_reverify",
+                )
+            except SpeckleClientError as exc:
+                if exc.retryable or exc.code == "operation_timeout":
+                    reason = "deadline_exceeded" if exc.code == "operation_timeout" else exc.code
+                    return _pending_response(ledger, reason=reason, user_id=storage.user_id)
+                raise
 
     if state in {"preparing", "prepared", "upload_started", "put_completed"}:
         if ledger.get("cleanupPending", True) or ledger.get("indeterminatePrepare"):
@@ -1173,6 +1246,36 @@ async def _reconcile_locked(
             raise
 
     if state == "committed":
+        version_id = str(ledger.get("versionId") or "").strip()
+        if not version_id:
+            raise SpeckleClientError(
+                "corrupt_operation_ledger",
+                "Committed publish ledger is missing versionId",
+                status_code=500,
+            )
+        try:
+            rem_ver = _ensure_deadline(deadline, stage="committed_replay_verify")
+            ver = await _await_with_deadline(
+                client.get_version(
+                    project_id=project_id,
+                    version_id=version_id,
+                    timeout_seconds=min(30.0, rem_ver),
+                ),
+                deadline,
+                stage="committed_replay_verify",
+            )
+        except SpeckleClientError as exc:
+            if exc.retryable or exc.code == "operation_timeout":
+                reason = "deadline_exceeded" if exc.code == "operation_timeout" else exc.code
+                return _pending_response(ledger, reason=reason, user_id=storage.user_id)
+            raise
+        remote_model_id = str((ver.get("model") or {}).get("id") or "")
+        if remote_model_id != model_id:
+            raise SpeckleClientError(
+                "version_model_mismatch",
+                f"Version {version_id!r} belongs to model {remote_model_id!r}, expected {model_id!r}",
+                status_code=409,
+            )
         changed = _retry_pending_cleanup(storage, ledger)
         if not ledger.get("gh2BacklinkTargets") and not ledger.get("backlinkCompleted"):
             ledger["backlinkCompleted"] = True
@@ -1242,13 +1345,6 @@ async def publish_from_rhino(
     custody_assertions = _extract_custody_assertions(arguments)
     routed_session = str(arguments.get("_routed_session") or "").strip() or None
 
-    if get_revocation(storage, project_id=None) is not None or get_revocation(storage, project_id=project_id) is not None:
-        raise SpeckleClientError(
-            "unauthorized",
-            f"Access to project {project_id!r} was revoked for this principal",
-            status_code=403,
-        )
-
     rem_auth = _ensure_deadline(eff_deadline, stage="active_user_check")
     await _await_with_deadline(
         client.get_active_user(timeout_seconds=min(30.0, rem_auth)),
@@ -1304,7 +1400,9 @@ async def publish_from_rhino(
             )
 
         # Fresh publish: validate local staging registration + live Rhino custody + remote permissions
-        reg_entry = require_registered_staging_model(storage, project_id=project_id, model_id=model_id)
+        reg_entry = require_registered_staging_model(
+            storage, project_id=project_id, model_id=model_id, check_revocation=False
+        )
         _ensure_deadline(eff_deadline, stage="rhino_custody_pin")
         custody = await _await_with_deadline(
             bridge.pin_document(
@@ -1438,8 +1536,15 @@ async def publish_from_rhino(
                     "Native prepare-publish returned unexpected staging file location",
                 )
 
-            elements, upstream_refs, graphroots_summary, owned_targets = _harvest_provenance_from_prepare(
-                prep_data, gh2_storage_root=gh2_storage_root
+            elements, upstream_refs, graphroots_summary, owned_targets = await _await_with_deadline(
+                asyncio.to_thread(
+                    _harvest_provenance_from_prepare,
+                    prep_data,
+                    gh2_storage_root=gh2_storage_root,
+                    deadline=eff_deadline,
+                ),
+                eff_deadline,
+                stage="gh2_provenance_harvest",
             )
             ledger.update(
                 {
@@ -1598,6 +1703,21 @@ async def publish_from_rhino(
                     stage="start_file_ingestion",
                 )
             except SpeckleClientError as exc:
+                ack_ing_id = str(getattr(exc, "_acknowledged_ingestion_id", "") or "").strip()
+                if ack_ing_id:
+                    ledger["state"] = "ingestion_started"
+                    ledger["ingestionId"] = ack_ing_id
+                    ledger["updatedAtUtc"] = _now_utc()
+                    _save_ledger(storage, ledger)
+                    exc.extra["operationId"] = op_id
+                    exc.extra["reconcileCommand"] = _build_reconcile_command(
+                        storage.canonical_origin,
+                        project_id,
+                        model_id,
+                        op_id,
+                        user_id=storage.user_id,
+                    )
+                    raise
                 # Mark failed_terminal ONLY on confirmed pre-execution rejections (auth, validation, HTTP 4xx, explicit model not-found)
                 extra_map = exc.extra if isinstance(exc.extra, Mapping) else {}
                 gql_code = str(extra_map.get("graphqlCode") or "")
@@ -1631,11 +1751,25 @@ async def publish_from_rhino(
                 gh2_storage_root=gh2_storage_root,
                 poll_seconds=min(wait_timeout, _remaining_seconds(eff_deadline)),
             )
-        except Exception:
+        except Exception as exc:
             # Always sweep temp .3dm/.tmp.* when pre-PUT or PUT raises (post-PUT already cleaned up)
             if ledger.get("state") in {"preparing", "prepared", "upload_started"}:
-                removed_final, still_present, _warnings = _sweep_temp_artifacts(storage, upload_name)
-                if ledger.get("indeterminatePrepare"):
+                removed_final, still_present, warnings = _sweep_temp_artifacts(storage, upload_name)
+                if warnings:
+                    ledger["warnings"] = list(dict.fromkeys([*(ledger.get("warnings") or []), *warnings]))
+                confirmed_pre_create_rejection = (
+                    ledger.get("state") == "preparing"
+                    and isinstance(exc, SpeckleClientError)
+                    and not exc.retryable
+                    and exc.code not in {"indeterminate_mutation", "operation_timeout"}
+                )
+                if confirmed_pre_create_rejection:
+                    ledger["state"] = "failed_terminal"
+                    ledger["errorCode"] = exc.code
+                    ledger["error"] = str(exc)
+                    ledger["indeterminatePrepare"] = False
+                    ledger["cleanupPending"] = still_present
+                elif ledger.get("indeterminatePrepare"):
                     if removed_final and not still_present:
                         ledger["indeterminatePrepare"] = False
                         ledger["cleanupPending"] = False
@@ -1666,12 +1800,6 @@ async def reconcile_cli_operation(
     """Reconcile an existing publish operation from the `rook-mcp speckle reconcile` CLI."""
     deadline = time.monotonic() + MAX_PUBLISH_DEADLINE_SECONDS
     op_id = validate_operation_id(operation_id)
-    if get_revocation(storage, project_id=None) is not None or get_revocation(storage, project_id=project_id) is not None:
-        raise SpeckleClientError(
-            "unauthorized",
-            f"Access to project {project_id!r} was revoked for this principal",
-            status_code=403,
-        )
 
     rem_auth = _ensure_deadline(deadline, stage="reconcile_active_user")
     await _await_with_deadline(

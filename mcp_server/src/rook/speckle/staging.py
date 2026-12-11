@@ -185,9 +185,10 @@ def require_registered_staging_model(
     *,
     project_id: str,
     model_id: str,
+    check_revocation: bool = True,
 ) -> dict[str, Any]:
     """Return the registered staging model entry or fail closed."""
-    if get_revocation(storage, project_id=project_id) is not None:
+    if check_revocation and get_revocation(storage, project_id=project_id) is not None:
         raise SpeckleClientError(
             "unauthorized",
             f"Access to project {project_id!r} was revoked for this principal",

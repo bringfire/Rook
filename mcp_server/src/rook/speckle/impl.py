@@ -74,6 +74,24 @@ def _err(code: str, message: str, **extra: Any) -> dict[str, Any]:
     return {"success": False, "data": payload}
 
 
+_PUBLIC_ERROR_EXTRA_KEYS = frozenset(
+    {
+        "graphqlCode",
+        "httpStatus",
+        "orphanedObjectId",
+        "operationId",
+        "reconcileCommand",
+    }
+)
+
+
+def _public_client_error_extra(exc: Exception) -> dict[str, Any]:
+    """Return only explicitly allowlisted non-secret fields from SpeckleClientError.extra."""
+    if not isinstance(exc, SpeckleClientError) or not exc.extra:
+        return {}
+    return {k: v for k, v in exc.extra.items() if k in _PUBLIC_ERROR_EXTRA_KEYS}
+
+
 async def _probe_env_accounts(
     accounts: list[SpeckleAccount],
     factory: ClientFactory,
@@ -990,8 +1008,11 @@ async def handle_speckle_session_inspect(
         SpecklePathError,
         OriginError,
     ) as exc:
-        extra = exc.extra if isinstance(exc, SpeckleClientError) and exc.extra else {}
-        return _err(getattr(exc, "code", "invalid_arguments"), str(exc), **extra)
+        return _err(
+            getattr(exc, "code", "invalid_arguments"),
+            str(exc),
+            **_public_client_error_extra(exc),
+        )
     finally:
         if client is not None:
             await client.aclose()
@@ -1126,8 +1147,11 @@ async def handle_speckle_pull_context(
         SpecklePathError,
         OriginError,
     ) as exc:
-        extra = exc.extra if isinstance(exc, SpeckleClientError) and exc.extra else {}
-        return _err(getattr(exc, "code", "invalid_arguments"), str(exc), **extra)
+        return _err(
+            getattr(exc, "code", "invalid_arguments"),
+            str(exc),
+            **_public_client_error_extra(exc),
+        )
     finally:
         if client is not None:
             await client.aclose()
@@ -1221,8 +1245,11 @@ async def handle_speckle_publish(
         SpecklePathError,
         OriginError,
     ) as exc:
-        extra = exc.extra if isinstance(exc, SpeckleClientError) and exc.extra else {}
-        return _err(getattr(exc, "code", "invalid_arguments"), str(exc), **extra)
+        return _err(
+            getattr(exc, "code", "invalid_arguments"),
+            str(exc),
+            **_public_client_error_extra(exc),
+        )
     finally:
         if client is not None:
             await client.aclose()

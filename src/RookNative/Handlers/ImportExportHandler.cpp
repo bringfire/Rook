@@ -1315,11 +1315,14 @@ std::wstring TrustedSpeckleRoot()
     auto normRoot = [](const fs::path& dataRoot) -> std::wstring {
         if (dataRoot.empty())
             return {};
-        const fs::path speckleDir = (dataRoot / L"speckle").lexically_normal();
+        const std::wstring rawSpeckle = StripExtendedPrefix((dataRoot / L"speckle").lexically_normal().wstring());
+        const fs::path speckleDir(rawSpeckle);
+        if (!speckleDir.is_absolute() || !CheckAllPathAncestorsNoReparse(speckleDir))
+            return {};
         std::error_code ec;
         fs::path norm = fs::weakly_canonical(speckleDir, ec);
         if (ec)
-            norm = speckleDir;
+            return {};
         return AsciiLowerWide(StripExtendedPrefix(norm.wstring()));
     };
 

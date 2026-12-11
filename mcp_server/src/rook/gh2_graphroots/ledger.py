@@ -201,6 +201,8 @@ def _artifact_row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
 
 def open_readonly_connection(
     storage_root: str | os.PathLike[str] | None = None,
+    *,
+    timeout_seconds: float = 5.0,
 ) -> sqlite3.Connection | None:
     """
     Sidecar-safe strict read-only SQLite opener:
@@ -218,8 +220,10 @@ def open_readonly_connection(
         uri = f"{resolved.as_uri()}?mode=ro&immutable=1"
         conn = sqlite3.connect(uri, uri=True)
     else:
+        eff_timeout = max(0.05, float(timeout_seconds))
         uri = f"{resolved.as_uri()}?mode=ro"
-        conn = sqlite3.connect(uri, uri=True, timeout=5.0)
+        conn = sqlite3.connect(uri, uri=True, timeout=eff_timeout)
+        conn.execute(f"PRAGMA busy_timeout = {max(1, int(eff_timeout * 1000))};")
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -672,6 +676,86 @@ def lookup_artifact_ownership(
             else None
         )
         return art_ident, exec_ident, True
+    finally:
+        conn.close()
+
+
+def lookup_artifacts_ownership_batch(
+    *,
+    artifact_ids: Sequence[str],
+    storage_root: str | os.PathLike[str] | None = None,
+    timeout_seconds: float = 5.0,
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]], bool]:
+    """Read-only batched exact-AID identity lookup over one SQLite connection."""
+    norm_ids = list(dict.fromkeys(aid for aid in (_norm_guid(raw) for raw in artifact_ids) if aid))
+    conn = open_readonly_connection(storage_root, timeout_seconds=timeout_seconds)
+    if conn is None:
+        return {}, {}, False
+    try:
+        artifacts_by_aid: dict[str, dict[str, Any]] = {}
+        exec_ids: list[str] = []
+        seen_eids: set[str] = set()
+        chunk_size = 500
+        for idx in range(0, len(norm_ids), chunk_size):
+            chunk = norm_ids[idx : idx + chunk_size]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = conn.execute(
+                f"""
+                SELECT artifact_id, execution_id, doc_id, version_id,
+                       rhino_doc_serial, rhino_object_guid, source_object_id, source_param_id, bake_key
+                FROM baked_artifacts
+                WHERE artifact_id IN ({placeholders})
+                """,
+                chunk,
+            ).fetchall()
+            for row in rows:
+                aid = str(row["artifact_id"] or "")
+                eid = str(row["execution_id"] or "")
+                artifacts_by_aid[aid] = {
+                    "artifactId": aid,
+                    "executionId": eid,
+                    "gh2DocIdentity": row["doc_id"],
+                    "versionId": row["version_id"],
+                    "rhinoDocSerial": row["rhino_doc_serial"],
+                    "rhinoObjectGuid": row["rhino_object_guid"],
+                    "sourceObjectId": row["source_object_id"],
+                    "sourceParamId": row["source_param_id"],
+                    "bakeKey": row["bake_key"],
+                }
+                if eid and eid not in seen_eids:
+                    seen_eids.add(eid)
+                    exec_ids.append(eid)
+
+        executions_by_eid: dict[str, dict[str, Any]] = {}
+        for idx in range(0, len(exec_ids), chunk_size):
+            chunk = exec_ids[idx : idx + chunk_size]
+            placeholders = ",".join("?" for _ in chunk)
+            ex_rows = conn.execute(
+                f"""
+                SELECT execution_id, operation_id, doc_id, version_id, version_basis,
+                       extraction_source, source_file_path, source_file_sha256,
+                       bake_key, inputs_digest_sha256
+                FROM executions
+                WHERE execution_id IN ({placeholders})
+                """,
+                chunk,
+            ).fetchall()
+            for ex_row in ex_rows:
+                eid = str(ex_row["execution_id"] or "")
+                executions_by_eid[eid] = {
+                    "executionId": eid,
+                    "operationId": ex_row["operation_id"],
+                    "gh2DocIdentity": ex_row["doc_id"],
+                    "versionId": ex_row["version_id"],
+                    "versionBasis": ex_row["version_basis"],
+                    "extractionSource": ex_row["extraction_source"],
+                    "sourceFilePath": ex_row["source_file_path"],
+                    "sourceFileSha256": ex_row["source_file_sha256"],
+                    "bakeKey": ex_row["bake_key"],
+                    "inputsDigestSha256": ex_row["inputs_digest_sha256"],
+                }
+
+        return artifacts_by_aid, executions_by_eid, True
     finally:
         conn.close()
 

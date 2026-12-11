@@ -1009,6 +1009,15 @@ async def test_publish_unsupported_gh_mode_and_server_closed_rhino_routing(
         storage.speckle_root,
     )
     cloud = _FakeCloudBackend(user_id="uid-1")
+    cloud.versions["ver-replay-1"] = {
+        "id": "ver-replay-1",
+        "referencedObject": "obj-replay-1",
+        "message": "Replay\n\nrook-op:op-srv-replay",
+        "sourceApplication": "Rhino 8",
+        "createdAt": "2026-12-10T01:00:05Z",
+        "authorUser": {"id": "uid-1"},
+        "model": {"id": "mod-1", "name": "rook/phase2b2a-qual"},
+    }
     monkeypatch.setattr("rook.targeting.discover_instances", lambda: [])
     monkeypatch.setattr("rook.speckle.impl._default_client_factory", cloud.make_client)
 
@@ -1178,6 +1187,15 @@ async def test_round2_env_replay_cli_reconcile_command_and_cleanup_retry(
     assert "--account-id" in cmd_parts
 
     cloud = _FakeCloudBackend(user_id="uid-env")
+    cloud.versions["ver-r2-1"] = {
+        "id": "ver-r2-1",
+        "referencedObject": "obj-r2-1",
+        "message": "Cleanup\n\nrook-op:op-r2-env",
+        "sourceApplication": "Rhino 8",
+        "createdAt": "2026-12-10T01:00:05Z",
+        "authorUser": {"id": "uid-env"},
+        "model": {"id": "mod-1", "name": "rook/phase2b2a-qual"},
+    }
     rec_code, rec_out = await speckle_cli.run_cli_async(
         cmd_parts[2:], data_root=data_root, client_factory=cloud.make_client
     )
@@ -1941,3 +1959,429 @@ async def test_round4_regression_coverage(tmp_path: Path, monkeypatch: pytest.Mo
         assert r_rto["data"]["reason"] == "deadline_exceeded"
     finally:
         await cl_rto.aclose()
+
+
+@pytest.mark.asyncio
+async def test_pr658_holistic_recovery_redaction_access_and_batching(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sqlite3
+    import subprocess
+    import time
+    import uuid
+    from rook import runtime_paths
+    from rook.gh2_graphroots import ledger as gh2_ledger
+    from rook.speckle.paths import assert_contained_path
+
+    data_root = tmp_path / "rook_data"
+    gh2_root = tmp_path / "gh2_data"
+    monkeypatch.setenv("ROOK_DATA_DIR", str(data_root))
+    monkeypatch.setenv("ROOK_INSTALL_ROOT", str(tmp_path / "install_root"))
+    monkeypatch.setattr(runtime_paths, "_cached_runtime_paths", None)
+
+    ap_parent = tmp_path / "AppDataHolistic"
+    _seed_accounts_db(ap_parent, user_id="uid-1", token="tok-1")
+    monkeypatch.setenv("SPECKLE_USERDATA_PATH", str(ap_parent / "Speckle"))
+
+    storage = PrincipalStorage.for_principal(
+        canonical_origin="https://app.speckle.systems", user_id="uid-1", data_root=data_root
+    )
+    storage.ensure_dirs()
+    acc_obj = SpeckleAccount(
+        canonical_origin="https://app.speckle.systems",
+        user_id="uid-1",
+        email="uid-1@example.com",
+        name="uid-1",
+        is_default=True,
+        source="Accounts.db",
+        token="tok-1",
+        principal_key=storage.principal_key,
+    )
+
+    def _rhino_fn(tag: str, *, mode: str = "ok", extra_objs: list[dict[str, Any]] | None = None, extra_members: list[dict[str, Any]] | None = None) -> Any:
+        async def _call(endpoint: str, method: str = "GET", data: Any = None, **_kw: Any) -> dict[str, Any]:
+            if endpoint == "/document":
+                return {
+                    "success": True,
+                    "data": {
+                        "documentSerialNumber": 1,
+                        "hostGenerationId": "gen-h",
+                        "units": "meters",
+                        "name": "Holistic.3dm",
+                        "path": str(tmp_path / "Holistic.3dm"),
+                    },
+                }
+            if endpoint == "/speckle/prepare-publish":
+                if mode == "empty":
+                    return {
+                        "success": False,
+                        "data": {
+                            "errorCode": "no_exportable_objects",
+                            "error": "No exportable Rhino objects remain after filtering references",
+                        },
+                    }
+                if not data.get("dryRunDigestOnly"):
+                    target_file = Path(data["stagingDir"]) / data["fileName"]
+                    target_file.parent.mkdir(parents=True, exist_ok=True)
+                    target_file.write_bytes(b"H-" + tag.encode("ascii"))
+                    sha = hashlib.sha256(target_file.read_bytes()).hexdigest()
+                    return {
+                        "success": True,
+                        "data": {
+                            "hostGenerationId": "gen-h",
+                            "documentSerialNumber": 1,
+                            "filePath": str(target_file),
+                            "fileSizeBytes": target_file.stat().st_size,
+                            "fileSha256": sha,
+                            "selectionStateDigest": f"digest-{tag}",
+                            "docUnits": "meters",
+                            "objects": extra_objs if extra_objs is not None else [{"id": "obj-1", "objectType": "Brep", "layerPath": "Default"}],
+                            "definitionMembers": extra_members or [],
+                            "excludedObjects": [],
+                        },
+                    }
+                return {
+                    "success": True,
+                    "data": {
+                        "hostGenerationId": "gen-h",
+                        "documentSerialNumber": 1,
+                        "selectionStateDigest": f"digest-{tag}",
+                    },
+                }
+            raise AssertionError(endpoint)
+
+        return _call
+
+    # Seed GH2 provenance database for Medium #3 + Low #1 + High #3 tests
+    exec_id = str(uuid.uuid4())
+    doc_id = str(uuid.uuid4())
+    ver_id = str(uuid.uuid4())
+    multi_count = 10
+    owned_aids = [str(uuid.uuid4()) for _ in range(multi_count)]
+    owned_guids = [str(uuid.uuid4()) for _ in range(multi_count)]
+    copied_guid = str(uuid.uuid4())
+    unknown_root_aid = str(uuid.uuid4())
+    unknown_root_guid = str(uuid.uuid4())
+    unknown_member_aid = str(uuid.uuid4())
+    unknown_member_guid = str(uuid.uuid4())
+    _seed_gh2_db(
+        gh2_root,
+        exec_id=exec_id,
+        doc_id=doc_id,
+        ver_id=ver_id,
+        artifacts=[(owned_aids[i], owned_guids[i]) for i in range(multi_count)],
+    )
+
+    class _HolisticCloud(_FakeCloudBackend):
+        def __init__(self) -> None:
+            super().__init__(user_id="uid-1")
+            self.ing_auth_partial = False
+            self.deny_all_ing_get = False
+            self.partial_upload_err = False
+            self.withdraw_project = False
+            self.poll_503_once = False
+
+        def handle_graphql(self, query: str, variables: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+            if "generateUploadUrl" in query and self.partial_upload_err:
+                status, payload = super().handle_graphql(query, variables)
+                payload["errors"] = [
+                    {"message": "Partial upload warning", "extensions": {"code": "FORBIDDEN"}}
+                ]
+                return status, payload
+            if "startFileIngestion" in query and self.ing_auth_partial:
+                status, payload = super().handle_graphql(query, variables)
+                payload["errors"] = [
+                    {
+                        "message": "Forbidden reading nested ingestion field",
+                        "extensions": {"code": "FORBIDDEN"},
+                    }
+                ]
+                return status, payload
+            if "ingestion(id: $ingestionId)" in query:
+                if self.deny_all_ing_get:
+                    return 200, {
+                        "data": {"project": {"ingestion": None}},
+                        "errors": [{"message": "Forbidden", "extensions": {"code": "FORBIDDEN"}}],
+                    }
+                if self.poll_503_once:
+                    self.poll_503_once = False
+                    return 503, {
+                        "errors": [
+                            {"message": "Service unavailable", "extensions": {"code": "INTERNAL_SERVER_ERROR"}}
+                        ]
+                    }
+            if self.withdraw_project and (
+                "version(id: $versionId)" in query or "acceptedIngestionFileTypes" in query
+            ):
+                return 200, {
+                    "data": {"project": None},
+                    "errors": [{"message": "Access denied", "extensions": {"code": "FORBIDDEN"}}],
+                }
+            return super().handle_graphql(query, variables)
+
+    cloud = _HolisticCloud()
+    cl = cloud.make_client(acc_obj, storage)
+    try:
+        await authorize_staging_project(storage, cl, project_id="proj-1", prefix="rook/")
+        await register_staging_model(storage, cl, project_id="proj-1", model_id="mod-1")
+    finally:
+        await cl.aclose()
+
+    # High #2: partial GraphQL response from generateUploadUrl MUST NOT leak signed URL or headers to MCP error
+    cloud.partial_upload_err = True
+    res_leak = await handle_speckle_publish(
+        {"project_id": "proj-1", "model_id": "mod-1", "operation_id": "op-h2-leak"},
+        data_root=data_root,
+        client_factory=cloud.make_client,
+        call_rhino_fn=_rhino_fn("leak"),
+    )
+    assert res_leak["success"] is False
+    assert res_leak["data"]["errorCode"] == "unauthorized"
+    leak_blob = json.dumps(res_leak)
+    assert "partialData" not in res_leak["data"]
+    assert "presigned/put-obj-1" not in leak_blob
+    assert "X-Amz-Signature" not in leak_blob
+    assert "x-amz-meta-test" not in leak_blob
+    cloud.partial_upload_err = False
+
+    # High #1: startFileIngestion returns ingestion.id alongside nested GraphQL FORBIDDEN -> preserve ingestion_started (NOT failed_terminal)
+    cloud.ing_auth_partial = True
+    cloud.deny_all_ing_get = True
+    res_h1 = await handle_speckle_publish(
+        {"project_id": "proj-1", "model_id": "mod-1", "operation_id": "op-h1-partial-auth"},
+        data_root=data_root,
+        client_factory=cloud.make_client,
+        call_rhino_fn=_rhino_fn("h1"),
+    )
+    assert res_h1["success"] is False
+    assert res_h1["data"]["errorCode"] == "unauthorized"
+    assert res_h1["data"]["operationId"] == "op-h1-partial-auth"
+    assert "--operation-id op-h1-partial-auth" in res_h1["data"]["reconcileCommand"]
+    h1_ledger = json.loads(storage.op_ledger_path("op-h1-partial-auth").read_text(encoding="utf-8"))
+    assert h1_ledger["state"] == "ingestion_started"
+    assert h1_ledger["ingestionId"] == "ing-1"
+    assert cloud.start_ingestion_calls == 1
+
+    # Replay while still denied must fail unauthorized WITHOUT starting a second ingestion
+    res_h1_denied = await handle_speckle_publish(
+        {"project_id": "proj-1", "model_id": "mod-1", "operation_id": "op-h1-partial-auth"},
+        data_root=data_root,
+        client_factory=cloud.make_client,
+        call_rhino_fn=_rhino_fn("h1"),
+    )
+    assert res_h1_denied["success"] is False
+    assert res_h1_denied["data"]["errorCode"] == "unauthorized"
+    assert cloud.start_ingestion_calls == 1
+
+    # Access returns -> replay completes without duplicate ingestion
+    cloud.ing_auth_partial = False
+    cloud.deny_all_ing_get = False
+    res_h1_ok = await handle_speckle_publish(
+        {"project_id": "proj-1", "model_id": "mod-1", "operation_id": "op-h1-partial-auth"},
+        data_root=data_root,
+        client_factory=cloud.make_client,
+        call_rhino_fn=_rhino_fn("h1"),
+    )
+    assert res_h1_ok["success"] is True and res_h1_ok["data"]["status"] == "verified"
+    assert cloud.start_ingestion_calls == 1
+
+    # Medium #1: Pre-create native rejection clears indeterminatePrepare & cleanupPending and replays original error
+    res_m1_a = await handle_speckle_publish(
+        {"project_id": "proj-1", "model_id": "mod-1", "operation_id": "op-m1-empty"},
+        data_root=data_root,
+        client_factory=cloud.make_client,
+        call_rhino_fn=_rhino_fn("empty", mode="empty"),
+    )
+    assert res_m1_a["success"] is False
+    assert res_m1_a["data"]["errorCode"] == "no_exportable_objects"
+    m1_ledger = json.loads(storage.op_ledger_path("op-m1-empty").read_text(encoding="utf-8"))
+    assert m1_ledger["state"] == "failed_terminal"
+    assert m1_ledger["indeterminatePrepare"] is False
+    assert m1_ledger["cleanupPending"] is False
+    res_m1_b = await handle_speckle_publish(
+        {"project_id": "proj-1", "model_id": "mod-1", "operation_id": "op-m1-empty"},
+        data_root=data_root,
+        client_factory=cloud.make_client,
+        call_rhino_fn=_rhino_fn("empty", mode="empty"),
+    )
+    assert res_m1_b["success"] is False
+    assert res_m1_b["data"]["errorCode"] == "no_exportable_objects"
+    assert res_m1_b["data"]["cleanupPending"] is False
+
+    # Medium #2: HTTP 503 with GraphQL INTERNAL_SERVER_ERROR during polling yields pending_reconciliation
+    cloud.poll_503_once = True
+    res_m2 = await handle_speckle_publish(
+        {"project_id": "proj-1", "model_id": "mod-1", "operation_id": "op-m2-503"},
+        data_root=data_root,
+        client_factory=cloud.make_client,
+        call_rhino_fn=_rhino_fn("m2"),
+    )
+    assert res_m2["success"] is True
+    assert res_m2["data"]["status"] == "pending_reconciliation"
+    assert res_m2["data"]["operationId"] == "op-m2-503"
+    assert res_m2["data"]["reason"] == "network_error"
+    res_m2_done = await handle_speckle_publish(
+        {"project_id": "proj-1", "model_id": "mod-1", "operation_id": "op-m2-503"},
+        data_root=data_root,
+        client_factory=cloud.make_client,
+        call_rhino_fn=_rhino_fn("m2"),
+    )
+    assert res_m2_done["success"] is True and res_m2_done["data"]["status"] == "verified"
+
+    # Medium #3 + Low #1 + High #3:
+    # - Spy on open_readonly_connection: called ONCE for 10 owned + 3 non-owned stamped objects
+    # - Verify unknown root & unknown member in existing DB -> unverified_unknown_artifact (NOT copied_from_artifact)
+    # - Verify known aid with different GUID -> copied_from_artifact
+    orig_open_ro = gh2_ledger.open_readonly_connection
+    open_ro_calls = 0
+
+    def _spy_open_ro(*args: Any, **kwargs: Any) -> Any:
+        nonlocal open_ro_calls
+        open_ro_calls += 1
+        return orig_open_ro(*args, **kwargs)
+
+    monkeypatch.setattr(gh2_ledger, "open_readonly_connection", _spy_open_ro)
+
+    multi_objs = [
+        {
+            "id": owned_guids[i],
+            "objectType": "Brep",
+            "layerPath": "Default",
+            "provenanceV1Raw": json.dumps(
+                {"v": 1, "exec": exec_id, "aid": owned_aids[i], "doc": doc_id, "ver": ver_id}
+            ),
+        }
+        for i in range(multi_count)
+    ] + [
+        {
+            "id": copied_guid,
+            "objectType": "Brep",
+            "layerPath": "Default",
+            "provenanceV1Raw": json.dumps(
+                {"v": 1, "exec": exec_id, "aid": owned_aids[0], "doc": doc_id, "ver": ver_id}
+            ),
+        },
+        {
+            "id": unknown_root_guid,
+            "objectType": "Curve",
+            "layerPath": "Default",
+            "provenanceV1Raw": json.dumps(
+                {"v": 1, "exec": exec_id, "aid": unknown_root_aid, "doc": doc_id, "ver": ver_id}
+            ),
+        },
+    ]
+    multi_members = [
+        {
+            "id": unknown_member_guid,
+            "objectType": "Brep",
+            "layerPath": "Default",
+            "referencingRootIds": [owned_guids[0]],
+            "provenanceV1Raw": json.dumps(
+                {"v": 1, "exec": exec_id, "aid": unknown_member_aid, "doc": doc_id, "ver": ver_id}
+            ),
+        }
+    ]
+    res_batch = await handle_speckle_publish(
+        {"project_id": "proj-1", "model_id": "mod-1", "operation_id": "op-m3-batch"},
+        data_root=data_root,
+        client_factory=cloud.make_client,
+        call_rhino_fn=_rhino_fn("batch", extra_objs=multi_objs, extra_members=multi_members),
+        gh2_storage_root=gh2_root,
+    )
+    assert res_batch["success"] is True and res_batch["data"]["gh2BacklinkCount"] == multi_count
+    assert open_ro_calls == 1
+    by_guid = {item["rhinoObjectGuid"]: item for item in res_batch["data"]["graphRoots"]["copiedProvenanceReferences"]}
+    assert by_guid[copied_guid]["ownershipState"] == "copied_from_artifact"
+    assert by_guid[unknown_root_guid]["ownershipState"] == "unverified_unknown_artifact"
+    assert by_guid[unknown_root_guid]["inDefinition"] is False
+    assert by_guid[unknown_member_guid]["ownershipState"] == "unverified_unknown_artifact"
+    assert by_guid[unknown_member_guid]["inDefinition"] is True
+
+    # Medium #3 lock contention test: busy SQLite under tight deadline degrades cleanly to ledger_read_error
+    def _busy_open_ro(*args: Any, **kwargs: Any) -> Any:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(gh2_ledger, "open_readonly_connection", _busy_open_ro)
+    _els, _up, busy_summary, busy_targets = speckle_publish._harvest_provenance_from_prepare(
+        {"objects": multi_objs[:2], "definitionMembers": []},
+        gh2_storage_root=gh2_root,
+        deadline=time.monotonic() + 0.5,
+    )
+    assert busy_targets == []
+    assert busy_summary is not None
+    assert all(
+        item["ownershipState"] == "ledger_read_error" and "locked" in item["warning"]
+        for item in busy_summary["copiedProvenanceReferences"]
+    )
+    monkeypatch.setattr(gh2_ledger, "open_readonly_connection", orig_open_ro)
+
+    # High #3: Withdraw project access AFTER commit (with pending GH2 backlink & NO local tombstone)
+    batch_path = storage.op_ledger_path("op-m3-batch")
+    batch_ledger = json.loads(batch_path.read_text(encoding="utf-8"))
+    batch_ledger["backlinkCompleted"] = False
+    atomic_write_json(batch_path, batch_ledger, storage.speckle_root)
+
+    cloud.withdraw_project = True
+    # Remove any prior revocation file to prove no local tombstone exists beforehand
+    for p in storage.revoked_dir.glob("*.json"):
+        p.unlink()
+    assert get_revocation(storage, project_id="proj-1") is None
+
+    res_h3_mcp = await handle_speckle_publish(
+        {"project_id": "proj-1", "model_id": "mod-1", "operation_id": "op-m3-batch"},
+        data_root=data_root,
+        client_factory=cloud.make_client,
+        call_rhino_fn=_rhino_fn("batch"),
+        gh2_storage_root=gh2_root,
+    )
+    assert res_h3_mcp["success"] is False and res_h3_mcp["data"]["errorCode"] == "unauthorized"
+    assert json.loads(batch_path.read_text(encoding="utf-8"))["backlinkCompleted"] is False
+
+    # Clear newly recorded tombstone and verify CLI reconcile ALSO enforces project/version access check
+    for p in storage.revoked_dir.glob("*.json"):
+        p.unlink()
+    rc_h3, out_h3 = await speckle_cli.run_cli_async(
+        [
+            "reconcile",
+            "--server",
+            "https://app.speckle.systems",
+            "--project",
+            "proj-1",
+            "--model",
+            "mod-1",
+            "--operation-id",
+            "op-m3-batch",
+            "--no-backlink-gh2",
+        ],
+        data_root=data_root,
+        client_factory=cloud.make_client,
+    )
+    assert rc_h3 == 1 and out_h3["success"] is False and out_h3["data"]["errorCode"] == "unauthorized"
+
+    # Medium #4: Verify native TrustedSpeckleRoot checks ancestors before canonicalizing AND Python rejects junction spelling
+    cpp_text = (
+        Path(__file__).resolve().parents[3]
+        / "src"
+        / "RookNative"
+        / "Handlers"
+        / "ImportExportHandler.cpp"
+    ).read_text(encoding="utf-8")
+    trusted_idx = cpp_text.index("std::wstring TrustedSpeckleRoot()")
+    trusted_body = cpp_text[trusted_idx : trusted_idx + 900]
+    assert trusted_body.index("CheckAllPathAncestorsNoReparse(speckleDir)") < trusted_body.index("weakly_canonical")
+
+    junc_root = tmp_path / "junc_data"
+    junc_target = tmp_path / "real_speckle_target"
+    junc_root.mkdir()
+    junc_target.mkdir()
+    mk = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(junc_root / "speckle"), str(junc_target)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if mk.returncode == 0:
+        from rook.speckle.paths import SpecklePathError
+
+        with pytest.raises(SpecklePathError):
+            assert_contained_path(junc_root / "speckle" / "principals", junc_root / "speckle")
