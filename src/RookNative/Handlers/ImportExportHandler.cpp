@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <fcntl.h>
@@ -28,6 +29,7 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <unordered_set>
 #include <vector>
@@ -1202,6 +1204,21 @@ using NtCreateFileFn = LONG(NTAPI*)(
     ULONG CreateOptions,
     PVOID EaBuffer,
     ULONG EaLength);
+
+using NtSetInformationFileFn = LONG(NTAPI*)(
+    HANDLE FileHandle,
+    RookIoStatusBlock* IoStatusBlock,
+    PVOID FileInformation,
+    ULONG Length,
+    ULONG FileInformationClass);
+
+struct RookFileRenameInformation
+{
+    BOOLEAN ReplaceIfExists;
+    HANDLE RootDirectory;
+    ULONG FileNameLength;
+    WCHAR FileName[1];
+};
 
 struct ScopedWinHandle
 {
@@ -2960,8 +2977,11 @@ void HandleSpecklePreparePublish(const httplib::Request& req, httplib::Response&
             auto pNtCreateFile = hNtDll
                 ? reinterpret_cast<NtCreateFileFn>(::GetProcAddress(hNtDll, "NtCreateFile"))
                 : nullptr;
-            if (!pNtCreateFile)
-                throw SpecklePrepareError(500, "export_failed", "NtCreateFile unavailable in ntdll.dll");
+            auto pNtSetInformationFile = hNtDll
+                ? reinterpret_cast<NtSetInformationFileFn>(::GetProcAddress(hNtDll, "NtSetInformationFile"))
+                : nullptr;
+            if (!pNtCreateFile || !pNtSetInformationFile)
+                throw SpecklePrepareError(500, "export_failed", "NtCreateFile/NtSetInformationFile unavailable in ntdll.dll");
 
             RookUnicodeString relUc{};
             relUc.Length = static_cast<USHORT>(wTempRelName.size() * sizeof(wchar_t));
@@ -3086,26 +3106,32 @@ void HandleSpecklePreparePublish(const httplib::Request& req, httplib::Response&
                 if (totalHashed != static_cast<uint64_t>(fileSize.QuadPart))
                     throw SpecklePrepareError(500, "export_failed", "Short read computing .3dm SHA-256");
 
-                const DWORD bareBytes = static_cast<DWORD>(wFinalBareName.size() * sizeof(wchar_t));
-                const size_t renameStructSize = sizeof(FILE_RENAME_INFO) + bareBytes + sizeof(wchar_t);
+                const ULONG bareBytes = static_cast<ULONG>(wFinalBareName.size() * sizeof(wchar_t));
+                const size_t renameStructSize = offsetof(RookFileRenameInformation, FileName) + bareBytes;
                 std::vector<uint8_t> renameBuf(renameStructSize, 0);
-                auto* renameInfo = reinterpret_cast<FILE_RENAME_INFO*>(renameBuf.data());
+                auto* renameInfo = reinterpret_cast<RookFileRenameInformation*>(renameBuf.data());
                 renameInfo->ReplaceIfExists = FALSE;
                 renameInfo->RootDirectory = hDirHandle;
                 renameInfo->FileNameLength = bareBytes;
-                std::memcpy(renameInfo->FileName, wFinalBareName.c_str(), bareBytes + sizeof(wchar_t));
+                std::memcpy(renameInfo->FileName, wFinalBareName.c_str(), bareBytes);
 
-                if (!::SetFileInformationByHandle(
-                        hOrig.h,
-                        FileRenameInfo,
-                        renameInfo,
-                        static_cast<DWORD>(renameStructSize)))
+                RookIoStatusBlock renameIosb{};
+                const LONG ntRenameStatus = pNtSetInformationFile(
+                    hOrig.h,
+                    &renameIosb,
+                    renameInfo,
+                    static_cast<ULONG>(renameStructSize),
+                    10UL); // FileRenameInformation
+                if (ntRenameStatus < 0)
                 {
-                    const DWORD err = ::GetLastError();
+                    const bool isCollision = (ntRenameStatus == static_cast<LONG>(0xC0000035L));
+                    std::ostringstream oss;
+                    oss << "Atomic directory-bound rename of prepared .3dm failed (NTSTATUS 0x"
+                        << std::hex << static_cast<ULONG>(ntRenameStatus) << ")";
                     throw SpecklePrepareError(
-                        (err == ERROR_ALREADY_EXISTS || err == ERROR_FILE_EXISTS) ? 400 : 500,
-                        (err == ERROR_ALREADY_EXISTS || err == ERROR_FILE_EXISTS) ? "invalid_input" : "export_failed",
-                        "Atomic directory-bound rename of prepared .3dm failed (Win32 error " + std::to_string(err) + ")");
+                        isCollision ? 400 : 500,
+                        isCollision ? "invalid_input" : "export_failed",
+                        oss.str());
                 }
                 hOrig.Close();
 
