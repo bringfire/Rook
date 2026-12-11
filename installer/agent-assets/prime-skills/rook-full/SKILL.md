@@ -62,3 +62,12 @@ for mutation evidence. Never replay an ambiguous mutation. Load
 For Grasshopper-specific work, load `references/grasshopper.md` through IPython
 when relevant. Preserve useful existing work and verify the active document
 context before document-scoped mutations.
+
+## Speckle context and publish
+
+Load `references/speckle.md` through IPython before pulling federated context
+from Speckle or publishing Rhino snapshots to a `rook/*` staging model. Always
+inspect accounts/projects/models first, use `speckle_pull_context` for
+document-pinned reference slices, and supply a fresh caller-generated
+`operation_id` when calling `speckle_publish` so interrupted uploads can resume
+or reconcile cleanly even after Rhino closes.

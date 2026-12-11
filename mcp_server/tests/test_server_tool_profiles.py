@@ -77,8 +77,8 @@ def test_profile_surface_counts_are_authoritative(monkeypatch):
         "readonly": len(readonly),
         "lean": len(lean),
     } == {
-        "full": 440,
-        "full_with_deprecated": 443,
+        "full": 441,
+        "full_with_deprecated": 444,
         "readonly": 154,
         "lean": 20,
     }
@@ -133,6 +133,7 @@ def test_readonly_block_returns_exact_payload(monkeypatch):
         "rhino_transform",
         "rhino_create",
         "speckle_pull_context",
+        "speckle_publish",
     ],
 )
 def test_readonly_blocks_representative_mutators(monkeypatch, mutator):

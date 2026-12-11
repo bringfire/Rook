@@ -5,6 +5,7 @@
 
 #include "stdafx.h"
 #include "Handlers/ImportExportHandler.h"
+#include "Handlers/CreateHandler.h"
 #include "Handlers/GrasshopperProxyHandler.h"
 #include "Infrastructure/LayerHelpers.h"
 #include "Infrastructure/UndoScope.h"
@@ -16,7 +17,22 @@
 #include "Threading/MainThreadDispatcher.h"
 #include "RookServer.h"
 
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <fcntl.h>
 #include <filesystem>
+#include <io.h>
+#include <map>
+#include <memory>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+#include <unordered_set>
+#include <vector>
 namespace fs = std::filesystem;
 
 namespace Rook {
@@ -923,6 +939,2234 @@ void HandleExport(const httplib::Request& req, httplib::Response& res)
     catch (const std::exception& ex)
     {
         CRookServer::SendError(res, ex.what());
+    }
+}
+
+// ─── POST /speckle/prepare-publish ──────────────────────────────────
+
+namespace {
+
+struct SpecklePrepareError : std::runtime_error
+{
+    int httpStatus;
+    std::string errorCode;
+    nlohmann::json extra;
+
+    SpecklePrepareError(
+        int status,
+        std::string code,
+        const std::string& msg,
+        nlohmann::json extraData = nlohmann::json::object())
+        : std::runtime_error(msg)
+        , httpStatus(status)
+        , errorCode(std::move(code))
+        , extra(std::move(extraData))
+    {
+    }
+};
+
+void SendSpecklePrepareError(httplib::Response& res, const SpecklePrepareError& ex)
+{
+    nlohmann::json data = ex.extra.is_object() ? ex.extra : nlohmann::json::object();
+    data["errorCode"] = ex.errorCode;
+    data["error"] = ex.what();
+    CRookServer::SendErrorData(res, data);
+    res.status = ex.httpStatus;
+}
+
+std::string AsciiLowerCopy(std::string s)
+{
+    for (char& ch : s)
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    return s;
+}
+
+const char* LengthUnitSystemToLowerString(ON::LengthUnitSystem unit)
+{
+    switch (unit)
+    {
+    case ON::LengthUnitSystem::Millimeters:      return "millimeters";
+    case ON::LengthUnitSystem::Centimeters:      return "centimeters";
+    case ON::LengthUnitSystem::Meters:           return "meters";
+    case ON::LengthUnitSystem::Kilometers:       return "kilometers";
+    case ON::LengthUnitSystem::Inches:           return "inches";
+    case ON::LengthUnitSystem::Feet:             return "feet";
+    case ON::LengthUnitSystem::Miles:            return "miles";
+    case ON::LengthUnitSystem::Microns:          return "microns";
+    case ON::LengthUnitSystem::Microinches:      return "microinches";
+    case ON::LengthUnitSystem::Mils:             return "mils";
+    case ON::LengthUnitSystem::Yards:            return "yards";
+    case ON::LengthUnitSystem::Angstroms:        return "angstroms";
+    case ON::LengthUnitSystem::Nanometers:       return "nanometers";
+    case ON::LengthUnitSystem::Decimeters:       return "decimeters";
+    case ON::LengthUnitSystem::Dekameters:       return "dekameters";
+    case ON::LengthUnitSystem::Hectometers:      return "hectometers";
+    case ON::LengthUnitSystem::Megameters:       return "megameters";
+    case ON::LengthUnitSystem::Gigameters:       return "gigameters";
+    case ON::LengthUnitSystem::NauticalMiles:    return "nauticalmiles";
+    case ON::LengthUnitSystem::AstronomicalUnits:return "astronomicalunits";
+    case ON::LengthUnitSystem::LightYears:       return "lightyears";
+    case ON::LengthUnitSystem::Parsecs:          return "parsecs";
+    case ON::LengthUnitSystem::PrinterPoints:    return "printerpoints";
+    case ON::LengthUnitSystem::PrinterPicas:     return "printerpicas";
+    case ON::LengthUnitSystem::CustomUnits:      return "custom";
+    case ON::LengthUnitSystem::None:             return "none";
+    case ON::LengthUnitSystem::Unset:
+    default:                                     return "unset";
+    }
+}
+
+std::wstring AsciiLowerWide(std::wstring s)
+{
+    for (wchar_t& ch : s)
+    {
+        if (ch >= L'A' && ch <= L'Z')
+            ch = static_cast<wchar_t>(ch - L'A' + L'a');
+    }
+    return s;
+}
+
+// Self-contained RFC 6234 SHA-256 hasher (avoids external crypto linkage)
+class Sha256Hasher
+{
+public:
+    Sha256Hasher()
+    {
+        m_state = {
+            0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+            0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u
+        };
+    }
+
+    void Update(const void* data, size_t len)
+    {
+        const auto* bytes = static_cast<const uint8_t*>(data);
+        m_totalBits += static_cast<uint64_t>(len) * 8ULL;
+        size_t i = 0;
+        while (i < len)
+        {
+            const size_t take = (std::min)(size_t{64} - m_bufLen, len - i);
+            std::memcpy(m_buf.data() + m_bufLen, bytes + i, take);
+            m_bufLen += take;
+            i += take;
+            if (m_bufLen == 64)
+            {
+                Transform(m_buf.data());
+                m_bufLen = 0;
+            }
+        }
+    }
+
+    void UpdateStr(const std::string& s)
+    {
+        uint32_t n = static_cast<uint32_t>(s.size());
+        Update(&n, sizeof(n));
+        if (n > 0)
+            Update(s.data(), n);
+    }
+
+    void UpdateBuffer(ON_Buffer& onBuf, ON__UINT64 bytesWritten)
+    {
+        Update(&bytesWritten, sizeof(bytesWritten));
+        if (bytesWritten == 0)
+            return;
+        if (!onBuf.SeekFromStart(0))
+            throw SpecklePrepareError(500, "digest_failed", "Failed seeking serialized component buffer");
+        uint8_t chunk[4096];
+        ON__UINT64 remaining = bytesWritten;
+        while (remaining > 0)
+        {
+            const ON__UINT64 toRead = remaining < sizeof(chunk) ? remaining : sizeof(chunk);
+            const ON__UINT64 got = onBuf.Read(toRead, chunk);
+            if (got == 0)
+                throw SpecklePrepareError(500, "digest_failed", "Incomplete read from serialized component buffer");
+            Update(chunk, static_cast<size_t>(got));
+            remaining -= got;
+        }
+    }
+
+    std::string HexDigest()
+    {
+        std::array<uint8_t, 64> pad{};
+        size_t idx = m_bufLen;
+        std::memcpy(pad.data(), m_buf.data(), idx);
+        pad[idx++] = 0x80;
+        if (idx > 56)
+        {
+            while (idx < 64)
+                pad[idx++] = 0;
+            Transform(pad.data());
+            std::fill(pad.begin(), pad.end(), uint8_t{0});
+        }
+        for (int shift = 0; shift < 8; ++shift)
+            pad[63 - shift] = static_cast<uint8_t>((m_totalBits >> (shift * 8)) & 0xFFu);
+        Transform(pad.data());
+
+        static constexpr char kHex[] = "0123456789abcdef";
+        std::string out(64, '0');
+        for (size_t i = 0; i < 8; ++i)
+        {
+            uint32_t w = m_state[i];
+            for (int b = 0; b < 8; ++b)
+                out[i * 8 + (7 - b)] = kHex[(w >> (b * 4)) & 0xFu];
+        }
+        return out;
+    }
+
+private:
+    static uint32_t RotR(uint32_t x, uint32_t n) { return (x >> n) | (x << (32 - n)); }
+
+    void Transform(const uint8_t block[64])
+    {
+        static constexpr uint32_t kK[64] = {
+            0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+            0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+            0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+            0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+            0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+            0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+            0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+            0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u
+        };
+        uint32_t w[64]{};
+        for (int i = 0; i < 16; ++i)
+        {
+            w[i] = (static_cast<uint32_t>(block[i * 4]) << 24) |
+                   (static_cast<uint32_t>(block[i * 4 + 1]) << 16) |
+                   (static_cast<uint32_t>(block[i * 4 + 2]) << 8) |
+                   static_cast<uint32_t>(block[i * 4 + 3]);
+        }
+        for (int i = 16; i < 64; ++i)
+        {
+            const uint32_t s0 = RotR(w[i - 15], 7) ^ RotR(w[i - 15], 18) ^ (w[i - 15] >> 3);
+            const uint32_t s1 = RotR(w[i - 2], 17) ^ RotR(w[i - 2], 19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+        }
+        uint32_t a = m_state[0], b = m_state[1], c = m_state[2], d = m_state[3];
+        uint32_t e = m_state[4], f = m_state[5], g = m_state[6], h = m_state[7];
+        for (int i = 0; i < 64; ++i)
+        {
+            const uint32_t S1 = RotR(e, 6) ^ RotR(e, 11) ^ RotR(e, 25);
+            const uint32_t ch = (e & f) ^ ((~e) & g);
+            const uint32_t temp1 = h + S1 + ch + kK[i] + w[i];
+            const uint32_t S0 = RotR(a, 2) ^ RotR(a, 13) ^ RotR(a, 22);
+            const uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+            const uint32_t temp2 = S0 + maj;
+            h = g; g = f; f = e; e = d + temp1;
+            d = c; c = b; b = a; a = temp1 + temp2;
+        }
+        m_state[0] += a; m_state[1] += b; m_state[2] += c; m_state[3] += d;
+        m_state[4] += e; m_state[5] += f; m_state[6] += g; m_state[7] += h;
+    }
+
+    std::array<uint32_t, 8> m_state{};
+    std::array<uint8_t, 64> m_buf{};
+    size_t m_bufLen = 0;
+    uint64_t m_totalBits = 0;
+};
+
+struct RookUnicodeString
+{
+    USHORT Length;
+    USHORT MaximumLength;
+    PWSTR Buffer;
+};
+
+struct RookObjectAttributes
+{
+    ULONG Length;
+    HANDLE RootDirectory;
+    RookUnicodeString* ObjectName;
+    ULONG Attributes;
+    PVOID SecurityDescriptor;
+    PVOID SecurityQualityOfService;
+};
+
+struct RookIoStatusBlock
+{
+    union
+    {
+        LONG Status;
+        PVOID Pointer;
+    };
+    ULONG_PTR Information;
+};
+
+using NtCreateFileFn = LONG(NTAPI*)(
+    PHANDLE FileHandle,
+    ACCESS_MASK DesiredAccess,
+    RookObjectAttributes* ObjectAttributes,
+    RookIoStatusBlock* IoStatusBlock,
+    PLARGE_INTEGER AllocationSize,
+    ULONG FileAttributes,
+    ULONG ShareAccess,
+    ULONG CreateDisposition,
+    ULONG CreateOptions,
+    PVOID EaBuffer,
+    ULONG EaLength);
+
+using NtSetInformationFileFn = LONG(NTAPI*)(
+    HANDLE FileHandle,
+    RookIoStatusBlock* IoStatusBlock,
+    PVOID FileInformation,
+    ULONG Length,
+    ULONG FileInformationClass);
+
+struct RookFileRenameInformation
+{
+    BOOLEAN ReplaceIfExists;
+    HANDLE RootDirectory;
+    ULONG FileNameLength;
+    WCHAR FileName[1];
+};
+
+struct ScopedWinHandle
+{
+    HANDLE h = INVALID_HANDLE_VALUE;
+    ~ScopedWinHandle() { Close(); }
+    void Close()
+    {
+        if (h != INVALID_HANDLE_VALUE && h != nullptr)
+        {
+            ::CloseHandle(h);
+            h = INVALID_HANDLE_VALUE;
+        }
+    }
+};
+
+std::wstring GetEnvVarWide(const wchar_t* name)
+{
+    DWORD len = ::GetEnvironmentVariableW(name, nullptr, 0);
+    if (len == 0)
+        return {};
+    std::wstring buf(len, L'\0');
+    DWORD written = ::GetEnvironmentVariableW(name, buf.data(), len);
+    if (written == 0 || written >= len)
+        return {};
+    buf.resize(written);
+    return buf;
+}
+
+std::wstring StripExtendedPrefix(std::wstring p)
+{
+    if (p.rfind(L"\\\\?\\UNC\\", 0) == 0)
+        p = L"\\\\" + p.substr(8);
+    else if (p.rfind(L"\\\\?\\", 0) == 0)
+        p = p.substr(4);
+    while (p.size() > 3 && (p.back() == L'\\' || p.back() == L'/'))
+        p.pop_back();
+    std::replace(p.begin(), p.end(), L'/', L'\\');
+    return p;
+}
+
+bool IsValidBare3dmFileName(const std::string& name)
+{
+    if (name.size() < 5 || name.size() > 160)
+        return false;
+    for (unsigned char ch : name)
+    {
+        const bool ok = (ch >= 'A' && ch <= 'Z') ||
+                        (ch >= 'a' && ch <= 'z') ||
+                        (ch >= '0' && ch <= '9') ||
+                        ch == '.' || ch == '_' || ch == '-';
+        if (!ok)
+            return false;
+    }
+    if (name.find("..") != std::string::npos || name.front() == '.')
+        return false;
+    return AsciiLowerCopy(name.substr(name.size() - 4)) == ".3dm";
+}
+
+bool CheckAllPathAncestorsNoReparse(const fs::path& absPath)
+{
+    std::error_code ec;
+    fs::path cur = absPath.root_path();
+    if (cur.empty())
+        return false;
+    for (const auto& part : absPath.relative_path())
+    {
+        cur /= part;
+        const DWORD attrs = ::GetFileAttributesW(cur.c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES)
+            return false;
+        if (attrs & FILE_ATTRIBUTE_REPARSE_POINT)
+            return false;
+    }
+    return true;
+}
+
+bool IsHex32(const std::wstring& s)
+{
+    if (s.size() != 32)
+        return false;
+    for (wchar_t ch : s)
+    {
+        const bool ok = (ch >= L'0' && ch <= L'9') ||
+                        (ch >= L'a' && ch <= L'f') ||
+                        (ch >= L'A' && ch <= L'F');
+        if (!ok)
+            return false;
+    }
+    return true;
+}
+
+std::wstring TrustedSpeckleRoot()
+{
+    auto normRoot = [](const fs::path& dataRoot) -> std::wstring {
+        if (dataRoot.empty())
+            return {};
+        const std::wstring rawSpeckle = StripExtendedPrefix((dataRoot / L"speckle").lexically_normal().wstring());
+        const fs::path speckleDir(rawSpeckle);
+        if (!speckleDir.is_absolute() || !CheckAllPathAncestorsNoReparse(speckleDir))
+            return {};
+        std::error_code ec;
+        fs::path norm = fs::weakly_canonical(speckleDir, ec);
+        if (ec)
+            return {};
+        return AsciiLowerWide(StripExtendedPrefix(norm.wstring()));
+    };
+
+    // Match mcp_server/src/rook/runtime_paths.py: honor ROOK_DATA_DIR only with ROOK_INSTALL_ROOT.
+    const std::wstring installRoot = GetEnvVarWide(L"ROOK_INSTALL_ROOT");
+    const std::wstring dataDir = GetEnvVarWide(L"ROOK_DATA_DIR");
+    if (!installRoot.empty() && !dataDir.empty())
+        return normRoot(fs::path(dataDir));
+
+    // Dev checkout fallback when RookNative.rhp is loaded from inside the repo tree.
+    HMODULE hSelf = nullptr;
+    if (::GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(&TrustedSpeckleRoot),
+            &hSelf) && hSelf)
+    {
+        wchar_t modPath[MAX_PATH * 4]{};
+        DWORD len = ::GetModuleFileNameW(hSelf, modPath, MAX_PATH * 4);
+        if (len > 0)
+        {
+            fs::path cur = fs::path(modPath).parent_path();
+            for (int i = 0; i < 8 && !cur.empty(); ++i)
+            {
+                if (fs::exists(cur / L"src" / L"RookNative") && fs::exists(cur / L"mcp_server"))
+                    return normRoot(cur / L"knowledge");
+                if (cur == cur.parent_path())
+                    break;
+                cur = cur.parent_path();
+            }
+        }
+    }
+
+    // Installed release runtime default (%LOCALAPPDATA%\Rook\data).
+    const std::wstring localAppData = GetEnvVarWide(L"LOCALAPPDATA");
+    if (!localAppData.empty())
+        return normRoot(fs::path(localAppData) / L"Rook" / L"data");
+
+    return {};
+}
+
+void ValidateAndOpenStagingDir(
+    const std::string& stagingDirUtf8,
+    std::wstring& canonDirOut,
+    ScopedWinHandle& hDirOut)
+{
+    const std::string lexErr = Rook::ValidateFilePath(stagingDirUtf8);
+    if (!lexErr.empty())
+        throw SpecklePrepareError(400, "invalid_staging_path", lexErr);
+
+    const std::wstring wideInput = Rook::Utf8ToWide(stagingDirUtf8);
+    if (wideInput.empty())
+        throw SpecklePrepareError(400, "invalid_staging_path", "Empty stagingDir");
+
+    fs::path inputPath(wideInput);
+    if (!inputPath.is_absolute())
+        throw SpecklePrepareError(400, "invalid_staging_path", "stagingDir must be an absolute path");
+
+    if (!CheckAllPathAncestorsNoReparse(inputPath.lexically_normal()))
+    {
+        throw SpecklePrepareError(
+            400,
+            "invalid_staging_path",
+            "stagingDir is missing or contains a symlink/reparse point");
+    }
+
+    // Open WITHOUT FILE_SHARE_DELETE so verified stagingDir cannot be moved/swapped while held.
+    HANDLE hRaw = ::CreateFileW(
+        wideInput.c_str(),
+        FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_ADD_FILE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+        nullptr);
+    if (hRaw == INVALID_HANDLE_VALUE)
+    {
+        throw SpecklePrepareError(
+            400,
+            "invalid_staging_path",
+            "Failed to open stagingDir exclusively without reparse points");
+    }
+    hDirOut.h = hRaw;
+
+    BY_HANDLE_FILE_INFORMATION bhfi{};
+    if (!::GetFileInformationByHandle(hRaw, &bhfi) ||
+        !(bhfi.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+        (bhfi.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+    {
+        throw SpecklePrepareError(400, "invalid_staging_path", "stagingDir is not a real directory");
+    }
+
+    wchar_t finalBuf[MAX_PATH * 4]{};
+    DWORD finalLen = ::GetFinalPathNameByHandleW(hRaw, finalBuf, MAX_PATH * 4, FILE_NAME_NORMALIZED);
+    if (finalLen == 0 || finalLen >= MAX_PATH * 4)
+        throw SpecklePrepareError(400, "invalid_staging_path", "Failed to resolve canonical stagingDir");
+
+    canonDirOut = StripExtendedPrefix(std::wstring(finalBuf, finalLen));
+    if (!CheckAllPathAncestorsNoReparse(fs::path(canonDirOut)))
+        throw SpecklePrepareError(400, "invalid_staging_path", "Resolved stagingDir contains reparse point");
+
+    const std::wstring activeRoot = TrustedSpeckleRoot();
+    if (activeRoot.empty() || !CheckAllPathAncestorsNoReparse(fs::path(activeRoot)))
+    {
+        throw SpecklePrepareError(
+            400,
+            "invalid_staging_path",
+            "Active Rook speckle data root is unavailable or contains a reparse point");
+    }
+
+    const std::wstring lowerCanon = AsciiLowerWide(canonDirOut);
+    bool underTrustedRoot = false;
+    const std::wstring prefix = activeRoot + L"\\principals\\";
+    if (lowerCanon.rfind(prefix, 0) == 0)
+    {
+        const std::wstring rest = lowerCanon.substr(prefix.size());
+        const size_t slash = rest.find(L'\\');
+        if (slash == 32 && rest.substr(slash) == L"\\tmp" && IsHex32(rest.substr(0, 32)))
+            underTrustedRoot = true;
+    }
+    if (!underTrustedRoot)
+    {
+        throw SpecklePrepareError(
+            400,
+            "invalid_staging_path",
+            "stagingDir must lie under active <trustedDataRoot>/speckle/principals/<32-hex>/tmp");
+    }
+}
+
+bool IsObjectTypeSupportedForSpeckle3dm(const CRhinoObject* obj)
+{
+    if (!obj || obj->IsDeleted())
+        return false;
+    switch (obj->ObjectType())
+    {
+    case ON::point_object:
+    case ON::pointset_object:
+    case ON::curve_object:
+    case ON::surface_object:
+    case ON::brep_object:
+    case ON::extrusion_object:
+    case ON::mesh_object:
+    case ON::subd_object:
+    case ON::annotation_object:
+    case ON::hatch_object:
+    case ON::instance_reference:
+        return true;
+    default:
+        return false;
+    }
+}
+
+std::string ObjectTypeLabel(const CRhinoObject* obj)
+{
+    if (!obj)
+        return "Unknown";
+    switch (obj->ObjectType())
+    {
+    case ON::point_object: return "Point";
+    case ON::pointset_object: return "PointCloud";
+    case ON::curve_object: return "Curve";
+    case ON::surface_object: return "Surface";
+    case ON::brep_object: return "Brep";
+    case ON::extrusion_object: return "Extrusion";
+    case ON::mesh_object: return "Mesh";
+    case ON::subd_object: return "SubD";
+    case ON::annotation_object: return "Annotation";
+    case ON::hatch_object: return "Hatch";
+    case ON::instance_reference: return "InstanceReference";
+    default: return "Unsupported";
+    }
+}
+
+bool ReadOptionalUserString(const ON_3dmObjectAttributes& attrs, const wchar_t* key, std::string& outUtf8)
+{
+    ON_wString val;
+    if (attrs.GetUserString(key, val) && !val.IsEmpty())
+    {
+        outUtf8 = Rook::WideToUtf8(val);
+        return true;
+    }
+    return false;
+}
+
+struct LayerLookupIndex
+{
+    std::map<ON_UUID, int, Rook::UuidLess> indexById;
+
+    explicit LayerLookupIndex(CRhinoDoc* pDoc)
+    {
+        const int count = pDoc->m_layer_table.LayerCount();
+        for (int i = 0; i < count; ++i)
+        {
+            const CRhinoLayer& layer = pDoc->m_layer_table[i];
+            if (!layer.IsDeleted() && !ON_UuidIsNil(layer.Id()))
+                indexById[layer.Id()] = i;
+        }
+    }
+};
+
+bool IsLayerRefHierarchy(
+    CRhinoDoc* pDoc,
+    int layerIdx,
+    const LayerLookupIndex& lookup)
+{
+    const int count = pDoc->m_layer_table.LayerCount();
+    if (layerIdx < 0 || layerIdx >= count)
+        return false;
+
+    std::set<ON_UUID, Rook::UuidLess> visited;
+    int curIdx = layerIdx;
+    while (curIdx >= 0 && curIdx < count)
+    {
+        const CRhinoLayer& layer = pDoc->m_layer_table[curIdx];
+        if (layer.IsDeleted())
+            break;
+        const ON_UUID id = layer.Id();
+        if (!ON_UuidIsNil(id) && !visited.insert(id).second)
+            break;
+
+        const std::string nameLower = AsciiLowerCopy(Rook::WideToUtf8(layer.Name()));
+        if (nameLower == "_speckleref" || nameLower.rfind("_speckleref::", 0) == 0)
+            return true;
+
+        const ON_UUID parentId = layer.ParentLayerId();
+        if (ON_UuidIsNil(parentId))
+            break;
+        auto it = lookup.indexById.find(parentId);
+        if (it == lookup.indexById.end())
+            break;
+        curIdx = it->second;
+    }
+
+    ON_wString fullPath;
+    if (pDoc->m_layer_table.GetLayerPathName(layerIdx, fullPath) && !fullPath.IsEmpty())
+    {
+        const std::string lowerPath = AsciiLowerCopy(Rook::WideToUtf8(fullPath));
+        if (lowerPath == "_speckleref" || lowerPath.rfind("_speckleref::", 0) == 0)
+            return true;
+    }
+    return false;
+}
+
+bool IsSpeckleReferenceObject(
+    CRhinoDoc* pDoc,
+    const CRhinoObject* obj,
+    const LayerLookupIndex& layerLookup)
+{
+    if (!obj)
+        return false;
+    const auto& attrs = obj->Attributes();
+    ON_ClassArray<ON_UserString> us;
+    attrs.GetUserStrings(us);
+    for (int i = 0; i < us.Count(); ++i)
+    {
+        if (AsciiLowerCopy(Rook::WideToUtf8(us[i].m_key)) == "rook.speckle.role")
+        {
+            std::string val = AsciiLowerCopy(Rook::WideToUtf8(us[i].m_string_value));
+            const size_t first = val.find_first_not_of(" \t\r\n");
+            const size_t last = val.find_last_not_of(" \t\r\n");
+            val = (first == std::string::npos) ? "" : val.substr(first, last - first + 1);
+            if (val == "reference")
+                return true;
+        }
+    }
+    return IsLayerRefHierarchy(pDoc, attrs.m_layer_index, layerLookup);
+}
+
+struct DefInspection
+{
+    enum Status
+    {
+        Ok,
+        ExcludedRef,
+        Unverified
+    };
+
+    Status status = Ok;
+    std::string reason;
+    int subtreeHeight = 0;
+    std::vector<const CRhinoObject*> directMembers;
+    std::vector<ON_UUID> childDefIds;
+};
+
+struct ObjectInspection
+{
+    enum Status
+    {
+        Ok,
+        ExcludedRef,
+        Unverified
+    };
+
+    Status status = Ok;
+    std::string reason;
+    int subtreeHeight = 0;
+};
+
+struct DefInspectionSummary
+{
+    DefInspection::Status status = DefInspection::Ok;
+    std::string reason;
+    int subtreeHeight = 0;
+};
+
+static constexpr int kMaxBlockDepth = 32;
+
+DefInspectionSummary InspectDefinitionIntrinsic(
+    CRhinoDoc* pDoc,
+    const CRhinoInstanceDefinition* idef,
+    const LayerLookupIndex& layerLookup,
+    std::map<ON_UUID, DefInspection, Rook::UuidLess>& cache,
+    std::set<ON_UUID, Rook::UuidLess>& visiting,
+    int currentDepth)
+{
+    if (currentDepth > kMaxBlockDepth)
+        return {DefInspection::Unverified, "block_depth_exceeded", 0};
+
+    if (!idef || idef->IsDeleted())
+        return {DefInspection::Unverified, "unverified_linked_or_invalid_block", 0};
+
+    const ON_UUID defId = idef->Id();
+    if (ON_UuidIsNil(defId))
+        return {DefInspection::Unverified, "unverified_linked_or_invalid_block", 0};
+
+    auto cachedIt = cache.find(defId);
+    if (cachedIt != cache.end())
+    {
+        if (cachedIt->second.status == DefInspection::Ok &&
+            (currentDepth - 1 + cachedIt->second.subtreeHeight) > kMaxBlockDepth)
+        {
+            return {DefInspection::Unverified, "block_depth_exceeded", 0};
+        }
+        return {cachedIt->second.status, cachedIt->second.reason, cachedIt->second.subtreeHeight};
+    }
+
+    if (!visiting.insert(defId).second)
+        return {DefInspection::Unverified, "block_cycle_detected", 0};
+
+    DefInspection out;
+    const auto updateType = idef->InstanceDefinitionType();
+    if (updateType != ON_InstanceDefinition::IDEF_UPDATE_TYPE::Static &&
+        updateType != ON_InstanceDefinition::IDEF_UPDATE_TYPE::Linked &&
+        updateType != ON_InstanceDefinition::IDEF_UPDATE_TYPE::LinkedAndEmbedded)
+    {
+        visiting.erase(defId);
+        out.status = DefInspection::Unverified;
+        out.reason = "unverified_linked_or_invalid_block";
+        cache.emplace(defId, std::move(out));
+        return {DefInspection::Unverified, "unverified_linked_or_invalid_block", 0};
+    }
+
+    const int objCount = idef->ObjectCount();
+    if ((updateType == ON_InstanceDefinition::IDEF_UPDATE_TYPE::Linked ||
+         updateType == ON_InstanceDefinition::IDEF_UPDATE_TYPE::LinkedAndEmbedded) &&
+        objCount <= 0)
+    {
+        visiting.erase(defId);
+        out.status = DefInspection::Unverified;
+        out.reason = "unverified_linked_or_invalid_block";
+        cache.emplace(defId, std::move(out));
+        return {DefInspection::Unverified, "unverified_linked_or_invalid_block", 0};
+    }
+
+    int maxChildHeight = 0;
+    bool foundExcludedRef = false;
+    std::string excludedRefReason;
+    for (int i = 0; i < objCount; ++i)
+    {
+        const CRhinoObject* member = idef->Object(i);
+        if (!member || member->IsDeleted() || member->Geometry() == nullptr ||
+            !IsObjectTypeSupportedForSpeckle3dm(member))
+        {
+            visiting.erase(defId);
+            out.directMembers.clear();
+            out.childDefIds.clear();
+            out.status = DefInspection::Unverified;
+            out.reason = "unverified_linked_or_invalid_block";
+            cache.emplace(defId, std::move(out));
+            return {DefInspection::Unverified, "unverified_linked_or_invalid_block", 0};
+        }
+        if (IsSpeckleReferenceObject(pDoc, member, layerLookup))
+        {
+            if (!foundExcludedRef)
+            {
+                foundExcludedRef = true;
+                excludedRefReason = "block_contains_reference";
+            }
+            continue;
+        }
+        if (!foundExcludedRef)
+            out.directMembers.push_back(member);
+        if (const auto* nestedInst = CRhinoInstanceObject::Cast(member))
+        {
+            const CRhinoInstanceDefinition* childDef = nestedInst->InstanceDefinition();
+            const DefInspectionSummary childRes = InspectDefinitionIntrinsic(
+                pDoc, childDef, layerLookup, cache, visiting, currentDepth + 1);
+            if (childRes.status == DefInspection::ExcludedRef)
+            {
+                if (!foundExcludedRef)
+                {
+                    foundExcludedRef = true;
+                    excludedRefReason = "block_contains_reference";
+                }
+                continue;
+            }
+            if (childRes.status == DefInspection::Unverified)
+            {
+                visiting.erase(defId);
+                if (childRes.reason == "block_depth_exceeded" || childRes.reason == "block_cycle_detected")
+                    return {DefInspection::Unverified, childRes.reason, 0};
+                out.directMembers.clear();
+                out.childDefIds.clear();
+                out.status = DefInspection::Unverified;
+                out.reason = childRes.reason;
+                std::string reasonCopy = out.reason;
+                cache.emplace(defId, std::move(out));
+                return {DefInspection::Unverified, std::move(reasonCopy), 0};
+            }
+            if (!foundExcludedRef)
+            {
+                out.childDefIds.push_back(childDef->Id());
+                if (childRes.subtreeHeight > maxChildHeight)
+                    maxChildHeight = childRes.subtreeHeight;
+            }
+        }
+    }
+
+    visiting.erase(defId);
+    if (foundExcludedRef)
+    {
+        out.directMembers.clear();
+        out.childDefIds.clear();
+        out.status = DefInspection::ExcludedRef;
+        out.reason = excludedRefReason;
+        cache.emplace(defId, std::move(out));
+        return {DefInspection::ExcludedRef, std::move(excludedRefReason), 0};
+    }
+    out.status = DefInspection::Ok;
+    out.subtreeHeight = 1 + maxChildHeight;
+    const int height = out.subtreeHeight;
+    cache.emplace(defId, std::move(out));
+    return {DefInspection::Ok, "", height};
+}
+
+ObjectInspection InspectRootCandidate(
+    CRhinoDoc* pDoc,
+    const CRhinoObject* obj,
+    const LayerLookupIndex& layerLookup,
+    std::map<ON_UUID, DefInspection, Rook::UuidLess>& defCache)
+{
+    if (!obj || obj->IsDeleted() || obj->Geometry() == nullptr)
+        return {ObjectInspection::Unverified, "invalid_or_deleted_object", 0};
+    if (!IsObjectTypeSupportedForSpeckle3dm(obj))
+        return {ObjectInspection::Unverified, "unsupported_export_object_type", 0};
+    if (IsSpeckleReferenceObject(pDoc, obj, layerLookup))
+        return {ObjectInspection::ExcludedRef, "direct_reference", 0};
+
+    if (const auto* inst = CRhinoInstanceObject::Cast(obj))
+    {
+        std::set<ON_UUID, Rook::UuidLess> visiting;
+        const CRhinoInstanceDefinition* idef = inst->InstanceDefinition();
+        const DefInspectionSummary defRes = InspectDefinitionIntrinsic(
+            pDoc, idef, layerLookup, defCache, visiting, 1);
+        if (defRes.status == DefInspection::ExcludedRef)
+            return {ObjectInspection::ExcludedRef, defRes.reason, defRes.subtreeHeight};
+        if (defRes.status == DefInspection::Unverified)
+            return {ObjectInspection::Unverified, defRes.reason, defRes.subtreeHeight};
+        if (defRes.subtreeHeight > kMaxBlockDepth)
+            return {ObjectInspection::Unverified, "block_depth_exceeded", defRes.subtreeHeight};
+        return {ObjectInspection::Ok, "", defRes.subtreeHeight};
+    }
+
+    return {ObjectInspection::Ok, "", 0};
+}
+
+void CollectTableDependenciesFromObject(
+    CRhinoDoc* pDoc,
+    const CRhinoObject* obj,
+    const LayerLookupIndex& layerLookup,
+    std::set<int>& layerIndices,
+    std::set<int>& materialIndices,
+    std::set<int>& linetypeIndices,
+    std::set<int>& hatchPatternIndices,
+    std::set<int>& groupIndices,
+    std::set<ON_UUID, Rook::UuidLess>& dimStyleIds,
+    std::set<ON_UUID, Rook::UuidLess>& textureMappingIds)
+{
+    const auto& attrs = obj->Attributes();
+    const int layerCount = pDoc->m_layer_table.LayerCount();
+    const int matCount = pDoc->m_material_table.MaterialCount();
+    const int ltCount = pDoc->m_linetype_table.LinetypeCount();
+    const int hpCount = pDoc->m_hatchpattern_table.HatchPatternCount();
+    const int grpCount = pDoc->m_group_table.GroupCount();
+
+    std::function<void(int)> collectMaterialWithChannels = [&](int mIdx) {
+        if (mIdx < 0 || mIdx >= matCount || pDoc->m_material_table[mIdx].IsDeleted())
+            return;
+        if (!materialIndices.insert(mIdx).second)
+            return;
+        const CRhinoMaterial& mat = pDoc->m_material_table[mIdx];
+        for (int ci = 0; ci < mat.m_material_channel.Count(); ++ci)
+        {
+            const ON_UUID chMatId = mat.m_material_channel[ci].m_id;
+            if (!ON_UuidIsNil(chMatId))
+            {
+                const int chMatIdx = pDoc->m_material_table.FindMaterial(chMatId, true);
+                if (chMatIdx >= 0)
+                    collectMaterialWithChannels(chMatIdx);
+            }
+        }
+    };
+
+    if (attrs.m_material_index >= 0 && attrs.m_material_index < matCount)
+        collectMaterialWithChannels(attrs.m_material_index);
+    if (attrs.m_linetype_index >= 0 && attrs.m_linetype_index < ltCount &&
+        !pDoc->m_linetype_table[attrs.m_linetype_index].IsDeleted())
+    {
+        linetypeIndices.insert(attrs.m_linetype_index);
+    }
+
+    ON_SimpleArray<int> objGroups;
+    attrs.GetGroupList(objGroups);
+    for (int i = 0; i < objGroups.Count(); ++i)
+    {
+        const int gIdx = objGroups[i];
+        if (gIdx >= 0 && gIdx < grpCount)
+        {
+            const CRhinoGroup* g = pDoc->m_group_table[gIdx];
+            if (g && !g->IsDeleted())
+                groupIndices.insert(gIdx);
+        }
+    }
+
+    if (const auto* hatch = ON_Hatch::Cast(obj->Geometry()))
+    {
+        const int hpIdx = hatch->PatternIndex();
+        if (hpIdx >= 0 && hpIdx < hpCount && !pDoc->m_hatchpattern_table[hpIdx].IsDeleted())
+            hatchPatternIndices.insert(hpIdx);
+    }
+    if (const auto* ann = ON_Annotation::Cast(obj->Geometry()))
+    {
+        const ON_UUID dsId = ann->DimensionStyleId();
+        if (!ON_UuidIsNil(dsId))
+            dimStyleIds.insert(dsId);
+    }
+
+    const auto& mappings = attrs.m_rendering_attributes.m_mappings;
+    for (int ri = 0; ri < mappings.Count(); ++ri)
+    {
+        const auto& channels = mappings[ri].m_mapping_channels;
+        for (int ci = 0; ci < channels.Count(); ++ci)
+        {
+            const ON_UUID tmId = channels[ci].m_mapping_id;
+            if (!ON_UuidIsNil(tmId))
+                textureMappingIds.insert(tmId);
+        }
+    }
+
+    int curLayerIdx = attrs.m_layer_index;
+    std::set<ON_UUID, Rook::UuidLess> visitedLayers;
+    while (curLayerIdx >= 0 && curLayerIdx < layerCount)
+    {
+        const CRhinoLayer& layer = pDoc->m_layer_table[curLayerIdx];
+        if (layer.IsDeleted())
+            break;
+        const ON_UUID lId = layer.Id();
+        if (!ON_UuidIsNil(lId) && !visitedLayers.insert(lId).second)
+            break;
+        layerIndices.insert(curLayerIdx);
+
+        const int lMatIdx = layer.RenderMaterialIndex();
+        if (lMatIdx >= 0 && lMatIdx < matCount)
+            collectMaterialWithChannels(lMatIdx);
+
+        const int lLtIdx = layer.LinetypeIndex();
+        if (lLtIdx >= 0 && lLtIdx < ltCount && !pDoc->m_linetype_table[lLtIdx].IsDeleted())
+            linetypeIndices.insert(lLtIdx);
+
+        const ON_UUID parentId = layer.ParentLayerId();
+        if (ON_UuidIsNil(parentId))
+            break;
+        auto it = layerLookup.indexById.find(parentId);
+        if (it == layerLookup.indexById.end())
+            break;
+        curLayerIdx = it->second;
+    }
+}
+
+void AppendProvenanceSummary(
+    CRhinoDoc* pDoc,
+    const CRhinoObject* obj,
+    nlohmann::json& entry,
+    const LayerLookupIndex&)
+{
+    const auto& attrs = obj->Attributes();
+    ON_wString layerPathW;
+    std::string layerPath;
+    if (attrs.m_layer_index >= 0 && attrs.m_layer_index < pDoc->m_layer_table.LayerCount() &&
+        !pDoc->m_layer_table[attrs.m_layer_index].IsDeleted())
+    {
+        pDoc->m_layer_table.GetLayerPathName(attrs.m_layer_index, layerPathW);
+        layerPath = Rook::WideToUtf8(layerPathW);
+    }
+    entry["objectType"] = ObjectTypeLabel(obj);
+    entry["layerPath"] = layerPath;
+
+    std::string provRaw;
+    entry["provenanceV1Raw"] = ReadOptionalUserString(attrs, L"rook.provenance.v1", provRaw)
+        ? nlohmann::json(provRaw)
+        : nlohmann::json(nullptr);
+
+    std::string sVal;
+    entry["speckleRole"] = ReadOptionalUserString(attrs, L"rook.speckle.role", sVal)
+        ? nlohmann::json(sVal) : nlohmann::json(nullptr);
+    entry["speckleOrigin"] = ReadOptionalUserString(attrs, L"rook.speckle.origin", sVal)
+        ? nlohmann::json(sVal) : nlohmann::json(nullptr);
+    entry["speckleProjectId"] = ReadOptionalUserString(attrs, L"rook.speckle.project_id", sVal)
+        ? nlohmann::json(sVal) : nlohmann::json(nullptr);
+    entry["speckleModelId"] = ReadOptionalUserString(attrs, L"rook.speckle.model_id", sVal)
+        ? nlohmann::json(sVal) : nlohmann::json(nullptr);
+    entry["speckleVersionId"] = ReadOptionalUserString(attrs, L"rook.speckle.version_id", sVal)
+        ? nlohmann::json(sVal) : nlohmann::json(nullptr);
+}
+
+void HashObjectComponentToSha(Sha256Hasher& hasher, const ON_Object& obj)
+{
+    const int target3dmVersion = ON_BinaryArchive::CurrentArchiveVersion();
+    ON_Buffer buf;
+    ON_BinaryArchiveBuffer arch(ON::archive_mode::write3dm, &buf);
+    arch.SetArchive3dmVersion(target3dmVersion);
+    if (!obj.Write(arch))
+        throw SpecklePrepareError(500, "digest_failed", "ON_Object::Write failed computing selectionStateDigest");
+    hasher.UpdateBuffer(buf, buf.CurrentPosition());
+
+    // Hash UserStrings and archive-visible UserData explicitly since ON_Object::Write omits attached user data.
+    ON_ClassArray<ON_UserString> userStrings;
+    obj.GetUserStrings(userStrings);
+    std::vector<std::pair<std::string, std::string>> sortedUs;
+    sortedUs.reserve(static_cast<size_t>(userStrings.Count()));
+    for (int i = 0; i < userStrings.Count(); ++i)
+    {
+        sortedUs.emplace_back(
+            Rook::WideToUtf8(userStrings[i].m_key),
+            Rook::WideToUtf8(userStrings[i].m_string_value));
+    }
+    std::sort(sortedUs.begin(), sortedUs.end());
+    const uint32_t usCount = static_cast<uint32_t>(sortedUs.size());
+    hasher.Update(&usCount, sizeof(usCount));
+    for (const auto& kv : sortedUs)
+    {
+        hasher.UpdateStr(kv.first);
+        hasher.UpdateStr(kv.second);
+    }
+
+    uint32_t udCount = 0;
+    for (const ON_UserData* ud = obj.FirstUserData(); ud != nullptr; ud = ud->Next())
+    {
+        ON_Buffer udBuf;
+        ON_BinaryArchiveBuffer udArch(ON::archive_mode::write3dm, &udBuf);
+        udArch.SetArchive3dmVersion(target3dmVersion);
+        if (!ud->WriteToArchive(udArch, &obj))
+            continue;
+        ++udCount;
+        const ON_UUID classUuid = ud->UserDataClassUuid();
+        hasher.Update(&classUuid, sizeof(ON_UUID));
+        hasher.Update(&ud->m_userdata_uuid, sizeof(ON_UUID));
+        hasher.Update(&ud->m_application_uuid, sizeof(ON_UUID));
+        hasher.Update(&ud->m_userdata_copycount, sizeof(ud->m_userdata_copycount));
+        hasher.Update(&ud->m_userdata_xform.m_xform[0][0], sizeof(ud->m_userdata_xform.m_xform));
+        if (!ud->Write(udArch))
+            throw SpecklePrepareError(500, "digest_failed", "ON_UserData::Write failed computing selectionStateDigest");
+        hasher.UpdateBuffer(udBuf, udBuf.CurrentPosition());
+    }
+    hasher.Update(&udCount, sizeof(udCount));
+}
+
+} // namespace
+
+void HandleSpecklePreparePublish(const httplib::Request& req, httplib::Response& res)
+{
+    try
+    {
+        nlohmann::json body = nlohmann::json::parse(req.body, nullptr, false);
+        if (body.is_discarded() || !body.is_object())
+            throw SpecklePrepareError(400, "invalid_input", "Request body must be a JSON object");
+
+        const StrictDocRequest strictReq = ParseStrictDocRequest(req, &body);
+        if (!strictReq.parseErrorCode.empty())
+            throw SpecklePrepareError(400, strictReq.parseErrorCode, strictReq.parseErrorMessage);
+        if (!strictReq.strictDocumentSerial || strictReq.expectedHostGenerationId.empty() || strictReq.docSn == 0)
+        {
+            throw SpecklePrepareError(
+                400,
+                "custody_required",
+                "POST /speckle/prepare-publish requires strictDocumentSerial=true, expectedHostGenerationId, and documentSerialNumber");
+        }
+
+        const bool dryRunDigestOnly = body.value("dryRunDigestOnly", false);
+        const bool hasIds = body.contains("ids") && !body["ids"].is_null();
+        const bool hasSelectionFlag = body.contains("selection") && !body["selection"].is_null();
+        if (hasSelectionFlag && !body["selection"].is_boolean())
+            throw SpecklePrepareError(400, "invalid_input", "'selection' must be a boolean");
+        const bool selection = body.value("selection", false);
+        if (hasIds == selection)
+            throw SpecklePrepareError(400, "invalid_input", "Specify exactly one of 'ids' or 'selection=true'");
+
+        std::vector<ON_UUID> requestedIds;
+        if (hasIds)
+        {
+            try
+            {
+                requestedIds = ParseUuids(body, "ids");
+            }
+            catch (const std::invalid_argument& ex)
+            {
+                throw SpecklePrepareError(400, "invalid_input", ex.what());
+            }
+            if (requestedIds.empty())
+                throw SpecklePrepareError(400, "invalid_input", "'ids' array must be non-empty");
+        }
+
+        bool excludeReferences = selection ? true : false;
+        if (body.contains("excludeReferences") && !body["excludeReferences"].is_null())
+        {
+            if (!body["excludeReferences"].is_boolean())
+                throw SpecklePrepareError(400, "invalid_input", "'excludeReferences' must be a boolean");
+            excludeReferences = body["excludeReferences"].get<bool>();
+        }
+        if (selection && !excludeReferences)
+        {
+            throw SpecklePrepareError(
+                400,
+                "invalid_input",
+                "'selection=true' requires 'excludeReferences=true'");
+        }
+
+        const bool requireActiveDocument = body.value("requireActiveDocument", selection);
+        constexpr int kMaxObjectsCap = 25000;
+        constexpr int64_t kMaxFileBytesCap = 64LL * 1024LL * 1024LL;
+
+        int maxObjects = body.value("maxObjects", kMaxObjectsCap);
+        if (maxObjects <= 0 || maxObjects > kMaxObjectsCap)
+            maxObjects = kMaxObjectsCap;
+        int64_t maxFileBytes = body.value("maxFileBytes", kMaxFileBytesCap);
+        if (maxFileBytes <= 0 || maxFileBytes > kMaxFileBytesCap)
+            maxFileBytes = kMaxFileBytesCap;
+
+        bool hasExpectedUnits = false;
+        ON::LengthUnitSystem expectedDocUnits = ON::LengthUnitSystem::None;
+        if (body.contains("expectedDocUnits") && !body["expectedDocUnits"].is_null())
+        {
+            if (!body["expectedDocUnits"].is_string())
+                throw SpecklePrepareError(400, "invalid_input", "'expectedDocUnits' must be a string");
+            bool isCustom = false;
+            expectedDocUnits = ParseLengthUnitSystemName(body["expectedDocUnits"].get<std::string>(), isCustom);
+            if (isCustom || !IsConcreteLengthUnitSystem(expectedDocUnits))
+            {
+                throw SpecklePrepareError(
+                    400,
+                    "unsupported_units",
+                    "Unsupported 'expectedDocUnits' value");
+            }
+            hasExpectedUnits = true;
+        }
+
+        std::string stagingDirUtf8;
+        std::string fileNameUtf8;
+        std::wstring canonDir;
+        ScopedWinHandle hDir;
+        if (!dryRunDigestOnly)
+        {
+            if (!body.contains("stagingDir") || !body["stagingDir"].is_string())
+                throw SpecklePrepareError(400, "invalid_staging_path", "'stagingDir' (string) is required");
+            if (!body.contains("fileName") || !body["fileName"].is_string())
+                throw SpecklePrepareError(400, "invalid_input", "'fileName' (string) is required");
+            stagingDirUtf8 = body["stagingDir"].get<std::string>();
+            fileNameUtf8 = body["fileName"].get<std::string>();
+            if (!IsValidBare3dmFileName(fileNameUtf8))
+            {
+                throw SpecklePrepareError(
+                    400,
+                    "invalid_input",
+                    "'fileName' must be a bare sanitized .3dm filename");
+            }
+            ValidateAndOpenStagingDir(stagingDirUtf8, canonDir, hDir);
+
+            const std::wstring targetPathCheck =
+                canonDir + L"\\" + static_cast<const wchar_t*>(Rook::Utf8ToWide(fileNameUtf8));
+            if (::GetFileAttributesW(targetPathCheck.c_str()) != INVALID_FILE_ATTRIBUTES)
+            {
+                throw SpecklePrepareError(
+                    400,
+                    "invalid_input",
+                    "Destination .3dm file already exists inside stagingDir");
+            }
+        }
+
+        auto future = CMainThreadDispatcher::Instance().Dispatch(
+            [strictReq,
+             selection,
+             requestedIds = std::move(requestedIds),
+             excludeReferences,
+             requireActiveDocument,
+             hasExpectedUnits,
+             expectedDocUnits,
+             maxObjects,
+             maxFileBytes,
+             dryRunDigestOnly,
+             canonDir,
+             fileNameUtf8,
+             hDirHandle = hDir.h]() -> nlohmann::json
+        {
+            const std::string liveGenId = CRookServer::Instance().HostGenerationId();
+            CRhinoDoc* pDoc = ResolveDocStrict(strictReq, liveGenId, true, false);
+
+            if (requireActiveDocument)
+            {
+                const unsigned int targetSn = CRhinoDoc::TargetDocSerialNumber();
+                CRhinoView* pView = RhinoApp().ActiveView();
+                const unsigned int viewSn = pView ? pView->DocumentRuntimeSerialNumber() : pDoc->RuntimeSerialNumber();
+                if (pDoc->RuntimeSerialNumber() != targetSn || viewSn != pDoc->RuntimeSerialNumber())
+                {
+                    throw SpecklePrepareError(
+                        400,
+                        "active_document_changed",
+                        "Active Rhino document tab changed before prepare-publish completed");
+                }
+            }
+
+            const ON_3dmUnitsAndTolerances& unitsAndTols = pDoc->Properties().ModelUnitsAndTolerances();
+            const ON::LengthUnitSystem docUnits = unitsAndTols.m_unit_system.UnitSystem();
+            if (docUnits == ON::LengthUnitSystem::CustomUnits)
+                throw SpecklePrepareError(400, "unsupported_units", "Custom Rhino document units are unsupported");
+            if (!IsConcreteLengthUnitSystem(docUnits))
+                throw SpecklePrepareError(400, "missing_units", "Active Rhino document has unset units");
+            if (hasExpectedUnits && docUnits != expectedDocUnits)
+            {
+                throw SpecklePrepareError(
+                    400,
+                    "doc_units_mismatch",
+                    "Active Rhino document units do not match expectedDocUnits");
+            }
+
+            const LayerLookupIndex layerLookup(pDoc);
+            std::set<ON_UUID, Rook::UuidLess> seenRoots;
+            std::map<ON_UUID, DefInspection, Rook::UuidLess> defCache;
+            std::vector<const CRhinoObject*> exportRoots;
+            nlohmann::json excludedObjects = nlohmann::json::array();
+            std::vector<std::string> disallowedRefIds;
+
+            std::set<ON_UUID, Rook::UuidLess> acceptedDefIds;
+            std::set<ON_UUID, Rook::UuidLess> acceptedMemberIds;
+            std::function<void(const ON_UUID&)> countDefBudget = [&](const ON_UUID& defId) {
+                if (!acceptedDefIds.insert(defId).second)
+                    return;
+                auto dIt = defCache.find(defId);
+                if (dIt == defCache.end())
+                    return;
+                for (const CRhinoObject* m : dIt->second.directMembers)
+                {
+                    if (acceptedMemberIds.insert(m->Attributes().m_uuid).second &&
+                        exportRoots.size() + acceptedMemberIds.size() > static_cast<size_t>(maxObjects))
+                    {
+                        throw SpecklePrepareError(
+                            413,
+                            "payload_limit_exceeded",
+                            "Exported unique objects and definition members exceed maxObjects limit");
+                    }
+                }
+                for (const ON_UUID& childId : dIt->second.childDefIds)
+                    countDefBudget(childId);
+            };
+
+            auto acceptOrFilterCandidate = [&](const CRhinoObject* obj) {
+                const ObjectInspection insp = InspectRootCandidate(pDoc, obj, layerLookup, defCache);
+                if (insp.status == ObjectInspection::Ok)
+                {
+                    exportRoots.push_back(obj);
+                    if (exportRoots.size() + acceptedMemberIds.size() > static_cast<size_t>(maxObjects))
+                    {
+                        throw SpecklePrepareError(
+                            413,
+                            "payload_limit_exceeded",
+                            "Exported unique objects exceed maxObjects limit");
+                    }
+                    if (const auto* inst = CRhinoInstanceObject::Cast(obj))
+                    {
+                        if (const CRhinoInstanceDefinition* idef = inst->InstanceDefinition())
+                            countDefBudget(idef->Id());
+                    }
+                    return;
+                }
+                const std::string idStr = UuidToString(obj->Attributes().m_uuid);
+                if (insp.status == ObjectInspection::ExcludedRef)
+                {
+                    if (excludeReferences)
+                        excludedObjects.push_back({{"id", idStr}, {"reason", insp.reason}});
+                    else
+                        disallowedRefIds.push_back(idStr);
+                }
+                else
+                {
+                    throw SpecklePrepareError(
+                        400,
+                        "invalid_input",
+                        "Object '" + idStr + "' failed validation: " + insp.reason);
+                }
+            };
+
+            if (selection)
+            {
+                CRhinoObjectIterator it(
+                    *pDoc,
+                    CRhinoObjectIterator::normal_or_locked_objects,
+                    CRhinoObjectIterator::active_objects);
+                for (const CRhinoObject* obj = it.First(); obj; obj = it.Next())
+                {
+                    if (!obj->IsSelected() || obj->IsDeleted() || obj->Attributes().IsInstanceDefinitionObject())
+                        continue;
+                    if (seenRoots.insert(obj->Attributes().m_uuid).second)
+                        acceptOrFilterCandidate(obj);
+                }
+            }
+            else
+            {
+                std::vector<const CRhinoObject*> explicitCandidates;
+                explicitCandidates.reserve(requestedIds.size());
+                std::vector<std::string> missingIds;
+                for (const ON_UUID& uuid : requestedIds)
+                {
+                    const CRhinoObject* obj = pDoc->LookupObject(uuid);
+                    if (!obj || obj->IsDeleted())
+                    {
+                        missingIds.push_back(UuidToString(uuid));
+                        continue;
+                    }
+                    if (obj->Attributes().IsInstanceDefinitionObject())
+                    {
+                        throw SpecklePrepareError(
+                            400,
+                            "invalid_input",
+                            "Explicit 'ids' cannot target block definition member object '" + UuidToString(uuid) + "'");
+                    }
+                    if (!IsObjectTypeSupportedForSpeckle3dm(obj))
+                    {
+                        throw SpecklePrepareError(
+                            400,
+                            "unsupported_export_object_type",
+                            "Object '" + UuidToString(uuid) + "' is not an exportable Rhino geometry/instance type");
+                    }
+                    if (seenRoots.insert(obj->Attributes().m_uuid).second)
+                        explicitCandidates.push_back(obj);
+                }
+                if (!missingIds.empty())
+                {
+                    throw SpecklePrepareError(
+                        400,
+                        "invalid_input",
+                        "One or more requested 'ids' were not found in the active document",
+                        {{"missingIds", missingIds}});
+                }
+                for (const CRhinoObject* obj : explicitCandidates)
+                    acceptOrFilterCandidate(obj);
+            }
+            if (!disallowedRefIds.empty())
+            {
+                throw SpecklePrepareError(
+                    400,
+                    "reference_object_not_allowed",
+                    "Explicit publish selection includes Speckle reference objects or blocks containing reference objects",
+                    {{"referenceIds", disallowedRefIds}});
+            }
+            if (exportRoots.empty())
+            {
+                throw SpecklePrepareError(
+                    400,
+                    "no_exportable_objects",
+                    "No exportable Rhino objects remain after filtering references",
+                    {{"excludedObjects", excludedObjects}});
+            }
+
+            std::sort(exportRoots.begin(), exportRoots.end(), [](const CRhinoObject* a, const CRhinoObject* b) {
+                return std::memcmp(&a->Attributes().m_uuid, &b->Attributes().m_uuid, sizeof(ON_UUID)) < 0;
+            });
+
+            // Collect bottom-up definition closure + unique members
+            std::vector<ON_UUID> bottomUpDefOrder;
+            std::set<ON_UUID, Rook::UuidLess> visitedDefClosure;
+            std::function<void(const ON_UUID&)> visitDefPostOrder = [&](const ON_UUID& defId) {
+                if (!visitedDefClosure.insert(defId).second)
+                    return;
+                auto it = defCache.find(defId);
+                if (it == defCache.end())
+                    return;
+                for (const ON_UUID& childId : it->second.childDefIds)
+                    visitDefPostOrder(childId);
+                bottomUpDefOrder.push_back(defId);
+            };
+            for (const CRhinoObject* obj : exportRoots)
+            {
+                if (const auto* inst = CRhinoInstanceObject::Cast(obj))
+                {
+                    if (const CRhinoInstanceDefinition* idef = inst->InstanceDefinition())
+                        visitDefPostOrder(idef->Id());
+                }
+            }
+
+            size_t totalUniqueObjects = exportRoots.size();
+            if (totalUniqueObjects > static_cast<size_t>(maxObjects))
+            {
+                throw SpecklePrepareError(
+                    413,
+                    "payload_limit_exceeded",
+                    "Exported unique objects exceed maxObjects limit");
+            }
+            constexpr size_t kMaxReferencingRootIdsPerMember = 64;
+            std::map<ON_UUID, std::set<std::string>, Rook::UuidLess> memberReferencingRoots;
+            std::map<ON_UUID, const CRhinoObject*, Rook::UuidLess> uniqueMembersById;
+
+            // Visit each unique definition once to collect unique members and enforce maxObjects early.
+            for (const ON_UUID& defId : bottomUpDefOrder)
+            {
+                auto it = defCache.find(defId);
+                if (it == defCache.end())
+                    continue;
+                for (const CRhinoObject* m : it->second.directMembers)
+                {
+                    const ON_UUID mId = m->Attributes().m_uuid;
+                    if (uniqueMembersById.emplace(mId, m).second)
+                    {
+                        if (exportRoots.size() + uniqueMembersById.size() > static_cast<size_t>(maxObjects))
+                        {
+                            throw SpecklePrepareError(
+                                413,
+                                "payload_limit_exceeded",
+                                "Exported unique objects and definition members exceed maxObjects limit");
+                        }
+                    }
+                }
+            }
+
+            if (!dryRunDigestOnly && !bottomUpDefOrder.empty())
+            {
+                std::map<ON_UUID, std::set<std::string>, Rook::UuidLess> defRootIds;
+                for (const CRhinoObject* obj : exportRoots)
+                {
+                    if (const auto* inst = CRhinoInstanceObject::Cast(obj))
+                    {
+                        if (const CRhinoInstanceDefinition* idef = inst->InstanceDefinition())
+                        {
+                            auto& rSet = defRootIds[idef->Id()];
+                            if (rSet.size() < kMaxReferencingRootIdsPerMember)
+                                rSet.insert(UuidToString(obj->Attributes().m_uuid));
+                        }
+                    }
+                }
+                // Propagate capped root sets top-down in O(uniqueDefs * 64)
+                for (auto rIt = bottomUpDefOrder.rbegin(); rIt != bottomUpDefOrder.rend(); ++rIt)
+                {
+                    const auto parentRootsIt = defRootIds.find(*rIt);
+                    if (parentRootsIt == defRootIds.end() || parentRootsIt->second.empty())
+                        continue;
+                    const auto defIt = defCache.find(*rIt);
+                    if (defIt == defCache.end())
+                        continue;
+                    for (const ON_UUID& childId : defIt->second.childDefIds)
+                    {
+                        auto& childSet = defRootIds[childId];
+                        if (childSet.size() >= kMaxReferencingRootIdsPerMember)
+                            continue;
+                        for (const std::string& rid : parentRootsIt->second)
+                        {
+                            childSet.insert(rid);
+                            if (childSet.size() >= kMaxReferencingRootIdsPerMember)
+                                break;
+                        }
+                    }
+                }
+                for (const ON_UUID& defId : bottomUpDefOrder)
+                {
+                    const auto defRootsIt = defRootIds.find(defId);
+                    if (defRootsIt == defRootIds.end() || defRootsIt->second.empty())
+                        continue;
+                    const auto defIt = defCache.find(defId);
+                    if (defIt == defCache.end())
+                        continue;
+                    for (const CRhinoObject* m : defIt->second.directMembers)
+                    {
+                        auto& mSet = memberReferencingRoots[m->Attributes().m_uuid];
+                        if (mSet.size() >= kMaxReferencingRootIdsPerMember)
+                            continue;
+                        for (const std::string& rid : defRootsIt->second)
+                        {
+                            mSet.insert(rid);
+                            if (mSet.size() >= kMaxReferencingRootIdsPerMember)
+                                break;
+                        }
+                    }
+                }
+            }
+            totalUniqueObjects += uniqueMembersById.size();
+            if (totalUniqueObjects > static_cast<size_t>(maxObjects))
+            {
+                throw SpecklePrepareError(
+                    413,
+                    "payload_limit_exceeded",
+                    "Exported unique objects and definition members exceed maxObjects limit");
+            }
+
+            // Collect all referenced doc table components across roots and members
+            std::set<int> layerIndices, materialIndices, linetypeIndices, hatchPatternIndices, groupIndices;
+            std::set<ON_UUID, Rook::UuidLess> dimStyleIds, textureMappingIds;
+            for (const CRhinoObject* obj : exportRoots)
+            {
+                CollectTableDependenciesFromObject(
+                    pDoc, obj, layerLookup, layerIndices, materialIndices,
+                    linetypeIndices, hatchPatternIndices, groupIndices, dimStyleIds, textureMappingIds);
+            }
+            for (const auto& kv : uniqueMembersById)
+            {
+                CollectTableDependenciesFromObject(
+                    pDoc, kv.second, layerLookup, layerIndices, materialIndices,
+                    linetypeIndices, hatchPatternIndices, groupIndices, dimStyleIds, textureMappingIds);
+            }
+
+            // Order layers roots-first via ParentLayerId()
+            std::vector<int> layersRootsFirst;
+            std::set<int> layerSetEmitted;
+            std::function<void(int)> emitLayerParentFirst = [&](int lIdx) {
+                if (layerSetEmitted.count(lIdx) || !layerIndices.count(lIdx))
+                    return;
+                const CRhinoLayer& layer = pDoc->m_layer_table[lIdx];
+                const ON_UUID parentId = layer.ParentLayerId();
+                if (!ON_UuidIsNil(parentId))
+                {
+                    auto pIt = layerLookup.indexById.find(parentId);
+                    if (pIt != layerLookup.indexById.end() && pIt->second != lIdx)
+                        emitLayerParentFirst(pIt->second);
+                }
+                if (layerSetEmitted.insert(lIdx).second)
+                    layersRootsFirst.push_back(lIdx);
+            };
+            for (int lIdx : layerIndices)
+                emitLayerParentFirst(lIdx);
+
+            // Compute comprehensive selectionStateDigest covering geometry, attributes,
+            // referenced table component contents, definition closure, and doc tolerances.
+            Sha256Hasher digestHasher;
+            const unsigned int docSnVal = pDoc->RuntimeSerialNumber();
+            const unsigned int unitInt = static_cast<unsigned int>(docUnits);
+            digestHasher.Update(&docSnVal, sizeof(docSnVal));
+            digestHasher.Update(&unitInt, sizeof(unitInt));
+            digestHasher.Update(&unitsAndTols.m_absolute_tolerance, sizeof(double));
+            digestHasher.Update(&unitsAndTols.m_angle_tolerance, sizeof(double));
+            digestHasher.Update(&unitsAndTols.m_relative_tolerance, sizeof(double));
+
+            const int grpCount = pDoc->m_group_table.GroupCount();
+            for (int gIdx : groupIndices)
+            {
+                if (gIdx >= 0 && gIdx < grpCount && pDoc->m_group_table[gIdx])
+                    HashObjectComponentToSha(digestHasher, *pDoc->m_group_table[gIdx]);
+            }
+            const int ltCount = pDoc->m_linetype_table.LinetypeCount();
+            for (int ltIdx : linetypeIndices)
+            {
+                if (ltIdx >= 0 && ltIdx < ltCount)
+                    HashObjectComponentToSha(digestHasher, pDoc->m_linetype_table[ltIdx]);
+            }
+            const int dsCount = pDoc->m_dimstyle_table.DimStyleCount();
+            std::vector<int> dimStyleIndices;
+            for (const ON_UUID& dsId : dimStyleIds)
+            {
+                const int dsIdx = pDoc->m_dimstyle_table.FindDimStyleFromId(dsId, true, false, -1);
+                if (dsIdx >= 0 && dsIdx < dsCount && !pDoc->m_dimstyle_table[dsIdx].IsDeleted())
+                {
+                    dimStyleIndices.push_back(dsIdx);
+                    HashObjectComponentToSha(digestHasher, pDoc->m_dimstyle_table[dsIdx]);
+                }
+            }
+            const int tmCount = pDoc->m_texture_mapping_table.TextureMappingCount();
+            std::vector<int> textureMappingIndices;
+            for (const ON_UUID& tmId : textureMappingIds)
+            {
+                const int tmIdx = pDoc->m_texture_mapping_table.FindTextureMapping(tmId, true);
+                if (tmIdx >= 0 && tmIdx < tmCount && !pDoc->m_texture_mapping_table[tmIdx].IsDeleted())
+                {
+                    textureMappingIndices.push_back(tmIdx);
+                    HashObjectComponentToSha(digestHasher, pDoc->m_texture_mapping_table[tmIdx]);
+                }
+            }
+            const int hpCount = pDoc->m_hatchpattern_table.HatchPatternCount();
+            for (int hpIdx : hatchPatternIndices)
+            {
+                if (hpIdx >= 0 && hpIdx < hpCount)
+                    HashObjectComponentToSha(digestHasher, pDoc->m_hatchpattern_table[hpIdx]);
+            }
+            const int matCount = pDoc->m_material_table.MaterialCount();
+            for (int matIdx : materialIndices)
+            {
+                if (matIdx >= 0 && matIdx < matCount)
+                    HashObjectComponentToSha(digestHasher, pDoc->m_material_table[matIdx]);
+            }
+            for (int lIdx : layersRootsFirst)
+                HashObjectComponentToSha(digestHasher, pDoc->m_layer_table[lIdx]);
+            for (const ON_UUID& defId : bottomUpDefOrder)
+            {
+                const int idefIdx = pDoc->m_instance_definition_table.FindInstanceDefinition(defId, false);
+                const CRhinoInstanceDefinition* idef =
+                    (idefIdx >= 0 && idefIdx < pDoc->m_instance_definition_table.InstanceDefinitionCount())
+                        ? pDoc->m_instance_definition_table[idefIdx]
+                        : nullptr;
+                if (idef)
+                    HashObjectComponentToSha(digestHasher, *idef);
+            }
+            for (const auto& kv : uniqueMembersById)
+            {
+                HashObjectComponentToSha(digestHasher, kv.second->Attributes());
+                if (kv.second->Geometry())
+                    HashObjectComponentToSha(digestHasher, *kv.second->Geometry());
+            }
+            for (const CRhinoObject* obj : exportRoots)
+            {
+                HashObjectComponentToSha(digestHasher, obj->Attributes());
+                if (obj->Geometry())
+                    HashObjectComponentToSha(digestHasher, *obj->Geometry());
+            }
+            const std::string selectionStateDigest = digestHasher.HexDigest();
+
+            nlohmann::json resultData;
+            resultData["hostGenerationId"] = liveGenId;
+            resultData["documentSerialNumber"] = pDoc->RuntimeSerialNumber();
+            resultData["docUnits"] = LengthUnitSystemToLowerString(docUnits);
+            resultData["selectionStateDigest"] = selectionStateDigest;
+            resultData["objectCount"] = static_cast<int>(exportRoots.size());
+            resultData["definitionMemberCount"] = static_cast<int>(uniqueMembersById.size());
+            resultData["excludedObjects"] = excludedObjects;
+
+            if (dryRunDigestOnly)
+            {
+                resultData["dryRunDigestOnly"] = true;
+                return resultData;
+            }
+
+            // Build objects[] and definitionMembers[] summaries
+            nlohmann::json rootEntries = nlohmann::json::array();
+            for (const CRhinoObject* obj : exportRoots)
+            {
+                nlohmann::json entry = {{"id", UuidToString(obj->Attributes().m_uuid)}};
+                AppendProvenanceSummary(pDoc, obj, entry, layerLookup);
+                rootEntries.push_back(std::move(entry));
+            }
+            nlohmann::json memberEntries = nlohmann::json::array();
+            for (const auto& kv : uniqueMembersById)
+            {
+                const std::string mIdStr = UuidToString(kv.first);
+                nlohmann::json refIds = nlohmann::json::array();
+                auto rIt = memberReferencingRoots.find(kv.first);
+                if (rIt != memberReferencingRoots.end())
+                {
+                    for (const std::string& rid : rIt->second)
+                        refIds.push_back(rid);
+                }
+                nlohmann::json entry = {
+                    {"id", mIdStr},
+                    {"referencingRootIds", std::move(refIds)},
+                };
+                AppendProvenanceSummary(pDoc, kv.second, entry, layerLookup);
+                memberEntries.push_back(std::move(entry));
+            }
+            resultData["objects"] = std::move(rootEntries);
+            resultData["definitionMembers"] = std::move(memberEntries);
+
+            // Build ONX_Model with explicit dependency-ordered insertion and source-UUID -> destIndex maps
+            ONX_Model model;
+            model.m_settings.m_ModelUnitsAndTolerances = unitsAndTols;
+
+            std::map<ON_UUID, int, Rook::UuidLess> docGroupIdToModelIdx;
+            std::map<ON_UUID, int, Rook::UuidLess> docLtIdToModelIdx;
+            std::map<ON_UUID, int, Rook::UuidLess> docHpIdToModelIdx;
+            std::map<ON_UUID, int, Rook::UuidLess> docMatIdToModelIdx;
+            std::map<ON_UUID, int, Rook::UuidLess> docLayerIdToModelIdx;
+
+            for (int gIdx : groupIndices)
+            {
+                const CRhinoGroup* g = (gIdx >= 0 && gIdx < grpCount) ? pDoc->m_group_table[gIdx] : nullptr;
+                if (!g || g->IsDeleted() || ON_UuidIsNil(g->Id()))
+                    throw SpecklePrepareError(500, "export_failed", "Referenced Rhino group is invalid");
+                ON_Group copy(*g);
+                ON_ModelComponentReference ref = model.AddModelComponent(copy, false);
+                if (ref.IsEmpty() || ON_UuidCompare(ref.ModelComponentId(), g->Id()) != 0)
+                    throw SpecklePrepareError(500, "export_failed", "Failed to add group component to ONX_Model");
+                docGroupIdToModelIdx[g->Id()] = ref.ModelComponentIndex();
+            }
+
+            for (int ltIdx : linetypeIndices)
+            {
+                const CRhinoLinetype& lt = pDoc->m_linetype_table[ltIdx];
+                if (lt.IsDeleted() || ON_UuidIsNil(lt.Id()))
+                    throw SpecklePrepareError(500, "export_failed", "Referenced linetype is invalid");
+                ON_Linetype copy(lt);
+                ON_ModelComponentReference ref = model.AddModelComponent(copy, false);
+                if (ref.IsEmpty() || ON_UuidCompare(ref.ModelComponentId(), lt.Id()) != 0)
+                    throw SpecklePrepareError(500, "export_failed", "Failed to add linetype component to ONX_Model");
+                docLtIdToModelIdx[lt.Id()] = ref.ModelComponentIndex();
+            }
+
+            for (int dsIdx : dimStyleIndices)
+            {
+                const CRhinoDimStyle& ds = pDoc->m_dimstyle_table[dsIdx];
+                if (ds.IsDeleted() || ON_UuidIsNil(ds.Id()))
+                    throw SpecklePrepareError(500, "export_failed", "Referenced dimstyle is invalid");
+                ON_DimStyle copy(ds);
+                ON_ModelComponentReference ref = model.AddModelComponent(copy, false);
+                if (ref.IsEmpty() || ON_UuidCompare(ref.ModelComponentId(), ds.Id()) != 0)
+                    throw SpecklePrepareError(500, "export_failed", "Failed to add dimstyle component to ONX_Model");
+            }
+
+            std::map<ON_UUID, int, Rook::UuidLess> docTmIdToModelIdx;
+            for (int tmIdx : textureMappingIndices)
+            {
+                const CRhinoTextureMapping& tm = pDoc->m_texture_mapping_table[tmIdx];
+                if (tm.IsDeleted() || ON_UuidIsNil(tm.Id()))
+                    throw SpecklePrepareError(500, "export_failed", "Referenced texture mapping is invalid");
+                ON_TextureMapping copy(tm);
+                ON_ModelComponentReference ref = model.AddModelComponent(copy, false);
+                if (ref.IsEmpty() || ON_UuidCompare(ref.ModelComponentId(), tm.Id()) != 0)
+                    throw SpecklePrepareError(500, "export_failed", "Failed to add texture mapping component to ONX_Model");
+                docTmIdToModelIdx[tm.Id()] = ref.ModelComponentIndex();
+            }
+
+            for (int hpIdx : hatchPatternIndices)
+            {
+                const CRhinoHatchPattern& hp = pDoc->m_hatchpattern_table[hpIdx];
+                if (hp.IsDeleted() || ON_UuidIsNil(hp.Id()))
+                    throw SpecklePrepareError(500, "export_failed", "Referenced hatch pattern is invalid");
+                ON_HatchPattern copy(hp);
+                ON_ModelComponentReference ref = model.AddModelComponent(copy, false);
+                if (ref.IsEmpty() || ON_UuidCompare(ref.ModelComponentId(), hp.Id()) != 0)
+                    throw SpecklePrepareError(500, "export_failed", "Failed to add hatch pattern component to ONX_Model");
+                docHpIdToModelIdx[hp.Id()] = ref.ModelComponentIndex();
+            }
+
+            for (int matIdx : materialIndices)
+            {
+                const CRhinoMaterial& mat = pDoc->m_material_table[matIdx];
+                if (mat.IsDeleted() || ON_UuidIsNil(mat.Id()))
+                    throw SpecklePrepareError(500, "export_failed", "Referenced material is invalid");
+                ON_Material copy(mat);
+                ON_ModelComponentReference ref = model.AddModelComponent(copy, false);
+                if (ref.IsEmpty() || ON_UuidCompare(ref.ModelComponentId(), mat.Id()) != 0)
+                    throw SpecklePrepareError(500, "export_failed", "Failed to add material component to ONX_Model");
+                docMatIdToModelIdx[mat.Id()] = ref.ModelComponentIndex();
+            }
+
+            const int layerTableCount = pDoc->m_layer_table.LayerCount();
+            for (int lIdx : layersRootsFirst)
+            {
+                if (lIdx < 0 || lIdx >= layerTableCount)
+                    throw SpecklePrepareError(500, "export_failed", "Layer index out of range");
+                const CRhinoLayer& srcLayer = pDoc->m_layer_table[lIdx];
+                if (srcLayer.IsDeleted() || ON_UuidIsNil(srcLayer.Id()))
+                    throw SpecklePrepareError(500, "export_failed", "Referenced layer is invalid");
+
+                ON_Layer layerCopy(srcLayer);
+                const int srcMatIdx = srcLayer.RenderMaterialIndex();
+                ON_UUID expectedLayerMatId = ON_nil_uuid;
+                int expectedMatIdx = -1;
+                if (srcMatIdx >= 0 && srcMatIdx < matCount)
+                {
+                    expectedLayerMatId = pDoc->m_material_table[srcMatIdx].Id();
+                    expectedMatIdx = docMatIdToModelIdx.at(expectedLayerMatId);
+                }
+                layerCopy.SetRenderMaterialIndex(expectedMatIdx);
+
+                const int srcLtIdx = srcLayer.LinetypeIndex();
+                ON_UUID expectedLayerLtId = ON_nil_uuid;
+                int expectedLtIdx = srcLtIdx < 0 ? srcLtIdx : -1;
+                if (srcLtIdx >= 0 && srcLtIdx < ltCount)
+                {
+                    expectedLayerLtId = pDoc->m_linetype_table[srcLtIdx].Id();
+                    expectedLtIdx = docLtIdToModelIdx.at(expectedLayerLtId);
+                }
+                layerCopy.SetLinetypeIndex(expectedLtIdx);
+
+                ON_ModelComponentReference ref = model.AddModelComponent(layerCopy, false);
+                if (ref.IsEmpty() || ON_UuidCompare(ref.ModelComponentId(), srcLayer.Id()) != 0)
+                    throw SpecklePrepareError(500, "export_failed", "Failed to add layer component to ONX_Model");
+
+                auto verifyLayerRefs = [&](const ON_Layer* checkLayer) -> bool {
+                    if (!checkLayer)
+                        return false;
+                    const int actualMatIdx = checkLayer->RenderMaterialIndex();
+                    if (expectedMatIdx < 0)
+                    {
+                        if (actualMatIdx >= 0)
+                            return false;
+                    }
+                    else if (model.ComponentFromIndex(ON_ModelComponent::Type::RenderMaterial, actualMatIdx).ModelComponentId() != expectedLayerMatId)
+                    {
+                        return false;
+                    }
+                    const int actualLtIdx = checkLayer->LinetypeIndex();
+                    if (expectedLtIdx < 0)
+                    {
+                        if (actualLtIdx != expectedLtIdx)
+                            return false;
+                    }
+                    else if (model.ComponentFromIndex(ON_ModelComponent::Type::LinePattern, actualLtIdx).ModelComponentId() != expectedLayerLtId)
+                    {
+                        return false;
+                    }
+                    return true;
+                };
+
+                const ON_Layer* addedLayer = ON_Layer::Cast(ref.ModelComponent());
+                if (!verifyLayerRefs(addedLayer))
+                {
+                    const ON__UINT64 rsn = ref.ModelComponentRuntimeSerialNumber();
+                    ref = ON_ModelComponentReference::Empty;
+                    const ON_ModelComponentReference& primaryRef = model.ComponentFromRuntimeSerialNumber(rsn);
+                    ON_Layer* mutLayer = ON_Layer::Cast(primaryRef.ExclusiveModelComponent());
+                    if (!mutLayer)
+                        throw SpecklePrepareError(500, "export_failed", "Layer component index remap mismatch could not be repaired");
+                    mutLayer->SetRenderMaterialIndex(expectedMatIdx);
+                    mutLayer->SetLinetypeIndex(expectedLtIdx);
+                    const ON_ModelComponentReference& postRef = model.ComponentFromRuntimeSerialNumber(rsn);
+                    if (!verifyLayerRefs(ON_Layer::Cast(postRef.ModelComponent())))
+                        throw SpecklePrepareError(500, "export_failed", "Post-repair layer material/linetype verification failed");
+                }
+                docLayerIdToModelIdx[srcLayer.Id()] = ref.IsEmpty()
+                    ? model.ComponentFromId(ON_ModelComponent::Type::Layer, srcLayer.Id()).ModelComponentIndex()
+                    : ref.ModelComponentIndex();
+            }
+
+            auto addCheckedObject = [&](const CRhinoObject* srcObj, ON::object_mode targetMode) -> ON_UUID {
+                const ON_Object* srcGeom = srcObj->Geometry();
+                if (!srcGeom)
+                    throw SpecklePrepareError(500, "export_failed", "Object geometry pointer is null");
+                std::unique_ptr<ON_Object> geomCopy(srcGeom->Duplicate());
+                if (!geomCopy)
+                    throw SpecklePrepareError(500, "export_failed", "Failed to duplicate object geometry");
+
+                auto attrsCopy = std::make_unique<ON_3dmObjectAttributes>(srcObj->Attributes());
+                if (ON_UuidIsNil(attrsCopy->m_uuid))
+                    throw SpecklePrepareError(500, "export_failed", "Exported Rhino object has nil UUID");
+                const ON_UUID expectedObjId = attrsCopy->m_uuid;
+                attrsCopy->SetMode(targetMode);
+
+                // Remap layer index explicitly by UUID
+                const int srcLayerIdx = srcObj->Attributes().m_layer_index;
+                if (srcLayerIdx < 0 || srcLayerIdx >= layerTableCount || pDoc->m_layer_table[srcLayerIdx].IsDeleted())
+                    throw SpecklePrepareError(500, "export_failed", "Object references invalid doc layer");
+                const ON_UUID expectedLayerId = pDoc->m_layer_table[srcLayerIdx].Id();
+                const int mappedLayerIdx = docLayerIdToModelIdx.at(expectedLayerId);
+                attrsCopy->m_layer_index = mappedLayerIdx;
+
+                // Remap material index explicitly by UUID
+                const int srcMatIdx = srcObj->Attributes().m_material_index;
+                ON_UUID expectedMatId = ON_nil_uuid;
+                int mappedMatIdx = -1;
+                if (srcMatIdx >= 0 && srcMatIdx < matCount)
+                {
+                    expectedMatId = pDoc->m_material_table[srcMatIdx].Id();
+                    mappedMatIdx = docMatIdToModelIdx.at(expectedMatId);
+                }
+                attrsCopy->m_material_index = mappedMatIdx;
+
+                // Remap linetype index preserving negative system linetypes
+                const int srcLtIdx = srcObj->Attributes().m_linetype_index;
+                ON_UUID expectedLtId = ON_nil_uuid;
+                int mappedLtIdx = srcLtIdx < 0 ? srcLtIdx : -1;
+                if (srcLtIdx >= 0 && srcLtIdx < ltCount)
+                {
+                    expectedLtId = pDoc->m_linetype_table[srcLtIdx].Id();
+                    mappedLtIdx = docLtIdToModelIdx.at(expectedLtId);
+                }
+                attrsCopy->m_linetype_index = mappedLtIdx;
+
+                // Remap groups explicitly by UUID
+                ON_SimpleArray<int> srcGrps;
+                srcObj->Attributes().GetGroupList(srcGrps);
+                attrsCopy->RemoveFromAllGroups();
+                std::vector<ON_UUID> expectedGroupIds;
+                for (int i = 0; i < srcGrps.Count(); ++i)
+                {
+                    const int gIdx = srcGrps[i];
+                    if (gIdx >= 0 && gIdx < grpCount && pDoc->m_group_table[gIdx] &&
+                        !pDoc->m_group_table[gIdx]->IsDeleted())
+                    {
+                        const ON_UUID gId = pDoc->m_group_table[gIdx]->Id();
+                        attrsCopy->AddToGroup(docGroupIdToModelIdx.at(gId));
+                        expectedGroupIds.push_back(gId);
+                    }
+                }
+
+                // Reset runtime texture mapping channel indices or remap to destination model index
+                for (int ri = 0; ri < attrsCopy->m_rendering_attributes.m_mappings.Count(); ++ri)
+                {
+                    auto& channels = attrsCopy->m_rendering_attributes.m_mappings[ri].m_mapping_channels;
+                    for (int ci = 0; ci < channels.Count(); ++ci)
+                    {
+                        auto tmIt = docTmIdToModelIdx.find(channels[ci].m_mapping_id);
+                        channels[ci].m_mapping_index = (tmIt != docTmIdToModelIdx.end()) ? tmIt->second : -1;
+                    }
+                }
+
+                // Remap ON_Hatch pattern index (stored on ON_Hatch geometry), preserving valid negative system indices (e.g. -6 Grid)
+                int expectedHpIdx = -1;
+                bool hasHatch = false;
+                if (ON_Hatch* hatchCopy = ON_Hatch::Cast(geomCopy.get()))
+                {
+                    hasHatch = true;
+                    const int srcHpIdx = hatchCopy->PatternIndex();
+                    if (srcHpIdx < 0)
+                    {
+                        expectedHpIdx = srcHpIdx;
+                    }
+                    else
+                    {
+                        if (srcHpIdx >= hpCount)
+                            throw SpecklePrepareError(500, "export_failed", "Hatch references unresolved pattern index");
+                        const ON_UUID hpId = pDoc->m_hatchpattern_table[srcHpIdx].Id();
+                        expectedHpIdx = docHpIdToModelIdx.at(hpId);
+                        hatchCopy->SetPatternIndex(expectedHpIdx);
+                    }
+                }
+
+                ON_ModelComponentReference gref = model.AddManagedModelGeometryComponent(
+                    geomCopy.release(), attrsCopy.release(), false);
+                if (gref.IsEmpty() || ON_UuidCompare(gref.ModelComponentId(), expectedObjId) != 0)
+                    throw SpecklePrepareError(500, "export_failed", "Failed to add geometry component to ONX_Model");
+
+                auto verifyModelAttrs = [&](const ON_ModelGeometryComponent* checkMgc) -> bool {
+                    if (!checkMgc)
+                        return false;
+                    const ON_3dmObjectAttributes* checkAttrs = checkMgc->Attributes(nullptr);
+                    if (!checkAttrs)
+                        return false;
+                    if (checkAttrs->Mode() != targetMode)
+                        return false;
+                    if (model.ComponentFromIndex(ON_ModelComponent::Type::Layer, checkAttrs->m_layer_index).ModelComponentId() != expectedLayerId)
+                        return false;
+                    if (mappedMatIdx < 0)
+                    {
+                        if (checkAttrs->m_material_index >= 0)
+                            return false;
+                    }
+                    else if (model.ComponentFromIndex(ON_ModelComponent::Type::RenderMaterial, checkAttrs->m_material_index).ModelComponentId() != expectedMatId)
+                    {
+                        return false;
+                    }
+                    if (mappedLtIdx < 0)
+                    {
+                        if (checkAttrs->m_linetype_index != mappedLtIdx)
+                            return false;
+                    }
+                    else if (model.ComponentFromIndex(ON_ModelComponent::Type::LinePattern, checkAttrs->m_linetype_index).ModelComponentId() != expectedLtId)
+                    {
+                        return false;
+                    }
+                    ON_SimpleArray<int> checkGrps;
+                    checkAttrs->GetGroupList(checkGrps);
+                    if (static_cast<size_t>(checkGrps.Count()) != expectedGroupIds.size())
+                        return false;
+                    for (size_t gi = 0; gi < expectedGroupIds.size(); ++gi)
+                    {
+                        if (model.ComponentFromIndex(ON_ModelComponent::Type::Group, checkGrps[static_cast<int>(gi)]).ModelComponentId() != expectedGroupIds[gi])
+                            return false;
+                    }
+                    if (hasHatch)
+                    {
+                        const ON_Hatch* checkHatch = ON_Hatch::Cast(checkMgc->Geometry(nullptr));
+                        if (!checkHatch || checkHatch->PatternIndex() != expectedHpIdx)
+                            return false;
+                    }
+                    return true;
+                };
+
+                // Readback verify resolved component references; apply ExclusiveAttributes fixup if OpenNURBS remapped
+                const ON_ModelGeometryComponent* mgc = ON_ModelGeometryComponent::Cast(gref.ModelComponent());
+                if (!verifyModelAttrs(mgc))
+                {
+                    const ON__UINT64 rsn = gref.ModelComponentRuntimeSerialNumber();
+                    gref = ON_ModelComponentReference::Empty;
+                    const ON_ModelComponentReference& primaryRef = model.ComponentFromRuntimeSerialNumber(rsn);
+                    ON_ModelComponent* excl = primaryRef.ExclusiveModelComponent();
+                    ON_ModelGeometryComponent* exclMgc = ON_ModelGeometryComponent::Cast(excl);
+                    ON_3dmObjectAttributes* mutAttrs = exclMgc ? exclMgc->ExclusiveAttributes() : nullptr;
+                    if (!mutAttrs)
+                        throw SpecklePrepareError(500, "export_failed", "Component index remap mismatch could not be repaired");
+                    mutAttrs->SetMode(targetMode);
+                    mutAttrs->m_layer_index = mappedLayerIdx;
+                    mutAttrs->m_material_index = mappedMatIdx;
+                    mutAttrs->m_linetype_index = mappedLtIdx;
+                    mutAttrs->RemoveFromAllGroups();
+                    for (const ON_UUID& gId : expectedGroupIds)
+                        mutAttrs->AddToGroup(docGroupIdToModelIdx.at(gId));
+                    const ON_ModelGeometryComponent& verifyMgc = model.ModelGeometryComponentFromId(expectedObjId);
+                    if (!verifyModelAttrs(&verifyMgc))
+                    {
+                        throw SpecklePrepareError(500, "export_failed", "Post-repair component reference verification failed");
+                    }
+                }
+                return expectedObjId;
+            };
+
+            std::map<ON_UUID, bool, Rook::UuidLess> addedMemberIds;
+            for (const ON_UUID& defId : bottomUpDefOrder)
+            {
+                const int idefIdx = pDoc->m_instance_definition_table.FindInstanceDefinition(defId, false);
+                const CRhinoInstanceDefinition* idef =
+                    (idefIdx >= 0 && idefIdx < pDoc->m_instance_definition_table.InstanceDefinitionCount())
+                        ? pDoc->m_instance_definition_table[idefIdx]
+                        : nullptr;
+                if (!idef)
+                    throw SpecklePrepareError(500, "export_failed", "Instance definition vanished during export");
+                const DefInspection& info = defCache.at(defId);
+                ON_SimpleArray<ON_UUID> memberUuids;
+                for (const CRhinoObject* mObj : info.directMembers)
+                {
+                    const ON_UUID mUuid = mObj->Attributes().m_uuid;
+                    if (addedMemberIds.emplace(mUuid, true).second)
+                        addCheckedObject(mObj, ON::idef_object);
+                    memberUuids.Append(mUuid);
+                }
+                ON_InstanceDefinition idefCopy(*idef);
+                if (idefCopy.InstanceDefinitionType() == ON_InstanceDefinition::IDEF_UPDATE_TYPE::Linked ||
+                    idefCopy.InstanceDefinitionType() == ON_InstanceDefinition::IDEF_UPDATE_TYPE::LinkedAndEmbedded)
+                {
+                    if (!idefCopy.SetInstanceDefinitionType(ON_InstanceDefinition::IDEF_UPDATE_TYPE::Static))
+                    {
+                        throw SpecklePrepareError(
+                            500,
+                            "export_failed",
+                            "Failed to convert linked instance definition to Static snapshot");
+                    }
+                }
+                idefCopy.SetInstanceGeometryIdList(memberUuids);
+                ON_ModelComponentReference defRef = model.AddModelComponent(idefCopy, false);
+                if (defRef.IsEmpty() || ON_UuidCompare(defRef.ModelComponentId(), defId) != 0)
+                    throw SpecklePrepareError(500, "export_failed", "Failed to add instance definition to ONX_Model");
+            }
+
+            for (const CRhinoObject* rootObj : exportRoots)
+                addCheckedObject(rootObj, rootObj->Attributes().Mode());
+
+            // Create temporary file relative to pinned hDir via NtCreateFile (directory-handle-bound!)
+            static LONG s_tempCounter = 0;
+            const LONG ctr = ::InterlockedIncrement(&s_tempCounter);
+            const std::wstring wFinalBareName = Utf8ToWide(fileNameUtf8);
+            const std::wstring wTempRelName = wFinalBareName + L".tmp." +
+                std::to_wstring(::GetCurrentProcessId()) + L"." + std::to_wstring(ctr) + L".part";
+
+            HMODULE hNtDll = ::GetModuleHandleW(L"ntdll.dll");
+            auto pNtCreateFile = hNtDll
+                ? reinterpret_cast<NtCreateFileFn>(::GetProcAddress(hNtDll, "NtCreateFile"))
+                : nullptr;
+            auto pNtSetInformationFile = hNtDll
+                ? reinterpret_cast<NtSetInformationFileFn>(::GetProcAddress(hNtDll, "NtSetInformationFile"))
+                : nullptr;
+            if (!pNtCreateFile || !pNtSetInformationFile)
+                throw SpecklePrepareError(500, "export_failed", "NtCreateFile/NtSetInformationFile unavailable in ntdll.dll");
+
+            RookUnicodeString relUc{};
+            relUc.Length = static_cast<USHORT>(wTempRelName.size() * sizeof(wchar_t));
+            relUc.MaximumLength = static_cast<USHORT>(relUc.Length + sizeof(wchar_t));
+            relUc.Buffer = const_cast<wchar_t*>(wTempRelName.c_str());
+
+            RookObjectAttributes objAttr{};
+            objAttr.Length = sizeof(RookObjectAttributes);
+            objAttr.RootDirectory = hDirHandle;
+            objAttr.ObjectName = &relUc;
+            objAttr.Attributes = 0x00000040UL; // OBJ_CASE_INSENSITIVE
+
+            RookIoStatusBlock iosb{};
+            ScopedWinHandle hOrig;
+            const LONG ntStatus = pNtCreateFile(
+                &hOrig.h,
+                GENERIC_READ | GENERIC_WRITE | DELETE | SYNCHRONIZE,
+                &objAttr,
+                &iosb,
+                nullptr,
+                FILE_ATTRIBUTE_NORMAL,
+                FILE_SHARE_DELETE,
+                2UL, // FILE_CREATE (exclusive create relative to hDir)
+                0x00200060UL, // FILE_OPEN_REPARSE_POINT | FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT
+                nullptr,
+                0);
+            if (ntStatus < 0 || hOrig.h == INVALID_HANDLE_VALUE)
+                throw SpecklePrepareError(500, "export_failed", "Relative NtCreateFile failed inside stagingDir");
+
+            auto markDeleteOnClose = [&]() {
+                if (hOrig.h != INVALID_HANDLE_VALUE)
+                {
+                    FILE_DISPOSITION_INFO disp{};
+                    disp.DeleteFile = TRUE;
+                    ::SetFileInformationByHandle(hOrig.h, FileDispositionInfo, &disp, sizeof(disp));
+                }
+            };
+
+            try
+            {
+                HANDLE hDup = INVALID_HANDLE_VALUE;
+                if (!::DuplicateHandle(
+                        ::GetCurrentProcess(), hOrig.h,
+                        ::GetCurrentProcess(), &hDup,
+                        0, FALSE, DUPLICATE_SAME_ACCESS))
+                {
+                    throw SpecklePrepareError(500, "export_failed", "DuplicateHandle failed for .3dm stream");
+                }
+                const int crtFd = ::_open_osfhandle(reinterpret_cast<intptr_t>(hDup), _O_RDWR | _O_BINARY);
+                if (crtFd == -1)
+                {
+                    ::CloseHandle(hDup);
+                    throw SpecklePrepareError(500, "export_failed", "_open_osfhandle failed for .3dm stream");
+                }
+                struct ScopedCrtFile
+                {
+                    FILE* fp = nullptr;
+                    ~ScopedCrtFile()
+                    {
+                        if (fp)
+                            ::fclose(fp);
+                    }
+                    void CloseChecked(HANDLE hFile)
+                    {
+                        if (!fp)
+                            return;
+                        FILE* toClose = fp;
+                        fp = nullptr;
+                        const bool flushCrtOk = (::fflush(toClose) == 0);
+                        const bool flushOsOk = (::FlushFileBuffers(hFile) != FALSE);
+                        const bool closeOk = (::fclose(toClose) == 0);
+                        if (!flushCrtOk || !flushOsOk || !closeOk)
+                            throw SpecklePrepareError(500, "export_failed", "Failed flushing/closing staged .3dm stream");
+                    }
+                };
+                ScopedCrtFile crtFile{::_fdopen(crtFd, "wb")};
+                if (!crtFile.fp)
+                {
+                    ::_close(crtFd);
+                    throw SpecklePrepareError(500, "export_failed", "_fdopen failed for .3dm stream");
+                }
+
+                bool writeOk = false;
+                {
+                    ON_BinaryFile archive(ON::archive_mode::write3dm, crtFile.fp);
+                    archive.EnableMemoryBuffer();
+                    writeOk = model.Write(archive, 0, nullptr);
+                }
+                crtFile.CloseChecked(hOrig.h);
+
+                if (!writeOk)
+                    throw SpecklePrepareError(500, "export_failed", "ONX_Model::Write failed");
+
+                LARGE_INTEGER fileSize{};
+                if (!::GetFileSizeEx(hOrig.h, &fileSize) || fileSize.QuadPart <= 0)
+                    throw SpecklePrepareError(500, "export_failed", "Written .3dm file is empty or unreadable");
+                if (fileSize.QuadPart > maxFileBytes)
+                {
+                    throw SpecklePrepareError(
+                        413,
+                        "payload_limit_exceeded",
+                        "Prepared .3dm archive exceeds 64 MiB limit");
+                }
+
+                // Compute exact SHA-256 directly from hOrig and verify full byte count read
+                LARGE_INTEGER zeroPos{};
+                if (!::SetFilePointerEx(hOrig.h, zeroPos, nullptr, FILE_BEGIN))
+                    throw SpecklePrepareError(500, "export_failed", "SetFilePointerEx failed reading .3dm SHA-256");
+                Sha256Hasher fileHasher;
+                std::vector<uint8_t> readBuf(65536);
+                DWORD bytesRead = 0;
+                uint64_t totalHashed = 0;
+                while (true)
+                {
+                    if (!::ReadFile(hOrig.h, readBuf.data(), static_cast<DWORD>(readBuf.size()), &bytesRead, nullptr))
+                        throw SpecklePrepareError(500, "export_failed", "ReadFile failed computing .3dm SHA-256");
+                    if (bytesRead == 0)
+                        break;
+                    fileHasher.Update(readBuf.data(), bytesRead);
+                    totalHashed += static_cast<uint64_t>(bytesRead);
+                }
+                if (totalHashed != static_cast<uint64_t>(fileSize.QuadPart))
+                    throw SpecklePrepareError(500, "export_failed", "Short read computing .3dm SHA-256");
+
+                const ULONG bareBytes = static_cast<ULONG>(wFinalBareName.size() * sizeof(wchar_t));
+                const size_t renameStructSize = offsetof(RookFileRenameInformation, FileName) + bareBytes;
+                std::vector<uint8_t> renameBuf(renameStructSize, 0);
+                auto* renameInfo = reinterpret_cast<RookFileRenameInformation*>(renameBuf.data());
+                renameInfo->ReplaceIfExists = FALSE;
+                renameInfo->RootDirectory = hDirHandle;
+                renameInfo->FileNameLength = bareBytes;
+                std::memcpy(renameInfo->FileName, wFinalBareName.c_str(), bareBytes);
+
+                RookIoStatusBlock renameIosb{};
+                const LONG ntRenameStatus = pNtSetInformationFile(
+                    hOrig.h,
+                    &renameIosb,
+                    renameInfo,
+                    static_cast<ULONG>(renameStructSize),
+                    10UL); // FileRenameInformation
+                if (ntRenameStatus < 0)
+                {
+                    const bool isCollision = (ntRenameStatus == static_cast<LONG>(0xC0000035L));
+                    std::ostringstream oss;
+                    oss << "Atomic directory-bound rename of prepared .3dm failed (NTSTATUS 0x"
+                        << std::hex << static_cast<ULONG>(ntRenameStatus) << ")";
+                    throw SpecklePrepareError(
+                        isCollision ? 400 : 500,
+                        isCollision ? "invalid_input" : "export_failed",
+                        oss.str());
+                }
+                hOrig.Close();
+
+                resultData["dryRunDigestOnly"] = false;
+                resultData["filePath"] = Rook::WideToUtf8((canonDir + L"\\" + wFinalBareName).c_str());
+                resultData["fileName"] = fileNameUtf8;
+                resultData["fileSizeBytes"] = fileSize.QuadPart;
+                resultData["fileSha256"] = fileHasher.HexDigest();
+                return resultData;
+            }
+            catch (...)
+            {
+                markDeleteOnClose();
+                hOrig.Close();
+                throw;
+            }
+        });
+
+        nlohmann::json resultData = future.get();
+        CRookServer::SendSuccess(res, resultData);
+    }
+    catch (const StrictDocError& ex)
+    {
+        SendSpecklePrepareError(res, SpecklePrepareError(400, ex.code, ex.what()));
+    }
+    catch (const SpecklePrepareError& ex)
+    {
+        SendSpecklePrepareError(res, ex);
+    }
+    catch (const std::exception& ex)
+    {
+        SendSpecklePrepareError(res, SpecklePrepareError(500, "export_failed", ex.what()));
     }
 }
 

@@ -1499,6 +1499,10 @@ void CRookServer::RegisterRoutes()
     m_server->Post("/export", [this](const httplib::Request& req, httplib::Response& res) {
         HandleExport(req, res);
     });
+    m_server->Post("/speckle/prepare-publish", [this](const httplib::Request& req, httplib::Response& res) {
+        Rook::McpRequestGuard guard;
+        Rook::Handlers::HandleSpecklePreparePublish(req, res);
+    });
 
     // Phase 4C: Boolean operations
     m_server->Post("/boolean", [this](const httplib::Request& req, httplib::Response& res) {

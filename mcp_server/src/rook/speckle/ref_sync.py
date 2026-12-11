@@ -7,20 +7,17 @@ import json
 import math
 import os
 import re
-import threading
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Mapping, Sequence
 
-if os.name == "nt":
-    import msvcrt
-else:  # pragma: no cover - Windows primary target
-    import fcntl
-
 from .client import SpeckleClient, SpeckleClientError
 from .paths import (
+    _HELD_LOCK_PATHS,
+    ExclusiveFileLock,
+    LockContentionError,
     SpecklePathError,
     _lstat_exists,
     assert_contained_path,
@@ -72,9 +69,6 @@ TAG_GENERATION_ID = "rook.speckle.generation_id"
 _SAFE_SEGMENT_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
 CallRhinoFn = Callable[..., Awaitable[dict[str, Any]]]
-
-_HELD_LOCKS_GUARD = threading.Lock()
-_HELD_LOCK_PATHS: set[Path] = set()
 
 
 def _sanitize_layer_segment(value: str, *, max_len: int = 32) -> str:
@@ -141,91 +135,41 @@ class SliceLock:
     fd: int | None
     s_key: str
     slice_id: str
+    _inner: ExclusiveFileLock | None = None
 
 
 def acquire_slice_lock(storage: PrincipalStorage, s_key: str, *, slice_id: str) -> SliceLock:
     """Acquire an OS-held non-blocking exclusive per-slice lock inside storage.speckle_root."""
     storage.ensure_dirs()
-    locks_dir = ensure_contained_dir(_sync_locks_dir(storage), storage.speckle_root)
-    lock_path = (locks_dir / f"{s_key}.lock").resolve()
-    assert_contained_path(lock_path, storage.speckle_root)
-    assert_not_existing_reparse_leaf(lock_path)
-
-    with _HELD_LOCKS_GUARD:
-        if lock_path in _HELD_LOCK_PATHS:
-            raise SpeckleClientError(
-                "slice_lock_held",
-                f"A reference sync operation is already active for slice {slice_id!r}",
-                retryable=True,
-            )
-        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
-        locked_os = False
-        try:
-            assert_contained_regular_file(lock_path, storage.speckle_root)
-            os.lseek(fd, 0, os.SEEK_SET)
-            if os.name == "nt":
-                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-            else:  # pragma: no cover
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            locked_os = True
-            _HELD_LOCK_PATHS.add(lock_path)
-            # Record diagnostic PID metadata past locked byte 0 without truncating byte 0
-            try:
-                os.lseek(fd, 16, os.SEEK_SET)
-                payload = (
-                    f"pid={os.getpid()} slice={slice_id} "
-                    f"acquiredAtUtc={datetime.now(timezone.utc).isoformat()}\n"
-                ).encode("utf-8")
-                os.write(fd, payload)
-            except OSError:
-                pass
-            return SliceLock(path=lock_path, fd=fd, s_key=s_key, slice_id=slice_id)
-        except OSError as exc:
-            if locked_os:
-                try:
-                    os.lseek(fd, 0, os.SEEK_SET)
-                    if os.name == "nt":
-                        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-                    else:  # pragma: no cover
-                        fcntl.flock(fd, fcntl.LOCK_UN)
-                except OSError:
-                    pass
-                _HELD_LOCK_PATHS.discard(lock_path)
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-            raise SpeckleClientError(
-                "slice_lock_held",
-                f"A reference sync operation is already active for slice {slice_id!r}",
-                retryable=True,
-            ) from exc
+    lock_path = _sync_locks_dir(storage) / f"{s_key}.lock"
+    try:
+        inner = ExclusiveFileLock.acquire(
+            lock_path,
+            storage.speckle_root,
+            metadata=f"slice={slice_id}",
+            timeout_seconds=0.0,
+        )
+    except LockContentionError as exc:
+        raise SpeckleClientError(
+            "slice_lock_held",
+            f"A reference sync operation is already active for slice {slice_id!r}",
+            retryable=True,
+        ) from exc
+    return SliceLock(path=inner.path, fd=inner.fd, s_key=s_key, slice_id=slice_id, _inner=inner)
 
 
 def release_slice_lock(storage: PrincipalStorage, lock: SliceLock | None) -> None:
-    if lock is None or lock.fd is None:
+    if lock is None:
         return
-    fd = lock.fd
+    if lock._inner is not None:
+        lock._inner.release()
+        lock.fd = None
+        return
+    if lock.fd is None:
+        return
+    temp = ExclusiveFileLock(path=lock.path, root=storage.speckle_root, fd=lock.fd)
     lock.fd = None
-    try:
-        assert_contained_regular_file(lock.path, storage.speckle_root)
-        try:
-            os.lseek(fd, 0, os.SEEK_SET)
-            if os.name == "nt":
-                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-            else:  # pragma: no cover
-                fcntl.flock(fd, fcntl.LOCK_UN)
-        except OSError:
-            pass
-    except (SpecklePathError, OSError):
-        pass
-    finally:
-        try:
-            os.close(fd)
-        except OSError:
-            pass
-        with _HELD_LOCKS_GUARD:
-            _HELD_LOCK_PATHS.discard(lock.path)
+    temp.release()
 
 
 @dataclass(frozen=True, slots=True)

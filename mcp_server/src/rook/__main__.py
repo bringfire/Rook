@@ -32,6 +32,10 @@ def main(argv: list[str] | None = None):
         from .doctor import main as doctor_main
 
         return doctor_main(argv[1:])
+    if argv and argv[0] == "speckle":
+        from .speckle.cli import main as speckle_cli_main
+
+        return speckle_cli_main(argv[1:])
     _clear_pycache()
     from .server import main as server_main
 

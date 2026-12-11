@@ -7,9 +7,10 @@ import json
 import os
 import sqlite3
 import sys
+import time
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping, Sequence
 
 from rook.gh2_index.storage import resolve_data_dir
 
@@ -201,6 +202,8 @@ def _artifact_row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
 
 def open_readonly_connection(
     storage_root: str | os.PathLike[str] | None = None,
+    *,
+    timeout_seconds: float = 5.0,
 ) -> sqlite3.Connection | None:
     """
     Sidecar-safe strict read-only SQLite opener:
@@ -218,8 +221,10 @@ def open_readonly_connection(
         uri = f"{resolved.as_uri()}?mode=ro&immutable=1"
         conn = sqlite3.connect(uri, uri=True)
     else:
+        eff_timeout = max(0.05, float(timeout_seconds))
         uri = f"{resolved.as_uri()}?mode=ro"
-        conn = sqlite3.connect(uri, uri=True, timeout=5.0)
+        conn = sqlite3.connect(uri, uri=True, timeout=eff_timeout)
+        conn.execute(f"PRAGMA busy_timeout = {max(1, int(eff_timeout * 1000))};")
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -610,6 +615,152 @@ def lookup_artifact(
         conn.close()
 
 
+def lookup_artifact_ownership(
+    *,
+    artifact_id: str,
+    storage_root: str | os.PathLike[str] | None = None,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None, bool]:
+    """Read-only exact-AID identity lookup resilient to unrelated corrupt JSON columns."""
+    aid_norm = _norm_guid(artifact_id)
+    if not aid_norm:
+        return None, None, False
+    conn = open_readonly_connection(storage_root)
+    if conn is None:
+        return None, None, False
+    try:
+        row = conn.execute(
+            """
+            SELECT artifact_id, execution_id, doc_id, version_id,
+                   rhino_doc_serial, rhino_object_guid, source_object_id, source_param_id, bake_key
+            FROM baked_artifacts
+            WHERE artifact_id = ?
+            """,
+            (aid_norm,),
+        ).fetchone()
+        if row is None:
+            return None, None, True
+        art_ident = {
+            "artifactId": row["artifact_id"],
+            "executionId": row["execution_id"],
+            "gh2DocIdentity": row["doc_id"],
+            "versionId": row["version_id"],
+            "rhinoDocSerial": row["rhino_doc_serial"],
+            "rhinoObjectGuid": row["rhino_object_guid"],
+            "sourceObjectId": row["source_object_id"],
+            "sourceParamId": row["source_param_id"],
+            "bakeKey": row["bake_key"],
+        }
+        ex_row = conn.execute(
+            """
+            SELECT execution_id, operation_id, doc_id, version_id, version_basis,
+                   extraction_source, source_file_path, source_file_sha256,
+                   bake_key, inputs_digest_sha256
+            FROM executions
+            WHERE execution_id = ?
+            """,
+            (row["execution_id"],),
+        ).fetchone()
+        exec_ident = (
+            {
+                "executionId": ex_row["execution_id"],
+                "operationId": ex_row["operation_id"],
+                "gh2DocIdentity": ex_row["doc_id"],
+                "versionId": ex_row["version_id"],
+                "versionBasis": ex_row["version_basis"],
+                "extractionSource": ex_row["extraction_source"],
+                "sourceFilePath": ex_row["source_file_path"],
+                "sourceFileSha256": ex_row["source_file_sha256"],
+                "bakeKey": ex_row["bake_key"],
+                "inputsDigestSha256": ex_row["inputs_digest_sha256"],
+            }
+            if ex_row is not None
+            else None
+        )
+        return art_ident, exec_ident, True
+    finally:
+        conn.close()
+
+
+def lookup_artifacts_ownership_batch(
+    *,
+    artifact_ids: Sequence[str],
+    storage_root: str | os.PathLike[str] | None = None,
+    timeout_seconds: float = 5.0,
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]], bool]:
+    """Read-only batched exact-AID identity lookup over one SQLite connection."""
+    norm_ids = list(dict.fromkeys(aid for aid in (_norm_guid(raw) for raw in artifact_ids) if aid))
+    conn = open_readonly_connection(storage_root, timeout_seconds=timeout_seconds)
+    if conn is None:
+        return {}, {}, False
+    try:
+        artifacts_by_aid: dict[str, dict[str, Any]] = {}
+        exec_ids: list[str] = []
+        seen_eids: set[str] = set()
+        chunk_size = 500
+        for idx in range(0, len(norm_ids), chunk_size):
+            chunk = norm_ids[idx : idx + chunk_size]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = conn.execute(
+                f"""
+                SELECT artifact_id, execution_id, doc_id, version_id,
+                       rhino_doc_serial, rhino_object_guid, source_object_id, source_param_id, bake_key
+                FROM baked_artifacts
+                WHERE artifact_id IN ({placeholders})
+                """,
+                chunk,
+            ).fetchall()
+            for row in rows:
+                aid = str(row["artifact_id"] or "")
+                eid = str(row["execution_id"] or "")
+                artifacts_by_aid[aid] = {
+                    "artifactId": aid,
+                    "executionId": eid,
+                    "gh2DocIdentity": row["doc_id"],
+                    "versionId": row["version_id"],
+                    "rhinoDocSerial": row["rhino_doc_serial"],
+                    "rhinoObjectGuid": row["rhino_object_guid"],
+                    "sourceObjectId": row["source_object_id"],
+                    "sourceParamId": row["source_param_id"],
+                    "bakeKey": row["bake_key"],
+                }
+                if eid and eid not in seen_eids:
+                    seen_eids.add(eid)
+                    exec_ids.append(eid)
+
+        executions_by_eid: dict[str, dict[str, Any]] = {}
+        for idx in range(0, len(exec_ids), chunk_size):
+            chunk = exec_ids[idx : idx + chunk_size]
+            placeholders = ",".join("?" for _ in chunk)
+            ex_rows = conn.execute(
+                f"""
+                SELECT execution_id, operation_id, doc_id, version_id, version_basis,
+                       extraction_source, source_file_path, source_file_sha256,
+                       bake_key, inputs_digest_sha256
+                FROM executions
+                WHERE execution_id IN ({placeholders})
+                """,
+                chunk,
+            ).fetchall()
+            for ex_row in ex_rows:
+                eid = str(ex_row["execution_id"] or "")
+                executions_by_eid[eid] = {
+                    "executionId": eid,
+                    "operationId": ex_row["operation_id"],
+                    "gh2DocIdentity": ex_row["doc_id"],
+                    "versionId": ex_row["version_id"],
+                    "versionBasis": ex_row["version_basis"],
+                    "extractionSource": ex_row["extraction_source"],
+                    "sourceFilePath": ex_row["source_file_path"],
+                    "sourceFileSha256": ex_row["source_file_sha256"],
+                    "bakeKey": ex_row["bake_key"],
+                    "inputsDigestSha256": ex_row["inputs_digest_sha256"],
+                }
+
+        return artifacts_by_aid, executions_by_eid, True
+    finally:
+        conn.close()
+
+
 def lookup_execution(
     execution_id: str,
     *,
@@ -867,3 +1018,181 @@ def ensure_committed_summary_recorded(
                 kernel32.CloseHandle(handle)
 
     return _write_locked()
+
+
+def _ext_ref_identity(ref: Mapping[str, Any]) -> tuple[str, str, str, str, str, str] | None:
+    if not isinstance(ref, Mapping):
+        return None
+    sys_name = str(ref.get("system") or "").strip()
+    origin = str(ref.get("canonicalOrigin") or "").strip()
+    proj = str(ref.get("projectId") or "").strip()
+    model = str(ref.get("modelId") or "").strip()
+    ver = str(ref.get("versionId") or "").strip()
+    app = _norm_guid(str(ref.get("applicationId") or ""))
+    if not (sys_name and origin and proj and model and ver):
+        return None
+    return (sys_name, origin, proj, model, ver, app)
+
+
+def append_external_artifact_refs(
+    refs_by_aid: Mapping[str, Sequence[Mapping[str, Any]]],
+    *,
+    storage_root: str | os.PathLike[str] | None = None,
+    busy_timeout_ms: int = 5000,
+    deadline_monotonic: float | None = None,
+) -> dict[str, Any]:
+    """Idempotently back-link external artifact refs onto existing GH2 baked_artifacts rows."""
+    if not refs_by_aid:
+        return {
+            "status": "committed",
+            "updatedCount": 0,
+            "alreadyLinkedCount": 0,
+            "missingAids": [],
+            "corruptAids": [],
+        }
+
+    if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
+        return {
+            "status": "deadline_exceeded",
+            "updatedCount": 0,
+            "alreadyLinkedCount": 0,
+            "missingAids": [],
+            "corruptAids": [],
+        }
+
+    db_path = provenance_db_path(storage_root)
+    if not db_path.is_file():
+        return {
+            "status": "no_ledger",
+            "updatedCount": 0,
+            "alreadyLinkedCount": 0,
+            "missingAids": [str(k) for k in refs_by_aid.keys()],
+            "corruptAids": [],
+        }
+
+    uri = f"{db_path.resolve().as_uri()}?mode=rw"
+    timeout_s = max(0.0, int(busy_timeout_ms) / 1000.0)
+    conn: sqlite3.Connection | None = None
+    missing_aids: list[str] = []
+    corrupt_aids: list[str] = []
+    updated_count = 0
+    already_linked_count = 0
+
+    try:
+        conn = sqlite3.connect(uri, uri=True, timeout=timeout_s, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        conn.execute(f"PRAGMA busy_timeout = {max(0, int(busy_timeout_ms))};")
+
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(baked_artifacts)").fetchall()}
+        if "external_artifact_refs_json" not in cols:
+            return {
+                "status": "incompatible_schema",
+                "updatedCount": 0,
+                "alreadyLinkedCount": 0,
+                "missingAids": [str(k) for k in refs_by_aid.keys()],
+                "corruptAids": [],
+            }
+
+        conn.execute("BEGIN IMMEDIATE")
+        for raw_aid, new_refs in refs_by_aid.items():
+            if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
+                conn.execute("ROLLBACK")
+                return {
+                    "status": "deadline_exceeded",
+                    "updatedCount": 0,
+                    "alreadyLinkedCount": 0,
+                    "missingAids": [],
+                    "corruptAids": [],
+                }
+            norm_aid = _norm_guid(str(raw_aid))
+            if not norm_aid:
+                missing_aids.append(str(raw_aid))
+                continue
+            row = conn.execute(
+                "SELECT external_artifact_refs_json FROM baked_artifacts WHERE artifact_id = ?",
+                (norm_aid,),
+            ).fetchone()
+            if row is None:
+                missing_aids.append(norm_aid)
+                continue
+            try:
+                existing_list = json.loads(row["external_artifact_refs_json"] or "[]")
+            except ValueError:
+                corrupt_aids.append(norm_aid)
+                continue
+            if not isinstance(existing_list, list):
+                corrupt_aids.append(norm_aid)
+                continue
+
+            merged = list(existing_list)
+            seen_keys = {k for item in merged if (k := _ext_ref_identity(item)) is not None}
+            row_changed = False
+            for ref in new_refs:
+                if not isinstance(ref, Mapping):
+                    continue
+                ident = _ext_ref_identity(ref)
+                if ident is not None and ident in seen_keys:
+                    continue
+                if ident is not None:
+                    seen_keys.add(ident)
+                merged.append(dict(ref))
+                row_changed = True
+
+            if row_changed:
+                encoded = json.dumps(merged, separators=(",", ":"), ensure_ascii=False)
+                conn.execute(
+                    "UPDATE baked_artifacts SET external_artifact_refs_json = ? WHERE artifact_id = ?",
+                    (encoded, norm_aid),
+                )
+                updated_count += 1
+            else:
+                already_linked_count += 1
+
+        conn.execute("COMMIT")
+        return {
+            "status": "committed",
+            "updatedCount": updated_count,
+            "alreadyLinkedCount": already_linked_count,
+            "missingAids": missing_aids,
+            "corruptAids": corrupt_aids,
+        }
+    except sqlite3.OperationalError as exc:
+        if conn is not None and conn.in_transaction:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+        if _is_busy_error(exc):
+            return {
+                "status": "retryable_busy",
+                "updatedCount": 0,
+                "alreadyLinkedCount": 0,
+                "missingAids": [],
+                "corruptAids": [],
+                "error": str(exc),
+            }
+        return {
+            "status": "io_error",
+            "updatedCount": 0,
+            "alreadyLinkedCount": 0,
+            "missingAids": [],
+            "corruptAids": [],
+            "error": str(exc),
+        }
+    except (sqlite3.Error, OSError) as exc:
+        if conn is not None and conn.in_transaction:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+        return {
+            "status": "io_error",
+            "updatedCount": 0,
+            "alreadyLinkedCount": 0,
+            "missingAids": [],
+            "corruptAids": [],
+            "error": str(exc),
+        }
+    finally:
+        if conn is not None:
+            conn.close()
