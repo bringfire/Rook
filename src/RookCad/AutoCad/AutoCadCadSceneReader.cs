@@ -2355,11 +2355,13 @@ namespace RookCad.AutoCad
                     var originPt = plane.Origin;
                     originPt.Transform(destTransform);
                     var scaleH = yLenBefore > 1e-12 ? yVec.Length / yLenBefore : 1.0;
+                    var effectiveScaleH = (scaleH > 0.0 && !double.IsNaN(scaleH) && !double.IsInfinity(scaleH)) ? scaleH : 1.0;
+                    var rawHeight = dbText.Height * effectiveScaleH;
                     var te = new TextEntity
                     {
                         PlainText = textValue,
                         Plane = new Plane(originPt, xVec, yVec),
-                        TextHeight = Math.Max(1e-4, dbText.Height * Math.Max(1e-4, scaleH)),
+                        TextHeight = (rawHeight > 0.0 && !double.IsNaN(rawHeight) && !double.IsInfinity(rawHeight)) ? rawHeight : 1e-4,
                     };
                     return Wrap(te);
                 }
@@ -2388,17 +2390,20 @@ namespace RookCad.AutoCad
                     var txY = CadImportDiffHelpers.TransformLinearVector(destTransform, yDir);
                     var scaleH = txY.Length;
                     var scaleW = txX.Length;
+                    var effectiveScaleH = (scaleH > 0.0 && !double.IsNaN(scaleH) && !double.IsInfinity(scaleH)) ? scaleH : 1.0;
+                    var effectiveScaleW = (scaleW > 0.0 && !double.IsNaN(scaleW) && !double.IsInfinity(scaleW)) ? scaleW : 1.0;
+                    var rawHeight = mtext.TextHeight * effectiveScaleH;
                     var te = new TextEntity
                     {
                         PlainText = textValue,
                         Plane = new Plane(txOrigin, txX, txY),
-                        TextHeight = Math.Max(1e-4, mtext.TextHeight * Math.Max(1e-4, scaleH)),
+                        TextHeight = (rawHeight > 0.0 && !double.IsNaN(rawHeight) && !double.IsInfinity(rawHeight)) ? rawHeight : 1e-4,
                         Justification = MapAcadAttachmentToRhinoJustification(mtext.Attachment),
                     };
                     if (mtext.Width > 1e-9)
                     {
                         te.TextIsWrapped = true;
-                        te.FormatWidth = mtext.Width * Math.Max(1e-4, scaleW);
+                        te.FormatWidth = mtext.Width * effectiveScaleW;
                     }
 
                     return Wrap(te);

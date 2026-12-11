@@ -359,5 +359,88 @@ namespace RookCad.Tests
             Assert.False(groups[0].IsValidCompleteSet);
             Assert.Equal("missing_split_hatch_part", groups[0].ErrorReason);
         }
+
+        [Fact]
+        public void ReplaceUserStringMerge_RemovesDeletedCadKeys_PreservesRhinoKeys_AndStampsImportedKeyManifest()
+        {
+            var initial = CadImportDiffHelpers.BuildImportedUserStrings(
+                new Dictionary<string, string> { ["rook_cad_entity_key"] = "host:10" },
+                new[]
+                {
+                    new KeyValuePair<string, string>("ZONE", "A"),
+                    new KeyValuePair<string, string>("UNIT", "101"),
+                },
+                Array.Empty<CadImportAttributeEntry>());
+
+            Assert.Equal("[\"UNIT\",\"ZONE\"]", initial["rook_cad_imported_keys"]);
+            initial["rhino_note"] = "authored-in-rhino";
+
+            // CAD removes ZONE and updates UNIT -> 102
+            var updatedIncoming = CadImportDiffHelpers.BuildImportedUserStrings(
+                new Dictionary<string, string> { ["rook_cad_entity_key"] = "host:10" },
+                new[] { new KeyValuePair<string, string>("UNIT", "102") },
+                Array.Empty<CadImportAttributeEntry>());
+
+            var merged = CadImportDiffHelpers.MergeReplacedUserStrings(initial, updatedIncoming);
+            Assert.Equal("102", merged["UNIT"]);
+            Assert.False(merged.ContainsKey("ZONE"));
+            Assert.Equal("authored-in-rhino", merged["rhino_note"]);
+            Assert.Equal("[\"UNIT\"]", merged["rook_cad_imported_keys"]);
+
+            // Removing all CAD ordinary pairs omits rook_cad_imported_keys and cleans remaining CAD keys
+            var bareIncoming = CadImportDiffHelpers.BuildImportedUserStrings(
+                new Dictionary<string, string> { ["rook_cad_entity_key"] = "host:10" },
+                Array.Empty<KeyValuePair<string, string>>(),
+                Array.Empty<CadImportAttributeEntry>());
+            Assert.False(bareIncoming.ContainsKey("rook_cad_imported_keys"));
+
+            var cleared = CadImportDiffHelpers.MergeReplacedUserStrings(merged, bareIncoming);
+            Assert.False(cleared.ContainsKey("UNIT"));
+            Assert.False(cleared.ContainsKey("rook_cad_imported_keys"));
+            Assert.Equal("authored-in-rhino", cleared["rhino_note"]);
+
+            // Malformed manifest is cleared safely without losing Rhino keys
+            var malformedExisting = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["rook_cad_imported_keys"] = "{not-json",
+                ["rhino_note"] = "keep-me",
+            };
+            var recovered = CadImportDiffHelpers.MergeReplacedUserStrings(malformedExisting, bareIncoming);
+            Assert.False(recovered.ContainsKey("rook_cad_imported_keys"));
+            Assert.Equal("keep-me", recovered["rhino_note"]);
+        }
+
+        [Fact]
+        public void ImportTargetUnits_AcceptsExtendedStandardLengthUnits_AndUndefinedInsunitsErrorReturns400()
+        {
+            foreach (var (tag, expectedUnit, expectedScale) in new[]
+            {
+                ("yards", UnitSystem.Yards, 1.0 / 0.9144),
+                ("yd", UnitSystem.Yards, 1.0 / 0.9144),
+                ("kilometers", UnitSystem.Kilometers, 1.0 / 1000.0),
+                ("miles", UnitSystem.Miles, 1.0 / 1609.344),
+            })
+            {
+                Assert.True(CadImportDiffHelpers.TryResolveImportTargetUnitsBySourceTag(
+                    isStandalone3dm: true,
+                    liveRhinoUnit: null,
+                    liveMetersPerCustomUnit: null,
+                    requestedTargetUnits: tag,
+                    sourceUnitTag: "meters",
+                    out var unit,
+                    out _,
+                    out var scale,
+                    out var err));
+                Assert.Null(err);
+                Assert.Equal(expectedUnit, unit);
+                Assert.Equal(expectedScale, scale, 10);
+            }
+
+            var err400 = CadImportDiffHelpers.CreateMissingSourceUnitsError("Undefined");
+            Assert.False(err400.Success);
+            Assert.Equal(400, err400.HttpStatus);
+            Assert.Equal(CadErrorCode.InvalidRequest, err400.ErrorCode);
+            Assert.Equal("not_started", err400.Outcome);
+        }
     }
 }

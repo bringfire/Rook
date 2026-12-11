@@ -1271,5 +1271,41 @@ namespace Rook.Tests.Handlers
                 Assert.Equal("invalid_request", doc.RootElement.GetProperty("errorCode").GetString());
             }
         }
+
+        [Fact]
+        public void ImportToRhino_AcceptsFullStandardTargetUnitAllowlist_AndRejectsUnsupported()
+        {
+            var fake = new FakeCadRuntime();
+            var handler = new CadHandler(
+                rhinoInsideProvider: () => true,
+                hostWriteAllowedProvider: () => false,
+                runtimeProvider: () => fake,
+                moduleActivator: _ => { });
+
+            foreach (var unit in new[] { "mm", "millimeters", "cm", "meters", "kilometers", "in", "feet", "yards", "miles" })
+            {
+                var okResp = handler.Dispatch(JsonSerializer.Serialize(new
+                {
+                    op = "import_to_rhino",
+                    filePath = @"C:\proj\A-PLAN.dwg",
+                    outputPath = @"C:\proj\out.3dm",
+                    targetUnits = unit,
+                }));
+                Assert.True(okResp.Success);
+                Assert.Equal(unit, fake.LastImportRequest!.TargetUnits);
+            }
+
+            var badResp = handler.Dispatch(JsonSerializer.Serialize(new
+            {
+                op = "import_to_rhino",
+                filePath = @"C:\proj\A-PLAN.dwg",
+                outputPath = @"C:\proj\out.3dm",
+                targetUnits = "parsecs",
+            }));
+            Assert.False(badResp.Success);
+            Assert.Equal(400, badResp.HttpStatus);
+            using var doc = JsonDocument.Parse(JsonSerializer.Serialize(badResp.Data));
+            Assert.Equal("invalid_request", doc.RootElement.GetProperty("errorCode").GetString());
+        }
     }
 }
