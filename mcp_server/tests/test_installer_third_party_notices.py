@@ -147,7 +147,8 @@ def test_every_direct_notice_file_in_the_iss_is_listed_in_the_index() -> None:
 def test_when_installed_entries_are_backed_by_their_payload_mechanisms() -> None:
     parsed, files = parse_iss()
     prime_source = (REPO / "mcp_server/src/rook/agent/chat/prime_runtime_artifact.py").read_text(encoding="utf-8")
-    prime_required = set(re.findall(r'"([^"]+)"', re.search(r"required = \{(.*?)\}", prime_source, re.S).group(1)))
+    prime_required_v1 = set(re.findall(r'"([^"]+)"', re.search(r"required = \{(.*?)\}", prime_source, re.S).group(1)))
+    prime_required_v2 = set(re.findall(r'"([^"]+)"', re.search(r"REQUIRED_FILES_V2 = \{(.*?)\}", prime_source, re.S).group(1)))
     seen = set()
     for path, label in index_notices():
         if not label.startswith("when installed"):
@@ -156,7 +157,15 @@ def test_when_installed_entries_are_backed_by_their_payload_mechanisms() -> None
         seen.add(mechanism)
         if mechanism == "Prime runtime payload":
             relative = path.split("<runtime-id>\\", 1)[1].replace("\\", "/")
-            assert relative in prime_required, f"{relative} is not a required Prime runtime artifact file"
+            assert relative in prime_required_v1 and relative in prime_required_v2, (
+                f"{relative} must be required by both v1 and v2 Prime payloads"
+            )
+        elif mechanism == "Prime runtime payload v1":
+            relative = path.split("<runtime-id>\\", 1)[1].replace("\\", "/")
+            assert relative in prime_required_v1, f"{relative} is not a required v1 Prime runtime file"
+        elif mechanism == "Prime runtime payload v2":
+            relative = path.split("<runtime-id>\\", 1)[1].replace("\\", "/")
+            assert relative in prime_required_v2, f"{relative} is not a required v2 Prime runtime file"
         elif mechanism == "private Python runtime":
             location = to_iss_location(path)
             if location.endswith(r"\python-runtime-manifest.json"):
@@ -169,7 +178,12 @@ def test_when_installed_entries_are_backed_by_their_payload_mechanisms() -> None
                 assert location.startswith(runtime.dest_dir + "\\") and "recursesubdirs" in runtime.flags
         else:
             raise AssertionError(f"unknown 'when installed' mechanism: {mechanism}")
-    assert seen == {"Prime runtime payload", "private Python runtime"}
+    assert seen == {
+        "Prime runtime payload",
+        "Prime runtime payload v1",
+        "Prime runtime payload v2",
+        "private Python runtime",
+    }
 
 
 # --- pluginsonly selection and deletion rules -----------------------------------------

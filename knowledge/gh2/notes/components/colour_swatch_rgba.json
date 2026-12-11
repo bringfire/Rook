@@ -1,0 +1,30 @@
+{
+  "schemaVersion": "rook.gh2.knowledge_note/1",
+  "noteId": "gh2_component_colour_swatch_rgba",
+  "noteType": "component",
+  "title": "ColourSwatchObject hex encoding and portable #RRGGBBAA GraphRoots parity",
+  "tags": [
+    "colour",
+    "swatch",
+    "set_colour",
+    "rgba",
+    "graphroots"
+  ],
+  "gh1Pitfall": "Using inconsistent ARGB vs RGBA hex ordering when exporting colour attributes across tools.",
+  "tiers": {
+    "quick": "Configure GH2 ColourSwatchObject values via set_colour in gh2_edit; GraphRoots live and offline adapters serialize swatch colors uniformly as portable #RRGGBBAA.",
+    "context": "Rook's live GH2 GraphRoots mapper, offline C# mapper, and offline Python mapper normalize GH2 colour swatches into canonical #RRGGBBAA uppercase/lowercase-consistent strings so live and reopened offline GraphRoots hashes match identically.",
+    "errors": [
+      "Passing invalid hex or channel values outside 0..255 fails set_colour pre-validation"
+    ],
+    "raw": {
+      "tools": [
+        "gh2_edit",
+        "gh2_graphroots_snapshot"
+      ],
+      "exampleFile": "unit-03-metadata-pipelines.ghz"
+    }
+  },
+  "updatedAtUtc": "2026-12-10T06:30:00Z",
+  "contentSha256": "9cad4402b253b219f06203938b162bb54a6c7c075e5a9830f3a4d619103877e0"
+}

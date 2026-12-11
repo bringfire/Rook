@@ -1,0 +1,35 @@
+{
+  "schemaVersion": "rook.gh2.knowledge_note/1",
+  "noteId": "gh2_recipe_unit02_datatrees_modifiers",
+  "noteType": "recipe",
+  "title": "Unit 02: Shape immutable GH2 data trees with parameter modifiers (Graft, Flatten, Simplify)",
+  "tags": [
+    "curriculum",
+    "unit-02",
+    "itree",
+    "itwig",
+    "modifiers",
+    "graft",
+    "flatten"
+  ],
+  "gh1Pitfall": "Treating GH2 trees like mutable GH1 DataTree<T> collections in scripts or ignoring parameter modifiers.",
+  "tiers": {
+    "quick": "Use gh2_edit with op='set_modifiers' on named component ports to apply Graft, Flatten, or Simplify instead of inserting extra components when tree structure shifts are needed.",
+    "context": "In Grasshopper 2, every data tree is an immutable ITree made of ITwig branches and pearls. Applying port modifiers (graft, flatten, simplify) transforms incoming or outgoing paths cleanly on the parameter itself and persists inside .ghz topology ports[].modifiers across save and reopen.",
+    "errors": [
+      "Tree branch mismatch across multi-item inputs when Simplify or Graft is omitted",
+      "Offline extract_topology inspects persisted port modifiers while evaluated branch counts require live gh2_inspect_output"
+    ],
+    "raw": {
+      "tools": [
+        "gh2_edit",
+        "gh2_inspect_output",
+        "gh2_snapshot",
+        "gh2_document"
+      ],
+      "exampleFile": "unit-02-datatrees-and-modifiers.ghz"
+    }
+  },
+  "updatedAtUtc": "2026-12-10T06:30:00Z",
+  "contentSha256": "8b6a5e088b151bd833cfd3a12f3a7ed98efd38fa8a0d9417a5587f9c116888f9"
+}

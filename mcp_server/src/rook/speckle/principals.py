@@ -134,9 +134,25 @@ class PrincipalStorage:
     def staging_dir(self) -> Path:
         return self.root / "staging"
 
+    @property
+    def staging_provisioning_dir(self) -> Path:
+        return self.staging_dir / "provisioning"
+
+    @property
+    def tmp_dir(self) -> Path:
+        return self.root / "tmp"
+
     def ensure_dirs(self) -> None:
         self.speckle_root.mkdir(parents=True, exist_ok=True)
-        for sub in (self.cache_dir, self.lineage_dir, self.ops_dir, self.revoked_dir, self.staging_dir):
+        for sub in (
+            self.cache_dir,
+            self.lineage_dir,
+            self.ops_dir,
+            self.revoked_dir,
+            self.staging_dir,
+            self.staging_provisioning_dir,
+            self.tmp_dir,
+        ):
             ensure_contained_dir(sub, self.speckle_root)
 
     def bundle_cache_dir(self, project_id: str, model_id: str, version_id: str) -> Path:
@@ -151,6 +167,12 @@ class PrincipalStorage:
 
     def op_ledger_path(self, operation_id: str) -> Path:
         return self.ops_dir / f"{opaque_key(operation_id)}.json"
+
+    def staging_registry_path(self) -> Path:
+        return self.staging_dir / "registry.json"
+
+    def provisioning_intent_path(self, prov_op_id: str) -> Path:
+        return self.staging_provisioning_dir / f"{opaque_key(prov_op_id)}.json"
 
 
 def _revocation_file(storage: PrincipalStorage, project_id: str | None) -> Path:

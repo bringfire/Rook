@@ -7,6 +7,7 @@ import http.client
 import importlib
 import json
 import os
+import shutil
 import socket
 import stat
 import subprocess
@@ -133,6 +134,7 @@ def _valid_protocol(tmp_path: Path) -> tuple[dict, Path, Path]:
     manifest = {
         "acpProtocolVersion": 1,
         "compatibilityPatchCommit": "b" * 40,
+        "executable": "pi.exe",
         "files": [
             {
                 "bytes": (runtime_source / "pyproject.toml").stat().st_size,
@@ -149,6 +151,7 @@ def _valid_protocol(tmp_path: Path) -> tuple[dict, Path, Path]:
         ],
         "pythonRuntime": {"manifestSha256": "D" * 64},
         "rookSkillManifestSha256": "C" * 64,
+        "schemaVersion": 1,
     }
     manifest_bytes = _canonical(manifest)
     runtime_id = _sha(manifest_bytes)
@@ -3207,3 +3210,494 @@ async def test_installed_slice_b_failure_retires_only_the_started_handle(tmp_pat
         )
     assert [call[:2] for call in calls] == [(1, "start"), (1, "initialize"), (1, "retire")]
     assert all(not path.exists() for path in workspace.claims_root.glob("*.open.claim"))
+
+
+def _valid_v2_protocol(tmp_path: Path) -> tuple[dict, Path, Path]:
+    from rook.agent.chat import prime_runtime_artifact as artifact
+    from .test_prime_runtime_artifact import PAYLOAD_V2, materialize_v2
+
+    source = tmp_path / "source"
+    source.mkdir()
+    source_input = source / "authority.txt"
+    source_input.write_text("reviewed-v2\n", encoding="utf-8", newline="\n")
+
+    install_root = tmp_path / "installed-prime"
+    kernel_env_id = "E" * 64
+    kernel_lock_sha256 = "F" * 64
+    incoming, runtime_id = materialize_v2(
+        install_root / ".incoming/v2",
+        kernel_env_id=kernel_env_id,
+        kernel_lock_sha256=kernel_lock_sha256,
+    )
+    assert artifact.promote_incoming_runtime(incoming, install_root) == runtime_id
+    actual_root = install_root / "runtimes" / runtime_id
+    manifest_path = actual_root / "runtime-manifest.json"
+    manifest = json.loads(manifest_path.read_bytes())
+
+    kernel_venv = install_root / "kernel-venvs" / kernel_env_id
+    kernel_python = kernel_venv / "Scripts/python.exe"
+    kernel_python.parent.mkdir(parents=True)
+    kernel_python.write_bytes(b"fixture-python-3.11.9")
+    artifact.write_kernel_env_manifest(
+        kernel_venv,
+        kernel_env_id=kernel_env_id,
+        kernel_lock_sha256=kernel_lock_sha256,
+        kernel_python_version="3.11.9",
+    )
+
+    from rook.agent.chat.prime_runtime import build_prime_v2_env
+
+    evidence_root = tmp_path / "evidence"
+    execution_root = tmp_path / "execution"
+    daemon_socket = r"\\.\pipe\rook-prime-acp-precontact-v6"
+    rook_data_dir = str(execution_root / "rook-data")
+    system_root = Path(os.environ.get("SystemRoot", "C:/Windows")).resolve(strict=True)
+    final_environment = {
+        "APPDATA": str(execution_root / "appdata"),
+        "CI": "1",
+        "COMSPEC": str(system_root / "System32/cmd.exe"),
+        "DO_NOT_TRACK": "1",
+        "HOME": str(execution_root / "home"),
+        "LOCALAPPDATA": str(execution_root / "localappdata"),
+        "PATH": str(system_root / "System32"),
+        "PATHEXT": ".COM;.EXE;.BAT;.CMD",
+        "PRIME_AGENT_ACP_CLIENT_OWNED": "1",
+        "PRIME_AGENT_AUTH_LOCK_DIR": str(Path(rook_data_dir) / "rookchat/acp/v1/prime-auth-locks"),
+        "PRIME_AGENT_CACHE_DIR": str(Path(rook_data_dir) / "rookchat/acp/v1/daemon/cache"),
+        "PRIME_AGENT_CODING_AGENT_DIR": str(Path(rook_data_dir) / "prime-config"),
+        "PRIME_AGENT_CONFIGURATION_POLICY": "rookchat",
+        "PRIME_AGENT_DAEMON_SOCKET": daemon_socket,
+        "PRIME_AGENT_DAEMON_STATE_DIR": str(Path(rook_data_dir) / "rookchat/acp/v1/daemon"),
+        "PRIME_AGENT_EXPLICIT_RESOURCES_ONLY": "1",
+        "PRIME_AGENT_KERNEL_PYTHON": str(kernel_python),
+        "PRIME_AGENT_NO_PROJECT_SETTINGS": "1",
+        "PRIME_AGENT_SESSION_ARTIFACTS_DIR": str(Path(rook_data_dir) / "rookchat/acp/v1/prime-session-artifacts"),
+        "PRIME_AGENT_SESSION_LEASES_DIR": str(Path(rook_data_dir) / "rookchat/acp/v1/prime-session-leases"),
+        "PRIME_AGENT_TELEMETRY": "0",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "ROOK_DATA_DIR": rook_data_dir,
+        "SYSTEMROOT": str(system_root),
+        "TEMP": str(execution_root / "temp"),
+        "TMP": str(execution_root / "temp"),
+        "USERPROFILE": str(execution_root / "user-profile"),
+        "WINDIR": str(system_root),
+    }
+    del build_prime_v2_env
+    protocol = {
+        "environment": {
+            "expectedFinal": final_environment,
+            "expectedFinalSha256": _sha(_canonical(final_environment)),
+            "productOwnedUv": {},
+            "proxy": {"admittedHosts": [], "values": {}},
+            "roots": {
+                "appData": str(execution_root / "appdata"),
+                "home": str(execution_root / "home"),
+                "localAppData": str(execution_root / "localappdata"),
+                "primeAgentDir": str(execution_root / "prime-agent"),
+                "projectLaunch": str(execution_root / "project-launch"),
+                "projectResume": str(execution_root / "project-resume"),
+                "rookDataDir": rook_data_dir,
+                "sessions": str(Path(rook_data_dir) / "rookchat/acp/v1/sessions"),
+                "temp": str(execution_root / "temp"),
+                "userProfile": str(execution_root / "user-profile"),
+            },
+            "seededAmbientKeys": ["UV_INDEX", "UV_CACHE_DIR", "OPENAI_API_KEY", "PRIME_TEAM_ID", "PI_OFFLINE"],
+        },
+        "evaluator": None,
+        "evidenceRoot": str(evidence_root),
+        "executionRoot": str(execution_root),
+        "executionVersion": 6,
+        "implementationCommit": "a" * 40,
+        "inputs": {
+            "sliceAPrompt": _content("exercise frozen v2 model-free ACP boundary"),
+            "sliceATestFiles": ["tests/test_chat_win32_job_and_daemon.py", "tests/test_rookchat_v2_acceptance.py"],
+            "sliceBCancelPrompt": _content("CANCEL_ME"),
+            "sliceBFirstPrompt": _content("CREATE_AND_CALL_ROOK"),
+            "sliceBReopenPrompt": _content("PROVE_CONTEXT"),
+        },
+        "kernel": {
+            "kernelEnvId": kernel_env_id,
+            "kernelLockSha256": kernel_lock_sha256,
+            "kernelPythonVersion": "3.11.9",
+            "pythonPath": str(kernel_python),
+            "runtimeSourceManifestSha256": manifest["pythonRuntime"]["manifestSha256"],
+            "runtimeSourcePath": str(actual_root / "prime-agent-runtime"),
+            "venvPath": str(kernel_venv),
+        },
+        "launch": {
+            "managedHelperAcquisitionReachable": False,
+            "mcpServerName": "rook",
+            "model": "qualification/test-model",
+            "productionForbiddenArguments": ["--offline", "--no-daemon"],
+            "productionRequiredArguments": [
+                "--mode",
+                "acp",
+                "--no-spawn-daemon",
+                "--client-owned",
+                "--no-skills",
+                "--no-prompt-templates",
+                "--no-context-files",
+            ],
+            "qualificationOnlyArguments": [],
+            "reasoning": "off",
+        },
+        "limits": {
+            "maxEvidenceFileBytes": 1_048_576,
+            "maxEvidenceFiles": 64,
+            "maxEvidenceTotalBytes": 67_108_864,
+            "maxProcessOutputBytes": 1_048_576,
+            "maxProxyLedgerBytes": 262_144,
+            "maxProxyLedgerRecords": 256,
+            "processCloseSeconds": 30,
+            "tokenLimit": 4096,
+            "wallClockSeconds": 1800,
+        },
+        "network": {
+            "daemonSocket": daemon_socket,
+            "providerUrl": "http://127.0.0.1:48760/v1",
+            "proxyUrl": None,
+        },
+        "protocolId": "rookchat-prime-acp-precontact",
+        "qualificationConversationId": "66666666666646668666666666666666",
+        "runtime": {
+            "acpCompatibilityVersion": 1,
+            "installRoot": str(install_root),
+            "manifestPath": str(manifest_path),
+            "manifestSha256": runtime_id,
+            "primeExecutableSha256": _sha(PAYLOAD_V2["prime-agent.exe"]),
+            "rookSkillManifestSha256": manifest["rookSkillManifestSha256"],
+            "runtimeId": runtime_id,
+        },
+        "schemaVersion": 2,
+        "sourceInputs": [
+            {"path": "authority.txt", "sha256": _sha(source_input.read_bytes())},
+        ],
+        "target": {
+            "hostGenerationId": "11111111-1111-1111-1111-111111111111",
+            "profile": "full",
+            "rhinoDocumentSerial": 1,
+            "routeProcessId": 1,
+        },
+    }
+    return protocol, source, evidence_root
+
+
+@pytest.mark.asyncio
+async def test_v2_protocol_admits_valid_prime_agent_and_kernel_manifest(tmp_path: Path) -> None:
+    common = _common()
+    protocol, source, _ = _valid_v2_protocol(tmp_path)
+    path = tmp_path / "rookchat-prime-acp-precontact-v6.json"
+    path.write_bytes(_canonical(protocol))
+    admitted = await _symbol(common, "admit_precontact_protocol")(path, source, verify_git=False)
+    assert admitted["schemaVersion"] == 2
+    assert admitted["kernel"]["kernelEnvId"] == "E" * 64
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tamper",
+    ["executable", "kernel_lock", "schema_mismatch", "ambient_uv", "forbidden_arg", "missing_kernel_manifest"],
+)
+async def test_v2_protocol_refuses_tampered_executable_kernel_lock_or_schema_mismatch(
+    tmp_path: Path, tamper: str
+) -> None:
+    common = _common()
+    protocol, source, _ = _valid_v2_protocol(tmp_path)
+    install_root = Path(protocol["runtime"]["installRoot"])
+    runtime_root = install_root / "runtimes" / protocol["runtime"]["runtimeId"]
+    if tamper == "executable":
+        (runtime_root / "prime-agent.exe").write_bytes(b"tampered")
+    elif tamper == "kernel_lock":
+        manifest_path = Path(protocol["kernel"]["venvPath"]) / "prime-kernel-manifest.json"
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        data["kernelLockSha256"] = "0" * 64
+        manifest_path.write_bytes(_canonical(data))
+    elif tamper == "schema_mismatch":
+        protocol["runtime"]["acpCompatibilityVersion"] = 1
+        # Force mismatch between v2 protocol and v1 manifest schemaVersion inside runtime-manifest.json
+        protocol["launch"]["productionRequiredArguments"] = ["--mode", "acp", "--no-spawn-daemon", "--client-owned", "--no-skills", "--no-prompt-templates", "--no-context-files"]
+        manifest_file = Path(protocol["runtime"]["manifestPath"])
+        mdata = json.loads(manifest_file.read_text(encoding="utf-8"))
+        mdata["schemaVersion"] = 1
+        new_bytes = _canonical(mdata)
+        new_id = _sha(new_bytes)
+        new_dir = install_root / "runtimes" / new_id
+        shutil.copytree(runtime_root, new_dir)
+        (new_dir / "runtime-manifest.json").write_bytes(new_bytes)
+        protocol["runtime"]["runtimeId"] = new_id
+        protocol["runtime"]["manifestSha256"] = new_id
+        protocol["runtime"]["manifestPath"] = str(new_dir / "runtime-manifest.json")
+        protocol["kernel"]["runtimeSourcePath"] = str(new_dir / "prime-agent-runtime")
+    elif tamper == "ambient_uv":
+        protocol["environment"]["expectedFinal"]["UV_CACHE_DIR"] = "C:/leak"
+        protocol["environment"]["expectedFinalSha256"] = _sha(_canonical(protocol["environment"]["expectedFinal"]))
+    elif tamper == "forbidden_arg":
+        protocol["launch"]["productionForbiddenArguments"] = ["--offline"]
+    elif tamper == "missing_kernel_manifest":
+        (Path(protocol["kernel"]["venvPath"]) / "prime-kernel-manifest.json").unlink()
+    path = tmp_path / "rookchat-prime-acp-precontact-v6.json"
+    path.write_bytes(_canonical(protocol))
+    with pytest.raises(_symbol(common, "QualificationRefused")):
+        await _symbol(common, "admit_precontact_protocol")(path, source, verify_git=False)
+
+
+def test_v2_prepare_slice_b_and_kernel_result_verify_offline_kernel(tmp_path: Path) -> None:
+    precontact = _precontact()
+    protocol, _source, _ = _valid_v2_protocol(tmp_path)
+    from rook.agent.chat.prime_runtime import load_and_verify_runtime
+
+    contract = load_and_verify_runtime(Path(protocol["runtime"]["installRoot"]), protocol["runtime"]["runtimeId"])
+    prepared = precontact.prepare_slice_b(protocol, REPO)
+    assert prepared.initial_argv[0].endswith("prime-agent.exe")
+    assert "--daemon-socket" in prepared.initial_argv
+    assert "--no-daemon" not in prepared.initial_argv
+    assert prepared.environment["PRIME_AGENT_KERNEL_PYTHON"] == protocol["kernel"]["pythonPath"]
+
+    kernel_meta = precontact._kernel_result(protocol, Path(contract.prime_agent_runtime_path))
+    assert kernel_meta["kernelEnvId"] == protocol["kernel"]["kernelEnvId"]
+    assert kernel_meta["kernelPythonVersion"] == "3.11.9"
+
+
+@pytest.mark.asyncio
+async def test_v2_protocol_refuses_mixed_case_proxy_key(tmp_path: Path) -> None:
+    common = _common()
+    QualificationRefused = _symbol(common, "QualificationRefused")
+    protocol, _, _ = _valid_v2_protocol(tmp_path)
+    protocol["environment"]["expectedFinal"]["HtTp_PrOxY"] = "http://127.0.0.1:48761"
+    protocol["environment"]["expectedFinalSha256"] = _sha(_canonical(protocol["environment"]["expectedFinal"]))
+    with pytest.raises(QualificationRefused):
+        _symbol(common, "validate_precontact_protocol")(protocol)
+
+
+@pytest.mark.asyncio
+async def test_v2_protocol_refuses_extra_kernel_manifest_key(tmp_path: Path) -> None:
+    common = _common()
+    QualificationRefused = _symbol(common, "QualificationRefused")
+    protocol, source, _ = _valid_v2_protocol(tmp_path)
+    manifest_path = Path(protocol["kernel"]["venvPath"]) / "prime-kernel-manifest.json"
+    manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest_data["extraKey"] = True
+    manifest_path.write_bytes(_canonical(manifest_data))
+    path = tmp_path / "rookchat-prime-acp-precontact-v6.json"
+    path.write_bytes(_canonical(protocol))
+    with pytest.raises(QualificationRefused):
+        await _symbol(common, "admit_precontact_protocol")(path, source, verify_git=False)
+
+
+def test_v2_provider_journal_requires_absent_global_system_marker(tmp_path: Path) -> None:
+    from urllib.parse import urlparse
+
+    precontact = _precontact()
+    QualificationRefused = _symbol(_common(), "QualificationRefused")
+    protocol, _source, _ = _valid_v2_protocol(tmp_path)
+    provider_url = urlparse(protocol["network"]["providerUrl"])
+
+    def _row(prompt_key: str, following_roles: list[str], *, global_present: bool) -> dict:
+        return {
+            "event": "provider_request",
+            "path": "/v1/chat/completions",
+            "messageRoles": ["system", "user", *following_roles],
+            "lastUserSha256": protocol["inputs"][prompt_key]["sha256"],
+            "hostileMarkerPresent": False,
+            "globalSystemPresent": global_present,
+            "goalSkillPresent": True,
+            "rookContractPresent": True,
+        }
+
+    req_rows = [
+        _row("sliceBFirstPrompt", [], global_present=False),
+        _row("sliceBFirstPrompt", ["assistant", "tool"], global_present=False),
+        _row("sliceBCancelPrompt", [], global_present=False),
+        _row("sliceBReopenPrompt", [], global_present=False),
+        _row("sliceBReopenPrompt", ["assistant", "tool"], global_present=False),
+    ]
+    valid_rows = [
+        {"event": "provider_started", "host": provider_url.hostname, "port": provider_url.port},
+        *req_rows,
+        {"event": "provider_stopped"},
+    ]
+    precontact.verify_slice_b_provider_journal(protocol, valid_rows)
+
+    invalid_rows = [
+        valid_rows[0],
+        {**req_rows[0], "globalSystemPresent": True},
+        *req_rows[1:],
+        valid_rows[-1],
+    ]
+    with pytest.raises(QualificationRefused, match="ordered request properties differ"):
+        precontact.verify_slice_b_provider_journal(protocol, invalid_rows)
+
+
+def test_tracked_v6_precontact_protocol_loads_canonically() -> None:
+    from rook.agent.chat.prime_runtime import build_prime_v2_env
+
+    precontact = _precontact()
+    v6_path = REPO / "scripts/qualification/protocols/rookchat-prime-acp-precontact-v6.json"
+    assert v6_path.is_file()
+    loaded = _common().load_precontact_protocol(v6_path)
+    assert loaded["schemaVersion"] == 2
+    assert loaded["executionVersion"] == 6
+    assert loaded["runtime"]["runtimeId"] == "281E409426D333CE9332B2B36D0C7AAFB9310FB5EA645C513B68E72F8B7DEC84"
+
+    stub_contract = SimpleNamespace(
+        schema_version=2,
+        kernel_python_path=Path(loaded["kernel"]["pythonPath"]),
+    )
+    built_env = build_prime_v2_env(
+        precontact._slice_b_base_environment(loaded),
+        stub_contract,  # type: ignore[arg-type]
+        data_root=Path(loaded["environment"]["roots"]["rookDataDir"]),
+        daemon_state_dir=Path(loaded["environment"]["expectedFinal"]["PRIME_AGENT_DAEMON_STATE_DIR"]),
+        daemon_cache_dir=Path(loaded["environment"]["expectedFinal"]["PRIME_AGENT_CACHE_DIR"]),
+        daemon_socket=loaded["network"]["daemonSocket"],
+    )
+    assert built_env == loaded["environment"]["expectedFinal"]
+    assert _sha(_canonical(built_env)) == loaded["environment"]["expectedFinalSha256"]
+
+
+def test_v2_goal_advertisement_fixture_matches_project_context_markers() -> None:
+    fixture_path = REPO / "scripts/qualification/fixtures/prime-goal-advertisement-v2.json"
+    data = json.loads(fixture_path.read_text(encoding="utf-8"))
+    markers = _provider().project_context_markers(data["text"], Path(data["location"]))
+    assert markers["goalSkillPresent"] is True
+
+
+def test_v2_qualification_daemon_context_verifies_ownership_and_guards_unverified_shutdown(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import rook.agent.chat.win32_job_launcher as launcher
+
+    precontact = _precontact()
+    QualificationRefused = _symbol(_common(), "QualificationRefused")
+    protocol, _source, _ = _valid_v2_protocol(tmp_path)
+    pipe = protocol["network"]["daemonSocket"]
+
+    class _FakeProc:
+        def __init__(self) -> None:
+            self.pid = 4321
+            self.process_start_id = 987654
+            self.returncode = None
+            self.closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    proc_ok = _FakeProc()
+    monkeypatch.setattr(launcher, "spawn_job_scoped_process", lambda *_a, **_k: proc_ok)
+    gone_calls: list[tuple[int, float, int]] = []
+    monkeypatch.setattr(launcher, "wait_process_pid_gone", lambda pid, timeout, start_id=None: gone_calls.append((pid, timeout, start_id)) or "gone")
+
+    commands_seen: list[list[str]] = []
+
+    def fake_run_ok(argv, **_kwargs):
+        commands_seen.append(argv)
+        if "ping" in argv:
+            return subprocess.CompletedProcess(
+                argv, 0, stdout=json.dumps({"reachable": True, "supervisorPid": 4321, "supervisorProcessStartId": 987654}).encode("utf-8"), stderr=b""
+            )
+        return subprocess.CompletedProcess(argv, 0, stdout=b"{}", stderr=b"")
+
+    monkeypatch.setattr(precontact.subprocess, "run", fake_run_ok)
+    daemon_state: dict[str, object] = {}
+    with precontact._start_v2_qualification_daemon(protocol, daemon_state) as yielded:
+        assert yielded is proc_ok
+    assert any("ping" in cmd and pipe in cmd for cmd in commands_seen)
+    assert any("shutdown" in cmd and "--force" in cmd and pipe in cmd for cmd in commands_seen)
+    assert proc_ok.closed is True
+    assert gone_calls == [(4321, 5.0, 987654)]
+    assert daemon_state["exitStatus"] == "gone"
+
+    # Case 2: confirmed live or unknown daemon exit refuses Slice B and preserves status.
+    for unconfirmed_status in ("live", "unknown"):
+        bad_state: dict[str, object] = {}
+        monkeypatch.setattr(launcher, "wait_process_pid_gone", lambda *_a, **_k: unconfirmed_status)
+        with pytest.raises(QualificationRefused, match="exit unconfirmed"):
+            with precontact._start_v2_qualification_daemon(protocol, bad_state):
+                pass
+        assert bad_state["exitStatus"] == unconfirmed_status
+
+    monkeypatch.setattr(launcher, "wait_process_pid_gone", lambda pid, timeout, start_id=None: gone_calls.append((pid, timeout, start_id)) or "gone")
+
+    # Case 3: unverified pipe identity -> raises QualificationRefused, skips pipe shutdown, closes owned Job only.
+    proc_bad = _FakeProc()
+    monkeypatch.setattr(launcher, "spawn_job_scoped_process", lambda *_a, **_k: proc_bad)
+    commands_bad: list[list[str]] = []
+    times = iter([0.0, 1.0, 20.0])
+    monkeypatch.setattr("time.monotonic", lambda: next(times, 30.0))
+    monkeypatch.setattr("time.sleep", lambda *_a: None)
+
+    def fake_run_mismatch(argv, **_kwargs):
+        commands_bad.append(argv)
+        return subprocess.CompletedProcess(
+            argv, 0, stdout=json.dumps({"reachable": True, "supervisorPid": 9999, "supervisorProcessStartId": 111111}).encode("utf-8"), stderr=b""
+        )
+
+    monkeypatch.setattr(precontact.subprocess, "run", fake_run_mismatch)
+    with pytest.raises(QualificationRefused, match="verified identity"):
+        with precontact._start_v2_qualification_daemon(protocol):
+            pass
+    assert not any("shutdown" in cmd for cmd in commands_bad)
+    assert proc_bad.closed is True
+
+
+def test_slice_a_managed_trx_count_uses_439_for_v2_and_97_for_v1(tmp_path: Path, monkeypatch) -> None:
+    precontact = _precontact()
+    assert precontact.SLICE_A_MANAGED_TEST_COUNT == 97
+    assert precontact.SLICE_A_MANAGED_TEST_COUNT_V2 == 439
+
+    def _write_trx(dir_path: Path, count: int) -> None:
+        dir_path.mkdir(parents=True)
+        rows = "".join(
+            f'<UnitTestResult executionId="{i}" testId="{i}" testName="Rook.Tests.UI.Chat.T{i}" outcome="Passed" />'
+            for i in range(count)
+        )
+        xml = (
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">'
+            '<ResultSummary outcome="Completed">'
+            f'<Counters total="{count}" executed="{count}" passed="{count}" failed="0" aborted="0" notExecuted="0" />'
+            "</ResultSummary>"
+            f"<Results>{rows}</Results>"
+            "</TestRun>"
+        )
+        (dir_path / "managed.trx").write_text(xml, encoding="utf-8")
+
+    v2_dir = tmp_path / "trx_v2"
+    _write_trx(v2_dir, 439)
+    assert precontact._validate_managed_trx(v2_dir, expected_count=439)
+    with pytest.raises(_symbol(_common(), "QualificationRefused")):
+        precontact._validate_managed_trx(v2_dir, expected_count=97)
+
+    v1_dir = tmp_path / "trx_v1"
+    _write_trx(v1_dir, 97)
+    assert precontact._validate_managed_trx(v1_dir, expected_count=97)
+
+    protocol, _source, _ = _valid_v2_protocol(tmp_path)
+    monkeypatch.setattr(precontact, "_required_executable", lambda name: str(tmp_path / f"{name}.exe") if name != "node" else None)
+    monkeypatch.setattr(shutil, "which", lambda name: None if name == "node" else str(tmp_path / f"{name}.exe"))
+    monkeypatch.setattr(precontact, "SLICE_A_RHINO_SYSTEM_DIR", tmp_path)
+    monkeypatch.setattr(precontact, "_restored_managed_nuget_root", lambda _repo: tmp_path)
+    fake_exe = tmp_path / "dotnet.exe"
+    fake_exe.write_bytes(b"exe")
+    (tmp_path / "python.exe").write_bytes(b"py")
+    (tmp_path / "git.exe").write_bytes(b"git")
+    for dll in ("Eto.dll", "Eto.Wpf.dll", "Microsoft.WindowsAPICodePack.dll", "Microsoft.WindowsAPICodePack.Shell.dll", "Xceed.Wpf.Toolkit.dll"):
+        (tmp_path / dll).write_bytes(b"dll")
+    (tmp_path / "pwsh.exe").write_bytes(b"pwsh")
+    monkeypatch.setattr(precontact, "_required_executable", lambda name: str(tmp_path / f"{name}.exe"))
+    commands = precontact.ProductPrecontactOperations._slice_a_commands(protocol, REPO)
+    cmd_map = dict(commands)
+    assert "not test_task7_real_prime_writer_sdk_http_and_panel_fixture" in cmd_map["python-acp-boundary"].argv
+    managed_spec = cmd_map["managed-chat-panel"]
+    assert "Task7_original_producer_values_survive_managed_http_parser" in managed_spec.argv[-1]
+
+
+def test_v6_source_inputs_all_have_explicit_lf_eol_attributes() -> None:
+    v6 = json.loads((REPO / "scripts/qualification/protocols/rookchat-prime-acp-precontact-v6.json").read_text(encoding="utf-8"))
+    for row in v6["sourceInputs"]:
+        rel = row["path"]
+        attr = subprocess.check_output(
+            ["git", "check-attr", "eol", "--", rel], cwd=REPO, text=True
+        ).strip()
+        assert attr.endswith(": eol: lf"), f"{rel} missing eol=lf attribute: {attr}"
+        assert b"\r\n" not in (REPO / rel).read_bytes(), f"{rel} has CRLF bytes in working tree"

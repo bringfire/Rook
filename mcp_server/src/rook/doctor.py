@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -15,17 +16,19 @@ from pathlib import Path
 from typing import Any
 
 try:
+    import winreg
+except ImportError:  # pragma: no cover - non-Windows
+    winreg = None  # type: ignore[assignment]
+
+try:
     import tomllib
     TOMLDecodeError = tomllib.TOMLDecodeError
 except ModuleNotFoundError:
     tomllib = None  # type: ignore[assignment]
     TOMLDecodeError = ValueError
 
-import anyio
-from mcp import ClientSession
-from mcp.client.stdio import StdioServerParameters, stdio_client
-
 from .mcp_tool_profiles import ENV_VAR as PROFILE_ENV_VAR
+from .rhino_host_detect import detect_installed_rhino_hosts
 from .runtime_paths import RuntimePaths, resolve_runtime_paths
 
 REQUIRED_MCP_ENV_KEYS = (
@@ -423,6 +426,10 @@ class DoctorResult:
 
 
 async def _probe_mcp(runtime_paths: RuntimePaths, python_path: str) -> dict[str, Any]:
+    import anyio
+    from mcp import ClientSession
+    from mcp.client.stdio import stdio_client
+
     env = os.environ.copy()
     expected_env = _build_expected_env(runtime_paths)
     env.update(expected_env)
@@ -451,7 +458,9 @@ def _build_probe_server_parameters(
     python_path: str,
     *,
     env: dict[str, str] | None = None,
-) -> StdioServerParameters:
+) -> "StdioServerParameters":
+    from mcp.client.stdio import StdioServerParameters
+
     return StdioServerParameters(
         command=python_path,
         args=["-m", "rook"],
@@ -466,6 +475,8 @@ def _probe_stderr_buffer():
 
 
 def _run_handshake_checks(runtime_paths: RuntimePaths, python_path: str) -> list[DoctorCheck]:
+    import anyio
+
     cold = anyio.run(_probe_mcp, runtime_paths, python_path)
     warm = anyio.run(_probe_mcp, runtime_paths, python_path)
 
@@ -494,12 +505,409 @@ def _run_handshake_checks(runtime_paths: RuntimePaths, python_path: str) -> list
     return checks
 
 
+_PACKAGE_VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_CONTROL_FILENAMES = {"manifest", "manifest.txt", "manifest.yml"}
+_RESERVED_DEVICE_NAMES = (
+    {"con", "prn", "aux", "nul"}
+    | {f"com{i}" for i in range(1, 10)}
+    | {f"lpt{i}" for i in range(1, 10)}
+)
+
+_NATIVE_GUID = "A38E0E8F-E06E-40D2-A6BD-7EDBC2CB1906"
+_COMPANION_GUID = "B7E4A8C9-1F62-4C7E-9A2B-5D4E8F1C3A7B"
+
+_RHINO9_ROOT_VC143_DLLS = (
+    "concrt140.dll",
+    "msvcp140.dll",
+    "vcruntime140.dll",
+    "vcruntime140_1.dll",
+    "mfc140.dll",
+    "mfc140u.dll",
+)
+_RHINO9_ROOT_OCCT_DLLS = (
+    "TKernel.dll",
+    "TKMath.dll",
+    "TKG2d.dll",
+    "TKG3d.dll",
+    "TKGeomBase.dll",
+    "TKGeomAlgo.dll",
+    "TKBRep.dll",
+    "TKTopAlgo.dll",
+    "TKPrim.dll",
+    "TKBO.dll",
+    "TKShHealing.dll",
+)
+_RHINO9_ROOT_FFMPEG_FILES = (
+    "ffmpeg/ffmpeg.exe",
+    "ffmpeg/ffmpeg-provenance.json",
+    "ffmpeg/LICENSE.FFmpeg.txt",
+    "ffmpeg/LICENSE.zlib.txt",
+    "ffmpeg/NOTICE.FFmpeg.txt",
+    "ffmpeg/SOURCE.FFmpeg.txt",
+    "ffmpeg/README.md",
+)
+_RHINO9_NET8_REQUIRED_FILES = (
+    "net8.0/Rook.rhp",
+    "net8.0/Rook.deps.json",
+    "net8.0/Rook.runtimeconfig.json",
+    "net8.0/Microsoft.Web.WebView2.Core.dll",
+    "net8.0/Microsoft.Web.WebView2.WinForms.dll",
+    "net8.0/Microsoft.Web.WebView2.Wpf.dll",
+    "net8.0/System.Drawing.Common.dll",
+    "net8.0/System.Security.Cryptography.ProtectedData.dll",
+    "net8.0/runtimes/win-x64/native/WebView2Loader.dll",
+    "net8.0/RookCad.dll",
+    "net8.0/Rook.Gh2.dll",
+    "net8.0/Rook.Gh2.deps.json",
+    "net8.0/Rook.Gh2.Reader.dll",
+    "net8.0/Rook.Gh2.Support.dll",
+    "net8.0/Rook.Gh2.GraphRoots.dll",
+    "net8.0/vision-models/fal/catalog.json",
+    "net8.0/gh2-contracts/examined-types-table.json",
+    "net8.0/gh2-contracts/limits.json",
+    "net8.0/gh2-contracts/refusal-codes.json",
+)
+_FORBIDDEN_AUTOCAD_DLLS = {
+    "accoremgd.dll",
+    "acdbmgd.dll",
+    "acdbmgdbrep.dll",
+    "acmgd.dll",
+    "accui.dll",
+    "acdx.dll",
+    "acmr.dll",
+    "acseamless.dll",
+    "actcmgd.dll",
+    "acwindows.dll",
+    "aduimgd.dll",
+    "aduipalettes.dll",
+    "adwindows.dll",
+}
+
+
+def _validate_package_version_segment(ver: str, *, container_root: Path | None = None) -> str:
+    """Validate a Rhino 9 Yak package version directory segment for Windows safety."""
+    if not isinstance(ver, str) or not ver:
+        raise ValueError("Package version segment must be a non-empty string.")
+    if ver.endswith((".", " ")):
+        raise ValueError(f"Package version segment cannot end with a dot or space: {ver!r}")
+    if not _PACKAGE_VERSION_RE.match(ver):
+        raise ValueError(f"Package version segment contains invalid characters: {ver!r}")
+    low = ver.lower()
+    if low in _CONTROL_FILENAMES or low.split(".", 1)[0] in _RESERVED_DEVICE_NAMES:
+        raise ValueError(f"Package version segment uses a reserved name: {ver!r}")
+    if container_root is not None:
+        base_resolved = container_root.resolve(strict=False)
+        target_resolved = (base_resolved / ver).resolve(strict=False)
+        if target_resolved.parent != base_resolved or not target_resolved.is_relative_to(base_resolved):
+            raise ValueError(f"Package version segment escapes container root: {ver!r}")
+    return ver
+
+
+def _parse_yak_manifest_yml(path: Path) -> dict[str, str]:
+    parsed: dict[str, str] = {}
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or ":" not in line:
+            continue
+        k, v = line.split(":", 1)
+        val = v.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+            val = val[1:-1]
+        parsed[k.strip()] = val
+    return parsed
+
+
+def _read_hkcu_plugin_state(host_version: str, guid: str) -> tuple[str | None, int | None]:
+    """Return (PlugIn\\FileName, LoadProtection) from HKCU\\Software\\McNeel\\Rhinoceros\\<host>\\Plug-Ins\\<guid>."""
+    if winreg is None:
+        return None, None
+    reg_root = r"Software\McNeel\Rhinoceros"
+    override_root = os.environ.get("ROOK_DEPLOY_REGISTRY_ROOT", "").strip().replace("/", "\\")
+    if override_root and override_root.lower().startswith("hkcu:\\software\\"):
+        candidate_subkey = override_root[6:].strip("\\")
+        parts = [p for p in candidate_subkey.split("\\") if p]
+        if ".." not in parts and len(parts) >= 2:
+            reg_root = "\\".join(parts)
+    base_key = rf"{reg_root}\{host_version}\Plug-Ins\{guid}"
+    file_name: str | None = None
+    load_protection: int | None = None
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, base_key, 0, winreg.KEY_READ) as key:
+            try:
+                lp_val, _ = winreg.QueryValueEx(key, "LoadProtection")
+                if isinstance(lp_val, int):
+                    load_protection = lp_val
+            except OSError:
+                pass
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, base_key + r"\PlugIn", 0, winreg.KEY_READ) as pkey:
+            fn_val, _ = winreg.QueryValueEx(pkey, "FileName")
+            if isinstance(fn_val, str) and fn_val.strip():
+                file_name = fn_val.strip()
+    except OSError:
+        return None, load_protection
+    return file_name, load_protection
+
+
+def _normalize_win_path(p: str | Path) -> str:
+    return os.path.normcase(str(Path(p).resolve(strict=False)))
+
+
+def _check_rhino9_payload_dir(
+    pkg_dir: Path,
+    *,
+    expected_version: str,
+    container_root: Path,
+    check_chat_manifests: bool = False,
+) -> list[DoctorCheck]:
+    """Validate canonical Rhino 9 payload checklist + recursive purity inside container_root."""
+    checks: list[DoctorCheck] = []
+    container_resolved = container_root.resolve(strict=False)
+    pkg_resolved = pkg_dir.resolve(strict=False)
+
+    contained = pkg_resolved == container_resolved or pkg_resolved.is_relative_to(container_resolved)
+    checks.append(
+        DoctorCheck(
+            name="Rhino 9 package dir contained",
+            ok=contained and pkg_dir.is_dir(),
+            detail=None if (contained and pkg_dir.is_dir()) else f"Invalid or outside container: {pkg_dir}",
+            value=str(pkg_dir),
+        )
+    )
+    if not (contained and pkg_dir.is_dir()):
+        return checks
+
+    manifest_yml = pkg_dir / "manifest.yml"
+    manifest_ok = False
+    manifest_detail: str | None = None
+    if manifest_yml.is_file():
+        try:
+            yml_data = _parse_yak_manifest_yml(manifest_yml)
+            if yml_data.get("name") == "Rook" and yml_data.get("version") == expected_version:
+                manifest_ok = True
+            else:
+                manifest_detail = f"Expected name='Rook', version={expected_version!r}, got {yml_data!r}"
+        except OSError as exc:
+            manifest_detail = str(exc)
+    else:
+        manifest_detail = f"Missing {manifest_yml}"
+    checks.append(DoctorCheck(name="Rhino 9 manifest.yml matches version", ok=manifest_ok, detail=manifest_detail, value=str(manifest_yml)))
+
+    required_rel = (
+        ["RookNative.rhp"]
+        + list(_RHINO9_ROOT_VC143_DLLS)
+        + list(_RHINO9_ROOT_OCCT_DLLS)
+        + list(_RHINO9_ROOT_FFMPEG_FILES)
+        + list(_RHINO9_NET8_REQUIRED_FILES)
+    )
+    missing_files = [rel for rel in required_rel if not (pkg_dir / rel).is_file()]
+    checks.append(
+        DoctorCheck(
+            name="Rhino 9 canonical payload files",
+            ok=len(missing_files) == 0,
+            detail=f"Missing: {', '.join(missing_files[:8])}" if missing_files else None,
+            value=str(pkg_dir),
+        )
+    )
+
+    json_errors: list[str] = []
+    for rel in ("net8.0/Rook.deps.json", "net8.0/Rook.runtimeconfig.json"):
+        target = pkg_dir / rel
+        if target.is_file():
+            try:
+                json.loads(target.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                json_errors.append(f"{rel}: {exc}")
+    catalog_path = pkg_dir / "net8.0" / "vision-models" / "fal" / "catalog.json"
+    if catalog_path.is_file():
+        fal_dir = catalog_path.parent.resolve(strict=False)
+        try:
+            cat = json.loads(catalog_path.read_text(encoding="utf-8"))
+            defs = cat.get("definitions") if isinstance(cat, dict) else None
+            if not isinstance(defs, list) or len(defs) == 0:
+                json_errors.append("vision-models/fal/catalog.json missing non-empty 'definitions' list")
+            else:
+                for entry in defs:
+                    if not isinstance(entry, str) or not entry.strip():
+                        json_errors.append(f"invalid catalog definition entry: {entry!r}")
+                        continue
+                    def_path = (fal_dir / entry).resolve(strict=False)
+                    if not def_path.is_relative_to(fal_dir) or not def_path.is_file():
+                        json_errors.append(f"missing referenced fal definition: {entry}")
+        except (OSError, ValueError) as exc:
+            json_errors.append(f"vision-models/fal/catalog.json: {exc}")
+    checks.append(
+        DoctorCheck(
+            name="Rhino 9 JSON & fal catalog integrity",
+            ok=len(json_errors) == 0,
+            detail="; ".join(json_errors[:5]) if json_errors else None,
+            value=str(catalog_path),
+        )
+    )
+
+    purity_violations: list[str] = []
+    net8_cad = _normalize_win_path(pkg_dir / "net8.0" / "RookCad.dll")
+    for item in pkg_dir.rglob("*"):
+        low_name = item.name.lower()
+        if item.is_dir() and low_name in ("net7.0", "net48"):
+            purity_violations.append(f"forbidden runtime dir {item.relative_to(pkg_dir)}")
+        elif item.is_file():
+            if low_name == "rookbim.dll":
+                purity_violations.append(f"forbidden RookBim.dll at {item.relative_to(pkg_dir)}")
+            elif low_name in _FORBIDDEN_AUTOCAD_DLLS:
+                purity_violations.append(f"leaked Autodesk DLL {item.relative_to(pkg_dir)}")
+            elif low_name == "rookcad.dll" and _normalize_win_path(item) != net8_cad:
+                purity_violations.append(f"misplaced RookCad.dll at {item.relative_to(pkg_dir)}")
+    checks.append(
+        DoctorCheck(
+            name="Rhino 9 payload purity",
+            ok=len(purity_violations) == 0,
+            detail="; ".join(purity_violations[:5]) if purity_violations else None,
+            value=str(pkg_dir),
+        )
+    )
+
+    root_chat = pkg_dir / "RookChatService.json"
+    net8_chat = pkg_dir / "net8.0" / "RookChatService.json"
+    if check_chat_manifests or root_chat.exists() or net8_chat.exists():
+        chat_errs: list[str] = []
+        for label, cpath in (("root RookChatService.json", root_chat), ("net8.0/RookChatService.json", net8_chat)):
+            if not cpath.is_file():
+                chat_errs.append(f"missing {label}")
+            else:
+                try:
+                    data = json.loads(cpath.read_text(encoding="utf-8"))
+                    if data.get("module") != "rook.agent.chat.service_main":
+                        chat_errs.append(f"{label} invalid module {data.get('module')!r}")
+                except (OSError, ValueError) as exc:
+                    chat_errs.append(f"{label}: {exc}")
+        checks.append(
+            DoctorCheck(
+                name="Rhino 9 chat service manifests",
+                ok=len(chat_errs) == 0,
+                detail="; ".join(chat_errs) if chat_errs else None,
+                value=str(net8_chat),
+            )
+        )
+
+    return checks
+
+
+def _check_rhino9_steady_state(*, check_chat_manifests: bool = False) -> list[DoctorCheck]:
+    appdata = Path(os.environ.get("APPDATA", ""))
+    pkg_base = appdata / "McNeel" / "Rhinoceros" / "packages" / "9.0" / "Rook"
+    manifest_txt = pkg_base / "manifest.txt"
+    if not manifest_txt.is_file():
+        return [
+            DoctorCheck(
+                name="Rhino 9 manifest.txt present",
+                ok=False,
+                detail=f"Missing active version pointer: {manifest_txt}",
+                value=str(manifest_txt),
+            )
+        ]
+
+    raw_ver = manifest_txt.read_text(encoding="utf-8").strip()
+    try:
+        ver = _validate_package_version_segment(raw_ver, container_root=pkg_base)
+    except ValueError as exc:
+        return [DoctorCheck(name="Rhino 9 manifest.txt valid", ok=False, detail=str(exc), value=str(manifest_txt))]
+
+    active_dir = pkg_base / ver
+    checks = _check_rhino9_payload_dir(
+        active_dir,
+        expected_version=ver,
+        container_root=pkg_base,
+        check_chat_manifests=check_chat_manifests,
+    )
+
+    native_fn, _ = _read_hkcu_plugin_state("9.0", _NATIVE_GUID)
+    comp_fn, comp_lp = _read_hkcu_plugin_state("9.0", _COMPANION_GUID)
+    expected_native = _normalize_win_path(active_dir / "RookNative.rhp")
+    expected_comp = _normalize_win_path(active_dir / "net8.0" / "Rook.rhp")
+
+    checks.append(
+        DoctorCheck(
+            name="Rhino 9 HKCU RookNative registration",
+            ok=bool(native_fn) and _normalize_win_path(native_fn) == expected_native,
+            detail=None if (native_fn and _normalize_win_path(native_fn) == expected_native) else f"Expected {active_dir / 'RookNative.rhp'}, got {native_fn!r}",
+            value=native_fn,
+        )
+    )
+    comp_ok = bool(comp_fn) and _normalize_win_path(comp_fn) == expected_comp and comp_lp == 1
+    checks.append(
+        DoctorCheck(
+            name="Rhino 9 HKCU Companion registration & LoadProtection",
+            ok=comp_ok,
+            detail=None if comp_ok else f"Expected FileName={active_dir / 'net8.0' / 'Rook.rhp'} & LoadProtection=1, got FileName={comp_fn!r}, LoadProtection={comp_lp!r}",
+            value=comp_fn,
+        )
+    )
+    return checks
+
+
+def _check_rhino8_steady_state() -> list[DoctorCheck]:
+    plugin_dir = Path(os.environ.get("APPDATA", "")) / "McNeel" / "Rhinoceros" / "8.0" / "Plug-ins" / "RookNative"
+    checks = [
+        DoctorCheck(
+            name="RookNative.rhp deployed",
+            ok=(plugin_dir / "RookNative.rhp").exists(),
+            value=str(plugin_dir / "RookNative.rhp"),
+        )
+    ]
+    for runtime, companion in _managed_companion_payloads(plugin_dir):
+        checks.append(
+            DoctorCheck(
+                name=f"Rook.rhp {runtime} deployed",
+                ok=companion.exists(),
+                value=str(companion),
+            )
+        )
+    return checks
+
+
+def _check_ghmedia_deployed() -> DoctorCheck:
+    ghmedia_dir = Path(os.environ.get("APPDATA", "")) / "Grasshopper" / "Libraries" / "Rook.GhMedia"
+    gha = ghmedia_dir / "Rook.GhMedia.gha"
+    deps = ghmedia_dir / "Rook.GhMedia.deps.json"
+    ok = gha.is_file() and deps.is_file()
+    return DoctorCheck(
+        name="Rook.GhMedia.gha deployed",
+        ok=ok,
+        detail=None if ok else f"Expected {gha} and {deps}",
+        value=str(gha),
+    )
+
+
+def _rhino8_has_any_deployment() -> bool:
+    plugin_dir = Path(os.environ.get("APPDATA", "")) / "McNeel" / "Rhinoceros" / "8.0" / "Plug-ins" / "RookNative"
+    n_fn, _ = _read_hkcu_plugin_state("8.0", _NATIVE_GUID)
+    c_fn, _ = _read_hkcu_plugin_state("8.0", _COMPANION_GUID)
+    has_binaries = any(
+        (plugin_dir / rel).exists()
+        for rel in ("RookNative.rhp", "net8.0/Rook.rhp", "net7.0/Rook.rhp", "net48/Rook.rhp")
+    )
+    return has_binaries or bool(n_fn) or bool(c_fn)
+
+
+def _rhino9_has_any_deployment() -> bool:
+    pkg_base = Path(os.environ.get("APPDATA", "")) / "McNeel" / "Rhinoceros" / "packages" / "9.0" / "Rook"
+    n_fn, _ = _read_hkcu_plugin_state("9.0", _NATIVE_GUID)
+    c_fn, _ = _read_hkcu_plugin_state("9.0", _COMPANION_GUID)
+    return pkg_base.exists() or bool(n_fn) or bool(c_fn)
+
+
 def run_doctor(
     *,
     fix: bool = False,
     check_claude: bool = False,
     check_codex: bool = False,
     check_plugins: bool = False,
+    check_rhino8: bool = False,
+    check_rhino9: bool = False,
+    check_ghmedia: bool = False,
+    rhino9_candidate_dir: str | Path | None = None,
+    rhino9_candidate_version: str | None = None,
+    check_chat_manifests: bool = False,
     skip_handshake: bool = False,
     expected_python_path: str | None = None,
 ) -> DoctorResult:
@@ -704,23 +1112,55 @@ def run_doctor(
             )
         )
 
-    if check_plugins:
-        plugin_dir = Path(os.environ.get("APPDATA", "")) / "McNeel" / "Rhinoceros" / "8.0" / "Plug-ins" / "RookNative"
-        result.checks.append(
-            DoctorCheck(
-                name="RookNative.rhp deployed",
-                ok=(plugin_dir / "RookNative.rhp").exists(),
-                value=str(plugin_dir / "RookNative.rhp"),
-            )
-        )
-        for runtime, companion in _managed_companion_payloads(plugin_dir):
+    if rhino9_candidate_dir is not None:
+        cand_path = Path(rhino9_candidate_dir)
+        ver_str = rhino9_candidate_version or cand_path.name
+        try:
+            ver_clean = _validate_package_version_segment(ver_str, container_root=cand_path.parent)
+        except ValueError as exc:
             result.checks.append(
                 DoctorCheck(
-                    name=f"Rook.rhp {runtime} deployed",
-                    ok=companion.exists(),
-                    value=str(companion),
+                    name="Rhino 9 candidate version valid",
+                    ok=False,
+                    detail=str(exc),
+                    value=str(cand_path),
                 )
             )
+        else:
+            result.checks.extend(
+                _check_rhino9_payload_dir(
+                    cand_path,
+                    expected_version=ver_clean,
+                    container_root=cand_path.parent,
+                    check_chat_manifests=check_chat_manifests,
+                )
+            )
+
+    if check_rhino8:
+        result.checks.extend(_check_rhino8_steady_state())
+    if check_rhino9:
+        result.checks.extend(_check_rhino9_steady_state(check_chat_manifests=check_chat_manifests))
+    if check_ghmedia:
+        result.checks.append(_check_ghmedia_deployed())
+
+    if check_plugins and not (check_rhino8 or check_rhino9 or rhino9_candidate_dir is not None):
+        installed_hosts = detect_installed_rhino_hosts()
+        r8_deployed = _rhino8_has_any_deployment()
+        r9_deployed = _rhino9_has_any_deployment()
+        check_r8_full = r8_deployed or (not r9_deployed and ("8" in installed_hosts or not installed_hosts))
+        check_r9_full = r9_deployed or (not r8_deployed and "9" in installed_hosts)
+
+        if "8" in installed_hosts or r8_deployed or check_r8_full:
+            if check_r8_full:
+                result.checks.extend(_check_rhino8_steady_state())
+            else:
+                result.checks.append(DoctorCheck(name="Rhino 8 plugins", ok=True, value="not_installed"))
+
+        if "9" in installed_hosts or r9_deployed or check_r9_full:
+            if check_r9_full:
+                result.checks.extend(_check_rhino9_steady_state(check_chat_manifests=check_chat_manifests))
+            else:
+                result.checks.append(DoctorCheck(name="Rhino 9 plugins", ok=True, value="not_installed"))
 
     if targets["legacy_claude"].exists():
         result.warnings.append(f"Legacy Claude MCP path still exists: {targets['legacy_claude']}")
@@ -768,6 +1208,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--claude", action="store_true", help="Force Claude config and skill checks.")
     parser.add_argument("--codex", action="store_true", help="Force Codex config and skill checks.")
     parser.add_argument("--plugins", action="store_true", help="Check Rhino plugin deployment.")
+    parser.add_argument("--rhino8", action="store_true", help="Require verified Rhino 8 plugin deployment.")
+    parser.add_argument("--rhino9", action="store_true", help="Require verified Rhino 9 plugin + GH2 deployment.")
+    parser.add_argument("--ghmedia", action="store_true", help="Require verified Rook.GhMedia.gha deployment.")
+    parser.add_argument("--rhino9-candidate-dir", default=None, help="Offline Rhino 9 staged candidate directory.")
+    parser.add_argument("--rhino9-candidate-version", default=None, help="Expected version of Rhino 9 staged candidate.")
+    parser.add_argument("--check-chat-manifests", action="store_true", help="Require root and net8.0 RookChatService.json.")
     parser.add_argument("--python-path", help="Expected interpreter path for exact config validation.")
     parser.add_argument("--skip-handshake", action="store_true", help="Skip the MCP initialize + list_tools probe.")
     args = parser.parse_args(argv)
@@ -777,6 +1223,12 @@ def main(argv: list[str] | None = None) -> int:
         check_claude=args.claude,
         check_codex=args.codex,
         check_plugins=args.plugins,
+        check_rhino8=args.rhino8,
+        check_rhino9=args.rhino9,
+        check_ghmedia=args.ghmedia,
+        rhino9_candidate_dir=args.rhino9_candidate_dir,
+        rhino9_candidate_version=args.rhino9_candidate_version,
+        check_chat_manifests=args.check_chat_manifests,
         skip_handshake=args.skip_handshake,
         expected_python_path=args.python_path,
     )

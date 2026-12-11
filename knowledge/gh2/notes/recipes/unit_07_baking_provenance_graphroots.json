@@ -1,0 +1,35 @@
+{
+  "schemaVersion": "rook.gh2.knowledge_note/1",
+  "noteId": "gh2_recipe_unit07_baking_provenance_graphroots",
+  "noteType": "recipe",
+  "title": "Unit 07: Replace-mode baking with rook.provenance.v1 stamps, staleness checks, and GraphRoots export",
+  "tags": [
+    "curriculum",
+    "unit-07",
+    "gh2_bake",
+    "gh2_provenance",
+    "gh2_graphroots_snapshot",
+    "gh2_graphroots_push",
+    "provenance"
+  ],
+  "gh1Pitfall": "Baking GH1 output appends duplicate Rhino objects with no lineage or rebake replacement.",
+  "tiers": {
+    "quick": "Call gh2_bake(..., update_mode='replace', bake_key='...', execution_id=...) twice with distinct execution IDs, verify stale/superseded_by_rebake + fresh via gh2_provenance(verify_live=True), and export via gh2_graphroots_push.",
+    "context": "Slice 3 provenance stamps every baked Rhino object (default stamp_provenance=true) with a bounded <=512-byte rook.provenance.v1 JSON pointer containing aid and exec. Replace-mode rebakes delete prior objects owned by the same (rhinoDocSerial, docId, sourceParamId, bakeKey), record deletedRhinoGuids in the ledger, and allow exact offline/live GraphRoots parity.",
+    "errors": [
+      "Reusing an execution_id after a successful bake returns idempotent receipt recovery rather than rebaking",
+      "Passing a mismatched rhino_doc_serial on gh2_bake refuses safely without mutating RhinoDoc"
+    ],
+    "raw": {
+      "tools": [
+        "gh2_bake",
+        "gh2_provenance",
+        "gh2_graphroots_snapshot",
+        "gh2_graphroots_push"
+      ],
+      "exampleFile": "unit-07-baking-provenance-graphroots.ghz"
+    }
+  },
+  "updatedAtUtc": "2026-12-10T06:30:00Z",
+  "contentSha256": "af10c87318a67a8186578874dd6a4095f077e6d93fe4ec089c150e47053206af"
+}

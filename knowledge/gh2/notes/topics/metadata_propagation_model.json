@@ -1,0 +1,31 @@
+{
+  "schemaVersion": "rook.gh2.knowledge_note/1",
+  "noteId": "gh2_topic_metadata_propagation_model",
+  "noteType": "topic",
+  "title": "First-class MetaData propagation (commonMeta, twigMeta, sparseItemMeta)",
+  "tags": [
+    "metadata",
+    "commonMeta",
+    "twigMeta",
+    "gh2_inspect_output",
+    "gh2_bake"
+  ],
+  "gh1Pitfall": "Treating attributes as post-bake Rhino UserText only rather than graph-resident data.",
+  "tiers": {
+    "quick": "GH2 attaches structured MetaData at tree (commonMeta), twig (twigMeta), and item (sparseItemMeta) scopes, propagating keys cleanly downstream and into honor_metadata=true Rhino bakes.",
+    "context": "When seeding persistent data or inspecting outputs, pass include_metadata=true to gh2_inspect_output to observe tree/twig/item metadata. During gh2_bake(..., honor_metadata=true), supported metadata keys flow onto baked Rhino objects alongside rook.provenance.v1 stamps.",
+    "errors": [
+      "Tight max_bytes budgets on gh2_inspect_output omit oversized commonMeta entries cleanly via commonMetaOmittedCount"
+    ],
+    "raw": {
+      "exampleFile": "unit-03-metadata-pipelines.ghz",
+      "tools": [
+        "gh2_edit",
+        "gh2_inspect_output",
+        "gh2_bake"
+      ]
+    }
+  },
+  "updatedAtUtc": "2026-12-10T06:30:00Z",
+  "contentSha256": "1f9924ee0a6ff5d7b3a2659476c1b268f57fad3207bcc44f81b8c6ae1a655ed8"
+}

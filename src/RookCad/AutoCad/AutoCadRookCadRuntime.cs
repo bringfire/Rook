@@ -16,6 +16,8 @@ namespace RookCad.AutoCad
         private readonly AutoCadXrefMutationService xrefMutationService;
         private readonly AutoCadDwgWriterService dwgWriterService;
         private readonly AutoCadDwgEditService dwgEditService;
+        private readonly AutoCadDwgImportService dwgImportService;
+        private readonly AutoCadDwgDiffService dwgDiffService;
 
         public AutoCadRookCadRuntime()
         {
@@ -31,6 +33,8 @@ namespace RookCad.AutoCad
             xrefMutationService = new AutoCadXrefMutationService(dispatcher, receiptStore);
             dwgWriterService = new AutoCadDwgWriterService(dispatcher, receiptStore);
             dwgEditService = new AutoCadDwgEditService(dispatcher, receiptStore);
+            dwgImportService = new AutoCadDwgImportService(dispatcher, receiptStore);
+            dwgDiffService = new AutoCadDwgDiffService(dispatcher, receiptStore.HostSessionId);
         }
 
         public CadStatusResponse Status(CadDiagnosticContext diagnostics) =>
@@ -77,5 +81,11 @@ namespace RookCad.AutoCad
 
         public CadApiResponse EditDwg(CadDiagnosticContext diagnostics, CadEditDwgRequest request) =>
             dwgEditService.EditDwg(request);
+
+        public CadApiResponse ImportToRhino(CadDiagnosticContext diagnostics, CadImportToRhinoRequest request) =>
+            dwgImportService.ImportToRhino(request);
+
+        public CadApiResponse Diff(CadDiagnosticContext diagnostics, CadDiffRequest request) =>
+            dwgDiffService.Diff(request);
     }
 }

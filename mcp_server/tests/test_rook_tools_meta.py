@@ -126,7 +126,7 @@ def test_meta_dispatch_records_target_once_with_origin_meta(monkeypatch):
     assert recorded == [("rhino_instances", "meta")]   # one record, target name, tagged meta
 
 
-@pytest.mark.parametrize("mutator", ["rhino_create", "speckle_pull_context"])
+@pytest.mark.parametrize("mutator", ["rhino_create", "speckle_pull_context", "speckle_publish"])
 def test_readonly_blocked_meta_call_has_no_side_effects(monkeypatch, mutator):
     # Mirror test_blocked_readonly_call_has_no_side_effects for the meta path.
     monkeypatch.setenv("ROOK_MCP_TOOL_PROFILE", "readonly")
@@ -668,3 +668,53 @@ def test_scope_bound_full_with_lean_keeps_advertisement_only_call_behavior(
 
     assert result == {"called": "gh_library"}
     assert dispatched == [("gh_library", {"search": "Point"})]
+
+
+@pytest.mark.asyncio
+async def test_speckle_publish_closed_rhino_replay_preserves_session_assertion(monkeypatch, tmp_path):
+    """server.call_tool('speckle_publish', ...) replays after Rhino closes while validating original session."""
+    monkeypatch.setenv("ROOK_MCP_TOOL_PROFILE", "full")
+    monkeypatch.delenv("ROOK_SPECKLE_TOKEN", raising=False)
+    monkeypatch.delenv("ROOK_SPECKLE_SERVER", raising=False)
+    monkeypatch.setattr(server.targeting, "discover_instances", lambda: [])
+
+    seen_calls = []
+
+    async def fake_publish_dispatch(name, arguments, **_kwargs):
+        seen_calls.append((name, dict(arguments)))
+        return {"success": True, "data": {"status": "verified", "operationId": arguments.get("operation_id")}}
+
+    monkeypatch.setattr(server, "_call_tool_dispatch_with_gh_context", fake_publish_dispatch)
+
+    args = {
+        "project_id": "proj-1",
+        "model_id": "mod-1",
+        "operation_id": "op-meta-replay-1",
+        "session": "rhino-1234",
+        "document_serial_number": 7,
+        "expected_host_generation_id": "gen-abc",
+    }
+
+    # 1. Without a recoverable ledger on disk, session targeting fails closed before handler dispatch
+    monkeypatch.setattr("rook.speckle.publish.has_recoverable_operation", lambda _args: False)
+    raw_fail = await server.call_tool("speckle_publish", args)
+    assert raw_fail[0].text.startswith("Error: ")
+    assert "rhino_session_not_found" in raw_fail[0].text
+    args_no_session = {k: v for k, v in args.items() if k != "session"}
+    raw_fail_nosess = await server.call_tool("speckle_publish", args_no_session)
+    assert "no_rhino_instance" in raw_fail_nosess[0].text
+    assert seen_calls == []
+
+    # 2. With a recoverable ledger on disk, server bypasses no_rhino_instance and preserves _original_* assertions
+    monkeypatch.setattr("rook.speckle.publish.has_recoverable_operation", lambda _args: True)
+    raw_ok = await server.call_tool("speckle_publish", args)
+    payload = json.loads(raw_ok[0].text)
+    assert payload["status"] == "verified"
+    assert len(seen_calls) == 1
+    dispatched_name, dispatched_args = seen_calls[0]
+    assert dispatched_name == "speckle_publish"
+    assert dispatched_args["_offline_replay_mode"] is True
+    assert "session" not in dispatched_args
+    assert dispatched_args["_original_session"] == "rhino-1234"
+    assert dispatched_args["_original_document_serial_number"] == 7
+    assert dispatched_args["_original_expected_host_generation_id"] == "gen-abc"

@@ -1,0 +1,29 @@
+{
+  "schemaVersion": "rook.gh2.knowledge_note/1",
+  "noteId": "gh2_struggle_replace_bake_undo_freshness",
+  "noteType": "struggle",
+  "title": "Why Rhino Undo after Replace bake can restore an earlier object as fresh alongside supersededInLedger",
+  "tags": [
+    "undo",
+    "replace",
+    "provenance",
+    "staleness",
+    "gh2_provenance"
+  ],
+  "gh1Pitfall": "Assuming any superseded ledger row automatically means stale after a Rhino Undo.",
+  "tiers": {
+    "quick": "gh2_provenance(verify_live=True) checks live RhinoDoc existence and geometry hashes: if Undo restored the prior object and GH2 graph/inputs/outputs still match its original execution, it reports status='fresh' alongside supersededInLedger=True.",
+    "context": "Replace-mode rebaking marks prior artifact rows as superseded in SQLite, but Rhino Undo restores the original RhinoDoc object and deletes the newer one. Live verification checks whether a newer bake currently owns the live bakeKey and verifies live geometry SHA-256 against the restored artifact's execution.",
+    "errors": [
+      "Checking offline staleness alone after Rhino Undo cannot observe restored live geometry"
+    ],
+    "raw": {
+      "tools": [
+        "gh2_bake",
+        "gh2_provenance"
+      ]
+    }
+  },
+  "updatedAtUtc": "2026-12-10T06:30:00Z",
+  "contentSha256": "3fd7704b95f3488626664aa9098b903581c951ed719d87d144a78053669cd616"
+}

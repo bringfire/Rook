@@ -1,0 +1,495 @@
+using System;
+using System.Collections.Generic;
+using System.Net;
+using System.Net.Http;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Rook.GhMedia.Client;
+using Rook.GhMedia.Tokens;
+using Xunit;
+
+namespace Rook.GhMedia.Tests
+{
+    public class RookMediaHttpClientTests
+    {
+        private sealed class FakeHttpMessageHandler : HttpMessageHandler
+        {
+            private readonly Func<HttpRequestMessage, string?, (HttpStatusCode Status, string Json)> _handler;
+            public List<(HttpMethod Method, string Path, string? Body)> Requests { get; } = new();
+
+            public FakeHttpMessageHandler(Func<HttpRequestMessage, string?, (HttpStatusCode, string)> handler)
+            {
+                _handler = handler;
+            }
+
+            protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                // Enforce the same pre-routing gate as RookServer.cpp.
+                if (!request.Headers.Contains(RookMediaHttpClient.ClientHeaderName))
+                {
+                    return new HttpResponseMessage(HttpStatusCode.Forbidden)
+                    {
+                        Content = new StringContent("{\"success\":false,\"error\":\"client_header_required\"}", Encoding.UTF8, "application/json"),
+                    };
+                }
+
+                string? body = request.Content != null
+                    ? await request.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false)
+                    : null;
+                Requests.Add((request.Method, request.RequestUri!.AbsolutePath, body));
+                var (status, json) = _handler(request, body);
+                return new HttpResponseMessage(status)
+                {
+                    Content = new StringContent(json, Encoding.UTF8, "application/json"),
+                };
+            }
+        }
+
+        [Fact]
+        public async Task CaptureViewportDepthAndImportMask_EnforceClientHeaderAndParseEnvelopes()
+        {
+            var vpId = Guid.NewGuid();
+            var depthId = Guid.NewGuid();
+            var maskId = Guid.NewGuid();
+            var handler = new FakeHttpMessageHandler((req, _) =>
+            {
+                return req.RequestUri!.AbsolutePath switch
+                {
+                    "/vision/capture-viewport" => (HttpStatusCode.OK, JsonSerializer.Serialize(new
+                    {
+                        success = true,
+                        data = new
+                        {
+                            artifact_id = vpId.ToString("D"),
+                            kind = "captured_viewport",
+                            file_path = @"C:\data\vp\image.png",
+                            files = new[] { new { role = "image", path = "image.png" } },
+                            parent_ids = Array.Empty<string>(),
+                            metadata = new { width = 1024 },
+                        }
+                    })),
+                    "/vision/capture-depth" => (HttpStatusCode.OK, JsonSerializer.Serialize(new
+                    {
+                        success = true,
+                        data = new
+                        {
+                            artifact_id = depthId.ToString("D"),
+                            kind = "depth_map",
+                            file_path = @"C:\data\depth\image.png",
+                            files = new[] { new { role = "image", path = "image.png" } },
+                            parent_ids = Array.Empty<string>(),
+                            metadata = new { width = 1024, height = 768 },
+                        }
+                    })),
+                    "/vision/artifacts/import-image-bytes" => (HttpStatusCode.OK, JsonSerializer.Serialize(new
+                    {
+                        success = true,
+                        data = new
+                        {
+                            artifact_id = maskId.ToString("D"),
+                            kind = "mask",
+                            file_path = @"C:\data\mask\image.png",
+                            files = new[] { new { role = "image", path = "image.png" } },
+                            parent_ids = Array.Empty<string>(),
+                            metadata = new { source = "gh_geometric_mask" },
+                        }
+                    })),
+                    _ => (HttpStatusCode.NotFound, "{\"success\":false,\"data\":\"not found\"}"),
+                };
+            });
+
+            using var client = new RookMediaHttpClient(new Uri("http://127.0.0.1:50000/"), handler);
+            var vp = await client.CaptureViewportAsync(new ViewportCaptureRequestDto("Perspective", "Rendered", 1024, 768, DocumentSerialNumber: 7u));
+            Assert.Equal(vpId, vp.ArtifactId);
+            Assert.Equal("captured_viewport", vp.Kind);
+            Assert.Contains("\"documentSerialNumber\":7", handler.Requests[0].Body);
+
+            var depth = await client.CaptureDepthAsync(new DepthCaptureRequestDto("Perspective", 1024, 1024, 768, DocumentSerialNumber: 7u));
+            Assert.Equal(depthId, depth.ArtifactId);
+            Assert.Contains("\"view\":\"Perspective\"", handler.Requests[1].Body);
+            Assert.Contains("\"width\":1024", handler.Requests[1].Body);
+            Assert.Contains("\"height\":768", handler.Requests[1].Body);
+            Assert.Contains("\"documentSerialNumber\":7", handler.Requests[1].Body);
+
+            var mask = await client.ImportImageArtifactAsync(new byte[] { 0x89, 0x50, 0x4E, 0x47 }, kind: "mask");
+            Assert.Equal(maskId, mask.ArtifactId);
+        }
+
+        [Fact]
+        public async Task ImageConfiguredFalQuote_ParsesMaxEstimatedCostUsdAndSubmitsConfirmation()
+        {
+            var jobId = Guid.NewGuid();
+            var refId = Guid.NewGuid();
+            var handler = new FakeHttpMessageHandler((req, _) =>
+            {
+                return req.RequestUri!.AbsolutePath switch
+                {
+                    "/vision/image/estimate" => (HttpStatusCode.OK, JsonSerializer.Serialize(new
+                    {
+                        success = true,
+                        data = new
+                        {
+                            model = "fal-ai/flux-2",
+                            quote_fingerprint = "fp-123",
+                            max_estimated_cost_usd = 0.015m,
+                        }
+                    })),
+                    "/vision/image/jobs" => (HttpStatusCode.OK, JsonSerializer.Serialize(new
+                    {
+                        success = true,
+                        data = new { job_id = jobId.ToString("D"), state = "queued" }
+                    })),
+                    _ => (HttpStatusCode.BadRequest, "{\"success\":false,\"data\":\"unexpected\"}"),
+                };
+            });
+
+            using var client = new RookMediaHttpClient(new Uri("http://127.0.0.1:50000/"), handler);
+            var est = await client.EstimateImageAsync(new ImageEstimateRequestDto("fal-ai/flux-2", "timber facade"));
+            Assert.True(est.Supported);
+            Assert.Equal("fp-123", est.QuoteFingerprint);
+            Assert.Equal(0.015m, est.MaximumEstimatedCostUsd);
+
+            var sub = await client.StartImageJobAsync(new ImageJobStartRequestDto(
+                "fal-ai/flux-2",
+                "timber facade",
+                InputImage: new ArtifactRefDto(refId, "image"),
+                QuoteFingerprint: est.QuoteFingerprint,
+                MaxEstimatedCostUsd: est.MaximumEstimatedCostUsd));
+            Assert.Equal(jobId, sub.JobId);
+
+            Assert.Contains("\"quote_fingerprint\":\"fp-123\"", handler.Requests[1].Body);
+            Assert.Contains("\"max_estimated_cost_usd\":0.015", handler.Requests[1].Body);
+            Assert.Contains("\"media\":", handler.Requests[1].Body);
+
+            await client.StartImageJobAsync(new ImageJobStartRequestDto(
+                "nano-banana-pro",
+                "timber facade",
+                Seed: 42,
+                InputImage: new ArtifactRefDto(refId, "image")));
+            Assert.Contains("\"input_image\":", handler.Requests[2].Body);
+            Assert.DoesNotContain("\"seed\":", handler.Requests[2].Body);
+        }
+
+        [Fact]
+        public async Task ImageWithMask_IsRejectedBeforeSendingInvalidPayload()
+        {
+            var handler = new FakeHttpMessageHandler((_, _) => (HttpStatusCode.OK, "{}"));
+            using var client = new RookMediaHttpClient(new Uri("http://127.0.0.1:50000/"), handler);
+
+            var ex = await Assert.ThrowsAsync<RookMediaClientException>(() =>
+                client.StartImageJobAsync(new ImageJobStartRequestDto(
+                    "nano-banana-pro",
+                    "replace window",
+                    MaskImage: new ArtifactRefDto(Guid.NewGuid(), "image"))));
+
+            Assert.Equal("unsupported_mask_channel", ex.ErrorCode);
+            Assert.Empty(handler.Requests);
+        }
+
+        [Fact]
+        public async Task VideoArtifact_ResolvesPosterAndEndFrameRolesDistinctly()
+        {
+            var vidId = Guid.NewGuid();
+            var handler = new FakeHttpMessageHandler((_, _) =>
+                (HttpStatusCode.OK, JsonSerializer.Serialize(new
+                {
+                    success = true,
+                    data = new
+                    {
+                        artifact_id = vidId.ToString("D"),
+                        kind = "generated_video",
+                        file_path = @"C:\artifacts\shot1\video.mp4",
+                        files = new[]
+                        {
+                            new { role = "video", path = "video.mp4" },
+                            new { role = "poster", path = "poster.png" },
+                            new { role = "start_frame", path = "start_frame.png" },
+                            new { role = "end_frame", path = "end_frame.png" },
+                        },
+                        parent_ids = Array.Empty<string>(),
+                        metadata = new { model = "fal-ai/pixverse/v6" },
+                    }
+                })));
+
+            using var client = new RookMediaHttpClient(new Uri("http://127.0.0.1:50000/"), handler);
+            var env = await client.GetArtifactAsync(vidId);
+            var token = MediaToken.FromArtifactEnvelope(env, MediaKind.Video, "hash-1");
+
+            Assert.Equal(@"C:\artifacts\shot1\video.mp4", token.FilePath);
+            Assert.Equal(@"C:\artifacts\shot1\poster.png", token.PreviewImagePath);
+            Assert.Equal(@"C:\artifacts\shot1\end_frame.png", token.GetPathForRole("end_frame"));
+            Assert.NotEqual(token.GetPathForRole("poster"), token.GetPathForRole("end_frame"));
+        }
+
+        [Fact]
+        public async Task Flux2_MapsAspectRatioToOptionsImageSize_AndRejectsUnsupportedAspectRatio()
+        {
+            var handler = new FakeHttpMessageHandler((_, _) => (HttpStatusCode.OK, JsonSerializer.Serialize(new
+            {
+                success = true,
+                data = new { supported = true, quote_fingerprint = "fp-flux2", max_estimated_cost_usd = 0.02 }
+            })));
+            using var client = new RookMediaHttpClient(new Uri("http://127.0.0.1:50000/"), handler);
+
+            await client.EstimateImageAsync(new ImageEstimateRequestDto("fal-ai/flux-2", "pavilion", AspectRatio: "16:9", Resolution: "2K"));
+            Assert.Single(handler.Requests);
+            var body = handler.Requests[0].Body!;
+            Assert.Contains("\"image_size\":\"landscape_16_9\"", body);
+            Assert.DoesNotContain("\"aspect_ratio\":", body);
+            Assert.DoesNotContain("\"resolution\":", body);
+
+            var ex = await Assert.ThrowsAsync<RookMediaClientException>(() =>
+                client.EstimateImageAsync(new ImageEstimateRequestDto("fal-ai/flux-2", "pavilion", AspectRatio: "21:9")));
+            Assert.Equal("unsupported_aspect_ratio", ex.ErrorCode);
+        }
+
+        [Fact]
+        public void FromArtifactEnvelope_StrictPrimaryRole_AndPathStrippedSerializationPreserveRolePresence()
+        {
+            var env = new ArtifactEnvelopeDto(
+                ArtifactId: Guid.NewGuid(),
+                Kind: "generated_video",
+                FilePath: @"C:\artifacts\v1\video.mp4",
+                RolePaths: new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["video"] = @"C:\artifacts\v1\video.mp4",
+                    ["poster"] = @"C:\artifacts\v1\poster.png",
+                },
+                ParentIds: Array.Empty<Guid>(),
+                Metadata: new Dictionary<string, string?>());
+
+            var missingEndFrame = MediaToken.FromArtifactEnvelope(env, MediaKind.Video, "hash-v1", primaryRole: "end_frame");
+            Assert.Null(missingEndFrame.FilePath);
+            Assert.False(missingEndFrame.HasRole("end_frame"));
+            Assert.True(missingEndFrame.HasRole("poster"));
+
+            var stripped = missingEndFrame.WithStrippedLocalPaths();
+            Assert.True(stripped.HasRole("poster"));
+            Assert.Null(stripped.GetPathForRole("poster"));
+            Assert.Null(stripped.FilePath);
+            Assert.Null(stripped.PreviewImagePath);
+        }
+
+        [Fact]
+        public async Task VideoClient_IncludesSourceFramingFill_OnlyForVeo31I2vAndInterp()
+        {
+            var startId = Guid.NewGuid();
+            var jobId = Guid.NewGuid();
+            var handler = new FakeHttpMessageHandler((req, _) =>
+            {
+                if (req.RequestUri!.AbsolutePath == "/vision/video/estimate")
+                {
+                    return (HttpStatusCode.OK, JsonSerializer.Serialize(new
+                    {
+                        success = true,
+                        data = new
+                        {
+                            estimate_fingerprint = "v1:" + new string('a', 64),
+                            maximum_estimated_cost_usd = 0.60m,
+                            dollars_usd = 0.60m,
+                        }
+                    }));
+                }
+                return (HttpStatusCode.OK, JsonSerializer.Serialize(new
+                {
+                    success = true,
+                    data = new { job_id = jobId.ToString("D"), state = "queued" }
+                }));
+            });
+
+            using var client = new RookMediaHttpClient(new Uri("http://127.0.0.1:50000/"), handler);
+            var est = await client.EstimateVideoAsync(new VideoEstimateRequestDto(
+                "fal-ai/veo3.1/fast",
+                "i2v",
+                4,
+                "720p",
+                "16:9",
+                "dolly in",
+                StartFrame: new ArtifactRefDto(startId, "image")));
+            Assert.Equal(0.60m, est.MaximumEstimatedCostUsd);
+            Assert.Contains("\"source_framing\":\"fill\"", handler.Requests[0].Body);
+
+            await client.StartVideoJobAsync(new VideoJobStartRequestDto(
+                "fal-ai/veo3.1/fast",
+                "i2v",
+                4,
+                "720p",
+                "16:9",
+                "dolly in",
+                StartFrame: new ArtifactRefDto(startId, "image"),
+                EstimateFingerprint: est.EstimateFingerprint,
+                MaxEstimatedCostUsd: est.MaximumEstimatedCostUsd));
+            Assert.Contains("\"source_framing\":\"fill\"", handler.Requests[1].Body);
+            Assert.Contains("\"max_estimated_cost_usd\":0.60", handler.Requests[1].Body);
+
+            await client.EstimateVideoAsync(new VideoEstimateRequestDto(
+                "fal-ai/veo3.1/fast", "t2v", 4, "720p", "16:9", "prompt"));
+            Assert.DoesNotContain("\"source_framing\"", handler.Requests[2].Body);
+
+            await client.EstimateVideoAsync(new VideoEstimateRequestDto(
+                "bytedance/seedance-2.0/image-to-video",
+                "i2v",
+                4,
+                "720p",
+                "16:9",
+                "dolly in",
+                StartFrame: new ArtifactRefDto(startId, "image")));
+            Assert.DoesNotContain("\"source_framing\"", handler.Requests[3].Body);
+        }
+
+        [Fact]
+        public async Task Flux2_EditRequest_SendsPrimaryAndReferenceMediaWithImageSize()
+        {
+            var primaryId = Guid.NewGuid();
+            var refId = Guid.NewGuid();
+            var jobId = Guid.NewGuid();
+            var handler = new FakeHttpMessageHandler((req, _) =>
+            {
+                if (req.RequestUri!.AbsolutePath == "/vision/image/estimate")
+                {
+                    return (HttpStatusCode.OK, JsonSerializer.Serialize(new
+                    {
+                        success = true,
+                        data = new { supported = true, quote_fingerprint = "fp-flux2-edit", max_estimated_cost_usd = 0.024m }
+                    }));
+                }
+                return (HttpStatusCode.OK, JsonSerializer.Serialize(new
+                {
+                    success = true,
+                    data = new { job_id = jobId.ToString("D"), state = "queued" }
+                }));
+            });
+
+            using var client = new RookMediaHttpClient(new Uri("http://127.0.0.1:50000/"), handler);
+            var primary = new ArtifactRefDto(primaryId, "image");
+            var refs = new[] { new ArtifactRefDto(refId, "image") };
+
+            var est = await client.EstimateImageAsync(new ImageEstimateRequestDto(
+                "fal-ai/flux-2",
+                "re-render pavilion in twilight",
+                AspectRatio: "16:9",
+                InputImage: primary,
+                ReferenceImages: refs));
+            Assert.Equal("fp-flux2-edit", est.QuoteFingerprint);
+            var estBody = handler.Requests[0].Body!;
+            Assert.Contains("\"image_size\":\"landscape_16_9\"", estBody);
+            Assert.Contains("\"semantic_role\":\"primary_image\"", estBody);
+            Assert.Contains($"\"artifact_id\":\"{primaryId:D}\"", estBody);
+            Assert.Contains("\"semantic_role\":\"reference_image\"", estBody);
+            Assert.Contains($"\"artifact_id\":\"{refId:D}\"", estBody);
+
+            await client.StartImageJobAsync(new ImageJobStartRequestDto(
+                "fal-ai/flux-2",
+                "re-render pavilion in twilight",
+                AspectRatio: "16:9",
+                InputImage: primary,
+                ReferenceImages: refs,
+                QuoteFingerprint: est.QuoteFingerprint,
+                MaxEstimatedCostUsd: est.MaximumEstimatedCostUsd));
+            var jobBody = handler.Requests[1].Body!;
+            Assert.Contains("\"quote_fingerprint\":\"fp-flux2-edit\"", jobBody);
+            Assert.Contains("\"semantic_role\":\"primary_image\"", jobBody);
+            Assert.Contains("\"semantic_role\":\"reference_image\"", jobBody);
+        }
+
+        [Fact]
+        public async Task CameraCaptureAndImportFromPath_SerializeCameraAndRequireZBufferFlags()
+        {
+            var camId = Guid.NewGuid();
+            var depthId = Guid.NewGuid();
+            var impId = Guid.NewGuid();
+            var handler = new FakeHttpMessageHandler((req, _) =>
+            {
+                return req.RequestUri!.AbsolutePath switch
+                {
+                    "/vision/capture-viewport" => (HttpStatusCode.OK, JsonSerializer.Serialize(new
+                    {
+                        success = true,
+                        data = new
+                        {
+                            artifact_id = camId.ToString("D"),
+                            kind = "captured_viewport",
+                            file_path = @"C:\data\vp\cam.png",
+                            files = new[] { new { role = "image", path = "cam.png" } },
+                            parent_ids = Array.Empty<string>(),
+                            metadata = new { applied_camera_hash = "abc123", resolved_display_mode = "Arctic" },
+                        }
+                    })),
+                    "/vision/capture-depth" => (HttpStatusCode.OK, JsonSerializer.Serialize(new
+                    {
+                        success = true,
+                        data = new
+                        {
+                            artifact_id = depthId.ToString("D"),
+                            kind = "depth_map",
+                            file_path = @"C:\data\depth\cam_depth.png",
+                            files = new[] { new { role = "image", path = "cam_depth.png" } },
+                            parent_ids = Array.Empty<string>(),
+                            metadata = new { applied_camera_hash = "abc123", depth_source = "zbuffer_metric" },
+                        }
+                    })),
+                    "/vision/artifacts/import-image" => (HttpStatusCode.OK, JsonSerializer.Serialize(new
+                    {
+                        success = true,
+                        data = new
+                        {
+                            artifact_id = impId.ToString("D"),
+                            kind = "imported",
+                            file_path = @"C:\data\imported\ref.png",
+                            files = new[] { new { role = "image", path = "ref.png" } },
+                            parent_ids = Array.Empty<string>(),
+                            metadata = new { content_sha256 = "deadbeef" },
+                        }
+                    })),
+                    _ => (HttpStatusCode.NotFound, "{\"success\":false,\"data\":\"not found\"}"),
+                };
+            });
+
+            var camDto = new CameraSpecDto(
+                Projection: "perspective",
+                Location: new[] { 1.0, -10.0, 2.0 },
+                Direction: new[] { 0.0, 1.0, 0.0 },
+                Up: new[] { 0.0, 0.0, 1.0 },
+                Frustum: new[] { -0.24, 0.24, -0.24, 0.24, 1.0, 100.0 },
+                AxialTargetDistance: 10.0,
+                LensMm: 50.0);
+
+            using var client = new RookMediaHttpClient(new Uri("http://127.0.0.1:50000/"), handler);
+            var vp = await client.CaptureViewportAsync(new ViewportCaptureRequestDto(
+                DisplayMode: "Arctic",
+                Width: 1024,
+                Height: 768,
+                DocumentSerialNumber: 7u,
+                ViewId: "42",
+                Camera: camDto));
+            Assert.Equal("abc123", vp.Metadata["applied_camera_hash"]);
+            Assert.Equal("Arctic", vp.Metadata["resolved_display_mode"]);
+            Assert.Contains("\"view_id\":\"42\"", handler.Requests[0].Body);
+            Assert.Contains("\"camera\":{", handler.Requests[0].Body);
+            Assert.Contains("\"prefer_detached_draw\":true", handler.Requests[0].Body);
+
+            var depth = await client.CaptureDepthAsync(new DepthCaptureRequestDto(
+                Width: 1024,
+                Height: 768,
+                DocumentSerialNumber: 7u,
+                ViewId: "42",
+                Camera: camDto,
+                RequireZBuffer: true));
+            Assert.Equal("zbuffer_metric", depth.Metadata["depth_source"]);
+            Assert.Contains("\"require_zbuffer\":true", handler.Requests[1].Body);
+            Assert.Contains("\"view_id\":\"42\"", handler.Requests[1].Body);
+            Assert.Contains("\"camera\":{", handler.Requests[1].Body);
+
+            var imported = await client.ImportImageFromPathAsync(
+                @"C:\images\ref.png",
+                kind: "imported_image",
+                metadata: new Dictionary<string, object?> { ["source"] = "gh_load_image" },
+                expectedSha256: "abc");
+            Assert.Equal(impId, imported.ArtifactId);
+            Assert.Contains("\"file_path\":\"C:\\\\images\\\\ref.png\"", handler.Requests[2].Body);
+            Assert.Contains("\"expected_sha256\":\"abc\"", handler.Requests[2].Body);
+        }
+    }
+}

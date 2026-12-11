@@ -31,5 +31,9 @@ namespace Rook.Cad
         CadApiResponse WriteDwg(CadDiagnosticContext diagnostics, CadWriteDwgRequest request);
 
         CadApiResponse EditDwg(CadDiagnosticContext diagnostics, CadEditDwgRequest request);
+
+        CadApiResponse ImportToRhino(CadDiagnosticContext diagnostics, CadImportToRhinoRequest request);
+
+        CadApiResponse Diff(CadDiagnosticContext diagnostics, CadDiffRequest request);
     }
 }

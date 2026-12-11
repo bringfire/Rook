@@ -15,15 +15,63 @@
 [CmdletBinding()]
 param(
     [string]$RhpPath,
+    [ValidateSet('8.0', '9.0')]
+    [string]$RhinoRegVersion = '8.0',
+    [string]$RegistryRoot = 'HKCU:\Software\McNeel\Rhinoceros',
     [switch]$Unregister
 )
 
 $ErrorActionPreference = 'Stop'
 
+$NativeGuid    = 'a38e0e8f-e06e-40d2-a6bd-7edbc2cb1906'
 $CompanionGuid = 'b7e4a8c9-1f62-4c7e-9a2b-5d4e8f1c3a7b'
-$RegBase       = "HKCU:\Software\McNeel\Rhinoceros\8.0\Plug-Ins\$CompanionGuid"
+$RegBase       = "$RegistryRoot\$RhinoRegVersion\Plug-Ins\$CompanionGuid"
 $UnsupportedNet48CompanionMessage = 'net48 Rook companion builds are not supported; use net8.0 Rook.rhp. net7.0 is accepted as fallback.'
 $UnsupportedRuntimeMetadataMessage = 'Rook companion runtime metadata must identify a net8.0 or net7.0 build for registration.'
+
+$ScriptDir     = Split-Path -Parent $PSCommandPath
+$RepoRoot      = Split-Path -Parent $ScriptDir
+
+function Test-RookOwnedPluginPath {
+    param([string]$CandidatePath)
+    if ([string]::IsNullOrWhiteSpace($CandidatePath)) { return $true }
+    try {
+        $norm = [System.IO.Path]::GetFullPath($CandidatePath.Trim()).TrimEnd('\', '/').ToLowerInvariant()
+    } catch {
+        return $false
+    }
+    $repoNorm = [System.IO.Path]::GetFullPath($RepoRoot).TrimEnd('\', '/').ToLowerInvariant()
+    $appDataRaw = if (-not [string]::IsNullOrWhiteSpace($env:ROOK_DEPLOY_APPDATA_OVERRIDE)) {
+        $env:ROOK_DEPLOY_APPDATA_OVERRIDE
+    } else {
+        [Environment]::GetFolderPath('ApplicationData')
+    }
+    $appDataNorm = [System.IO.Path]::GetFullPath($appDataRaw).TrimEnd('\', '/').ToLowerInvariant()
+    if ($norm -match '([\\/]rooknative\.rhp|[\\/]rook\.rhp)$') {
+        foreach ($prefix in @(
+            "$appDataNorm\mcneel\rhinoceros\8.0\plug-ins\rooknative\",
+            "$appDataNorm\mcneel\rhinoceros\9.0\plug-ins\rooknative\",
+            "$appDataNorm\mcneel\rhinoceros\packages\9.0\rook\",
+            "$repoNorm\src\rooknative\bin\",
+            "$repoNorm\src\rook\bin\"
+        )) {
+            if ($norm.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
+        }
+    }
+    return $false
+}
+
+function Assert-NoForeignRookRegistration {
+    foreach ($guid in @($NativeGuid, $CompanionGuid)) {
+        $plugInSubKey = "$RegistryRoot\$RhinoRegVersion\Plug-Ins\$guid\PlugIn"
+        $prop = Get-ItemProperty -Path $plugInSubKey -Name 'FileName' -ErrorAction SilentlyContinue
+        if ($prop -and -not [string]::IsNullOrWhiteSpace([string]$prop.FileName)) {
+            if (-not (Test-RookOwnedPluginPath -CandidatePath ([string]$prop.FileName))) {
+                throw "Refusing registration change for Rhino $RhinoRegVersion GUID ${guid}: FileName '$($prop.FileName)' belongs to a foreign/rook2 installation."
+            }
+        }
+    }
+}
 
 function Test-PathHasExactSegment {
     param(
@@ -83,6 +131,7 @@ function Assert-SupportedCompanionRhpPath {
 # ---- Unregister -----------------------------------------------------------
 
 if ($Unregister) {
+    Assert-NoForeignRookRegistration
     if (Test-Path $RegBase) {
         Remove-Item -Path $RegBase -Recurse -Force
         Write-Host "Removed registration at $RegBase"
@@ -91,6 +140,8 @@ if ($Unregister) {
     }
     exit 0
 }
+
+Assert-NoForeignRookRegistration
 
 # ---- Resolve RHP path -----------------------------------------------------
 
@@ -102,17 +153,22 @@ if (-not $RhpPath) {
     # Priority 1: Sibling runtime payload beside deployed RookNative.rhp.
     # The release installer keeps RookNative at the root and managed payloads
     # under runtime subdirectories.
-    $NativeGuid    = 'a38e0e8f-e06e-40d2-a6bd-7edbc2cb1906'
-    $NativeRegPath = "HKCU:\Software\McNeel\Rhinoceros\8.0\Plug-Ins\$NativeGuid\PlugIn"
+    $NativeRegPath = "$RegistryRoot\$RhinoRegVersion\Plug-Ins\$NativeGuid\PlugIn"
     $NativeReg     = Get-ItemProperty -Path $NativeRegPath -Name 'FileName' -ErrorAction SilentlyContinue
 
     if ($NativeReg -and $NativeReg.FileName) {
         $NativeDir = Split-Path -Parent $NativeReg.FileName
-        $ColocatedCandidates = @(
-            (Join-Path $NativeDir 'net8.0\Rook.rhp'),
-            (Join-Path $NativeDir 'net7.0\Rook.rhp'),
-            (Join-Path $NativeDir 'Rook.rhp')
-        )
+        if ($RhinoRegVersion -eq '9.0') {
+            $ColocatedCandidates = @(
+                (Join-Path $NativeDir 'net8.0\Rook.rhp')
+            )
+        } else {
+            $ColocatedCandidates = @(
+                (Join-Path $NativeDir 'net8.0\Rook.rhp'),
+                (Join-Path $NativeDir 'net7.0\Rook.rhp'),
+                (Join-Path $NativeDir 'Rook.rhp')
+            )
+        }
 
         foreach ($Colocated in $ColocatedCandidates) {
             if (Test-Path $Colocated) {
@@ -125,12 +181,19 @@ if (-not $RhpPath) {
 
     # Priority 2: Repo build outputs (development workflow).
     if (-not $RhpPath) {
-        $Candidates = @(
-            (Join-Path $RepoRoot 'src\Rook\bin\Debug\net8.0\Rook.rhp'),
-            (Join-Path $RepoRoot 'src\Rook\bin\Release\net8.0\Rook.rhp'),
-            (Join-Path $RepoRoot 'src\Rook\bin\Debug\net7.0\Rook.rhp'),
-            (Join-Path $RepoRoot 'src\Rook\bin\Release\net7.0\Rook.rhp')
-        )
+        if ($RhinoRegVersion -eq '9.0') {
+            $Candidates = @(
+                (Join-Path $RepoRoot 'src\Rook\bin\Debug\net8.0\Rook.rhp'),
+                (Join-Path $RepoRoot 'src\Rook\bin\Release\net8.0\Rook.rhp')
+            )
+        } else {
+            $Candidates = @(
+                (Join-Path $RepoRoot 'src\Rook\bin\Debug\net8.0\Rook.rhp'),
+                (Join-Path $RepoRoot 'src\Rook\bin\Release\net8.0\Rook.rhp'),
+                (Join-Path $RepoRoot 'src\Rook\bin\Debug\net7.0\Rook.rhp'),
+                (Join-Path $RepoRoot 'src\Rook\bin\Release\net7.0\Rook.rhp')
+            )
+        }
 
         foreach ($c in $Candidates) {
             if (Test-Path $c) {
@@ -186,12 +249,13 @@ Set-ItemProperty -Path $RegBase -Name 'EMail'        -Value ''             -Type
 Set-ItemProperty -Path $RegBase -Name 'WebSite'      -Value 'https://github.com/bringfire/rook-release'          -Type String
 Set-ItemProperty -Path $RegBase -Name 'UpdateURL'    -Value 'https://github.com/bringfire/rook-release/releases' -Type String
 Set-ItemProperty -Path $RegBase -Name 'Fax'          -Value ''             -Type String
-Set-ItemProperty -Path $RegBase -Name 'RegPath'      -Value "\\HKEY_CURRENT_USER\Software\McNeel\Rhinoceros\8.0\Plug-Ins\$CompanionGuid" -Type String
+Set-ItemProperty -Path $RegBase -Name 'RegPath'      -Value "\\HKEY_CURRENT_USER\Software\McNeel\Rhinoceros\$RhinoRegVersion\Plug-Ins\$CompanionGuid" -Type String
 
 # DWORD values
 Set-ItemProperty -Path $RegBase -Name 'Type'             -Value 0x10 -Type DWord  # utility plugin
 Set-ItemProperty -Path $RegBase -Name 'IsDotNETPlugIn'   -Value 1    -Type DWord
 Set-ItemProperty -Path $RegBase -Name 'LoadMode'         -Value 2    -Type DWord  # when needed
+Set-ItemProperty -Path $RegBase -Name 'LoadProtection'   -Value 1    -Type DWord
 Set-ItemProperty -Path $RegBase -Name 'AddToHelpMenu'    -Value 0    -Type DWord
 Set-ItemProperty -Path $RegBase -Name 'DirectoryInstall' -Value 0    -Type DWord
 
@@ -227,6 +291,7 @@ if (-not $verifyFile -or $verifyFile.FileName -ne $RhpPath) {
 $verifyRoot = Get-ItemProperty -Path $RegBase -ErrorAction SilentlyContinue
 if ($verifyRoot) {
     if ($verifyRoot.IsDotNETPlugIn -ne 1) { $Errors += "IsDotNETPlugIn: expected 1, got $($verifyRoot.IsDotNETPlugIn)" }
+    if ($verifyRoot.LoadProtection -ne 1) { $Errors += "LoadProtection: expected 1, got $($verifyRoot.LoadProtection)" }
     if ($verifyRoot.Name -ne 'Rook')      { $Errors += "Name: expected 'Rook', got '$($verifyRoot.Name)'" }
     if ($verifyRoot.Type -ne 0x10)        { $Errors += "Type: expected 16, got $($verifyRoot.Type)" }
 } else {
@@ -251,3 +316,4 @@ Write-Host '  IsDotNETPlugIn: 1'
 Write-Host '  Type:           0x10 (utility)'
 Write-Host ''
 Write-Host 'Start Rhino now -- RookNative will auto-load the companion.'
+exit 0

@@ -1074,6 +1074,8 @@ bool IsGh2BridgeRegistered()
 
 static_assert(kGhBridgeAbiVersion == 19, "Keep kRookGhBridgeAbiMarker synchronized with kGhBridgeAbiVersion");
 extern "C" __declspec(dllexport) const char kRookGhBridgeAbiMarker[] = "ROOK_GH_BRIDGE_ABI=19;";
+static_assert(kGh2BridgeAbiVersion == 1, "Keep kRookGh2BridgeAbiMarker synchronized with kGh2BridgeAbiVersion");
+extern "C" __declspec(dllexport) const char kRookGh2BridgeAbiMarker[] = "ROOK_GH2_BRIDGE_ABI=1;";
 
 void ClearGrasshopperBridgeRegistration()
 {
@@ -2093,6 +2095,20 @@ void HandleCadEditDwg(const httplib::Request& req, httplib::Response& res)
     nlohmann::json body;
     if (ParseCadPostBody(req, res, "edit_dwg", body))
         ForwardCadDispatch(req, res, "POST /cad/edit-dwg", "edit_dwg", body);
+}
+
+void HandleCadImportToRhino(const httplib::Request& req, httplib::Response& res)
+{
+    nlohmann::json body;
+    if (ParseCadPostBody(req, res, "import_to_rhino", body))
+        ForwardCadDispatch(req, res, "POST /cad/import-to-rhino", "import_to_rhino", body);
+}
+
+void HandleCadDiff(const httplib::Request& req, httplib::Response& res)
+{
+    nlohmann::json body;
+    if (ParseCadPostBody(req, res, "diff", body))
+        ForwardCadDispatch(req, res, "POST /cad/diff", "diff", body);
 }
 
 void HandleManagedUvPlanar(const httplib::Request& req, httplib::Response& res)

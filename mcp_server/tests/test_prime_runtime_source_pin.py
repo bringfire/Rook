@@ -58,3 +58,12 @@ def test_pin_points_at_tracked_scripts() -> None:
     text = FETCH_PATH.read_text(encoding="utf-8")
     assert "rook-prime-runtime-source.json" in text
     assert "prime_runtime_artifact verify" in text
+
+
+def test_v2_code_pins_and_scripts_are_well_formed() -> None:
+    assert COMMIT.fullmatch(artifact.UPSTREAM_COMMIT_V2)
+    assert COMMIT.fullmatch(artifact.PRIME_COMMIT_V2)
+    assert artifact.KERNEL_PYTHON_VERSION == "3.11.9"
+    assert (REPO_ROOT / "scripts/build-prime-acp-runtime.ps1").is_file()
+    fetch_text = FETCH_PATH.read_text(encoding="utf-8")
+    assert "$LocalArchive" in fetch_text

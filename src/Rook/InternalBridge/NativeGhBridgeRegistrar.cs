@@ -90,6 +90,7 @@ namespace Rook.InternalBridge
             {
                 // Image (PR-5a/5b)
                 "capture_depth",
+                "capture_viewport",
                 "generate",
                 "enhance_prompt",
                 "list_artifacts",
@@ -98,6 +99,7 @@ namespace Rook.InternalBridge
                 "delete_artifact",
                 "consume_approved",
                 "import_image",
+                "import_image_artifact",
                 // Image model discovery and shared asynchronous jobs.
                 "list_image_models",
                 ImageJobOpHandler.OpEstimate,
@@ -1958,6 +1960,7 @@ namespace Rook.InternalBridge
             switch (op)
             {
                 case "capture_depth":
+                case "capture_viewport":
                 case "get_presentation_diagnostics":
                 case "repair_presentation":
                     // UI-thread path — capture_depth needs DocumentContext
@@ -2002,6 +2005,7 @@ namespace Rook.InternalBridge
                 case "delete_artifact":
                 case "consume_approved":
                 case "import_image":
+                case "import_image_artifact":
                     // Off-UI sync path — disk-only artifact-store ops.
                     // Runs on the threadpool so a large store scan or
                     // recursive delete doesn't starve the Rhino UI thread.
@@ -3098,14 +3102,39 @@ namespace Rook.InternalBridge
         private static uint? ParseDocumentSerialNumber(string? requestJson)
         {
             var args = ParseRequestArgs(requestJson);
-            if (args != null &&
-                args.TryGetValue("documentSerialNumber", out var serialElement) &&
-                serialElement.ValueKind == JsonValueKind.Number)
+            if (args == null)
             {
-                return serialElement.GetUInt32();
+                return null;
             }
 
-            return null;
+            uint? camelSn = TryReadOptionalPositiveSerial(args, "documentSerialNumber");
+            uint? snakeSn = TryReadOptionalPositiveSerial(args, "document_serial_number");
+
+            if (camelSn.HasValue && snakeSn.HasValue && camelSn.Value != snakeSn.Value)
+            {
+                throw new ArgumentException("Conflicting documentSerialNumber and document_serial_number.");
+            }
+
+            return camelSn ?? snakeSn;
+        }
+
+        private static uint? TryReadOptionalPositiveSerial(
+            Dictionary<string, JsonElement> args,
+            string key)
+        {
+            if (!args.TryGetValue(key, out var element) || element.ValueKind == JsonValueKind.Null)
+            {
+                return null;
+            }
+
+            if (element.ValueKind == JsonValueKind.Number
+                && element.TryGetUInt32(out var serial)
+                && serial > 0)
+            {
+                return serial;
+            }
+
+            throw new ArgumentException($"Invalid {key}: expected a positive 32-bit unsigned integer.");
         }
 
         private static Dictionary<string, JsonElement>? ParseRequestArgs(string? requestJson)

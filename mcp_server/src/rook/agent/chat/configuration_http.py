@@ -28,11 +28,8 @@ class ConfigurationHttp:
         self.stopping = False
 
     def available(self) -> bool:
-        if not prime_runtime.SUPPORTED_CONFIGURATION_COMMITS:
-            return False
         try:
-            build_configuration_argv(self.catalog.latest())
-            return True
+            return prime_runtime.supports_configuration(self.catalog.latest())
         except (RuntimeUnavailable, PrimeLaunchError):
             return False
 

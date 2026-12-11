@@ -332,14 +332,17 @@ def _project_event(source_ordinal: int, update: ProjectedEvent | Any) -> Project
         kind = "agent_thought_chunk"
     else:
         kind = str(getattr(update, "session_update", "unknown"))
-    payload = None if text is not None else update.model_dump(by_alias=True, exclude_none=True)
-    if payload is not None:
-        metadata = payload.get("_meta")
-        prime_meta = metadata.get("ai.primeintellect.prime-agent") if isinstance(metadata, dict) else None
-        if isinstance(prime_meta, dict):
-            # Settings reach presentation only through the client's validated summary.
-            # model_dump owns this copy; leave the SDK update and other metadata intact.
-            prime_meta.pop("effectiveSettings", None)
+    if kind == "config_option_update":
+        payload = {"sessionUpdate": "config_option_update"}
+    else:
+        payload = None if text is not None else update.model_dump(by_alias=True, exclude_none=True)
+        if payload is not None:
+            metadata = payload.get("_meta")
+            prime_meta = metadata.get("ai.primeintellect.prime-agent") if isinstance(metadata, dict) else None
+            if isinstance(prime_meta, dict):
+                # Settings reach presentation only through the client's validated summary.
+                # model_dump owns this copy; leave the SDK update and other metadata intact.
+                prime_meta.pop("effectiveSettings", None)
     return ProjectedEvent(source_ordinal, kind, message_id, text, payload)
 
 

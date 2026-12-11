@@ -1,0 +1,30 @@
+{
+  "schemaVersion": "rook.gh2.knowledge_note/1",
+  "noteId": "gh2_struggle_stale_expected_epoch_conflicts",
+  "noteType": "struggle",
+  "title": "Handling stale_epoch optimistic concurrency rejections safely",
+  "tags": [
+    "epoch",
+    "stale_epoch",
+    "gh2_snapshot",
+    "gh2_edit",
+    "gh2_undo"
+  ],
+  "gh1Pitfall": "Assuming a cached revision integer stays valid after user canvas clicks, undo, or reference updates.",
+  "tiers": {
+    "quick": "Every GH2 mutation changes document epoch; refresh with gh2_snapshot before retrying a rejected mutation rather than blindly decrementing or incrementing expected_epoch.",
+    "context": "gh2_edit, gh2_undo, gh2_create_script, gh2_update_script, gh2_reference, and gh2_cluster check expected_epoch and doc_identity atomically before mutating. If another tool or canvas interaction bumped the epoch, call gh2_snapshot to re-verify live state and adopt the returned epoch.",
+    "errors": [
+      "stale_epoch: expected_epoch does not match current GH2 Document epoch"
+    ],
+    "raw": {
+      "tools": [
+        "gh2_snapshot",
+        "gh2_edit",
+        "gh2_undo"
+      ]
+    }
+  },
+  "updatedAtUtc": "2026-12-10T06:30:00Z",
+  "contentSha256": "72ba225c294dc251eb0d44b73b2e761c12e2267bc228319c64a5344e2983a531"
+}

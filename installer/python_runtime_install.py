@@ -11,6 +11,7 @@ import hashlib
 import io
 import re
 import shutil
+import uuid
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,6 +22,8 @@ BOOTSTRAP_TOOL_REQUIREMENTS = ("pip==26.2.2", "setuptools==84.1.0")
 # The installer's own tools: extracted from their hash-locked wheels at install
 # time and never installed into either venv (#595).
 INSTALLER_TOOL_REQUIREMENTS = ("uv==0.13.4",)
+PRIME_KERNEL_MANIFEST_FILENAME = "prime-kernel-manifest.json"
+_KERNEL_ID_PATTERN = re.compile(r"[A-F0-9]{64}\Z")
 
 
 @dataclass(frozen=True)
@@ -38,6 +41,9 @@ class RuntimeLayout:
     chirp_lock: Path
     runtime_manifest: Path
     install_state: Path
+    prime_kernel_lock: Path | None = None
+    prime_kernel_wheelhouse: Path | None = None
+    prime_kernel_venvs_root: Path | None = None
 
     @classmethod
     def from_rook_root(cls, rook_root: Path, python_version: str) -> "RuntimeLayout":
@@ -60,7 +66,15 @@ class RuntimeLayout:
             chirp_lock=app_dir / "requirements-chirp-lock.txt",
             runtime_manifest=app_dir / "python-runtime-manifest.json",
             install_state=data_dir / "install-state.json",
+            prime_kernel_lock=app_dir / "requirements-prime-kernel-lock.txt",
+            prime_kernel_wheelhouse=app_dir / "kernel-wheelhouse",
+            prime_kernel_venvs_root=app_dir / "prime" / "kernel-venvs",
         )
+
+    def prime_kernel_venv(self, kernel_env_id: str) -> Path:
+        """Return the isolated CPython 3.11.9 kernel venv directory for a pinned kernelEnvId."""
+        root = self.prime_kernel_venvs_root or (self.app_dir / "prime" / "kernel-venvs")
+        return root / kernel_env_id
 
     def uv_cache_dir(self, runtime_name: str) -> Path:
         """Per-venv uv cache under the runtime root.
@@ -422,3 +436,47 @@ def build_chat_service_manifest(
         if release_mode
         else {},
     }
+
+
+def write_prime_kernel_manifest(
+    kernel_venv_root: Path,
+    *,
+    kernel_env_id: str,
+    kernel_lock_sha256: str,
+    kernel_python_version: str,
+) -> Path:
+    """Write canonical prime-kernel-manifest.json atomically into a provisioned kernel venv."""
+    if not _KERNEL_ID_PATTERN.fullmatch(kernel_env_id):
+        raise ValueError(f"invalid kernelEnvId: {kernel_env_id!r}")
+    if not _KERNEL_ID_PATTERN.fullmatch(kernel_lock_sha256):
+        raise ValueError(f"invalid kernelLockSha256: {kernel_lock_sha256!r}")
+    if kernel_venv_root.is_symlink() or not kernel_venv_root.is_dir():
+        raise ValueError(f"kernel venv root must be a real directory: {kernel_venv_root}")
+    pointer = kernel_venv_root / PRIME_KERNEL_MANIFEST_FILENAME
+    if pointer.is_symlink():
+        raise ValueError(f"kernel manifest destination cannot be a symlink: {pointer}")
+    data = (
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "kernelEnvId": kernel_env_id,
+                "kernelLockSha256": kernel_lock_sha256,
+                "kernelPythonVersion": kernel_python_version,
+            },
+            ensure_ascii=False,
+            allow_nan=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        + "\n"
+    ).encode("utf-8", "strict")
+    temporary = kernel_venv_root / f".{PRIME_KERNEL_MANIFEST_FILENAME}-{uuid.uuid4().hex}.tmp"
+    try:
+        with temporary.open("xb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, pointer)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return pointer

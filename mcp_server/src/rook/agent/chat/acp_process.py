@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from acp import PROTOCOL_VERSION
+from acp import PROTOCOL_VERSION, connect_to_agent
 from acp.schema import (
     ClientCapabilities,
     Implementation,
@@ -18,17 +19,80 @@ from acp.schema import (
 )
 from acp.stdio import spawn_agent_process
 
-from .acp_client import RookChatAcpClient
+from .acp_client import PRIME_META_NAMESPACE, RookChatAcpClient
 from .acp_presentation import BoundedPromptProjection, PromptGeneration
 from .acp_storage import OpenClaim
 from .prime_runtime import validate_windows_launch_argv
+from .win32_job_launcher import spawn_job_scoped_process_async, wait_process_pid_gone
 
 
 STDERR_READ_CHUNK_BYTES = 8 * 1024
 STDERR_TAIL_BYTES = 64 * 1024
 ACP_CONTROL_TIMEOUT_SECONDS = 10.0
+ACP_V2_CLOSE_TIMEOUT_SECONDS = 35.0
+ACP_BRIDGE_EOF_GRACE_SECONDS = 5.0
 ACP_CANCEL_SEND_TIMEOUT_SECONDS = 2.0
 ACP_RETIRE_TIMEOUT_SECONDS = 10.0
+
+
+@contextlib.asynccontextmanager
+async def spawn_job_scoped_acp_process(
+    client: Any,
+    *argv: str,
+    env: Mapping[str, str] | None = None,
+    cwd: str | Path | None = None,
+    transport_kwargs: Mapping[str, Any] | None = None,
+    use_unstable_protocol: bool = False,
+):
+    """Spawn a Windows ACP bridge atomically inside a Job Object with scoped handle inheritance."""
+    del transport_kwargs
+    loop = asyncio.get_running_loop()
+    process = await spawn_job_scoped_process_async(
+        argv,
+        cwd=cwd or Path.cwd(),
+        env=env or {},
+        capture_stdio=True,
+        loop=loop,
+    )
+    conn = None
+    yielded = False
+    try:
+        assert process.stdin is not None and process.stdout is not None
+        conn = connect_to_agent(
+            client,
+            process.stdin,
+            process.stdout,
+            use_unstable_protocol=use_unstable_protocol,
+        )
+        yielded = True
+        yield conn, process
+    finally:
+        try:
+            if conn is not None:
+                with contextlib.suppress(Exception):
+                    await conn.close()
+            if process.stdin is not None:
+                with contextlib.suppress(Exception):
+                    process.stdin.write_eof()
+                with contextlib.suppress(Exception):
+                    process.stdin.close()
+            try:
+                await asyncio.wait_for(process.wait(), timeout=ACP_BRIDGE_EOF_GRACE_SECONDS)
+            except TimeoutError:
+                if process.stdin is not None:
+                    with contextlib.suppress(Exception):
+                        process.stdin.transport.abort()
+                process.terminate()
+                try:
+                    await asyncio.wait_for(process.wait(), timeout=2.0)
+                except TimeoutError:
+                    process.kill()
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(process.wait(), timeout=2.0)
+        finally:
+            if not yielded:
+                with contextlib.suppress(Exception):
+                    process.close()
 
 
 class AcpCapabilityError(RuntimeError):
@@ -44,6 +108,8 @@ class PrimeLaunch:
     argv: tuple[str, ...]
     environment: Mapping[str, str]
     cwd: Path
+    schema_version: int = 1
+    daemon_generation_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -58,6 +124,9 @@ class RetirementResult:
     stderr_total_bytes: int
     stderr_truncated: bool
     stderr_failure_code: str | None
+    worker_exit_confirmed: bool = True
+    worker_pid: int | None = None
+    worker_process_state: str | None = None
 
 
 class OwnedAcpProcess:
@@ -81,6 +150,11 @@ class OwnedAcpProcess:
         self.session_id: str | None = None
         self.image_supported = False
         self.child_exit_observed = False
+        self.worker_exit_confirmed = False
+        self._owned_worker_exit_gone = False
+        self._owned_worker_pid: int | None = None
+        self._owned_worker_start_id: str | None = None
+        self._owned_worker_process_state: str | None = None
         self._retirement_task: asyncio.Task[RetirementResult] | None = None
         self._retirement_result: RetirementResult | None = None
         self._active_cancel: asyncio.Event | None = None
@@ -99,11 +173,14 @@ class OwnedAcpProcess:
         claim: OpenClaim,
         *,
         launch_generation: int,
-        spawn_context_factory: Callable[..., Any] = spawn_agent_process,
+        spawn_context_factory: Callable[..., Any] | None = None,
     ) -> "OwnedAcpProcess":
         validate_windows_launch_argv(launch.argv)
+        factory = spawn_context_factory or (
+            spawn_job_scoped_acp_process if os.name == "nt" else spawn_agent_process
+        )
         client = RookChatAcpClient()
-        context = spawn_context_factory(
+        context = factory(
             client,
             *launch.argv,
             env=launch.environment,
@@ -190,7 +267,11 @@ class OwnedAcpProcess:
             timeout=ACP_CONTROL_TIMEOUT_SECONDS,
         )
         self.session_id = response.session_id
-        self.client.complete_session(self.session_id, response.field_meta)
+        self.client.complete_session(
+            self.session_id,
+            getattr(response, "field_meta", None),
+            config_options=getattr(response, "config_options", None),
+        )
         return self.session_id
 
     async def prompt(
@@ -219,8 +300,9 @@ class OwnedAcpProcess:
             if prompt_task not in done:
                 await self._send_cancel_once()
             response = await prompt_task
-            if response.field_meta:
-                self.client.observe_prime_meta(response.field_meta)
+            prompt_meta = getattr(response, "field_meta", None)
+            if prompt_meta:
+                self.client.observe_prime_meta(prompt_meta)
             return response
         finally:
             permission_cancel.cancel()
@@ -259,9 +341,45 @@ class OwnedAcpProcess:
     async def close_session(self) -> None:
         if self.session_id is None:
             return
-        await asyncio.wait_for(
+        timeout = (
+            ACP_V2_CLOSE_TIMEOUT_SECONDS
+            if self.launch.schema_version == 2
+            else ACP_CONTROL_TIMEOUT_SECONDS
+        )
+        response = await asyncio.wait_for(
             self.connection.close_session(self.session_id),
-            timeout=ACP_CONTROL_TIMEOUT_SECONDS,
+            timeout=timeout,
+        )
+        if self.launch.schema_version == 2:
+            self._record_owned_worker_exit(getattr(response, "field_meta", None))
+
+    def _record_owned_worker_exit(self, metadata: Any) -> None:
+        self._owned_worker_exit_gone = False
+        self._owned_worker_pid = None
+        self._owned_worker_start_id = None
+        self._owned_worker_process_state = None
+        if not isinstance(metadata, Mapping):
+            return
+        ns = metadata.get(PRIME_META_NAMESPACE)
+        if not isinstance(ns, Mapping):
+            return
+        exit_info = ns.get("ownedWorkerExit")
+        if not isinstance(exit_info, Mapping):
+            return
+        process_state = exit_info.get("processState")
+        worker_pid = exit_info.get("workerPid")
+        worker_start_id = exit_info.get("workerProcessStartId")
+        self._owned_worker_process_state = (
+            process_state if isinstance(process_state, str) else None
+        )
+        self._owned_worker_pid = (
+            worker_pid if type(worker_pid) is int and worker_pid > 0 else None
+        )
+        self._owned_worker_start_id = (
+            worker_start_id if isinstance(worker_start_id, str) and worker_start_id else None
+        )
+        self._owned_worker_exit_gone = (
+            process_state == "gone" and self._owned_worker_pid is not None
         )
 
     async def retire(
@@ -354,16 +472,53 @@ class OwnedAcpProcess:
         if self._stderr_failure_code is not None:
             clean = False
         self._stderr_tail.clear()
-        if release_claim and exit_observed:
+        if hasattr(self.process, "close"):
+            with contextlib.suppress(Exception):
+                self.process.close()
+
+        worker_exit_confirmed = exit_observed
+        bridge_clean_exit = exit_observed and self.process.returncode == 0
+        if self.launch.schema_version == 2:
+            if send_close and self._owned_worker_exit_gone and bridge_clean_exit:
+                if os.name == "nt" and self._owned_worker_pid is not None:
+                    state = await asyncio.to_thread(
+                        wait_process_pid_gone,
+                        self._owned_worker_pid,
+                        1.0,
+                        self._owned_worker_start_id,
+                    )
+                    worker_exit_confirmed = state == "gone"
+                    if not worker_exit_confirmed:
+                        self._owned_worker_process_state = state
+                        clean = False
+                else:
+                    worker_exit_confirmed = True
+            else:
+                worker_exit_confirmed = False
+                clean = False
+
+        self.worker_exit_confirmed = worker_exit_confirmed
+        if release_claim and exit_observed and worker_exit_confirmed:
             self.claim.release_after_observed_exit()
-        self._retirement_result = self._result(clean=clean)
+        self._retirement_result = self._result(
+            clean=clean,
+            worker_exit_confirmed=worker_exit_confirmed,
+        )
         return self._retirement_result
 
-    def _result(self, *, clean: bool) -> RetirementResult:
+    def _result(
+        self,
+        *,
+        clean: bool,
+        worker_exit_confirmed: bool = True,
+    ) -> RetirementResult:
         return RetirementResult(
             clean=clean,
             child_exit_observed=self.child_exit_observed,
             stderr_total_bytes=self._stderr_total_bytes,
             stderr_truncated=self._stderr_total_bytes > STDERR_TAIL_BYTES,
             stderr_failure_code=self._stderr_failure_code,
+            worker_exit_confirmed=worker_exit_confirmed,
+            worker_pid=self._owned_worker_pid,
+            worker_process_state=self._owned_worker_process_state,
         )

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import dataclass
 from typing import Any, Mapping
 
@@ -58,6 +59,41 @@ def _effective_record(metadata: Any):
     return parse_effective_settings(envelope["effectiveSettings"]), sequence
 
 
+def parse_config_options(config_options: Any) -> dict[str, str | None] | None:
+    """Project an ACP configOptions snapshot into Rook's 3-field settings summary."""
+    if config_options is None:
+        return None
+    summary: dict[str, str | None] = {"provider": None, "model": None, "reasoning": None}
+    if not isinstance(config_options, (list, tuple)):
+        return summary
+    for item in config_options:
+        opt = getattr(item, "root", item)
+        if isinstance(opt, Mapping):
+            opt_id = opt.get("id")
+            category = opt.get("category")
+            current = opt.get("current_value", opt.get("currentValue"))
+        else:
+            opt_id = getattr(opt, "id", None)
+            category = getattr(opt, "category", None)
+            current = getattr(opt, "current_value", None)
+        if category == "model" or opt_id == "model":
+            if type(current) is str:
+                try:
+                    decoded = json.loads(current)
+                except ValueError:
+                    decoded = None
+                if (
+                    isinstance(decoded, list)
+                    and len(decoded) == 2
+                    and all(type(part) is str and bool(part.strip()) for part in decoded)
+                ):
+                    summary["provider"], summary["model"] = decoded[0], decoded[1]
+        elif category == "thought_level" or opt_id == "thought_level":
+            if type(current) is str and current.strip():
+                summary["reasoning"] = current
+    return parse_effective_settings(summary)
+
+
 @dataclass
 class _ActivePrompt:
     generation: PromptGeneration
@@ -102,7 +138,13 @@ class RookChatAcpClient:
         self.reset_for_session(launch_generation=launch_generation, acp_session_id=None)
         self._settings_pending = True
 
-    def complete_session(self, session_id: str, metadata: Any) -> None:
+    def complete_session(
+        self,
+        session_id: str,
+        metadata: Any,
+        *,
+        config_options: Any = None,
+    ) -> None:
         if self._settings_retired:
             return
         # SDK notification tasks may run before the response await resumes. Replay only
@@ -110,6 +152,8 @@ class RookChatAcpClient:
         pending, overflow = self._pending_settings[:], self._pending_settings_overflow
         self.reset_for_session(launch_generation=self._launch_generation, acp_session_id=session_id)
         record = _effective_record(metadata)
+        if record is None and config_options is not None:
+            record = (parse_config_options(config_options), None)
         if record is not None:
             self._apply_settings(record)
         for candidate, record in pending:
@@ -160,6 +204,15 @@ class RookChatAcpClient:
     async def session_update(self, session_id: str, update: Any, **kwargs: Any) -> None:
         metadata = getattr(update, "field_meta", None) or kwargs
         record = _effective_record(metadata)
+        if record is None:
+            opt_list = getattr(update, "config_options", None)
+            if opt_list is None and isinstance(update, Mapping):
+                opt_list = update.get("configOptions", update.get("config_options"))
+            update_kind = getattr(update, "session_update", None)
+            if opt_list is not None and update_kind in (None, "config_option_update"):
+                parsed = parse_config_options(opt_list)
+                if parsed is not None:
+                    record = (parsed, None)
         if self._settings_pending and not self._settings_retired and record is not None:
             if len(self._pending_settings) < 32 and type(session_id) is str and len(session_id) <= 256:
                 self._pending_settings.append((session_id, record))
@@ -215,12 +268,25 @@ class RookChatAcpClient:
         return RequestPermissionResponse(outcome={"outcome": "cancelled"})
 
     def observe_prime_meta(self, metadata: Mapping[str, Any]) -> None:
-        goal = metadata.get("goal")
-        compaction = metadata.get("compaction")
+        namespaced = metadata.get(PRIME_META_NAMESPACE)
+        ns_map = namespaced if isinstance(namespaced, Mapping) else None
+        goal = ns_map.get("goal") if ns_map is not None and "goal" in ns_map else metadata.get("goal")
+        compaction = (
+            ns_map.get("compaction")
+            if ns_map is not None and "compaction" in ns_map
+            else metadata.get("compaction")
+        )
         known_goal = dict(goal) if isinstance(goal, Mapping) else self.prime_meta.goal
         known_compaction = dict(compaction) if isinstance(compaction, Mapping) else self.prime_meta.compaction
-        unknown_records = [
-            {key: value for key, value in metadata.items() if key not in {"goal", "compaction"}}
-        ]
-        unknown = project_unknown_meta(unknown_records) if unknown_records[0] else self.prime_meta.unknown
+        filtered: dict[str, Any] = {}
+        for key, value in metadata.items():
+            if key in {"goal", "compaction"}:
+                continue
+            if key == PRIME_META_NAMESPACE and isinstance(value, Mapping):
+                nested = {k: v for k, v in value.items() if k not in {"goal", "compaction"}}
+                if nested:
+                    filtered[key] = nested
+                continue
+            filtered[key] = value
+        unknown = project_unknown_meta([filtered]) if filtered else self.prime_meta.unknown
         self.prime_meta = PrimeMetaProjection(known_goal, known_compaction, unknown)

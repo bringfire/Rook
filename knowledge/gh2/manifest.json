@@ -1,0 +1,187 @@
+{
+  "schemaVersion": "rook.gh2.knowledge/1",
+  "generatedBy": "Rook Slice 4",
+  "noteCount": 27,
+  "notes": [
+    {
+      "noteId": "gh2_component_bake_context_replace",
+      "noteType": "component",
+      "path": "notes/components/bake_context_replace.json",
+      "contentSha256": "ba0e81b8ddc58ed43c8a4cc9997adca33bad0298aa28fcc8d70b7b3d8afa05b5"
+    },
+    {
+      "noteId": "gh2_component_cluster_packaging",
+      "noteType": "component",
+      "path": "notes/components/cluster_packaging.json",
+      "contentSha256": "b84a180704ad242f1344279631a4b1d632bbad6f5b845a2fcedf14faf4d7542e"
+    },
+    {
+      "noteId": "gh2_component_colour_swatch_rgba",
+      "noteType": "component",
+      "path": "notes/components/colour_swatch_rgba.json",
+      "contentSha256": "9cad4402b253b219f06203938b162bb54a6c7c075e5a9830f3a4d619103877e0"
+    },
+    {
+      "noteId": "gh2_component_panel_and_persistent_data",
+      "noteType": "component",
+      "path": "notes/components/panel_and_persistent_data.json",
+      "contentSha256": "2bf7e13e891411af636248a4f58d78f0ddd99c66f5e34bdb41becb964e7c1b23"
+    },
+    {
+      "noteId": "gh2_component_script_csharp_py3",
+      "noteType": "component",
+      "path": "notes/components/script_component_csharp_py3.json",
+      "contentSha256": "cce36d1237cb33fae73b7d80a948a49b67b59a93fa8d375e67212fd3aec9554e"
+    },
+    {
+      "noteId": "gh2_component_slider_basics",
+      "noteType": "component",
+      "path": "notes/components/slider_basics.json",
+      "contentSha256": "d028db282228a70b39e218cac8bd59ba7cff9977631be87201b312b14b6dd3c3"
+    },
+    {
+      "noteId": "gh2_recipe_preflight_authoring_loop",
+      "noteType": "recipe",
+      "path": "notes/recipes/preflight_authoring_loop.json",
+      "contentSha256": "f9d4af400dc1397f3241c1607ee46471ec56537069392df45924201c948df655"
+    },
+    {
+      "noteId": "gh2_recipe_preserve_script_wires",
+      "noteType": "recipe",
+      "path": "notes/recipes/preserve_script_wires.json",
+      "contentSha256": "d90042931e320fcdb77011ef1795fd83340c8751a966981cd5a0a93dd5a0b7b3"
+    },
+    {
+      "noteId": "gh2_recipe_unit01_basics_editing",
+      "noteType": "recipe",
+      "path": "notes/recipes/unit_01_basics_editing.json",
+      "contentSha256": "f17e051818ebfc4aef6c7e4840ec835ebb35fd73589a8a9ac7a446fce98141f2"
+    },
+    {
+      "noteId": "gh2_recipe_unit02_datatrees_modifiers",
+      "noteType": "recipe",
+      "path": "notes/recipes/unit_02_datatrees_modifiers.json",
+      "contentSha256": "8b6a5e088b151bd833cfd3a12f3a7ed98efd38fa8a0d9417a5587f9c116888f9"
+    },
+    {
+      "noteId": "gh2_recipe_unit03_metadata_pipelines",
+      "noteType": "recipe",
+      "path": "notes/recipes/unit_03_metadata_pipelines.json",
+      "contentSha256": "f5ba72ff5bb2aae30ea1b2fc1faad41f8641e5207aebba43e24fc5d4c10a87f0"
+    },
+    {
+      "noteId": "gh2_recipe_unit04_rhino_referencing",
+      "noteType": "recipe",
+      "path": "notes/recipes/unit_04_rhino_referencing.json",
+      "contentSha256": "c3b24e618ee6fc0b4ab0c280e0fea39aef95226e80174544d1c7a5ae0ab64f37"
+    },
+    {
+      "noteId": "gh2_recipe_unit05_scripting_csharp_py3",
+      "noteType": "recipe",
+      "path": "notes/recipes/unit_05_scripting_csharp_py3.json",
+      "contentSha256": "2e46fd4d5d55bf76f9deaa113dccdb049e6efd93fe7872a7aaef771f2a8bb606"
+    },
+    {
+      "noteId": "gh2_recipe_unit06_clusters_groups",
+      "noteType": "recipe",
+      "path": "notes/recipes/unit_06_clusters_groups.json",
+      "contentSha256": "05f4c75243eff5ca6b3e2e30049e4f9f97de6c83e5f96840807edde764a31925"
+    },
+    {
+      "noteId": "gh2_recipe_unit07_baking_provenance_graphroots",
+      "noteType": "recipe",
+      "path": "notes/recipes/unit_07_baking_provenance_graphroots.json",
+      "contentSha256": "af10c87318a67a8186578874dd6a4095f077e6d93fe4ec089c150e47053206af"
+    },
+    {
+      "noteId": "gh2_struggle_gh2_requires_rhino_9_routing",
+      "noteType": "struggle",
+      "path": "notes/struggles/gh2_requires_rhino_9_routing.json",
+      "contentSha256": "703ac77945985ba70c99a733990b3762a473da290b9fc766681c5eef680f5fd8"
+    },
+    {
+      "noteId": "gh2_struggle_missing_rhino_reference_null_leaf",
+      "noteType": "struggle",
+      "path": "notes/struggles/missing_rhino_reference_null_leaf.json",
+      "contentSha256": "819e881f8a7ea790addb419be6db246f44865638a1c1b3a2a8205c2d93f617f3"
+    },
+    {
+      "noteId": "gh2_struggle_mixing_gh1_and_gh2_tools",
+      "noteType": "struggle",
+      "path": "notes/struggles/mixing_gh1_and_gh2_tools.json",
+      "contentSha256": "ef81fbf6b09f902f73f86ee8ca41fd4fda0b4834120ec51615e58b66ebe3fe33"
+    },
+    {
+      "noteId": "gh2_struggle_replace_bake_undo_freshness",
+      "noteType": "struggle",
+      "path": "notes/struggles/replace_bake_undo_freshness.json",
+      "contentSha256": "3fd7704b95f3488626664aa9098b903581c951ed719d87d144a78053669cd616"
+    },
+    {
+      "noteId": "gh2_struggle_save_vs_save_copy_identity",
+      "noteType": "struggle",
+      "path": "notes/struggles/save_vs_save_copy_identity.json",
+      "contentSha256": "2a42707c44e5da7b8642cc73d688e4061304e231a6a2d9857c42cb1a182f1a23"
+    },
+    {
+      "noteId": "gh2_struggle_stale_expected_epoch_conflicts",
+      "noteType": "struggle",
+      "path": "notes/struggles/stale_expected_epoch_conflicts.json",
+      "contentSha256": "72ba225c294dc251eb0d44b73b2e761c12e2267bc228319c64a5344e2983a531"
+    },
+    {
+      "noteId": "gh2_topic_gh1_to_gh2_mental_model",
+      "noteType": "topic",
+      "path": "notes/topics/gh1_to_gh2_mental_model.json",
+      "contentSha256": "7d0aa881525b638f2194e7352d2e59e5859810445765bacad8a8e5ef04bb1549"
+    },
+    {
+      "noteId": "gh2_topic_graphroots_v2_interchange",
+      "noteType": "topic",
+      "path": "notes/topics/graphroots_v2_interchange.json",
+      "contentSha256": "571e1fb91d362e2d1145fa3b8ad5c2e265ce317eb9f06efdf4e9ac08c2b32776"
+    },
+    {
+      "noteId": "gh2_topic_itree_and_itwig_architecture",
+      "noteType": "topic",
+      "path": "notes/topics/itree_and_itwig_architecture.json",
+      "contentSha256": "80deb864ce3a164057f0e9d1dabef58fce13a338b5cd41969bcef916d3f35cba"
+    },
+    {
+      "noteId": "gh2_topic_metadata_propagation_model",
+      "noteType": "topic",
+      "path": "notes/topics/metadata_propagation_model.json",
+      "contentSha256": "1f9924ee0a6ff5d7b3a2659476c1b268f57fad3207bcc44f81b8c6ae1a655ed8"
+    },
+    {
+      "noteId": "gh2_topic_parameter_modifiers_overview",
+      "noteType": "topic",
+      "path": "notes/topics/parameter_modifiers_overview.json",
+      "contentSha256": "c9b77319c14f9f73d5d0020237511dbeeca51d4ce845e913ded175b630f520df"
+    },
+    {
+      "noteId": "gh2_topic_provenance_and_staleness_lifecycle",
+      "noteType": "topic",
+      "path": "notes/topics/provenance_and_staleness_lifecycle.json",
+      "contentSha256": "c5bfaa10ce2159760f91df6268b2490925349504f32bb5e49ba207d3742e2a8a"
+    }
+  ],
+  "curriculumUnits": [
+    "unit-01-basics-and-editing.ghz",
+    "unit-02-datatrees-and-modifiers.ghz",
+    "unit-03-metadata-pipelines.ghz",
+    "unit-04-rhino-referencing.ghz",
+    "unit-05-scripting-csharp-py3.ghz",
+    "unit-06-clusters-and-groups.ghz",
+    "unit-07-baking-provenance-graphroots.ghz"
+  ],
+  "curriculumUnitDigests": {
+    "unit-01-basics-and-editing.ghz": "526180e5f80d20250f4144bad4dfebebc4ee48a406e64d1b8f8b143594e7640e",
+    "unit-02-datatrees-and-modifiers.ghz": "1eaa64591c7e8fc8ba4ddbd67b8cb235f8d82a0e6bc54fc3fa2b0df088afd919",
+    "unit-03-metadata-pipelines.ghz": "15b1d2e9e7ef66e51b629ab26d6afc90ddcf2854900a1ade1a0f163ba8639c4d",
+    "unit-04-rhino-referencing.ghz": "6b45720b437a820fb246b45c917be3a034bfdf2c7da5e96ebc84a2a654624a11",
+    "unit-05-scripting-csharp-py3.ghz": "7ed6c91e771fffb1bd2a6361c5ed7ab497ccdc213b956c0dfef9756863e061c6",
+    "unit-06-clusters-and-groups.ghz": "7f63b63edb1614391fb37d78a3c85ca0032120c939f1c20baba5a0f075727081",
+    "unit-07-baking-provenance-graphroots.ghz": "664912ee7b681b88761e440ca1e1bee886a77f88f839ee21cea4a03b7b0254ec"
+  }
+}

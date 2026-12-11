@@ -1,4 +1,4 @@
-"""Speckle Phase 1 & 2A MCP tool schemas."""
+"""Speckle Phase 1, 2A & 2B-2a MCP tool schemas."""
 
 from __future__ import annotations
 
@@ -21,6 +21,12 @@ PHASE2A_SPECKLE_TOOL_NAMES: frozenset[str] = PHASE1_SPECKLE_TOOL_NAMES | frozens
     {
         "speckle_session_inspect",
         "speckle_pull_context",
+    }
+)
+
+PHASE2B2A_SPECKLE_TOOL_NAMES: frozenset[str] = PHASE2A_SPECKLE_TOOL_NAMES | frozenset(
+    {
+        "speckle_publish",
     }
 )
 
@@ -228,7 +234,11 @@ SPECKLE_TOOLS: tuple[Tool, ...] = (
                 **_ACCOUNT_SELECTOR_PROPS,
                 "project_id": {"type": "string", "minLength": 1},
                 "model_id": {"type": "string", "minLength": 1},
-                "operation_id": {"type": "string", "minLength": 1},
+                "operation_id": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$",
+                    "description": "Unique caller-supplied operation ID matching ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$.",
+                },
                 "online": {"type": "boolean", "default": True},
                 "require_online_auth": {"type": "boolean", "default": False},
             },
@@ -294,6 +304,54 @@ SPECKLE_TOOLS: tuple[Tool, ...] = (
                 "require_online_auth": {"type": "boolean", "default": False},
             },
             "required": ["project_id", "model_id", "version_id"],
+            "additionalProperties": False,
+        },
+    ),
+    Tool(
+        name="speckle_publish",
+        description=(
+            "Publish active Rhino selection or explicit object IDs cleanly as a .3dm snapshot "
+            "to an operator-registered `rook/*` Speckle staging model with presigned upload security, "
+            "pre-PUT freshness checks, crash-recoverable operation ledgers, and GH2 GraphRoots provenance backlinking."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                **_ACCOUNT_SELECTOR_PROPS,
+                "session": {"type": "string", "minLength": 1},
+                "project_id": {"type": "string", "minLength": 1},
+                "model_id": {"type": "string", "minLength": 1},
+                "operation_id": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$",
+                    "description": "Unique caller-supplied operation ID matching ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$.",
+                },
+                "source": {
+                    "type": "string",
+                    "enum": ["rhino", "gh"],
+                    "default": "rhino",
+                },
+                "ids": {
+                    "type": "array",
+                    "items": {"type": "string", "minLength": 1},
+                    "minItems": 1,
+                },
+                "exclude_references": {
+                    "type": "boolean",
+                    "description": "Defaults to true for active selection, false when explicit ids are passed.",
+                },
+                "message": {"type": "string"},
+                "expected_head_version_id": {"type": "string", "minLength": 1},
+                "wait_timeout_seconds": {
+                    "type": "number",
+                    "minimum": 1.0,
+                    "maximum": 40.0,
+                    "default": 35.0,
+                },
+                "expected_host_generation_id": {"type": "string", "minLength": 1},
+                "document_serial_number": {"type": "integer", "minimum": 1},
+            },
+            "required": ["project_id", "model_id", "operation_id"],
             "additionalProperties": False,
         },
     ),

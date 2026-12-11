@@ -23,6 +23,10 @@ param(
     [string]$DevPythonRuntime = '',
     [string]$PrimeRuntimePayload = '',
     [string]$PythonBuildRoot = '',
+    [ValidateSet('Auto', 'All', '8', '9')]
+    [string]$RhinoTarget = 'Auto',
+    [string]$Rhino9PackageVersion = '',
+    [switch]$SkipGhMedia,
     [switch]$LiveSmoke,
     [switch]$ManifestSmokeOnly
 )
@@ -63,13 +67,36 @@ function Resolve-ChirpSourceRoot {
     return $directSibling
 }
 
+$AppDataRoot = if (-not [string]::IsNullOrWhiteSpace($env:ROOK_DEPLOY_APPDATA_OVERRIDE)) {
+    $env:ROOK_DEPLOY_APPDATA_OVERRIDE
+} else {
+    [Environment]::GetFolderPath('ApplicationData')
+}
+$LocalAppDataRoot = if (-not [string]::IsNullOrWhiteSpace($env:ROOK_DEPLOY_LOCALAPPDATA_OVERRIDE)) {
+    $env:ROOK_DEPLOY_LOCALAPPDATA_OVERRIDE
+} else {
+    [Environment]::GetFolderPath('LocalApplicationData')
+}
+$UserHomeRoot = if (-not [string]::IsNullOrWhiteSpace($env:ROOK_DEPLOY_USERPROFILE_OVERRIDE)) {
+    $env:ROOK_DEPLOY_USERPROFILE_OVERRIDE
+} else {
+    $HOME
+}
+$RookRegistryRoot = if (-not [string]::IsNullOrWhiteSpace($env:ROOK_DEPLOY_REGISTRY_ROOT)) {
+    $env:ROOK_DEPLOY_REGISTRY_ROOT
+} else {
+    'HKCU:\Software\McNeel\Rhinoceros'
+}
+
 $ChirpSourceRoot = Resolve-ChirpSourceRoot -RepoRoot $RepoRoot
-$InstallRoot = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Rook\app'
-$RuntimeRoot = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Rook'
+$InstallRoot = Join-Path $LocalAppDataRoot 'Rook\app'
+$RuntimeRoot = Join-Path $LocalAppDataRoot 'Rook'
 $DataRoot = Join-Path $RuntimeRoot 'data'
 $LogsRoot = Join-Path $RuntimeRoot 'logs'
 $VenvPython = Join-Path $RuntimeRoot 'venv\Scripts\python.exe'
-$PluginDir = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'McNeel\Rhinoceros\8.0\Plug-ins\RookNative'
+$PluginDir = Join-Path $AppDataRoot 'McNeel\Rhinoceros\8.0\Plug-ins\RookNative'
+$Rhino9PkgBase = Join-Path $AppDataRoot 'McNeel\Rhinoceros\packages\9.0\Rook'
+$GhMediaDir = Join-Path $AppDataRoot 'Grasshopper\Libraries\Rook.GhMedia'
 $ChirpInstallRoot = Join-Path $InstallRoot 'chirp'
 $ManagedCompanionRuntimes = @('net8.0', 'net7.0', 'net48')
 $OcctRuntimeDlls = @(
@@ -100,12 +127,225 @@ function Get-RunningAutoCadProcesses {
     return Get-Process -Name 'acad' -ErrorAction SilentlyContinue
 }
 
+function Get-RunningRevitProcesses {
+    return Get-Process -Name 'Revit' -ErrorAction SilentlyContinue
+}
+
 function Assert-NoRunningAutoCad {
     $acad = Get-RunningAutoCadProcesses
     if ($acad) {
         $acad | Select-Object ProcessName, Id, Path | Format-Table | Out-String | Write-Host
         throw "Refusing plugin deploy while AutoCAD (acad.exe) is running. Close AutoCAD first."
     }
+}
+
+function Assert-NoRunningRevit {
+    $revit = Get-RunningRevitProcesses
+    if ($revit) {
+        $revit | Select-Object ProcessName, Id, Path | Format-Table | Out-String | Write-Host
+        throw "Refusing plugin deploy while Revit (Revit.exe) is running. Close Revit first."
+    }
+}
+
+function Get-RookDefaultPackageVersion {
+    $rookCsproj = Join-Path $RepoRoot 'src\Rook\Rook.csproj'
+    if (Test-Path -LiteralPath $rookCsproj -PathType Leaf) {
+        $raw = Get-Content -LiteralPath $rookCsproj -Raw -Encoding UTF8
+        if ($raw -match '<Version>([^<]+)</Version>') {
+            return $Matches[1].Trim()
+        }
+    }
+    return '1.8.0'
+}
+
+function Assert-ValidRhino9PackageVersion {
+    param(
+        [Parameter(Mandatory = $true)][string]$Version,
+        [string]$ContainerRoot = $Rhino9PkgBase
+    )
+
+    if ([string]::IsNullOrEmpty($Version) -or $Version.EndsWith('.') -or $Version.EndsWith(' ')) {
+        throw "Invalid Rhino 9 package version '$Version': empty or trailing dot/space is disallowed."
+    }
+    if ($Version -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$') {
+        throw "Invalid Rhino 9 package version '$Version': disallowed characters or length."
+    }
+    $low = $Version.ToLowerInvariant()
+    $head = ($low -split '\.', 2)[0]
+    $reserved = @('con', 'prn', 'aux', 'nul', 'com1', 'com2', 'com3', 'com4', 'com5', 'com6', 'com7', 'com8', 'com9', 'lpt1', 'lpt2', 'lpt3', 'lpt4', 'lpt5', 'lpt6', 'lpt7', 'lpt8', 'lpt9')
+    if (@('manifest', 'manifest.txt', 'manifest.yml') -contains $low -or $reserved -contains $head) {
+        throw "Invalid Rhino 9 package version '$Version': reserved filename."
+    }
+
+    $baseFull = [System.IO.Path]::GetFullPath($ContainerRoot).TrimEnd('\', '/')
+    $targetFull = [System.IO.Path]::GetFullPath((Join-Path $baseFull $Version)).TrimEnd('\', '/')
+    $parentFull = [System.IO.Path]::GetFullPath((Split-Path -Parent $targetFull)).TrimEnd('\', '/')
+    if (-not [string]::Equals($parentFull, $baseFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "Invalid Rhino 9 package version '$Version': escapes container root '$baseFull'."
+    }
+    return $Version
+}
+
+function Get-ExeFileVersionMajor {
+    param([Parameter(Mandatory = $true)][string]$ExePath)
+    if (-not (Test-Path -LiteralPath $ExePath -PathType Leaf)) { return $null }
+    try {
+        return [int][System.Diagnostics.FileVersionInfo]::GetVersionInfo($ExePath).FileMajorPart
+    } catch {
+        return $null
+    }
+}
+
+function Get-InstalledRhinoHosts {
+    param(
+        [scriptblock]$RegistryInstallReader = $null,
+        [scriptblock]$ExeMajorReader = $null,
+        [scriptblock]$PathExistsChecker = $null,
+        [string]$ProgramFilesRoot = ''
+    )
+
+    $pf = if (-not [string]::IsNullOrWhiteSpace($ProgramFilesRoot)) {
+        $ProgramFilesRoot
+    } elseif (-not [string]::IsNullOrWhiteSpace($env:ProgramW6432)) {
+        $env:ProgramW6432
+    } elseif (-not [string]::IsNullOrWhiteSpace($env:ProgramFiles)) {
+        $env:ProgramFiles
+    } else {
+        'C:\Program Files'
+    }
+
+    $hosts = [ordered]@{}
+    foreach ($spec in @(
+        @{ Key = '8'; RegVersion = '8.0'; ExpectedMajor = 8 },
+        @{ Key = '9'; RegVersion = '9.0'; ExpectedMajor = 9 }
+    )) {
+        $regVals = if ($RegistryInstallReader) {
+            & $RegistryInstallReader $spec.RegVersion
+        } else {
+            $baseKey = $null
+            $subKey = $null
+            try {
+                $baseKey = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
+                    [Microsoft.Win32.RegistryHive]::LocalMachine,
+                    [Microsoft.Win32.RegistryView]::Registry64)
+                $subKey = $baseKey.OpenSubKey("SOFTWARE\McNeel\Rhinoceros\$($spec.RegVersion)\Install")
+                if ($null -eq $subKey) {
+                    $null
+                } else {
+                    @{
+                        Path = [string]$subKey.GetValue('Path', '')
+                        InstallPath = [string]$subKey.GetValue('InstallPath', '')
+                    }
+                }
+            } finally {
+                if ($subKey) { $subKey.Dispose() }
+                if ($baseKey) { $baseKey.Dispose() }
+            }
+        }
+        if ($null -eq $regVals) { continue }
+
+        $candidates = New-Object System.Collections.Generic.List[string]
+        $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        $pVal = ([string]$regVals['Path']).Trim().TrimEnd('\', '/')
+        if (-not [string]::IsNullOrWhiteSpace($pVal)) {
+            $c1 = Join-Path $pVal 'Rhino.exe'
+            if ($seen.Add($c1)) { $candidates.Add($c1) }
+        }
+        $ipVal = ([string]$regVals['InstallPath']).Trim().TrimEnd('\', '/')
+        if (-not [string]::IsNullOrWhiteSpace($ipVal)) {
+            $c2 = Join-Path (Join-Path $ipVal 'System') 'Rhino.exe'
+            if ($seen.Add($c2)) { $candidates.Add($c2) }
+        }
+        $c3 = Join-Path (Join-Path (Join-Path $pf "Rhino $($spec.ExpectedMajor)") 'System') 'Rhino.exe'
+        if ($seen.Add($c3)) { $candidates.Add($c3) }
+
+        foreach ($cand in $candidates) {
+            $exists = if ($PathExistsChecker) { & $PathExistsChecker $cand } else { Test-Path -LiteralPath $cand -PathType Leaf }
+            if (-not $exists) { continue }
+            $major = if ($ExeMajorReader) { & $ExeMajorReader $cand } else { Get-ExeFileVersionMajor -ExePath $cand }
+            if ($major -eq $spec.ExpectedMajor) {
+                $sysDir = Split-Path -Parent $cand
+                $instRoot = Split-Path -Parent $sysDir
+                $hosts[$spec.Key] = [pscustomobject]@{
+                    Major = $spec.ExpectedMajor
+                    RegVersion = $spec.RegVersion
+                    ExePath = $cand
+                    SystemDir = $sysDir
+                    InstallRoot = $instRoot
+                }
+                break
+            }
+        }
+    }
+    return $hosts
+}
+
+function Resolve-TargetRhinoHosts {
+    param(
+        [hashtable]$DetectedHosts,
+        [string]$RequestedTarget = $RhinoTarget,
+        [switch]$IsPayloadOnly
+    )
+
+    $targets = @()
+    if ($IsPayloadOnly) {
+        switch ($RequestedTarget) {
+            '8' { $targets = @('8') }
+            '9' { $targets = @('9') }
+            default {
+                if (Test-Path -LiteralPath $PluginDir -PathType Container) {
+                    $targets += '8'
+                }
+                if (Test-Path -LiteralPath (Join-Path $Rhino9PkgBase 'manifest.txt') -PathType Leaf) {
+                    $targets += '9'
+                }
+                if ($targets.Count -eq 0) {
+                    foreach ($k in @('8', '9')) {
+                        if ($DetectedHosts.Contains($k)) { $targets += $k }
+                    }
+                }
+                if ($targets.Count -eq 0) {
+                    $targets = @('8')
+                }
+            }
+        }
+        return $targets
+    }
+
+    switch ($RequestedTarget) {
+        'Auto' {
+            foreach ($k in @('8', '9')) {
+                if ($DetectedHosts.Contains($k)) { $targets += $k }
+            }
+            if ($targets.Count -eq 0) {
+                throw "No Rhino 8 or Rhino 9 installation detected via 64-bit HKLM + FileVersion check."
+            }
+        }
+        'All' {
+            foreach ($k in @('8', '9')) {
+                if ($DetectedHosts.Contains($k)) { $targets += $k }
+            }
+            if ($targets.Count -eq 0) {
+                throw "No Rhino 8 or Rhino 9 installation detected for -RhinoTarget All."
+            }
+            if ($targets.Count -lt 2) {
+                Write-Warning "Only Rhino $($targets -join ', ') detected on this machine; skipping missing host for -RhinoTarget All."
+            }
+        }
+        '8' {
+            if (-not $DetectedHosts.Contains('8')) {
+                throw "Rhino 8 was requested (-RhinoTarget 8) but was not detected via 64-bit HKLM + FileVersion check."
+            }
+            $targets = @('8')
+        }
+        '9' {
+            if (-not $DetectedHosts.Contains('9')) {
+                throw "Rhino 9 was requested (-RhinoTarget 9) but was not detected via 64-bit HKLM + FileVersion check."
+            }
+            $targets = @('9')
+        }
+    }
+    return $targets
 }
 
 function Get-RunningRookMcpProcesses {
@@ -119,6 +359,7 @@ function Assert-NoRunningRhino {
         $rhino | Select-Object ProcessName, Id, Path | Format-Table | Out-String | Write-Host
         throw "Refusing plugin deploy while Rhino is running. Close Rhino first."
     }
+    Assert-NoRunningRevit
     Assert-NoRunningAutoCad
 }
 
@@ -126,7 +367,7 @@ function Assert-DeployMode {
     if ($ManagedOnly -and ($NativeOnly -or $PayloadOnly -or $AllowRunning -or $LiveSmoke -or
         $UseRepoVenv -or $ManifestSmokeOnly -or $SkipChirpInstall -or $DevPythonRuntime -or
         $PrimeRuntimePayload -or $PythonBuildRoot -or $RevitInstallDir)) {
-        throw "-ManagedOnly accepts only -Configuration and -SkipBuild; it does not deploy other payloads or run live checks."
+        throw "-ManagedOnly accepts only -Configuration, -SkipBuild, -RhinoTarget, and -Rhino9PackageVersion; it does not deploy other payloads or run live checks."
     }
 
     if ($NativeOnly -and $PayloadOnly) {
@@ -161,12 +402,16 @@ function Assert-DeployMode {
 
 function Assert-NoRunningFullDeployBlockers {
     $rhino = Get-Process | Where-Object { $_.ProcessName -match '^(Rhino|Rhinoceros)$' }
+    $revit = Get-RunningRevitProcesses
     $acad = Get-RunningAutoCadProcesses
     $rookPython = Get-RunningRookMcpProcesses
 
-    if (($rhino -or $acad -or $rookPython) -and -not $AllowRunning) {
+    if (($rhino -or $revit -or $acad -or $rookPython) -and -not $AllowRunning) {
         if ($rhino) {
             $rhino | Select-Object ProcessName, Id, Path | Format-Table | Out-String | Write-Host
+        }
+        if ($revit) {
+            $revit | Select-Object ProcessName, Id, Path | Format-Table | Out-String | Write-Host
         }
         if ($acad) {
             $acad | Select-Object ProcessName, Id, Path | Format-Table | Out-String | Write-Host
@@ -174,7 +419,7 @@ function Assert-NoRunningFullDeployBlockers {
         if ($rookPython) {
             $rookPython | Select-Object ProcessId, CommandLine | Format-Table -Wrap | Out-String | Write-Host
         }
-        throw "Refusing deploy while Rhino, AutoCAD, or python -m rook is running. Close them first, or use -PayloadOnly -AllowRunning for payload-only sync."
+        throw "Refusing deploy while Rhino, Revit, AutoCAD, or python -m rook is running. Close them first, or use -PayloadOnly -AllowRunning for payload-only sync."
     }
 }
 
@@ -416,17 +661,21 @@ function Assert-RookCadCleanPayloadTree {
     param(
         [Parameter(Mandatory = $true)][string]$CompanionRootDir,
         [Parameter(Mandatory = $true)][string]$Label,
-        [switch]$RequireAllRuntimes
+        [string[]]$ExpectedRuntimes = @('net8.0', 'net7.0', 'net48'),
+        [switch]$RequireAllRuntimes,
+        [switch]$SkipBimCheck
     )
 
-    $net8Dir = Join-Path $CompanionRootDir 'net8.0'
-    $rookCadPath = Join-Path $net8Dir 'RookCad.dll'
-    if (-not (Test-Path -LiteralPath $rookCadPath -PathType Leaf)) {
-        throw "RookCAD $Label verification failed: missing $rookCadPath"
+    if ($ExpectedRuntimes -contains 'net8.0') {
+        $net8Dir = Join-Path $CompanionRootDir 'net8.0'
+        $rookCadPath = Join-Path $net8Dir 'RookCad.dll'
+        if (-not (Test-Path -LiteralPath $rookCadPath -PathType Leaf)) {
+            throw "RookCAD $Label verification failed: missing $rookCadPath"
+        }
     }
 
     $forbiddenHostDlls = Get-ForbiddenAutoCadHostDllNames
-    foreach ($runtime in @('net8.0', 'net7.0', 'net48')) {
+    foreach ($runtime in $ExpectedRuntimes) {
         $runtimeDir = Join-Path $CompanionRootDir $runtime
         if (-not (Test-Path -LiteralPath $runtimeDir -PathType Container)) {
             if ($RequireAllRuntimes) {
@@ -439,7 +688,7 @@ function Assert-RookCadCleanPayloadTree {
             $requiredFiles = @('Rook.rhp', 'vision-models\fal\catalog.json')
             if ($runtime -ne 'net48') {
                 $requiredFiles += @('Rook.deps.json', 'Rook.runtimeconfig.json')
-            } else {
+            } elseif (-not $SkipBimCheck) {
                 $requiredFiles += 'RookBim.dll'
             }
             foreach ($rel in $requiredFiles) {
@@ -468,6 +717,23 @@ function Assert-RookCadCleanPayloadTree {
             throw "RookCAD $Label verification failed: misplaced RookCad.dll in $runtime`: $($leakedRookCad -join ', ')"
         }
     }
+
+    if ($SkipBimCheck) {
+        foreach ($forbiddenDir in @('net7.0', 'net48')) {
+            if (Test-Path -LiteralPath (Join-Path $CompanionRootDir $forbiddenDir) -PathType Container) {
+                throw "RookCAD $Label verification failed: forbidden runtime directory '$forbiddenDir' in Rhino 9 payload."
+            }
+        }
+        $leakedRootDlls = @(Get-ChildItem -LiteralPath $CompanionRootDir -Recurse -File -Force -Filter '*.dll' |
+            Where-Object {
+                ($forbiddenHostDlls -contains $_.Name.ToLowerInvariant()) -or
+                ($_.Name -ieq 'RookBim.dll') -or
+                ($_.Name -ieq 'RookCad.dll' -and [System.IO.Path]::GetFullPath($_.FullName) -ine [System.IO.Path]::GetFullPath((Join-Path $CompanionRootDir 'net8.0\RookCad.dll')))
+            })
+        if ($leakedRootDlls.Count -gt 0) {
+            throw "RookCAD $Label verification failed: disallowed/misplaced DLL in Rhino 9 tree: $($leakedRootDlls[0].FullName)"
+        }
+    }
 }
 
 function Assert-RookCadCleanNet8Payload {
@@ -494,26 +760,76 @@ function Assert-RookCadCleanNet8Payload {
 }
 
 function Invoke-ManagedBuild {
-    param([switch]$CompanionOnly)
+    param(
+        [switch]$CompanionOnly,
+        [string[]]$TargetHosts = @('8'),
+        [hashtable]$DetectedHosts = @{}
+    )
+
+    $targets8 = $TargetHosts -contains '8'
+    $targets9 = $TargetHosts -contains '9'
+    $r9Host = if ($DetectedHosts.Contains('9')) { $DetectedHosts['9'] } else { $null }
 
     # Release's existing MSBuild target must not deploy before our admission checks.
     [string[]]$buildOptions = if ($CompanionOnly) { @('--no-restore', '-p:RhinoPluginDir=') } else { @('-p:RhinoPluginDir=__skip__') }
+    if ($targets9 -and -not $targets8) {
+        if (-not $r9Host) {
+            throw "Cannot build Rhino 9-only targets without detected Rhino 9 installation."
+        }
+        $buildOptions += @('-f', 'net8.0', "-p:RhinoSystemDir=$($r9Host.SystemDir)")
+    }
+
     & dotnet build (Join-Path $RepoRoot 'src\Rook\Rook.csproj') -c $Configuration @buildOptions
     if ($LASTEXITCODE -ne 0) {
         throw "Managed build failed."
     }
     if ($CompanionOnly) { return }
 
-    & dotnet build (Join-Path $RepoRoot 'src\RookCad\RookCad.csproj') -c $Configuration -p:RhinoPluginDir=__skip__
+    [string[]]$cadOptions = @('-c', $Configuration, '-p:RhinoPluginDir=__skip__')
+    if ($targets9 -and -not $targets8) {
+        $cadOptions += "-p:RhinoSystemDir=$($r9Host.SystemDir)"
+    }
+    & dotnet build (Join-Path $RepoRoot 'src\RookCad\RookCad.csproj') @cadOptions
     if ($LASTEXITCODE -ne 0) {
         throw "RookCAD build failed."
     }
     Assert-RookCadCleanNet8Payload -Net8OutputDir (Join-Path $RepoRoot "src\Rook\bin\$Configuration\net8.0")
 
-    $rookBimRevitInstallDir = Assert-RookBimBuildPrerequisites
-    & dotnet build (Join-Path $RepoRoot 'src\RookBim\RookBim.csproj') -c $Configuration "/p:RevitInstallDir=$rookBimRevitInstallDir" -p:RhinoPluginDir=__skip__
-    if ($LASTEXITCODE -ne 0) {
-        throw "RookBIM build failed."
+    if ($targets8) {
+        $rookBimRevitInstallDir = Assert-RookBimBuildPrerequisites
+        & dotnet build (Join-Path $RepoRoot 'src\RookBim\RookBim.csproj') -c $Configuration "/p:RevitInstallDir=$rookBimRevitInstallDir" -p:RhinoPluginDir=__skip__
+        if ($LASTEXITCODE -ne 0) {
+            throw "RookBIM build failed."
+        }
+    }
+
+    if ($targets9) {
+        [string[]]$gh2Options = @('-c', $Configuration, '-p:RhinoPluginDir=__skip__')
+        if ($r9Host) {
+            $gh2Options += @(
+                "-p:Rhino9RootDir=$($r9Host.SystemDir)",
+                "-p:Rhino9SystemDir=$($r9Host.SystemDir)\netcore",
+                "-p:Rhino9Gh2Dir=$(Join-Path $r9Host.InstallRoot 'Plug-ins\Grasshopper2\net8.0')"
+            )
+        }
+        & dotnet build (Join-Path $RepoRoot 'src\Rook.Gh2\Rook.Gh2.csproj') @gh2Options
+        if ($LASTEXITCODE -ne 0) {
+            throw "Rook.Gh2 build failed."
+        }
+    }
+
+    if (-not $SkipGhMedia) {
+        [string[]]$ghmOptions = @('-c', $Configuration, '-p:RhinoPluginDir=__skip__')
+        if (-not $targets8 -and $r9Host) {
+            $ghmOptions += @(
+                "-p:RhinoSystemDir=$($r9Host.SystemDir)",
+                "-p:GrasshopperDir=$(Join-Path $r9Host.InstallRoot 'Plug-ins\Grasshopper')"
+            )
+        }
+        & dotnet build (Join-Path $RepoRoot 'src\Rook.GhMedia\Rook.GhMedia.csproj') @ghmOptions
+        if ($LASTEXITCODE -ne 0) {
+            throw "Rook.GhMedia build failed."
+        }
     }
 }
 
@@ -621,6 +937,7 @@ function Sync-Directory {
     if ($LASTEXITCODE -gt 7) {
         throw "robocopy failed from $Source to $Destination with exit code $LASTEXITCODE"
     }
+    $global:LASTEXITCODE = 0
 }
 
 function Deploy-NativePayload {
@@ -736,91 +1053,129 @@ function Deploy-CompanionPayload {
     }
 }
 
-function Deploy-PluginPayload {
-    $nativeRhp = Join-Path $RepoRoot "src\RookNative\bin\$Configuration\x64\RookNative.rhp"
-    if (-not (Test-Path -LiteralPath $nativeRhp -PathType Leaf)) {
-        throw "Native plugin build output missing: $nativeRhp"
+function Deploy-GhMediaPayload {
+    if ($SkipGhMedia) { return }
+    $srcDir = Join-Path $RepoRoot "src\Rook.GhMedia\bin\$Configuration\net8.0-windows"
+    $ghaSrc = Join-Path $srcDir 'Rook.GhMedia.gha'
+    $depsSrc = Join-Path $srcDir 'Rook.GhMedia.deps.json'
+    if (-not (Test-Path -LiteralPath $ghaSrc -PathType Leaf)) {
+        throw "Rook.GhMedia build output missing: $ghaSrc"
     }
-    $stagedCompanionRoot = Join-Path $RepoRoot "src\Rook\bin\$Configuration"
-    Assert-RookCadCleanPayloadTree -CompanionRootDir $stagedCompanionRoot -Label 'staged build' -RequireAllRuntimes
-    Assert-OcctRuntimeDllsPresent | Out-Null
+    if (-not (Test-Path -LiteralPath $depsSrc -PathType Leaf)) {
+        throw "Rook.GhMedia deps manifest missing: $depsSrc"
+    }
+    New-Item -ItemType Directory -Force -Path $GhMediaDir | Out-Null
+    Copy-RequiredFile $ghaSrc (Join-Path $GhMediaDir 'Rook.GhMedia.gha')
+    Copy-RequiredFile $depsSrc (Join-Path $GhMediaDir 'Rook.GhMedia.deps.json')
+    Copy-OptionalFile (Join-Path $srcDir 'Rook.GhMedia.pdb') (Join-Path $GhMediaDir 'Rook.GhMedia.pdb')
+}
 
-    $bridgeCpp = Join-Path $RepoRoot 'src\RookNative\Handlers\GrasshopperProxyHandler.cpp'
-    $registrarCs = Join-Path $RepoRoot 'src\Rook\InternalBridge\NativeGhBridgeRegistrar.cs'
-    if (-not (Test-Path -LiteralPath $bridgeCpp -PathType Leaf)) {
-        throw "Required bridge source file is missing: $bridgeCpp"
-    }
-    if (-not (Test-Path -LiteralPath $registrarCs -PathType Leaf)) {
-        throw "Required bridge source file is missing: $registrarCs"
-    }
-    $cppText = Get-Content -LiteralPath $bridgeCpp -Raw
-    $csText = Get-Content -LiteralPath $registrarCs -Raw
-    $cppAbi = if ($cppText -match '(?m)\bkGhBridgeAbiVersion\s*=\s*(\d+)\s*;') { $Matches[1] } else { $null }
-    $csAbi = if ($csText -match '(?m)\bBridgeAbiVersion\s*=\s*(\d+)\s*;') { $Matches[1] } else { $null }
-    if ([string]::IsNullOrEmpty($cppAbi) -or [string]::IsNullOrEmpty($csAbi) -or $cppAbi -ne $csAbi) {
-        throw "Bridge ABI source mismatch: RookNative ('$cppAbi') != Rook ('$csAbi')."
-    }
-    $nativeAbi = Get-PluginBridgeAbiVersion -Path $nativeRhp
-    if ($nativeAbi -ne $cppAbi) {
-        throw "Full deploy bridge ABI mismatch: staged RookNative.rhp reports ABI '$nativeAbi', expected '$cppAbi'. Rebuild without -SkipBuild."
-    }
-    foreach ($runtime in $ManagedCompanionRuntimes) {
-        $companionAbi = Get-PluginBridgeAbiVersion -Path (Join-Path $stagedCompanionRoot "$runtime\Rook.rhp")
-        if ($companionAbi -ne $csAbi) {
-            throw "Full deploy bridge ABI mismatch: staged $runtime\Rook.rhp reports ABI '$companionAbi', expected '$csAbi'. Rebuild without -SkipBuild."
-        }
-    }
+function Copy-CompanionNet8RuntimeToDir {
+    param(
+        [Parameter(Mandatory = $true)][string]$SourceNet8Dir,
+        [Parameter(Mandatory = $true)][string]$TargetNet8Dir,
+        [Parameter(Mandatory = $true)][string]$ContainmentRoot,
+        [Parameter(Mandatory = $true)][string]$Gh2SourceDir
+    )
 
     . (Join-Path $RepoRoot 'scripts/deploy-vision-model-catalog.ps1')
-    foreach ($runtime in $ManagedCompanionRuntimes) {
-        $catalogSource = Join-Path $stagedCompanionRoot "$runtime\vision-models\fal"
-        if (-not (Test-Path -LiteralPath (Join-Path $catalogSource 'catalog.json') -PathType Leaf)) {
-            throw "Catalog build output missing: $catalogSource"
-        }
-        @(Get-VisionTreeFiles $catalogSource) | Out-Null
-
-        $runtimeTargetDir = Join-Path $PluginDir $runtime
-        if (Test-Path -LiteralPath $runtimeTargetDir -PathType Leaf) {
-            throw "Installed runtime destination is a file instead of a directory: $runtimeTargetDir"
-        }
-        $visionModelsTarget = Join-Path $runtimeTargetDir 'vision-models'
-        Assert-VisionContainedPath $visionModelsTarget $PluginDir | Out-Null
-        if (Test-Path -LiteralPath $visionModelsTarget -PathType Leaf) {
-            throw "Installed vision-models destination is a file instead of a directory: $visionModelsTarget"
-        }
-        $catalogTarget = Join-Path $visionModelsTarget 'fal'
-        Assert-VisionContainedPath $catalogTarget $PluginDir | Out-Null
-        if (Test-Path -LiteralPath $catalogTarget -PathType Leaf) {
-            throw "Installed catalog destination is a file instead of a directory: $catalogTarget"
-        }
-        if (Test-Path -LiteralPath $catalogTarget -PathType Container) {
-            @(Get-VisionTreeFiles $catalogTarget) | Out-Null
-        }
+    $catalogSource = Join-Path $SourceNet8Dir 'vision-models\fal'
+    if (-not (Test-Path -LiteralPath (Join-Path $catalogSource 'catalog.json') -PathType Leaf)) {
+        throw "Catalog build output missing: $catalogSource"
     }
+    @(Get-VisionTreeFiles $catalogSource) | Out-Null
 
-    $forbiddenHostDlls = Get-ForbiddenAutoCadHostDllNames
-    foreach ($runtime in $ManagedCompanionRuntimes) {
-        $runtimeTargetDir = Join-Path $PluginDir $runtime
-        if (Test-Path -LiteralPath $runtimeTargetDir -PathType Container) {
-            foreach ($dllFile in @(Get-ChildItem -LiteralPath $runtimeTargetDir -Recurse -File -Force -Filter '*.dll')) {
-                $rel = $dllFile.FullName.Substring($runtimeTargetDir.Length).TrimStart('\', '/')
-                if ($rel -notmatch '[\\/]' -or $rel -ilike 'vision-models\fal\*' -or $rel -ilike 'vision-models/fal/*') {
-                    continue
-                }
-                if ($forbiddenHostDlls -contains $dllFile.Name.ToLowerInvariant()) {
-                    throw "RookCAD installed plugin preflight failed: Autodesk host DLLs leaked into $runtime`: $rel"
-                }
-                if ($dllFile.Name -ieq 'RookCad.dll') {
-                    throw "RookCAD installed plugin preflight failed: unexpected nested RookCad.dll in $runtime`: $rel"
-                }
-            }
-        }
+    New-Item -ItemType Directory -Force -Path $TargetNet8Dir | Out-Null
+    Copy-RequiredFile (Join-Path $SourceNet8Dir 'Rook.rhp') (Join-Path $TargetNet8Dir 'Rook.rhp')
+    Copy-RequiredFile (Join-Path $SourceNet8Dir 'Rook.deps.json') (Join-Path $TargetNet8Dir 'Rook.deps.json')
+    Copy-RequiredFile (Join-Path $SourceNet8Dir 'Rook.runtimeconfig.json') (Join-Path $TargetNet8Dir 'Rook.runtimeconfig.json')
+    Copy-OptionalFile (Join-Path $SourceNet8Dir 'Rook.pdb') (Join-Path $TargetNet8Dir 'Rook.pdb')
+
+    foreach ($dll in @(Get-ChildItem -LiteralPath $SourceNet8Dir -Filter '*.dll' -File -Force)) {
+        if ($dll.Name -ieq 'RookBim.dll') { continue }
+        Copy-Item -LiteralPath $dll.FullName -Destination (Join-Path $TargetNet8Dir $dll.Name) -Force
     }
+    Sync-Directory (Join-Path $SourceNet8Dir 'runtimes') (Join-Path $TargetNet8Dir 'runtimes')
+    Copy-VisionCatalogJson $catalogSource (Join-Path $TargetNet8Dir 'vision-models\fal') $ContainmentRoot
 
+    foreach ($gh2File in @('Rook.Gh2.dll', 'Rook.Gh2.deps.json', 'Rook.Gh2.Reader.dll', 'Rook.Gh2.Support.dll', 'Rook.Gh2.GraphRoots.dll')) {
+        Copy-RequiredFile (Join-Path $Gh2SourceDir $gh2File) (Join-Path $TargetNet8Dir $gh2File)
+    }
+    foreach ($optPdb in @('Rook.Gh2.pdb', 'Rook.Gh2.Reader.pdb', 'Rook.Gh2.Support.pdb', 'Rook.Gh2.GraphRoots.pdb')) {
+        Copy-OptionalFile (Join-Path $Gh2SourceDir $optPdb) (Join-Path $TargetNet8Dir $optPdb)
+    }
+    $contractsSrc = Join-Path $Gh2SourceDir 'gh2-contracts'
+    foreach ($cName in @('examined-types-table.json', 'limits.json', 'refusal-codes.json')) {
+        Copy-RequiredFile (Join-Path $contractsSrc $cName) (Join-Path $TargetNet8Dir "gh2-contracts\$cName")
+    }
+}
+
+function Deploy-PluginPayload {
+    param([string[]]$TargetHosts = @('8'))
+
+    Assert-NoForeignRookRegistrationForHosts -TargetHosts $TargetHosts
     Assert-NoRunningFullDeployBlockers
 
-    Deploy-NativePayload
-    Deploy-CompanionPayload
+    if ($TargetHosts -contains '8') {
+        $nativeRhp = Join-Path $RepoRoot "src\RookNative\bin\$Configuration\x64\RookNative.rhp"
+        if (-not (Test-Path -LiteralPath $nativeRhp -PathType Leaf)) {
+            throw "Native plugin build output missing: $nativeRhp"
+        }
+        $stagedCompanionRoot = Join-Path $RepoRoot "src\Rook\bin\$Configuration"
+        Assert-RookCadCleanPayloadTree -CompanionRootDir $stagedCompanionRoot -Label 'staged build' -RequireAllRuntimes
+        Assert-OcctRuntimeDllsPresent | Out-Null
+
+        $bridgeCpp = Join-Path $RepoRoot 'src\RookNative\Handlers\GrasshopperProxyHandler.cpp'
+        $registrarCs = Join-Path $RepoRoot 'src\Rook\InternalBridge\NativeGhBridgeRegistrar.cs'
+        foreach ($req in @($bridgeCpp, $registrarCs)) {
+            if (-not (Test-Path -LiteralPath $req -PathType Leaf)) {
+                throw "Required bridge source file is missing: $req"
+            }
+        }
+        $cppText = Get-Content -LiteralPath $bridgeCpp -Raw
+        $csText = Get-Content -LiteralPath $registrarCs -Raw
+        $cppAbi = if ($cppText -match '(?m)\bkGhBridgeAbiVersion\s*=\s*(\d+)\s*;') { $Matches[1] } else { $null }
+        $csAbi = if ($csText -match '(?m)\bBridgeAbiVersion\s*=\s*(\d+)\s*;') { $Matches[1] } else { $null }
+        if ([string]::IsNullOrEmpty($cppAbi) -or [string]::IsNullOrEmpty($csAbi) -or $cppAbi -ne $csAbi) {
+            throw "Bridge ABI source mismatch: RookNative ('$cppAbi') != Rook ('$csAbi')."
+        }
+        $nativeAbi = Get-PluginBridgeAbiVersion -Path $nativeRhp
+        if ($nativeAbi -ne $cppAbi) {
+            throw "Full deploy bridge ABI mismatch: staged RookNative.rhp reports ABI '$nativeAbi', expected '$cppAbi'. Rebuild without -SkipBuild."
+        }
+        foreach ($runtime in $ManagedCompanionRuntimes) {
+            $companionAbi = Get-PluginBridgeAbiVersion -Path (Join-Path $stagedCompanionRoot "$runtime\Rook.rhp")
+            if ($companionAbi -ne $csAbi) {
+                throw "Full deploy bridge ABI mismatch: staged $runtime\Rook.rhp reports ABI '$companionAbi', expected '$csAbi'. Rebuild without -SkipBuild."
+            }
+        }
+
+        . (Join-Path $RepoRoot 'scripts/deploy-vision-model-catalog.ps1')
+        foreach ($runtime in $ManagedCompanionRuntimes) {
+            $catalogSource = Join-Path $stagedCompanionRoot "$runtime\vision-models\fal"
+            if (-not (Test-Path -LiteralPath (Join-Path $catalogSource 'catalog.json') -PathType Leaf)) {
+                throw "Catalog build output missing: $catalogSource"
+            }
+            @(Get-VisionTreeFiles $catalogSource) | Out-Null
+
+            $runtimeTargetDir = Join-Path $PluginDir $runtime
+            if (Test-Path -LiteralPath $runtimeTargetDir -PathType Leaf) {
+                throw "Installed runtime destination is a file instead of a directory: $runtimeTargetDir"
+            }
+            $visionModelsTarget = Join-Path $runtimeTargetDir 'vision-models'
+            Assert-VisionContainedPath $visionModelsTarget $PluginDir | Out-Null
+            $catalogTarget = Join-Path $visionModelsTarget 'fal'
+            Assert-VisionContainedPath $catalogTarget $PluginDir | Out-Null
+            if (Test-Path -LiteralPath $catalogTarget -PathType Container) {
+                @(Get-VisionTreeFiles $catalogTarget) | Out-Null
+            }
+        }
+
+        Deploy-NativePayload
+        Deploy-CompanionPayload
+    }
+
+    Deploy-GhMediaPayload
 }
 
 function Sync-AppPayload {
@@ -891,6 +1246,60 @@ function Sync-ReleasePythonPayload {
         $source = Join-Path $sourceRuntime $file
         Copy-RequiredFile $source (Join-Path $InstallRoot $file)
     }
+}
+
+function Sync-PrimeKernelPayload {
+    $manifestPath = Join-Path $PrimeRuntimePayload 'runtime-manifest.json'
+    if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+        throw "Prime runtime manifest not found: $manifestPath"
+    }
+    $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $schemaVersion = [int]$manifest.schemaVersion
+    if ($schemaVersion -ne 2) {
+        Write-Host "Skipping Prime kernel wheelhouse sync (selected runtime is schemaVersion $schemaVersion)."
+        return
+    }
+
+    $sourceKernelWheelhouse = Join-Path $RepoRoot 'installer\runtime\prime\staging\v0.10.8-kernel-wheelhouse'
+    $sourceKernelLock = Join-Path $RepoRoot 'installer\python-runtime\requirements-prime-kernel-lock.txt'
+
+    if (-not (Test-Path -LiteralPath $sourceKernelWheelhouse -PathType Container)) {
+        throw "Staged Prime kernel wheelhouse not found: $sourceKernelWheelhouse"
+    }
+    if (-not (Test-Path -LiteralPath $sourceKernelLock -PathType Leaf)) {
+        throw "Required Prime kernel lockfile not found: $sourceKernelLock"
+    }
+
+    $expectedLockSha = ([string]$manifest.kernelEnv.kernelLockSha256).ToUpperInvariant()
+    $actualLockSha = (Get-FileHash -LiteralPath $sourceKernelLock -Algorithm SHA256).Hash.ToUpperInvariant()
+    if ($actualLockSha -ne $expectedLockSha) {
+        throw "Prime kernel lock SHA-256 mismatch against runtime manifest (expected $expectedLockSha, got $actualLockSha)."
+    }
+
+    $wheelHashes = @{}
+    foreach ($wheel in (Get-ChildItem -LiteralPath $sourceKernelWheelhouse -Filter '*.whl' -File)) {
+        $hash = (Get-FileHash -LiteralPath $wheel.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        $wheelHashes[$hash] = $wheel.Name
+    }
+    $lockedCount = 0
+    foreach ($line in (Get-Content -LiteralPath $sourceKernelLock -Encoding UTF8)) {
+        $trimmed = $line.Trim()
+        if (-not $trimmed -or $trimmed.StartsWith('#')) { continue }
+        if ($trimmed -notmatch '--hash=sha256:([0-9a-fA-F]{64})\s*$') {
+            throw "Prime kernel lock row is not SHA-256 pinned: $trimmed"
+        }
+        $rowSha = $Matches[1].ToLowerInvariant()
+        if (-not $wheelHashes.ContainsKey($rowSha)) {
+            throw "Staged Prime kernel wheelhouse is missing locked wheel for '$trimmed'."
+        }
+        $lockedCount++
+    }
+    if ($lockedCount -eq 0) {
+        throw "Prime kernel lockfile contains no locked packages: $sourceKernelLock"
+    }
+
+    Sync-Directory $sourceKernelWheelhouse (Join-Path $InstallRoot 'kernel-wheelhouse')
+    Copy-RequiredFile $sourceKernelLock (Join-Path $InstallRoot 'requirements-prime-kernel-lock.txt')
 }
 
 function Sync-ChirpPayload {
@@ -975,287 +1384,396 @@ function Get-PluginProductVersion {
 }
 
 function Get-PluginBridgeAbiVersion {
-    param([Parameter(Mandatory = $true)][string]$Path)
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [string]$MarkerName = 'ROOK_GH_BRIDGE_ABI'
+    )
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
-    $bytes = [System.IO.File]::ReadAllBytes($Path)
+    $resolved = [System.IO.Path]::GetFullPath($Path)
+    $bytes = [System.IO.File]::ReadAllBytes($resolved)
     $text = [System.Text.Encoding]::ASCII.GetString($bytes)
-    $matches = [regex]::Matches($text, 'ROOK_GH_BRIDGE_ABI=(\d+);')
+    $pattern = [regex]::Escape($MarkerName) + '=(\d+);'
+    $matches = [regex]::Matches($text, $pattern)
     if ($matches.Count -eq 0) { return $null }
     $distinct = @($matches | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)
     if ($distinct.Count -ne 1) { return $null }
     return $distinct[0]
 }
 
-function Get-RegisteredNativePluginState {
-    $subKeyPath = 'Software\McNeel\Rhinoceros\8.0\Plug-Ins\a38e0e8f-e06e-40d2-a6bd-7edbc2cb1906\PlugIn'
-    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($subKeyPath)
-    if ($null -eq $key) {
-        return [pscustomobject]@{ Exists = $false; Path = $null }
-    }
+function Test-RookOwnedPluginPathForDeploy {
+    param([string]$CandidatePath)
+    if ([string]::IsNullOrWhiteSpace($CandidatePath)) { return $true }
     try {
-        $fileName = [string]$key.GetValue('FileName')
-    } finally {
-        $key.Dispose()
+        $norm = [System.IO.Path]::GetFullPath($CandidatePath.Trim()).TrimEnd('\', '/').ToLowerInvariant()
+    } catch {
+        return $false
     }
-    return [pscustomobject]@{ Exists = $true; Path = $fileName }
+    $appDataNorm = [System.IO.Path]::GetFullPath($AppDataRoot).TrimEnd('\', '/').ToLowerInvariant()
+    $repoNorm = [System.IO.Path]::GetFullPath($RepoRoot).TrimEnd('\', '/').ToLowerInvariant()
+    if ($norm -match '([\\/]rooknative\.rhp|[\\/]rook\.rhp)$') {
+        foreach ($prefix in @(
+            "$appDataNorm\mcneel\rhinoceros\8.0\plug-ins\rooknative\",
+            "$appDataNorm\mcneel\rhinoceros\9.0\plug-ins\rooknative\",
+            "$appDataNorm\mcneel\rhinoceros\packages\9.0\rook\",
+            "$repoNorm\src\rooknative\bin\",
+            "$repoNorm\src\rook\bin\"
+        )) {
+            if ($norm.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
+        }
+    }
+    return $false
 }
 
-function Assert-OneSidedBridgeCompatibility {
-    param([ValidateSet('ManagedOnly', 'NativeOnly')][string]$Mode)
+function Assert-NoForeignRookRegistrationForHosts {
+    param([Parameter(Mandatory = $true)][string[]]$TargetHosts)
+    $nativeGuid = 'a38e0e8f-e06e-40d2-a6bd-7edbc2cb1906'
+    $companionGuid = 'b7e4a8c9-1f62-4c7e-9a2b-5d4e8f1c3a7b'
+    foreach ($hostMajor in $TargetHosts) {
+        $regVer = "$hostMajor.0"
+        foreach ($guid in @($nativeGuid, $companionGuid)) {
+            $plugInKey = "$RookRegistryRoot\$regVer\Plug-Ins\$guid\PlugIn"
+            $prop = Get-ItemProperty -Path $plugInKey -Name 'FileName' -ErrorAction SilentlyContinue
+            if ($prop -and -not [string]::IsNullOrWhiteSpace([string]$prop.FileName)) {
+                if (-not (Test-RookOwnedPluginPathForDeploy -CandidatePath ([string]$prop.FileName))) {
+                    throw "Refusing deploy for Rhino ${regVer}: GUID $guid PlugIn\FileName '$($prop.FileName)' belongs to foreign/rook2 installation."
+                }
+            }
+        }
+    }
+}
 
+function Get-RegisteredNativePluginState {
+    param([string]$RegVer = '8.0')
+    $plugInKey = "$RookRegistryRoot\$RegVer\Plug-Ins\a38e0e8f-e06e-40d2-a6bd-7edbc2cb1906\PlugIn"
+    $prop = Get-ItemProperty -Path $plugInKey -Name 'FileName' -ErrorAction SilentlyContinue
+    if ($null -eq $prop) {
+        return [pscustomobject]@{ Exists = $false; Path = $null }
+    }
+    return [pscustomobject]@{ Exists = $true; Path = [string]$prop.FileName }
+}
+
+function Resolve-VcRedistDirsForDeploy {
+    if (-not [string]::IsNullOrWhiteSpace($env:ROOK_VCREDIST_ROOT_OVERRIDE)) {
+        $crt = Join-Path $env:ROOK_VCREDIST_ROOT_OVERRIDE 'Microsoft.VC143.CRT'
+        $mfc = Join-Path $env:ROOK_VCREDIST_ROOT_OVERRIDE 'Microsoft.VC143.MFC'
+        return [pscustomobject]@{ CrtDir = $crt; MfcDir = $mfc }
+    }
+    $vsRoot = 'C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Redist\MSVC'
+    if (Test-Path -LiteralPath $vsRoot -PathType Container) {
+        $dirs = @(Get-ChildItem -LiteralPath $vsRoot -Directory | Sort-Object Name -Descending)
+        foreach ($d in $dirs) {
+            $crt = Join-Path $d.FullName 'x64\Microsoft.VC143.CRT'
+            $mfc = Join-Path $d.FullName 'x64\Microsoft.VC143.MFC'
+            if ((Test-Path -LiteralPath (Join-Path $crt 'vcruntime140.dll') -PathType Leaf) -and
+                (Test-Path -LiteralPath (Join-Path $mfc 'mfc140u.dll') -PathType Leaf)) {
+                return [pscustomobject]@{ CrtDir = $crt; MfcDir = $mfc }
+            }
+        }
+    }
+    return $null
+}
+
+function Get-ActiveRhino9PackageVersion {
+    $manifestTxt = Join-Path $Rhino9PkgBase 'manifest.txt'
+    if (-not (Test-Path -LiteralPath $manifestTxt -PathType Leaf)) {
+        throw "Rhino 9 active pointer manifest.txt not found: $manifestTxt. Run full deploy first."
+    }
+    $activeVer = (Get-Content -LiteralPath $manifestTxt -Raw -Encoding UTF8).Trim()
+    Assert-ValidRhino9PackageVersion -Version $activeVer -ContainerRoot $Rhino9PkgBase | Out-Null
+    if (-not [string]::IsNullOrWhiteSpace($Rhino9PackageVersion)) {
+        Assert-ValidRhino9PackageVersion -Version $Rhino9PackageVersion -ContainerRoot $Rhino9PkgBase | Out-Null
+        if ($Rhino9PackageVersion -ne $activeVer) {
+            throw "Requested -Rhino9PackageVersion '$Rhino9PackageVersion' does not match active manifest.txt version '$activeVer' for one-sided deploy."
+        }
+    }
+    $activeDir = Join-Path $Rhino9PkgBase $activeVer
+    if (-not (Test-Path -LiteralPath $activeDir -PathType Container)) {
+        throw "Active Rhino 9 package directory missing: $activeDir"
+    }
+    return $activeVer
+}
+
+function Assert-Rhino9OneSidedActiveGuidAlignment {
+    param([Parameter(Mandatory = $true)][string]$ActiveDir)
+    $nativeGuid = 'a38e0e8f-e06e-40d2-a6bd-7edbc2cb1906'
+    $companionGuid = 'b7e4a8c9-1f62-4c7e-9a2b-5d4e8f1c3a7b'
+    $expectedNative = [System.IO.Path]::GetFullPath((Join-Path $ActiveDir 'RookNative.rhp'))
+    $expectedComp = [System.IO.Path]::GetFullPath((Join-Path $ActiveDir 'net8.0\Rook.rhp'))
+
+    $natProp = Get-ItemProperty -Path "$RookRegistryRoot\9.0\Plug-Ins\$nativeGuid\PlugIn" -Name 'FileName' -ErrorAction SilentlyContinue
+    if (-not $natProp -or [string]::IsNullOrWhiteSpace([string]$natProp.FileName) -or
+        [System.IO.Path]::GetFullPath([string]$natProp.FileName) -ine $expectedNative) {
+        $got = if ($natProp) { $natProp.FileName } else { '(missing)' }
+        throw "Rhino 9 one-sided preflight failed: native GUID FileName '$got' does not match active package binary '$expectedNative' (run full deploy to realign pointer and GUIDs)."
+    }
+
+    $compProp = Get-ItemProperty -Path "$RookRegistryRoot\9.0\Plug-Ins\$companionGuid\PlugIn" -Name 'FileName' -ErrorAction SilentlyContinue
+    if (-not $compProp -or [string]::IsNullOrWhiteSpace([string]$compProp.FileName) -or
+        [System.IO.Path]::GetFullPath([string]$compProp.FileName) -ine $expectedComp) {
+        $got = if ($compProp) { $compProp.FileName } else { '(missing)' }
+        throw "Rhino 9 one-sided preflight failed: companion GUID FileName '$got' does not match active package binary '$expectedComp' (run full deploy to realign pointer and GUIDs)."
+    }
+}
+
+function Get-ExpectedBridgeAbis {
+    param([string]$Mode = 'FullDeploy')
     $bridgeCpp = Join-Path $RepoRoot 'src\RookNative\Handlers\GrasshopperProxyHandler.cpp'
     $bridgeH = Join-Path $RepoRoot 'src\RookNative\Handlers\GrasshopperProxyHandler.h'
     $registrarCs = Join-Path $RepoRoot 'src\Rook\InternalBridge\NativeGhBridgeRegistrar.cs'
+    $gh2LoaderCs = Join-Path $RepoRoot 'src\Rook\InternalBridge\NativeGh2BridgeLoader.cs'
 
-    foreach ($reqBridge in @($bridgeCpp, $bridgeH, $registrarCs)) {
+    foreach ($reqBridge in @($bridgeCpp, $bridgeH, $registrarCs, $gh2LoaderCs)) {
         if (-not (Test-Path -LiteralPath $reqBridge -PathType Leaf)) {
-            throw "Required bridge source file is missing: $reqBridge. Refusing -$Mode deployment."
+            throw "Required bridge source file is missing: $reqBridge. Refusing $Mode deployment."
         }
     }
 
     $cppText = Get-Content -LiteralPath $bridgeCpp -Raw
     $csText = Get-Content -LiteralPath $registrarCs -Raw
+    $gh2CsText = Get-Content -LiteralPath $gh2LoaderCs -Raw
     $cppAbi = if ($cppText -match '(?m)\bkGhBridgeAbiVersion\s*=\s*(\d+)\s*;') { $Matches[1] } else { $null }
     $csAbi = if ($csText -match '(?m)\bBridgeAbiVersion\s*=\s*(\d+)\s*;') { $Matches[1] } else { $null }
-    if ([string]::IsNullOrEmpty($cppAbi) -or [string]::IsNullOrEmpty($csAbi)) {
-        throw "Could not parse literal bridge ABI versions from $bridgeCpp ('$cppAbi') and $registrarCs ('$csAbi'). Refusing -$Mode deployment."
+    $cppGh2Abi = if ($cppText -match '(?m)\bkGh2BridgeAbiVersion\s*=\s*(\d+)\s*;') { $Matches[1] } else { $null }
+    $csGh2Abi = if ($gh2CsText -match '(?m)\bGh2BridgeAbiVersion\s*=\s*(\d+)\s*;') { $Matches[1] } else { $null }
+    if ([string]::IsNullOrEmpty($cppAbi) -or [string]::IsNullOrEmpty($csAbi) -or $cppAbi -ne $csAbi) {
+        throw "Bridge ABI source mismatch: RookNative ($cppAbi) != Rook ($csAbi). Refusing $Mode deployment."
     }
-    if ($cppAbi -ne $csAbi) {
-        throw "Bridge ABI source mismatch: RookNative ($cppAbi) != Rook ($csAbi). Refusing -$Mode deployment."
+    if ([string]::IsNullOrEmpty($cppGh2Abi) -or [string]::IsNullOrEmpty($csGh2Abi) -or $cppGh2Abi -ne $csGh2Abi) {
+        throw "GH2 Bridge ABI source mismatch: RookNative ($cppGh2Abi) != Rook ($csGh2Abi). Refusing $Mode deployment."
     }
+    return [pscustomobject]@{
+        Gh1 = $cppAbi
+        Gh2 = $cppGh2Abi
+        BridgeCpp = $bridgeCpp
+        BridgeH = $bridgeH
+        RegistrarCs = $registrarCs
+    }
+}
 
-    if ($Mode -eq 'ManagedOnly') {
-        $installedNative = Join-Path $PluginDir 'RookNative.rhp'
-        if (-not (Test-Path -LiteralPath $installedNative -PathType Leaf)) {
-            throw "Managed-only deploy requires an already installed compatible RookNative.rhp at $installedNative. Run full deploy."
-        }
-        $nativeTargets = New-Object System.Collections.Generic.List[string]
-        $nativeTargets.Add($installedNative)
-        $regNativeState = Get-RegisteredNativePluginState
-        if ($regNativeState.Exists) {
-            if ([string]::IsNullOrWhiteSpace($regNativeState.Path) -or -not (Test-Path -LiteralPath $regNativeState.Path -PathType Leaf)) {
-                throw "Managed-only deploy found invalid or missing registered RookNative.rhp path ('$($regNativeState.Path)'). Run full deploy."
-            }
-            if (-not ($nativeTargets | Where-Object { $_ -ieq $regNativeState.Path })) {
-                $nativeTargets.Add($regNativeState.Path)
-            }
-        }
+function Assert-DualBridgeMarkersPair {
+    param(
+        [Parameter(Mandatory = $true)][string]$NativePath,
+        [Parameter(Mandatory = $true)][string]$CompanionPath,
+        [Parameter(Mandatory = $true)][string]$ExpectedGh1Abi,
+        [Parameter(Mandatory = $true)][string]$ExpectedGh2Abi,
+        [Parameter(Mandatory = $true)][string]$Label
+    )
+    $n1 = Get-PluginBridgeAbiVersion -Path $NativePath -MarkerName 'ROOK_GH_BRIDGE_ABI'
+    $c1 = Get-PluginBridgeAbiVersion -Path $CompanionPath -MarkerName 'ROOK_GH_BRIDGE_ABI'
+    if ($n1 -ne $ExpectedGh1Abi -or $c1 -ne $ExpectedGh1Abi) {
+        throw "${Label} GH1 bridge ABI mismatch: native='$n1', companion='$c1', expected='$ExpectedGh1Abi'."
+    }
+    $n2 = Get-PluginBridgeAbiVersion -Path $NativePath -MarkerName 'ROOK_GH2_BRIDGE_ABI'
+    $c2 = Get-PluginBridgeAbiVersion -Path $CompanionPath -MarkerName 'ROOK_GH2_BRIDGE_ABI'
+    if ($n2 -ne $ExpectedGh2Abi -or $c2 -ne $ExpectedGh2Abi) {
+        throw "${Label} GH2 bridge ABI mismatch: native='$n2', companion='$c2', expected='$ExpectedGh2Abi'."
+    }
+}
 
-        $nativeSemvers = New-Object System.Collections.Generic.List[string]
-        foreach ($nativeTarget in $nativeTargets) {
-            $nativeItem = Get-Item -LiteralPath $nativeTarget
-            foreach ($bridgePath in @($bridgeCpp, $bridgeH)) {
-                if ((Get-Item -LiteralPath $bridgePath).LastWriteTimeUtc -gt $nativeItem.LastWriteTimeUtc) {
-                    throw "Installed RookNative.rhp ($nativeTarget, $($nativeItem.LastWriteTimeUtc.ToString('o'))) predates $bridgePath. Run full deploy so native and managed ABIs stay paired."
+function Assert-OneSidedBridgeCompatibility {
+    param(
+        [ValidateSet('ManagedOnly', 'NativeOnly')][string]$Mode,
+        [string[]]$TargetHosts = @('8')
+    )
+
+    $abis = Get-ExpectedBridgeAbis -Mode "-$Mode"
+    $cppAbi = $abis.Gh1
+    $csAbi = $abis.Gh1
+    $cppGh2Abi = $abis.Gh2
+    $bridgeCpp = $abis.BridgeCpp
+    $bridgeH = $abis.BridgeH
+    $registrarCs = $abis.RegistrarCs
+
+    if ($TargetHosts -contains '8') {
+        Assert-NoForeignRookRegistrationForHosts -TargetHosts @('8')
+        if ($Mode -eq 'ManagedOnly') {
+            $installedNative = Join-Path $PluginDir 'RookNative.rhp'
+            if (-not (Test-Path -LiteralPath $installedNative -PathType Leaf)) {
+                throw "Managed-only deploy requires an already installed compatible RookNative.rhp at $installedNative. Run full deploy."
+            }
+            $nativeTargets = New-Object System.Collections.Generic.List[string]
+            $nativeTargets.Add($installedNative)
+            $regNativeState = Get-RegisteredNativePluginState -RegVer '8.0'
+            if ($regNativeState.Exists) {
+                if ([string]::IsNullOrWhiteSpace($regNativeState.Path) -or -not (Test-Path -LiteralPath $regNativeState.Path -PathType Leaf)) {
+                    throw "Managed-only deploy found invalid or missing registered RookNative.rhp path ('$($regNativeState.Path)'). Run full deploy."
+                }
+                if (-not ($nativeTargets | Where-Object { $_ -ieq $regNativeState.Path })) {
+                    $nativeTargets.Add($regNativeState.Path)
                 }
             }
 
-            $nVer = Get-PluginProductVersion -Path $nativeTarget
+            $nativeSemvers = New-Object System.Collections.Generic.List[string]
+            foreach ($nativeTarget in $nativeTargets) {
+                $nativeItem = Get-Item -LiteralPath $nativeTarget
+                foreach ($bridgePath in @($bridgeCpp, $bridgeH)) {
+                    if ((Get-Item -LiteralPath $bridgePath).LastWriteTimeUtc -gt $nativeItem.LastWriteTimeUtc) {
+                        throw "Installed RookNative.rhp ($nativeTarget) predates $bridgePath. Run full deploy."
+                    }
+                }
+                $nVer = Get-PluginProductVersion -Path $nativeTarget
+                $nSem = if ($nVer -match '^(\d+\.\d+\.\d+)') { $Matches[1] } else { $null }
+                $nativeAbi = Get-PluginBridgeAbiVersion -Path $nativeTarget
+                if ($nativeAbi -ne $cppAbi) {
+                    throw "Managed-only bridge ABI mismatch: native '$nativeTarget' reports ABI '$nativeAbi', expected '$cppAbi'. Run full deploy."
+                }
+                $nativeSemvers.Add($nSem)
+            }
+            $registrarUtc = (Get-Item -LiteralPath $registrarCs).LastWriteTimeUtc
+
+            foreach ($runtime in $ManagedCompanionRuntimes) {
+                $builtRhp = Join-Path $RepoRoot "src\Rook\bin\$Configuration\$runtime\Rook.rhp"
+                $installedRhp = Join-Path $PluginDir "$runtime\Rook.rhp"
+                foreach ($p in @($builtRhp, $installedRhp)) {
+                    if (-not (Test-Path -LiteralPath $p -PathType Leaf)) {
+                        throw "Managed-only requires existing build and installed companions: $p"
+                    }
+                }
+                if ($registrarUtc -gt (Get-Item -LiteralPath $builtRhp).LastWriteTimeUtc) {
+                    throw "Built $runtime\Rook.rhp predates $registrarCs. Rebuild without -SkipBuild or run full deploy."
+                }
+                $mVer = Get-PluginProductVersion -Path $builtRhp
+                $mSem = if ($mVer -match '^(\d+\.\d+\.\d+)') { $Matches[1] } else { $null }
+                foreach ($nSem in $nativeSemvers) {
+                    if ([string]::IsNullOrEmpty($nSem) -or [string]::IsNullOrEmpty($mSem) -or $nSem -ne $mSem) {
+                        throw "Managed-only version mismatch between native ('$nSem') and $runtime\Rook.rhp ('$mVer'). Run full deploy."
+                    }
+                }
+                $builtAbi = Get-PluginBridgeAbiVersion -Path $builtRhp
+                if ($builtAbi -ne $csAbi) {
+                    throw "Managed-only bridge ABI mismatch: built $runtime\Rook.rhp reports ABI '$builtAbi', expected '$csAbi'."
+                }
+            }
+            if (Test-Path -LiteralPath (Join-Path $RepoRoot 'src\RookCad\RookCad.csproj') -PathType Leaf) {
+                $builtRookCad = Join-Path $RepoRoot "src\Rook\bin\$Configuration\net8.0\RookCad.dll"
+                $installedRookCad = Join-Path $PluginDir 'net8.0\RookCad.dll'
+                if (-not (Test-Path -LiteralPath $builtRookCad -PathType Leaf) -or
+                    -not (Test-Path -LiteralPath $installedRookCad -PathType Leaf) -or
+                    (Get-FileHash -LiteralPath $builtRookCad -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $installedRookCad -Algorithm SHA256).Hash) {
+                    throw "Managed-only dependency differs: net8.0\RookCad.dll. Run full deploy."
+                }
+            }
+        } else {
+            $installedCad = Join-Path $PluginDir 'net8.0\RookCad.dll'
+            if ((Test-Path -LiteralPath (Join-Path $RepoRoot 'src\RookCad\RookCad.csproj') -PathType Leaf) -and
+                -not (Test-Path -LiteralPath $installedCad -PathType Leaf)) {
+                throw "Native-only deploy requires installed net8.0\RookCad.dll at $installedCad. Run full deploy."
+            }
+            $companionReg = Get-ItemProperty -Path "$RookRegistryRoot\8.0\Plug-Ins\b7e4a8c9-1f62-4c7e-9a2b-5d4e8f1c3a7b\PlugIn" -Name 'FileName' -ErrorAction SilentlyContinue
+            if (-not $companionReg -or [string]::IsNullOrWhiteSpace([string]$companionReg.FileName) -or
+                -not (Test-Path -LiteralPath ([string]$companionReg.FileName) -PathType Leaf)) {
+                throw "Native-only preserve-companion registration requires an existing valid Rhino 8 companion registration. Run full deploy."
+            }
+            $builtNative = Join-Path $RepoRoot "src\RookNative\bin\$Configuration\x64\RookNative.rhp"
+            if (-not (Test-Path -LiteralPath $builtNative -PathType Leaf)) {
+                throw "Native-only deploy requires built RookNative.rhp at $builtNative."
+            }
+            $builtNativeAbi = Get-PluginBridgeAbiVersion -Path $builtNative
+            if ($builtNativeAbi -ne $cppAbi) {
+                throw "Native-only bridge ABI mismatch: built RookNative.rhp reports ABI '$builtNativeAbi', expected '$cppAbi'."
+            }
+            $nVer = Get-PluginProductVersion -Path $builtNative
             $nSem = if ($nVer -match '^(\d+\.\d+\.\d+)') { $Matches[1] } else { $null }
-            $nativeAbi = Get-PluginBridgeAbiVersion -Path $nativeTarget
-            if ($nativeAbi -ne $cppAbi) {
-                throw "Managed-only bridge ABI mismatch: native '$nativeTarget' reports ABI '$nativeAbi', expected '$cppAbi'. Run full deploy."
-            }
-            $nativeSemvers.Add($nSem)
-        }
-        $registrarUtc = (Get-Item -LiteralPath $registrarCs).LastWriteTimeUtc
-
-        foreach ($runtime in $ManagedCompanionRuntimes) {
-            $builtRhp = Join-Path $RepoRoot "src\Rook\bin\$Configuration\$runtime\Rook.rhp"
-            if (-not (Test-Path -LiteralPath $builtRhp -PathType Leaf)) {
-                throw "Managed-only requires existing build and installed companions: $builtRhp"
-            }
-            $installedRhp = Join-Path $PluginDir "$runtime\Rook.rhp"
-            if (-not (Test-Path -LiteralPath $installedRhp -PathType Leaf)) {
-                throw "Managed-only requires existing build and installed companions: $installedRhp"
-            }
-            $builtItem = Get-Item -LiteralPath $builtRhp
-            if ($registrarUtc -gt $builtItem.LastWriteTimeUtc) {
-                throw "Built $runtime\Rook.rhp ($($builtItem.LastWriteTimeUtc.ToString('o'))) predates $registrarCs. Rebuild without -SkipBuild or run full deploy."
-            }
-
-            $mVer = Get-PluginProductVersion -Path $builtRhp
-            $mSem = if ($mVer -match '^(\d+\.\d+\.\d+)') { $Matches[1] } else { $null }
-            for ($i = 0; $i -lt $nativeTargets.Count; $i++) {
-                $nSem = $nativeSemvers[$i]
+            foreach ($runtime in $ManagedCompanionRuntimes) {
+                $targetCompanionPath = Join-Path $PluginDir "$runtime\Rook.rhp"
+                if (-not (Test-Path -LiteralPath $targetCompanionPath -PathType Leaf)) {
+                    throw "Native-only deploy requires installed companion binary at $targetCompanionPath. Run full deploy."
+                }
+                $mVer = Get-PluginProductVersion -Path $targetCompanionPath
+                $mSem = if ($mVer -match '^(\d+\.\d+\.\d+)') { $Matches[1] } else { $null }
                 if ([string]::IsNullOrEmpty($nSem) -or [string]::IsNullOrEmpty($mSem) -or $nSem -ne $mSem) {
-                    throw "Managed-only version mismatch between native RookNative.rhp ('$nSem' at $($nativeTargets[$i])) and $runtime\Rook.rhp ('$mVer'). Run full deploy."
+                    throw "Native-only version mismatch between built RookNative.rhp ('$nVer') and '$targetCompanionPath' ('$mVer')."
                 }
-            }
-            $builtAbi = Get-PluginBridgeAbiVersion -Path $builtRhp
-            if ($builtAbi -ne $csAbi) {
-                throw "Managed-only bridge ABI mismatch: built $runtime\Rook.rhp reports ABI '$builtAbi', expected '$csAbi'. Rebuild without -SkipBuild or run full deploy."
-            }
-        }
-
-        if (Test-Path -LiteralPath (Join-Path $RepoRoot 'src\RookCad\RookCad.csproj') -PathType Leaf) {
-            $builtRookCad = Join-Path $RepoRoot "src\Rook\bin\$Configuration\net8.0\RookCad.dll"
-            $installedRookCad = Join-Path $PluginDir 'net8.0\RookCad.dll'
-            if (-not (Test-Path -LiteralPath $builtRookCad -PathType Leaf)) {
-                throw "Managed-only requires built net8.0\RookCad.dll at $builtRookCad. Run full deploy."
-            }
-            if (-not (Test-Path -LiteralPath $installedRookCad -PathType Leaf)) {
-                throw "Managed-only requires an existing installed net8.0\RookCad.dll at $installedRookCad. Run full deploy."
-            }
-            if ((Get-FileHash -LiteralPath $builtRookCad -Algorithm SHA256).Hash -ne
-                (Get-FileHash -LiteralPath $installedRookCad -Algorithm SHA256).Hash) {
-                throw "Managed-only dependency differs: net8.0\RookCad.dll. Run full deploy for RookCAD changes."
-            }
-        }
-    } else {
-        $installedCad = Join-Path $PluginDir 'net8.0\RookCad.dll'
-        if ((Test-Path -LiteralPath (Join-Path $RepoRoot 'src\RookCad\RookCad.csproj') -PathType Leaf) -and
-            -not (Test-Path -LiteralPath $installedCad -PathType Leaf)) {
-            throw "Native-only deploy requires an already installed net8.0\RookCad.dll at $installedCad (missing indicates pre-ABI-19 companion). Run full deploy."
-        }
-
-        $companionReg = Get-ItemProperty -Path 'HKCU:\Software\McNeel\Rhinoceros\8.0\Plug-Ins\b7e4a8c9-1f62-4c7e-9a2b-5d4e8f1c3a7b\PlugIn' -Name 'FileName' -ErrorAction SilentlyContinue
-        if (-not $companionReg -or [string]::IsNullOrWhiteSpace([string]$companionReg.FileName)) {
-            throw "Native-only preserve-companion registration requires an existing companion registration. Run the default full deploy once first."
-        }
-        $regPath = [string]$companionReg.FileName
-        if (-not (Test-Path -LiteralPath $regPath -PathType Leaf)) {
-            throw "Native-only deploy found missing registered companion path: $regPath. Run full deploy."
-        }
-        $regDir = Split-Path -Parent $regPath
-        $regLeaf = Split-Path -Leaf $regDir
-        $regTfm = $null
-        $regRuntimeConfig = [System.IO.Path]::ChangeExtension($regPath, '.runtimeconfig.json')
-        if ($ManagedCompanionRuntimes -inotcontains $regLeaf) {
-            if (-not (Test-Path -LiteralPath $regRuntimeConfig -PathType Leaf)) {
-                throw "Native-only deploy requires valid runtimeOptions.tfm in $regRuntimeConfig for framework-neutral companion registration. Run full deploy."
-            }
-            try {
-                $regMeta = Get-Content -LiteralPath $regRuntimeConfig -Raw -Encoding UTF8 | ConvertFrom-Json
-                $regTfm = [string]$regMeta.runtimeOptions.tfm
-            } catch {
-                throw "Native-only deploy found unreadable companion runtime metadata at ${regRuntimeConfig}: $_"
-            }
-            if ([string]::IsNullOrWhiteSpace($regTfm)) {
-                throw "Native-only deploy requires valid runtimeOptions.tfm in $regRuntimeConfig for framework-neutral companion registration. Run full deploy."
-            }
-        } elseif (Test-Path -LiteralPath $regRuntimeConfig -PathType Leaf) {
-            try {
-                $regMeta = Get-Content -LiteralPath $regRuntimeConfig -Raw -Encoding UTF8 | ConvertFrom-Json
-                $regTfm = [string]$regMeta.runtimeOptions.tfm
-            } catch {
-                throw "Native-only deploy found unreadable companion runtime metadata at ${regRuntimeConfig}: $_"
-            }
-        }
-        $hasRookCadProject = Test-Path -LiteralPath (Join-Path $RepoRoot 'src\RookCad\RookCad.csproj') -PathType Leaf
-        if ($hasRookCadProject -and ($regLeaf -ieq 'net8.0' -or $regTfm -ieq 'net8.0')) {
-            $regCad = Join-Path $regDir 'RookCad.dll'
-            if (-not (Test-Path -LiteralPath $regCad -PathType Leaf)) {
-                throw "Native-only deploy requires RookCad.dll beside registered net8.0 companion at $regCad. Run full deploy."
-            }
-        }
-
-        $companionTargets = New-Object System.Collections.Generic.List[string]
-        foreach ($runtime in $ManagedCompanionRuntimes) {
-            $rtCompanion = Join-Path $PluginDir "$runtime\Rook.rhp"
-            if (-not (Test-Path -LiteralPath $rtCompanion -PathType Leaf)) {
-                throw "Native-only deploy requires installed companion binary at $rtCompanion. Run full deploy."
-            }
-            $companionTargets.Add($rtCompanion)
-        }
-        if (-not ($companionTargets | Where-Object { $_ -ieq $regPath })) {
-            $companionTargets.Add($regPath)
-        }
-        $regParent = Split-Path -Parent $regDir
-        if ($regParent) {
-            foreach ($extRuntime in $ManagedCompanionRuntimes) {
-                $extCompanion = Join-Path $regParent "$extRuntime\Rook.rhp"
-                if (Test-Path -LiteralPath $extCompanion -PathType Leaf) {
-                    if (-not ($companionTargets | Where-Object { $_ -ieq $extCompanion })) {
-                        $companionTargets.Add($extCompanion)
-                    }
-                    if ($extRuntime -eq 'net8.0' -and $hasRookCadProject) {
-                        $regLayoutCad = Join-Path $regParent 'net8.0\RookCad.dll'
-                        if (-not (Test-Path -LiteralPath $regLayoutCad -PathType Leaf)) {
-                            throw "Native-only deploy requires RookCad.dll in registered companion layout at $regLayoutCad. Run full deploy."
-                        }
-                    }
+                $companionAbi = Get-PluginBridgeAbiVersion -Path $targetCompanionPath
+                if ($companionAbi -ne $csAbi) {
+                    throw "Native-only bridge ABI mismatch: '$targetCompanionPath' reports ABI '$companionAbi', expected '$csAbi'."
                 }
             }
         }
+    }
 
-        $builtNative = Join-Path $RepoRoot "src\RookNative\bin\$Configuration\x64\RookNative.rhp"
-        if (-not (Test-Path -LiteralPath $builtNative -PathType Leaf)) {
-            throw "Native-only deploy requires built RookNative.rhp at $builtNative."
-        }
-        $builtNativeItem = Get-Item -LiteralPath $builtNative
-        foreach ($bridgePath in @($bridgeCpp, $bridgeH)) {
-            if ((Get-Item -LiteralPath $bridgePath).LastWriteTimeUtc -gt $builtNativeItem.LastWriteTimeUtc) {
-                throw "Built RookNative.rhp ($($builtNativeItem.LastWriteTimeUtc.ToString('o'))) predates $bridgePath. Rebuild without -SkipBuild or run full deploy."
+    if ($TargetHosts -contains '9') {
+        Assert-NoForeignRookRegistrationForHosts -TargetHosts @('9')
+        $activeVer = Get-ActiveRhino9PackageVersion
+        $activeDir = Join-Path $Rhino9PkgBase $activeVer
+        Assert-Rhino9OneSidedActiveGuidAlignment -ActiveDir $activeDir
+
+        $activeNative = Join-Path $activeDir 'RookNative.rhp'
+        $activeCompanion = Join-Path $activeDir 'net8.0\Rook.rhp'
+        foreach ($p in @($activeNative, $activeCompanion)) {
+            if (-not (Test-Path -LiteralPath $p -PathType Leaf)) {
+                throw "Rhino 9 one-sided deploy requires installed active binary: $p"
             }
         }
 
-        $registrarUtc = (Get-Item -LiteralPath $registrarCs).LastWriteTimeUtc
-        $nVer = Get-PluginProductVersion -Path $builtNative
-        $nSem = if ($nVer -match '^(\d+\.\d+\.\d+)') { $Matches[1] } else { $null }
-        $builtNativeAbi = Get-PluginBridgeAbiVersion -Path $builtNative
-        if ($builtNativeAbi -ne $cppAbi) {
-            throw "Native-only bridge ABI mismatch: built RookNative.rhp reports ABI '$builtNativeAbi', expected '$cppAbi'. Rebuild without -SkipBuild."
-        }
-        foreach ($targetCompanionPath in $companionTargets) {
-            $companionItem = Get-Item -LiteralPath $targetCompanionPath
-            if ($registrarUtc -gt $companionItem.LastWriteTimeUtc) {
-                throw "Installed companion '$targetCompanionPath' ($($companionItem.LastWriteTimeUtc.ToString('o'))) predates $registrarCs. Run full deploy so native and managed ABIs stay paired."
+        if ($Mode -eq 'ManagedOnly') {
+            $builtRhp = Join-Path $RepoRoot "src\Rook\bin\$Configuration\net8.0\Rook.rhp"
+            if (-not (Test-Path -LiteralPath $builtRhp -PathType Leaf)) {
+                throw "Rhino 9 Managed-only requires built net8.0\Rook.rhp: $builtRhp"
             }
-
-            $mVer = Get-PluginProductVersion -Path $targetCompanionPath
-            $mSem = if ($mVer -match '^(\d+\.\d+\.\d+)') { $Matches[1] } else { $null }
-            if ([string]::IsNullOrEmpty($nSem) -or [string]::IsNullOrEmpty($mSem) -or $nSem -ne $mSem) {
-                throw "Native-only version mismatch between built RookNative.rhp ('$nVer') and installed '$targetCompanionPath' ('$mVer'). Run full deploy."
+            Assert-DualBridgeMarkersPair -NativePath $activeNative -CompanionPath $builtRhp -ExpectedGh1Abi $cppAbi -ExpectedGh2Abi $cppGh2Abi -Label 'Rhino 9 Managed-only'
+            $builtNet8Dir = Split-Path -Parent $builtRhp
+            $activeNet8Dir = Split-Path -Parent $activeCompanion
+            $depsToMatch = New-Object System.Collections.Generic.List[object]
+            foreach ($dll in @(Get-ChildItem -LiteralPath $builtNet8Dir -File -Force -Filter '*.dll' | Where-Object { $_.Name -ine 'RookBim.dll' })) {
+                $depsToMatch.Add([pscustomobject]@{ Src = $dll.FullName; Dst = (Join-Path $activeNet8Dir $dll.Name); Label = $dll.Name })
             }
-            $companionAbi = Get-PluginBridgeAbiVersion -Path $targetCompanionPath
-            if ($companionAbi -ne $csAbi) {
-                throw "Native-only bridge ABI mismatch: installed '$targetCompanionPath' reports ABI '$companionAbi', expected '$csAbi'. Run full deploy."
+            foreach ($cfgName in @('Rook.deps.json', 'Rook.runtimeconfig.json')) {
+                $depsToMatch.Add([pscustomobject]@{ Src = (Join-Path $builtNet8Dir $cfgName); Dst = (Join-Path $activeNet8Dir $cfgName); Label = $cfgName })
             }
+            $gh2BuiltDir = Join-Path $RepoRoot "src\Rook.Gh2\bin\$Configuration\net8.0-windows"
+            if (Test-Path -LiteralPath $gh2BuiltDir -PathType Container) {
+                foreach ($gh2Name in @('Rook.Gh2.dll', 'Rook.Gh2.deps.json', 'Rook.Gh2.Reader.dll', 'Rook.Gh2.Support.dll', 'Rook.Gh2.GraphRoots.dll')) {
+                    $depsToMatch.Add([pscustomobject]@{ Src = (Join-Path $gh2BuiltDir $gh2Name); Dst = (Join-Path $activeNet8Dir $gh2Name); Label = $gh2Name })
+                }
+            }
+            foreach ($dep in $depsToMatch) {
+                if (-not (Test-Path -LiteralPath $dep.Src -PathType Leaf) -or
+                    -not (Test-Path -LiteralPath $dep.Dst -PathType Leaf) -or
+                    (Get-FileHash -LiteralPath $dep.Src -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $dep.Dst -Algorithm SHA256).Hash) {
+                    throw "Rhino 9 Managed-only dependency differs: $($dep.Label). Run full deploy."
+                }
+            }
+        } else {
+            $builtNative = Join-Path $RepoRoot "src\RookNative\bin\$Configuration\x64\RookNative.rhp"
+            if (-not (Test-Path -LiteralPath $builtNative -PathType Leaf)) {
+                throw "Rhino 9 Native-only requires built RookNative.rhp: $builtNative"
+            }
+            Assert-DualBridgeMarkersPair -NativePath $builtNative -CompanionPath $activeCompanion -ExpectedGh1Abi $cppAbi -ExpectedGh2Abi $cppGh2Abi -Label 'Rhino 9 Native-only'
         }
     }
 }
 
 function Deploy-ManagedOnlyPayload {
-    # This is a code/resource update, not a dependency or first-install path.
-    # Admit all three runtime outputs before replacing any installed bytes.
-    Assert-OneSidedBridgeCompatibility -Mode 'ManagedOnly'
+    param([string[]]$TargetHosts = @('8'))
+    Assert-OneSidedBridgeCompatibility -Mode 'ManagedOnly' -TargetHosts $TargetHosts
     $copies = @()
-    foreach ($runtime in $ManagedCompanionRuntimes) {
-        $sourceDir = Join-Path $RepoRoot "src\Rook\bin\$Configuration\$runtime"
-        $targetDir = Join-Path $PluginDir $runtime
-        foreach ($path in @((Join-Path $sourceDir 'Rook.rhp'), (Join-Path $targetDir 'Rook.rhp'))) {
-            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
-                throw "Managed-only requires existing build and installed companions: $path"
+    if ($TargetHosts -contains '8') {
+        foreach ($runtime in $ManagedCompanionRuntimes) {
+            $sourceDir = Join-Path $RepoRoot "src\Rook\bin\$Configuration\$runtime"
+            $targetDir = Join-Path $PluginDir $runtime
+            foreach ($name in @('Rook.rhp', 'Rook.pdb')) {
+                $source = Join-Path $sourceDir $name
+                if (Test-Path -LiteralPath $source -PathType Leaf) {
+                    $copies += [pscustomobject]@{
+                        Source = $source
+                        Destination = Join-Path $targetDir $name
+                        Hash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
+                    }
+                }
             }
         }
-        $dependencies = @(Get-ChildItem -LiteralPath $sourceDir -File -Force -Filter '*.dll' |
-            Where-Object { $_.Name -ne 'RookBim.dll' -and $_.Name -ne 'RookCad.dll' })
-        foreach ($name in @('Rook.deps.json', 'Rook.runtimeconfig.json')) {
-            $path = Join-Path $sourceDir $name
-            if ($runtime -ne 'net48' -or (Test-Path -LiteralPath $path)) {
-                $dependencies += Get-Item -LiteralPath $path
-            }
-        }
-        $assets = Join-Path $sourceDir 'runtimes'
-        if (Test-Path -LiteralPath $assets) {
-            $dependencies += Get-ChildItem -LiteralPath $assets -Recurse -File -Force
-        }
-        foreach ($dependency in $dependencies) {
-            $relative = $dependency.FullName.Substring($sourceDir.Length + 1)
-            $installed = Join-Path $targetDir $relative
-            if (-not (Test-Path -LiteralPath $installed -PathType Leaf) -or
-                (Get-FileHash -LiteralPath $dependency.FullName -Algorithm SHA256).Hash -ne
-                (Get-FileHash -LiteralPath $installed -Algorithm SHA256).Hash) {
-                throw "Managed-only dependency differs: $relative ($runtime). Use the full deployment workflow for dependency changes."
-            }
-        }
+    }
+    if ($TargetHosts -contains '9') {
+        $activeVer = Get-ActiveRhino9PackageVersion
+        $targetNet8 = Join-Path (Join-Path $Rhino9PkgBase $activeVer) 'net8.0'
+        $sourceNet8 = Join-Path $RepoRoot "src\Rook\bin\$Configuration\net8.0"
         foreach ($name in @('Rook.rhp', 'Rook.pdb')) {
-            $source = Join-Path $sourceDir $name
+            $source = Join-Path $sourceNet8 $name
             if (Test-Path -LiteralPath $source -PathType Leaf) {
                 $copies += [pscustomobject]@{
                     Source = $source
-                    Destination = Join-Path $targetDir $name
+                    Destination = Join-Path $targetNet8 $name
                     Hash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
                 }
             }
@@ -1268,6 +1786,37 @@ function Deploy-ManagedOnlyPayload {
             throw "Managed-only installed byte verification failed: $($copy.Destination)"
         }
         Write-Host "Verified SHA256 $($copy.Hash) $($copy.Destination)"
+    }
+}
+
+function Register-NativeOnlyPlugins {
+    $register = Join-Path $RepoRoot 'scripts\register-rooknative-suite.ps1'
+    & $register -RhinoRegVersion '8.0' -RegistryRoot $RookRegistryRoot -NativeRhpPath (Join-Path $PluginDir 'RookNative.rhp') -NativeOnlyPreserveCompanion -SkipChatManifest
+    if ($LASTEXITCODE -ne 0) {
+        throw "Rhino 8 native-only registration failed with exit code $LASTEXITCODE"
+    }
+}
+
+function Deploy-NativeOnlyHostsPayload {
+    param([string[]]$TargetHosts = @('8'))
+    Assert-NoRunningRhino
+    Assert-OneSidedBridgeCompatibility -Mode 'NativeOnly' -TargetHosts $TargetHosts
+    $nativeDir = Join-Path $RepoRoot "src\RookNative\bin\$Configuration\x64"
+    $register = Join-Path $RepoRoot 'scripts\register-rooknative-suite.ps1'
+
+    if ($TargetHosts -contains '8') {
+        Deploy-NativePayload
+        Register-NativeOnlyPlugins
+    }
+    if ($TargetHosts -contains '9') {
+        $activeVer = Get-ActiveRhino9PackageVersion
+        $activeDir = Join-Path $Rhino9PkgBase $activeVer
+        Copy-RequiredFile (Join-Path $nativeDir 'RookNative.rhp') (Join-Path $activeDir 'RookNative.rhp')
+        Copy-OptionalFile (Join-Path $nativeDir 'RookNative.pdb') (Join-Path $activeDir 'RookNative.pdb')
+        & $register -RhinoRegVersion '9.0' -RegistryRoot $RookRegistryRoot -NativeRhpPath (Join-Path $activeDir 'RookNative.rhp') -NativeOnlyPreserveCompanion -SkipChatManifest
+        if ($LASTEXITCODE -ne 0) {
+            throw "Rhino 9 native-only registration failed with exit code $LASTEXITCODE"
+        }
     }
 }
 
@@ -1292,6 +1841,7 @@ function Invoke-PostInstallConfig {
         '--claude',
         '--codex',
         '--plugins',
+        '--skip-chat-manifest',
         '--skip-validation'
     )
     if (Test-Path $ChirpInstallRoot) {
@@ -1301,28 +1851,33 @@ function Invoke-PostInstallConfig {
         }
     }
 
-    & $python @args
-    if ($LASTEXITCODE -ne 0) {
-        throw "post_install.py config refresh failed with exit code $LASTEXITCODE"
+    $saved = @{}
+    foreach ($k in @('APPDATA', 'LOCALAPPDATA', 'USERPROFILE')) {
+        $saved[$k] = [Environment]::GetEnvironmentVariable($k)
+    }
+    try {
+        [Environment]::SetEnvironmentVariable('APPDATA', $AppDataRoot)
+        [Environment]::SetEnvironmentVariable('LOCALAPPDATA', $LocalAppDataRoot)
+        [Environment]::SetEnvironmentVariable('USERPROFILE', $UserHomeRoot)
+        & $python @args
+        if ($LASTEXITCODE -ne 0) {
+            throw "post_install.py config refresh failed with exit code $LASTEXITCODE"
+        }
+    } finally {
+        foreach ($k in $saved.Keys) {
+            [Environment]::SetEnvironmentVariable($k, $saved[$k])
+        }
     }
 }
 
 function Install-ReleaseSourceIntoVenv {
     # Local-deploy coherence: make the release venv's importable `rook` match the
-    # just-synced source. Invoke-PostInstallConfig installs the current sealed rook
-    # wheel, while local source edits may be newer than that staged release payload.
-    # The real release MCP config runs with empty PYTHONPATH and imports from
-    # site-packages, so site-packages must hold the current local source.
-    #
-    # We MIRROR the package directory rather than pip-building from source:
-    # mcp_server declares the hatchling build backend, which the release venv
-    # does not carry, so `pip install --no-build-isolation --no-index` from
-    # source would fail. A directory mirror is deterministic and fully offline.
-    # Only the `rook` package dir is mirrored; the wheelhouse `rook-*.dist-info`
-    # sibling is left intact for metadata. /MIR removes stale modules in the dest.
+    # just-synced source. Preserve wheel-packaged _contracts/_bundled and mirror
+    # sibling gh2 reader/support packages so upgrades from older wheels succeed under -I.
     $sourceRook = Join-Path $InstallRoot 'mcp_server\src\rook'
     $venvRoot = Split-Path -Parent (Split-Path -Parent $VenvPython)
-    $destRook = Join-Path $venvRoot 'Lib\site-packages\rook'
+    $sitePackages = Join-Path $venvRoot 'Lib\site-packages'
+    $destRook = Join-Path $sitePackages 'rook'
 
     if (-not (Test-Path (Join-Path $sourceRook 'server.py'))) {
         throw "Release source mirror: rook package not found at $sourceRook (Sync-AppPayload must run first)."
@@ -1334,20 +1889,45 @@ function Install-ReleaseSourceIntoVenv {
     Write-Host "Mirroring current rook source into the release venv site-packages (offline; robocopy /MIR)..."
     Write-Host "  source: $sourceRook"
     Write-Host "  dest:   $destRook"
-    Sync-Directory $sourceRook $destRook
+    Sync-Directory $sourceRook $destRook -ExtraExcludeDirs @('_contracts', '_bundled')
+
+    $contractsDest = Join-Path $destRook 'gh2_index\_contracts'
+    New-Item -ItemType Directory -Force -Path $contractsDest | Out-Null
+    foreach ($contractName in @('examined-types-table.json', 'limits.json', 'refusal-codes.json', 'inspection-result.schema.json')) {
+        $contractSrc = Join-Path $RepoRoot "gh2\contracts\$contractName"
+        if (Test-Path -LiteralPath $contractSrc -PathType Leaf) {
+            Copy-RequiredFile $contractSrc (Join-Path $contractsDest $contractName)
+        }
+    }
+
+    $gh2KnowledgeSrc = Join-Path $RepoRoot 'knowledge\gh2'
+    if (Test-Path -LiteralPath $gh2KnowledgeSrc -PathType Container) {
+        Sync-Directory $gh2KnowledgeSrc (Join-Path $destRook 'gh2_knowledge\_bundled') -ExtraExcludeDirs @('sessions')
+    }
+
+    $gh2ReaderSrc = Join-Path $RepoRoot 'gh2\reader-py\rook_gh2_reader'
+    if (Test-Path -LiteralPath $gh2ReaderSrc -PathType Container) {
+        Sync-Directory $gh2ReaderSrc (Join-Path $sitePackages 'rook_gh2_reader')
+    }
+
+    $gh2SupportSrc = Join-Path $RepoRoot 'gh2\support-py\rook_gh2_support'
+    if (Test-Path -LiteralPath $gh2SupportSrc -PathType Container) {
+        Sync-Directory $gh2SupportSrc (Join-Path $sitePackages 'rook_gh2_support')
+    }
 }
 
 function Register-Plugins {
+    param([string[]]$TargetHosts = @('8'))
     $register = Join-Path $RepoRoot 'scripts\register-rooknative-suite.ps1'
-    & $register -NativeRhpPath (Join-Path $PluginDir 'RookNative.rhp') -CompanionRhpPath (Join-Path $PluginDir 'net8.0\Rook.rhp')
+    if ($TargetHosts -contains '8') {
+        & $register -RhinoRegVersion '8.0' -RegistryRoot $RookRegistryRoot -NativeRhpPath (Join-Path $PluginDir 'RookNative.rhp') -CompanionRhpPath (Join-Path $PluginDir 'net8.0\Rook.rhp') -SkipChatManifest
+        if ($LASTEXITCODE -ne 0) {
+            throw "Rhino 8 suite registration failed with exit code $LASTEXITCODE"
+        }
+    }
 }
 
-function Register-NativeOnlyPlugins {
-    $register = Join-Path $RepoRoot 'scripts\register-rooknative-suite.ps1'
-    & $register -NativeRhpPath (Join-Path $PluginDir 'RookNative.rhp') -NativeOnlyPreserveCompanion
-}
-
-function Write-ChatServiceManifests {
+function New-ChatServiceManifestJson {
     param([Parameter(Mandatory = $true)]$Contract)
 
     $manifest = [ordered]@{
@@ -1373,26 +1953,76 @@ function Write-ChatServiceManifests {
         $manifest.environment.PYTHONPATH = ''
     }
 
-    $json = $manifest | ConvertTo-Json -Depth 6
-    $targets = @((Join-Path $PluginDir 'RookChatService.json'))
-    foreach ($runtime in $ManagedCompanionRuntimes) {
-        $runtimeDir = Join-Path $PluginDir $runtime
-        if (Test-Path $runtimeDir) {
-            $targets += Join-Path (Join-Path $PluginDir $runtime) 'RookChatService.json'
+    return ($manifest | ConvertTo-Json -Depth 6)
+}
+
+function Write-ChatServiceManifestsForPluginDir {
+    param(
+        [Parameter(Mandatory = $true)][string]$TargetPluginDir,
+        [Parameter(Mandatory = $true)][string]$JsonContent,
+        [Parameter(Mandatory = $true)][string[]]$Runtimes,
+        [Parameter(Mandatory = $true)]$Contract
+    )
+
+    $targets = @((Join-Path $TargetPluginDir 'RookChatService.json'))
+    foreach ($runtime in $Runtimes) {
+        $runtimeDir = Join-Path $TargetPluginDir $runtime
+        if (Test-Path -LiteralPath $runtimeDir -PathType Container) {
+            $targets += Join-Path $runtimeDir 'RookChatService.json'
         }
     }
 
     foreach ($manifestPath in $targets) {
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $manifestPath) | Out-Null
-        Set-Content -LiteralPath $manifestPath -Value $json -Encoding UTF8
+        [System.IO.File]::WriteAllText($manifestPath, $JsonContent, [System.Text.UTF8Encoding]::new($false))
         Write-Host "Wrote chat service manifest: $manifestPath"
     }
 
-    $mcpSrcHint = Join-Path $PluginDir 'rook-mcp-src.txt'
+    $mcpSrcHint = Join-Path $TargetPluginDir 'rook-mcp-src.txt'
     if ($Contract.IsDev -and @($Contract.PythonPathEntries).Count -gt 0) {
         [System.IO.File]::WriteAllText($mcpSrcHint, [string]@($Contract.PythonPathEntries)[0], [System.Text.UTF8Encoding]::new($false))
     } elseif (Test-Path -LiteralPath $mcpSrcHint -PathType Leaf) {
         Remove-Item -LiteralPath $mcpSrcHint -Force
+    }
+}
+
+function Write-ChatServiceManifests {
+    param(
+        [Parameter(Mandatory = $true)]$Contract,
+        [string[]]$TargetHosts = @('8')
+    )
+
+    $json = New-ChatServiceManifestJson -Contract $Contract
+    if ($TargetHosts -contains '8') {
+        $targets = @((Join-Path $PluginDir 'RookChatService.json'))
+        foreach ($runtime in $ManagedCompanionRuntimes) {
+            $runtimeDir = Join-Path $PluginDir $runtime
+            if (Test-Path $runtimeDir) {
+                $targets += Join-Path (Join-Path $PluginDir $runtime) 'RookChatService.json'
+            }
+        }
+        foreach ($manifestPath in $targets) {
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $manifestPath) | Out-Null
+            Set-Content -LiteralPath $manifestPath -Value $json -Encoding UTF8
+            Write-Host "Wrote chat service manifest: $manifestPath"
+        }
+        $mcpSrcHint = Join-Path $PluginDir 'rook-mcp-src.txt'
+        if ($Contract.IsDev -and @($Contract.PythonPathEntries).Count -gt 0) {
+            [System.IO.File]::WriteAllText($mcpSrcHint, [string]@($Contract.PythonPathEntries)[0], [System.Text.UTF8Encoding]::new($false))
+        } elseif (Test-Path -LiteralPath $mcpSrcHint -PathType Leaf) {
+            Remove-Item -LiteralPath $mcpSrcHint -Force
+        }
+    }
+    if ($TargetHosts -contains '9') {
+        $manifestTxt = Join-Path $Rhino9PkgBase 'manifest.txt'
+        if (Test-Path -LiteralPath $manifestTxt -PathType Leaf) {
+            $ver = (Get-Content -LiteralPath $manifestTxt -Raw -Encoding UTF8).Trim()
+            Assert-ValidRhino9PackageVersion -Version $ver -ContainerRoot $Rhino9PkgBase | Out-Null
+            $activeDir = Join-Path $Rhino9PkgBase $ver
+            if (Test-Path -LiteralPath $activeDir -PathType Container) {
+                Write-ChatServiceManifestsForPluginDir -TargetPluginDir $activeDir -JsonContent $json -Runtimes @('net8.0') -Contract $Contract
+            }
+        }
     }
 }
 
@@ -1403,7 +2033,7 @@ function Test-EffectiveRuntime {
         throw "Runtime Python not found: $($Contract.PythonPath)"
     }
 
-    $envKeys = @('ROOK_INSTALL_ROOT', 'ROOK_DATA_DIR', 'ROOK_MODE', 'ROOK_PROJECT_ROOT', 'PYTHONPATH')
+    $envKeys = @('ROOK_INSTALL_ROOT', 'ROOK_DATA_DIR', 'ROOK_MODE', 'ROOK_PROJECT_ROOT', 'PYTHONPATH', 'APPDATA', 'LOCALAPPDATA', 'USERPROFILE')
     $savedEnv = @{}
     foreach ($key in $envKeys) {
         $savedEnv[$key] = [Environment]::GetEnvironmentVariable($key)
@@ -1411,6 +2041,9 @@ function Test-EffectiveRuntime {
 
     $checkPath = $null
     try {
+        $env:APPDATA = $AppDataRoot
+        $env:LOCALAPPDATA = $LocalAppDataRoot
+        $env:USERPROFILE = $UserHomeRoot
         $env:ROOK_INSTALL_ROOT = $Contract.InstallRoot.Replace('\', '/')
         $env:ROOK_DATA_DIR = $Contract.DataRoot.Replace('\', '/')
         $env:ROOK_MODE = $Contract.Mode
@@ -1654,9 +2287,9 @@ print(json.dumps(entry))
 }
 
 function Test-McpClientConfigs {
-    $claudeUserConfig = Join-Path $HOME '.claude.json'
-    $claudeDesktopConfig = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'Claude\claude_desktop_config.json'
-    $codexConfig = Join-Path $HOME '.codex\config.toml'
+    $claudeUserConfig = Join-Path $UserHomeRoot '.claude.json'
+    $claudeDesktopConfig = Join-Path $AppDataRoot 'Claude\claude_desktop_config.json'
+    $codexConfig = Join-Path $UserHomeRoot '.codex\config.toml'
     $checked = 0
 
     if (Test-Path $claudeUserConfig) {
@@ -1743,13 +2376,356 @@ function Test-ChatServiceManifestAtPath {
 }
 
 function Test-ChatServiceManifest {
-    param([Parameter(Mandatory = $true)]$Contract)
+    param(
+        [Parameter(Mandatory = $true)]$Contract,
+        [string[]]$TargetHosts = @('8')
+    )
 
-    Test-ChatServiceManifestAtPath -ManifestPath (Join-Path $PluginDir 'RookChatService.json') -Contract $Contract
-    foreach ($runtime in $ManagedCompanionRuntimes) {
-        $runtimeDir = Join-Path $PluginDir $runtime
-        if (Test-Path $runtimeDir) {
-            Test-ChatServiceManifestAtPath -ManifestPath (Join-Path $runtimeDir 'RookChatService.json') -Contract $Contract
+    if ($TargetHosts -contains '8') {
+        Test-ChatServiceManifestAtPath -ManifestPath (Join-Path $PluginDir 'RookChatService.json') -Contract $Contract
+        foreach ($runtime in $ManagedCompanionRuntimes) {
+            $runtimeDir = Join-Path $PluginDir $runtime
+            if (Test-Path $runtimeDir) {
+                Test-ChatServiceManifestAtPath -ManifestPath (Join-Path $runtimeDir 'RookChatService.json') -Contract $Contract
+            }
+        }
+    }
+    if ($TargetHosts -contains '9') {
+        $manifestTxt = Join-Path $Rhino9PkgBase 'manifest.txt'
+        if (-not (Test-Path -LiteralPath $manifestTxt -PathType Leaf)) {
+            throw "Rhino 9 active pointer missing during manifest check: $manifestTxt"
+        }
+        $ver = (Get-Content -LiteralPath $manifestTxt -Raw -Encoding UTF8).Trim()
+        Assert-ValidRhino9PackageVersion -Version $ver -ContainerRoot $Rhino9PkgBase | Out-Null
+        $activeDir = Join-Path $Rhino9PkgBase $ver
+        Test-ChatServiceManifestAtPath -ManifestPath (Join-Path $activeDir 'RookChatService.json') -Contract $Contract
+        Test-ChatServiceManifestAtPath -ManifestPath (Join-Path $activeDir 'net8.0\RookChatService.json') -Contract $Contract
+    }
+}
+
+function Invoke-DeployTestFailurePoint {
+    param([Parameter(Mandatory = $true)][string]$Phase)
+    if (-not [string]::IsNullOrWhiteSpace($env:ROOK_DEPLOY_TEST_FAIL_AT) -and
+        $env:ROOK_DEPLOY_TEST_FAIL_AT -eq $Phase) {
+        throw "Injected deploy test failure at phase '$Phase'."
+    }
+}
+
+function Export-RegistryKeyTreeSnapshot {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) {
+        return [pscustomobject]@{ Exists = $false; Path = $Path; Values = @(); SubKeys = @() }
+    }
+    $item = Get-Item -LiteralPath $Path
+    $vals = @()
+    foreach ($name in $item.GetValueNames()) {
+        $vals += [pscustomobject]@{
+            Name = $name
+            Value = $item.GetValue($name, $null, 'DoNotExpandEnvironmentNames')
+            Kind = $item.GetValueKind($name)
+        }
+    }
+    $subs = @()
+    foreach ($subName in $item.GetSubKeyNames()) {
+        $subs += (Export-RegistryKeyTreeSnapshot -Path "$Path\$subName")
+    }
+    return [pscustomobject]@{ Exists = $true; Path = $Path; Values = $vals; SubKeys = $subs }
+}
+
+function Restore-RegistryKeyTreeSnapshot {
+    param([Parameter(Mandatory = $true)]$Snapshot)
+    if (Test-Path -LiteralPath $Snapshot.Path) {
+        Remove-Item -LiteralPath $Snapshot.Path -Recurse -Force
+    }
+    if (-not $Snapshot.Exists) { return }
+    New-Item -Path $Snapshot.Path -Force | Out-Null
+    foreach ($v in $Snapshot.Values) {
+        Set-ItemProperty -Path $Snapshot.Path -Name $v.Name -Value $v.Value -Type $v.Kind
+    }
+    foreach ($sub in $Snapshot.SubKeys) {
+        Restore-RegistryKeyTreeSnapshot -Snapshot $sub
+    }
+}
+
+function Copy-DirectoryRecursiveRaw {
+    param([string]$Source, [string]$Destination)
+    New-Item -ItemType Directory -Force -Path $Destination | Out-Null
+    & robocopy $Source $Destination '/E' '/NFL' '/NDL' '/NJH' '/NJS' '/NP' | Out-Null
+    if ($LASTEXITCODE -gt 7) {
+        throw "robocopy backup failed from $Source to $Destination ($LASTEXITCODE)"
+    }
+    $global:LASTEXITCODE = 0
+}
+
+function Invoke-PythonOriginAndDoctorCheck {
+    param(
+        [Parameter(Mandatory = $true)][string]$PythonExe,
+        [Parameter(Mandatory = $true)][bool]$Isolated,
+        [string]$PythonPathEnv,
+        [string]$ExpectedOriginPrefix,
+        [string]$ExpectedMode,
+        [string]$ExpectedInstallRoot,
+        [string[]]$DoctorArgs
+    )
+
+    $saved = @{}
+    foreach ($k in @('PYTHONPATH', 'PYTHONHOME', 'ROOK_INSTALL_ROOT', 'ROOK_DATA_DIR', 'ROOK_MODE', 'ROOK_PROJECT_ROOT', 'APPDATA', 'LOCALAPPDATA', 'USERPROFILE', 'ROOK_DEPLOY_REGISTRY_ROOT')) {
+        $saved[$k] = [Environment]::GetEnvironmentVariable($k)
+    }
+    try {
+        if ($Isolated) {
+            Remove-Item Env:\PYTHONPATH -ErrorAction SilentlyContinue
+            [Environment]::SetEnvironmentVariable('ROOK_INSTALL_ROOT', $InstallRoot.Replace('\', '/'))
+            [Environment]::SetEnvironmentVariable('ROOK_DATA_DIR', $DataRoot.Replace('\', '/'))
+            [Environment]::SetEnvironmentVariable('ROOK_MODE', 'release')
+            Remove-Item Env:\ROOK_PROJECT_ROOT -ErrorAction SilentlyContinue
+        } else {
+            [Environment]::SetEnvironmentVariable('PYTHONPATH', $PythonPathEnv)
+            [Environment]::SetEnvironmentVariable('ROOK_INSTALL_ROOT', $InstallRoot.Replace('\', '/'))
+            [Environment]::SetEnvironmentVariable('ROOK_DATA_DIR', $DataRoot.Replace('\', '/'))
+            [Environment]::SetEnvironmentVariable('ROOK_MODE', 'dev')
+            [Environment]::SetEnvironmentVariable('ROOK_PROJECT_ROOT', $RepoRoot.Replace('\', '/'))
+        }
+        [Environment]::SetEnvironmentVariable('APPDATA', $AppDataRoot)
+        [Environment]::SetEnvironmentVariable('LOCALAPPDATA', $LocalAppDataRoot)
+        [Environment]::SetEnvironmentVariable('USERPROFILE', $UserHomeRoot)
+        if ($RookRegistryRoot -ne 'HKCU:\Software\McNeel\Rhinoceros') {
+            [Environment]::SetEnvironmentVariable('ROOK_DEPLOY_REGISTRY_ROOT', $RookRegistryRoot)
+        } else {
+            Remove-Item Env:\ROOK_DEPLOY_REGISTRY_ROOT -ErrorAction SilentlyContinue
+        }
+
+        $originCode = @"
+import pathlib, sys
+import rook.doctor, rook.runtime_paths
+actual = pathlib.Path(rook.doctor.__file__).resolve()
+expected = pathlib.Path(r'$ExpectedOriginPrefix').resolve()
+if not (actual == expected or actual.is_relative_to(expected)):
+    raise SystemExit(f'wrong doctor origin: {actual} not under {expected}')
+rp = rook.runtime_paths.resolve_runtime_paths()
+expected_mode = r'$ExpectedMode'
+if expected_mode and rp.mode != expected_mode:
+    raise SystemExit(f'wrong runtime mode: {rp.mode} != {expected_mode}')
+expected_root = r'$ExpectedInstallRoot'
+if expected_root:
+    act_root = str(rp.install_root.resolve()).replace('\\', '/').lower()
+    exp_root = str(pathlib.Path(expected_root).resolve()).replace('\\', '/').lower()
+    if act_root != exp_root:
+        raise SystemExit(f'wrong install_root: {act_root} != {exp_root}')
+print(str(actual))
+"@
+        if ($Isolated) {
+            $originOut = & $PythonExe -I -c $originCode
+        } else {
+            $originOut = & $PythonExe -c $originCode
+        }
+        if ($LASTEXITCODE -ne 0) {
+            throw "Doctor module origin verification failed (Isolated=$Isolated, Expected=$ExpectedOriginPrefix): $originOut"
+        }
+
+        if ($Isolated) {
+            $docOut = & $PythonExe -I -m rook doctor @DoctorArgs
+        } else {
+            $docOut = & $PythonExe -m rook doctor @DoctorArgs
+        }
+        if ($LASTEXITCODE -ne 0) {
+            throw "Doctor verification failed (Isolated=$Isolated, Args=$($DoctorArgs -join ' ')):`n$($docOut -join "`n")"
+        }
+    } finally {
+        foreach ($k in $saved.Keys) {
+            [Environment]::SetEnvironmentVariable($k, $saved[$k])
+        }
+    }
+}
+
+function Stage-Rhino9CandidateAndValidate {
+    param(
+        [Parameter(Mandatory = $true)][string]$TargetVer,
+        [Parameter(Mandatory = $true)][string]$AttemptGuid,
+        [Parameter(Mandatory = $true)]$Contract
+    )
+
+    $nativeRhp = Join-Path $RepoRoot "src\RookNative\bin\$Configuration\x64\RookNative.rhp"
+    $nativePdb = Join-Path $RepoRoot "src\RookNative\bin\$Configuration\x64\RookNative.pdb"
+    $sourceNet8Dir = Join-Path $RepoRoot "src\Rook\bin\$Configuration\net8.0"
+    $gh2SourceDir = Join-Path $RepoRoot "src\Rook.Gh2\bin\$Configuration\net8.0-windows"
+    $ffmpegDir = Join-Path $RepoRoot 'third_party\ffmpeg'
+
+    if (-not (Test-Path -LiteralPath $nativeRhp -PathType Leaf)) {
+        throw "Rhino 9 candidate staging failed: missing native binary $nativeRhp"
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $gh2SourceDir 'Rook.Gh2.dll') -PathType Leaf)) {
+        throw "Rhino 9 candidate staging failed: missing Rook.Gh2.dll in $gh2SourceDir"
+    }
+    $abis = Get-ExpectedBridgeAbis -Mode 'Rhino 9 full'
+    Assert-DualBridgeMarkersPair `
+        -NativePath $nativeRhp `
+        -CompanionPath (Join-Path $sourceNet8Dir 'Rook.rhp') `
+        -ExpectedGh1Abi $abis.Gh1 `
+        -ExpectedGh2Abi $abis.Gh2 `
+        -Label 'Rhino 9 staged full deploy'
+
+    Assert-OcctRuntimeDllsPresent | Out-Null
+    $vcDirs = Resolve-VcRedistDirsForDeploy
+    if ($null -eq $vcDirs) {
+        throw "Could not resolve Microsoft.VC143.CRT / Microsoft.VC143.MFC directories."
+    }
+
+    $pkgParent = Split-Path -Parent $Rhino9PkgBase
+    $stageParent = Join-Path $pkgParent ".rook-stage-$AttemptGuid"
+    $stageDir = Join-Path $stageParent $TargetVer
+    New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+
+    try {
+        $manifestYml = @"
+name: Rook
+version: $TargetVer
+authors:
+- Bringfire
+description: Rook + Grasshopper 2 AI Bridge for Rhino 9
+"@
+        [System.IO.File]::WriteAllText((Join-Path $stageDir 'manifest.yml'), $manifestYml, [System.Text.UTF8Encoding]::new($false))
+        Copy-RequiredFile $nativeRhp (Join-Path $stageDir 'RookNative.rhp')
+        Copy-OptionalFile $nativePdb (Join-Path $stageDir 'RookNative.pdb')
+
+        foreach ($dll in @('concrt140.dll', 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')) {
+            Copy-RequiredFile (Join-Path $vcDirs.CrtDir $dll) (Join-Path $stageDir $dll)
+        }
+        foreach ($dll in @('mfc140.dll', 'mfc140u.dll')) {
+            Copy-RequiredFile (Join-Path $vcDirs.MfcDir $dll) (Join-Path $stageDir $dll)
+        }
+        $occtBin = Join-Path (Resolve-OcctRuntimeRoot).Root 'win64\vc14\bin'
+        foreach ($dll in $OcctRuntimeDlls) {
+            Copy-RequiredFile (Join-Path $occtBin $dll) (Join-Path $stageDir $dll)
+        }
+        Sync-Directory $ffmpegDir (Join-Path $stageDir 'ffmpeg')
+
+        $stageNet8 = Join-Path $stageDir 'net8.0'
+        Copy-CompanionNet8RuntimeToDir -SourceNet8Dir $sourceNet8Dir -TargetNet8Dir $stageNet8 -ContainmentRoot $stageDir -Gh2SourceDir $gh2SourceDir
+        Assert-RookCadCleanPayloadTree -CompanionRootDir $stageDir -Label 'Rhino 9 staged candidate' -ExpectedRuntimes @('net8.0') -RequireAllRuntimes -SkipBimCheck
+
+        $chatJson = New-ChatServiceManifestJson -Contract $Contract
+        Write-ChatServiceManifestsForPluginDir -TargetPluginDir $stageDir -JsonContent $chatJson -Runtimes @('net8.0') -Contract $Contract
+
+        $repoSrc = [System.IO.Path]::GetFullPath((Join-Path $RepoRoot 'mcp_server\src'))
+        $candPython = if ($Contract.IsDev) { $Contract.PythonPath } else { Resolve-BootstrapPython }
+        Invoke-PythonOriginAndDoctorCheck `
+            -PythonExe $candPython `
+            -Isolated:$false `
+            -PythonPathEnv $repoSrc `
+            -ExpectedOriginPrefix $repoSrc `
+            -ExpectedMode '' `
+            -ExpectedInstallRoot '' `
+            -DoctorArgs @('--json', '--skip-handshake', '--rhino9-candidate-dir', $stageDir, '--rhino9-candidate-version', $TargetVer, '--check-chat-manifests')
+    } catch {
+        if (Test-Path -LiteralPath $stageParent) {
+            Remove-Item -LiteralPath $stageParent -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        throw
+    }
+
+    return [pscustomobject]@{
+        StageParent = $stageParent
+        CandidateDir = $stageDir
+        TargetVersion = $TargetVer
+    }
+}
+
+function Commit-Rhino9StagedCandidate {
+    param(
+        [Parameter(Mandatory = $true)]$StageInfo,
+        [Parameter(Mandatory = $true)][string]$AttemptGuid,
+        [Parameter(Mandatory = $true)]$TxState
+    )
+
+    New-Item -ItemType Directory -Force -Path $Rhino9PkgBase | Out-Null
+    $finalVerDir = Join-Path $Rhino9PkgBase $StageInfo.TargetVersion
+    if (Test-Path -LiteralPath $finalVerDir) {
+        $rollbackDir = Join-Path (Split-Path -Parent $Rhino9PkgBase) ".rook-rollback-$($StageInfo.TargetVersion)-$AttemptGuid"
+        Move-Item -LiteralPath $finalVerDir -Destination $rollbackDir
+        $TxState.Rhino9RollbackDir = $rollbackDir
+        $TxState.Rhino9MovedTargetDir = $finalVerDir
+    }
+    Move-Item -LiteralPath $StageInfo.CandidateDir -Destination $finalVerDir
+    $TxState.Rhino9MovedTargetDir = $finalVerDir
+    Invoke-DeployTestFailurePoint -Phase 'after_r9_swap'
+
+    $register = Join-Path $RepoRoot 'scripts\register-rooknative-suite.ps1'
+    $nativeGuid = 'a38e0e8f-e06e-40d2-a6bd-7edbc2cb1906'
+    & $register `
+        -RhinoRegVersion '9.0' `
+        -RegistryRoot $RookRegistryRoot `
+        -NativeRhpPath (Join-Path $finalVerDir 'RookNative.rhp') `
+        -CompanionRhpPath (Join-Path $finalVerDir 'net8.0\Rook.rhp') `
+        -SkipChatManifest
+    if ($LASTEXITCODE -ne 0) {
+        throw "Rhino 9 suite registration failed with exit code $LASTEXITCODE"
+    }
+    Invoke-DeployTestFailurePoint -Phase 'after_r9_reg'
+
+    $manifestTxt = Join-Path $Rhino9PkgBase 'manifest.txt'
+    $manifestTmp = Join-Path $Rhino9PkgBase ".manifest.txt.tmp-$AttemptGuid"
+    [System.IO.File]::WriteAllText($manifestTmp, "$($StageInfo.TargetVersion)`n", [System.Text.UTF8Encoding]::new($false))
+    Move-Item -LiteralPath $manifestTmp -Destination $manifestTxt -Force
+    Invoke-DeployTestFailurePoint -Phase 'after_r9_manifest_txt'
+}
+
+function Invoke-DeployTransactionRollback {
+    param([Parameter(Mandatory = $true)]$TxState)
+
+    if ($TxState.ProtectRhino9) {
+        foreach ($snap in $TxState.Rhino9RegSnapshots) {
+            try { Restore-RegistryKeyTreeSnapshot -Snapshot $snap } catch { Write-Warning "Failed to restore reg snapshot $($snap.Path): $_" }
+        }
+        $manifestTxt = Join-Path $Rhino9PkgBase 'manifest.txt'
+        if ($TxState.PriorManifestTxtBytes) {
+            New-Item -ItemType Directory -Force -Path $Rhino9PkgBase | Out-Null
+            [System.IO.File]::WriteAllBytes($manifestTxt, $TxState.PriorManifestTxtBytes)
+        } elseif (Test-Path -LiteralPath $manifestTxt) {
+            Remove-Item -LiteralPath $manifestTxt -Force -ErrorAction SilentlyContinue
+        }
+        if ($TxState.Rhino9MovedTargetDir -and (Test-Path -LiteralPath $TxState.Rhino9MovedTargetDir)) {
+            Remove-Item -LiteralPath $TxState.Rhino9MovedTargetDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        if ($TxState.Rhino9RollbackDir -and (Test-Path -LiteralPath $TxState.Rhino9RollbackDir) -and $TxState.Rhino9MovedTargetDir) {
+            Move-Item -LiteralPath $TxState.Rhino9RollbackDir -Destination $TxState.Rhino9MovedTargetDir
+        }
+        if ($TxState.Rhino9StageParent -and (Test-Path -LiteralPath $TxState.Rhino9StageParent)) {
+            Remove-Item -LiteralPath $TxState.Rhino9StageParent -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    if ($TxState.ProtectReleaseRuntime) {
+        $primeCurr = Join-Path $InstallRoot 'prime\current.json'
+        if ($TxState.HadPriorPrimePointer) {
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $primeCurr) | Out-Null
+            [System.IO.File]::WriteAllBytes($primeCurr, $TxState.PriorPrimeBytes)
+        } elseif (Test-Path -LiteralPath $primeCurr) {
+            Remove-Item -LiteralPath $primeCurr -Force -ErrorAction SilentlyContinue
+        }
+
+        $installStateFile = Join-Path $DataRoot 'install-state.json'
+        if ($TxState.HadPriorInstallState) {
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $installStateFile) | Out-Null
+            [System.IO.File]::WriteAllBytes($installStateFile, $TxState.PriorInstallStateBytes)
+        } elseif (Test-Path -LiteralPath $installStateFile) {
+            Remove-Item -LiteralPath $installStateFile -Force -ErrorAction SilentlyContinue
+        }
+
+        if ($TxState.VenvBackupDir -and (Test-Path -LiteralPath $TxState.VenvBackupDir)) {
+            $venvRoot = Split-Path -Parent (Split-Path -Parent $VenvPython)
+            if (Test-Path -LiteralPath $venvRoot) {
+                Remove-Item -LiteralPath $venvRoot -Recurse -Force -ErrorAction SilentlyContinue
+            }
+            Move-Item -LiteralPath $TxState.VenvBackupDir -Destination $venvRoot
+        }
+
+        if ($TxState.ChirpVenvBackupDir -and (Test-Path -LiteralPath $TxState.ChirpVenvBackupDir)) {
+            $chirpVenv = Join-Path $ChirpInstallRoot '.venv'
+            if (Test-Path -LiteralPath $chirpVenv) {
+                Remove-Item -LiteralPath $chirpVenv -Recurse -Force -ErrorAction SilentlyContinue
+            }
+            Move-Item -LiteralPath $TxState.ChirpVenvBackupDir -Destination $chirpVenv
         }
     }
 }
@@ -1916,9 +2892,68 @@ asyncio.run(main())
     }
 }
 
+function Invoke-PostDeployDoctorAndOriginChecks {
+    param(
+        [Parameter(Mandatory = $true)]$Contract,
+        [Parameter(Mandatory = $true)][string[]]$TargetHosts,
+        [bool]$CheckGhMedia = $false
+    )
+
+    $docArgs = New-Object System.Collections.Generic.List[string]
+    $docArgs.Add('--json')
+    $docArgs.Add('--skip-handshake')
+    $docArgs.Add('--check-chat-manifests')
+    if ($TargetHosts -contains '8') { $docArgs.Add('--rhino8') }
+    if ($TargetHosts -contains '9') { $docArgs.Add('--rhino9') }
+    if ($CheckGhMedia) { $docArgs.Add('--ghmedia') }
+
+    if ($Contract.IsDev) {
+        $repoSrc = [System.IO.Path]::GetFullPath((Join-Path $RepoRoot 'mcp_server\src'))
+        $expectedOrigin = Join-Path $repoSrc 'rook'
+        Invoke-PythonOriginAndDoctorCheck `
+            -PythonExe $Contract.PythonPath `
+            -Isolated:$false `
+            -PythonPathEnv $repoSrc `
+            -ExpectedOriginPrefix $expectedOrigin `
+            -ExpectedMode $Contract.Mode `
+            -ExpectedInstallRoot $Contract.InstallRoot `
+            -DoctorArgs @($docArgs)
+    } else {
+        $venvRoot = Split-Path -Parent (Split-Path -Parent $VenvPython)
+        $expectedOrigin = Join-Path $venvRoot 'Lib\site-packages\rook'
+        Invoke-PythonOriginAndDoctorCheck `
+            -PythonExe $VenvPython `
+            -Isolated:$true `
+            -PythonPathEnv '' `
+            -ExpectedOriginPrefix $expectedOrigin `
+            -ExpectedMode 'release' `
+            -ExpectedInstallRoot $Contract.InstallRoot `
+            -DoctorArgs @($docArgs)
+    }
+}
+
+function Remove-OldRookRhino9PackageVersions {
+    param([Parameter(Mandatory = $true)][string]$KeepVersion)
+    if (-not (Test-Path -LiteralPath $Rhino9PkgBase -PathType Container)) { return }
+    foreach ($dir in @(Get-ChildItem -LiteralPath $Rhino9PkgBase -Directory -Force)) {
+        if ($dir.Name -ieq $KeepVersion) { continue }
+        $manifestYml = Join-Path $dir.FullName 'manifest.yml'
+        $nativeRhp = Join-Path $dir.FullName 'RookNative.rhp'
+        if ((Test-Path -LiteralPath $nativeRhp -PathType Leaf) -or
+            ((Test-Path -LiteralPath $manifestYml -PathType Leaf) -and ((Get-Content -LiteralPath $manifestYml -Raw) -match 'Bringfire'))) {
+            Remove-Item -LiteralPath $dir.FullName -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 Set-Location $RepoRoot
 Assert-DeployMode
+$DetectedHosts = Get-InstalledRhinoHosts
 if ($ManagedOnly) {
+    $TargetHosts = Resolve-TargetRhinoHosts -DetectedHosts $DetectedHosts -RequestedTarget $RhinoTarget
+    if ($TargetHosts -contains '9' -and -not [string]::IsNullOrWhiteSpace($Rhino9PackageVersion)) {
+        Assert-ValidRhino9PackageVersion -Version $Rhino9PackageVersion -ContainerRoot $Rhino9PkgBase | Out-Null
+    }
     Assert-NoRunningRhino
     $rookCsproj = Join-Path $RepoRoot 'src\Rook\Rook.csproj'
     if (-not (Test-Path -LiteralPath $rookCsproj -PathType Leaf)) {
@@ -1926,9 +2961,9 @@ if ($ManagedOnly) {
     }
     if (-not $SkipBuild) {
         Write-Step "Build managed companion only (no restore or automatic deploy)"
-        Invoke-ManagedBuild -CompanionOnly
+        Invoke-ManagedBuild -CompanionOnly -TargetHosts $TargetHosts -DetectedHosts $DetectedHosts
     }
-    Deploy-ManagedOnlyPayload
+    Deploy-ManagedOnlyPayload -TargetHosts $TargetHosts
     Write-Host "Managed-only deploy complete. Only Rook.rhp and available Rook.pdb files were replaced."
     Write-Host "Native, BIM, Python, Prime, Chirp, manifests and registration remain unchanged."
     Write-Host "This local mixed-version installation is not a full release qualification. Restart Rhino to test."
@@ -1947,7 +2982,12 @@ if ($ManifestSmokeOnly) {
 }
 
 if ($NativeOnly) {
+    $TargetHosts = Resolve-TargetRhinoHosts -DetectedHosts $DetectedHosts -RequestedTarget $RhinoTarget
+    if ($TargetHosts -contains '9' -and -not [string]::IsNullOrWhiteSpace($Rhino9PackageVersion)) {
+        Assert-ValidRhino9PackageVersion -Version $Rhino9PackageVersion -ContainerRoot $Rhino9PkgBase | Out-Null
+    }
     Write-Step "Native-only deploy surfaces"
+    Write-Host "  Target hosts:            $($TargetHosts -join ', ')"
     Write-Host "  Builds native:           $(-not $SkipBuild)"
     Write-Host "  Copies native payload:   true"
     Write-Host "  Updates native registry: true"
@@ -1967,82 +3007,192 @@ if ($NativeOnly) {
         Write-Host "Skipping native build because -SkipBuild was specified."
     }
 
-    Assert-OneSidedBridgeCompatibility -Mode 'NativeOnly'
-
-    Write-Step "Deploy native plugin payload"
-    Deploy-NativePayload
-
-    Write-Step "Register native plugin"
-    Register-NativeOnlyPlugins
+    Deploy-NativeOnlyHostsPayload -TargetHosts $TargetHosts
 
     Write-Host ""
     Write-Host "Skipping MCP payload, Chirp payload, post-install config, and MCP client config validation."
     Write-Host ""
     Write-Host "Native-only deploy complete."
     Write-Host "  Repo:       $RepoRoot"
-    Write-Host "  PluginDir:  $PluginDir"
+    Write-Host "  Targets:    $($TargetHosts -join ', ')"
     Write-Host ""
     Write-Host "Restart Rhino before testing native plugin changes loaded before this deploy."
     exit 0
 }
 
+$TargetHosts = Resolve-TargetRhinoHosts -DetectedHosts $DetectedHosts -RequestedTarget $RhinoTarget -IsPayloadOnly:$PayloadOnly
+$resolvedRhino9Ver = if ([string]::IsNullOrWhiteSpace($Rhino9PackageVersion)) { Get-RookDefaultPackageVersion } else { $Rhino9PackageVersion }
+if (-not $PayloadOnly -and ($TargetHosts -contains '9')) {
+    Assert-ValidRhino9PackageVersion -Version $resolvedRhino9Ver -ContainerRoot $Rhino9PkgBase | Out-Null
+}
+
 if (-not $RuntimeContract.IsDev) { Assert-PrimeRuntimePayload }
 Assert-NoRunningFullDeployBlockers
 
-if (-not $PayloadOnly) {
-    if (-not $SkipBuild) {
-        Write-Step "Build native plugin"
-        Invoke-NativeBuild
+$AttemptGuid = [Guid]::NewGuid().ToString('N')
+$txState = [pscustomobject]@{
+    ProtectRhino9 = ((-not $PayloadOnly) -and ($TargetHosts -contains '9'))
+    ProtectReleaseRuntime = (-not $RuntimeContract.IsDev)
+    Rhino9RegSnapshots = @()
+    PriorManifestTxtBytes = $null
+    Rhino9MovedTargetDir = $null
+    Rhino9RollbackDir = $null
+    Rhino9StageParent = $null
+    HadPriorPrimePointer = $false
+    PriorPrimeBytes = $null
+    HadPriorInstallState = $false
+    PriorInstallStateBytes = $null
+    VenvBackupDir = $null
+    ChirpVenvBackupDir = $null
+}
 
-        Write-Step "Build managed companion"
-        Invoke-ManagedBuild
+$r9LockStream = $null
+$r9LockPath = $null
+$r9LockAcquired = $false
+
+try {
+    if ($txState.ProtectRhino9) {
+        New-Item -ItemType Directory -Force -Path $Rhino9PkgBase | Out-Null
+        $r9LockPath = Join-Path $Rhino9PkgBase '.rook-deploy.lock'
+        $r9LockStream = [System.IO.File]::Open($r9LockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+        $r9LockAcquired = $true
+        Assert-NoForeignRookRegistrationForHosts -TargetHosts $TargetHosts
+        $txState.Rhino9RegSnapshots = @(
+            (Export-RegistryKeyTreeSnapshot -Path "$RookRegistryRoot\9.0\Plug-Ins\a38e0e8f-e06e-40d2-a6bd-7edbc2cb1906"),
+            (Export-RegistryKeyTreeSnapshot -Path "$RookRegistryRoot\9.0\Plug-Ins\b7e4a8c9-1f62-4c7e-9a2b-5d4e8f1c3a7b")
+        )
+        $r9ManifestTxt = Join-Path $Rhino9PkgBase 'manifest.txt'
+        if (Test-Path -LiteralPath $r9ManifestTxt -PathType Leaf) {
+            $txState.PriorManifestTxtBytes = [System.IO.File]::ReadAllBytes($r9ManifestTxt)
+        }
     }
 
-    Write-Step "Deploy Rhino plugin payload"
-    Deploy-PluginPayload
+    if ($txState.ProtectReleaseRuntime) {
+        $primeCurr = Join-Path $InstallRoot 'prime\current.json'
+        if (Test-Path -LiteralPath $primeCurr -PathType Leaf) {
+            $txState.HadPriorPrimePointer = $true
+            $txState.PriorPrimeBytes = [System.IO.File]::ReadAllBytes($primeCurr)
+        }
+        $installStateFile = Join-Path $DataRoot 'install-state.json'
+        if (Test-Path -LiteralPath $installStateFile -PathType Leaf) {
+            $txState.HadPriorInstallState = $true
+            $txState.PriorInstallStateBytes = [System.IO.File]::ReadAllBytes($installStateFile)
+        }
+        $venvRoot = Split-Path -Parent (Split-Path -Parent $VenvPython)
+        if (Test-Path -LiteralPath $venvRoot -PathType Container) {
+            $venvBak = Join-Path $RuntimeRoot ".venv-rollback-$AttemptGuid"
+            Copy-DirectoryRecursiveRaw -Source $venvRoot -Destination $venvBak
+            $txState.VenvBackupDir = $venvBak
+        }
+        $chirpVenv = Join-Path $ChirpInstallRoot '.venv'
+        if (Test-Path -LiteralPath $chirpVenv -PathType Container) {
+            $chirpBak = Join-Path $RuntimeRoot ".chirp-venv-rollback-$AttemptGuid"
+            Copy-DirectoryRecursiveRaw -Source $chirpVenv -Destination $chirpBak
+            $txState.ChirpVenvBackupDir = $chirpBak
+        }
+    }
 
-    Write-Step "Register Rhino plugins"
-    Register-Plugins
-} else {
-    Write-Step "Payload-only deploy"
-    Write-Host "Skipping native/managed build, plugin copy, and Rhino registration."
-}
+    $r9StageInfo = $null
+    if (-not $PayloadOnly) {
+        if (-not $SkipBuild) {
+            Write-Step "Build native plugin"
+            Invoke-NativeBuild
 
-Write-Step "Sync installed AppData runtime payload"
-Sync-AppPayload
+            Write-Step "Build managed companion"
+            Invoke-ManagedBuild -TargetHosts $TargetHosts -DetectedHosts $DetectedHosts
+        }
 
-Write-Step "Sync installed Chirp payload"
-Sync-ChirpPayload
+        if ($TargetHosts -contains '9') {
+            Write-Step "Stage and validate Rhino 9 candidate package ($resolvedRhino9Ver)"
+            $r9StageInfo = Stage-Rhino9CandidateAndValidate -TargetVer $resolvedRhino9Ver -AttemptGuid $AttemptGuid -Contract $RuntimeContract
+            $txState.Rhino9StageParent = $r9StageInfo.StageParent
+        }
 
-if ($RuntimeContract.IsDev) {
-    Write-Step "Refresh dev chat runtime manifest"
-    Write-Host "Skipping release post_install.py because an explicit dev runtime was selected."
-    Write-ChatServiceManifests -Contract $RuntimeContract
-} else {
-    Write-Step "Sync sealed Python release payload"
-    Sync-ReleasePythonPayload
-    $PrimeIncomingDir = Stage-PrimeRuntimePayload
-    Write-Step "Refresh MCP, Chirp, and config installs"
-    Invoke-PostInstallConfig
-    Write-Step "Mirror current source into release venv site-packages"
-    Install-ReleaseSourceIntoVenv
-    Write-ChatServiceManifests -Contract $RuntimeContract
-}
+        Write-Step "Deploy Rhino plugin payload"
+        Deploy-PluginPayload -TargetHosts $TargetHosts
 
-Write-Step "Verify effective runtime"
-Test-EffectiveRuntime -Contract $RuntimeContract
+        Write-Step "Register Rhino plugins"
+        Register-Plugins -TargetHosts $TargetHosts
 
-if ($RuntimeContract.IsDev) {
-    Write-Step "Verify dev chat manifest"
-    Write-Host "Skipping release MCP client config and Chirp venv verification because an explicit dev runtime was selected."
-    Test-ChatServiceManifest -Contract $RuntimeContract
-} else {
-    Write-Step "Verify installed Chirp runtime"
-    Test-ChirpRuntime
+        if ($TargetHosts -contains '9') {
+            Write-Step "Commit Rhino 9 package and registration ($resolvedRhino9Ver)"
+            Commit-Rhino9StagedCandidate -StageInfo $r9StageInfo -AttemptGuid $AttemptGuid -TxState $txState
+        }
+    } else {
+        Write-Step "Payload-only deploy"
+        Write-Host "Skipping native/managed build, plugin copy, and Rhino registration."
+    }
 
-    Write-Step "Verify MCP client config and chat manifest"
-    Test-McpClientConfigs
-    Test-ChatServiceManifest -Contract $RuntimeContract
+    Write-Step "Sync installed AppData runtime payload"
+    Sync-AppPayload
+
+    Write-Step "Sync installed Chirp payload"
+    Sync-ChirpPayload
+
+    if ($RuntimeContract.IsDev) {
+        Write-Step "Refresh dev chat runtime manifest"
+        Write-Host "Skipping release post_install.py because an explicit dev runtime was selected."
+        Write-ChatServiceManifests -Contract $RuntimeContract -TargetHosts $TargetHosts
+    } else {
+        Write-Step "Sync sealed Python release payload"
+        Sync-ReleasePythonPayload
+        Sync-PrimeKernelPayload
+        $PrimeIncomingDir = Stage-PrimeRuntimePayload
+        Write-Step "Refresh MCP, Chirp, and config installs"
+        Invoke-PostInstallConfig
+        Invoke-DeployTestFailurePoint -Phase 'after_post_install'
+        Write-Step "Mirror current source into release venv site-packages"
+        Install-ReleaseSourceIntoVenv
+        Invoke-DeployTestFailurePoint -Phase 'after_venv_mirror'
+        Write-ChatServiceManifests -Contract $RuntimeContract -TargetHosts $TargetHosts
+        Invoke-DeployTestFailurePoint -Phase 'after_chat_manifests'
+    }
+
+    Write-Step "Verify effective runtime"
+    Test-EffectiveRuntime -Contract $RuntimeContract
+
+    if ($RuntimeContract.IsDev) {
+        Write-Step "Verify dev chat manifest"
+        Write-Host "Skipping release MCP client config and Chirp venv verification because an explicit dev runtime was selected."
+        Test-ChatServiceManifest -Contract $RuntimeContract -TargetHosts $TargetHosts
+    } else {
+        Write-Step "Verify installed Chirp runtime"
+        Test-ChirpRuntime
+
+        Write-Step "Verify MCP client config and chat manifest"
+        Test-McpClientConfigs
+        Test-ChatServiceManifest -Contract $RuntimeContract -TargetHosts $TargetHosts
+    }
+
+    Write-Step "Verify Python module origin and multi-host doctor"
+    Invoke-PostDeployDoctorAndOriginChecks -Contract $RuntimeContract -TargetHosts $TargetHosts -CheckGhMedia:((-not $PayloadOnly) -and (-not $SkipGhMedia))
+    Invoke-DeployTestFailurePoint -Phase 'after_verify'
+
+    if ($txState.Rhino9RollbackDir -and (Test-Path -LiteralPath $txState.Rhino9RollbackDir)) {
+        Remove-Item -LiteralPath $txState.Rhino9RollbackDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if ($txState.Rhino9StageParent -and (Test-Path -LiteralPath $txState.Rhino9StageParent)) {
+        Remove-Item -LiteralPath $txState.Rhino9StageParent -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if ($txState.VenvBackupDir -and (Test-Path -LiteralPath $txState.VenvBackupDir)) {
+        Remove-Item -LiteralPath $txState.VenvBackupDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if ($txState.ChirpVenvBackupDir -and (Test-Path -LiteralPath $txState.ChirpVenvBackupDir)) {
+        Remove-Item -LiteralPath $txState.ChirpVenvBackupDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if (-not $PayloadOnly -and ($TargetHosts -contains '9')) {
+        Remove-OldRookRhino9PackageVersions -KeepVersion $resolvedRhino9Ver
+    }
+} catch {
+    Invoke-DeployTransactionRollback -TxState $txState
+    throw
+} finally {
+    if ($r9LockStream) {
+        try { $r9LockStream.Dispose() } catch { }
+    }
+    if ($r9LockAcquired -and $r9LockPath -and (Test-Path -LiteralPath $r9LockPath)) {
+        Remove-Item -LiteralPath $r9LockPath -Force -ErrorAction SilentlyContinue
+    }
 }
 
 if ($LiveSmoke) {
@@ -2057,9 +3207,15 @@ if ($LiveSmoke) {
 Write-Host ""
 Write-Host "Local testing deploy complete."
 Write-Host "  Repo:         $RepoRoot"
+Write-Host "  Targets:      $($TargetHosts -join ', ')"
 Write-Host "  InstallRoot:  $InstallRoot"
 Write-Host "  DataRoot:     $DataRoot"
-Write-Host "  PluginDir:    $PluginDir"
+if ($TargetHosts -contains '8') {
+    Write-Host "  PluginDir(8): $PluginDir"
+}
+if ($TargetHosts -contains '9') {
+    Write-Host "  PkgBase(9):   $Rhino9PkgBase ($resolvedRhino9Ver)"
+}
 Write-Host "  ChirpRoot:    $ChirpInstallRoot"
 Write-Host "  Python:       $VenvPython"
 Write-Host ""

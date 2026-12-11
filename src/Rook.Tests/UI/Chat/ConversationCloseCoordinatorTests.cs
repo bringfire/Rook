@@ -200,5 +200,11 @@ namespace Rook.Tests.UI.Chat
             release.TrySetResult(true);
             Assert.True(await coordinator.DrainAsync(TimeSpan.FromSeconds(2)));
         }
+
+        [Fact]
+        public void Close_deadline_covers_v2_worker_exit_confirmation_budget()
+        {
+            Assert.True(ConversationCloseCoordinator.CloseDeadline >= TimeSpan.FromSeconds(45));
+        }
     }
 }

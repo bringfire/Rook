@@ -4400,56 +4400,147 @@ async def _call_tool_dispatch(name: str, arguments: dict[str, Any]) -> dict[str,
 
         case "rhino_launch":
             timeout = arguments.get("timeout", 90)
+            has_explicit_rhino_version = "rhino_version" in arguments
+            raw_rhino_version = arguments.get("rhino_version", "auto")
+            if not isinstance(raw_rhino_version, str) or raw_rhino_version not in ("auto", "8", "9"):
+                result = _with_rhino_launch_canonical_tool({
+                    "success": False,
+                    "data": {
+                        "code": "invalid_rhino_version",
+                        "message": f"rhino_version must be 'auto', '8', or '9', got {raw_rhino_version!r}",
+                        "retryable": False,
+                    },
+                })
+            else:
+                lock = targeting.get_panel_target_lock()
+                matched_running: dict[str, Any] | None = None
 
-            try:
-                ping_result = await call_rhino("/ping")
-                if ping_result.get("success"):
-                    result = _with_rhino_launch_canonical_tool({
-                        "success": True,
-                        "data": {
+                def _is_valid_cap(resp: Any) -> bool:
+                    return (
+                        isinstance(resp, dict)
+                        and resp.get("success") is not False
+                        and isinstance(resp.get("domains"), list)
+                        and isinstance(resp.get("processId"), int)
+                        and not isinstance(resp.get("processId"), bool)
+                        and bool(resp.get("hostGenerationId"))
+                    )
+
+                if lock is not None:
+                    try:
+                        cap = await call_rhino("/capabilities")
+                    except Exception:
+                        cap = None
+                    if (
+                        _is_valid_cap(cap)
+                        and cap.get("processId") == lock.process_id
+                        and cap.get("hostGenerationId") == lock.host_generation_id
+                        and (
+                            raw_rhino_version == "auto"
+                            or cap.get("rhinoMajorVersion") == int(raw_rhino_version)
+                        )
+                    ):
+                        matched_running = cap
+                    else:
+                        result = _with_rhino_launch_canonical_tool({
+                            "success": False,
+                            "data": {
+                                "code": "workbench_requires_external_scope",
+                                "message": (
+                                    "rhino_launch can only launch an owned workbench "
+                                    "from an external MCP client when Rhino is not reachable."
+                                ),
+                                "retryable": False,
+                            },
+                        })
+                        matched_running = None
+                    if matched_running is not None:
+                        already_data: dict[str, Any] = {
                             "status": "already_running",
                             "message": "Rhino is already running",
-                        },
-                    })
+                            "processId": matched_running.get("processId"),
+                            "hostGenerationId": matched_running.get("hostGenerationId"),
+                        }
+                        if matched_running.get("rhinoMajorVersion") is not None:
+                            already_data["rhinoMajorVersion"] = matched_running.get("rhinoMajorVersion")
+                        result = _with_rhino_launch_canonical_tool({
+                            "success": True,
+                            "data": already_data,
+                        })
                 else:
-                    raise RuntimeError("ping failed")
-            except Exception:
-                if targeting.get_panel_target_lock() is not None:
-                    result = _with_rhino_launch_canonical_tool({
-                        "success": False,
-                        "data": {
-                            "code": "workbench_requires_external_scope",
-                            "message": (
-                                "rhino_launch can only launch an owned workbench "
-                                "from an external MCP client when Rhino is not reachable."
-                            ),
-                            "retryable": False,
-                        },
-                    })
-                else:
-                    result = await workbench.launch_owned_workbench(
-                        readiness_timeout_seconds=timeout,
-                    )
-                    if result.get("success") and isinstance(result.get("data"), dict):
-                        data = result["data"]
-                        if targeting.should_auto_bind_launched_instance():
-                            target = targeting.bind_single_available_instance()
-                            if target is not None:
-                                data = {
-                                    **data,
-                                    "auto_bound": True,
-                                    "active": {
-                                        "port": target.port,
-                                        "processId": target.process_id,
-                                    },
-                                }
-                                result = {**result, "data": data}
-                    result = _with_rhino_launch_canonical_tool(result)
+                    try:
+                        cap = await call_rhino("/capabilities")
+                    except Exception:
+                        cap = None
+
+                    if _is_valid_cap(cap) and (
+                        raw_rhino_version == "auto"
+                        or cap.get("rhinoMajorVersion") == int(raw_rhino_version)
+                    ):
+                        matched_running = cap
+                    elif raw_rhino_version in ("8", "9"):
+                        target_major = int(raw_rhino_version)
+                        for inst in targeting.discover_instances() or []:
+                            port_val = inst.get("port")
+                            if not isinstance(port_val, int) or isinstance(port_val, bool):
+                                continue
+                            try:
+                                cand_cap = await call_rhino("/capabilities", port=port_val)
+                            except Exception:
+                                continue
+                            if not _is_valid_cap(cand_cap):
+                                continue
+                            if cand_cap.get("rhinoMajorVersion") != target_major:
+                                continue
+                            inst_pid = inst.get("processId")
+                            if inst_pid is not None and cand_cap.get("processId") != inst_pid:
+                                continue
+                            inst_gen = inst.get("hostGenerationId")
+                            if inst_gen and cand_cap.get("hostGenerationId") != inst_gen:
+                                continue
+                            matched_running = cand_cap
+                            break
+
+                    if matched_running is not None:
+                        already_data = {
+                            "status": "already_running",
+                            "message": "Rhino is already running",
+                            "processId": matched_running.get("processId"),
+                            "hostGenerationId": matched_running.get("hostGenerationId"),
+                        }
+                        if matched_running.get("rhinoMajorVersion") is not None:
+                            already_data["rhinoMajorVersion"] = matched_running.get("rhinoMajorVersion")
+                        result = _with_rhino_launch_canonical_tool({
+                            "success": True,
+                            "data": already_data,
+                        })
+                    else:
+                        launch_kwargs: dict[str, Any] = {"readiness_timeout_seconds": timeout}
+                        if has_explicit_rhino_version:
+                            launch_kwargs["rhino_version"] = raw_rhino_version
+                        result = await workbench.launch_owned_workbench(**launch_kwargs)
+                        if result.get("success") and isinstance(result.get("data"), dict):
+                            data = result["data"]
+                            if targeting.should_auto_bind_launched_instance():
+                                target = targeting.bind_single_available_instance()
+                                if target is not None:
+                                    data = {
+                                        **data,
+                                        "auto_bound": True,
+                                        "active": {
+                                            "port": target.port,
+                                            "processId": target.process_id,
+                                        },
+                                    }
+                                    result = {**result, "data": data}
+                        result = _with_rhino_launch_canonical_tool(result)
 
         case "rhino_workbench_launch":
-            result = await workbench.launch_owned_workbench(
-                readiness_timeout_seconds=arguments.get("readinessTimeoutSeconds", 90),
-            )
+            wb_kwargs: dict[str, Any] = {
+                "readiness_timeout_seconds": arguments.get("readinessTimeoutSeconds", 90),
+            }
+            if "rhino_version" in arguments:
+                wb_kwargs["rhino_version"] = arguments["rhino_version"]
+            result = await workbench.launch_owned_workbench(**wb_kwargs)
 
         case "rhino_workbench_list":
             result = await workbench.list_owned_workbenches()
@@ -11023,7 +11114,47 @@ async def call_tool(
                     context=gh_context,
                 )
                 return _project_tool_result(raw_result, public_mcp=_public_mcp)
+    orig_speckle_custody: dict[str, Any] = {}
+    if name == "speckle_publish":
+        if "session" in arguments:
+            orig_speckle_custody["_original_session"] = arguments.get("session")
+        if "document_serial_number" in arguments:
+            orig_speckle_custody["_original_document_serial_number"] = arguments.get("document_serial_number")
+        if "expected_host_generation_id" in arguments:
+            orig_speckle_custody["_original_expected_host_generation_id"] = arguments.get(
+                "expected_host_generation_id"
+            )
+
     if not route.success:
+        if name == "speckle_publish" and (
+            route.error
+            in {
+                "no_rhino_instance",
+                "rhino_session_not_found",
+                "active_rhino_instance_unavailable",
+            }
+            or (route.error == "target_unavailable" and targeting.get_panel_target_lock() is not None)
+        ):
+            from .speckle.publish import has_recoverable_operation
+
+            if has_recoverable_operation(arguments):
+                offline_args = dict(arguments)
+                doc_applied = targeting.apply_locked_document_context(offline_args)
+                if isinstance(doc_applied, dict) and doc_applied.get("success") is False:
+                    return _project_tool_result(doc_applied, public_mcp=_public_mcp)
+                offline_args = doc_applied
+                offline_args.update(orig_speckle_custody)
+                panel_lock = targeting.get_panel_target_lock()
+                if panel_lock is not None:
+                    offline_args["_routed_session"] = f"rhino-{panel_lock.process_id}"
+                offline_args["_offline_replay_mode"] = True
+                offline_args.pop("session", None)
+                raw_result = await _call_tool_dispatch_with_gh_context(
+                    name,
+                    offline_args,
+                    context=gh_context,
+                )
+                return _project_tool_result(raw_result, public_mcp=_public_mcp)
         return _project_tool_result(targeting.route_error_result(route), public_mcp=_public_mcp)
     if route.target is None:
         return _project_tool_result(
@@ -11042,6 +11173,10 @@ async def call_tool(
     if isinstance(doc_applied, dict) and doc_applied.get("success") is False:
         return _project_tool_result(doc_applied, public_mcp=_public_mcp)
     dispatch_arguments = doc_applied
+    if orig_speckle_custody:
+        dispatch_arguments.update(orig_speckle_custody)
+    if name == "speckle_publish":
+        dispatch_arguments["_routed_session"] = f"rhino-{route.target.process_id}"
     if explicit_port is not None:
         dispatch_arguments["port"] = route.target.port
     dispatch_arguments.pop("session", None)

@@ -161,8 +161,14 @@ def validate_arguments(schema, arguments) -> list[str]:
             if "maximum" in spec and val > spec["maximum"]:
                 errors.append(f"{key}: above maximum {spec['maximum']}")
         if t == "array" and isinstance(val, list):
-            item_t = (spec.get("items") or {}).get("type")
+            item_spec = spec.get("items") or {}
+            item_t = item_spec.get("type") if isinstance(item_spec, Mapping) else None
             ipy = _JSON_TYPES.get(item_t)
-            if ipy and any(not isinstance(v, ipy) for v in val):
+            if ipy and any(not isinstance(v, ipy) or (item_t in ("integer", "number") and isinstance(v, bool)) for v in val):
                 errors.append(f"{key}: array items must be {item_t}")
+            elif isinstance(item_spec, Mapping) and "enum" in item_spec:
+                allowed = item_spec["enum"]
+                bad = [v for v in val if v not in allowed]
+                if bad:
+                    errors.append(f"{key}: array items must be one of {allowed}")
     return errors

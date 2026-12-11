@@ -142,17 +142,54 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise artifact.RuntimeUnavailable("installed Rook skill differs from reviewed source")
         if artifact.read_current_runtime_id(prime) != runtime_id or git(source, "rev-parse", "HEAD") != verifier_commit or git(source, "status", "--porcelain"):
             raise artifact.RuntimeUnavailable("identity changed during installed verification")
-        report = {
-            "sourceCommit": expected, "verifierCommit": verifier_commit,
-            "pointer": {"runtimeId": runtime_id}, "runtimeId": runtime_id,
-            "manifestSha256": runtime_id, "paths": {
-                "chatServiceManifest": str(args.chat_service_manifest.absolute()), "pythonExecutable": str(python),
-                "rookOrigin": origins["rookOrigin"], "serviceOrigin": origins["serviceOrigin"],
-                "primeExecutable": str(verified.root / "pi.exe"), "goalSkill": str(verified.root / "skills/goal"),
-                "rookSkill": str(verified.root / "skills/rook-full"), "uvExecutable": str(verified.root / "tools/uv/uv.exe"),
+        schema = verified.manifest["schemaVersion"]
+        if schema == 1:
+            paths = {
+                "chatServiceManifest": str(args.chat_service_manifest.absolute()),
+                "pythonExecutable": str(python),
+                "rookOrigin": origins["rookOrigin"],
+                "serviceOrigin": origins["serviceOrigin"],
+                "primeExecutable": str(verified.root / "pi.exe"),
+                "goalSkill": str(verified.root / "skills/goal"),
+                "rookSkill": str(verified.root / "skills/rook-full"),
+                "uvExecutable": str(verified.root / "tools/uv/uv.exe"),
                 "pythonRuntime": str(verified.root / "dist/prime-agent-runtime"),
                 "primeNotice": str(verified.root / "notices/prime-agent/LICENSE"),
-            },
+            }
+        elif schema == 2:
+            kernel_env = verified.manifest["kernelEnv"]
+            kernel_root = prime / "kernel-venvs" / kernel_env["kernelEnvId"]
+            artifact.verify_kernel_env_manifest(
+                kernel_root,
+                kernel_env["kernelEnvId"],
+                kernel_env["kernelLockSha256"],
+            )
+            kernel_python = artifact.require_direct_path(kernel_root / "Scripts/python.exe")
+            paths = {
+                "chatServiceManifest": str(args.chat_service_manifest.absolute()),
+                "pythonExecutable": str(python),
+                "rookOrigin": origins["rookOrigin"],
+                "serviceOrigin": origins["serviceOrigin"],
+                "primeExecutable": str(verified.root / "prime-agent.exe"),
+                "goalSkill": str(verified.root / "skills/goal"),
+                "rookSkill": str(verified.root / "skills/rook-full"),
+                "pythonRuntime": str(verified.root / "prime-agent-runtime"),
+                "primeNotice": str(verified.root / "notices/prime-agent/LICENSE"),
+                "primeThirdPartyNotices": str(
+                    verified.root / "notices/prime-agent/THIRD-PARTY-NOTICES.txt"
+                ),
+                "kernelPython": str(kernel_python),
+                "kernelManifest": str(kernel_root / artifact.KERNEL_MANIFEST_FILENAME),
+            }
+        else:
+            raise artifact.RuntimeUnavailable("unsupported runtime schemaVersion")
+        report = {
+            "sourceCommit": expected,
+            "verifierCommit": verifier_commit,
+            "pointer": {"runtimeId": runtime_id},
+            "runtimeId": runtime_id,
+            "manifestSha256": runtime_id,
+            "paths": paths,
         }
         data = artifact.canonical_json_bytes(report)
         if len(data) > MAX_JSON_BYTES:

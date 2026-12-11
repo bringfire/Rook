@@ -3578,4 +3578,158 @@ Exclusions: strictly read-only; when verify_live=true and Rhino 9 is unavailable
                 },
             },
         ),
+        Tool(
+            name="gh2_knowledge_query",
+            description=(
+                "Query Rook's Grasshopper 2 (Rhino 9 .ghz) knowledge base — curated tiered notes, user learnings, "
+                "curriculum examples, and locally indexed Rhino 9 GH2 docs/examples/SDK types. "
+                "Read-only, zero Rhino required, creates no SQLite sidecars. "
+                "NOTE: For Grasshopper 2 (Rhino 9 .ghz) ONLY — for Grasshopper 1 (.gh/.ghx) use gh_knowledge_query."
+            ),
+            inputSchema={
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["query"],
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Search query (component name, GH2 concept, error symptom, SDK symbol, or example stem).",
+                    },
+                    "tier": {
+                        "type": "string",
+                        "enum": ["quick", "context", "errors", "raw"],
+                        "description": "Response detail tier (default 'context').",
+                    },
+                    "types": {
+                        "type": "array",
+                        "items": {
+                            "type": "string",
+                            "enum": ["component", "recipe", "struggle", "topic", "term", "example", "sdk_type", "sdk_member"],
+                        },
+                        "description": "Optional filter by note_type.",
+                    },
+                    "source_kinds": {
+                        "type": "array",
+                        "items": {
+                            "type": "string",
+                            "enum": [
+                                "curated_note",
+                                "user_note",
+                                "curriculum_ghz",
+                                "rhino9_example_ghz",
+                                "rhino9_spec",
+                                "rhino9_term",
+                                "rhino9_topic",
+                                "sdk_xml",
+                                "live_library",
+                            ],
+                        },
+                        "description": "Optional filter by source_kind.",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 25,
+                        "description": "Maximum results to return (1..25, default 8).",
+                    },
+                },
+            },
+        ),
+        Tool(
+            name="gh2_knowledge_index",
+            description=(
+                "Build or refresh Rook's local Grasshopper 2 SQLite FTS5 knowledge index (<data_dir>/gh2-knowledge.sqlite3) "
+                "from bundled knowledge/gh2/, user notes, installed Rhino 9 GH2 documentation/examples/SDK XML, "
+                "and optionally live Rhino 9 gh2_library (when include_live_library=true)."
+            ),
+            inputSchema={
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "rhino9_gh2_dir": {
+                        "type": "string",
+                        "description": "Optional explicit Rhino 9 Grasshopper2 directory override (checked against trusted-roots.json when configured).",
+                    },
+                    "include_live_library": {
+                        "type": "boolean",
+                        "description": "When true, fetch paginated live /gh2/library from Rhino 9 (default false).",
+                    },
+                    "session": {
+                        "type": "string",
+                        "description": "Optional explicit Rhino 9 session id 'rhino-<pid>' (valid only when include_live_library=true).",
+                    },
+                    "port": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 65535,
+                        "description": "Optional explicit Rhino 9 HTTP port (valid only when include_live_library=true).",
+                    },
+                    "include_sdk_xml": {
+                        "type": "boolean",
+                        "description": "Index scripting-relevant namespaces from Grasshopper2.xml / GrasshopperIO.xml (default true).",
+                    },
+                    "include_examples": {
+                        "type": "boolean",
+                        "description": "Index official Rhino 9 .ghz Example Files topology via rook_gh2_reader (default true).",
+                    },
+                    "force_rebuild": {
+                        "type": "boolean",
+                        "description": "Rebuild enabled scopes unconditionally and clear disabled scopes (default false).",
+                    },
+                },
+            },
+        ),
+        Tool(
+            name="gh2_record_learning",
+            description=(
+                "Persist a user-learned Grasshopper 2 (Rhino 9) component note, recipe, struggle, or topic "
+                "into <data_dir>/gh2-user-notes/ and sync it into the local GH2 FTS5 index."
+            ),
+            inputSchema={
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["note_type", "title", "summary"],
+                "properties": {
+                    "note_type": {
+                        "type": "string",
+                        "enum": ["component", "recipe", "struggle", "topic"],
+                        "description": "Kind of GH2 learning note.",
+                    },
+                    "title": {
+                        "type": "string",
+                        "description": "Short descriptive title of the note.",
+                    },
+                    "summary": {
+                        "type": "string",
+                        "description": "Concise quick-tier summary.",
+                    },
+                    "context": {
+                        "type": "string",
+                        "description": "Detailed context/steps (optional; defaults to summary).",
+                    },
+                    "errors": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Common pitfalls or error symptoms.",
+                    },
+                    "tags": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Searchable tags.",
+                    },
+                    "gh1_pitfall": {
+                        "type": "string",
+                        "description": "Optional contrasting Grasshopper 1 habit or pitfall.",
+                    },
+                    "raw": {
+                        "type": "object",
+                        "description": "Optional structured metadata (tools, component GUIDs, ports).",
+                    },
+                    "note_id": {
+                        "type": "string",
+                        "description": "Optional deterministic slug ID (2..80 lowercase [a-z0-9_-]) to create or update a note.",
+                    },
+                },
+            },
+        ),
 )

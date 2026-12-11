@@ -26,6 +26,7 @@ class McpBridgeRoute:
         "omit",
     ] = "arguments"
     forward_port: bool = False
+    timeout: float | None = None
 
 
 def dispatch_mcp_bridge_route(
@@ -38,6 +39,8 @@ def dispatch_mcp_bridge_route(
     kwargs: dict[str, Any] = {}
     if route.forward_port:
         kwargs["port"] = port
+    if route.timeout is not None:
+        kwargs["timeout"] = route.timeout
 
     if route.method is None:
         return call_rhino(route.endpoint, **kwargs)
@@ -287,6 +290,8 @@ MCP_BRIDGE_ROUTES: dict[str, McpBridgeRoute] = {
     'rookcad_manage_xref': McpBridgeRoute('/cad/manage-xref', forward_port=True),
     'rookcad_write_dwg': McpBridgeRoute('/cad/write-dwg', forward_port=True),
     'rookcad_edit_dwg': McpBridgeRoute('/cad/edit-dwg', forward_port=True),
+    'rookcad_import_to_rhino': McpBridgeRoute('/cad/import-to-rhino', forward_port=True, timeout=210.0),
+    'rookcad_diff': McpBridgeRoute('/cad/diff', forward_port=True, timeout=150.0),
     'rhino_image_models': McpBridgeRoute('/vision/image/models', method='GET', payload='none', forward_port=True),
     'rhino_image_estimate': McpBridgeRoute('/vision/image/estimate', forward_port=True),
     'rhino_generate_image': McpBridgeRoute('/vision/image/jobs', forward_port=True),

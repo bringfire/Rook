@@ -34,9 +34,13 @@ scripts/lm9b_c_compiler_sufficiency_support.py text eol=lf
 mcp_server/src/rook/agent/model_profiles.py text eol=lf
 mcp_server/src/rook/__init__.py text eol=lf
 mcp_server/src/rook/agent/__init__.py text eol=lf
+mcp_server/src/rook/agent/chat/prime_daemon.py text eol=lf
+mcp_server/src/rook/agent/chat/win32_job_launcher.py text eol=lf
 mcp_server/src/rook/runtime_paths.py text eol=lf
 mcp_server/src/rook/gh_csharp_preflight.py text eol=lf
 mcp_server/src/rook/validation_kernel/*.py text eol=lf
+mcp_server/tests/test_chat_win32_job_and_daemon.py text eol=lf
+mcp_server/tests/test_rookchat_v2_acceptance.py text eol=lf
 scripts/build-prime-acp-runtime.sh text eol=lf
 scripts/tests/prime-wsl-build.tests.sh text eol=lf
 scripts/verify-installed-rookchat-acp.py text eol=lf
@@ -45,6 +49,38 @@ third_party/prime-agent/LICENSE text eol=lf
 # Prime runtime payload skill: packaged and verified byte-for-byte as LF, so every
 # checkout must produce LF regardless of core.autocrlf.
 installer/agent-assets/prime-skills/** text eol=lf
+# Prime kernel requirements lock hash is pinned into v2 runtime manifests (kernelLockSha256).
+installer/python-runtime/requirements-prime-kernel-lock.txt text eol=lf
+# Qualification modules, fixtures, and protocols are verified byte-for-byte against LF Git blobs.
+scripts/qualification/*.py text eol=lf
+scripts/qualification/fixtures/*.py text eol=lf
+scripts/qualification/fixtures/*.json text eol=lf
+scripts/qualification/protocols/*.json text eol=lf
+# Remaining precontact-v6 sourceInputs pinned to LF so raw SHA-256 custody matches regardless of core.autocrlf.
+installer/RookSetup.iss text eol=lf
+installer/post_install.py text eol=lf
+installer/python_runtime_install.py text eol=lf
+mcp_server/src/rook/agent/chat/acp_client.py text eol=lf
+mcp_server/src/rook/agent/chat/acp_conversation.py text eol=lf
+mcp_server/src/rook/agent/chat/acp_images.py text eol=lf
+mcp_server/src/rook/agent/chat/acp_presentation.py text eol=lf
+mcp_server/src/rook/agent/chat/acp_process.py text eol=lf
+mcp_server/src/rook/agent/chat/acp_storage.py text eol=lf
+mcp_server/src/rook/agent/chat/configuration_http.py text eol=lf
+mcp_server/src/rook/agent/chat/configuration_process.py text eol=lf
+mcp_server/src/rook/agent/chat/configuration_storage.py text eol=lf
+mcp_server/src/rook/agent/chat/prime_runtime.py text eol=lf
+mcp_server/src/rook/agent/chat/prime_runtime_artifact.py text eol=lf
+mcp_server/src/rook/agent/chat/server.py text eol=lf
+mcp_server/src/rook/agent/chat/service_main.py text eol=lf
+mcp_server/src/rook/gh_document_custody.py text eol=lf
+mcp_server/src/rook/server.py text eol=lf
+mcp_server/src/rook/targeting.py text eol=lf
+mcp_server/tests/test_chat_acp_conversation.py text eol=lf
+mcp_server/tests/test_chat_acp_process.py text eol=lf
+mcp_server/tests/test_rookchat_prime_acp_qualification.py text eol=lf
+scripts/tests/release-installer-guards.tests.ps1 text eol=lf
+scripts/verify-rookchat-acp-cutover.py text eol=lf
 # Third-party licence texts ship byte-for-byte as published upstream (#598).
 third_party/occt/*.txt -text -whitespace
 src/RookNative/vendor/httplib/LICENSE -text -whitespace

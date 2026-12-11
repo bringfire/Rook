@@ -1,0 +1,31 @@
+{
+  "schemaVersion": "rook.gh2.knowledge_note/1",
+  "noteId": "gh2_topic_provenance_and_staleness_lifecycle",
+  "noteType": "topic",
+  "title": "Bake provenance lifecycle: execution_id claims, rook.provenance.v1, and SQLite staleness",
+  "tags": [
+    "provenance",
+    "staleness",
+    "gh2_provenance",
+    "execution_id",
+    "aid"
+  ],
+  "gh1Pitfall": "Re-executing lost-response bakes instead of recovering committed receipts deterministically.",
+  "tiers": {
+    "quick": "Pre-assign execution_id before gh2_bake, preserve pending receipts until SQLite ACK, stamp <=512-byte aid/exec pointers in rook.provenance.v1, and audit live/offline freshness via gh2_provenance.",
+    "context": "Every baked artifact carries a deterministic artifact_id (aid) stamped in Rhino UserString rook.provenance.v1. Even if an object is copied to another .3dm with a new GUID, aid resolves it cleanly in <data_dir>/provenance.sqlite3 (`userstring_copy`). Offline checks remain honest (`unknown_source_unloaded`) when live inputs cannot be verified.",
+    "errors": [
+      "gh2_provenance(verify_live=true) refuses ambiguous multi-Rhino setups instead of silently falling back offline"
+    ],
+    "raw": {
+      "exampleFile": "unit-07-baking-provenance-graphroots.ghz",
+      "tools": [
+        "gh2_bake",
+        "gh2_provenance",
+        "gh2_graphroots_push"
+      ]
+    }
+  },
+  "updatedAtUtc": "2026-12-10T06:30:00Z",
+  "contentSha256": "c5bfaa10ce2159760f91df6268b2490925349504f32bb5e49ba207d3742e2a8a"
+}
