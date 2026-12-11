@@ -27,13 +27,37 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest().upper()
 
 
+_STAGED_TO_LIVE_PREFIXES = (
+    (
+        r"{userappdata}\McNeel\Rhinoceros\8.0\Plug-ins\.rook-stage\RookNative",
+        r"{userappdata}\McNeel\Rhinoceros\8.0\Plug-ins\RookNative",
+    ),
+    (
+        r"{userappdata}\McNeel\Rhinoceros\packages\9.0\.rook-stage\{#MyAppVersion}",
+        r"{userappdata}\McNeel\Rhinoceros\packages\9.0\Rook\{#MyAppVersion}",
+    ),
+    (
+        r"{userappdata}\Grasshopper\Libraries\.rook-stage\Rook.GhMedia",
+        r"{userappdata}\Grasshopper\Libraries\Rook.GhMedia",
+    ),
+)
+
+
+def _normalize_staged_destdir(destdir: str) -> str:
+    for staged_prefix, live_prefix in _STAGED_TO_LIVE_PREFIXES:
+        if destdir == staged_prefix or destdir.startswith(staged_prefix + "\\"):
+            return live_prefix + destdir[len(staged_prefix):]
+    return destdir
+
+
 def iss_sources(iss_text: str) -> dict[str, str]:
     """installed location ({app}\\LICENSE, ...) -> .iss Source for single-file entries."""
     sources = {}
     for line in iss_text.splitlines():
         match = re.match(r'Source:\s*"([^"]+)";\s*DestDir:\s*"([^"]+)"', line.strip())
         if match and "*" not in match.group(1):
-            sources[match.group(2) + "\\" + PureWindowsPath(match.group(1)).name] = match.group(1)
+            live_dest = _normalize_staged_destdir(match.group(2))
+            sources[live_dest + "\\" + PureWindowsPath(match.group(1)).name] = match.group(1)
     return sources
 
 

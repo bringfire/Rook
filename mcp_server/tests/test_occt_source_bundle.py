@@ -33,7 +33,6 @@ def git(cwd: Path, *args: str) -> str:
     return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True).stdout.strip()
 
 
-NOTICE_DEST = r"{userappdata}\McNeel\Rhinoceros\8.0\Plug-ins\RookNative\notices\occt"
 DLLS = {"TKernel.dll": b"kernel", "TKMath.dll": b"math"}
 
 
@@ -79,9 +78,16 @@ def world(tmp_path: Path):
     provenance_path = root / "third_party/occt/occt-provenance.json"
     provenance_path.write_text(json.dumps(provenance), encoding="utf-8")
     iss = tmp_path / "RookSetup.iss"
-    lines = [f'Source: "{{#OcctRuntimeRoot}}\\{name}"; DestDir: "x"; Components: plugins; Flags: ignoreversion' for name in DLLS]
-    lines += [f'Source: "{{#RepoRoot}}\\third_party\\occt\\{name}"; DestDir: "{NOTICE_DEST}"; Components: plugins; Flags: ignoreversion'
-              for name in provenance["notice_files"]]
+    lines = []
+    for target in tool.HOST_TARGETS:
+        lines.extend(
+            f'Source: "{{#OcctRuntimeRoot}}\\{name}"; DestDir: "{target["dest"]}"; Components: {target["component"]}; Flags: ignoreversion'
+            for name in DLLS
+        )
+        lines.extend(
+            f'Source: "{{#RepoRoot}}\\third_party\\occt\\{name}"; DestDir: "{target["notice_dest"]}"; Components: {target["component"]}; Flags: ignoreversion'
+            for name in provenance["notice_files"]
+        )
     iss.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return {"tool": tool, "occt": occt, "root": root, "runtime": runtime, "iss": iss,
             "provenance": provenance_path, "out": tmp_path / "artifacts", "commit": commit}
@@ -168,6 +174,7 @@ def test_an_added_source_file_fails(world) -> None:
         ("dll-bytes", "does not match the provenance sha256"),
         ("dll-missing", "OCCT DLL missing"),
         ("iss-extra-dll", ".iss OCCT DLL set"),
+        ("iss-missing-r9-dll", ".iss OCCT DLL set for rhino9"),
         ("iss-notice-component", "must install to"),
         ("licence-text", "differs from its pinned sha256"),
         ("manifest-commit", "manifest commit differs"),
@@ -183,10 +190,20 @@ def test_validation_fails_closed(world, damage: str, expected: str) -> None:
     elif damage == "dll-missing":
         (world["runtime"] / "TKMath.dll").unlink()
     elif damage == "iss-extra-dll":
-        world["iss"].write_text(world["iss"].read_text() + 'Source: "{#OcctRuntimeRoot}\\TKBO.dll"; DestDir: "x"\n')
+        world["iss"].write_text(
+            world["iss"].read_text()
+            + f'Source: "{{#OcctRuntimeRoot}}\\TKBO.dll"; DestDir: "{world["tool"].HOST_TARGETS[0]["dest"]}"; Components: {world["tool"].HOST_TARGETS[0]["component"]}\n'
+        )
+    elif damage == "iss-missing-r9-dll":
+        lines = [
+            line
+            for line in world["iss"].read_text().splitlines()
+            if not ("TKMath.dll" in line and r"plugins\rhino9" in line)
+        ]
+        world["iss"].write_text("\n".join(lines) + "\n")
     elif damage == "iss-notice-component":
         lines = world["iss"].read_text().splitlines()
-        lines[-1] = lines[-1].replace("Components: plugins", "Components: mcp")  # SOURCE.OCCT.txt entry
+        lines[-1] = lines[-1].replace(r"Components: plugins\rhino9", "Components: mcp")  # last OCCT notice entry
         world["iss"].write_text("\n".join(lines) + "\n")
     elif damage == "licence-text":
         (world["root"] / "third_party/occt/LICENSE_LGPL_21.txt").write_bytes(b"LGPL text, edited\n")
@@ -222,4 +239,14 @@ def test_committed_provenance_pins_the_real_occt_notices_and_dll_set() -> None:
     for name in ("LICENSE_LGPL_21.txt", "OCCT_LGPL_EXCEPTION.txt"):
         assert tool.sha256_file(REPO / "third_party/occt" / name) == provenance["notice_files"][name].upper()
     iss = (REPO / "installer/RookSetup.iss").read_text(encoding="utf-8-sig")
-    assert sorted(tool.iss_occt_dlls(iss)) == sorted(provenance["shipped_dlls"])
+    per_host, unmatched = tool.iss_occt_dlls_by_host(iss)
+    assert unmatched == []
+    for target in tool.HOST_TARGETS:
+        assert sorted(per_host[target["host"]]) == sorted(provenance["shipped_dlls"])
+        for name in provenance["notice_files"]:
+            entries = tool.iss_notice_entries(iss, name)
+            assert any(
+                tool._iss_has_exact_destdir(e, target["notice_dest"])
+                and tool._iss_has_exact_component(e, target["component"])
+                for e in entries
+            )

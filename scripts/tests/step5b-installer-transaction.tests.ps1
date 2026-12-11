@@ -61,6 +61,55 @@ public static class Stub { public static void Main() {} }
     Remove-Item -LiteralPath $csPath -Force -ErrorAction SilentlyContinue
 }
 
+function New-PostInstallProbeExe {
+    param([string]$OutExe)
+    $csc = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+    if (-not (Test-Path -LiteralPath $csc -PathType Leaf)) {
+        throw "csc.exe missing at $csc"
+    }
+    $dir = Split-Path -Parent $OutExe
+    [IO.Directory]::CreateDirectory($dir) | Out-Null
+    $csPath = [IO.Path]::ChangeExtension($OutExe, '.cs')
+    $code = @'
+using System;
+using System.IO;
+using System.Text;
+
+public static class PostInstallProbe {
+    private static void WriteChatManifests(string dir) {
+        if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
+        string payload = "{\"module\":\"rook.agent.chat.service_main\",\"pythonPath\":\"test\"}";
+        File.WriteAllText(Path.Combine(dir, "RookChatService.json"), payload, new UTF8Encoding(false));
+        foreach (string rt in new[] { "net8.0", "net7.0", "net48" }) {
+            string child = Path.Combine(dir, rt);
+            if (Directory.Exists(child)) {
+                File.WriteAllText(Path.Combine(child, "RookChatService.json"), payload, new UTF8Encoding(false));
+            }
+        }
+    }
+
+    public static int Main(string[] args) {
+        string logPath = Environment.GetEnvironmentVariable("ROOK_TEST_PYTHON_PROBE_LOG");
+        if (!string.IsNullOrEmpty(logPath)) {
+            File.AppendAllText(logPath, Environment.CommandLine + Environment.NewLine, new UTF8Encoding(false));
+        }
+        for (int i = 0; i < args.Length - 1; i++) {
+            if (args[i] == "--rhino8-candidate-dir" || args[i] == "--rhino9-candidate-dir") {
+                WriteChatManifests(args[i + 1]);
+            }
+        }
+        return 0;
+    }
+}
+'@
+    [IO.File]::WriteAllText($csPath, $code, [System.Text.UTF8Encoding]::new($false))
+    $out = & $csc /nologo /target:exe "/out:$OutExe" $csPath 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        throw "csc.exe failed for ${OutExe}: $($out -join "`n")"
+    }
+    Remove-Item -LiteralPath $csPath -Force -ErrorAction SilentlyContinue
+}
+
 function New-Step5BFixtureTree {
     param([string]$Root)
 
@@ -137,7 +186,7 @@ function New-Step5BFixtureTree {
     New-FileWithContent (Join-Path $Root 'chirp\pyproject.toml') 'name="chirp"'
     New-FileWithContent (Join-Path $Root 'chirp\src\chirp\__init__.py') 'ver="1.9.0"'
     New-FileWithContent (Join-Path $Root 'prime\runtime-manifest.json') '{"schemaVersion":2}'
-    New-FileWithContent (Join-Path $Root 'python\python.exe') 'stub-py'
+    New-PostInstallProbeExe -OutExe (Join-Path $Root 'python\python.exe')
     New-FileWithContent (Join-Path $Root 'codex-skills\design-grasshopper\SKILL.md') 'skill'
     New-FileWithContent (Join-Path $Root 'codex-skills\new-step5b-skill\SKILL.md') 'new-added-skill'
     New-FileWithContent (Join-Path $Root 'local_docs\CLAUDE.md') 'new-claude'
@@ -674,6 +723,33 @@ try {
     Assert-True ($resRevitR8.ExitCode -ne 0) 'Rhino 8 install must block while Revit.exe is running'
     $resRevitGhM = Invoke-HarnessRun -ExePath $HarnessExe -SetupArgs @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/COMPONENTS=ghmedia', "/DIR=`"$($sbK3.AppDir)`"") -EnvVars (New-SandboxEnv $sbK3 @{ 'ROOK_TEST_RUNNING_PROCESSES' = 'Revit.exe' })
     Assert-True ($resRevitGhM.ExitCode -ne 0) 'GhMedia install must block while Revit.exe is running'
+
+    # Scenario L: Live Inno Exec(PythonExe, Args) CLI bridge (ROOK_TEST_SKIP_PYTHON='0')
+    Write-Host '3L. Live Inno -> Python Exec CLI argument handoff...'
+    $sbL = New-Sandbox -BaseTemp $TempRoot -Name 'scL'
+    Set-TestRhinoHostReg -Sandbox $sbL -RegVer '8.0' -PathVal (Join-Path $StubsDir 'r8\System\')
+    Set-TestRhinoHostReg -Sandbox $sbL -RegVer '9.0' -PathVal (Join-Path $StubsDir 'r9\System\')
+    $probeLog = Join-Path $TempRoot 'scL-python-probe.log'
+    $resL = Invoke-HarnessRun -ExePath $HarnessExe -SetupArgs @('/VERYSILENT', '/SUPPRESSMSGBOXES', "/DIR=`"$($sbL.AppDir)`"") -EnvVars (New-SandboxEnv $sbL @{
+        'ROOK_TEST_SKIP_PYTHON' = '0'
+        'ROOK_TEST_PYTHON_PROBE_LOG' = $probeLog
+    })
+    if ($resL.ExitCode -ne 0) {
+        $logTail = if (Test-Path $resL.LogPath) { (Get-Content $resL.LogPath -Tail 50) -join "`n" } else { '(no log)' }
+        throw "Scenario L live Exec bridge failed with exit $($resL.ExitCode):`n$logTail"
+    }
+    Assert-True (Test-Path -LiteralPath $probeLog) 'Scenario L python probe log was not created'
+    $probeLines = @(Get-Content -LiteralPath $probeLog)
+    Assert-True ($probeLines.Count -eq 2) "Scenario L expected 2 Exec invocations (pre-swap + verify-only), got $($probeLines.Count)"
+    $preSwapLine = $probeLines[0]
+    $verifyLine = $probeLines[1]
+    foreach ($tok in @('post_install.py', '--tx-backup-id', '--skip-validation', '--prime-incoming-dir', '--rhino8-candidate-dir', '--rhino9-candidate-dir', '--rhino9-candidate-version', '1.9.0', '--ghmedia-candidate-dir', '--rhino8', '--rhino9', '--ghmedia', '--knowledge', '--claude', '--codex')) {
+        Assert-True ($preSwapLine.Contains($tok)) "Scenario L pre-swap args missing $tok"
+    }
+    foreach ($tok in @('post_install.py', '--verify-only', '--rhino8', '--rhino9', '--ghmedia', '--knowledge', '--check-chat-manifests', '--claude', '--codex')) {
+        Assert-True ($verifyLine.Contains($tok)) "Scenario L verify-only args missing $tok"
+    }
+    Assert-True (-not $verifyLine.Contains('.rook-stage')) 'Scenario L verify-only args must not reference .rook-stage'
 
     Write-Host 'All Step 5B installer transaction tests passed.'
 }
