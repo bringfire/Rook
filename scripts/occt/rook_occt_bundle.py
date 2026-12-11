@@ -42,7 +42,21 @@ BUNDLE_REPO_FILES = {
     "rook-occt-configure.txt": "scripts/occt/rook-occt-configure.txt",
     "occt-build.md": "docs/rook_docs/occt-build.md",
 }
-NOTICE_DEST = r"{userappdata}\McNeel\Rhinoceros\8.0\Plug-ins\RookNative\notices\occt"
+NOTICE_DEST = r"{userappdata}\McNeel\Rhinoceros\8.0\Plug-ins\.rook-stage\RookNative\notices\occt"
+HOST_TARGETS = (
+    {
+        "host": "rhino8",
+        "dest": r"{userappdata}\McNeel\Rhinoceros\8.0\Plug-ins\.rook-stage\RookNative",
+        "notice_dest": r"{userappdata}\McNeel\Rhinoceros\8.0\Plug-ins\.rook-stage\RookNative\notices\occt",
+        "component": r"plugins\rhino8",
+    },
+    {
+        "host": "rhino9",
+        "dest": r"{userappdata}\McNeel\Rhinoceros\packages\9.0\.rook-stage\{#MyAppVersion}",
+        "notice_dest": r"{userappdata}\McNeel\Rhinoceros\packages\9.0\.rook-stage\{#MyAppVersion}\notices\occt",
+        "component": r"plugins\rhino9",
+    },
+)
 
 
 class BundleError(Exception):
@@ -182,15 +196,52 @@ def build(occt_repo: Path, output_dir: Path, provenance_path: Path, repo_root: P
 # --- validate ----------------------------------------------------------------------
 
 
+def _iss_has_exact_component(line: str, component: str) -> bool:
+    return bool(re.search(rf'(?:^|;)\s*Components:\s*{re.escape(component)}\s*(?:;|$)', line))
+
+
+def _iss_has_exact_destdir(line: str, destdir: str) -> bool:
+    return f'DestDir: "{destdir}"' in line
+
+
 def iss_occt_dlls(iss_text: str) -> list[str]:
-    return re.findall(r'^Source:\s*"\{#OcctRuntimeRoot\}\\(TK\w+\.dll)"', iss_text, re.MULTILINE)
+    return sorted(set(re.findall(r'^Source:\s*"\{#OcctRuntimeRoot\}\\(TK\w+\.dll)"', iss_text, re.MULTILINE)))
+
+
+def iss_occt_dlls_by_host(iss_text: str) -> tuple[dict[str, list[str]], list[str]]:
+    per_host: dict[str, list[str]] = {target["host"]: [] for target in HOST_TARGETS}
+    unmatched: list[str] = []
+    for line in iss_text.splitlines():
+        stripped = line.strip()
+        match = re.match(r'^Source:\s*"\{#OcctRuntimeRoot\}\\(TK\w+\.dll)"', stripped)
+        if not match:
+            continue
+        dll_name = match.group(1)
+        matched = False
+        for target in HOST_TARGETS:
+            if _iss_has_exact_destdir(stripped, target["dest"]) and _iss_has_exact_component(
+                stripped, target["component"]
+            ):
+                per_host[target["host"]].append(dll_name)
+                matched = True
+                break
+        if not matched:
+            unmatched.append(stripped)
+    return per_host, unmatched
+
+
+def iss_notice_entries(iss_text: str, filename: str) -> list[str]:
+    entries: list[str] = []
+    for line in iss_text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("Source:") and stripped.split(";")[0].rstrip('"').endswith("\\" + filename):
+            entries.append(stripped)
+    return entries
 
 
 def iss_notice_entry(iss_text: str, filename: str) -> str | None:
-    for line in iss_text.splitlines():
-        if line.startswith("Source:") and line.split(";")[0].rstrip('"').endswith("\\" + filename):
-            return line
-    return None
+    entries = iss_notice_entries(iss_text, filename)
+    return entries[0] if entries else None
 
 
 def validate(manifest_path: Path, occt_runtime_root: Path, iss_path: Path, provenance_path: Path, repo_root: Path) -> list[str]:
@@ -200,11 +251,16 @@ def validate(manifest_path: Path, occt_runtime_root: Path, iss_path: Path, prove
     source = provenance["source"]
     iss_text = iss_path.read_text(encoding="utf-8-sig")
 
-    # 1. The DLLs ISCC will package (this exact OcctRuntimeRoot) are the pinned build.
+    # 1. The DLLs ISCC will package (this exact OcctRuntimeRoot) are the pinned build for both hosts.
     shipped = provenance["shipped_dlls"]
-    listed = iss_occt_dlls(iss_text)
-    if sorted(listed) != sorted(shipped):
-        failures.append(f".iss OCCT DLL set {sorted(listed)} differs from provenance {sorted(shipped)}")
+    per_host, unmatched = iss_occt_dlls_by_host(iss_text)
+    if unmatched:
+        failures.append(f".iss OCCT DLL set has unmatched DestDir/Component entries: {unmatched}")
+    for target in HOST_TARGETS:
+        host = target["host"]
+        listed = per_host[host]
+        if sorted(listed) != sorted(shipped):
+            failures.append(f".iss OCCT DLL set for {host} {sorted(listed)} differs from provenance {sorted(shipped)}")
     for name, expected in shipped.items():
         dll = occt_runtime_root / name
         if not dll.is_file():
@@ -212,18 +268,25 @@ def validate(manifest_path: Path, occt_runtime_root: Path, iss_path: Path, prove
         elif sha256_file(dll) != expected.upper():
             failures.append(f"{name} in {occt_runtime_root} does not match the provenance sha256")
 
-    # 2. Installed notices: pinned licence texts, shipped with the plugins component.
+    # 2. Installed notices: pinned licence texts, shipped with each Rhino host component.
     for name, expected in provenance["notice_files"].items():
         path = repo_root / "third_party" / "occt" / name
         if not path.is_file():
             failures.append(f"OCCT notice file missing: {path}")
         elif expected and sha256_file(path) != expected.upper():
             failures.append(f"OCCT notice {name} differs from its pinned sha256")
-        entry = iss_notice_entry(iss_text, name)
-        if entry is None:
+        entries = iss_notice_entries(iss_text, name)
+        if not entries:
             failures.append(f".iss has no Source entry for OCCT notice {name}")
-        elif f'DestDir: "{NOTICE_DEST}"' not in entry or "Components: plugins" not in entry:
-            failures.append(f".iss entry for {name} must install to {NOTICE_DEST} with Components: plugins")
+            continue
+        for target in HOST_TARGETS:
+            notice_dest = target["notice_dest"]
+            component = target["component"]
+            if not any(
+                _iss_has_exact_destdir(entry, notice_dest) and _iss_has_exact_component(entry, component)
+                for entry in entries
+            ):
+                failures.append(f".iss entry for {name} ({target['host']}) must install to {notice_dest} with Components: {component}")
 
     # 3. The published source bundle is the pinned commit, byte for byte.
     try:
