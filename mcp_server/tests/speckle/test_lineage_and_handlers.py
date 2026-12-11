@@ -15,8 +15,11 @@ from rook.speckle import (
     PHASE1_SPECKLE_TOOL_NAMES,
     PHASE2A_HANDLERS,
     PHASE2A_SPECKLE_TOOL_NAMES,
+    PHASE2B2A_HANDLERS,
+    PHASE2B2A_SPECKLE_TOOL_NAMES,
     get_phase1_speckle_schemas,
     get_phase2a_speckle_schemas,
+    get_phase2b2a_speckle_schemas,
 )
 from rook.speckle.accounts import SpeckleAccount
 from rook.speckle.client import SpeckleClient
@@ -83,6 +86,11 @@ def test_phase1_schema_and_handler_inventory_parity() -> None:
     assert {s.name for s in schemas_2a} == PHASE2A_SPECKLE_TOOL_NAMES
     assert set(PHASE2A_HANDLERS.keys()) == PHASE2A_SPECKLE_TOOL_NAMES
     assert len(schemas_2a) == 10
+
+    schemas_2b2a = get_phase2b2a_speckle_schemas()
+    assert {s.name for s in schemas_2b2a} == PHASE2B2A_SPECKLE_TOOL_NAMES
+    assert set(PHASE2B2A_HANDLERS.keys()) == PHASE2B2A_SPECKLE_TOOL_NAMES
+    assert len(schemas_2b2a) == 11
 
 
 @pytest.mark.asyncio

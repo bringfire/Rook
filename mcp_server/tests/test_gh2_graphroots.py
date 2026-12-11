@@ -489,3 +489,106 @@ async def test_graphql_client_trust_env_loopback_vs_remote(monkeypatch):
         res_remote = await graphql_client.import_snapshot_graphql(snap, graphql_url="https://graphroots.example.com/graphql")
         assert res_remote["ok"] is True
         assert recorded_clients[-1]["trust_env"] is True
+
+
+def test_append_external_artifact_refs_idempotent_non_creating_and_isolated(tmp_path):
+    import sqlite3
+    from rook.gh2_graphroots import ledger
+
+    root_no_db = tmp_path / "empty_gh2_root"
+    sample_ref = {
+        "system": "speckle",
+        "canonicalOrigin": "https://app.speckle.systems",
+        "projectId": "proj-1",
+        "modelId": "mod-1",
+        "versionId": "ver-1",
+        "applicationId": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+        "operationId": "op-1",
+    }
+
+    # 1. Missing ledger DB must return no_ledger WITHOUT creating any files or directories
+    res_no = ledger.append_external_artifact_refs({"aid-1": [sample_ref]}, storage_root=root_no_db)
+    assert res_no["status"] == "no_ledger"
+    assert not root_no_db.exists()
+
+    # 2. Legacy DB without external_artifact_refs_json column returns incompatible_schema
+    legacy_root = tmp_path / "legacy_gh2_root"
+    legacy_db = ledger.provenance_db_path(legacy_root)
+    legacy_db.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(legacy_db) as conn:
+        conn.execute("CREATE TABLE baked_artifacts (artifact_id TEXT PRIMARY KEY)")
+        conn.commit()
+    res_incompat = ledger.append_external_artifact_refs({"aid-1": [sample_ref]}, storage_root=legacy_root)
+    assert res_incompat["status"] == "incompatible_schema"
+
+    # 3. Real schema: idempotent merge + corrupt JSON row isolation + missing AID reporting
+    real_root = tmp_path / "real_gh2_root"
+    db_path = ledger.provenance_db_path(real_root)
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(db_path)
+    try:
+        ledger.ensure_writable_schema(conn)
+        conn.execute(
+            """
+            INSERT INTO executions (
+                execution_id, doc_id, version_id, version_basis, extraction_source,
+                rhino_doc_serial, update_mode, stamp_provenance, inputs_digest_sha256,
+                inputs_json, rhino_refs_json, deleted_rhino_guids_json, warnings_json,
+                stamp_warnings_json, baked_count, replaced_count, removed_count, skipped_count,
+                created_utc
+            )
+            VALUES (
+                'exec-1', 'doc-1', 'ver-1', 'v2', 'test',
+                1, 'replace', 1, 'digest-1',
+                '[]', '[]', '[]', '[]',
+                '[]', 2, 0, 0, 0,
+                '2026-12-10T00:00:00Z'
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO baked_artifacts (
+                artifact_id, execution_id, doc_id, version_id, rhino_doc_serial,
+                rhino_object_guid, source_object_id, source_param_id, stamped_userstring,
+                external_artifact_refs_json, created_utc
+            )
+            VALUES
+              ('11111111-1111-1111-1111-111111111111', 'exec-1', 'doc-1', 'ver-1', 1, 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'src-1', 'param-1', 1, '[]', '2026-12-10T00:00:00Z'),
+              ('22222222-2222-2222-2222-222222222222', 'exec-1', 'doc-1', 'ver-1', 1, 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'src-2', 'param-1', 1, '{not-json', '2026-12-10T00:00:00Z')
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    res1 = ledger.append_external_artifact_refs(
+        {
+            "11111111-1111-1111-1111-111111111111": [sample_ref],
+            "22222222-2222-2222-2222-222222222222": [sample_ref],
+            "33333333-3333-3333-3333-333333333333": [sample_ref],
+        },
+        storage_root=real_root,
+    )
+    assert res1["status"] == "committed"
+    assert res1["updatedCount"] == 1
+    assert res1["alreadyLinkedCount"] == 0
+    assert res1["corruptAids"] == ["22222222-2222-2222-2222-222222222222"]
+    assert res1["missingAids"] == ["33333333-3333-3333-3333-333333333333"]
+
+    art1, _ex, exists = ledger.lookup_artifact(
+        artifact_id="11111111-1111-1111-1111-111111111111",
+        storage_root=real_root,
+    )
+    assert exists is True
+    assert art1 is not None and len(art1["externalArtifactRefs"]) == 1
+    assert art1["externalArtifactRefs"][0]["versionId"] == "ver-1"
+
+    # Repeat call is idempotent
+    res2 = ledger.append_external_artifact_refs(
+        {"11111111-1111-1111-1111-111111111111": [sample_ref]},
+        storage_root=real_root,
+    )
+    assert res2["status"] == "committed"
+    assert res2["updatedCount"] == 0
+    assert res2["alreadyLinkedCount"] == 1

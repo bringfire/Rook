@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import time
 from typing import Any, Callable, Mapping
 
 from ..mcp_tool_profiles import InvalidProfileError, Profile, resolve_profile
@@ -28,6 +29,7 @@ from .principals import (
     get_revocation,
     record_revocation,
 )
+from .publish import MAX_PUBLISH_DEADLINE_SECONDS, publish_from_rhino
 from .query import (
     DEFAULT_MAX_RESPONSE_BYTES,
     DEFAULT_QUERY_LIMIT,
@@ -1131,6 +1133,101 @@ async def handle_speckle_pull_context(
             await client.aclose()
 
 
+async def handle_speckle_publish(
+    arguments: dict[str, Any],
+    ctx: Any = None,
+    *,
+    env: Mapping[str, str] | None = None,
+    userdata_dir: Path | None = None,
+    data_root: Path | None = None,
+    client_factory: ClientFactory | None = None,
+    call_rhino_fn: CallRhinoFn | None = None,
+    gh2_storage_root: Path | None = None,
+) -> dict[str, Any]:
+    client: SpeckleClient | None = None
+    try:
+        eff_env = env if env is not None else os.environ
+        active_profile = resolve_profile(eff_env)
+        if active_profile is Profile.READONLY:
+            return _err(
+                "tool_profile_blocked",
+                "speckle_publish is denied under ROOK_MCP_TOOL_PROFILE=readonly",
+            )
+
+        source = str(arguments.get("source") or "rhino").strip().lower()
+        if source == "gh" or source != "rhino" or (
+            "mode" in arguments and arguments.get("mode") not in (None, "rhino")
+        ):
+            return _err(
+                "unsupported_mode",
+                "Phase 2B-2a supports source='rhino' only; Grasshopper publish requires Phase 2B-2b.",
+            )
+
+        offline_replay = bool(arguments.get("_offline_replay_mode", False))
+        eff_args = dict(arguments)
+        custody_view = dict(eff_args)
+        if not custody_view.get("expected_host_generation_id") and eff_args.get("_original_expected_host_generation_id"):
+            custody_view["expected_host_generation_id"] = eff_args["_original_expected_host_generation_id"]
+        if custody_view.get("document_serial_number") is None and eff_args.get("_original_document_serial_number") is not None:
+            custody_view["document_serial_number"] = eff_args["_original_document_serial_number"]
+        eff_gen, eff_sn = _resolve_effective_custody_args(custody_view)
+        if eff_gen and not eff_args.get("expected_host_generation_id"):
+            eff_args["expected_host_generation_id"] = eff_gen
+        if eff_sn is not None and eff_args.get("document_serial_number") is None:
+            eff_args["document_serial_number"] = eff_sn
+
+        bridge = None if offline_replay else RhinoCustodyBridge(_resolve_call_rhino(ctx, call_rhino_fn))
+
+        deadline = time.monotonic() + MAX_PUBLISH_DEADLINE_SECONDS
+        rem_bind = deadline - time.monotonic()
+        if rem_bind <= 0:
+            raise SpeckleClientError("operation_timeout", "Publish deadline exceeded before account binding", retryable=True)
+
+        _account, storage, client = await asyncio.wait_for(
+            _bind_account_and_storage(
+                eff_args,
+                env=env,
+                userdata_dir=userdata_dir,
+                data_root=data_root,
+                client_factory=client_factory,
+                allow_online_user_lookup=True,
+                bind_client_storage=True,
+            ),
+            timeout=rem_bind,
+        )
+        assert client is not None
+        return await publish_from_rhino(
+            storage=storage,
+            client=client,
+            bridge=bridge,
+            arguments=eff_args,
+            env=eff_env,
+            gh2_storage_root=gh2_storage_root,
+            offline_replay_mode=offline_replay,
+            deadline=deadline,
+        )
+    except asyncio.TimeoutError:
+        return _err(
+            "operation_timeout",
+            "Publish operation exceeded 50s wall-clock deadline during account/principal binding.",
+            retryable=True,
+        )
+    except (
+        KeyError,
+        ValueError,
+        InvalidProfileError,
+        AccountResolutionError,
+        SpeckleClientError,
+        SpecklePathError,
+        OriginError,
+    ) as exc:
+        extra = exc.extra if isinstance(exc, SpeckleClientError) and exc.extra else {}
+        return _err(getattr(exc, "code", "invalid_arguments"), str(exc), **extra)
+    finally:
+        if client is not None:
+            await client.aclose()
+
+
 PHASE1_HANDLERS = {
     "speckle_accounts": handle_speckle_accounts,
     "speckle_projects": handle_speckle_projects,
@@ -1146,4 +1243,9 @@ PHASE2A_HANDLERS = {
     **PHASE1_HANDLERS,
     "speckle_session_inspect": handle_speckle_session_inspect,
     "speckle_pull_context": handle_speckle_pull_context,
+}
+
+PHASE2B2A_HANDLERS = {
+    **PHASE2A_HANDLERS,
+    "speckle_publish": handle_speckle_publish,
 }

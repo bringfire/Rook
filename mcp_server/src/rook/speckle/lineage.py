@@ -134,6 +134,7 @@ def build_lineage_sidecar(
     units: str | None = None,
     parent_version_id: str | None = None,
     root_object_id: str | None = None,
+    payload_correspondence_state: str | None = None,
     upstream_references: Sequence[Mapping[str, Any]] = (),
     elements: Sequence[Mapping[str, Any]] = (),
     graphroots: Mapping[str, Any] | None = None,
@@ -153,6 +154,8 @@ def build_lineage_sidecar(
         speckle_section["parentVersionId"] = parent_version_id
     if payload_format == "graphql_legacy" and root_object_id is not None:
         speckle_section["rootObjectId"] = root_object_id
+    if payload_correspondence_state is not None:
+        speckle_section["payloadCorrespondenceState"] = payload_correspondence_state
 
     sidecar: dict[str, Any] = {
         "schemaVersion": "rook-speckle-lineage-v1",
@@ -334,7 +337,7 @@ async def inspect_lineage(
                 is_stale = False
                 stale_reason = None
 
-        return {
+        res = {
             "operationId": valid_op,
             "principalKey": storage.principal_key,
             "authorizationState": "verified_online",
@@ -345,6 +348,10 @@ async def inspect_lineage(
             "remoteMatchedVersion": recorded_obj,
             "sidecar": sidecar,
         }
+        correspondence = (sidecar.get("speckle") or {}).get("payloadCorrespondenceState")
+        if correspondence is not None:
+            res["payloadCorrespondenceState"] = correspondence
+        return res
 
     if remote_match is not None:
         return {

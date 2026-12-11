@@ -143,6 +143,16 @@ static bool IsConcreteLengthUnit(ON::LengthUnitSystem unit)
            unit != ON::LengthUnitSystem::CustomUnits;
 }
 
+ON::LengthUnitSystem ParseLengthUnitSystemName(const std::string& raw, bool& isCustomOut)
+{
+    return ParseCreateUnitSystem(raw, isCustomOut);
+}
+
+bool IsConcreteLengthUnitSystem(ON::LengthUnitSystem unit)
+{
+    return IsConcreteLengthUnit(unit);
+}
+
 static ON::LengthUnitSystem ResolveRequiredUnitString(
     const std::string& raw,
     const char* fieldName)

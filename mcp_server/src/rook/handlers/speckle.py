@@ -1,4 +1,4 @@
-"""Strangler Fig dispatch registration facade for Rook × Speckle Phase 1 & 2A tools.
+"""Strangler Fig dispatch registration facade for Rook × Speckle Phase 1, 2A & 2B-2a tools.
 
 Literal `register_handlers({...})` names here are parsed by both runtime
 `dispatch_registry` and the no-import static AST audit in `agent/external_mcp.py`.
@@ -13,6 +13,7 @@ from ..speckle.impl import (
     handle_speckle_lineage,
     handle_speckle_models,
     handle_speckle_projects,
+    handle_speckle_publish,
     handle_speckle_pull_context,
     handle_speckle_query,
     handle_speckle_session_inspect,
@@ -32,5 +33,6 @@ register_handlers(
         "speckle_lineage": handle_speckle_lineage,
         "speckle_session_inspect": handle_speckle_session_inspect,
         "speckle_pull_context": handle_speckle_pull_context,
+        "speckle_publish": handle_speckle_publish,
     }
 )

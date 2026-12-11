@@ -630,6 +630,7 @@ _ALL_KNOWN_TOOLS = {
     "speckle_lineage",
     "speckle_models",
     "speckle_projects",
+    "speckle_publish",
     "speckle_pull_context",
     "speckle_query",
     "speckle_session_inspect",

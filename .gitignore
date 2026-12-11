@@ -148,6 +148,7 @@ references/
 !skills/*/references/
 !.claude/skills/*/references/
 !.agents/skills/*/references/
+!installer/agent-assets/prime-skills/*/references/
 
 # Claude local settings
 .claude/settings.local.json

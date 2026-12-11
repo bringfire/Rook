@@ -11023,7 +11023,47 @@ async def call_tool(
                     context=gh_context,
                 )
                 return _project_tool_result(raw_result, public_mcp=_public_mcp)
+    orig_speckle_custody: dict[str, Any] = {}
+    if name == "speckle_publish":
+        if "session" in arguments:
+            orig_speckle_custody["_original_session"] = arguments.get("session")
+        if "document_serial_number" in arguments:
+            orig_speckle_custody["_original_document_serial_number"] = arguments.get("document_serial_number")
+        if "expected_host_generation_id" in arguments:
+            orig_speckle_custody["_original_expected_host_generation_id"] = arguments.get(
+                "expected_host_generation_id"
+            )
+
     if not route.success:
+        if name == "speckle_publish" and (
+            route.error
+            in {
+                "no_rhino_instance",
+                "rhino_session_not_found",
+                "active_rhino_instance_unavailable",
+            }
+            or (route.error == "target_unavailable" and targeting.get_panel_target_lock() is not None)
+        ):
+            from .speckle.publish import has_recoverable_operation
+
+            if has_recoverable_operation(arguments):
+                offline_args = dict(arguments)
+                doc_applied = targeting.apply_locked_document_context(offline_args)
+                if isinstance(doc_applied, dict) and doc_applied.get("success") is False:
+                    return _project_tool_result(doc_applied, public_mcp=_public_mcp)
+                offline_args = doc_applied
+                offline_args.update(orig_speckle_custody)
+                panel_lock = targeting.get_panel_target_lock()
+                if panel_lock is not None:
+                    offline_args["_routed_session"] = f"rhino-{panel_lock.process_id}"
+                offline_args["_offline_replay_mode"] = True
+                offline_args.pop("session", None)
+                raw_result = await _call_tool_dispatch_with_gh_context(
+                    name,
+                    offline_args,
+                    context=gh_context,
+                )
+                return _project_tool_result(raw_result, public_mcp=_public_mcp)
         return _project_tool_result(targeting.route_error_result(route), public_mcp=_public_mcp)
     if route.target is None:
         return _project_tool_result(
@@ -11042,6 +11082,10 @@ async def call_tool(
     if isinstance(doc_applied, dict) and doc_applied.get("success") is False:
         return _project_tool_result(doc_applied, public_mcp=_public_mcp)
     dispatch_arguments = doc_applied
+    if orig_speckle_custody:
+        dispatch_arguments.update(orig_speckle_custody)
+    if name == "speckle_publish":
+        dispatch_arguments["_routed_session"] = f"rhino-{route.target.process_id}"
     if explicit_port is not None:
         dispatch_arguments["port"] = route.target.port
     dispatch_arguments.pop("session", None)

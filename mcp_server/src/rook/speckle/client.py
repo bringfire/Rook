@@ -6,13 +6,16 @@ import hashlib
 import logging
 import os
 import re
+import stat
+import time
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 from urllib.parse import urlsplit
 
 import httpx
 
 from .paths import (
+    assert_contained_regular_file,
     assert_not_existing_reparse_leaf,
     ensure_contained_dir,
     make_exclusive_temp_file,
@@ -41,6 +44,110 @@ _HEADER_LINE_RE = re.compile(
     r"(?im)^(\s*(?:authorization|proxy-authorization|cookie|set-cookie)\s*:\s*).+$"
 )
 _SENSITIVE_HEADER_NAMES = frozenset({"authorization", "proxy-authorization", "cookie", "set-cookie"})
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+_FORBIDDEN_UPLOAD_HEADER_NAMES = frozenset(
+    {
+        "authorization",
+        "cookie",
+        "set-cookie",
+        "host",
+        "content-length",
+        "transfer-encoding",
+        "connection",
+        "upgrade",
+        "te",
+    }
+)
+
+
+def validate_presigned_url(
+    presigned_url: str,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> str:
+    """Validate a presigned object-store URL against SSRF, credential, and TLS rules."""
+    if not isinstance(presigned_url, str) or not presigned_url.strip():
+        raise SpeckleClientError("invalid_origin", "Presigned URL must be a non-empty string")
+    raw = presigned_url.strip()
+    if any(ord(ch) < 32 for ch in raw):
+        raise SpeckleClientError("invalid_origin", "Presigned URL contains control characters")
+    parts = urlsplit(raw)
+    scheme = (parts.scheme or "").lower()
+    hostname = (parts.hostname or "").lower()
+    if scheme not in {"https", "http"} or not hostname:
+        raise SpeckleClientError("invalid_origin", "Invalid presigned URL")
+    if parts.username is not None or parts.password is not None:
+        raise SpeckleClientError("invalid_origin", "Presigned URL must not contain embedded credentials")
+    if parts.fragment:
+        raise SpeckleClientError("invalid_origin", "Presigned URL must not contain a fragment")
+
+    env_map = env if env is not None else os.environ
+    panel_locked = env_map.get("ROOK_MCP_TARGET_MODE", "").strip().lower() == "panel_locked"
+    if scheme == "http":
+        allow_insecure = (
+            False
+            if panel_locked
+            else env_map.get("ROOK_SPECKLE_ALLOW_INSECURE_HTTP", "").strip() == "1"
+        )
+        if not allow_insecure or hostname not in _LOOPBACK_HOSTS:
+            raise SpeckleClientError(
+                "invalid_origin",
+                "Non-HTTPS presigned upload URL refused (loopback HTTP requires ROOK_SPECKLE_ALLOW_INSECURE_HTTP=1 and non-panel mode)",
+            )
+
+    allowed_hosts_raw = env_map.get("ROOK_SPECKLE_ALLOWED_STORAGE_HOSTS", "").strip()
+    if allowed_hosts_raw:
+        allowed_hosts = {h.strip().lower() for h in allowed_hosts_raw.split(",") if h.strip()}
+        if hostname not in allowed_hosts:
+            raise SpeckleClientError(
+                "invalid_origin",
+                f"Presigned storage host {hostname!r} is not in ROOK_SPECKLE_ALLOWED_STORAGE_HOSTS",
+            )
+    return raw
+
+
+def _validate_upload_headers(
+    extra_headers: Sequence[Mapping[str, Any]] | None,
+) -> dict[str, str]:
+    """Validate server-supplied presigned upload headers, preventing spoofing/injection."""
+    resolved: dict[str, str] = {}
+    seen_lower: set[str] = set()
+    content_type_set = False
+
+    for entry in extra_headers or ():
+        if not isinstance(entry, Mapping):
+            raise SpeckleClientError("invalid_input", "Presigned upload header item must be an object")
+        raw_name = entry.get("header")
+        raw_val = entry.get("value")
+        if not isinstance(raw_name, str) or not isinstance(raw_val, str):
+            raise SpeckleClientError("invalid_input", "Presigned upload header requires string header/value")
+        if not raw_name or raw_name.strip() != raw_name:
+            raise SpeckleClientError("invalid_input", "Presigned upload header name is invalid")
+        if any(ord(ch) < 32 or ch in "\r\n\x00" for ch in raw_name) or any(
+            ch in "\r\n\x00" for ch in raw_val
+        ):
+            raise SpeckleClientError("invalid_input", "Presigned upload header contains forbidden control bytes")
+
+        low = raw_name.lower()
+        if low in seen_lower:
+            raise SpeckleClientError("invalid_input", f"Duplicate presigned upload header {raw_name!r}")
+        if (
+            low in _FORBIDDEN_UPLOAD_HEADER_NAMES
+            or low.startswith("proxy-")
+            or low.startswith("x-rook-")
+        ):
+            raise SpeckleClientError(
+                "invalid_input",
+                f"Forbidden presigned upload header {raw_name!r}",
+            )
+        seen_lower.add(low)
+        resolved[raw_name] = raw_val
+        if low == "content-type":
+            content_type_set = True
+
+    if not content_type_set:
+        resolved["Content-Type"] = "application/octet-stream"
+    return resolved
 
 
 def _redact_log_text(text: str) -> str:
@@ -158,16 +265,18 @@ class SpeckleClient:
         expected_user_id: str | None = None,
         timeout_seconds: float = 30.0,
         max_artifact_bytes: int = DEFAULT_MAX_ARTIFACT_BYTES,
+        env: Mapping[str, str] | None = None,
         api_transport: httpx.AsyncBaseTransport | None = None,
         artifact_transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         _install_http_log_redaction()
-        self.canonical_origin = normalize_origin(canonical_origin)
+        self.canonical_origin = normalize_origin(canonical_origin, env=env)
         if not token or not token.strip():
             raise SpeckleClientError("unauthorized", "Bearer token is required")
         self._token = token.strip()
         self.storage = storage
         self.persist_revocations = bool(persist_revocations)
+        self._env = env
         self._expected_user_id = (
             expected_user_id.strip()
             if isinstance(expected_user_id, str) and expected_user_id.strip()
@@ -253,12 +362,82 @@ class SpeckleClient:
             return 403, "FORBIDDEN"
         return None
 
+    def _raise_graphql_errors(
+        self,
+        errors: Sequence[Any],
+        *,
+        project_id: str | None,
+        partial_data: Any = None,
+        http_status: int = 200,
+    ) -> None:
+        auth_hits = [hit for hit in (self._classify_auth_graphql_error(e) for e in errors) if hit is not None]
+        extra_base: dict[str, Any] = {}
+        if isinstance(partial_data, dict):
+            extra_base["partialData"] = partial_data
+        if auth_hits:
+            status = 401 if any(code_status == 401 for code_status, _ in auth_hits) else 403
+            safe_code = next(
+                (c for s, c in auth_hits if s == status),
+                auth_hits[0][1],
+            )
+            self._record_auth_failure(
+                project_id=None if status == 401 else project_id,
+                status_code=status,
+                reason=f"graphql_auth_error:{safe_code}",
+            )
+            raise SpeckleClientError(
+                "unauthorized",
+                f"Speckle API denied access ({safe_code})",
+                status_code=status,
+                extra=extra_base or None,
+            )
+        first_err = errors[0] if isinstance(errors[0], Mapping) else {}
+        ext = first_err.get("extensions") if isinstance(first_err, Mapping) else None
+        raw_code = ext.get("code") if isinstance(ext, Mapping) else None
+        safe_code = self._sanitize_gql_code(
+            raw_code,
+            default="GRAPHQL_ERROR",
+        )
+        msg_text = str(first_err.get("message") or "") if isinstance(first_err, Mapping) else ""
+        extra: dict[str, Any] = {**extra_base, "graphqlCode": safe_code, "httpStatus": http_status}
+        if safe_code in {"BRANCH_NOT_FOUND", "MODEL_NOT_FOUND", "NOT_FOUND"} or (
+            "not found" in msg_text.lower() and safe_code in {"INTERNAL_SERVER_ERROR", "GRAPHQL_ERROR"}
+        ):
+            raise SpeckleClientError(
+                "not_found",
+                f"Speckle GraphQL resource not found ({safe_code})",
+                status_code=404,
+                extra=extra,
+            )
+        if safe_code in {
+            "BAD_USER_INPUT",
+            "GRAPHQL_VALIDATION_FAILED",
+            "GRAPHQL_PARSE_FAILED",
+            "USER_INPUT_ERROR",
+            "INVALID_INPUT",
+            "VALIDATION_ERROR",
+        }:
+            raise SpeckleClientError(
+                "invalid_input",
+                f"Speckle GraphQL rejected request ({safe_code})",
+                status_code=400,
+                retryable=False,
+                extra=extra,
+            )
+        raise SpeckleClientError(
+            "network_error",
+            f"Speckle GraphQL error ({safe_code})",
+            status_code=http_status if http_status >= 400 else None,
+            extra=extra,
+        )
+
     async def graphql(
         self,
         query: str,
         variables: Mapping[str, Any] | None = None,
         *,
         project_id: str | None = None,
+        timeout_seconds: float | None = None,
     ) -> dict[str, Any]:
         """Execute a GraphQL operation strictly against the bound canonical origin."""
         self._assert_api_target("/graphql")
@@ -270,7 +449,12 @@ class SpeckleClient:
                     "Authorization": f"Bearer {self._token}",
                     "Content-Type": "application/json",
                 },
+                timeout=timeout_seconds if timeout_seconds is not None else httpx.USE_CLIENT_DEFAULT,
             )
+        except httpx.TimeoutException as exc:
+            raise SpeckleClientError(
+                "operation_timeout", f"GraphQL request timed out: {type(exc).__name__}", retryable=True
+            ) from exc
         except httpx.HTTPError as exc:
             raise SpeckleClientError(
                 "network_error", f"GraphQL request failed: {type(exc).__name__}", retryable=True
@@ -300,6 +484,17 @@ class SpeckleClient:
                 status_code=404,
             )
         if response.status_code >= 400:
+            try:
+                err_payload = response.json()
+            except (ValueError, TypeError):
+                err_payload = None
+            if isinstance(err_payload, Mapping) and isinstance(err_payload.get("errors"), list) and err_payload["errors"]:
+                self._raise_graphql_errors(
+                    err_payload["errors"],
+                    project_id=project_id,
+                    partial_data=err_payload.get("data"),
+                    http_status=response.status_code,
+                )
             raise SpeckleClientError(
                 "network_error",
                 f"Speckle API returned HTTP {response.status_code}",
@@ -307,36 +502,29 @@ class SpeckleClient:
                 retryable=response.status_code >= 500,
             )
 
-        payload = response.json()
+        try:
+            payload = response.json()
+        except (ValueError, TypeError) as exc:
+            raise SpeckleClientError(
+                "network_error",
+                "GraphQL response was not valid JSON",
+                retryable=True,
+            ) from exc
+        if not isinstance(payload, Mapping):
+            raise SpeckleClientError("network_error", "GraphQL response was not a JSON object", retryable=True)
         errors = payload.get("errors")
         if errors:
-            auth_hits = [hit for hit in (self._classify_auth_graphql_error(e) for e in errors) if hit is not None]
-            if auth_hits:
-                status = 401 if any(code_status == 401 for code_status, _ in auth_hits) else 403
-                safe_code = next(
-                    (c for s, c in auth_hits if s == status),
-                    auth_hits[0][1],
-                )
-                self._record_auth_failure(
-                    project_id=None if status == 401 else project_id,
-                    status_code=status,
-                    reason=f"graphql_auth_error:{safe_code}",
-                )
-                raise SpeckleClientError(
-                    "unauthorized",
-                    f"Speckle API denied access ({safe_code})",
-                    status_code=status,
-                )
-            first_err = errors[0] if isinstance(errors[0], Mapping) else {}
-            ext = first_err.get("extensions") if isinstance(first_err, Mapping) else None
-            safe_code = self._sanitize_gql_code(
-                ext.get("code") if isinstance(ext, Mapping) else None,
-                default="GRAPHQL_ERROR",
+            self._raise_graphql_errors(
+                errors,
+                project_id=project_id,
+                partial_data=payload.get("data"),
+                http_status=response.status_code,
             )
-            raise SpeckleClientError("network_error", f"Speckle GraphQL error ({safe_code})")
         data = payload.get("data")
         if not isinstance(data, dict):
-            raise SpeckleClientError("network_error", "GraphQL response missing data object")
+            raise SpeckleClientError(
+                "network_error", "GraphQL response missing data object", retryable=True
+            )
         return data
 
     def _verify_active_user_identity(self, user: Any) -> str:
@@ -367,8 +555,8 @@ class SpeckleClient:
             )
         return uid
 
-    async def get_active_user(self) -> dict[str, Any]:
-        data = await self.graphql("query { activeUser { id email name } }")
+    async def get_active_user(self, *, timeout_seconds: float | None = None) -> dict[str, Any]:
+        data = await self.graphql("query { activeUser { id email name } }", timeout_seconds=timeout_seconds)
         user = data.get("activeUser")
         self._verify_active_user_identity(user)
         return dict(user)
@@ -453,6 +641,7 @@ class SpeckleClient:
         model_id: str,
         limit: int = 25,
         max_pages: int = 4,
+        timeout_seconds: float | None = None,
     ) -> dict[str, Any]:
         """List model versions using cursor pagination, reporting whether further pages exist."""
         gql = """
@@ -483,6 +672,7 @@ class SpeckleClient:
                 gql,
                 {"projectId": project_id, "modelId": model_id, "limit": limit, "cursor": cursor},
                 project_id=project_id,
+                timeout_seconds=timeout_seconds,
             )
             model = (data.get("project") or {}).get("model")
             if not isinstance(model, dict):
@@ -509,13 +699,24 @@ class SpeckleClient:
         project_id: str,
         model_id: str,
         limit: int = 25,
+        timeout_seconds: float | None = None,
     ) -> list[dict[str, Any]]:
         res = await self.list_versions_paginated(
-            project_id=project_id, model_id=model_id, limit=limit, max_pages=1
+            project_id=project_id,
+            model_id=model_id,
+            limit=limit,
+            max_pages=1,
+            timeout_seconds=timeout_seconds,
         )
         return list(res["items"])
 
-    async def get_version(self, *, project_id: str, version_id: str) -> dict[str, Any]:
+    async def get_version(
+        self,
+        *,
+        project_id: str,
+        version_id: str,
+        timeout_seconds: float | None = None,
+    ) -> dict[str, Any]:
         gql = """
         query ($projectId: String!, $versionId: String!) {
           project(id: $projectId) {
@@ -525,19 +726,557 @@ class SpeckleClient:
               message
               sourceApplication
               createdAt
+              authorUser { id }
               model { id name }
             }
           }
         }
         """
         data = await self.graphql(
-            gql, {"projectId": project_id, "versionId": version_id}, project_id=project_id
+            gql,
+            {"projectId": project_id, "versionId": version_id},
+            project_id=project_id,
+            timeout_seconds=timeout_seconds,
         )
         version = (data.get("project") or {}).get("version")
         if not isinstance(version, dict):
             raise SpeckleClientError("unauthorized", f"Version {version_id!r} not accessible", status_code=404)
         self._clear_auth_revocation(project_id=project_id)
         return version
+
+    async def get_project_publish_info(
+        self,
+        *,
+        project_id: str,
+        timeout_seconds: float | None = None,
+    ) -> dict[str, Any]:
+        gql = """
+        query ($projectId: String!) {
+          project(id: $projectId) {
+            id
+            name
+            acceptedIngestionFileTypes
+            permissions {
+              canCreateModel { authorized code message }
+              canPublish { authorized code message }
+            }
+          }
+        }
+        """
+        data = await self.graphql(
+            gql,
+            {"projectId": project_id},
+            project_id=project_id,
+            timeout_seconds=timeout_seconds,
+        )
+        proj = data.get("project")
+        if not isinstance(proj, dict):
+            raise SpeckleClientError("unauthorized", f"Project {project_id!r} not accessible", status_code=404)
+        self._clear_auth_revocation(project_id=project_id)
+        return proj
+
+    async def get_model(
+        self,
+        *,
+        project_id: str,
+        model_id: str,
+        timeout_seconds: float | None = None,
+    ) -> dict[str, Any]:
+        gql = """
+        query ($projectId: String!, $modelId: String!) {
+          project(id: $projectId) {
+            model(id: $modelId) {
+              id
+              name
+              description
+              versions(limit: 1) {
+                items {
+                  id
+                  message
+                  createdAt
+                }
+              }
+            }
+          }
+        }
+        """
+        data = await self.graphql(
+            gql,
+            {"projectId": project_id, "modelId": model_id},
+            project_id=project_id,
+            timeout_seconds=timeout_seconds,
+        )
+        model = (data.get("project") or {}).get("model")
+        if not isinstance(model, dict):
+            raise SpeckleClientError("not_found", f"Model {model_id!r} not found or not accessible", status_code=404)
+        self._clear_auth_revocation(project_id=project_id)
+        return model
+
+    async def get_model_by_name(self, *, project_id: str, name: str) -> dict[str, Any] | None:
+        gql = """
+        query ($projectId: String!, $name: String!) {
+          project(id: $projectId) {
+            modelByName(name: $name) {
+              id
+              name
+              description
+            }
+          }
+        }
+        """
+        try:
+            data = await self.graphql(gql, {"projectId": project_id, "name": name}, project_id=project_id)
+        except SpeckleClientError as exc:
+            gql_code = str(exc.extra.get("graphqlCode") or "").upper() if exc.extra else ""
+            if (
+                exc.status_code == 404
+                or exc.code == "not_found"
+                or gql_code in {"BRANCH_NOT_FOUND", "MODEL_NOT_FOUND", "NOT_FOUND"}
+            ):
+                return None
+            if exc.code == "graphql_error" and "not found" in str(exc.message).lower():
+                return None
+            raise
+        proj = data.get("project")
+        if not isinstance(proj, dict):
+            raise SpeckleClientError("unauthorized", f"Project {project_id!r} not accessible", status_code=404)
+        self._clear_auth_revocation(project_id=project_id)
+        model = proj.get("modelByName")
+        return model if isinstance(model, dict) else None
+
+    async def create_model(
+        self,
+        *,
+        project_id: str,
+        name: str,
+        description: str | None = None,
+    ) -> dict[str, Any]:
+        gql = """
+        mutation ($input: CreateModelInput!) {
+          modelMutations {
+            create(input: $input) {
+              id
+              name
+              description
+            }
+          }
+        }
+        """
+        payload: dict[str, Any] = {"projectId": project_id, "name": name}
+        if description is not None:
+            payload["description"] = description
+        data = await self.graphql(gql, {"input": payload}, project_id=project_id)
+        model = (data.get("modelMutations") or {}).get("create")
+        if not isinstance(model, dict) or not model.get("id"):
+            raise SpeckleClientError("graphql_error", "modelMutations.create returned invalid response")
+        self._clear_auth_revocation(project_id=project_id)
+        return model
+
+    async def generate_file_upload_url(
+        self,
+        *,
+        project_id: str,
+        file_name: str,
+        timeout_seconds: float | None = None,
+    ) -> dict[str, Any]:
+        gql = """
+        mutation ($input: GenerateFileUploadUrlInput!) {
+          fileUploadMutations {
+            generateUploadUrl(input: $input) {
+              url
+              fileId
+              additionalRequestHeaders {
+                header
+                value
+              }
+            }
+          }
+        }
+        """
+        data = await self.graphql(
+            gql,
+            {"input": {"projectId": project_id, "fileName": file_name}},
+            project_id=project_id,
+            timeout_seconds=timeout_seconds,
+        )
+        out = (data.get("fileUploadMutations") or {}).get("generateUploadUrl")
+        if not isinstance(out, dict) or not out.get("url") or not out.get("fileId"):
+            raise SpeckleClientError("upload_failed", "generateUploadUrl returned incomplete response")
+        self._clear_auth_revocation(project_id=project_id)
+        return out
+
+    async def upload_file_to_presigned_url(
+        self,
+        *,
+        presigned_url: str,
+        file_path: Path,
+        extra_headers: Sequence[Mapping[str, Any]] = (),
+        expected_size: int | None = None,
+        expected_sha256: str | None = None,
+        timeout_seconds: float | None = None,
+        env: Mapping[str, str] | None = None,
+    ) -> str:
+        """Verify size/SHA-256 and stream `file_path` from one pinned read handle without Authorization headers."""
+        eff_env = self._env if env is None else env
+        safe_raw_url = validate_presigned_url(presigned_url, env=eff_env)
+        safe_log_url = sanitize_url_for_log(safe_raw_url)
+        headers = _validate_upload_headers(extra_headers)
+        if self.storage is not None:
+            assert_contained_regular_file(file_path, self.storage.speckle_root)
+
+        def _open_pinned_handle():
+            if os.name == "nt":
+                import ctypes  # noqa: PLC0415
+                import msvcrt  # noqa: PLC0415
+                from ctypes import wintypes  # noqa: PLC0415
+
+                k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                k32.CreateFileW.argtypes = [
+                    wintypes.LPCWSTR,
+                    wintypes.DWORD,
+                    wintypes.DWORD,
+                    ctypes.c_void_p,
+                    wintypes.DWORD,
+                    wintypes.DWORD,
+                    wintypes.HANDLE,
+                ]
+                k32.CreateFileW.restype = wintypes.HANDLE
+                GENERIC_READ = 0x80000000
+                FILE_SHARE_READ = 0x00000001
+                OPEN_EXISTING = 3
+                FILE_ATTRIBUTE_NORMAL = 0x00000080
+                FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
+                INVALID_HANDLE_VALUE = wintypes.HANDLE(-1).value
+                h = k32.CreateFileW(
+                    str(file_path),
+                    GENERIC_READ,
+                    FILE_SHARE_READ,
+                    None,
+                    OPEN_EXISTING,
+                    FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+                    None,
+                )
+                if h == INVALID_HANDLE_VALUE or not h:
+                    err = ctypes.get_last_error()
+                    raise SpeckleClientError(
+                        "upload_failed",
+                        f"Failed opening staged file exclusively for upload (Win32 {err})",
+                    )
+                try:
+                    fd = msvcrt.open_osfhandle(h, os.O_RDONLY | os.O_BINARY)
+                except OSError as exc:
+                    k32.CloseHandle(h)
+                    raise SpeckleClientError("upload_failed", f"open_osfhandle failed: {exc}") from exc
+                return os.fdopen(fd, "rb")
+            return file_path.open("rb")
+
+        fp = _open_pinned_handle()
+        try:
+            st = os.fstat(fp.fileno())
+            if not stat.S_ISREG(st.st_mode) or st.st_size <= 0:
+                raise SpeckleClientError("upload_failed", "Upload file is empty or not regular")
+            file_size = int(st.st_size)
+            if expected_size is not None and file_size != int(expected_size):
+                raise SpeckleClientError(
+                    "staged_file_tampered",
+                    f"Staged file size changed before upload ({file_size} != {expected_size})",
+                )
+            hasher = hashlib.sha256()
+            hashed_len = 0
+            while True:
+                chunk = fp.read(65536)
+                if not chunk:
+                    break
+                hasher.update(chunk)
+                hashed_len += len(chunk)
+            if hashed_len != file_size:
+                raise SpeckleClientError("staged_file_tampered", "Short read verifying staged file digest")
+            if expected_sha256 is not None and hasher.hexdigest().lower() != expected_sha256.strip().lower():
+                raise SpeckleClientError(
+                    "staged_file_tampered",
+                    "Staged file SHA-256 changed between prepare and upload",
+                )
+            fp.seek(0)
+            headers["Content-Length"] = str(file_size)
+
+            async def _iter_file_chunks() -> Any:
+                while True:
+                    chunk = fp.read(65536)
+                    if not chunk:
+                        break
+                    yield chunk
+
+            try:
+                response = await self._artifact_client.put(
+                    safe_raw_url,
+                    content=_iter_file_chunks(),
+                    headers=headers,
+                    timeout=timeout_seconds if timeout_seconds is not None else httpx.USE_CLIENT_DEFAULT,
+                )
+            except httpx.TimeoutException as exc:
+                raise SpeckleClientError(
+                    "network_error",
+                    f"Presigned upload timed out for {safe_log_url}",
+                    retryable=True,
+                ) from exc
+            except httpx.HTTPError as exc:
+                raise SpeckleClientError(
+                    "network_error",
+                    f"Presigned upload failed ({type(exc).__name__}) for {safe_log_url}",
+                    retryable=True,
+                ) from exc
+        finally:
+            fp.close()
+
+        if 300 <= response.status_code < 400:
+            raise SpeckleClientError(
+                "invalid_origin",
+                f"Refused redirect ({response.status_code}) on presigned upload {safe_log_url}",
+                status_code=response.status_code,
+            )
+        if response.status_code in (401, 403):
+            # Storage signed-URL failures NEVER record a Speckle API/project revocation tombstone.
+            raise SpeckleClientError(
+                "upload_presigned_unauthorized",
+                f"Presigned upload rejected by object store ({response.status_code}) for {safe_log_url}",
+                status_code=response.status_code,
+            )
+        if response.status_code < 200 or response.status_code >= 300:
+            raise SpeckleClientError(
+                "upload_failed",
+                f"Presigned upload failed ({response.status_code}) for {safe_log_url}",
+                status_code=response.status_code,
+            )
+
+        etag = response.headers.get("etag") or response.headers.get("ETag")
+        if not etag or not str(etag).strip():
+            raise SpeckleClientError(
+                "upload_failed",
+                f"Presigned upload succeeded without ETag header for {safe_log_url}",
+            )
+        return str(etag).strip()
+
+    async def start_file_ingestion(
+        self,
+        *,
+        project_id: str,
+        model_id: str,
+        file_id: str,
+        etag: str,
+        timeout_seconds: float | None = None,
+    ) -> dict[str, Any]:
+        gql = """
+        mutation ($input: StartFileImportInput!) {
+          fileUploadMutations {
+            startFileIngestion(input: $input) {
+              id
+              createdAt
+              updatedAt
+              cancellationRequested
+              projectId
+              modelId
+              userId
+              sourceData {
+                fileName
+                fileSizeBytes
+              }
+              statusData {
+                __typename
+                ... on ModelIngestionQueuedStatus { status progressMessage }
+                ... on ModelIngestionProcessingStatus { status progress progressMessage phase attempt }
+                ... on ModelIngestionSuccessStatus { status versionId }
+                ... on ModelIngestionFailedStatus { status errorReason errorStacktrace }
+                ... on ModelIngestionCancelledStatus { status cancellationMessage }
+                ... on ModelIngestionInvalidStatus { status validationMessage }
+              }
+            }
+          }
+        }
+        """
+        try:
+            data = await self.graphql(
+                gql,
+                {"input": {"projectId": project_id, "modelId": model_id, "fileId": file_id, "etag": etag}},
+                project_id=project_id,
+                timeout_seconds=timeout_seconds,
+            )
+        except SpeckleClientError as exc:
+            # Preserve an acknowledged ingestion ID when a non-auth partial GraphQL error occurred
+            partial_data = (exc.extra or {}).get("partialData") if isinstance(exc.extra, Mapping) else None
+            if exc.code != "unauthorized" and isinstance(partial_data, Mapping):
+                partial_ing = (partial_data.get("fileUploadMutations") or {}).get("startFileIngestion")
+                if isinstance(partial_ing, dict) and str(partial_ing.get("id") or "").strip():
+                    self._clear_auth_revocation(project_id=project_id)
+                    return partial_ing
+            raise
+        ing = (data.get("fileUploadMutations") or {}).get("startFileIngestion")
+        if not isinstance(ing, dict) or not ing.get("id"):
+            raise SpeckleClientError(
+                "ingestion_ack_indeterminate",
+                "startFileIngestion returned an incomplete acknowledgement without ingestion id",
+                retryable=True,
+            )
+        self._clear_auth_revocation(project_id=project_id)
+        return ing
+
+    async def get_model_ingestion(
+        self,
+        *,
+        project_id: str,
+        ingestion_id: str,
+        timeout_seconds: float | None = None,
+    ) -> dict[str, Any]:
+        gql = """
+        query ($projectId: String!, $ingestionId: ID!) {
+          project(id: $projectId) {
+            ingestion(id: $ingestionId) {
+              id
+              createdAt
+              updatedAt
+              cancellationRequested
+              projectId
+              modelId
+              userId
+              sourceData {
+                fileName
+                fileSizeBytes
+              }
+              statusData {
+                __typename
+                ... on ModelIngestionQueuedStatus { status progressMessage }
+                ... on ModelIngestionProcessingStatus { status progress progressMessage phase attempt }
+                ... on ModelIngestionSuccessStatus { status versionId }
+                ... on ModelIngestionFailedStatus { status errorReason errorStacktrace }
+                ... on ModelIngestionCancelledStatus { status cancellationMessage }
+                ... on ModelIngestionInvalidStatus { status validationMessage }
+              }
+            }
+          }
+        }
+        """
+        data = await self.graphql(
+            gql,
+            {"projectId": project_id, "ingestionId": ingestion_id},
+            project_id=project_id,
+            timeout_seconds=timeout_seconds,
+        )
+        ing = (data.get("project") or {}).get("ingestion")
+        if not isinstance(ing, dict):
+            raise SpeckleClientError("not_found", f"Ingestion {ingestion_id!r} not found", status_code=404)
+        self._clear_auth_revocation(project_id=project_id)
+        return ing
+
+    async def list_model_ingestions(
+        self,
+        *,
+        project_id: str,
+        model_id: str,
+        limit: int = 50,
+        max_pages: int = 10,
+        deadline: float | None = None,
+    ) -> dict[str, Any]:
+        gql = """
+        query ($projectId: String!, $modelId: String!, $input: IngestionHistoryInput) {
+          project(id: $projectId) {
+            model(id: $modelId) {
+              id
+              ingestionHistory(input: $input) {
+                cursor
+                totalCount
+                items {
+                  id
+                  createdAt
+                  updatedAt
+                  cancellationRequested
+                  projectId
+                  modelId
+                  userId
+                  sourceData {
+                    fileName
+                    fileSizeBytes
+                  }
+                  statusData {
+                    __typename
+                    ... on ModelIngestionQueuedStatus { status progressMessage }
+                    ... on ModelIngestionProcessingStatus { status progress progressMessage phase attempt }
+                    ... on ModelIngestionSuccessStatus { status versionId }
+                    ... on ModelIngestionFailedStatus { status errorReason errorStacktrace }
+                    ... on ModelIngestionCancelledStatus { status cancellationMessage }
+                    ... on ModelIngestionInvalidStatus { status validationMessage }
+                  }
+                }
+              }
+            }
+          }
+        }
+        """
+        collected: list[dict[str, Any]] = []
+        cursor: str | None = None
+        truncated = False
+        for page in range(max(1, max_pages)):
+            req_timeout: float | None = None
+            if deadline is not None:
+                rem = deadline - time.monotonic()
+                if rem <= 0.0:
+                    truncated = True
+                    break
+                req_timeout = min(30.0, rem)
+            inp: dict[str, Any] = {"limit": limit}
+            if cursor is not None:
+                inp["cursor"] = cursor
+            data = await self.graphql(
+                gql,
+                {"projectId": project_id, "modelId": model_id, "input": inp},
+                project_id=project_id,
+                timeout_seconds=req_timeout,
+            )
+            model = (data.get("project") or {}).get("model")
+            if not isinstance(model, dict):
+                raise SpeckleClientError("not_found", f"Model {model_id!r} not accessible", status_code=404)
+            self._clear_auth_revocation(project_id=project_id)
+            hist = model.get("ingestionHistory") or {}
+            items = list(hist.get("items") or [])
+            collected.extend(items)
+            next_cursor = hist.get("cursor")
+            if not next_cursor or not items:
+                break
+            if page == max_pages - 1:
+                truncated = True
+                break
+            cursor = str(next_cursor)
+        return {"items": collected, "truncated": truncated}
+
+    async def update_version_message(
+        self,
+        *,
+        project_id: str,
+        version_id: str,
+        message: str,
+        timeout_seconds: float | None = None,
+    ) -> dict[str, Any]:
+        gql = """
+        mutation ($input: UpdateVersionInput!) {
+          versionMutations {
+            update(input: $input) {
+              id
+              message
+              createdAt
+              model { id name }
+            }
+          }
+        }
+        """
+        data = await self.graphql(
+            gql,
+            {"input": {"projectId": project_id, "versionId": version_id, "message": message}},
+            project_id=project_id,
+            timeout_seconds=timeout_seconds,
+        )
+        ver = (data.get("versionMutations") or {}).get("update")
+        if not isinstance(ver, dict) or not ver.get("id"):
+            raise SpeckleClientError("graphql_error", "versionMutations.update returned invalid response")
+        self._clear_auth_revocation(project_id=project_id)
+        return ver
 
     async def list_version_artifacts(
         self,

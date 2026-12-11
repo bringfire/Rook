@@ -2,14 +2,24 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
 import re
 import stat
 import tempfile
+import threading
+import time
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
+
+if os.name == "nt":
+    import msvcrt
+else:  # pragma: no cover
+    import fcntl
 
 from rook.runtime_paths import resolve_runtime_paths
 
@@ -194,3 +204,159 @@ def read_json_file(path: Path, root: Path) -> dict[str, Any]:
     if not isinstance(parsed, dict):
         raise SpecklePathError(f"Expected JSON object in {canon_target}")
     return parsed
+
+
+_HELD_LOCK_GUARD = threading.Lock()
+_HELD_LOCK_PATHS: set[Path] = set()
+
+
+class LockContentionError(RuntimeError):
+    """Raised when an exclusive non-reentrant lock is already held."""
+
+
+@dataclass(slots=True)
+class ExclusiveFileLock:
+    """Process-lifetime non-reentrant OS byte-range lock inside `root`."""
+
+    path: Path
+    root: Path
+    fd: int | None
+
+    @classmethod
+    def acquire(
+        cls,
+        lock_path: Path,
+        root: Path,
+        *,
+        metadata: str = "",
+        timeout_seconds: float = 0.0,
+        poll_interval_seconds: float = 0.025,
+    ) -> ExclusiveFileLock:
+        """Acquire a non-reentrant OS byte-range lock inside a contained directory."""
+        ensure_contained_dir(lock_path.parent, root)
+        unresolved_leaf = _abs_unresolved(lock_path)
+        assert_contained_path(unresolved_leaf, root)
+        assert_not_existing_reparse_leaf(unresolved_leaf)
+        resolved_path = unresolved_leaf.resolve(strict=False)
+        assert_contained_path(resolved_path, root)
+        assert_not_existing_reparse_leaf(resolved_path)
+
+        open_flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+        deadline = time.monotonic() + max(0.0, float(timeout_seconds))
+        while True:
+            with _HELD_LOCK_GUARD:
+                if resolved_path not in _HELD_LOCK_PATHS:
+                    fd = os.open(resolved_path, open_flags, 0o600)
+                    locked_os = False
+                    try:
+                        assert_contained_regular_file(resolved_path, root)
+                        st_fd = os.fstat(fd)
+                        st_leaf = os.lstat(resolved_path)
+                        if not stat.S_ISREG(st_fd.st_mode) or (
+                            st_fd.st_ino and st_leaf.st_ino and st_fd.st_ino != st_leaf.st_ino
+                        ):
+                            raise SpecklePathError(f"Lock target changed during open: {resolved_path}")
+                        os.lseek(fd, 0, os.SEEK_SET)
+                        if os.name == "nt":
+                            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                        else:  # pragma: no cover
+                            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        locked_os = True
+                        _HELD_LOCK_PATHS.add(resolved_path)
+                        if metadata:
+                            try:
+                                os.lseek(fd, 16, os.SEEK_SET)
+                                payload = (
+                                    f"pid={os.getpid()} {metadata} "
+                                    f"acquiredAtUtc={datetime.now(timezone.utc).isoformat()}\n"
+                                ).encode("utf-8", errors="replace")
+                                os.write(fd, payload)
+                            except OSError:
+                                pass
+                        return cls(path=resolved_path, root=root, fd=fd)
+                    except BaseException as exc:
+                        if locked_os:
+                            try:
+                                os.lseek(fd, 0, os.SEEK_SET)
+                                if os.name == "nt":
+                                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                                else:  # pragma: no cover
+                                    fcntl.flock(fd, fcntl.LOCK_UN)
+                            except OSError:
+                                pass
+                            _HELD_LOCK_PATHS.discard(resolved_path)
+                        try:
+                            os.close(fd)
+                        except OSError:
+                            pass
+                        if isinstance(exc, OSError):
+                            if time.monotonic() >= deadline:
+                                raise LockContentionError(
+                                    f"Lock already held: {resolved_path}"
+                                ) from exc
+                        else:
+                            raise
+                elif time.monotonic() >= deadline:
+                    raise LockContentionError(
+                        f"Lock already held in current process: {resolved_path}"
+                    )
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise LockContentionError(f"Timed out acquiring lock: {resolved_path}")
+            time.sleep(min(poll_interval_seconds, remaining))
+
+    def release(self) -> None:
+        if self.fd is None:
+            return
+        fd = self.fd
+        self.fd = None
+        try:
+            assert_contained_regular_file(self.path, self.root)
+            try:
+                os.lseek(fd, 0, os.SEEK_SET)
+                if os.name == "nt":
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                else:  # pragma: no cover
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+        except (SpecklePathError, OSError):
+            pass
+        finally:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            with _HELD_LOCK_GUARD:
+                _HELD_LOCK_PATHS.discard(self.path)
+
+    def __enter__(self) -> ExclusiveFileLock:
+        return self
+
+    def __exit__(self, *_: Any) -> None:
+        self.release()
+
+
+async def acquire_exclusive_lock_async(
+    lock_path: Path,
+    root: Path,
+    *,
+    metadata: str = "",
+    timeout_seconds: float = 0.0,
+    poll_interval_seconds: float = 0.025,
+) -> ExclusiveFileLock:
+    """Acquire ExclusiveFileLock without blocking the asyncio event loop via synchronous sleep."""
+    deadline = time.monotonic() + max(0.0, float(timeout_seconds))
+    while True:
+        try:
+            return ExclusiveFileLock.acquire(
+                lock_path,
+                root,
+                metadata=metadata,
+                timeout_seconds=0.0,
+            )
+        except LockContentionError:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise
+            await asyncio.sleep(min(poll_interval_seconds, remaining))
