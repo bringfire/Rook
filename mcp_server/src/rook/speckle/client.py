@@ -243,6 +243,7 @@ class SpeckleClientError(RuntimeError):
         reason: str | None = None,
         extra: Mapping[str, Any] | None = None,
         _internal_partial_data: Any = None,
+        _internal_gql_error_paths: Sequence[Sequence[Any]] | None = None,
     ) -> None:
         super().__init__(message)
         self.code = code
@@ -252,7 +253,13 @@ class SpeckleClientError(RuntimeError):
         self.reason = reason
         self.extra: dict[str, Any] = dict(extra) if extra else {}
         self._internal_partial_data: Any = _internal_partial_data
+        self._internal_gql_error_paths: list[list[Any]] = [
+            list(p)
+            for p in (_internal_gql_error_paths or ())
+            if isinstance(p, Sequence) and not isinstance(p, (str, bytes))
+        ]
         self._acknowledged_ingestion_id: str | None = None
+        self._post_submission_error: bool = False
 
 
 class SpeckleClient:
@@ -375,6 +382,11 @@ class SpeckleClient:
     ) -> None:
         auth_hits = [hit for hit in (self._classify_auth_graphql_error(e) for e in errors) if hit is not None]
         internal_partial = partial_data if isinstance(partial_data, Mapping) else None
+        error_paths = [
+            e["path"]
+            for e in errors
+            if isinstance(e, Mapping) and isinstance(e.get("path"), list)
+        ]
         if auth_hits:
             status = 401 if any(code_status == 401 for code_status, _ in auth_hits) else 403
             safe_code = next(
@@ -392,6 +404,7 @@ class SpeckleClient:
                 status_code=status,
                 extra={"graphqlCode": safe_code, "httpStatus": http_status},
                 _internal_partial_data=internal_partial,
+                _internal_gql_error_paths=error_paths,
             )
         first_err = errors[0] if isinstance(errors[0], Mapping) else {}
         ext = first_err.get("extensions") if isinstance(first_err, Mapping) else None
@@ -411,6 +424,7 @@ class SpeckleClient:
                 status_code=404,
                 extra=extra,
                 _internal_partial_data=internal_partial,
+                _internal_gql_error_paths=error_paths,
             )
         if safe_code in {
             "BAD_USER_INPUT",
@@ -427,6 +441,7 @@ class SpeckleClient:
                 retryable=False,
                 extra=extra,
                 _internal_partial_data=internal_partial,
+                _internal_gql_error_paths=error_paths,
             )
         raise SpeckleClientError(
             "network_error",
@@ -435,6 +450,7 @@ class SpeckleClient:
             retryable=(http_status >= 500),
             extra=extra,
             _internal_partial_data=internal_partial,
+            _internal_gql_error_paths=error_paths,
         )
 
     async def graphql(
@@ -1076,25 +1092,6 @@ class SpeckleClient:
           fileUploadMutations {
             startFileIngestion(input: $input) {
               id
-              createdAt
-              updatedAt
-              cancellationRequested
-              projectId
-              modelId
-              userId
-              sourceData {
-                fileName
-                fileSizeBytes
-              }
-              statusData {
-                __typename
-                ... on ModelIngestionQueuedStatus { status progressMessage }
-                ... on ModelIngestionProcessingStatus { status progress progressMessage phase attempt }
-                ... on ModelIngestionSuccessStatus { status versionId }
-                ... on ModelIngestionFailedStatus { status errorReason errorStacktrace }
-                ... on ModelIngestionCancelledStatus { status cancellationMessage }
-                ... on ModelIngestionInvalidStatus { status validationMessage }
-              }
             }
           }
         }
@@ -1107,7 +1104,7 @@ class SpeckleClient:
                 timeout_seconds=timeout_seconds,
             )
         except SpeckleClientError as exc:
-            # Preserve an acknowledged ingestion ID even if a nested field failed authorization.
+            # Preserve an acknowledged ingestion ID (or post-submission child error path under non-null bubbling).
             partial_data = getattr(exc, "_internal_partial_data", None)
             partial_ing = (
                 (partial_data.get("fileUploadMutations") or {}).get("startFileIngestion")
@@ -1120,6 +1117,11 @@ class SpeckleClient:
                     self._clear_auth_revocation(project_id=project_id)
                     return dict(partial_ing)
                 exc._acknowledged_ingestion_id = ack_id
+            elif any(
+                len(p) >= 3 and p[0] == "fileUploadMutations" and p[1] == "startFileIngestion"
+                for p in getattr(exc, "_internal_gql_error_paths", ())
+            ):
+                exc._post_submission_error = True
             raise
         ing = (data.get("fileUploadMutations") or {}).get("startFileIngestion")
         if not isinstance(ing, dict) or not ing.get("id"):

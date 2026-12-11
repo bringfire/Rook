@@ -734,7 +734,7 @@ def _build_external_refs_by_aid(
     return refs
 
 
-def _try_backlink_gh2(
+async def _try_backlink_gh2_async(
     *,
     storage: PrincipalStorage,
     ledger: dict[str, Any],
@@ -748,6 +748,26 @@ def _try_backlink_gh2(
     version_id = str(ledger.get("versionId") or "")
     if not version_id:
         return None
+    rem = _remaining_seconds(deadline)
+    if rem <= 0.0:
+        res: dict[str, Any] = {
+            "status": "deferred_deadline_exceeded",
+            "updatedCount": 0,
+            "alreadyLinkedCount": 0,
+        }
+        ledger["backlinkCompleted"] = False
+        ledger["lastBacklinkResult"] = res
+        ledger["warnings"] = list(
+            dict.fromkeys(
+                [
+                    *(ledger.get("warnings") or []),
+                    "GH2 backlink deferred due to publish deadline; re-run publish or reconcile to complete.",
+                ]
+            )
+        )
+        ledger["updatedAtUtc"] = _now_utc()
+        return res
+
     refs_by_aid = _build_external_refs_by_aid(
         storage=storage,
         project_id=str(ledger["projectId"]),
@@ -756,18 +776,42 @@ def _try_backlink_gh2(
         operation_id=str(ledger["operationId"]),
         targets=targets,
     )
-    timeout_ms = max(500, min(5000, int(_remaining_seconds(deadline) * 1000)))
-    res = append_external_artifact_refs(
-        refs_by_aid,
-        storage_root=gh2_storage_root,
-        busy_timeout_ms=timeout_ms,
-    )
-    fully_linked = (
-        res.get("status") == "committed"
-        and not res.get("missingAids")
-        and not res.get("corruptAids")
-    )
-    ledger["backlinkCompleted"] = bool(fully_linked)
+    timeout_ms = max(25, min(5000, int(rem * 500)))
+    try:
+        res = await asyncio.wait_for(
+            asyncio.to_thread(
+                append_external_artifact_refs,
+                refs_by_aid,
+                storage_root=gh2_storage_root,
+                busy_timeout_ms=timeout_ms,
+                deadline_monotonic=deadline,
+            ),
+            timeout=max(0.05, rem),
+        )
+    except asyncio.TimeoutError:
+        res = {
+            "status": "deferred_deadline_exceeded",
+            "updatedCount": 0,
+            "alreadyLinkedCount": 0,
+        }
+
+    if res.get("status") in {"deferred_deadline_exceeded", "deadline_exceeded"}:
+        ledger["backlinkCompleted"] = False
+        ledger["warnings"] = list(
+            dict.fromkeys(
+                [
+                    *(ledger.get("warnings") or []),
+                    "GH2 backlink deferred due to publish deadline; re-run publish or reconcile to complete.",
+                ]
+            )
+        )
+    else:
+        fully_linked = (
+            res.get("status") == "committed"
+            and not res.get("missingAids")
+            and not res.get("corruptAids")
+        )
+        ledger["backlinkCompleted"] = bool(fully_linked)
     ledger["lastBacklinkResult"] = res
     ledger["updatedAtUtc"] = _now_utc()
     return res
@@ -856,6 +900,36 @@ def _pending_response(
                 str(ledger["modelId"]),
                 str(ledger["operationId"]),
                 user_id=user_id or str(ledger.get("userId") or ""),
+            ),
+        },
+    }
+
+
+def _unverified_access_pending_response(
+    *,
+    storage: PrincipalStorage,
+    project_id: str,
+    model_id: str,
+    operation_id: str,
+    reason: str,
+) -> dict[str, Any]:
+    """Minimal retry envelope omitting cached ledger metadata until live project access is verified."""
+    return {
+        "success": True,
+        "data": {
+            "status": "pending_reconciliation",
+            "authorizationState": "unverified_retryable",
+            "reason": reason,
+            "operationId": operation_id,
+            "canonicalOrigin": storage.canonical_origin,
+            "projectId": project_id,
+            "modelId": model_id,
+            "reconcileCommand": _build_reconcile_command(
+                storage.canonical_origin,
+                project_id,
+                model_id,
+                operation_id,
+                user_id=storage.user_id,
             ),
         },
     }
@@ -976,7 +1050,7 @@ async def _commit_version_finalizer(
     _save_ledger(storage, ledger)
 
     if backlink_gh2 and ledger.get("gh2BacklinkTargets") and not ledger.get("backlinkCompleted"):
-        _try_backlink_gh2(
+        await _try_backlink_gh2_async(
             storage=storage,
             ledger=ledger,
             gh2_storage_root=gh2_storage_root,
@@ -1069,6 +1143,17 @@ async def _reconcile_locked(
     project_id = str(ledger.get("projectId") or "")
     model_id = str(ledger.get("modelId") or "")
 
+    def _retry_pending_or_redacted(reason: str) -> dict[str, Any]:
+        if project_id and get_revocation(storage, project_id=project_id) is not None:
+            return _unverified_access_pending_response(
+                storage=storage,
+                project_id=project_id,
+                model_id=model_id,
+                operation_id=str(ledger["operationId"]),
+                reason=reason,
+            )
+        return _pending_response(ledger, reason=reason, user_id=storage.user_id)
+
     if state in {"preparing", "prepared", "upload_started", "put_completed", "failed_terminal"}:
         if project_id and get_revocation(storage, project_id=project_id) is not None:
             try:
@@ -1084,7 +1169,13 @@ async def _reconcile_locked(
             except SpeckleClientError as exc:
                 if exc.retryable or exc.code == "operation_timeout":
                     reason = "deadline_exceeded" if exc.code == "operation_timeout" else exc.code
-                    return _pending_response(ledger, reason=reason, user_id=storage.user_id)
+                    return _unverified_access_pending_response(
+                        storage=storage,
+                        project_id=project_id,
+                        model_id=model_id,
+                        operation_id=str(ledger["operationId"]),
+                        reason=reason,
+                    )
                 raise
 
     if state in {"preparing", "prepared", "upload_started", "put_completed"}:
@@ -1134,7 +1225,7 @@ async def _reconcile_locked(
             _save_ledger(storage, ledger)
         if _remaining_seconds(deadline) <= 0.0:
             _save_ledger(storage, ledger)
-            return _pending_response(ledger, reason="deadline_exceeded", user_id=storage.user_id)
+            return _retry_pending_or_redacted("deadline_exceeded")
         try:
             listed = await _await_with_deadline(
                 client.list_model_ingestions(
@@ -1151,7 +1242,7 @@ async def _reconcile_locked(
             if exc.retryable or exc.code == "operation_timeout":
                 _save_ledger(storage, ledger)
                 reason = "deadline_exceeded" if exc.code == "operation_timeout" else exc.code
-                return _pending_response(ledger, reason=reason, user_id=storage.user_id)
+                return _retry_pending_or_redacted(reason)
             raise
         matches = _match_submitting_ingestion(
             listed.get("items") or [],
@@ -1189,7 +1280,7 @@ async def _reconcile_locked(
 
         if _remaining_seconds(deadline) <= 0.0:
             _save_ledger(storage, ledger)
-            return _pending_response(ledger, reason="deadline_exceeded", user_id=storage.user_id)
+            return _retry_pending_or_redacted("deadline_exceeded")
 
         try:
             outcome, vid, detail = await _poll_ingestion_if_needed(
@@ -1204,7 +1295,7 @@ async def _reconcile_locked(
             if exc.retryable or exc.code == "operation_timeout":
                 _save_ledger(storage, ledger)
                 reason = "deadline_exceeded" if exc.code == "operation_timeout" else exc.code
-                return _pending_response(ledger, reason=reason, user_id=storage.user_id)
+                return _retry_pending_or_redacted(reason)
             raise
         if outcome == "failed":
             ledger["state"] = "failed_terminal"
@@ -1214,11 +1305,7 @@ async def _reconcile_locked(
             _save_ledger(storage, ledger)
             return _failed_response(ledger)
         if outcome == "pending" or not vid:
-            return _pending_response(
-                ledger,
-                reason=detail or "ingestion_in_progress",
-                user_id=storage.user_id,
-            )
+            return _retry_pending_or_redacted(detail or "ingestion_in_progress")
 
         ledger["state"] = "version_committed"
         ledger["versionId"] = vid
@@ -1242,7 +1329,7 @@ async def _reconcile_locked(
             if exc.retryable or exc.code == "operation_timeout":
                 _save_ledger(storage, ledger)
                 reason = "deadline_exceeded" if exc.code == "operation_timeout" else exc.code
-                return _pending_response(ledger, reason=reason, user_id=storage.user_id)
+                return _retry_pending_or_redacted(reason)
             raise
 
     if state == "committed":
@@ -1267,7 +1354,13 @@ async def _reconcile_locked(
         except SpeckleClientError as exc:
             if exc.retryable or exc.code == "operation_timeout":
                 reason = "deadline_exceeded" if exc.code == "operation_timeout" else exc.code
-                return _pending_response(ledger, reason=reason, user_id=storage.user_id)
+                return _unverified_access_pending_response(
+                    storage=storage,
+                    project_id=project_id,
+                    model_id=model_id,
+                    operation_id=str(ledger["operationId"]),
+                    reason=reason,
+                )
             raise
         remote_model_id = str((ver.get("model") or {}).get("id") or "")
         if remote_model_id != model_id:
@@ -1276,12 +1369,21 @@ async def _reconcile_locked(
                 f"Version {version_id!r} belongs to model {remote_model_id!r}, expected {model_id!r}",
                 status_code=409,
             )
+        op_id = str(ledger["operationId"])
+        if not _exact_marker_present(ver.get("message"), op_id):
+            raise SpeckleClientError(
+                "marker_missing_on_recorded_version",
+                f"Recorded version {version_id!r} no longer contains exact lineage marker rook-op:{op_id}; "
+                "refusing to report verified or overwrite the remote version message.",
+                status_code=409,
+                extra={"operationId": op_id},
+            )
         changed = _retry_pending_cleanup(storage, ledger)
         if not ledger.get("gh2BacklinkTargets") and not ledger.get("backlinkCompleted"):
             ledger["backlinkCompleted"] = True
             changed = True
         if backlink_gh2 and ledger.get("gh2BacklinkTargets") and not ledger.get("backlinkCompleted"):
-            _try_backlink_gh2(
+            await _try_backlink_gh2_async(
                 storage=storage,
                 ledger=ledger,
                 gh2_storage_root=gh2_storage_root,
@@ -1718,6 +1820,22 @@ async def publish_from_rhino(
                         user_id=storage.user_id,
                     )
                     raise
+                if getattr(exc, "_post_submission_error", False):
+                    if exc.code == "unauthorized":
+                        exc.extra["operationId"] = op_id
+                        exc.extra["reconcileCommand"] = _build_reconcile_command(
+                            storage.canonical_origin,
+                            project_id,
+                            model_id,
+                            op_id,
+                            user_id=storage.user_id,
+                        )
+                        raise
+                    return _pending_response(
+                        ledger,
+                        reason="ingestion_submission_indeterminate",
+                        user_id=storage.user_id,
+                    )
                 # Mark failed_terminal ONLY on confirmed pre-execution rejections (auth, validation, HTTP 4xx, explicit model not-found)
                 extra_map = exc.extra if isinstance(exc.extra, Mapping) else {}
                 gql_code = str(extra_map.get("graphqlCode") or "")

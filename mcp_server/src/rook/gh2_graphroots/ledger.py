@@ -7,6 +7,7 @@ import json
 import os
 import sqlite3
 import sys
+import time
 import uuid
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -1038,11 +1039,21 @@ def append_external_artifact_refs(
     *,
     storage_root: str | os.PathLike[str] | None = None,
     busy_timeout_ms: int = 5000,
+    deadline_monotonic: float | None = None,
 ) -> dict[str, Any]:
     """Idempotently back-link external artifact refs onto existing GH2 baked_artifacts rows."""
     if not refs_by_aid:
         return {
             "status": "committed",
+            "updatedCount": 0,
+            "alreadyLinkedCount": 0,
+            "missingAids": [],
+            "corruptAids": [],
+        }
+
+    if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
+        return {
+            "status": "deadline_exceeded",
             "updatedCount": 0,
             "alreadyLinkedCount": 0,
             "missingAids": [],
@@ -1084,6 +1095,15 @@ def append_external_artifact_refs(
 
         conn.execute("BEGIN IMMEDIATE")
         for raw_aid, new_refs in refs_by_aid.items():
+            if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
+                conn.execute("ROLLBACK")
+                return {
+                    "status": "deadline_exceeded",
+                    "updatedCount": 0,
+                    "alreadyLinkedCount": 0,
+                    "missingAids": [],
+                    "corruptAids": [],
+                }
             norm_aid = _norm_guid(str(raw_aid))
             if not norm_aid:
                 missing_aids.append(str(raw_aid))

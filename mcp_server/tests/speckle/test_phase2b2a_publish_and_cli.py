@@ -2385,3 +2385,319 @@ async def test_pr658_holistic_recovery_redaction_access_and_batching(
 
         with pytest.raises(SpecklePathError):
             assert_contained_path(junc_root / "speckle" / "principals", junc_root / "speckle")
+
+
+@pytest.mark.asyncio
+async def test_pr658_final_review_bubbled_null_redacted_recheck_marker_and_async_backlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+    import time
+    import uuid
+    from rook import runtime_paths
+    from rook.gh2_graphroots import ledger as gh2_ledger
+    from rook.speckle.principals import record_revocation
+
+    data_root = tmp_path / "rook_data"
+    gh2_root = tmp_path / "gh2_data"
+    monkeypatch.setenv("ROOK_DATA_DIR", str(data_root))
+    monkeypatch.setenv("ROOK_INSTALL_ROOT", str(tmp_path / "install_root"))
+    monkeypatch.setattr(runtime_paths, "_cached_runtime_paths", None)
+
+    ap_parent = tmp_path / "AppDataFinal"
+    _seed_accounts_db(ap_parent, user_id="uid-1", token="tok-1")
+    monkeypatch.setenv("SPECKLE_USERDATA_PATH", str(ap_parent / "Speckle"))
+
+    storage = PrincipalStorage.for_principal(
+        canonical_origin="https://app.speckle.systems", user_id="uid-1", data_root=data_root
+    )
+    storage.ensure_dirs()
+    acc_obj = SpeckleAccount(
+        canonical_origin="https://app.speckle.systems",
+        user_id="uid-1",
+        email="uid-1@example.com",
+        name="uid-1",
+        is_default=True,
+        source="Accounts.db",
+        token="tok-1",
+        principal_key=storage.principal_key,
+    )
+
+    exec_id = str(uuid.uuid4())
+    doc_id = str(uuid.uuid4())
+    ver_id = str(uuid.uuid4())
+    aid_1 = str(uuid.uuid4())
+    guid_1 = str(uuid.uuid4())
+    _seed_gh2_db(
+        gh2_root,
+        exec_id=exec_id,
+        doc_id=doc_id,
+        ver_id=ver_id,
+        artifacts=[(aid_1, guid_1)],
+    )
+
+    def _rhino_fn(tag: str) -> Any:
+        async def _call(endpoint: str, method: str = "GET", data: Any = None, **_kw: Any) -> dict[str, Any]:
+            if endpoint == "/document":
+                return {
+                    "success": True,
+                    "data": {
+                        "documentSerialNumber": 1,
+                        "hostGenerationId": "gen-f",
+                        "units": "meters",
+                        "name": "Final.3dm",
+                        "path": str(tmp_path / "Final.3dm"),
+                    },
+                }
+            if endpoint == "/speckle/prepare-publish":
+                if not data.get("dryRunDigestOnly"):
+                    target_file = Path(data["stagingDir"]) / data["fileName"]
+                    target_file.parent.mkdir(parents=True, exist_ok=True)
+                    target_file.write_bytes(b"F-" + tag.encode("ascii"))
+                    sha = hashlib.sha256(target_file.read_bytes()).hexdigest()
+                    return {
+                        "success": True,
+                        "data": {
+                            "hostGenerationId": "gen-f",
+                            "documentSerialNumber": 1,
+                            "filePath": str(target_file),
+                            "fileSizeBytes": target_file.stat().st_size,
+                            "fileSha256": sha,
+                            "selectionStateDigest": f"digest-{tag}",
+                            "docUnits": "meters",
+                            "objects": [
+                                {
+                                    "id": guid_1,
+                                    "objectType": "Brep",
+                                    "layerPath": "Default",
+                                    "provenanceV1Raw": json.dumps(
+                                        {"v": 1, "exec": exec_id, "aid": aid_1, "doc": doc_id, "ver": ver_id}
+                                    ),
+                                }
+                            ],
+                            "definitionMembers": [],
+                            "excludedObjects": [],
+                        },
+                    }
+                return {
+                    "success": True,
+                    "data": {
+                        "hostGenerationId": "gen-f",
+                        "documentSerialNumber": 1,
+                        "selectionStateDigest": f"digest-{tag}",
+                    },
+                }
+            raise AssertionError(endpoint)
+
+        return _call
+
+    class _FinalCloud(_FakeCloudBackend):
+        def __init__(self) -> None:
+            super().__init__(user_id="uid-1")
+            self.start_queries: list[str] = []
+            self.bubble_null_on_start = False
+            self.recheck_503 = False
+            self.last_upload_name: str | None = None
+
+        def handle_graphql(self, query: str, variables: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+            if "generateUploadUrl" in query:
+                self.last_upload_name = variables["input"]["fileName"]
+            if "startFileIngestion" in query:
+                self.start_queries.append(query)
+                if self.bubble_null_on_start:
+                    # Run backend side effects (creating ingestion), then simulate GraphQL non-null bubbling to null
+                    super().handle_graphql(query, variables)
+                    if self.last_upload_name and self.ingestions:
+                        last_ing = next(reversed(self.ingestions.values()))
+                        last_ing["sourceData"] = {
+                            "fileName": self.last_upload_name,
+                            "fileSizeBytes": len(self.put_calls[-1]["content"]) if self.put_calls else 0,
+                        }
+                    return 200, {
+                        "data": {"fileUploadMutations": {"startFileIngestion": None}},
+                        "errors": [
+                            {
+                                "message": "Forbidden reading child field",
+                                "path": ["fileUploadMutations", "startFileIngestion", "statusData"],
+                                "extensions": {"code": "FORBIDDEN"},
+                            }
+                        ],
+                    }
+            if self.recheck_503 and (
+                "version(id: $versionId)" in query or "acceptedIngestionFileTypes" in query
+            ):
+                return 503, {
+                    "errors": [
+                        {"message": "Transient 503", "extensions": {"code": "INTERNAL_SERVER_ERROR"}}
+                    ]
+                }
+            return super().handle_graphql(query, variables)
+
+    cloud = _FinalCloud()
+    cl = cloud.make_client(acc_obj, storage)
+    try:
+        await authorize_staging_project(storage, cl, project_id="proj-1", prefix="rook/")
+        await register_staging_model(storage, cl, project_id="proj-1", model_id="mod-1")
+    finally:
+        await cl.aclose()
+
+    # 1. High #1: startFileIngestion requests ONLY `id`, AND nested non-null bubbling preserves ingestion_submitting
+    cloud.bubble_null_on_start = True
+    res_bubble = await handle_speckle_publish(
+        {"project_id": "proj-1", "model_id": "mod-1", "operation_id": "op-final-bubble"},
+        data_root=data_root,
+        client_factory=cloud.make_client,
+        call_rhino_fn=_rhino_fn("bubble"),
+        gh2_storage_root=gh2_root,
+    )
+    assert res_bubble["success"] is False
+    assert res_bubble["data"]["errorCode"] == "unauthorized"
+    assert res_bubble["data"]["operationId"] == "op-final-bubble"
+    assert "--operation-id op-final-bubble" in res_bubble["data"]["reconcileCommand"]
+    assert len(cloud.start_queries) == 1
+    assert "sourceData" not in cloud.start_queries[0]
+    assert "statusData" not in cloud.start_queries[0]
+    bubble_ledger = json.loads(storage.op_ledger_path("op-final-bubble").read_text(encoding="utf-8"))
+    assert bubble_ledger["state"] == "ingestion_submitting"
+
+    cloud.bubble_null_on_start = False
+    res_bubble_rec = await handle_speckle_publish(
+        {"project_id": "proj-1", "model_id": "mod-1", "operation_id": "op-final-bubble"},
+        data_root=data_root,
+        client_factory=cloud.make_client,
+        call_rhino_fn=_rhino_fn("bubble"),
+        gh2_storage_root=gh2_root,
+    )
+    assert res_bubble_rec["success"] is True and res_bubble_rec["data"]["status"] == "verified"
+    assert cloud.start_ingestion_calls == 1
+
+    # 2. Medium #1: Transient recheck failure omits cached metadata on BOTH committed replay and revocation recheck
+    cloud.recheck_503 = True
+    res_committed_503 = await handle_speckle_publish(
+        {"project_id": "proj-1", "model_id": "mod-1", "operation_id": "op-final-bubble"},
+        data_root=data_root,
+        client_factory=cloud.make_client,
+        call_rhino_fn=_rhino_fn("bubble"),
+        gh2_storage_root=gh2_root,
+    )
+    assert res_committed_503["success"] is True
+    d_c503 = res_committed_503["data"]
+    assert d_c503["status"] == "pending_reconciliation"
+    assert d_c503["authorizationState"] == "unverified_retryable"
+    assert d_c503["operationId"] == "op-final-bubble"
+    for secret_key in ("modelName", "versionId", "ingestionId", "fileId"):
+        assert secret_key not in d_c503
+
+    atomic_write_json(
+        storage.op_ledger_path("op-final-rev503"),
+        {
+            "schemaVersion": speckle_publish.PUBLISH_LEDGER_SCHEMA_VERSION,
+            "operationId": "op-final-rev503",
+            "principalKey": storage.principal_key,
+            "userId": "uid-1",
+            "canonicalOrigin": storage.canonical_origin,
+            "projectId": "proj-1",
+            "modelId": "mod-1",
+            "modelName": "rook/phase2b2a-qual",
+            "versionId": "ver-new-1",
+            "ingestionId": "ing-1",
+            "fileId": "file-up-1",
+            "state": "failed_terminal",
+            "errorCode": "unauthorized",
+            "error": "Prior denial",
+            "cleanupPending": False,
+        },
+        storage.speckle_root,
+    )
+    record_revocation(storage, project_id="proj-1", reason="forbidden", status_code=403)
+    rc_rev, out_rev = await speckle_cli.run_cli_async(
+        [
+            "reconcile",
+            "--server",
+            "https://app.speckle.systems",
+            "--project",
+            "proj-1",
+            "--model",
+            "mod-1",
+            "--operation-id",
+            "op-final-rev503",
+        ],
+        data_root=data_root,
+        client_factory=cloud.make_client,
+    )
+    assert rc_rev == 0 and out_rev["success"] is True
+    assert out_rev["data"]["status"] == "pending_reconciliation"
+    assert out_rev["data"]["authorizationState"] == "unverified_retryable"
+    for secret_key in ("modelName", "versionId", "ingestionId", "fileId"):
+        assert secret_key not in out_rev["data"]
+    cloud.recheck_503 = False
+    for p in storage.revoked_dir.glob("*.json"):
+        p.unlink()
+
+    # 3. Medium #2: Committed replay refuses verified & backlink if remote rook-op:<op_id> marker was removed
+    b_path = storage.op_ledger_path("op-final-bubble")
+    b_ledger = json.loads(b_path.read_text(encoding="utf-8"))
+    b_ledger["backlinkCompleted"] = False
+    atomic_write_json(b_path, b_ledger, storage.speckle_root)
+    vid = b_ledger["versionId"]
+    cloud.versions[vid]["message"] = "Edited by operator"
+
+    res_marker_missing = await handle_speckle_publish(
+        {"project_id": "proj-1", "model_id": "mod-1", "operation_id": "op-final-bubble"},
+        data_root=data_root,
+        client_factory=cloud.make_client,
+        call_rhino_fn=_rhino_fn("bubble"),
+        gh2_storage_root=gh2_root,
+    )
+    assert res_marker_missing["success"] is False
+    assert res_marker_missing["data"]["errorCode"] == "marker_missing_on_recorded_version"
+    assert cloud.versions[vid]["message"] == "Edited by operator"
+    assert json.loads(b_path.read_text(encoding="utf-8"))["backlinkCompleted"] is False
+
+    # 4. Medium #3: _try_backlink_gh2_async skips when expired, respects deadline_monotonic, runs off event loop
+    observed_threads: list[int] = []
+    loop_tid = threading.get_ident()
+    orig_append = gh2_ledger.append_external_artifact_refs
+
+    def _spy_append(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        observed_threads.append(threading.get_ident())
+        return orig_append(*args, **kwargs)
+
+    monkeypatch.setattr(speckle_publish, "append_external_artifact_refs", _spy_append)
+    expired_ledger = {
+        "operationId": "op-final-async-bl",
+        "projectId": "proj-1",
+        "modelId": "mod-1",
+        "versionId": vid,
+        "backlinkCompleted": False,
+        "gh2BacklinkTargets": [{"artifactId": aid_1, "rhinoObjectGuid": guid_1}],
+        "warnings": [],
+    }
+    res_exp = await speckle_publish._try_backlink_gh2_async(
+        storage=storage,
+        ledger=expired_ledger,
+        gh2_storage_root=gh2_root,
+        deadline=time.monotonic() - 0.5,
+    )
+    assert res_exp is not None and res_exp["status"] == "deferred_deadline_exceeded"
+    assert expired_ledger["backlinkCompleted"] is False
+    assert observed_threads == []
+
+    # Direct deadline_monotonic check inside append_external_artifact_refs
+    res_direct_exp = orig_append(
+        {aid_1: [{"system": "speckle", "canonicalOrigin": storage.canonical_origin, "projectId": "proj-1", "modelId": "mod-1", "versionId": vid, "applicationId": guid_1}]},
+        storage_root=gh2_root,
+        deadline_monotonic=time.monotonic() - 0.1,
+    )
+    assert res_direct_exp["status"] == "deadline_exceeded"
+
+    # Active deadline executes off event loop in worker thread
+    res_async_ok = await speckle_publish._try_backlink_gh2_async(
+        storage=storage,
+        ledger=expired_ledger,
+        gh2_storage_root=gh2_root,
+        deadline=time.monotonic() + 10.0,
+    )
+    assert res_async_ok is not None and res_async_ok["status"] == "committed"
+    assert expired_ledger["backlinkCompleted"] is True
+    assert len(observed_threads) == 1 and observed_threads[0] != loop_tid
