@@ -491,5 +491,70 @@ namespace Rook.GhMedia.Tests
             Assert.Contains("\"file_path\":\"C:\\\\images\\\\ref.png\"", handler.Requests[2].Body);
             Assert.Contains("\"expected_sha256\":\"abc\"", handler.Requests[2].Body);
         }
+
+        [Fact]
+        public async Task Upsample_OmitsPromptAndAspectRatioInEstimateAndSubmit_AndMarksPromptOptional()
+        {
+            Assert.True(RookMediaHttpClient.IsPromptlessImageModel("google/nano-banana-3/upsample"));
+            Assert.False(RookMediaHttpClient.IsPromptlessImageModel("google/nano-banana-3"));
+
+            var jobId = Guid.NewGuid();
+            var srcId = Guid.NewGuid();
+            var handler = new FakeHttpMessageHandler((req, _) =>
+            {
+                return req.RequestUri!.AbsolutePath switch
+                {
+                    "/vision/image/estimate" => (HttpStatusCode.OK, JsonSerializer.Serialize(new
+                    {
+                        success = true,
+                        data = new
+                        {
+                            model = "google/nano-banana-3/upsample",
+                            quote_fingerprint = "fp-upsample",
+                            max_estimated_cost_usd = 0.18m,
+                        }
+                    })),
+                    "/vision/image/jobs" => (HttpStatusCode.OK, JsonSerializer.Serialize(new
+                    {
+                        success = true,
+                        data = new { job_id = jobId.ToString("D"), state = "queued" }
+                    })),
+                    _ => (HttpStatusCode.BadRequest, "{\"success\":false,\"data\":\"unexpected\"}"),
+                };
+            });
+
+            using var client = new RookMediaHttpClient(new Uri("http://127.0.0.1:50000/"), handler);
+            var est = await client.EstimateImageAsync(new ImageEstimateRequestDto(
+                Model: "google/nano-banana-3/upsample",
+                Prompt: "",
+                Resolution: "2K",
+                AspectRatio: "16:9",
+                InputImage: new ArtifactRefDto(srcId, "image")));
+            Assert.True(est.Supported);
+            Assert.Equal("fp-upsample", est.QuoteFingerprint);
+
+            var sub = await client.StartImageJobAsync(new ImageJobStartRequestDto(
+                Model: "google/nano-banana-3/upsample",
+                Prompt: "ignored prompt",
+                Resolution: "2K",
+                AspectRatio: "16:9",
+                Seed: 123,
+                InputImage: new ArtifactRefDto(srcId, "image"),
+                QuoteFingerprint: est.QuoteFingerprint,
+                MaxEstimatedCostUsd: est.MaximumEstimatedCostUsd));
+            Assert.Equal(jobId, sub.JobId);
+
+            foreach (var req in handler.Requests)
+            {
+                Assert.DoesNotContain("\"prompt\"", req.Body!);
+                Assert.DoesNotContain("\"aspect_ratio\"", req.Body!);
+                Assert.DoesNotContain("\"seed\"", req.Body!);
+                Assert.Contains("\"resolution\":\"2K\"", req.Body!);
+                Assert.Contains("\"semantic_role\":\"primary_image\"", req.Body!);
+            }
+
+            var comp = new Rook.GhMedia.Components.ImageGenerateComponent();
+            Assert.True(comp.Params.Input[0].Optional);
+        }
     }
 }

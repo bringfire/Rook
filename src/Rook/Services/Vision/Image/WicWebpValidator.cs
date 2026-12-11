@@ -1,4 +1,7 @@
 using System;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
 
@@ -14,6 +17,7 @@ namespace Rook.Services.Vision.Image
         private static readonly Guid PixelFormat32bppBgra = new("6FDDC324-4E03-4BFE-B185-3D77768DC90F");
         private static readonly Guid ContainerFormatWebp = new("E094B0E2-67F2-45B3-B0EA-115337CA7CF3");
         private const int WicCodecNotFound = unchecked((int)0x88982F50);
+        private const int WicBitmapInterpolationModeFant = 3;
 
         internal static bool IsWebpCodecAvailable()
         {
@@ -125,6 +129,91 @@ namespace Rook.Services.Vision.Image
             }
         }
 
+        internal static Bitmap DecodeScaledBitmap(string sourcePath, int maxEdge)
+        {
+            if (string.IsNullOrWhiteSpace(sourcePath))
+                throw new ArgumentException("Source path is required.", nameof(sourcePath));
+            if (maxEdge <= 0)
+                throw new ArgumentOutOfRangeException(nameof(maxEdge));
+
+            using var fs = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            bool handleAdded = false;
+            IWICImagingFactory? factory = null;
+            IWICBitmapDecoder? decoder = null;
+            IWICBitmapFrameDecode? frame = null;
+            IWICFormatConverter? converter = null;
+            IWICBitmapScaler? scaler = null;
+            Bitmap? bitmap = null;
+
+            try
+            {
+                fs.SafeFileHandle.DangerousAddRef(ref handleAdded);
+                var factoryType = Type.GetTypeFromCLSID(ClsidWicImagingFactory)
+                    ?? throw new InvalidOperationException("Windows WIC imaging factory is unavailable.");
+
+                factory = (IWICImagingFactory)Activator.CreateInstance(factoryType)!;
+                factory.CreateDecoderFromFileHandle(fs.SafeFileHandle.DangerousGetHandle(), IntPtr.Zero, 1, out decoder);
+                decoder.GetFrame(0, out frame);
+                frame.GetSize(out uint srcW, out uint srcH);
+                if (srcW == 0
+                    || srcH == 0
+                    || srcW > ImageDimensionValidator.MaxEdgePixels
+                    || srcH > ImageDimensionValidator.MaxEdgePixels
+                    || (long)srcW * srcH > ImageDimensionValidator.MaxSingleOutputPixelArea)
+                {
+                    throw new InvalidOperationException("WebP image dimensions are outside supported thumbnail bounds.");
+                }
+
+                double scale = Math.Max(srcW, srcH) > maxEdge
+                    ? (double)maxEdge / Math.Max(srcW, srcH)
+                    : 1.0;
+                int targetW = Math.Max(1, (int)Math.Round(srcW * scale));
+                int targetH = Math.Max(1, (int)Math.Round(srcH * scale));
+
+                factory.CreateFormatConverter(out converter);
+                var bgra = PixelFormat32bppBgra;
+                converter.Initialize((IWICBitmapSource)frame, ref bgra, 0, IntPtr.Zero, 0.0, 0);
+
+                factory.CreateBitmapScaler(out scaler);
+                scaler.Initialize((IWICBitmapSource)converter, (uint)targetW, (uint)targetH, WicBitmapInterpolationModeFant);
+
+                bitmap = new Bitmap(targetW, targetH, PixelFormat.Format32bppArgb);
+                var bmpRect = new Rectangle(0, 0, targetW, targetH);
+                var bmpData = bitmap.LockBits(bmpRect, ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+                try
+                {
+                    if (bmpData.Stride < targetW * 4)
+                        throw new InvalidOperationException("Unexpected GDI+ bitmap stride.");
+                    var wicRect = new WicRect { X = 0, Y = 0, Width = targetW, Height = targetH };
+                    uint bufSize = checked((uint)(bmpData.Stride * targetH));
+                    scaler.CopyPixels(ref wicRect, (uint)bmpData.Stride, bufSize, bmpData.Scan0);
+                }
+                finally
+                {
+                    bitmap.UnlockBits(bmpData);
+                }
+
+                var result = bitmap;
+                bitmap = null;
+                return result;
+            }
+            catch
+            {
+                bitmap?.Dispose();
+                throw;
+            }
+            finally
+            {
+                ReleaseCom(scaler);
+                ReleaseCom(converter);
+                ReleaseCom(frame);
+                ReleaseCom(decoder);
+                ReleaseCom(factory);
+                if (handleAdded)
+                    fs.SafeFileHandle.DangerousRelease();
+            }
+        }
+
         private static void ReleaseCom(object? obj)
         {
             if (obj is not null && Marshal.IsComObject(obj))
@@ -156,6 +245,20 @@ namespace Rook.Services.Vision.Image
             void CreateEncoder(ref Guid guidContainerFormat, IntPtr pguidVendor, out IntPtr ppIEncoder);
             void CreatePalette(out IntPtr ppIPalette);
             void CreateFormatConverter(out IWICFormatConverter ppIFormatConverter);
+            void CreateBitmapScaler(out IWICBitmapScaler ppIBitmapScaler);
+        }
+
+        [ComImport]
+        [Guid("00000302-A8F2-4877-BA0A-FD2B6645FB94")]
+        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IWICBitmapScaler
+        {
+            void GetSize(out uint puiWidth, out uint puiHeight);
+            void GetPixelFormat(out Guid pPixelFormat);
+            void GetResolution(out double pDpiX, out double pDpiY);
+            void CopyPalette(IntPtr pIPalette);
+            void CopyPixels([In] ref WicRect prc, uint cbStride, uint cbBufferSize, IntPtr pbBuffer);
+            void Initialize(IWICBitmapSource pISource, uint uiWidth, uint uiHeight, int mode);
         }
 
         [ComImport]

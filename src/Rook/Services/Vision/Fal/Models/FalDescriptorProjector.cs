@@ -76,6 +76,12 @@ namespace Rook.Services.Vision.Fal.Models
         private static JsonObject Capabilities(FalOperationBinding binding)
         {
             var result = new JsonObject { ["operation"] = binding.OperationId, ["output_count"] = 1 };
+            if (binding.Result.MaxCardinality > 1)
+            {
+                result["multi_output"] = true;
+                result["min_outputs"] = binding.Result.MinCardinality;
+                result["max_outputs"] = binding.Result.MaxCardinality;
+            }
             int references = binding.Media.FirstOrDefault(m => m.Role == "reference_image")?.MaxCount ?? 0;
             result["supports_reference_images"] = references > 0;
             result["max_reference_images"] = references;

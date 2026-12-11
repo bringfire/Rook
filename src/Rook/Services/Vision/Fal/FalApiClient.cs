@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.IO;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
@@ -84,6 +85,8 @@ namespace Rook.Services.Vision.Fal
 
     public sealed class FalApiClient
     {
+        internal const int MaxLifecycleJsonBytes = 4 * 1024 * 1024;
+        private static readonly TimeSpan DefaultCallTimeout = TimeSpan.FromMinutes(5);
         private static readonly Uri UploadInitiateUrl = new(
             "https://rest.fal.ai/storage/upload/initiate?storage_type=fal-cdn-v3");
 
@@ -134,13 +137,32 @@ namespace Rook.Services.Vision.Fal
                 ct);
         }
 
+        internal Task<FalHttpResponse> SendAsync(
+            string apiKey,
+            HttpMethod method,
+            Uri url,
+            string? bodyJson,
+            TimeSpan? callTimeout,
+            CancellationToken ct)
+        {
+            return SendAsync(
+                apiKey,
+                method,
+                url,
+                bodyJson,
+                platformHeaders: null,
+                ct,
+                callTimeout);
+        }
+
         private async Task<FalHttpResponse> SendAsync(
             string apiKey,
             HttpMethod method,
             Uri url,
             string? bodyJson,
             FalJsonPlatformHeaders? platformHeaders,
-            CancellationToken ct)
+            CancellationToken ct,
+            TimeSpan? callTimeout = null)
         {
             if (string.IsNullOrWhiteSpace(apiKey))
                 throw new ArgumentException("fal API key must be non-empty.", nameof(apiKey));
@@ -167,16 +189,110 @@ namespace Rook.Services.Vision.Fal
                 request.Content = new StringContent(bodyJson, Encoding.UTF8, "application/json");
             }
 
-            using var response = await _httpClient.SendAsync(request, ct)
+            var effectiveTimeout = callTimeout ?? DefaultCallTimeout;
+            var deadline = DateTimeOffset.UtcNow + effectiveTimeout;
+            using var callCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            callCts.CancelAfter(effectiveTimeout);
+
+            using var response = await _httpClient.SendAsync(
+                    request, HttpCompletionOption.ResponseHeadersRead, callCts.Token)
                 .ConfigureAwait(false);
-            var body = response.Content is null
-                ? string.Empty
-                : await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+            CancellationTokenSource? postBodyCts = null;
+            CancellationTokenRegistration postCancelReg = default;
+            var bodyToken = callCts.Token;
+            if (method == HttpMethod.Post)
+            {
+                var maxGrace = TimeSpan.FromSeconds(10);
+                var remaining = deadline - DateTimeOffset.UtcNow;
+                postBodyCts = new CancellationTokenSource();
+                if (ct.IsCancellationRequested)
+                {
+                    var bounded = remaining < maxGrace ? remaining : maxGrace;
+                    if (bounded <= TimeSpan.Zero) postBodyCts.Cancel();
+                    else postBodyCts.CancelAfter(bounded);
+                }
+                else
+                {
+                    if (remaining <= TimeSpan.Zero) postBodyCts.Cancel();
+                    else postBodyCts.CancelAfter(remaining);
+                    if (ct.CanBeCanceled)
+                    {
+                        postCancelReg = ct.Register(() =>
+                        {
+                            try
+                            {
+                                var rem = deadline - DateTimeOffset.UtcNow;
+                                var bounded = rem < maxGrace ? rem : maxGrace;
+                                if (bounded <= TimeSpan.Zero) postBodyCts.Cancel();
+                                else postBodyCts.CancelAfter(bounded);
+                            }
+                            catch (ObjectDisposedException) { }
+                        });
+                    }
+                }
+                bodyToken = postBodyCts.Token;
+            }
+            string body;
+            try
+            {
+                body = await ReadCappedBodyAsync(response, MaxLifecycleJsonBytes, bodyToken)
+                    .ConfigureAwait(false);
+            }
+            finally
+            {
+                postCancelReg.Dispose();
+                postBodyCts?.Dispose();
+            }
 
             return new FalHttpResponse(
                 (int)response.StatusCode,
                 body,
                 CopyHeaders(response));
+        }
+
+        private static async Task<string> ReadCappedBodyAsync(
+            HttpResponseMessage response,
+            int maxBytes,
+            CancellationToken ct)
+        {
+            if (response.Content is null) return string.Empty;
+            if (response.Content.Headers.ContentLength is long cl && cl > maxBytes)
+                throw new InvalidDataException($"fal response exceeded maximum allowed size ({maxBytes} bytes).");
+
+            using var stream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
+            using var reg = ct.Register(() =>
+            {
+                try { stream.Dispose(); } catch { }
+                try { response.Dispose(); } catch { }
+            });
+
+            using var ms = new MemoryStream();
+            var buffer = new byte[8192];
+            int total = 0;
+            while (true)
+            {
+                int read;
+                try
+                {
+                    read = await stream.ReadAsync(buffer, 0, buffer.Length, ct).ConfigureAwait(false);
+                }
+                catch (ObjectDisposedException) when (ct.IsCancellationRequested)
+                {
+                    throw new OperationCanceledException(ct);
+                }
+                catch (IOException) when (ct.IsCancellationRequested)
+                {
+                    throw new OperationCanceledException(ct);
+                }
+
+                if (read <= 0) break;
+                total += read;
+                if (total > maxBytes)
+                    throw new InvalidDataException($"fal response exceeded maximum allowed size ({maxBytes} bytes).");
+                ms.Write(buffer, 0, read);
+            }
+
+            return Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
         }
 
         public async Task<string> UploadFileToCdnAsync(

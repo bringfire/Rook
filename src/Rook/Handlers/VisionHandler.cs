@@ -107,10 +107,33 @@ namespace Rook.Handlers
     public class VisionHandler
     {
         private readonly Func<Artifact, bool>? _videoArtifactIsVisible;
-        private bool IsPublishedVideoVisible(Artifact artifact)
+        private readonly Func<Artifact, bool>? _imageArtifactIsVisible;
+        private readonly Func<Artifact, string?, bool>? _imageArtifactIsVisibleWithDir;
+        private bool IsPublishedVideoVisible(Artifact artifact) =>
+            IsPublishedVideoVisible(artifact, artifactDir: null);
+
+        private bool IsPublishedVideoVisible(Artifact artifact, string? artifactDir)
         {
-            if (!VideoPublicationService.IsAffectedArtifact(artifact)) return true;
-            try { return _videoArtifactIsVisible?.Invoke(artifact) ?? false; } catch { return false; }
+            if (artifact is null) return false;
+            if (artifactDir != null)
+            {
+                if (!ArtifactStore.HasAllBlobFilesInDirectory(artifact, artifactDir))
+                    return false;
+            }
+            else if (_artifactStore.HasDeletingMarker(artifact.Id) || !_artifactStore.HasAllBlobFiles(artifact))
+            {
+                return false;
+            }
+            if (VideoPublicationService.IsAffectedArtifact(artifact))
+            {
+                try { return _videoArtifactIsVisible?.Invoke(artifact) ?? false; } catch { return false; }
+            }
+            if (_imageArtifactIsVisibleWithDir != null)
+            {
+                try { return _imageArtifactIsVisibleWithDir(artifact, artifactDir); } catch { return false; }
+            }
+            if (_imageArtifactIsVisible == null) return true;
+            try { return _imageArtifactIsVisible(artifact); } catch { return false; }
         }
         internal sealed class ImageGenerationWorkItemOptions
         {
@@ -160,7 +183,8 @@ namespace Rook.Handlers
 
         internal const int MaxPromptLength = 16_000;
         internal const int MaxContextLength = 4_000;
-        internal const long MaxInputImageBytes = 10L * 1024 * 1024; // 10 MB per file
+        internal const long MaxInputImageBytes = 10L * 1024 * 1024; // 10 MB per file (legacy routes)
+        internal const long MaxConfiguredInputImageBytes = 30L * 1024 * 1024; // 30 MiB per file (configured fal media limit)
         internal const int MaxReferenceImages = 8;
         // Aggregate raw-byte cap for primary + all reference images
         // combined, BEFORE base64 expansion. Gemini's inline-payload
@@ -169,6 +193,7 @@ namespace Rook.Handlers
         // overhead. Protects against 1 × 10 MB + 8 × 10 MB = 90 MB raw
         // requests that per-file limits alone would allow.
         internal const long MaxAggregateImageBytes = 15L * 1024 * 1024;
+        internal const long MaxConfiguredAggregateImageBytes = 64L * 1024 * 1024; // 64 MiB bundle ceiling (configured fal routes)
         internal const int MaxDepthMaxEdge = 4096;
         internal const int DefaultDepthMaxEdge = 1024;
 
@@ -222,7 +247,9 @@ namespace Rook.Handlers
             IImageProviderRegistry? imageProviderRegistry = null,
             ImageArtifactMaterializer? imageArtifactMaterializer = null,
             ImageSubmissionExecutor? imageSubmissionExecutor = null,
-            Func<Artifact, bool>? videoArtifactIsVisible = null)
+            Func<Artifact, bool>? videoArtifactIsVisible = null,
+            Func<Artifact, bool>? imageArtifactIsVisible = null,
+            Func<Artifact, string?, bool>? imageArtifactIsVisibleWithDir = null)
             : this(
                 artifactStore,
                 secrets,
@@ -230,7 +257,9 @@ namespace Rook.Handlers
                 enhancer,
                 viewportHandler,
                 imageProviderRegistry,
-                imageArtifactMaterializer, imageSubmissionExecutor: imageSubmissionExecutor, videoArtifactIsVisible: videoArtifactIsVisible)
+                imageArtifactMaterializer, imageSubmissionExecutor: imageSubmissionExecutor,
+                videoArtifactIsVisible: videoArtifactIsVisible, imageArtifactIsVisible: imageArtifactIsVisible,
+                imageArtifactIsVisibleWithDir: imageArtifactIsVisibleWithDir)
         { }
 
         internal VisionHandler(
@@ -241,7 +270,9 @@ namespace Rook.Handlers
             IImageProviderRegistry? imageProviderRegistry = null,
             ImageArtifactMaterializer? imageArtifactMaterializer = null,
             ImageSubmissionExecutor? imageSubmissionExecutor = null,
-            Func<Artifact, bool>? videoArtifactIsVisible = null)
+            Func<Artifact, bool>? videoArtifactIsVisible = null,
+            Func<Artifact, bool>? imageArtifactIsVisible = null,
+            Func<Artifact, string?, bool>? imageArtifactIsVisibleWithDir = null)
             : this(
                 artifactStore,
                 new VisionSecretStore(generationSecrets),
@@ -249,7 +280,9 @@ namespace Rook.Handlers
                 enhancer,
                 viewportHandler,
                 imageProviderRegistry,
-                imageArtifactMaterializer, imageSubmissionExecutor: imageSubmissionExecutor, videoArtifactIsVisible: videoArtifactIsVisible)
+                imageArtifactMaterializer, imageSubmissionExecutor: imageSubmissionExecutor,
+                videoArtifactIsVisible: videoArtifactIsVisible, imageArtifactIsVisible: imageArtifactIsVisible,
+                imageArtifactIsVisibleWithDir: imageArtifactIsVisibleWithDir)
         { }
 
         private VisionHandler(
@@ -262,10 +295,14 @@ namespace Rook.Handlers
             ImageArtifactMaterializer? imageArtifactMaterializer,
             ProviderCredentialMetadataCatalog? credentialMetadata = null,
             ImageSubmissionExecutor? imageSubmissionExecutor = null,
-            Func<Artifact, bool>? videoArtifactIsVisible = null)
+            Func<Artifact, bool>? videoArtifactIsVisible = null,
+            Func<Artifact, bool>? imageArtifactIsVisible = null,
+            Func<Artifact, string?, bool>? imageArtifactIsVisibleWithDir = null)
         {
             _artifactStore = artifactStore ?? throw new ArgumentNullException(nameof(artifactStore));
             _videoArtifactIsVisible = videoArtifactIsVisible;
+            _imageArtifactIsVisible = imageArtifactIsVisible;
+            _imageArtifactIsVisibleWithDir = imageArtifactIsVisibleWithDir;
             _secrets = secrets ?? throw new ArgumentNullException(nameof(secrets));
             _generationSecrets = generationSecrets;
             _enhancer = enhancer ?? throw new ArgumentNullException(nameof(enhancer));
@@ -666,7 +703,7 @@ namespace Rook.Handlers
                             return Fail(error.Message);
                         }
                     }
-                    return Ok(ArtifactEnvelope(artifact));
+                    return Ok(ArtifactEnvelope(RefreshIfProvisionalImage(artifact)));
                 }
                 catch
                 {
@@ -1090,7 +1127,12 @@ namespace Rook.Handlers
 
         internal IImageProviderRegistry ImageRegistry => _imageProviderRegistry;
         internal MediaResolutionResult ResolveConfiguredImageMedia(IReadOnlyList<MediaRef> refs)
-            => new ArtifactImageMediaResolver(_artifactStore, MaxInputImageBytes, MaxAggregateImageBytes, preserveArtifactRoles: true)
+            => new ArtifactImageMediaResolver(
+                    _artifactStore,
+                    MaxConfiguredInputImageBytes,
+                    MaxConfiguredAggregateImageBytes,
+                    preserveArtifactRoles: true,
+                    isArtifactVisible: IsPublishedVideoVisible)
                 .ResolveAllAsync(refs, CancellationToken.None).GetAwaiter().GetResult();
 
         private MediaResolutionResult ResolveImageMediaRefs(
@@ -1100,7 +1142,8 @@ namespace Rook.Handlers
             => new ArtifactImageMediaResolver(
                     _artifactStore,
                     maxSingleImageBytes,
-                    maxAggregateImageBytes)
+                    maxAggregateImageBytes,
+                    isArtifactVisible: IsPublishedVideoVisible)
                 .ResolveAllAsync(refs, CancellationToken.None)
                 .GetAwaiter().GetResult();
 
@@ -1316,7 +1359,7 @@ namespace Rook.Handlers
                 blobs: new[] { blob },
                 metadata: metadata);
 
-            return Ok(ArtifactEnvelope(artifact));
+            return Ok(ArtifactEnvelope(RefreshIfProvisionalImage(artifact)));
         }
 
         // ─── op: test_api_key (async) ───────────────────────────────────
@@ -1809,7 +1852,7 @@ namespace Rook.Handlers
                 blobs: new[] { blob },
                 metadata: metadata);
 
-            return Ok(ArtifactEnvelope(artifact));
+            return Ok(ArtifactEnvelope(RefreshIfProvisionalImage(artifact)));
         }
 
         internal static Bitmap BuildGrayscaleBitmapFromBytes(
@@ -1959,7 +2002,7 @@ namespace Rook.Handlers
             try { File.Delete(filePath); }
             catch { /* non-fatal — %TEMP%\rook\viewports accumulates otherwise */ }
 
-            return Ok(ArtifactEnvelope(artifact));
+            return Ok(ArtifactEnvelope(RefreshIfProvisionalImage(artifact)));
         }
 
         // ─── op: preview_viewport (sync — UI thread) ───────────────────
@@ -2617,20 +2660,20 @@ namespace Rook.Handlers
                 appliedLimit = rawLimit.Value;
             }
 
-            IEnumerable<Artifact> results = _artifactStore.List().Where(IsPublishedVideoVisible);
+            IEnumerable<(Artifact Artifact, string Directory)> results = _artifactStore.ListWithDirectories();
 
             if (kindFilter != null)
             {
-                results = results.Where(a =>
-                    string.Equals(a.Kind, kindFilter, StringComparison.Ordinal));
+                results = results.Where(x =>
+                    string.Equals(x.Artifact.Kind, kindFilter, StringComparison.Ordinal));
             }
 
             if (approvedFilter.HasValue)
             {
-                results = results.Where(a => IsApproved(a) == approvedFilter.Value);
+                results = results.Where(x => IsApproved(x.Artifact) == approvedFilter.Value);
             }
 
-            results = results.Take(appliedLimit);
+            results = results.Where(x => IsPublishedVideoVisible(x.Artifact, x.Directory)).Take(appliedLimit);
 
             // Compact summary — NOT the full envelope. Drops `metadata`
             // (which can carry a 16 KB prompt on a generated_image) and
@@ -2641,9 +2684,9 @@ namespace Rook.Handlers
             // metadata or the absolute file path call
             // GET /vision/artifacts/{id} for the full envelope.
             var summaries = new List<Dictionary<string, object?>>();
-            foreach (var artifact in results)
+            foreach (var entry in results)
             {
-                summaries.Add(ArtifactListSummary(artifact));
+                summaries.Add(ArtifactListSummary(RefreshIfProvisionalImage(entry.Artifact, entry.Directory), entry.Directory));
             }
 
             return Ok(new Dictionary<string, object?>
@@ -2661,14 +2704,27 @@ namespace Rook.Handlers
         /// directory scan). Full detail is available via the get-artifact
         /// route.
         /// </summary>
-        private static Dictionary<string, object?> ArtifactListSummary(Artifact artifact)
+        private Artifact RefreshIfProvisionalImage(Artifact artifact, string? artifactDir = null)
+        {
+            if (artifact.Kind == ArtifactKindGeneratedImage
+                && artifact.Flags.TryGetValue("image_publication", out var pubNode)
+                && string.Equals(pubNode?.ToString(), "provisional", StringComparison.Ordinal))
+            {
+                return (artifactDir != null
+                    ? _artifactStore.TryReadArtifactInDirectory(artifactDir)
+                    : _artifactStore.Get(artifact.Id)) ?? artifact;
+            }
+            return artifact;
+        }
+
+        private Dictionary<string, object?> ArtifactListSummary(Artifact artifact, string? artifactDir = null)
         {
             return new Dictionary<string, object?>
             {
                 ["artifact_id"] = artifact.Id.ToString("D"),
                 ["kind"] = artifact.Kind,
                 ["created_at"] = artifact.CreatedAt.ToString("o"),
-                ["files"] = BuildFilesList(artifact),
+                ["files"] = BuildFilesList(artifact, artifactDir),
                 ["parent_ids"] = artifact.ParentIds,
                 ["flags"] = artifact.Flags,
             };
@@ -2691,7 +2747,7 @@ namespace Rook.Handlers
             {
                 throw new KeyNotFoundException($"Artifact '{id:D}' not found.");
             }
-            return Ok(ArtifactEnvelope(artifact));
+            return Ok(ArtifactEnvelope(RefreshIfProvisionalImage(artifact)));
         }
 
         // ─── op: approve_artifact (off-UI) ──────────────────────────────
@@ -2706,6 +2762,9 @@ namespace Rook.Handlers
         internal ApiResponse ApproveArtifact(Dictionary<string, JsonElement> args)
         {
             var id = RequireArtifactId(args);
+            var existing = _artifactStore.Get(id);
+            if (existing is null || !IsPublishedVideoVisible(existing))
+                throw new KeyNotFoundException($"Artifact '{id:D}' not found.");
             // Single-flag schema: { approved: true }. No approved_at, no
             // approved_by — single-user local tool.
             var updated = _artifactStore.SetFlag(id, "approved", JsonValue.Create(true)!);
@@ -2813,12 +2872,14 @@ namespace Rook.Handlers
                 sinceFilter = parsed;
             }
 
-            var match = _artifactStore.List()
-                .Where(a => string.Equals(a.Kind, kindFilter, StringComparison.Ordinal))
-                .Where(IsApproved)
-                .Where(a => !sinceFilter.HasValue || a.CreatedAt >= sinceFilter.Value)
-                .OrderByDescending(a => a.CreatedAt)
-                .ThenByDescending(a => a.Id)
+            var match = _artifactStore.ListWithDirectories()
+                .Where(x => string.Equals(x.Artifact.Kind, kindFilter, StringComparison.Ordinal))
+                .Where(x => IsApproved(x.Artifact))
+                .Where(x => !sinceFilter.HasValue || x.Artifact.CreatedAt >= sinceFilter.Value)
+                .OrderByDescending(x => x.Artifact.CreatedAt)
+                .ThenByDescending(x => x.Artifact.Id)
+                .Where(x => IsPublishedVideoVisible(x.Artifact, x.Directory))
+                .Select(x => x.Artifact)
                 .FirstOrDefault();
 
             return Ok(new Dictionary<string, object?>
@@ -3033,7 +3094,7 @@ namespace Rook.Handlers
                 parentIds: null,
                 metadata: metadata);
 
-            return Ok(ArtifactEnvelope(artifact));
+            return Ok(ArtifactEnvelope(RefreshIfProvisionalImage(artifact)));
         }
 
         private static bool IsFullyQualifiedLocalPath(string? path)
@@ -3580,6 +3641,10 @@ namespace Rook.Handlers
             string filePath;
             try
             {
+                var id = RequireArtifactId(args);
+                var artifact = _artifactStore.Get(id);
+                if (artifact is null || !IsPublishedVideoVisible(artifact))
+                    return Fail(RevealFileUnavailableMessage);
                 filePath = ResolveArtifactFilePathForReveal(_artifactStore, args);
             }
             catch (Exception ex) when (TryMapRevealArtifactFileException(ex, out var message))
@@ -3968,13 +4033,14 @@ namespace Rook.Handlers
 
         private Dictionary<string, object?> ArtifactEnvelope(Artifact artifact)
         {
+            string? dir = null;
+            try { dir = _artifactStore.TryFindFinalizedDir(artifact.Id); } catch { }
             string? filePath = null;
-            if (artifact.Files.Count > 0)
+            if (dir != null && artifact.Files.Count > 0)
             {
-                var primary = artifact.Files[0];
                 try
                 {
-                    filePath = _artifactStore.GetBlobAbsolutePath(artifact.Id, primary.Role);
+                    filePath = ArtifactStore.TryResolveBlobPath(dir, artifact.Files[0]);
                 }
                 catch
                 {
@@ -3988,7 +4054,7 @@ namespace Rook.Handlers
                 ["kind"] = artifact.Kind,
                 ["created_at"] = artifact.CreatedAt.ToString("o"),
                 ["file_path"] = filePath,
-                ["files"] = BuildFilesList(artifact),
+                ["files"] = BuildFilesList(artifact, dir),
                 ["parent_ids"] = artifact.ParentIds,
                 ["metadata"] = artifact.Metadata,
                 // Approval and any other persisted flags must be visible to
@@ -3999,15 +4065,32 @@ namespace Rook.Handlers
             };
         }
 
-        private static List<Dictionary<string, object?>> BuildFilesList(Artifact artifact)
+        private List<Dictionary<string, object?>> BuildFilesList(Artifact artifact, string? artifactDir = null)
         {
+            string? dir = artifactDir;
+            if (dir == null)
+            {
+                try { dir = _artifactStore.TryFindFinalizedDir(artifact.Id); } catch { }
+            }
             var result = new List<Dictionary<string, object?>>();
             foreach (var f in artifact.Files)
             {
+                long? sizeBytes = null;
+                try
+                {
+                    var absPath = dir == null ? null : ArtifactStore.TryResolveBlobPath(dir, f);
+                    if (absPath != null)
+                        sizeBytes = new FileInfo(absPath).Length;
+                }
+                catch
+                {
+                    // Legacy/missing blobs surface null rather than failing envelope serialization.
+                }
                 result.Add(new Dictionary<string, object?>
                 {
                     ["role"] = f.Role,
                     ["path"] = f.Path,
+                    ["size_bytes"] = sizeBytes,
                 });
             }
             return result;

@@ -225,10 +225,12 @@
                                 </svg>
                                 Approve
                             </button>
+                            <button id="reveal-result-btn" class="btn btn-secondary" title="Show selected file in folder">Reveal</button>
                             <button id="new-btn" class="btn btn-primary">New Generation</button>
                         </div>
                     </div>
-                    <div class="result-image-container">
+                    <div id="result-layer-switcher" class="layer-switcher hidden"></div>
+                    <div id="result-image-container" class="result-image-container">
                         <img id="result-image" src="" alt="Generated image">
                     </div>
                 </div>
@@ -427,6 +429,7 @@
                                 </svg>
                                 Approve
                             </button>
+                            <button id="studio-reveal-result-btn" class="btn btn-secondary" title="Show selected file in folder">Reveal</button>
                             <button id="studio-new-btn" class="btn btn-primary">New Generation</button>
                         </div>
                         <div class="result-actions hidden" id="studio-result-op-actions">
@@ -435,7 +438,8 @@
                             <button id="studio-send-to-reconstruct-btn" class="btn btn-primary">Send to Reconstruct</button>
                         </div>
                     </div>
-                    <div class="result-image-container">
+                    <div id="studio-layer-switcher" class="layer-switcher hidden"></div>
+                    <div id="studio-result-image-container" class="result-image-container">
                         <img id="studio-result-image" src="" alt="Generated image">
                     </div>
                 </div>
@@ -1039,6 +1043,7 @@
                 </button>
                 <img id="modal-image" src="" alt="Full size image">
                 <video id="modal-video" class="hidden" controls preload="metadata"></video>
+                <div id="modal-layer-switcher" class="layer-switcher hidden"></div>
                 <div class="modal-info">
                     <p id="modal-prompt" class="modal-prompt"></p>
                     <p id="modal-meta" class="modal-meta"></p>

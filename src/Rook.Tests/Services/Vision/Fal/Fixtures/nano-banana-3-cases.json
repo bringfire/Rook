@@ -1,0 +1,681 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {
+      "id": "nb3-t2i-handle",
+      "surface": "managed",
+      "request": {
+        "model": "google/nano-banana-3",
+        "operation": "text_to_image",
+        "prompt": "glass pavilion courtyard"
+      },
+      "protocol": [
+        {
+          "method": "POST",
+          "url": "https://queue.fal.run/google/nano-banana-3",
+          "status": 200,
+          "body": {
+            "request_id": "nb3-t2i-1",
+            "status_url": "https://queue.fal.run/google/nano-banana-3/requests/nb3-t2i-1/status",
+            "response_url": "https://queue.fal.run/google/nano-banana-3/requests/nb3-t2i-1",
+            "cancel_url": "https://queue.fal.run/google/nano-banana-3/requests/nb3-t2i-1/cancel"
+          }
+        },
+        {
+          "method": "GET",
+          "url": "https://queue.fal.run/google/nano-banana-3/requests/nb3-t2i-1/status",
+          "status": 200,
+          "body": { "status": "COMPLETED" }
+        },
+        {
+          "method": "GET",
+          "url": "https://queue.fal.run/google/nano-banana-3/requests/nb3-t2i-1",
+          "status": 200,
+          "body": {
+            "images": [
+              { "url": "https://v3.fal.media/files/nb3-t2i.png", "content_type": "image/png" }
+            ]
+          }
+        }
+      ],
+      "actions": ["status", "result"],
+      "expected": {
+        "outcome": "SuccessResultOutcome",
+        "calls": 3,
+        "result_count": 1,
+        "result_role": "image",
+        "result_mime": "image/png"
+      }
+    },
+    {
+      "id": "nb3-edit-handle",
+      "surface": "managed",
+      "request": {
+        "model": "google/nano-banana-3",
+        "operation": "image_to_image",
+        "prompt": "warm sunset facade",
+        "media": [
+          {
+            "semantic_role": "primary_image",
+            "artifact_id": "11111111-1111-1111-1111-111111111111",
+            "artifact_role": "image"
+          }
+        ]
+      },
+      "media_bytes": [
+        {
+          "artifact_id": "11111111-1111-1111-1111-111111111111",
+          "artifact_role": "image",
+          "mime": "image/png",
+          "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg=="
+        }
+      ],
+      "protocol": [
+        {
+          "method": "POST",
+          "url": "https://rest.fal.ai/storage/upload/initiate?storage_type=fal-cdn-v3",
+          "status": 200,
+          "body": {
+            "upload_url": "https://upload.fal.media/nb3-edit-src",
+            "file_url": "https://v3.fal.media/files/nb3-edit-src.png"
+          }
+        },
+        {
+          "method": "PUT",
+          "url": "https://upload.fal.media/nb3-edit-src",
+          "status": 200,
+          "body": {}
+        },
+        {
+          "method": "POST",
+          "url": "https://queue.fal.run/google/nano-banana-3/edit",
+          "status": 200,
+          "body": {
+            "request_id": "nb3-edit-1",
+            "status_url": "https://queue.fal.run/google/nano-banana-3/requests/nb3-edit-1/status",
+            "response_url": "https://queue.fal.run/google/nano-banana-3/requests/nb3-edit-1",
+            "cancel_url": "https://queue.fal.run/google/nano-banana-3/requests/nb3-edit-1/cancel"
+          }
+        },
+        {
+          "method": "GET",
+          "url": "https://queue.fal.run/google/nano-banana-3/requests/nb3-edit-1/status",
+          "status": 200,
+          "body": { "status": "COMPLETED" }
+        },
+        {
+          "method": "GET",
+          "url": "https://queue.fal.run/google/nano-banana-3/requests/nb3-edit-1",
+          "status": 200,
+          "body": {
+            "images": [
+              { "url": "https://v3.fal.media/files/nb3-edit-out.png", "content_type": "image/png" }
+            ]
+          }
+        }
+      ],
+      "actions": ["status", "result"],
+      "expected": {
+        "outcome": "SuccessResultOutcome",
+        "calls": 5,
+        "result_count": 1,
+        "result_role": "image",
+        "result_mime": "image/png"
+      }
+    },
+    {
+      "id": "nb3-upsample-promptless",
+      "surface": "managed",
+      "request": {
+        "model": "google/nano-banana-3/upsample",
+        "operation": "image_to_image",
+        "resolution": "4K",
+        "media": [
+          {
+            "semantic_role": "primary_image",
+            "artifact_id": "11111111-1111-1111-1111-111111111111",
+            "artifact_role": "image"
+          }
+        ]
+      },
+      "media_bytes": [
+        {
+          "artifact_id": "11111111-1111-1111-1111-111111111111",
+          "artifact_role": "image",
+          "mime": "image/png",
+          "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg=="
+        }
+      ],
+      "protocol": [
+        {
+          "method": "POST",
+          "url": "https://rest.fal.ai/storage/upload/initiate?storage_type=fal-cdn-v3",
+          "status": 200,
+          "body": {
+            "upload_url": "https://upload.fal.media/nb3-up-src",
+            "file_url": "https://v3.fal.media/files/nb3-up-src.png"
+          }
+        },
+        {
+          "method": "PUT",
+          "url": "https://upload.fal.media/nb3-up-src",
+          "status": 200,
+          "body": {}
+        },
+        {
+          "method": "POST",
+          "url": "https://queue.fal.run/google/nano-banana-3/upsample",
+          "status": 200,
+          "body": {
+            "request_id": "nb3-up-1",
+            "status_url": "https://queue.fal.run/google/nano-banana-3/requests/nb3-up-1/status",
+            "response_url": "https://queue.fal.run/google/nano-banana-3/requests/nb3-up-1",
+            "cancel_url": "https://queue.fal.run/google/nano-banana-3/requests/nb3-up-1/cancel"
+          }
+        },
+        {
+          "method": "GET",
+          "url": "https://queue.fal.run/google/nano-banana-3/requests/nb3-up-1/status",
+          "status": 200,
+          "body": { "status": "COMPLETED" }
+        },
+        {
+          "method": "GET",
+          "url": "https://queue.fal.run/google/nano-banana-3/requests/nb3-up-1",
+          "status": 200,
+          "body": {
+            "images": [
+              { "url": "https://v3.fal.media/files/nb3-up-out.png", "content_type": "image/png" }
+            ]
+          }
+        }
+      ],
+      "actions": ["status", "result"],
+      "expected": {
+        "outcome": "SuccessResultOutcome",
+        "calls": 5,
+        "result_count": 1,
+        "result_role": "image",
+        "result_mime": "image/png"
+      }
+    },
+    {
+      "id": "nb3-upsample-reject-prompt",
+      "surface": "managed",
+      "request": {
+        "model": "google/nano-banana-3/upsample",
+        "operation": "image_to_image",
+        "prompt": "do not allow prompt here",
+        "media": [
+          {
+            "semantic_role": "primary_image",
+            "artifact_id": "11111111-1111-1111-1111-111111111111",
+            "artifact_role": "image"
+          }
+        ]
+      },
+      "protocol": [],
+      "expected": {
+        "outcome": "invalid_request",
+        "field": "request.prompt",
+        "calls": 0
+      }
+    },
+    {
+      "id": "nb3-segment-handle",
+      "surface": "managed",
+      "request": {
+        "model": "google/nano-banana-3/segment",
+        "operation": "image_to_image",
+        "prompt": "glass roof canopies",
+        "media": [
+          {
+            "semantic_role": "primary_image",
+            "artifact_id": "11111111-1111-1111-1111-111111111111",
+            "artifact_role": "image"
+          }
+        ]
+      },
+      "media_bytes": [
+        {
+          "artifact_id": "11111111-1111-1111-1111-111111111111",
+          "artifact_role": "image",
+          "mime": "image/png",
+          "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg=="
+        }
+      ],
+      "protocol": [
+        {
+          "method": "POST",
+          "url": "https://rest.fal.ai/storage/upload/initiate?storage_type=fal-cdn-v3",
+          "status": 200,
+          "body": {
+            "upload_url": "https://upload.fal.media/nb3-seg-src",
+            "file_url": "https://v3.fal.media/files/nb3-seg-src.png"
+          }
+        },
+        {
+          "method": "PUT",
+          "url": "https://upload.fal.media/nb3-seg-src",
+          "status": 200,
+          "body": {}
+        },
+        {
+          "method": "POST",
+          "url": "https://queue.fal.run/google/nano-banana-3/segment",
+          "status": 200,
+          "body": {
+            "request_id": "nb3-seg-1",
+            "status_url": "https://queue.fal.run/google/nano-banana-3/requests/nb3-seg-1/status",
+            "response_url": "https://queue.fal.run/google/nano-banana-3/requests/nb3-seg-1",
+            "cancel_url": "https://queue.fal.run/google/nano-banana-3/requests/nb3-seg-1/cancel"
+          }
+        },
+        {
+          "method": "GET",
+          "url": "https://queue.fal.run/google/nano-banana-3/requests/nb3-seg-1/status",
+          "status": 200,
+          "body": { "status": "COMPLETED" }
+        },
+        {
+          "method": "GET",
+          "url": "https://queue.fal.run/google/nano-banana-3/requests/nb3-seg-1",
+          "status": 200,
+          "body": {
+            "images": [
+              { "url": "https://v3.fal.media/files/nb3-seg-out.png", "content_type": "image/png" }
+            ]
+          }
+        }
+      ],
+      "actions": ["status", "result"],
+      "expected": {
+        "outcome": "SuccessResultOutcome",
+        "calls": 5,
+        "result_count": 1,
+        "result_role": "image",
+        "result_mime": "image/png"
+      }
+    },
+    {
+      "id": "nb3-layers-3",
+      "surface": "managed",
+      "request": {
+        "model": "google/nano-banana-3/layer-decomposition",
+        "operation": "image_to_image",
+        "options": {
+          "num_layers": 3
+        },
+        "media": [
+          {
+            "semantic_role": "primary_image",
+            "artifact_id": "11111111-1111-1111-1111-111111111111",
+            "artifact_role": "image"
+          }
+        ]
+      },
+      "media_bytes": [
+        {
+          "artifact_id": "11111111-1111-1111-1111-111111111111",
+          "artifact_role": "image",
+          "mime": "image/png",
+          "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg=="
+        }
+      ],
+      "protocol": [
+        {
+          "method": "POST",
+          "url": "https://rest.fal.ai/storage/upload/initiate?storage_type=fal-cdn-v3",
+          "status": 200,
+          "body": {
+            "upload_url": "https://upload.fal.media/nb3-lay3-src",
+            "file_url": "https://v3.fal.media/files/nb3-lay3-src.png"
+          }
+        },
+        {
+          "method": "PUT",
+          "url": "https://upload.fal.media/nb3-lay3-src",
+          "status": 200,
+          "body": {}
+        },
+        {
+          "method": "POST",
+          "url": "https://queue.fal.run/google/nano-banana-3/layer-decomposition",
+          "status": 200,
+          "body": {
+            "request_id": "nb3-lay3-1",
+            "status_url": "https://queue.fal.run/google/nano-banana-3/requests/nb3-lay3-1/status",
+            "response_url": "https://queue.fal.run/google/nano-banana-3/requests/nb3-lay3-1",
+            "cancel_url": "https://queue.fal.run/google/nano-banana-3/requests/nb3-lay3-1/cancel"
+          }
+        },
+        {
+          "method": "GET",
+          "url": "https://queue.fal.run/google/nano-banana-3/requests/nb3-lay3-1/status",
+          "status": 200,
+          "body": { "status": "COMPLETED" }
+        },
+        {
+          "method": "GET",
+          "url": "https://queue.fal.run/google/nano-banana-3/requests/nb3-lay3-1",
+          "status": 200,
+          "body": {
+            "layers": [
+              { "url": "https://v3.fal.media/files/l0.png", "content_type": "image/png" },
+              { "url": "https://v3.fal.media/files/l1.png", "content_type": "image/png" },
+              { "url": "https://v3.fal.media/files/l2.png", "content_type": "image/png" }
+            ]
+          }
+        }
+      ],
+      "actions": ["status", "result"],
+      "expected": {
+        "outcome": "SuccessResultOutcome",
+        "calls": 5,
+        "result_count": 3,
+        "result_roles": ["image", "layer_1", "layer_2"],
+        "result_mimes": ["image/png", "image/png", "image/png"]
+      }
+    },
+    {
+      "id": "nb3-layers-6",
+      "surface": "managed",
+      "request": {
+        "model": "google/nano-banana-3/layer-decomposition",
+        "operation": "image_to_image",
+        "options": {
+          "num_layers": 6
+        },
+        "media": [
+          {
+            "semantic_role": "primary_image",
+            "artifact_id": "11111111-1111-1111-1111-111111111111",
+            "artifact_role": "image"
+          }
+        ]
+      },
+      "media_bytes": [
+        {
+          "artifact_id": "11111111-1111-1111-1111-111111111111",
+          "artifact_role": "image",
+          "mime": "image/png",
+          "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg=="
+        }
+      ],
+      "protocol": [
+        {
+          "method": "POST",
+          "url": "https://rest.fal.ai/storage/upload/initiate?storage_type=fal-cdn-v3",
+          "status": 200,
+          "body": {
+            "upload_url": "https://upload.fal.media/nb3-lay6-src",
+            "file_url": "https://v3.fal.media/files/nb3-lay6-src.png"
+          }
+        },
+        {
+          "method": "PUT",
+          "url": "https://upload.fal.media/nb3-lay6-src",
+          "status": 200,
+          "body": {}
+        },
+        {
+          "method": "POST",
+          "url": "https://queue.fal.run/google/nano-banana-3/layer-decomposition",
+          "status": 200,
+          "body": {
+            "request_id": "nb3-lay6-1",
+            "status_url": "https://queue.fal.run/google/nano-banana-3/requests/nb3-lay6-1/status",
+            "response_url": "https://queue.fal.run/google/nano-banana-3/requests/nb3-lay6-1",
+            "cancel_url": "https://queue.fal.run/google/nano-banana-3/requests/nb3-lay6-1/cancel"
+          }
+        },
+        {
+          "method": "GET",
+          "url": "https://queue.fal.run/google/nano-banana-3/requests/nb3-lay6-1/status",
+          "status": 200,
+          "body": { "status": "COMPLETED" }
+        },
+        {
+          "method": "GET",
+          "url": "https://queue.fal.run/google/nano-banana-3/requests/nb3-lay6-1",
+          "status": 200,
+          "body": {
+            "layers": [
+              { "url": "https://v3.fal.media/files/l0.png", "content_type": "image/png" },
+              { "url": "https://v3.fal.media/files/l1.png", "content_type": "image/png" },
+              { "url": "https://v3.fal.media/files/l2.png", "content_type": "image/png" },
+              { "url": "https://v3.fal.media/files/l3.png", "content_type": "image/png" },
+              { "url": "https://v3.fal.media/files/l4.png", "content_type": "image/png" },
+              { "url": "https://v3.fal.media/files/l5.png", "content_type": "image/png" }
+            ]
+          }
+        }
+      ],
+      "actions": ["status", "result"],
+      "expected": {
+        "outcome": "SuccessResultOutcome",
+        "calls": 5,
+        "result_count": 6,
+        "result_roles": ["image", "layer_1", "layer_2", "layer_3", "layer_4", "layer_5"],
+        "result_mimes": ["image/png", "image/png", "image/png", "image/png", "image/png", "image/png"]
+      }
+    },
+    {
+      "id": "nb3-layers-malformed-item",
+      "surface": "managed",
+      "request": {
+        "model": "google/nano-banana-3/layer-decomposition",
+        "operation": "image_to_image",
+        "options": {
+          "num_layers": 3
+        },
+        "media": [
+          {
+            "semantic_role": "primary_image",
+            "artifact_id": "11111111-1111-1111-1111-111111111111",
+            "artifact_role": "image"
+          }
+        ]
+      },
+      "media_bytes": [
+        {
+          "artifact_id": "11111111-1111-1111-1111-111111111111",
+          "artifact_role": "image",
+          "mime": "image/png",
+          "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg=="
+        }
+      ],
+      "protocol": [
+        {
+          "method": "POST",
+          "url": "https://rest.fal.ai/storage/upload/initiate?storage_type=fal-cdn-v3",
+          "status": 200,
+          "body": {
+            "upload_url": "https://upload.fal.media/nb3-bad-src",
+            "file_url": "https://v3.fal.media/files/nb3-bad-src.png"
+          }
+        },
+        {
+          "method": "PUT",
+          "url": "https://upload.fal.media/nb3-bad-src",
+          "status": 200,
+          "body": {}
+        },
+        {
+          "method": "POST",
+          "url": "https://queue.fal.run/google/nano-banana-3/layer-decomposition",
+          "status": 200,
+          "body": {
+            "request_id": "nb3-bad-1",
+            "status_url": "https://queue.fal.run/google/nano-banana-3/requests/nb3-bad-1/status",
+            "response_url": "https://queue.fal.run/google/nano-banana-3/requests/nb3-bad-1",
+            "cancel_url": "https://queue.fal.run/google/nano-banana-3/requests/nb3-bad-1/cancel"
+          }
+        },
+        {
+          "method": "GET",
+          "url": "https://queue.fal.run/google/nano-banana-3/requests/nb3-bad-1/status",
+          "status": 200,
+          "body": { "status": "COMPLETED" }
+        },
+        {
+          "method": "GET",
+          "url": "https://queue.fal.run/google/nano-banana-3/requests/nb3-bad-1",
+          "status": 200,
+          "body": {
+            "layers": [
+              { "url": "https://v3.fal.media/files/l0.png", "content_type": "image/png" },
+              { "url": "https://evil.example.com/bad.png", "content_type": "image/png" },
+              { "url": "https://v3.fal.media/files/l2.png", "content_type": "image/png" }
+            ]
+          }
+        }
+      ],
+      "actions": ["status", "result"],
+      "expected": {
+        "outcome": "FailedResultOutcome",
+        "calls": 5
+      }
+    },
+    {
+      "id": "nb3-dense-perception-scalar",
+      "surface": "managed",
+      "request": {
+        "model": "google/nano-banana-3/dense-perception",
+        "operation": "image_to_image",
+        "options": {
+          "task": "metric_depth"
+        },
+        "media": [
+          {
+            "semantic_role": "primary_image",
+            "artifact_id": "11111111-1111-1111-1111-111111111111",
+            "artifact_role": "image"
+          }
+        ]
+      },
+      "media_bytes": [
+        {
+          "artifact_id": "11111111-1111-1111-1111-111111111111",
+          "artifact_role": "image",
+          "mime": "image/png",
+          "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg=="
+        }
+      ],
+      "protocol": [
+        {
+          "method": "POST",
+          "url": "https://rest.fal.ai/storage/upload/initiate?storage_type=fal-cdn-v3",
+          "status": 200,
+          "body": {
+            "upload_url": "https://upload.fal.media/nb3-dp-src",
+            "file_url": "https://v3.fal.media/files/nb3-dp-src.png"
+          }
+        },
+        {
+          "method": "PUT",
+          "url": "https://upload.fal.media/nb3-dp-src",
+          "status": 200,
+          "body": {}
+        },
+        {
+          "method": "POST",
+          "url": "https://queue.fal.run/google/nano-banana-3/dense-perception",
+          "status": 200,
+          "body": {
+            "request_id": "nb3-dp-1",
+            "status_url": "https://queue.fal.run/google/nano-banana-3/requests/nb3-dp-1/status",
+            "response_url": "https://queue.fal.run/google/nano-banana-3/requests/nb3-dp-1",
+            "cancel_url": "https://queue.fal.run/google/nano-banana-3/requests/nb3-dp-1/cancel"
+          }
+        },
+        {
+          "method": "GET",
+          "url": "https://queue.fal.run/google/nano-banana-3/requests/nb3-dp-1/status",
+          "status": 200,
+          "body": { "status": "COMPLETED" }
+        },
+        {
+          "method": "GET",
+          "url": "https://queue.fal.run/google/nano-banana-3/requests/nb3-dp-1",
+          "status": 200,
+          "body": {
+            "image": {
+              "url": "https://v3.fal.media/files/nb3-depth.png",
+              "content_type": "image/png"
+            }
+          }
+        }
+      ],
+      "actions": ["status", "result"],
+      "expected": {
+        "outcome": "SuccessResultOutcome",
+        "calls": 5,
+        "result_count": 1,
+        "result_role": "image",
+        "result_mime": "image/png"
+      }
+    },
+    {
+      "id": "nb3-saved-binding-restore-cancel",
+      "surface": "managed",
+      "request": {
+        "model": "google/nano-banana-3",
+        "operation": "text_to_image",
+        "prompt": "courtyard pavilion"
+      },
+      "protocol": [
+        {
+          "method": "POST",
+          "url": "https://queue.fal.run/google/nano-banana-3",
+          "status": 200,
+          "body": {
+            "request_id": "nb3-rc-1",
+            "status_url": "https://queue.fal.run/google/nano-banana-3/requests/nb3-rc-1/status",
+            "response_url": "https://queue.fal.run/google/nano-banana-3/requests/nb3-rc-1",
+            "cancel_url": "https://queue.fal.run/google/nano-banana-3/requests/nb3-rc-1/cancel"
+          }
+        },
+        {
+          "method": "PUT",
+          "url": "https://queue.fal.run/google/nano-banana-3/requests/nb3-rc-1/cancel",
+          "status": 200,
+          "body": { "status": "OK" }
+        }
+      ],
+      "actions": ["restore_cancel"],
+      "expected": {
+        "outcome": "QueuedSubmitOutcome",
+        "cancel_outcome": "CanceledOutcome",
+        "calls": 2
+      }
+    },
+    {
+      "id": "nb3-rejected-root-handle",
+      "surface": "managed",
+      "request": {
+        "model": "google/nano-banana-3",
+        "operation": "text_to_image",
+        "prompt": "courtyard pavilion"
+      },
+      "protocol": [
+        {
+          "method": "POST",
+          "url": "https://queue.fal.run/google/nano-banana-3",
+          "status": 200,
+          "body": {
+            "request_id": "nb3-badroot-1",
+            "status_url": "https://queue.fal.run/other/model/requests/nb3-badroot-1/status",
+            "response_url": "https://queue.fal.run/other/model/requests/nb3-badroot-1",
+            "cancel_url": "https://queue.fal.run/other/model/requests/nb3-badroot-1/cancel"
+          }
+        }
+      ],
+      "expected": {
+        "outcome": "FailedSubmitOutcome",
+        "disposition": "Unknown",
+        "calls": 1
+      }
+    }
+  ]
+}

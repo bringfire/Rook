@@ -14,9 +14,11 @@ namespace Rook.Services.Vision.Image.Jobs
         public string? Model { get; private init; }
         public ImageRoutingContext? Routing { get; private init; }
         public ImageFalDispatchState? FalDispatchState { get; private init; }
+        public Services.Vision.Fal.FalExecutionSnapshotReadResult? ConfiguredFalExecution { get; private init; }
         public ImageJobStatusResult WithRouting(string provider, string model,
-            ImageRoutingContext? routing, ImageFalDispatchState? falDispatchState = null) =>
-            this with { Provider = provider, Model = model, Routing = routing, FalDispatchState = falDispatchState };
+            ImageRoutingContext? routing, ImageFalDispatchState? falDispatchState = null,
+            Services.Vision.Fal.FalExecutionSnapshotReadResult? configuredFalExecution = null) =>
+            this with { Provider = provider, Model = model, Routing = routing, FalDispatchState = falDispatchState, ConfiguredFalExecution = configuredFalExecution };
 
         private ImageJobStatusResult(
             ImageJobState state,

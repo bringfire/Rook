@@ -12,6 +12,7 @@ namespace Rook.Services.Vision.Image
     {
         private readonly ArtifactStore _store;
         private readonly bool _preserveArtifactRoles;
+        private readonly Func<Artifact, bool>? _isArtifactVisible;
         private readonly long _maxSingleImageBytes;
         private readonly long _maxAggregateImageBytes;
 
@@ -24,9 +25,11 @@ namespace Rook.Services.Vision.Image
             ArtifactStore store,
             long maxSingleImageBytes,
             long maxAggregateImageBytes,
-            bool preserveArtifactRoles = false)
+            bool preserveArtifactRoles = false,
+            Func<Artifact, bool>? isArtifactVisible = null)
         {
             _preserveArtifactRoles = preserveArtifactRoles;
+            _isArtifactVisible = isArtifactVisible;
             _store = store ?? throw new ArgumentNullException(nameof(store));
             _maxSingleImageBytes = maxSingleImageBytes > 0
                 ? maxSingleImageBytes
@@ -119,6 +122,14 @@ namespace Rook.Services.Vision.Image
             {
                 throw new InvalidOperationException(
                     "Artifact-kind MediaRef has null or empty ArtifactId.");
+            }
+
+            if (_isArtifactVisible != null)
+            {
+                var artifact = _store.Get(id)
+                    ?? throw new KeyNotFoundException($"Artifact '{id:D}' not found.");
+                if (!_isArtifactVisible(artifact))
+                    throw new FileNotFoundException($"Artifact '{id:D}' is unavailable or incomplete.");
             }
 
             var role = _preserveArtifactRoles ? mediaRef.Role : ArtifactBlobRoleFor(mediaRef.Role);

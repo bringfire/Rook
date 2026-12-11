@@ -480,7 +480,7 @@ namespace Rook.Services.Vision.Fal.Models
 
         private static void ValidateResult(JsonObject result, string p, bool image)
         {
-            Closed(result, p, "role", "mime_family", "collection_pointer", "cardinality", "url_pointer", "mime_pointer");
+            Closed(result, p, "role", "mime_family", "collection_pointer", "cardinality", "min_cardinality", "max_cardinality", "url_pointer", "mime_pointer");
             OneOf(Text(result, "role", p), At(p, "role"), image ? "generated_image" : "generated_video");
             OneOf(Text(result, "mime_family", p), At(p, "mime_family"), image ? "image" : "video");
             Pointer(Text(result, "url_pointer", p), At(p, "url_pointer"));
@@ -490,7 +490,24 @@ namespace Rook.Services.Vision.Fal.Models
                 string collection = Text(result, "collection_pointer", p);
                 Pointer(collection, At(p, "collection_pointer"));
                 if (HasArrayTraversalSegment(collection)) Fail(At(p, "collection_pointer"), "Collection pointers cannot traverse another array.");
-                if (Integer(result["cardinality"], At(p, "cardinality")) != 1) Fail(At(p, "cardinality"), "Only result cardinality 1 is supported.");
+                bool hasCardinality = result.ContainsKey("cardinality");
+                bool hasMin = result.ContainsKey("min_cardinality");
+                bool hasMax = result.ContainsKey("max_cardinality");
+                if (hasCardinality && (hasMin || hasMax))
+                    Fail(p, "Result cannot declare both cardinality and min_cardinality/max_cardinality.");
+                if (hasMin || hasMax)
+                {
+                    if (!image) Fail(p, "Bounded multi-output result ranges are only supported for image collections.");
+                    if (!hasMin || !hasMax) Fail(p, "Both min_cardinality and max_cardinality are required when specifying a collection range.");
+                    long minCardinality = Integer(result["min_cardinality"], At(p, "min_cardinality"));
+                    long maxCardinality = Integer(result["max_cardinality"], At(p, "max_cardinality"));
+                    if (minCardinality < 1 || maxCardinality < minCardinality || maxCardinality > 16 || maxCardinality < 2)
+                        Fail(p, "Bounded collection cardinality requires 1 <= min_cardinality <= max_cardinality <= 16 and max_cardinality >= 2.");
+                }
+                else
+                {
+                    if (Integer(result["cardinality"], At(p, "cardinality")) != 1) Fail(At(p, "cardinality"), "Only result cardinality 1 is supported without a bounded range.");
+                }
                 CheckedCollectionPointer(Text(result, "url_pointer", p), collection, At(p, "url_pointer"));
                 if (result.ContainsKey("mime_pointer") && HasArrayTraversalSegment(Text(result, "mime_pointer", p)))
                     CheckedCollectionPointer(Text(result, "mime_pointer", p), collection, At(p, "mime_pointer"));
@@ -498,9 +515,11 @@ namespace Rook.Services.Vision.Fal.Models
             else
             {
                 if (result.ContainsKey("cardinality")) Fail(At(p, "cardinality"), "Scalar-object results do not declare cardinality.");
+                if (result.ContainsKey("min_cardinality") || result.ContainsKey("max_cardinality"))
+                    Fail(p, "Scalar-object results do not declare min_cardinality or max_cardinality.");
                 foreach (string member in new[] { "url_pointer", "mime_pointer" })
                     if (result.ContainsKey(member) && HasArrayTraversalSegment(Text(result, member, p)))
-                        Fail(At(p, member), "Array traversal requires an explicit one-item collection declaration.");
+                        Fail(At(p, member), "Array traversal requires an explicit collection declaration.");
             }
         }
 

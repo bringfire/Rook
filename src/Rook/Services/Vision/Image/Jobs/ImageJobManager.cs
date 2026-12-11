@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Rook.Artifacts;
@@ -27,6 +28,15 @@ namespace Rook.Services.Vision.Image.Jobs
         private const int MaxListLimit = 100;
 
         public static readonly TimeSpan ExecutionDeadline = TimeSpan.FromSeconds(180);
+        public static readonly TimeSpan ConfiguredQueueExecutionDeadline = TimeSpan.FromMinutes(10);
+        public const long MaxConfiguredOutputAggregateBytes = 256L * 1024 * 1024;
+        internal static readonly TimeSpan ConfiguredCleanupTimeout = TimeSpan.FromSeconds(15);
+        private static readonly TimeSpan MaxStatusRetryBackoff = TimeSpan.FromSeconds(5);
+        private static readonly Regex RoleNamePattern = new(@"^[a-z0-9][a-z0-9_-]*$", RegexOptions.Compiled);
+        private string LocksDir => _ledger is JsonlImageJobLedger jsonl
+            ? jsonl.FilePath + ".locks"
+            : Path.Combine(_artifactStore.Root, "locks");
+        private string StagingRoot => Path.Combine(_artifactStore.Root, "staging");
         private readonly ImageSubmissionExecutor _submissionExecutor;
         private readonly Func<TimeSpan, CancellationTokenSource> _deadlineFactory;
         private readonly IImageProviderRegistry _registry;
@@ -43,13 +53,21 @@ namespace Rook.Services.Vision.Image.Jobs
         private readonly CancellationTokenSource _shutdownCts = new();
         private readonly ConcurrentDictionary<Guid, RunningJob> _runningJobs = new();
         private readonly ConcurrentDictionary<Guid, ImageJobRecord> _records = new();
+        private readonly object _lifecycleGate = new();
+        private bool _shuttingDown;
+        private int _inFlightAdmissions;
         private int _disposeState;
         private int _resourcesDisposed;
 
         private readonly ConcurrentDictionary<Guid, object> _transitionGates = new();
         private readonly ConcurrentDictionary<Guid, ImageJobRecord> _diagnostics = new();
+        private readonly ConcurrentDictionary<Guid, byte> _pendingPublicationRepairs = new();
+        private readonly object _ledgerCacheGate = new();
+        private (long Length, long Ticks, IReadOnlyDictionary<Guid, ImageJobLedgerRecord> Map)? _ledgerReadCache;
         private object TransitionGate(Guid id) => _transitionGates.GetOrAdd(id, _ => new object());
         internal Action<Guid>? BeforeTransitionGateForTests { get; set; }
+        internal Action? BeforeArtifactSweepForTests { get; set; }
+        internal Func<Guid, bool>? TrySetPublicationFlagOverrideForTests { get; set; }
 
         internal Action<Guid>? BeforeLocalCancelTryUpdateForTests { get; set; }
         internal Action<Guid>? BeforeCompleteTransitionForTests { get; set; }
@@ -192,37 +210,72 @@ namespace Rook.Services.Vision.Image.Jobs
                     configuredSnapshot = FalExecutionSnapshot.Create(canonical, configuredMedia, configuredQuote.Pricing);
                 }
 
-                var jobId = _idGenerator.NewJobId();
-                var now = _clock.UtcNow();
-                var initial = new ImageJobRecord(
-                    jobId,
-                    ImageJobState.Queued,
-                    model.ModelId,
-                    model.ProviderName,
-                    createdAt: now,
-                    updatedAt: now,
-                    falDispatchState: ImageRoutingCodec.IsAffected(model.ProviderName, model.ModelId) ? ImageFalDispatchState.NotStarted : null,
-                    configuredFalExecution: configuredSnapshot == null ? null : FalExecutionSnapshotReadResult.FromSnapshot(configuredSnapshot));
-                var durable = ImageJobLedgerRecordFactory.FromInitial(
-                    jobId,
-                    model.ProviderName,
-                    model.ModelId,
-                    ImageJobState.Queued,
-                    now) with { FalDispatchState = initial.FalDispatchState, ConfiguredFalExecution = initial.ConfiguredFalExecution };
-                if (!TryAppendLedger(durable, out var appendError))
-                { return Task.FromResult(ImageJobSubmitResult.Fail(appendError!)); }
+                bool admissionAcquired = false;
+                JobProcessLease? jobLease = null;
+                try
+                {
+                    lock (_lifecycleGate)
+                    {
+                        if (_shuttingDown || Volatile.Read(ref _disposeState) != 0)
+                            return Task.FromResult(ImageJobSubmitResult.Fail(new GenerationError(
+                                GenerationErrorCode.DependencyUnavailable, "Image job manager is shutting down.", false)));
+                        _inFlightAdmissions++;
+                        admissionAcquired = true;
+                    }
 
-                _records[jobId] = initial;
+                    var jobId = _idGenerator.NewJobId();
+                    var now = _clock.UtcNow();
+                    jobLease = JobProcessLease.TryAcquire(LocksDir, jobId);
+                    if (jobLease == null)
+                        return Task.FromResult(ImageJobSubmitResult.Fail(new GenerationError(
+                            GenerationErrorCode.DependencyUnavailable,
+                            "Unable to acquire exclusive lease for new image job.",
+                            Retryable: true)));
 
-                var jobCts = new CancellationTokenSource();
-                var running = new RunningJob(initial, jobCts, model, start, _shutdownCts.Token) { ConfiguredMedia = configuredMedia, ConfiguredQuote = configuredQuote };
-                configuredMedia = null; // transferred to the worker, including queue cancellation
-                _runningJobs[jobId] = running;
+                    var initial = new ImageJobRecord(
+                        jobId,
+                        ImageJobState.Queued,
+                        model.ModelId,
+                        model.ProviderName,
+                        createdAt: now,
+                        updatedAt: now,
+                        falDispatchState: ImageRoutingCodec.IsAffected(model.ProviderName, model.ModelId) ? ImageFalDispatchState.NotStarted : null,
+                        configuredFalExecution: configuredSnapshot == null ? null : FalExecutionSnapshotReadResult.FromSnapshot(configuredSnapshot));
+                    var durable = ImageJobLedgerRecordFactory.FromInitial(
+                        jobId,
+                        model.ProviderName,
+                        model.ModelId,
+                        ImageJobState.Queued,
+                        now) with { FalDispatchState = initial.FalDispatchState, ConfiguredFalExecution = initial.ConfiguredFalExecution };
+                    if (!TryAppendLedger(durable, out var appendError))
+                    { return Task.FromResult(ImageJobSubmitResult.Fail(appendError!)); }
 
-                _ = Task.Run(() => RunJobAsync(jobId, running));
+                    _records[jobId] = initial;
 
-                return Task.FromResult(ImageJobSubmitResult.Ok(jobId, ImageJobState.Queued)
-                    .WithRouting(initial.Provider, initial.Model, initial.Routing, initial.FalDispatchState));
+                    var jobCts = new CancellationTokenSource();
+                    var running = new RunningJob(initial, jobCts, model, start, _shutdownCts.Token, jobLease) { ConfiguredMedia = configuredMedia, ConfiguredQuote = configuredQuote };
+                    configuredMedia = null; // transferred to the worker, including queue cancellation
+                    jobLease = null; // ownership transferred to RunningJob
+                    _runningJobs[jobId] = running;
+
+                    running.WorkerTask = Task.Run(() => RunJobAsync(jobId, running));
+
+                    return Task.FromResult(ImageJobSubmitResult.Ok(jobId, ImageJobState.Queued)
+                        .WithRouting(initial.Provider, initial.Model, initial.Routing, initial.FalDispatchState));
+                }
+                finally
+                {
+                    jobLease?.Dispose();
+                    if (admissionAcquired)
+                    {
+                        lock (_lifecycleGate)
+                        {
+                            _inFlightAdmissions--;
+                            Monitor.PulseAll(_lifecycleGate);
+                        }
+                        DisposeSettledResources();
+                    }
+                }
             }
             catch (ArgumentException ex) when (configuredMedia != null)
             { return Task.FromResult(ImageJobSubmitResult.Fail(InvalidRequest(ex.Message))); }
@@ -238,7 +291,11 @@ namespace Rook.Services.Vision.Image.Jobs
                     ImageJobState.Error,
                     InvalidRequest("JobId must be non-empty.", nameof(jobId))));
 
-            var record = FindLatestMergedRecord(jobId);
+            ImageJobRecord? record;
+            lock (TransitionGate(jobId))
+            {
+                record = FindLatestMergedRecord(jobId);
+            }
             if (record is null)
                 return Task.FromResult(ImageJobStatusResult.Failed(
                     ImageJobState.Error,
@@ -316,7 +373,16 @@ namespace Rook.Services.Vision.Image.Jobs
                 return ImageJobCancelResult.Ok(cancelled.Record.State);
             }
 
-            var record = FindLatestMergedRecord(jobId);
+            using var recoveryLease = JobProcessLease.TryAcquire(LocksDir, jobId);
+            if (recoveryLease == null)
+            {
+                return ImageJobCancelResult.Fail(new GenerationError(
+                    GenerationErrorCode.DependencyUnavailable,
+                    $"Image job {jobId:D} is actively owned by another running Rhino instance; cancel it from that instance.",
+                    Retryable: true));
+            }
+
+            var record = FindLatestMergedRecordUncached(jobId);
             if (record is null)
                 return ImageJobCancelResult.Fail(UnknownJob(jobId));
 
@@ -366,39 +432,190 @@ namespace Rook.Services.Vision.Image.Jobs
         {
             var read = _ledger.ReadAll();
             var now = _clock.UtcNow();
+            var initialSnapshot = new Dictionary<Guid, ImageJobLedgerRecord>(read.Records.Count);
+            foreach (var rec in read.Records)
+                initialSnapshot[rec.JobId] = rec;
+
             foreach (var record in read.Records)
             {
                 if (IsTerminal(record.State)) continue;
+
+                using var lease = JobProcessLease.TryAcquire(LocksDir, record.JobId);
+                if (lease == null) continue; // live owner in another process holds this job
 
                 lock (TransitionGate(record.JobId))
                 {
                     var latest = FindDurableRecord(record.JobId);
                     if (latest != null && IsTerminal(latest.State)) continue;
+                    var effectiveRecord = latest == null ? record : ToLedgerRecord(latest);
                     var interrupted = ImageJobLedgerRecordFactory.WithState(
-                        latest == null ? record : ToLedgerRecord(latest),
+                        effectiveRecord,
                         ImageJobState.Interrupted,
                         now,
-                        error: record.ConfiguredFalExecution is { } configuredRead ? new GenerationError(GenerationErrorCode.Interrupted,
+                        error: effectiveRecord.ConfiguredFalExecution is { } configuredRead ? new GenerationError(GenerationErrorCode.Interrupted,
                             configuredRead.Diagnostic ?? (configuredRead.Snapshot?.OutcomeUnknown == true
                                 ? "Image job interrupted after dispatch; remote submission outcome is unknown. No work was resumed."
                                 : "Configured image job interrupted by reload; no work was resumed."), false,
                             ProviderErrorCode: configuredRead.Snapshot?.OutcomeUnknown == true ? "fal_submission_unknown" : null) : new GenerationError(
                             GenerationErrorCode.Interrupted,
-                            record.FalDispatchState is ImageFalDispatchState.IntentRecorded or ImageFalDispatchState.Attempted
+                            effectiveRecord.FalDispatchState is ImageFalDispatchState.IntentRecorded or ImageFalDispatchState.Attempted
                                 ? "Image job interrupted after fal dispatch admission; submission outcome is unknown. A deliberately new request may create another billed generation."
                                 : "Image job interrupted by plugin reload.",
-                            Retryable: record.FalDispatchState is not (ImageFalDispatchState.IntentRecorded or ImageFalDispatchState.Attempted)),
-                        routing: record.ImageRoute == null ? null : new(record.ImageRoute with { Phase = ImageExecutionPhase.Interruption }, null));
+                            Retryable: effectiveRecord.FalDispatchState is not (ImageFalDispatchState.IntentRecorded or ImageFalDispatchState.Attempted)),
+                        routing: effectiveRecord.ImageRoute == null ? null : new(effectiveRecord.ImageRoute with { Phase = ImageExecutionPhase.Interruption }, null));
                     _ledger.Append(interrupted);
+                    InvalidateLedgerCache();
+                    initialSnapshot[record.JobId] = interrupted;
                     _records[record.JobId] = FromLedgerRecord(interrupted);
                 }
             }
+
+            BeforeArtifactSweepForTests?.Invoke();
+            _artifactStore.SweepAbandonedArtifacts(
+                jobId => _runningJobs.ContainsKey(jobId) ? null : JobProcessLease.TryAcquire(LocksDir, jobId),
+                artifact => ReconcileOwnedArtifactIfAbandoned(artifact, initialSnapshot));
+        }
+
+        private void ReconcileOwnedArtifactIfAbandoned(
+            Artifact artifact,
+            IReadOnlyDictionary<Guid, ImageJobLedgerRecord> initialSnapshot)
+        {
+            if (artifact.Kind != VisionHandler.ArtifactKindGeneratedImage
+                || !TryGetOwningJobId(artifact, out var ownerJobId)
+                || _runningJobs.ContainsKey(ownerJobId))
+                return;
+
+            var publicationFlag = artifact.Flags.TryGetValue("image_publication", out var pubNode)
+                ? pubNode?.ToString()
+                : null;
+            bool isMarkedPublished = string.Equals(publicationFlag, "published", StringComparison.Ordinal);
+            bool isMarkedProvisional = string.Equals(publicationFlag, "provisional", StringComparison.Ordinal);
+
+            if (isMarkedPublished
+                && initialSnapshot.TryGetValue(ownerJobId, out var snap)
+                && snap.State == ImageJobState.Complete
+                && snap.ResultArtifactId == artifact.Id)
+            {
+                return;
+            }
+
+            using var ownerLease = JobProcessLease.TryAcquire(LocksDir, ownerJobId);
+            if (ownerLease == null) return;
+
+            var durable = FindDurableRecordUncached(ownerJobId);
+            if (durable != null
+                && durable.State == ImageJobState.Complete
+                && durable.ResultArtifactId == artifact.Id)
+            {
+                if (!isMarkedPublished)
+                    TryFinalizePublicationFlag(artifact.Id);
+                return;
+            }
+
+            if (isMarkedPublished)
+            {
+                if (durable != null
+                    && durable.State == ImageJobState.Complete
+                    && durable.ResultArtifactId.HasValue
+                    && durable.ResultArtifactId.Value != artifact.Id)
+                {
+                    _artifactStore.Delete(artifact.Id);
+                }
+                return;
+            }
+
+            if (durable == null || IsTerminal(durable.State) || isMarkedProvisional)
+                _artifactStore.Delete(artifact.Id);
+        }
+
+        private bool TryFinalizePublicationFlag(Guid artifactId, string? artifactDir = null)
+        {
+            try
+            {
+                if (TrySetPublicationFlagOverrideForTests != null)
+                {
+                    if (!TrySetPublicationFlagOverrideForTests(artifactId))
+                    {
+                        _pendingPublicationRepairs[artifactId] = 0;
+                        return false;
+                    }
+                }
+                else
+                {
+                    _artifactStore.SetFlag(artifactId, "image_publication", JsonValue.Create("published")!, artifactDir);
+                }
+
+                _pendingPublicationRepairs.TryRemove(artifactId, out _);
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _pendingPublicationRepairs[artifactId] = 0;
+                return false;
+            }
+        }
+
+        internal bool IsArtifactVisible(Artifact artifact) =>
+            IsArtifactVisible(artifact, artifactDir: null);
+
+        internal bool IsArtifactVisible(Artifact artifact, string? artifactDir)
+        {
+            if (artifact is null) return false;
+            if (artifactDir != null)
+            {
+                if (!ArtifactStore.HasAllBlobFilesInDirectory(artifact, artifactDir)) return false;
+            }
+            else
+            {
+                if (_artifactStore.HasDeletingMarker(artifact.Id)) return false;
+                if (!_artifactStore.HasAllBlobFiles(artifact)) return false;
+            }
+
+            return IsImagePublicationVisible(artifact, artifactDir);
+        }
+
+        internal bool IsImagePublicationVisible(Artifact artifact, string? artifactDir = null)
+        {
+            if (artifact is null) return false;
+            if (artifact.Kind != VisionHandler.ArtifactKindGeneratedImage
+                || !TryGetOwningJobId(artifact, out var ownerJobId))
+                return true;
+
+            var record = FindLatestMergedRecord(ownerJobId);
+            if (record == null
+                || record.State != ImageJobState.Complete
+                || record.ResultArtifactId != artifact.Id)
+                return false;
+
+            bool markedProvisional = artifact.Flags.TryGetValue("image_publication", out var pubNode)
+                && string.Equals(pubNode?.ToString(), "provisional", StringComparison.Ordinal);
+            if ((markedProvisional || _pendingPublicationRepairs.ContainsKey(artifact.Id))
+                && !TryFinalizePublicationFlag(artifact.Id, artifactDir))
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        private static bool TryGetOwningJobId(Artifact artifact, out Guid jobId)
+        {
+            jobId = Guid.Empty;
+            if (!artifact.Metadata.TryGetValue("image_job_id", out var node)
+                || node is not JsonValue value
+                || !value.TryGetValue<string>(out var raw))
+                return false;
+            return Guid.TryParse(raw, out jobId) && jobId != Guid.Empty;
         }
 
         public async Task<ImageJobFetchResult> FetchResultAsync(Guid jobId, CancellationToken ct)
         {
             var result = await FetchCoreAsync(jobId, ct).ConfigureAwait(false);
-            var record = FindLatestMergedRecord(jobId);
+            ImageJobRecord? record;
+            lock (TransitionGate(jobId))
+            {
+                record = FindLatestMergedRecord(jobId);
+            }
             return record == null ? result : result.WithRouting(record.Provider, record.Model, record.Routing, record.FalDispatchState);
         }
 
@@ -411,7 +628,11 @@ namespace Rook.Services.Vision.Image.Jobs
                     ImageJobState.Error,
                     InvalidRequest("JobId must be non-empty.", nameof(jobId))));
 
-            var record = FindLatestMergedRecord(jobId);
+            ImageJobRecord? record;
+            lock (TransitionGate(jobId))
+            {
+                record = FindLatestMergedRecord(jobId);
+            }
             if (record is null)
                 return Task.FromResult(ImageJobFetchResult.Failed(
                     ImageJobState.Error,
@@ -435,7 +656,39 @@ namespace Rook.Services.Vision.Image.Jobs
 
             try
             {
-                _ = _artifactStore.GetBlobAbsolutePath(artifactId, ImageMediaRoles.Image);
+                if (_pendingPublicationRepairs.ContainsKey(artifactId))
+                    TryFinalizePublicationFlag(artifactId);
+
+                var artifact = _artifactStore.Get(artifactId);
+                if (artifact == null || !IsArtifactVisible(artifact))
+                {
+                    if (artifact != null && _pendingPublicationRepairs.ContainsKey(artifactId))
+                    {
+                        return Task.FromResult(ImageJobFetchResult.Failed(
+                            ImageJobState.Error,
+                            new GenerationError(
+                                GenerationErrorCode.DependencyUnavailable,
+                                $"Image job result publication marker is pending repair: {artifactId:D}.",
+                                Retryable: true,
+                                Field: "result_artifact_id")));
+                    }
+                    return Task.FromResult(ImageJobFetchResult.Failed(
+                        ImageJobState.Error,
+                        new GenerationError(
+                            GenerationErrorCode.DependencyUnavailable,
+                            $"Image job result artifact is unavailable: {artifactId:D}.",
+                            Retryable: false,
+                            Field: "result_artifact_id")));
+                }
+
+                var files = new List<ImageJobResultFile>(artifact.Files.Count);
+                foreach (var file in artifact.Files)
+                {
+                    _ = _artifactStore.GetBlobAbsolutePath(artifactId, file.Role);
+                    files.Add(new ImageJobResultFile(file.Role, $"/blob/{artifactId:D}/{file.Role}"));
+                }
+
+                return Task.FromResult(ImageJobFetchResult.Complete(artifactId, files));
             }
             catch (Exception ex) when (
                 ex is KeyNotFoundException
@@ -450,15 +703,6 @@ namespace Rook.Services.Vision.Image.Jobs
                         Retryable: false,
                         Field: "result_artifact_id")));
             }
-
-            return Task.FromResult(ImageJobFetchResult.Complete(
-                artifactId,
-                new[]
-                {
-                    new ImageJobResultFile(
-                        ImageMediaRoles.Image,
-                        $"/blob/{artifactId:D}/image"),
-                }));
         }
 
         public Task<ImageJobListResult> ListJobsAsync(int limit, CancellationToken ct)
@@ -497,16 +741,60 @@ namespace Rook.Services.Vision.Image.Jobs
 
         public void Dispose()
         {
-            if (Interlocked.CompareExchange(ref _disposeState, 1, 0) != 0) return;
+            lock (_lifecycleGate)
+            {
+                if (_shuttingDown || Interlocked.CompareExchange(ref _disposeState, 1, 0) != 0)
+                    return;
+                _shuttingDown = true;
+            }
+
             try { _shutdownCts.Cancel(); } catch { }
+
+            var deadline = DateTime.UtcNow.AddSeconds(2);
+            lock (_lifecycleGate)
+            {
+                while (_inFlightAdmissions > 0)
+                {
+                    var remaining = deadline - DateTime.UtcNow;
+                    if (remaining <= TimeSpan.Zero)
+                        break;
+                    Monitor.Wait(_lifecycleGate, remaining);
+                }
+            }
+
+            var tasks = _runningJobs.Values
+                .Select(job => job.WorkerTask)
+                .Where(task => task != null)
+                .Cast<Task>()
+                .ToArray();
+            if (tasks.Length > 0)
+            {
+                var remaining = deadline - DateTime.UtcNow;
+                if (remaining > TimeSpan.Zero)
+                {
+                    try { Task.WaitAll(tasks, remaining); } catch { }
+                }
+            }
+
             Volatile.Write(ref _disposeState, 2);
             DisposeSettledResources();
         }
 
         private void DisposeSettledResources()
         {
-            if (Volatile.Read(ref _disposeState) == 2 && _runningJobs.IsEmpty &&
-                Interlocked.Exchange(ref _resourcesDisposed, 1) == 0)
+            bool shouldDispose = false;
+            lock (_lifecycleGate)
+            {
+                if (Volatile.Read(ref _disposeState) == 2
+                    && _inFlightAdmissions == 0
+                    && _runningJobs.IsEmpty
+                    && Interlocked.Exchange(ref _resourcesDisposed, 1) == 0)
+                {
+                    shouldDispose = true;
+                }
+            }
+
+            if (shouldDispose)
             {
                 _shutdownCts.Dispose();
                 _concurrency.Dispose();
@@ -518,6 +806,8 @@ namespace Rook.Services.Vision.Image.Jobs
             var budget = running.ExecutionBudget;
             var current = running.LatestRecord;
             var provider = running.Model.Provider;
+            FalDurableExecutionObserver? configuredObserver = null;
+            FalOperationBinding? configuredBinding = current.ConfiguredFalExecution?.Snapshot?.Binding;
 
             try
             {
@@ -526,7 +816,9 @@ namespace Rook.Services.Vision.Image.Jobs
                 {
                     if (budget != null)
                     {
-                        budget.StartDeadline(_deadlineFactory(ExecutionDeadline));
+                        var deadline = ExecutionDeadlineFor(current, running.RequestedModel);
+                        running.EffectiveDeadline = deadline;
+                        budget.StartDeadline(_deadlineFactory(deadline));
                         ct = budget.Token;
                     }
                     if (!TryTransitionWithLedger(
@@ -545,19 +837,43 @@ namespace Rook.Services.Vision.Image.Jobs
                     ProviderSubmitOutcome submit;
                     if (current.ConfiguredFalExecution?.Snapshot is { } configured)
                     {
+                        configuredBinding = configured.Binding;
                         var observer = new FalDurableExecutionObserver((handle, token) => CommitConfiguredExecution(jobId,
                             snapshot => snapshot.WithDispatchState(handle == null ? "dispatch_intent" : "accepted", handle), token, handle == null), _configuredDurabilityBudgetFactory,
                             () => new FalQuoteService().Validate(running.ConfiguredQuote!, configured.Request, running.ConfiguredMedia!, running.Start.ConfiguredConfirmation));
+                        configuredObserver = observer;
                         try
                         {
                             submit = await ((IConfiguredGenerationProvider)provider).SubmitConfiguredAsync(configured.Request, running.ConfiguredMedia!, observer, ct).ConfigureAwait(false);
                         }
                         finally { running.ConfiguredMedia?.Dispose(); running.ConfiguredMedia = null; }
-                        using (var durability = _configuredDurabilityBudgetFactory())
-                            CommitConfiguredExecution(jobId, snapshot => observer.Settled(snapshot, submit), durability.Token, false);
-                        current = LatestRecord(jobId, current);
-                        if (ct.IsCancellationRequested && current.ConfiguredFalExecution?.Snapshot?.Handle != null)
-                            await CleanupConfiguredAsync(current, running, true, CancellationToken.None).ConfigureAwait(false);
+                        Exception? settlementException = null;
+                        try
+                        {
+                            using (var durability = _configuredDurabilityBudgetFactory())
+                                CommitConfiguredExecution(jobId, snapshot => observer.Settled(snapshot, submit), durability.Token, false);
+                            current = LatestRecord(jobId, current);
+                            running.LatestRecord = current;
+                        }
+                        catch (Exception ex)
+                        {
+                            settlementException = ex;
+                        }
+
+                        var cleanupHandle = current.ConfiguredFalExecution?.Snapshot?.Handle ?? observer.KnownHandle;
+                        if (cleanupHandle != null
+                            && (settlementException != null
+                                || ct.IsCancellationRequested
+                                || submit is FailedSubmitOutcome { Disposition: SubmissionDisposition.Unknown }))
+                        {
+                            await CoordinateConfiguredHandleCleanupAsync(
+                                    running, current, configuredBinding, cleanupHandle, automatic: true, CancellationToken.None)
+                                .ConfigureAwait(false);
+                            current = LatestRecord(jobId, current);
+                            running.LatestRecord = current;
+                        }
+
+                        if (settlementException != null) throw settlementException;
                         ct.ThrowIfCancellationRequested();
                     }
                     else if (ImageSubmissionExecutor.UsesExecutionDeadline(running.RequestedModel))
@@ -604,12 +920,21 @@ namespace Rook.Services.Vision.Image.Jobs
                             {
                                 if (appendError is not null)
                                 {
-                                    _ = await TryRemoteCancelAsync(
-                                            provider,
-                                            running.Model.ModelId,
-                                            queued.Handle,
-                                            CancellationToken.None)
-                                        .ConfigureAwait(false);
+                                    if (configuredBinding != null)
+                                    {
+                                        await CoordinateConfiguredHandleCleanupAsync(
+                                                running, current, configuredBinding, queued.Handle, automatic: true, CancellationToken.None)
+                                            .ConfigureAwait(false);
+                                    }
+                                    else
+                                    {
+                                        _ = await TryRemoteCancelAsync(
+                                                provider,
+                                                running.Model.ModelId,
+                                                queued.Handle,
+                                                CancellationToken.None)
+                                            .ConfigureAwait(false);
+                                    }
                                     current = MarkAppendFailure(current, appendError);
                                 }
                                 running.LatestRecord = current;
@@ -630,6 +955,7 @@ namespace Rook.Services.Vision.Image.Jobs
                     }
 
                     var handle = current.ProviderHandle!;
+                    int statusRetryCount = 0;
                     while (true)
                     {
                         ct.ThrowIfCancellationRequested();
@@ -643,6 +969,7 @@ namespace Rook.Services.Vision.Image.Jobs
                         switch (status)
                         {
                             case InFlightStatusOutcome:
+                                statusRetryCount = 0;
                                 await Task.Delay(_pollInterval, ct)
                                     .ConfigureAwait(false);
                                 continue;
@@ -665,6 +992,16 @@ namespace Rook.Services.Vision.Image.Jobs
                                 break;
 
                             case FailedStatusOutcome failed:
+                                if (current.ConfiguredFalExecution != null
+                                    && failed.Error.Retryable
+                                    && !ct.IsCancellationRequested)
+                                {
+                                    statusRetryCount++;
+                                    var retryDelay = ComputeStatusRetryDelay(_pollInterval, statusRetryCount);
+                                    if (retryDelay > TimeSpan.Zero)
+                                        await Task.Delay(retryDelay, ct).ConfigureAwait(false);
+                                    continue;
+                                }
                                 current = TransitionOrMarkAppendFailure(
                                     current,
                                     ImageJobState.Error,
@@ -686,12 +1023,30 @@ namespace Rook.Services.Vision.Image.Jobs
                         break;
                     }
 
-                    var fetch = await FetchProviderResultAsync(
-                            provider,
-                            running.Model.ModelId,
-                            handle,
-                            ct, current.ConfiguredFalExecution?.Snapshot?.Binding)
-                        .ConfigureAwait(false);
+                    ProviderResultOutcome fetch;
+                    int resultRetryCount = 0;
+                    while (true)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        fetch = await FetchProviderResultAsync(
+                                provider,
+                                running.Model.ModelId,
+                                handle,
+                                ct, current.ConfiguredFalExecution?.Snapshot?.Binding)
+                            .ConfigureAwait(false);
+                        if (current.ConfiguredFalExecution != null
+                            && fetch is FailedResultOutcome failedResult
+                            && failedResult.Error.Retryable
+                            && !ct.IsCancellationRequested)
+                        {
+                            resultRetryCount++;
+                            var retryDelay = ComputeStatusRetryDelay(_pollInterval, resultRetryCount);
+                            if (retryDelay > TimeSpan.Zero)
+                                await Task.Delay(retryDelay, ct).ConfigureAwait(false);
+                            continue;
+                        }
+                        break;
+                    }
                     await CompleteResultAsync(running, current, fetch, ct)
                         .ConfigureAwait(false);
                 }
@@ -710,6 +1065,15 @@ namespace Rook.Services.Vision.Image.Jobs
                     var cancelled = TransitionOrMarkAppendFailure(current,
                         error.Code == GenerationErrorCode.Interrupted ? ImageJobState.Interrupted : ImageJobState.Cancelled, error);
                     running.LatestRecord = cancelled;
+                    current = cancelled;
+                }
+
+                var cancelHandle = current.ConfiguredFalExecution?.Snapshot?.Handle ?? configuredObserver?.KnownHandle;
+                if (configuredBinding != null && cancelHandle != null)
+                {
+                    await CoordinateConfiguredHandleCleanupAsync(
+                            running, current, configuredBinding, cancelHandle, automatic: !running.CancelRequestedByCaller, CancellationToken.None)
+                        .ConfigureAwait(false);
                 }
             }
             catch (Exception ex)
@@ -729,10 +1093,11 @@ namespace Rook.Services.Vision.Image.Jobs
             finally
             {
                 running.ConfiguredMedia?.Dispose();
-                _runningJobs.TryRemove(jobId, out _);
+                running.Lease?.Dispose();
                 budget?.Dispose();
                 running.QueueCts.Dispose();
                 running.Cts.Dispose();
+                _runningJobs.TryRemove(jobId, out _);
                 DisposeSettledResources();
             }
         }
@@ -762,6 +1127,24 @@ namespace Rook.Services.Vision.Image.Jobs
                         "result",
                         result.GetType().Name));
                 running.LatestRecord = errored;
+                return;
+            }
+
+            var configuredSnapshot = current.ConfiguredFalExecution?.Snapshot;
+            if (configuredSnapshot != null
+                && configuredSnapshot.Binding.Result.MaxCardinality > 1
+                && configuredSnapshot.Request.EffectiveOptions.TryGetPropertyValue("num_layers", out var layersNode)
+                && layersNode is JsonValue layersVal
+                && layersVal.TryGetValue<int>(out int expectedLayers)
+                && success.Envelope.Artifacts.Count != expectedLayers)
+            {
+                running.LatestRecord = TransitionOrMarkAppendFailure(
+                    current,
+                    ImageJobState.Error,
+                    new GenerationError(
+                        GenerationErrorCode.ExecutionFailed,
+                        $"Expected {expectedLayers} decomposed layer(s) but provider returned {success.Envelope.Artifacts.Count}.",
+                        Retryable: false));
                 return;
             }
 
@@ -800,79 +1183,255 @@ namespace Rook.Services.Vision.Image.Jobs
             }
 
             running.Context.SetPhase(ImageExecutionPhase.Materialization);
-            var requestFactory = ResolveRequestFactory(
-                running.Model,
-                imageArtifact);
-            var materialized = await ImageSubmissionExecutor.AwaitAsync(_materializer.MaterializeAsync(
-                    imageArtifact,
-                    ct,
-                    requestFactory), ct)
-                .ConfigureAwait(false);
-            if (!materialized.Success || materialized.Bytes is null)
+
+            Artifact artifact;
+            var metadata = new Dictionary<string, JsonNode?>
             {
-                if (IsCancellationMaterializationFailure(materialized, ct))
+                ["image_job_id"] = JsonValue.Create(current.JobId.ToString("D")),
+                ["prompt"] = running.Start.Request.Prompt,
+                ["model"] = running.Model.ModelId,
+                ["provider"] = running.Model.ProviderName,
+                ["resolution"] = running.Request.Resolution,
+                ["aspect_ratio"] = running.Request.AspectRatio,
+            };
+            ImageFailureProjection.AddArtifactRouting(metadata, running.Context.Snapshot());
+            var publicationFlags = new Dictionary<string, JsonNode?>
+            {
+                ["image_publication"] = JsonValue.Create("provisional"),
+            };
+
+            if (configuredSnapshot != null && (success.Envelope.Artifacts.Count > 1 || imageArtifact.Body is RemoteArtifactBody))
+            {
+                var orderedArtifacts = new List<ResultArtifact>(success.Envelope.Artifacts.Count) { imageArtifact };
+                var seenRoles = new HashSet<string>(StringComparer.Ordinal) { ImageMediaRoles.Image };
+                foreach (var candidate in success.Envelope.Artifacts)
+                {
+                    if (ReferenceEquals(candidate, imageArtifact)) continue;
+                    if (string.IsNullOrWhiteSpace(candidate.Role)
+                        || !RoleNamePattern.IsMatch(candidate.Role)
+                        || !seenRoles.Add(candidate.Role))
+                    {
+                        running.LatestRecord = TransitionOrMarkAppendFailure(current, ImageJobState.Error,
+                            new GenerationError(GenerationErrorCode.ExecutionFailed,
+                                $"Invalid or duplicate result artifact role '{candidate.Role}'.", Retryable: false));
+                        return;
+                    }
+                    orderedArtifacts.Add(candidate);
+                }
+
+                bool multiLayer = configuredSnapshot.Binding.Result.MaxCardinality > 1;
+                long maxPixelArea = multiLayer
+                    ? ImageDimensionValidator.MaxLayerPixelArea
+                    : ImageDimensionValidator.MaxSingleOutputPixelArea;
+                long remainingAggregateBytes = MaxConfiguredOutputAggregateBytes;
+                var stagingDir = Path.Combine(StagingRoot, $"rook-vision-stage-{current.JobId:D}");
+                Directory.CreateDirectory(stagingDir);
+
+                try
+                {
+                    var stagedFiles = new List<BlobFileInput>(orderedArtifacts.Count);
+                    var rolesArray = new JsonArray();
+                    ValidatedImageDimensions? primaryDims = null;
+                    string primaryMime = "image/png";
+
+                    for (int i = 0; i < orderedArtifacts.Count; i++)
+                    {
+                        var layerArtifact = orderedArtifacts[i];
+                        long fileCap = Math.Min(ImageArtifactMaterializer.MaxConfiguredImageBytes, remainingAggregateBytes);
+                        if (fileCap <= 0)
+                        {
+                            running.LatestRecord = TransitionOrMarkAppendFailure(current, ImageJobState.Error,
+                                new GenerationError(GenerationErrorCode.ExecutionFailed,
+                                    "Configured image outputs exceeded aggregate encoded size budget.", Retryable: false));
+                            return;
+                        }
+
+                        var stagedPath = Path.Combine(stagingDir, $"stage_{i:D2}.bin");
+                        ImageArtifactFileMaterializationResult materializedFile;
+                        int downloadRetryCount = 0;
+                        while (true)
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            materializedFile = await ImageSubmissionExecutor.AwaitAsync(
+                                    _materializer.MaterializeConfiguredToFileAsync(layerArtifact, stagedPath, fileCap, ct), ct)
+                                .ConfigureAwait(false);
+                            if (!materializedFile.Success
+                                && materializedFile.Error is { Retryable: true }
+                                && !ct.IsCancellationRequested)
+                            {
+                                try { if (File.Exists(stagedPath)) File.Delete(stagedPath); } catch { }
+                                downloadRetryCount++;
+                                var retryDelay = ComputeStatusRetryDelay(_pollInterval, downloadRetryCount);
+                                if (retryDelay > TimeSpan.Zero)
+                                    await Task.Delay(retryDelay, ct).ConfigureAwait(false);
+                                continue;
+                            }
+                            break;
+                        }
+                        if (!materializedFile.Success || materializedFile.FilePath is null || materializedFile.MimeType is null)
+                        {
+                            if (materializedFile.Error is { Code: GenerationErrorCode.Cancelled or GenerationErrorCode.Interrupted }
+                                && ct.IsCancellationRequested)
+                                ct.ThrowIfCancellationRequested();
+
+                            running.LatestRecord = TransitionOrMarkAppendFailure(
+                                current,
+                                ImageJobState.Error,
+                                materializedFile.Error ?? new GenerationError(
+                                    GenerationErrorCode.ExecutionFailed,
+                                    "Configured image artifact could not be materialized.",
+                                    Retryable: false));
+                            return;
+                        }
+
+                        remainingAggregateBytes -= materializedFile.ByteLength;
+                        if (multiLayer && !string.Equals(materializedFile.MimeType, "image/png", StringComparison.Ordinal))
+                        {
+                            running.LatestRecord = TransitionOrMarkAppendFailure(current, ImageJobState.Error,
+                                new GenerationError(GenerationErrorCode.ExecutionFailed,
+                                    $"Decomposed layer '{layerArtifact.Role}' must be canonical image/png; got '{materializedFile.MimeType}'.",
+                                    Retryable: false));
+                            return;
+                        }
+
+                        if (!ImageDimensionValidator.TryValidateFile(
+                                materializedFile.FilePath,
+                                materializedFile.MimeType,
+                                maxPixelArea,
+                                out var dims,
+                                out var dimError))
+                        {
+                            running.LatestRecord = TransitionOrMarkAppendFailure(current, ImageJobState.Error,
+                                new GenerationError(GenerationErrorCode.ExecutionFailed, dimError!, Retryable: false));
+                            return;
+                        }
+
+                        if (i == 0)
+                        {
+                            primaryDims = dims;
+                            primaryMime = materializedFile.MimeType;
+                        }
+                        else if (multiLayer && dims != primaryDims)
+                        {
+                            running.LatestRecord = TransitionOrMarkAppendFailure(current, ImageJobState.Error,
+                                new GenerationError(GenerationErrorCode.ExecutionFailed,
+                                    $"Decomposed layer '{layerArtifact.Role}' dimensions ({dims.Width}x{dims.Height}) do not match Layer 0 ({primaryDims!.Value.Width}x{primaryDims.Value.Height}).",
+                                    Retryable: false));
+                            return;
+                        }
+
+                        var ext = ExtensionForMime(materializedFile.MimeType);
+                        stagedFiles.Add(new BlobFileInput(layerArtifact.Role, materializedFile.FilePath, ext, fileCap));
+                        rolesArray.Add(layerArtifact.Role);
+                    }
+
                     ct.ThrowIfCancellationRequested();
 
-                var errored = TransitionOrMarkAppendFailure(
-                    current,
-                    ImageJobState.Error,
-                    materialized.Error ?? new GenerationError(
-                        GenerationErrorCode.ExecutionFailed,
-                        "Image artifact could not be materialized.",
-                        Retryable: false));
-                running.LatestRecord = errored;
-                return;
+                    var latestBeforeCreate = LatestRecord(current.JobId, current);
+                    if (IsTerminal(latestBeforeCreate.State))
+                    {
+                        running.LatestRecord = latestBeforeCreate;
+                        return;
+                    }
+
+                    running.Context.SetPhase(ImageExecutionPhase.Publication);
+                    var fields = configuredSnapshot.Request.EffectiveRequestFields;
+                    metadata["mime_type"] = primaryMime;
+                    metadata["prompt"] = fields["prompt"]?.DeepClone();
+                    metadata["resolution"] = fields["resolution"]?.DeepClone();
+                    metadata["aspect_ratio"] = fields["aspect_ratio"]?.DeepClone();
+                    metadata["output_count"] = stagedFiles.Count;
+                    metadata["file_roles"] = rolesArray;
+                    metadata[FalExecutionSnapshot.ExtensionKey] = FalExecutionSnapshotCodec.SerializePublic(configuredSnapshot);
+
+                    var parents = configuredSnapshot.Request.Media
+                        .Select(m => m.Input.Source.ArtifactId)
+                        .Where(id => id.HasValue)
+                        .Select(id => id!.Value)
+                        .Distinct()
+                        .ToArray();
+
+                    artifact = _artifactStore.CreateFromFiles(
+                        kind: VisionHandler.ArtifactKindGeneratedImage,
+                        files: stagedFiles,
+                        parentIds: parents,
+                        metadata: metadata,
+                        flags: publicationFlags,
+                        ownerJobId: current.JobId);
+                }
+                finally
+                {
+                    try { if (Directory.Exists(stagingDir)) Directory.Delete(stagingDir, recursive: true); } catch { }
+                }
             }
-
-            ct.ThrowIfCancellationRequested();
-
-            var latestBeforeCreate = LatestRecord(current.JobId, current);
-            if (IsTerminal(latestBeforeCreate.State))
+            else
             {
-                running.LatestRecord = latestBeforeCreate;
-                return;
-            }
+                var requestFactory = ResolveRequestFactory(running.Model, imageArtifact);
+                var materialized = await ImageSubmissionExecutor.AwaitAsync(_materializer.MaterializeAsync(
+                        imageArtifact,
+                        ct,
+                        requestFactory), ct)
+                    .ConfigureAwait(false);
+                if (!materialized.Success || materialized.Bytes is null)
+                {
+                    if (IsCancellationMaterializationFailure(materialized, ct))
+                        ct.ThrowIfCancellationRequested();
 
-            if (running.Model.Provider is IGenerationPublicationGuard beforeGuard)
-            {
-                var error = await beforeGuard.ValidatePublicationAsync(success.Envelope.EnvelopeMetadata, ct).ConfigureAwait(false);
-                if (error is not null)
-                { running.LatestRecord = TransitionOrMarkAppendFailure(current, ImageJobState.Interrupted, error); return; }
+                    var errored = TransitionOrMarkAppendFailure(
+                        current,
+                        ImageJobState.Error,
+                        materialized.Error ?? new GenerationError(
+                            GenerationErrorCode.ExecutionFailed,
+                            "Image artifact could not be materialized.",
+                            Retryable: false));
+                    running.LatestRecord = errored;
+                    return;
+                }
+
                 ct.ThrowIfCancellationRequested();
-            }
-            running.Context.SetPhase(ImageExecutionPhase.Publication);
-            var mimeType = materialized.MimeType ?? "image/png";
-            var metadata = new Dictionary<string, JsonNode?>
+
+                var latestBeforeCreate = LatestRecord(current.JobId, current);
+                if (IsTerminal(latestBeforeCreate.State))
                 {
-                    ["prompt"] = running.Start.Request.Prompt,
-                    ["model"] = running.Model.ModelId,
-                    ["provider"] = running.Model.ProviderName,
-                    ["resolution"] = running.Request.Resolution,
-                    ["aspect_ratio"] = running.Request.AspectRatio,
-                    ["mime_type"] = mimeType,
-                };
-            ImageFailureProjection.AddArtifactRouting(metadata, running.Context.Snapshot());
-            var configuredArtifact = current.ConfiguredFalExecution?.Snapshot;
-            if (configuredArtifact != null)
-            {
-                var fields = configuredArtifact.Request.EffectiveRequestFields;
-                metadata["prompt"] = fields["prompt"]?.DeepClone();
-                metadata["resolution"] = fields["resolution"]?.DeepClone();
-                metadata["aspect_ratio"] = fields["aspect_ratio"]?.DeepClone();
-                metadata[FalExecutionSnapshot.ExtensionKey] = FalExecutionSnapshotCodec.SerializePublic(configuredArtifact);
-            }
-            var artifact = _artifactStore.Create(
-                kind: VisionHandler.ArtifactKindGeneratedImage,
-                blobs: new[]
+                    running.LatestRecord = latestBeforeCreate;
+                    return;
+                }
+
+                if (running.Model.Provider is IGenerationPublicationGuard beforeGuard)
                 {
-                    new BlobInput(
-                        ImageMediaRoles.Image,
-                        materialized.Bytes,
-                        ExtensionForMime(mimeType)),
-                },
-                parentIds: configuredArtifact == null ? running.Start.ParentArtifactIds
-                    : configuredArtifact.Request.Media.Select(m => m.Input.Source.ArtifactId).Where(id => id.HasValue).Select(id => id!.Value).Distinct().ToArray(),
-                metadata: metadata);
+                    var error = await beforeGuard.ValidatePublicationAsync(success.Envelope.EnvelopeMetadata, ct).ConfigureAwait(false);
+                    if (error is not null)
+                    { running.LatestRecord = TransitionOrMarkAppendFailure(current, ImageJobState.Interrupted, error); return; }
+                    ct.ThrowIfCancellationRequested();
+                }
+
+                running.Context.SetPhase(ImageExecutionPhase.Publication);
+                var mimeType = materialized.MimeType ?? "image/png";
+                metadata["mime_type"] = mimeType;
+                if (configuredSnapshot != null)
+                {
+                    var fields = configuredSnapshot.Request.EffectiveRequestFields;
+                    metadata["prompt"] = fields["prompt"]?.DeepClone();
+                    metadata["resolution"] = fields["resolution"]?.DeepClone();
+                    metadata["aspect_ratio"] = fields["aspect_ratio"]?.DeepClone();
+                    metadata[FalExecutionSnapshot.ExtensionKey] = FalExecutionSnapshotCodec.SerializePublic(configuredSnapshot);
+                }
+
+                artifact = _artifactStore.Create(
+                    kind: VisionHandler.ArtifactKindGeneratedImage,
+                    blobs: new[]
+                    {
+                        new BlobInput(
+                            ImageMediaRoles.Image,
+                            materialized.Bytes,
+                            ExtensionForMime(mimeType)),
+                    },
+                    parentIds: configuredSnapshot == null ? running.Start.ParentArtifactIds
+                        : configuredSnapshot.Request.Media.Select(m => m.Input.Source.ArtifactId).Where(id => id.HasValue).Select(id => id!.Value).Distinct().ToArray(),
+                    metadata: metadata,
+                    flags: publicationFlags,
+                    ownerJobId: current.JobId);
+            }
 
             BeforeCompleteTransitionForTests?.Invoke(current.JobId);
 
@@ -889,12 +1448,15 @@ namespace Rook.Services.Vision.Image.Jobs
                     return;
                 }
             }
+
             var transitionWon = TryTransitionWithLedger(
                 current,
                 ImageJobState.Complete,
                 out var complete,
                 out var completeAppendError,
-                resultArtifactId: artifact.Id, completionAdmission: () => !ct.IsCancellationRequested);
+                resultArtifactId: artifact.Id,
+                completionAdmission: () => !ct.IsCancellationRequested,
+                afterDurableAppend: () => TryFinalizePublicationFlag(artifact.Id));
             if (!transitionWon && completeAppendError is not null)
                 complete = MarkAppendFailure(complete, completeAppendError);
 
@@ -902,6 +1464,10 @@ namespace Rook.Services.Vision.Image.Jobs
                 || complete.ResultArtifactId != artifact.Id)
             {
                 await DeleteArtifactQuietlyAsync(artifact.Id).ConfigureAwait(false);
+            }
+            else
+            {
+                try { UI.Vision.VisionWebSurface.TryWarmThumbnail(_artifactStore, artifact.Id, ImageMediaRoles.Image, 512); } catch { }
             }
 
             running.LatestRecord = complete;
@@ -960,7 +1526,8 @@ namespace Rook.Services.Vision.Image.Jobs
             out GenerationError? appendError, ProviderJobHandle? providerHandle = null,
             Guid? resultArtifactId = null, GenerationError? error = null,
             ResolvedImageModel? effectiveModel = null, ImageRoutingContext? routing = null,
-            ImageFalDispatchState? falDispatchState = null, Func<bool>? completionAdmission = null)
+            ImageFalDispatchState? falDispatchState = null, Func<bool>? completionAdmission = null,
+            Action? afterDurableAppend = null)
         {
             BeforeTransitionGateForTests?.Invoke(prior.JobId);
             lock (TransitionGate(prior.JobId))
@@ -979,6 +1546,7 @@ namespace Rook.Services.Vision.Image.Jobs
                 var durable = ImageJobLedgerRecordFactory.WithState(ToLedgerRecord(latest), state, _clock.UtcNow(),
                     providerHandle?.ProviderJobId, resultArtifactId, error, effectiveModel, routing, falDispatchState);
                 if (!TryAppendLedger(durable, out appendError)) return false;
+                afterDurableAppend?.Invoke();
                 next = FromLedgerRecord(durable);
                 _records[latest.JobId] = next;
                 _diagnostics.TryRemove(latest.JobId, out _);
@@ -1108,6 +1676,11 @@ namespace Rook.Services.Vision.Image.Jobs
                 resultArtifactId ?? prior.ResultArtifactId,
                 error, prior.Routing, prior.FalDispatchState, prior.ConfiguredFalExecution);
 
+        private void InvalidateLedgerCache()
+        {
+            lock (_ledgerCacheGate) { _ledgerReadCache = null; }
+        }
+
         private bool TryAppendLedger(
             ImageJobLedgerRecord record,
             out GenerationError? error)
@@ -1115,6 +1688,7 @@ namespace Rook.Services.Vision.Image.Jobs
             try
             {
                 _ledger.Append(record);
+                InvalidateLedgerCache();
                 error = null;
                 return true;
             }
@@ -1192,6 +1766,7 @@ namespace Rook.Services.Vision.Image.Jobs
                     Error = snapshot.ReconcileStopError(latest.Error) };
                 ct.ThrowIfCancellationRequested();
                 ledger.Append(durable, ct);
+                InvalidateLedgerCache();
                 var next = FromLedgerRecord(durable); _records[jobId] = next;
                 if (_runningJobs.TryGetValue(jobId, out var running)) running.LatestRecord = next;
                 return next;
@@ -1200,24 +1775,132 @@ namespace Rook.Services.Vision.Image.Jobs
 
         private async Task<ImageJobCancelResult> CancelConfiguredAsync(Guid jobId, CancellationToken ct)
         {
-            _runningJobs.TryGetValue(jobId, out var running);
-            ImageJobRecord record;
+            if (_runningJobs.TryGetValue(jobId, out var running))
+            {
+                ImageJobRecord record;
+                lock (TransitionGate(jobId))
+                {
+                    record = FindLatestMergedRecordUncached(jobId)!;
+                    if (record.State == ImageJobState.Complete) return ImageJobCancelResult.Ok(record.State);
+                    if (record.ConfiguredFalExecution?.Snapshot?.Cancellation is { HasDefinitiveRemoteOutcome: true } definitive)
+                        return ImageJobCancelResult.Configured(record.State, definitive, definitive.RetainedOutcomeError());
+                    if (!IsTerminal(record.State))
+                    {
+                        running.CancelRequestedByCaller = true;
+                        try { running.Cts.Cancel(); } catch (ObjectDisposedException) { }
+                        var stopped = TryTransitionToLocalCancelled(record, running);
+                        if (stopped.AppendError != null) return ImageJobCancelResult.Fail(stopped.AppendError);
+                        record = stopped.Record;
+                    }
+                }
+                if (record.ConfiguredFalExecution?.Snapshot is { } snap && snap.Handle is { } handle)
+                {
+                    return await CoordinateConfiguredHandleCleanupAsync(
+                        running, record, snap.Binding, handle, automatic: false, ct).ConfigureAwait(false);
+                }
+                return await CleanupConfiguredAsync(record, running, false, ct).ConfigureAwait(false);
+            }
+
+            using var recoveryLease = JobProcessLease.TryAcquire(LocksDir, jobId);
+            if (recoveryLease == null)
+            {
+                return ImageJobCancelResult.Fail(new GenerationError(
+                    GenerationErrorCode.DependencyUnavailable,
+                    $"Image job {jobId:D} is actively owned by another running Rhino instance; cancel it from that instance.",
+                    Retryable: true));
+            }
+
+            ImageJobRecord recoveryRecord;
             lock (TransitionGate(jobId))
             {
-                record = FindLatestMergedRecord(jobId)!;
-                if (record.State == ImageJobState.Complete) return ImageJobCancelResult.Ok(record.State);
-                if (!IsTerminal(record.State))
+                recoveryRecord = FindLatestMergedRecordUncached(jobId)!;
+                if (recoveryRecord.State == ImageJobState.Complete) return ImageJobCancelResult.Ok(recoveryRecord.State);
+                if (!IsTerminal(recoveryRecord.State))
                 {
-                    try { running?.Cts.Cancel(); } catch (ObjectDisposedException) { }
-                    var stopped = TryTransitionToLocalCancelled(record, running);
+                    var stopped = TryTransitionToLocalCancelled(recoveryRecord, running: null);
                     if (stopped.AppendError != null) return ImageJobCancelResult.Fail(stopped.AppendError);
-                    record = stopped.Record;
+                    recoveryRecord = stopped.Record;
                 }
+                if (recoveryRecord.ConfiguredFalExecution?.Snapshot?.Cancellation is { HasDefinitiveRemoteOutcome: true } definitive)
+                    return ImageJobCancelResult.Configured(recoveryRecord.State, definitive, definitive.RetainedOutcomeError());
             }
-            return await CleanupConfiguredAsync(record, running, false, ct).ConfigureAwait(false);
+            return await CleanupConfiguredAsync(recoveryRecord, null, false, ct).ConfigureAwait(false);
         }
 
         internal Func<Task>? BeforeConfiguredNoHandleCleanupCommitForTests { get; set; }
+
+        private Task<ImageJobCancelResult> CoordinateConfiguredHandleCleanupAsync(
+            RunningJob running,
+            ImageJobRecord record,
+            FalOperationBinding binding,
+            ProviderJobHandle handle,
+            bool automatic,
+            CancellationToken callerCt)
+        {
+            lock (running.ConfiguredCleanupGate)
+            {
+                running.ConfiguredHandleCleanupTask ??= ExecuteConfiguredHandleCleanupOnceAsync(
+                    running, record, binding, handle, automatic, callerCt);
+                return running.ConfiguredHandleCleanupTask;
+            }
+        }
+
+        private async Task<ImageJobCancelResult> ExecuteConfiguredHandleCleanupOnceAsync(
+            RunningJob running,
+            ImageJobRecord record,
+            FalOperationBinding binding,
+            ProviderJobHandle handle,
+            bool automatic,
+            CancellationToken callerCt)
+        {
+            using var cleanupCts = callerCt.CanBeCanceled && !callerCt.IsCancellationRequested
+                ? CancellationTokenSource.CreateLinkedTokenSource(callerCt)
+                : new CancellationTokenSource();
+            cleanupCts.CancelAfter(ConfiguredCleanupTimeout);
+
+            ProviderCancelOutcome outcome;
+            try
+            {
+                if (running.Model.Provider is IConfiguredGenerationProvider provider)
+                    outcome = await provider.CancelConfiguredAsync(binding, handle, cleanupCts.Token).ConfigureAwait(false);
+                else if (_configuredRecovery != null)
+                {
+                    var fallbackSnapshot = record.ConfiguredFalExecution?.Snapshot
+                        ?? new FalExecutionSnapshot(
+                            record.ConfiguredFalExecution!.Snapshot?.Request!,
+                            new JsonArray(), null, "unknown", handle);
+                    outcome = await _configuredRecovery.CancelAsync(fallbackSnapshot, cleanupCts.Token).ConfigureAwait(false);
+                }
+                else
+                {
+                    outcome = new FailedCancelOutcome(FalExecutionRecovery.Unavailable());
+                }
+            }
+            catch (Exception)
+            {
+                outcome = new FailedCancelOutcome(FalExecutionRecovery.Unavailable("Local monitoring stopped; remote cleanup could not be confirmed."));
+            }
+
+            var (evidence, error) = FalCancellationSnapshot.Observe(outcome, automatic);
+            try
+            {
+                using var durability = _configuredDurabilityBudgetFactory();
+                record = CommitConfiguredExecution(record.JobId, snapshot =>
+                {
+                    var updated = snapshot.Handle == null
+                        ? snapshot.WithDispatchState(snapshot.DispatchState == "prepared" ? "accepted" : "unknown", handle)
+                        : snapshot;
+                    return updated.WithCancellation(evidence);
+                }, durability.Token, false);
+                evidence = record.ConfiguredFalExecution!.Snapshot!.Cancellation!;
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is OperationCanceledException || ex is TimeoutException)
+            {
+                error = new GenerationError(GenerationErrorCode.DependencyUnavailable, "Remote cleanup result could not be persisted in the image ledger.", false);
+            }
+
+            return ImageJobCancelResult.Configured(record.State, evidence, error);
+        }
 
         private async Task<ImageJobCancelResult> CleanupConfiguredAsync(ImageJobRecord record, RunningJob? running, bool automatic, CancellationToken ct)
         {
@@ -1371,7 +2054,7 @@ namespace Rook.Services.Vision.Image.Jobs
                             Retryable: false)),
 
                 _ => ImageJobStatusResult.InFlight(record.State, progress: null),
-            }).WithRouting(record.Provider, record.Model, record.Routing, record.FalDispatchState);
+            }).WithRouting(record.Provider, record.Model, record.Routing, record.FalDispatchState, record.ConfiguredFalExecution);
         }
 
         private static bool IsTerminal(ImageJobState state) =>
@@ -1391,7 +2074,45 @@ namespace Rook.Services.Vision.Image.Jobs
             return FreshestForRead(live, durable);
         }
 
+        private ImageJobRecord? FindLatestMergedRecordUncached(Guid jobId)
+        {
+            _runningJobs.TryGetValue(jobId, out var running);
+            var live = running?.LatestRecord
+                ?? (_records.TryGetValue(jobId, out var local) ? local : null);
+            var durable = FindDurableRecordUncached(jobId);
+            if (_diagnostics.TryGetValue(jobId, out var diagnostic) && !IsTerminal(durable?.State ?? ImageJobState.Queued))
+                return diagnostic;
+            return FreshestForRead(live, durable);
+        }
+
         private ImageJobRecord? FindDurableRecord(Guid jobId)
+        {
+            if (_ledger is not JsonlImageJobLedger jsonl)
+                return FindDurableRecordUncached(jobId);
+
+            IReadOnlyDictionary<Guid, ImageJobLedgerRecord> map;
+            var info = new FileInfo(jsonl.FilePath);
+            long len = info.Exists ? info.Length : -1;
+            long ticks = info.Exists ? info.LastWriteTimeUtc.Ticks : 0;
+            lock (_ledgerCacheGate)
+            {
+                if (_ledgerReadCache is { } cached && cached.Length == len && cached.Ticks == ticks)
+                {
+                    map = cached.Map;
+                }
+                else
+                {
+                    var records = _ledger.ReadAll().Records;
+                    var dict = new Dictionary<Guid, ImageJobLedgerRecord>(records.Count);
+                    foreach (var rec in records) dict[rec.JobId] = rec;
+                    _ledgerReadCache = (len, ticks, dict);
+                    map = dict;
+                }
+            }
+            return map.TryGetValue(jobId, out var found) ? FromLedgerRecord(found) : null;
+        }
+
+        private ImageJobRecord? FindDurableRecordUncached(Guid jobId)
         {
             var read = _ledger.ReadAll();
             foreach (var record in read.Records)
@@ -1478,6 +2199,26 @@ namespace Rook.Services.Vision.Image.Jobs
                 "Job cancelled.",
                 Retryable: false);
 
+        private static TimeSpan ExecutionDeadlineFor(ImageJobRecord record, ResolvedImageModel requestedModel)
+        {
+            if (record.ConfiguredFalExecution?.Snapshot?.Binding is { } binding)
+            {
+                return string.Equals(binding.Invocation, "queue", StringComparison.Ordinal)
+                    ? ConfiguredQueueExecutionDeadline
+                    : ExecutionDeadline;
+            }
+
+            return ExecutionDeadline;
+        }
+
+        private static TimeSpan ComputeStatusRetryDelay(TimeSpan basePollInterval, int retryCount)
+        {
+            double baseMs = Math.Max(0, basePollInterval.TotalMilliseconds);
+            if (baseMs <= 0) return TimeSpan.Zero;
+            double scaled = baseMs * Math.Pow(2, Math.Min(Math.Max(retryCount - 1, 0), 4));
+            return TimeSpan.FromMilliseconds(Math.Min(MaxStatusRetryBackoff.TotalMilliseconds, scaled));
+        }
+
         private static GenerationError StopError(RunningJob? running)
         {
             if (running?.LatestRecord.ConfiguredFalExecution?.Snapshot is { } configured && configured.OutcomeUnknown)
@@ -1489,7 +2230,7 @@ namespace Rook.Services.Vision.Image.Jobs
             return reason switch
             {
                 ImageStopReason.Deadline => new GenerationError(GenerationErrorCode.Interrupted,
-                    "Image generation execution deadline exceeded (180s).", false),
+                    $"Image generation execution deadline exceeded ({(int)(running.EffectiveDeadline ?? ExecutionDeadline).TotalSeconds}s).", false),
                 ImageStopReason.Shutdown => new GenerationError(GenerationErrorCode.Interrupted,
                     "Image job interrupted by plugin shutdown.", false),
                 _ => CancelledError()
@@ -1517,17 +2258,26 @@ namespace Rook.Services.Vision.Image.Jobs
             public readonly ImageJobStartRequest Start;
             public FalMediaSnapshot? ConfiguredMedia;
             public FalQuote? ConfiguredQuote;
+            public JobProcessLease? Lease;
+            public Task? WorkerTask;
+            public TimeSpan? EffectiveDeadline;
+            public readonly object ConfiguredCleanupGate = new();
+            public Task<ImageJobCancelResult>? ConfiguredHandleCleanupTask;
+            public bool CancelRequestedByCaller;
 
             public RunningJob(
                 ImageJobRecord initial,
                 CancellationTokenSource cts,
                 ResolvedImageModel model,
-                ImageJobStartRequest start, CancellationToken shutdown)
+                ImageJobStartRequest start,
+                CancellationToken shutdown,
+                JobProcessLease? lease = null)
             {
                 LatestRecord = initial;
                 Cts = cts;
                 RequestedModel = model;
                 Start = start;
+                Lease = lease;
                 // Latch provenance before queue cancellation can wake the worker.
                 ExecutionBudget = ImageSubmissionExecutor.UsesExecutionDeadline(model) || model.Provider is IConfiguredGenerationProvider
                     ? new ImageExecutionBudget(cts.Token, shutdown, null) : null;
@@ -1535,6 +2285,64 @@ namespace Rook.Services.Vision.Image.Jobs
                     ? CancellationTokenSource.CreateLinkedTokenSource(ExecutionBudget.Token)
                     : CancellationTokenSource.CreateLinkedTokenSource(cts.Token, shutdown);
                 Context.Initialize(start.Request, model);
+            }
+        }
+
+        private sealed class JobProcessLease : IDisposable
+        {
+            private readonly FileStream _stream;
+            private readonly string _path;
+            private int _disposed;
+
+            private JobProcessLease(FileStream stream, string path)
+            {
+                _stream = stream;
+                _path = path;
+            }
+
+            public static JobProcessLease? TryAcquire(string locksDir, Guid jobId)
+            {
+                try
+                {
+                    Directory.CreateDirectory(locksDir);
+                    var path = Path.Combine(locksDir, $"{jobId:D}.lock");
+                    var stream = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                    return new JobProcessLease(stream, path);
+                }
+                catch (IOException)
+                {
+                    return null;
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    return null;
+                }
+            }
+
+            public static bool IsLeaseHeld(string locksDir, Guid jobId)
+            {
+                var path = Path.Combine(locksDir, $"{jobId:D}.lock");
+                if (!File.Exists(path)) return false;
+                try
+                {
+                    using var stream = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                    return false;
+                }
+                catch (IOException)
+                {
+                    return true;
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    return true;
+                }
+            }
+
+            public void Dispose()
+            {
+                if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+                try { _stream.Dispose(); } catch { }
+                try { if (File.Exists(_path)) File.Delete(_path); } catch { }
             }
         }
 

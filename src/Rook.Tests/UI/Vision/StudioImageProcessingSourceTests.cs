@@ -65,8 +65,9 @@ namespace Rook.Tests.UI.Vision
             Assert.Contains("function setStudioResultMode(", js);
             // operation-aware copy: background-removed result is titled, not "Generated"
             Assert.Contains("\"Background removed\"", js);
-            // generation path explicitly restores generate-mode header/actions
-            Assert.Contains("setStudioResultMode(\"generate\")", js);
+            // generation path restores generate-mode header/actions via renderStudioGeneratedArtifact
+            Assert.Contains("setStudioResultMode(mode || \"generate\")", js);
+            Assert.Contains("renderStudioGeneratedArtifact(", js);
             // reuse actions exist and route correctly
             Assert.Contains("function studioUseResultAsSource(", js);
             Assert.Contains("function studioOpenResultInGallery(", js);
@@ -113,7 +114,7 @@ namespace Rook.Tests.UI.Vision
             Assert.Contains("studioSource && studioSource.artifact_id", js);
             Assert.Contains("Load or pick a source image first", js);
             // success drives the operation-aware result panel
-            Assert.Contains("setStudioResultMode(\"background_removed\")", js);
+            Assert.Contains("renderStudioGeneratedArtifact(resultArtifactId, [{ role: \"image\" }], \"background_removed\"", js);
             // enablement is recomputed when the source changes
             Assert.Contains("updateStudioOperationsEnabled();", js);
         }

@@ -257,7 +257,8 @@
       "files": [
         {
           "role": "image",
-          "path": "image.png"
+          "path": "image.png",
+          "size_bytes": 68
         }
       ],
       "parent_ids": [
@@ -823,7 +824,8 @@
       "files": [
         {
           "role": "image",
-          "path": "image.png"
+          "path": "image.png",
+          "size_bytes": 68
         }
       ],
       "parent_ids": [

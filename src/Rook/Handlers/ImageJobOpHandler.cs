@@ -317,7 +317,7 @@ namespace Rook.Handlers
             if (result.Error is { Code: GenerationErrorCode.InvalidRequest })
                 return Fail(result.Error, result.Provider, result.Model, result.Routing, result.FalDispatchState);
 
-            return Ok(WithRouting(new Dictionary<string, object?>
+            var data = WithRouting(new Dictionary<string, object?>
             {
                 ["job_id"] = jobId.ToString("D"),
                 ["state"] = StateToString(result.State),
@@ -326,7 +326,23 @@ namespace Rook.Handlers
                     : ProgressToObj(result.Progress),
                 ["result_artifact_id"] = result.ResultArtifactId?.ToString("D"),
                 ["error"] = result.Error is null ? null : ErrorToObj(result.Error, result.Provider, result.Model, result.Routing, result.FalDispatchState),
-            }, result.Provider, result.Model, result.Routing, result.FalDispatchState));
+            }, result.Provider, result.Model, result.Routing, result.FalDispatchState);
+
+            if (result.ConfiguredFalExecution is { } read)
+            {
+                data[FalExecutionSnapshot.ExtensionKey] = read.PublicJson;
+                var summary = read.Snapshot?.Request.EffectiveRequestFields;
+                if (summary != null)
+                {
+                    summary["model"] = result.Model;
+                    summary["operation"] = read.Snapshot!.Binding.OperationId;
+                }
+                data["request_summary"] = summary;
+                if (read.Snapshot?.Cancellation is { } cancellation)
+                    FalConfiguredRequestParser.AddCancellation(data, cancellation);
+            }
+
+            return Ok(data);
         }
 
         private ApiResponse Result(Dictionary<string, JsonElement> args)
@@ -361,6 +377,9 @@ namespace Rook.Handlers
             }, result.Provider, result.Model, result.Routing, result.FalDispatchState));
         }
 
+        private const int MaxListResponseBytes = 850 * 1024;
+        private const int MaxListPromptPreviewChars = 256;
+
         private ApiResponse List(Dictionary<string, JsonElement> args)
         {
             var limit = TryGetPositiveInt(args, "limit")
@@ -369,26 +388,78 @@ namespace Rook.Handlers
             var result = _manager.ListJobsAsync(limit, default)
                 .GetAwaiter().GetResult();
 
-            var jobs = new List<Dictionary<string, object?>>(
-                result.Jobs.Count);
+            var jobs = new List<Dictionary<string, object?>>(result.Jobs.Count);
+            long encodedBytes = 128;
+            bool truncated = false;
             foreach (var job in result.Jobs)
             {
                 var row = JobToObj(job);
                 if (job.ConfiguredFalExecution is { } read)
                 {
-                    row[FalExecutionSnapshot.ExtensionKey] = read.PublicJson;
+                    row[FalExecutionSnapshot.ExtensionKey] = CompactConfiguredExecutionForList(read);
                     var summary = read.Snapshot?.Request.EffectiveRequestFields;
-                    if (summary != null) { summary["model"] = job.Model; summary["operation"] = read.Snapshot!.Binding.OperationId; }
+                    if (summary != null)
+                    {
+                        CompactStringValues(summary, MaxListPromptPreviewChars);
+                        summary["model"] = job.Model;
+                        summary["operation"] = read.Snapshot!.Binding.OperationId;
+                    }
                     row["request_summary"] = summary;
                 }
+
+                long rowBytes = System.Text.Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(row));
+                if (jobs.Count > 0 && encodedBytes + rowBytes > MaxListResponseBytes)
+                {
+                    truncated = true;
+                    break;
+                }
+                encodedBytes += rowBytes + 2;
                 jobs.Add(row);
             }
 
-            return Ok(new Dictionary<string, object?>
+            var response = new Dictionary<string, object?>
             {
                 ["jobs"] = jobs,
                 ["applied_limit"] = result.AppliedLimit,
-            });
+            };
+            if (truncated) response["truncated"] = true;
+            return Ok(response);
+        }
+
+        private static JsonObject CompactConfiguredExecutionForList(FalExecutionSnapshotReadResult read)
+        {
+            var source = read.PublicJson;
+            var compact = new JsonObject();
+            foreach (var prop in source)
+            {
+                if (prop.Key is "binding") continue;
+                var cloned = prop.Value?.DeepClone();
+                if (prop.Key is "request" or "supplied_request" or "effective_request" or "supplied_options" or "effective_options"
+                    && cloned is JsonObject reqObj)
+                {
+                    CompactStringValues(reqObj, MaxListPromptPreviewChars);
+                }
+                compact[prop.Key] = cloned;
+            }
+            if (read.Snapshot != null)
+            {
+                compact["binding_summary"] = new JsonObject
+                {
+                    ["model_id"] = read.Snapshot.Binding.ModelId,
+                    ["operation_id"] = read.Snapshot.Binding.OperationId,
+                    ["endpoint_id"] = read.Snapshot.Binding.EndpointId,
+                };
+            }
+            return compact;
+        }
+
+        private static void CompactStringValues(JsonObject obj, int maxChars)
+        {
+            foreach (var key in obj.Select(kv => kv.Key).ToArray())
+            {
+                if (obj[key] is JsonValue val && val.TryGetValue<string>(out var text) && text.Length > maxChars)
+                    obj[key] = JsonValue.Create(text.Substring(0, maxChars) + "...");
+            }
         }
 
         private static Dictionary<string, object?> JobToObj(

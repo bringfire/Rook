@@ -12,6 +12,7 @@ namespace Rook.Services.Vision.Fal
         public GenerationLifecycleState? RemoteTerminalState { get; }
         public bool Automatic { get; }
         public bool RemoteCancellationConfirmed => RemoteDisposition == "confirmed_cancelled";
+        internal bool HasDefinitiveRemoteOutcome => RemoteDisposition is "confirmed_cancelled" or "already_completed" or "already_terminal";
 
         public FalCancellationSnapshot(bool localStopped, string remoteDisposition, bool automatic,
             GenerationLifecycleState? remoteTerminalState = null)

@@ -58,7 +58,9 @@ namespace Rook.InternalBridge
                 viewportHandler: new ViewportHandler(),
                 imageProviderRegistry: RookSubsystemRoot.Instance.ImageJobs.Registry,
                 imageSubmissionExecutor: RookSubsystemRoot.Instance.ImageJobs.Executor,
-                videoArtifactIsVisible: artifact => RookSubsystemRoot.Instance.Video.Manager.IsArtifactVisible(artifact));
+                videoArtifactIsVisible: artifact => RookSubsystemRoot.Instance.Video.Manager.IsArtifactVisible(artifact),
+                imageArtifactIsVisible: artifact => RookSubsystemRoot.Instance.ImageJobs.Manager is not Rook.Services.Vision.Image.Jobs.ImageJobManager mgr || mgr.IsArtifactVisible(artifact),
+                imageArtifactIsVisibleWithDir: (artifact, artifactDir) => RookSubsystemRoot.Instance.ImageJobs.Manager is not Rook.Services.Vision.Image.Jobs.ImageJobManager mgr || (artifactDir != null ? mgr.IsImagePublicationVisible(artifact, artifactDir) : mgr.IsArtifactVisible(artifact)));
         }
 
         private static readonly Lazy<ImageJobOpHandler> _imageJobOpHandler =
