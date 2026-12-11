@@ -809,3 +809,73 @@ def test_v2_runtime_contract_argv_and_scrubbed_environment(tmp_path: Path) -> No
     assert "PRIME_TEAM_ID" not in cfg_env
     assert cfg_env["PRIME_AGENT_CODING_AGENT_DIR"] == str(data_root / "prime-config")
     assert cfg_env["PRIME_AGENT_KERNEL_PYTHON"] == str(kernel_py.resolve())
+
+
+def test_prime_child_environments_scrub_rook_session_nonce_for_v1_and_v2(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from rook.agent.chat import service_main
+
+    prime_v1 = tmp_path / "prime-v1"
+    v1_id, _ = _write_runtime(prime_v1)
+    v1_contract = load_and_verify_runtime(prime_v1, v1_id)
+
+    prime_v2 = tmp_path / "prime-v2"
+    kernel_env_id = "C" * 64
+    kernel_lock_sha = "D" * 64
+    kernel_root = prime_v2 / "kernel-venvs" / kernel_env_id
+    (kernel_root / "Scripts").mkdir(parents=True)
+    (kernel_root / "Scripts/python.exe").write_bytes(b"cpython-3.11.9 fixture")
+    artifact.write_kernel_env_manifest(
+        kernel_root,
+        kernel_env_id=kernel_env_id,
+        kernel_lock_sha256=kernel_lock_sha,
+    )
+    incoming_v2, v2_id = materialize_v2(
+        prime_v2 / ".incoming/v2",
+        kernel_env_id=kernel_env_id,
+        kernel_lock_sha256=kernel_lock_sha,
+    )
+    artifact.promote_incoming_runtime(incoming_v2, prime_v2)
+    v2_contract = load_and_verify_runtime(prime_v2, v2_id)
+
+    data_root = tmp_path / "data"
+    state_dir = data_root / "rookchat/acp/v1/daemons/svc1"
+    cache_dir = state_dir / "cache"
+    ambient = {
+        "PATH": r"C:\Windows\System32",
+        "ROOK_DATA_DIR": str(data_root),
+        "ROOK_SESSION_NONCE": "panel-secret-upper",
+        "rook_session_nonce": "panel-secret-lower",
+        "Rook_Session_Nonce": "panel-secret-mixed",
+    }
+
+    for env in (
+        prime_runtime.build_prime_child_env(ambient, v1_contract),
+        prime_runtime.build_configuration_env(ambient, v1_contract, data_root),
+        prime_runtime.build_prime_v2_env(
+            ambient,
+            v2_contract,
+            data_root=data_root,
+            daemon_state_dir=state_dir,
+            daemon_cache_dir=cache_dir,
+            daemon_socket=r"\\.\pipe\rook-prime-test",
+        ),
+        prime_runtime.build_configuration_env(ambient, v2_contract, data_root),
+    ):
+        assert not any(k.upper() == "ROOK_SESSION_NONCE" for k in env)
+
+    captured: list[dict[str, str]] = []
+
+    async def fake_run_service(_args, _loaded_env, captured_env, owner_handle=None):
+        del owner_handle
+        captured.append(dict(captured_env))
+
+    monkeypatch.setenv("ROOK_SESSION_NONCE", "service-main-secret")
+    monkeypatch.delenv("ROOK_LOG_FILE", raising=False)
+    monkeypatch.setattr(service_main, "_load_env", lambda: None)
+    monkeypatch.setattr(service_main, "_run_service", fake_run_service)
+    monkeypatch.setattr(sys, "argv", ["service_main.py", "--owner", "external"])
+    service_main.main()
+    assert len(captured) == 1
+    assert not any(k.upper() == "ROOK_SESSION_NONCE" for k in captured[0])

@@ -95,6 +95,7 @@ _SCRUBBED_ENV_KEYS: frozenset[str] = frozenset({
     "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
     "AWS_CONTAINER_CREDENTIALS_FULL_URI",
     "AWS_WEB_IDENTITY_TOKEN_FILE",
+    "ROOK_SESSION_NONCE",
 })
 _SCRUBBED_ENV_PREFIXES: tuple[str, ...] = (
     "UV_",
@@ -418,7 +419,7 @@ def build_prime_child_env(
     _validate_environment_entries(base_environment)
     blocked = {"PI_OFFLINE", "PI_PACKAGE_DIR", "PRIME_AGENT_KERNEL_PYTHON", "PRIME_AGENT_KERNEL_VENV",
                "PRIME_AGENT_INSTALL_UV", "VIRTUAL_ENV", "PYTHONHOME", "PYTHONPATH",
-               "PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX"}
+               "PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX", "ROOK_SESSION_NONCE"}
     environment = {key: value for key, value in base_environment.items()
                    if key.upper() not in blocked and not key.upper().startswith("UV_")}
     data_values = [value for key, value in environment.items() if key.upper() == "ROOK_DATA_DIR"]

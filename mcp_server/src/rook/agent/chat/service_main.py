@@ -274,7 +274,9 @@ async def _run_service(
 
 
 def main() -> None:
-    prime_base_environment = MappingProxyType(dict(os.environ))
+    prime_base_environment = MappingProxyType(
+        {key: value for key, value in os.environ.items() if key.upper() != "ROOK_SESSION_NONCE"}
+    )
     log_file = os.environ.get("ROOK_LOG_FILE")
     log_handlers: list[logging.Handler] = []
     if log_file:
