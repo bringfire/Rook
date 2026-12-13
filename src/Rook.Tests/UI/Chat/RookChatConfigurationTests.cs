@@ -601,7 +601,8 @@ namespace Rook.Tests.UI.Chat
             Assert.Equal("off", view.EffectiveSettings?.Reasoning);
             Assert.NotEqual(root.GetProperty("producer").GetProperty("defaults")[0].GetProperty("model").GetString(), view.EffectiveSettings?.Model);
             var terminal = "{\"type\":\"terminal\",\"outcome\":\"settled\",\"stopReason\":\"end_turn\",\"presentationOutcome\":\"delivered\",\"cachePublished\":true}\n";
-            using var streamHandler = new SettingsHandler(root.GetProperty("status").GetRawText() + "\n" + terminal);
+            var stream = root.GetProperty("status").GetRawText() + "\n" + terminal;
+            using var streamHandler = new SettingsHandler(stream);
             using var streamClient = AgentChatClient.ForTests(streamHandler, BaseUri);
             var events = new List<ChatEvent>();
             await streamClient.PromptAsync(BaseUri, "c", "fixture", Array.Empty<ChatImageInput>(), events.Add, CancellationToken.None);
@@ -610,10 +611,11 @@ namespace Rook.Tests.UI.Chat
             _ui.Run(() =>
             {
                 var flags = BindingFlags.NonPublic | BindingFlags.Instance;
-                using var tab = new AgentChatTab(new CreateConversationRequest(), client, null, initializePresentation:false);
-                typeof(ChatTab).GetField("_statusStack", flags)!.SetValue(tab, new StackLayout());
+                // Session status is applied through the active prompt's presentation queue.
+                using var panel = AgentChatProgressTests.Harness.Create(new SettingsHandler(stream));
+                var tab = panel.Tab;
                 typeof(AgentChatTab).GetMethod("ShowRequestedSettings", flags)!.Invoke(tab, new object[] { "requested/b", "high" });
-                typeof(AgentChatTab).GetMethod("HandleChatEvent", flags)!.Invoke(tab, new object[] { events[0] });
+                panel.Prompt();
                 var label = (Label)typeof(AgentChatTab).GetField("_effectiveSettingsLabel", flags)!.GetValue(tab);
                 Assert.Contains("Last reported effective settings: task7-synthetic/actual-d", label.Text);
                 Assert.Contains("Requested model: requested/b", label.Text);
