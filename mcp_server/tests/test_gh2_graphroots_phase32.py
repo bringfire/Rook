@@ -116,6 +116,47 @@ def _make_receipt(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("lookup", ["committed", "unavailable", "other_execution"])
+async def test_lost_bake_response_preserves_execution_id_and_checks_commit(monkeypatch, tmp_path, lookup):
+    from rook.gh2_graphroots.service import dispatch_gh2_bake
+
+    monkeypatch.setenv("ROOK_GH2_DATA_DIR", str(tmp_path / "data"))
+    instance = _inst9()
+    doc_id = str(uuid.uuid4())
+    calls = []
+
+    async def host(endpoint, method, payload, **kwargs):
+        calls.append((endpoint, payload["execution_id"]))
+        if endpoint == "/gh2/bake":
+            return {"success": False, "data": {"code": "rook_native_request_timeout"}}
+        assert payload["action"] == "fetch_execution_receipt"
+        if lookup == "unavailable":
+            return {"success": False, "data": "response could not be decoded"}
+        summary = {
+            "executionId": payload["execution_id"] if lookup == "committed" else str(uuid.uuid4()),
+            "gh2DocIdentity": doc_id, "operationId": "op-1", "bakedCount": 2,
+        }
+        return {"success": True, "data": {"summaryOnly": True, "summary": summary}}
+
+    result = await dispatch_gh2_bake(
+        {"doc_identity": doc_id, "expected_epoch": 4, "object_ids": [str(uuid.uuid4())]},
+        port=instance["port"], verified_instance=instance, call_rhino_fn=host,
+    )
+    execution_id = calls[0][1]
+    assert calls == [("/gh2/bake", execution_id), ("/gh2/provenance-check", execution_id)]
+    data = result["data"]
+    assert data["executionId"] == execution_id
+    if lookup == "committed":
+        assert result["success"] and data["summaryOnly"]
+        assert data["bakedCount"] == 2
+        assert data["ledgerStatus"] == "summary_only_unrecorded"
+    else:
+        assert not result["success"] and data["retryable"] is False
+        assert data["outcome"] == "indeterminate"
+        assert execution_id in data["recoveryHint"]
+
+
+@pytest.mark.asyncio
 async def test_bake_pre_dispatch_exec_id_inflight_dropped_response_and_restart_replay(monkeypatch, tmp_path):
     monkeypatch.delenv("ROOK_MCP_TOOL_PROFILE", raising=False)
     monkeypatch.setenv("ROOK_GH2_DATA_DIR", str(tmp_path / "data"))
