@@ -530,7 +530,7 @@ p { margin: 8px 0; line-height: 1.4; }
                                     () => _mediaImportHandler!.DispatchOffUi(body)).ConfigureAwait(false)
                             : isVideoOp
                                 ? await DispatchWithTimeoutAsync(op!, TimeSpan.FromSeconds(30),
-                                    ct => Task.Run(() => _videoHandler!.DispatchOffUi(body, ct)), "Video").ConfigureAwait(false)
+                                    ct => Task.FromResult(_videoHandler!.DispatchOffUi(body, ct)), "Video").ConfigureAwait(false)
                             : await Task.Run(
                                 () => _handler.DispatchOffUi(body)).ConfigureAwait(false);
                         break;
@@ -688,9 +688,12 @@ p { margin: 8px 0; line-height: 1.4; }
             ApiResponse response;
             try
             {
-                var task = dispatch(cts.Token);
+                // WebView callbacks enter on the UI thread. Media handlers can read
+                // entire reference files before reaching their first incomplete await.
+                var token = cts.Token;
+                var task = Task.Run(() => dispatch(token), token);
                 response = imageContext == null ? await task.ConfigureAwait(false)
-                    : await ImageSubmissionExecutor.AwaitAsync(task, cts.Token).ConfigureAwait(false);
+                    : await ImageSubmissionExecutor.AwaitAsync(task, token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cts.IsCancellationRequested)
             {

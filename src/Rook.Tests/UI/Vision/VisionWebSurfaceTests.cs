@@ -121,6 +121,32 @@ namespace Rook.Tests.UI.Vision
         // ─── Async op timeout — behavioral coverage ───────────────────
 
         [Fact]
+        public async Task DispatchWithTimeout_MediaPreparationLeavesTheUiContextBeforeFirstAwait()
+        {
+            var previous = SynchronizationContext.Current;
+            var ui = new SynchronizationContext();
+            SynchronizationContext? preparationContext = null;
+            Task<ApiResponse> pending;
+            try
+            {
+                SynchronizationContext.SetSynchronizationContext(ui);
+                pending = VisionWebSurface.DispatchWithTimeoutAsync(
+                    "generate", TimeSpan.FromSeconds(5), _ =>
+                    {
+                        // The real handler resolves reference files before its first await.
+                        preparationContext = SynchronizationContext.Current;
+                        return Task.FromResult(new ApiResponse { Success = true });
+                    });
+            }
+            finally
+            {
+                SynchronizationContext.SetSynchronizationContext(previous);
+            }
+            Assert.True((await pending).Success);
+            Assert.NotSame(ui, preparationContext);
+        }
+
+        [Fact]
         public async Task DispatchWithTimeout_HappyPath_PassesResponseThrough()
         {
             var expected = new ApiResponse
