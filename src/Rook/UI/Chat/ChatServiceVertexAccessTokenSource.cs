@@ -12,7 +12,7 @@ using Rook.Services.Vision.Generation;
 namespace Rook.UI.Chat
 {
     internal sealed class ChatServiceVertexAccessTokenSource
-        : IVertexAccessTokenSource
+        : IVertexAccessTokenSource, IVertexConfigurationProbe
     {
         internal static readonly TimeSpan RouteTimeout = TimeSpan.FromSeconds(30);
 
@@ -124,6 +124,13 @@ namespace Rook.UI.Chat
         }
 
         public static ChatServiceVertexAccessTokenSource Instance => LazyInstance.Value;
+
+        public async Task<bool> IsConfiguredAsync(CancellationToken ct)
+        {
+            using var client = new AgentChatClient();
+            var result = await client.ReadVertexConfigurationAsync(ct).ConfigureAwait(false);
+            return result.Success && result.Status?.Configured == true;
+        }
 
         public async Task<VertexAccessTokenResult> AcquireAsync(
             string qualifiedModelKey,

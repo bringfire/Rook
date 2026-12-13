@@ -60,7 +60,7 @@ namespace Rook.Services.Vision.Video
                 if (data["version"]!.GetValue<int>() != 1 || string.IsNullOrWhiteSpace(data["requested_provider"]?.GetValue<string>()) || string.IsNullOrWhiteSpace(data["requested_model"]?.GetValue<string>()) || data["accepted_quote"] is not JsonObject || data["attempts"] is not JsonArray attempts || !DateTimeOffset.TryParse(data["deadline_utc"]?.GetValue<string>(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out _)) return Invalid();
                 foreach (var attempt in attempts)
                 {
-                    if (attempt is not JsonObject obj || obj["provider"]?.GetValue<string>() is not ("veo" or "fal") || obj["dispatch_state"]?.GetValue<string>() is not ("not_started" or "intent_recorded" or "accepted" or "rejected" or "unknown")) return Invalid();
+                    if (attempt is not JsonObject obj || obj["provider"]?.GetValue<string>() is not ("veo" or "gemini" or "fal") || obj["dispatch_state"]?.GetValue<string>() is not ("not_started" or "intent_recorded" or "accepted" or "rejected" or "unknown")) return Invalid();
                 }
                 if (data["first_stop_reason"] != null && data["first_stop_reason"]!.GetValue<string>() is not ("user" or "deadline" or "shutdown")) return Invalid();
                 if (!VideoSourcePreparationEvidence.Validate(record, data)) return Invalid();

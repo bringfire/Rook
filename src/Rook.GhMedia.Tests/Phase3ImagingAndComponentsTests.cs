@@ -888,6 +888,106 @@ namespace Rook.GhMedia.Tests
             Assert.Equal(compMatA.ArtifactId, client.LastVideoStartId);
         }
 
+        [Theory]
+        [InlineData(true, 9, 4)]
+        [InlineData(false, 10, 5)]
+        public void GenerationComponents_ReopenExistingPinsAndFrozenArtifacts(bool image, int inputs, int outputs)
+        {
+            MediaComponentBase Create() => image ? new ImageGenerateComponent() : new VideoGenerateComponent();
+            var legacy = Create();
+            foreach (var param in legacy.Params.Input.Skip(inputs).ToArray()) legacy.Params.UnregisterInputParameter(param);
+            foreach (var param in legacy.Params.Output.Skip(outputs).ToArray()) legacy.Params.UnregisterOutputParameter(param);
+            var frozen = new MediaToken(image ? MediaKind.Image : MediaKind.Video, "saved", Guid.NewGuid());
+            legacy.RestoreUpgradeBaseState(true, new[] { frozen }, null, null);
+            var archive = new GH_IO.Serialization.GH_LooseChunk("Legacy");
+            Assert.True(legacy.Write(archive));
+
+            var reopened = Create();
+            Assert.True(reopened.Read(archive));
+            Assert.Equal(legacy.Params.Input.Select(p => p.InstanceGuid), reopened.Params.Input.Take(inputs).Select(p => p.InstanceGuid));
+            Assert.Equal(legacy.Params.Output.Select(p => p.InstanceGuid), reopened.Params.Output.Take(outputs).Select(p => p.InstanceGuid));
+            Assert.Equal(inputs + 2, reopened.Params.Input.Count);
+            Assert.True(reopened.IsFrozen);
+            Assert.Equal(frozen.ArtifactId, Assert.Single(reopened.CaptureBaseUpgradeState().FrozenTokensSnapshot)!.ArtifactId);
+        }
+
+        [Fact]
+        public void NanoBanana3_OptionalGuidanceAndTransparencyAffectRecipesWithoutRunningOnOpen()
+        {
+            var client = new RecordingGenerativeClient(_tempDir, new());
+            var component = new ImageGenerateComponent
+            {
+                TestCacheStoreOverride = new RecipeCacheStore(Path.Combine(_tempDir, "cache.json")),
+                TestMediaClientOverride = client,
+                TestUiDispatcherOverride = a => a(),
+            };
+            component.CreateAttributes();
+            Assert.Equal("Run", component.Params.Input[7].Name);
+            Assert.Equal("Freeze", component.Params.Input[8].Name);
+            var source = new ImageTokenGoo(new MediaToken(MediaKind.Image, "planned-input"));
+            string Solve(string prompt, bool transparent = false, int? layers = null, int? seed = null, string? model = null)
+            {
+                var da = new ListDataAccess(new Dictionary<int, object?>
+                {
+                    [0] = prompt, [1] = model ?? (layers.HasValue ? "nano-banana-3-layer-decomposition" : "nano-banana-3"),
+                    [6] = seed,
+                    [2] = new[] { source }, [7] = true, [9] = transparent, [10] = layers,
+                });
+                component.RunTestSolvePass(new[] { da });
+                if (layers.HasValue)
+                {
+                    var tokens = Assert.IsAssignableFrom<IEnumerable<ImageTokenGoo>>(da.Outputs[4]);
+                    Assert.Equal(layers.Value, tokens.Count());
+                    Assert.Equal("image", tokens.First().Value.Role);
+                    Assert.Equal($"layer_{layers.Value - 1}", tokens.Last().Value.Role);
+                }
+                return Assert.IsType<ImageTokenGoo>(da.Outputs[0]).Value.RecipeHash;
+            }
+
+            var unprompted = Solve("", layers: 3);
+            Assert.NotEqual(unprompted, Solve("Separate foliage", layers: 3));
+            Assert.NotEqual(unprompted, Solve("", layers: 4));
+            Assert.NotEqual(Solve("Chair"), Solve("Chair", transparent: true));
+            Assert.NotEqual(Solve("Chair", seed: 1), Solve("Chair", seed: 2));
+            Assert.NotEqual(Solve("", layers: 3, seed: 1), Solve("", layers: 3, seed: 2));
+            Assert.NotEqual(Solve("Chair", seed: 1, model: "google/nano-banana-3"),
+                Solve("Chair", seed: 2, model: "google/nano-banana-3"));
+            Assert.Empty(client.StartedImagePrompts);
+        }
+
+        [Fact]
+        public async Task Omni_EditUsesVideoTokenAndRejectsRepricingBeforeSubmission()
+        {
+            var client = new RecordingGenerativeClient(_tempDir, new());
+            var component = new VideoGenerateComponent
+            {
+                TestCacheStoreOverride = new RecipeCacheStore(Path.Combine(_tempDir, "cache.json")),
+                TestMediaClientOverride = client,
+                TestUiDispatcherOverride = a => a(),
+            };
+            component.CreateAttributes();
+            Assert.Equal("Run", component.Params.Input[8].Name);
+            Assert.Equal("Freeze", component.Params.Input[9].Name);
+            var clip = new VideoTokenGoo();
+            Assert.True(clip.CastFrom(Guid.NewGuid().ToString("D")));
+            Assert.Equal("video", clip.Value.Role);
+            clip.Value = clip.Value with { FilePath = Path.Combine(_tempDir, "source.mp4") };
+            var da = new ListDataAccess(new Dictionary<int, object?>
+            {
+                [0] = "Change to dusk", [1] = "omni", [8] = true, [10] = "edit", [11] = clip,
+            });
+            component.RunTestSolvePass(new[] { da });
+            Assert.True(SpinWait.SpinUntil(() => component.EstimatedPendingCostUsd.HasValue, TimeSpan.FromSeconds(5)));
+            var plan = component.CaptureScopedExecutionPlan(null);
+            Assert.Equal(.10m, plan.EstimatedCostUsd);
+            client.VideoEstimate = .25m;
+            await Assert.ThrowsAsync<RookMediaClientException>(() => plan.ExecuteSnapshotAsync(CancellationToken.None));
+            Assert.Empty(client.StartedVideoPrompts);
+            await component.ExecuteNodeAsync(CancellationToken.None);
+            Assert.Single(client.StartedVideoPrompts);
+            Assert.Equal(clip.Value.ArtifactId, client.LastVideoStartId);
+        }
+
         [Fact]
         public async Task CascadeTraversal_WalksThroughMediaPreview_AndDisambiguatesStreamFilterBranches()
         {
@@ -1146,6 +1246,7 @@ namespace Rook.GhMedia.Tests
             private readonly Dictionary<Guid, string> _generatedPaths = new();
             public Guid? LastImageInputId { get; private set; }
             public Guid? LastVideoStartId { get; private set; }
+            public decimal VideoEstimate { get; set; } = .10m;
             public List<string> StartedImagePrompts { get; } = new();
             public List<string> StartedVideoPrompts { get; } = new();
 
@@ -1206,7 +1307,7 @@ namespace Rook.GhMedia.Tests
                 => Task.FromResult(new JobResultDto(jobId, "complete", jobId, new Dictionary<string, string>()));
 
             public Task<MediaEstimateDto> EstimateVideoAsync(VideoEstimateRequestDto request, CancellationToken ct = default)
-                => Task.FromResult(new MediaEstimateDto(true, 0.10m, 0.10m, "vq", "ve", request.Model));
+                => Task.FromResult(new MediaEstimateDto(true, VideoEstimate, VideoEstimate, "vq", "ve", request.Model));
 
             public Task<JobSubmitDto> StartVideoJobAsync(VideoJobStartRequestDto request, CancellationToken ct = default)
             {

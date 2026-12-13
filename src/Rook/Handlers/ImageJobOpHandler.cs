@@ -144,6 +144,7 @@ namespace Rook.Handlers
             Dictionary<string, JsonElement> args,
             CancellationToken ct)
         {
+            args = _visionHandler.ResolveImageAlias(args);
             if (IsConfigured(args)) return await StartConfiguredAsync(args, ct).ConfigureAwait(false);
             var workResult = _visionHandler.BuildImageGenerationWorkItem(
                 args,
@@ -183,6 +184,7 @@ namespace Rook.Handlers
             Data = new Dictionary<string, object?> { ["code"] = "model_unavailable", ["field"] = "model", ["message"] = "Configured model is unavailable." } };
         private ApiResponse Estimate(Dictionary<string, JsonElement> args)
         {
+            args = _visionHandler.ResolveImageAlias(args);
             if (IsConfigured(args))
             {
                 var parsed = ParseConfigured(args);

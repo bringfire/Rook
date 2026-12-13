@@ -239,7 +239,7 @@ namespace Rook.Tests.UI.Vision
                 "list_artifacts", "get_artifact", "approve_artifact",
                 "delete_artifact", "consume_approved",
                 "set_api_key", "get_settings_overview",
-                "set_provider_secret", "test_provider_secret",
+                "set_provider_secret", "test_provider_secret", "set_media_provider",
                 "clear_provider_secret", "list_image_models",
                 "open_artifacts_folder", "reveal_artifact_file",
                 // Hidden image job ops — bridge-only, not native HTTP.

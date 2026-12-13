@@ -73,23 +73,28 @@ namespace Rook.Services.Vision.Video
                     ct.ThrowIfCancellationRequested();
                     if (sources.ContainsKey(reference)) continue;
                     if (reference.Kind != MediaRefKind.Artifact)
-                        return new(null, Invalid("Path-kind MediaRef is not supported in V1b. Path validation is V2's adapter-boundary responsibility; use Artifact-kind image references.", field));
+                        return new(null, Invalid("Path-kind MediaRef is not supported in V1b. Path validation is V2's adapter-boundary responsibility. Use an artifact reference.", field));
                     if (reference.ArtifactId is not { } id || id == Guid.Empty)
-                        return new(null, Invalid("An image artifact reference is required.", field));
-                    if (!IsAllowedImageRole(reference.Role))
+                        return new(null, Invalid("An artifact reference is required.", field));
+                    bool video = field == "source_video";
+                    if (video && reference.Role != VideoMediaRoles.Video)
+                        return new(null, Invalid("Choose the video role of an MP4 artifact.", field));
+                    if (!video && !IsAllowedImageRole(reference.Role))
                         return new(null, Invalid("Use an image sidecar role: image, input_image, start_frame, end_frame, or layer_<n>.", field));
                     var artifact = _store.Get(id);
                     bool visible = artifact != null
                         && !_store.HasDeletingMarker(id)
-                        && _store.HasAllBlobFiles(artifact)
+                        && _store.HasRequiredBlobFiles(artifact)
                         && (VideoPublicationService.IsAffectedArtifact(artifact)
                             ? _videoArtifactIsVisible?.Invoke(artifact) == true
                             : (_imageArtifactIsVisible == null || _imageArtifactIsVisible(artifact)));
                     if (!visible)
-                        return new(null, Invalid("Video source is unavailable. Choose an image from a durably completed job.", field));
+                        return new(null, Invalid("Video source is unavailable. Choose media from a durably completed job.", field));
                     var path = _store.GetBlobAbsolutePath(id, reference.Role);
                     var mime = MimeTypeFromExtension(path);
-                    if (!mime.StartsWith("image/", StringComparison.Ordinal))
+                    if (video && mime != "video/mp4")
+                        return new(null, Invalid("An MP4 video artifact is required.", field));
+                    if (!video && !mime.StartsWith("image/", StringComparison.Ordinal))
                         return new(null, Invalid("The source resolved to non-image media. Video source refs must resolve to image blobs.", field));
                     using var file = _openSource(path);
                     long initialLength = file.Length;
@@ -105,7 +110,7 @@ namespace Rook.Services.Vision.Video
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             { return new(null, VideoSourcePreparationErrors.Create("source_changed", field)); }
             catch (Exception ex) when (ex is KeyNotFoundException or ArgumentException or InvalidOperationException or NotSupportedException)
-            { return new(null, Invalid("Video source could not be resolved. Choose an existing image artifact.", field)); }
+            { return new(null, Invalid("Video source could not be resolved. Choose an existing artifact.", field)); }
             finally { if (!transferred) foreach (var source in sources.Values) source.Buffer.Dispose(); }
         }
         private static bool IsAllowedImageRole(string? role) =>
@@ -118,7 +123,7 @@ namespace Rook.Services.Vision.Video
         private static string MimeTypeFromExtension(string path) => Path.GetExtension(path).ToLowerInvariant() switch
         {
             ".png" => "image/png", ".jpg" or ".jpeg" => "image/jpeg", ".webp" => "image/webp",
-            ".gif" => "image/gif", _ => "application/octet-stream"
+            ".gif" => "image/gif", ".mp4" => "video/mp4", _ => "application/octet-stream"
         };
     }
 }

@@ -54,7 +54,9 @@ namespace Rook.GhMedia.Client
         ArtifactRefDto? InputImage = null,
         IReadOnlyList<ArtifactRefDto>? ReferenceImages = null,
         ArtifactRefDto? MaskImage = null,
-        string? Operation = null);
+        string? Operation = null,
+        bool Transparent = false,
+        int? NumLayers = null);
 
     public sealed record ImageJobStartRequestDto(
         string Model,
@@ -67,7 +69,9 @@ namespace Rook.GhMedia.Client
         ArtifactRefDto? MaskImage = null,
         string? Operation = null,
         string? QuoteFingerprint = null,
-        decimal? MaxEstimatedCostUsd = null);
+        decimal? MaxEstimatedCostUsd = null,
+        bool Transparent = false,
+        int? NumLayers = null);
 
     public sealed record VideoEstimateRequestDto(
         string Model,
@@ -106,7 +110,17 @@ namespace Rook.GhMedia.Client
         decimal? MaximumEstimatedCostUsd,
         string? QuoteFingerprint,
         string? EstimateFingerprint,
-        string? Model);
+        string? Model)
+    {
+        internal void EnsureWithinPlan(decimal? plannedMaximumUsd)
+        {
+            if (!Supported)
+                throw new RookMediaClientException($"Model '{Model}' is unavailable. Choose an available model before running.");
+            if (plannedMaximumUsd.HasValue &&
+                ((MaximumEstimatedCostUsd ?? DollarsUsd) is not decimal current || current > plannedMaximumUsd.Value))
+                throw new RookMediaClientException("The new estimate exceeds the planned price or is unavailable. Review the estimate and run again.");
+        }
+    }
 
     public sealed record JobSubmitDto(
         Guid JobId,

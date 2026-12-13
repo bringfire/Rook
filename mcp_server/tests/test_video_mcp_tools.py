@@ -674,6 +674,20 @@ async def test_video_framing_preserves_confirmation_and_scalar_on_both_paths(nam
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["rhino_render_video", "rhino_video_estimate"])
+async def test_omni_edit_preserves_source_video_on_both_paths(name):
+    args = {
+        "model": "omni", "mode": "edit", "prompt": "Make it overcast",
+        "source_video": {"kind": "artifact_id", "artifact_id": "11111111-1111-1111-1111-111111111111", "role": "video"},
+    }
+    tools = {tool.name: tool for tool in await server.list_tools()}
+    assert "source_video" in tools[name].inputSchema["properties"]
+    server_args, dispatcher_args = await _both_paths_normalized(name, args)
+    assert server_args == dispatcher_args
+    assert server_args[2] == args
+
+
+@pytest.mark.asyncio
 async def test_video_framing_preflight_error_is_preserved():
     data = {"error": {"message": "Choose Fit", "detail_code": "source_preparation_failed",
                        "preparation_detail": "render_limits_exceeded", "framing_mode": "fill", "action": "choose_fit"}}

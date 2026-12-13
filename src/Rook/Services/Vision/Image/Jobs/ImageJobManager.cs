@@ -13,6 +13,7 @@ using Rook.Services.Vision.Generation;
 using Rook.Services.Vision.Fal;
 using Rook.Services.Vision.Fal.Models;
 using Rook.Services.Vision.Image.Fal;
+using Rook.Services.Vision.Image.Gemini;
 
 namespace Rook.Services.Vision.Image.Jobs
 {
@@ -563,12 +564,12 @@ namespace Rook.Services.Vision.Image.Jobs
             if (artifact is null) return false;
             if (artifactDir != null)
             {
-                if (!ArtifactStore.HasAllBlobFilesInDirectory(artifact, artifactDir)) return false;
+                if (!ArtifactStore.HasRequiredBlobFilesInDirectory(artifact, artifactDir)) return false;
             }
             else
             {
                 if (_artifactStore.HasDeletingMarker(artifact.Id)) return false;
-                if (!_artifactStore.HasAllBlobFiles(artifact)) return false;
+                if (!_artifactStore.HasRequiredBlobFiles(artifact)) return false;
             }
 
             return IsImagePublicationVisible(artifact, artifactDir);
@@ -896,7 +897,8 @@ namespace Rook.Services.Vision.Image.Jobs
                                 current,
                                 ImageJobState.Error,
                                 failed.Disposition == SubmissionDisposition.Unknown
-                                    ? failed.Error with { Retryable = false, ProviderErrorCode = "fal_submission_unknown" }
+                                    ? failed.Error with { Retryable = false, ProviderErrorCode =
+                                        current.Provider == "gemini" ? "gemini_submission_unknown" : "fal_submission_unknown" }
                                     : failed.Error);
                             running.LatestRecord = current;
                             return;
@@ -1200,7 +1202,8 @@ namespace Rook.Services.Vision.Image.Jobs
                 ["image_publication"] = JsonValue.Create("provisional"),
             };
 
-            if (configuredSnapshot != null && (success.Envelope.Artifacts.Count > 1 || imageArtifact.Body is RemoteArtifactBody))
+            if (GeminiImageCapabilities.IsNanoBanana3(running.Model.ModelId) ||
+                (configuredSnapshot != null && (success.Envelope.Artifacts.Count > 1 || imageArtifact.Body is RemoteArtifactBody)))
             {
                 var orderedArtifacts = new List<ResultArtifact>(success.Envelope.Artifacts.Count) { imageArtifact };
                 var seenRoles = new HashSet<string>(StringComparer.Ordinal) { ImageMediaRoles.Image };
@@ -1219,7 +1222,8 @@ namespace Rook.Services.Vision.Image.Jobs
                     orderedArtifacts.Add(candidate);
                 }
 
-                bool multiLayer = configuredSnapshot.Binding.Result.MaxCardinality > 1;
+                bool multiLayer = running.Model.ModelId == GeminiImageCapabilities.NanoBanana3Layers ||
+                    configuredSnapshot?.Binding.Result.MaxCardinality > 1;
                 long maxPixelArea = multiLayer
                     ? ImageDimensionValidator.MaxLayerPixelArea
                     : ImageDimensionValidator.MaxSingleOutputPixelArea;
@@ -1335,21 +1339,28 @@ namespace Rook.Services.Vision.Image.Jobs
                     }
 
                     running.Context.SetPhase(ImageExecutionPhase.Publication);
-                    var fields = configuredSnapshot.Request.EffectiveRequestFields;
                     metadata["mime_type"] = primaryMime;
-                    metadata["prompt"] = fields["prompt"]?.DeepClone();
-                    metadata["resolution"] = fields["resolution"]?.DeepClone();
-                    metadata["aspect_ratio"] = fields["aspect_ratio"]?.DeepClone();
                     metadata["output_count"] = stagedFiles.Count;
                     metadata["file_roles"] = rolesArray;
-                    metadata[FalExecutionSnapshot.ExtensionKey] = FalExecutionSnapshotCodec.SerializePublic(configuredSnapshot);
-
-                    var parents = configuredSnapshot.Request.Media
-                        .Select(m => m.Input.Source.ArtifactId)
-                        .Where(id => id.HasValue)
-                        .Select(id => id!.Value)
-                        .Distinct()
-                        .ToArray();
+                    var parents = running.Start.ParentArtifactIds;
+                    if (configuredSnapshot != null)
+                    {
+                        var fields = configuredSnapshot.Request.EffectiveRequestFields;
+                        metadata["prompt"] = fields["prompt"]?.DeepClone();
+                        metadata["resolution"] = fields["resolution"]?.DeepClone();
+                        metadata["aspect_ratio"] = fields["aspect_ratio"]?.DeepClone();
+                        metadata[FalExecutionSnapshot.ExtensionKey] = FalExecutionSnapshotCodec.SerializePublic(configuredSnapshot);
+                        parents = configuredSnapshot.Request.Media
+                            .Select(m => m.Input.Source.ArtifactId)
+                            .Where(id => id.HasValue)
+                            .Select(id => id!.Value)
+                            .Distinct()
+                            .ToArray();
+                    }
+                    else
+                    {
+                        metadata["options"] = running.Model.OptionsCodec.Serialize(running.Request.Options);
+                    }
 
                     artifact = _artifactStore.CreateFromFiles(
                         kind: VisionHandler.ArtifactKindGeneratedImage,
@@ -2201,6 +2212,8 @@ namespace Rook.Services.Vision.Image.Jobs
 
         private static TimeSpan ExecutionDeadlineFor(ImageJobRecord record, ResolvedImageModel requestedModel)
         {
+            if (GeminiImageCapabilities.IsNanoBanana3(requestedModel.ModelId))
+                return ConfiguredQueueExecutionDeadline;
             if (record.ConfiguredFalExecution?.Snapshot?.Binding is { } binding)
             {
                 return string.Equals(binding.Invocation, "queue", StringComparison.Ordinal)

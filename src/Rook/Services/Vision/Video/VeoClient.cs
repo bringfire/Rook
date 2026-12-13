@@ -137,7 +137,7 @@ namespace Rook.Services.Vision.Video
                 ErrorBody: null);
         }
 
-        private static bool ConnectionWasNotEstablished(Exception exception)
+        internal static bool ConnectionWasNotEstablished(Exception exception)
         {
             // DNS failures and an actively refused initial connection cannot
             // accept a generation. Resets, timeouts and generic connection

@@ -34,7 +34,8 @@ namespace Rook.Services.Vision.Video
         public int UniqueStorageCount => Slots.Select(s => s.Buffer.StorageIdentity).Distinct().Count();
         internal static IEnumerable<(string Role, MediaRef Ref)> References(VideoGenerationRequest request)
         {
-            if (request.StartFrame != null) yield return ("start_frame", request.StartFrame);
+            if (request.StartFrame != null)
+                yield return (request.Mode is VideoMode.Edit or VideoMode.Extend ? "source_video" : "start_frame", request.StartFrame);
             if (request.EndFrame != null) yield return ("end_frame", request.EndFrame);
             for (int i = 0; i < (request.ReferenceFrames?.Count ?? 0); i++)
                 yield return ("reference_frames[" + i + "]", request.ReferenceFrames![i]);

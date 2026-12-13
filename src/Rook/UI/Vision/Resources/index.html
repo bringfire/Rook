@@ -201,6 +201,7 @@
                         </div>
 
                         <div id="image-catalog-diagnostics" class="model-field-error" aria-live="polite"></div>
+                        <div id="generate-gemini-controls" class="options-grid hidden"></div>
                         <div id="generate-configured-controls" class="configured-model-controls hidden"></div>
                         <button id="generate-btn" class="btn btn-generate">
                             <span id="generate-text">Generate</span>
@@ -405,6 +406,7 @@
                         </div>
 
                         <div id="studio-catalog-diagnostics" class="model-field-error" aria-live="polite"></div>
+                        <div id="studio-gemini-controls" class="options-grid hidden"></div>
                         <div id="studio-configured-controls" class="configured-model-controls hidden"></div>
                         <button id="studio-generate-btn" class="btn btn-generate">
                             <span id="studio-generate-text">Generate</span>
@@ -501,10 +503,17 @@
                                         <input type="radio" name="video-mode" value="interp">
                                         <span>Interp</span>
                                     </label>
+                                    <label class="video-mode-radio hidden"><input type="radio" name="video-mode" value="edit"><span>Edit</span></label>
+                                    <label class="video-mode-radio hidden"><input type="radio" name="video-mode" value="extend"><span>Extend</span></label>
                                 </div>
                             </div>
                         </div>
 
+                        <div class="option-group hidden" id="video-source-group">
+                            <label class="select-label" for="video-source">Source video from Gallery</label>
+                            <div class="select-wrapper"><select id="video-source"></select></div>
+                            <span class="option-hint">The clip keeps its aspect ratio. Edits keep its duration, up to 15 seconds.</span>
+                        </div>
                         <!-- Capability-driven dropdowns -->
                         <div class="options-grid">
                             <div class="option-group">
@@ -980,6 +989,16 @@
                             <h3>Credentials</h3>
                         </div>
                         <div class="card-body">
+                            <div class="option-group">
+                                <label class="select-label" for="media-provider">Preferred image and video provider</label>
+                                <div class="select-wrapper"><select id="media-provider">
+                                    <option value="auto">Automatic</option>
+                                    <option value="gemini">Google AI Studio</option>
+                                    <option value="fal">fal.ai</option>
+                                    <option value="vertex_ai">Vertex AI</option>
+                                </select></div>
+                                <span id="media-provider-status" class="option-hint" role="status">Explicit model choices take priority. Automatic tries Google AI Studio, fal.ai, then Vertex AI when compatible.</span>
+                            </div>
                             <div id="provider-credentials" class="provider-credentials"></div>
                             <div id="api-key-status" class="status-indicator"></div>
                         </div>

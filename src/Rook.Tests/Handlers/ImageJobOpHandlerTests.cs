@@ -812,10 +812,8 @@ namespace Rook.Tests.Handlers
             Assert.Contains("redacted", payload, StringComparison.OrdinalIgnoreCase);
         }
 
-        [Fact]
-        public void ListImageModels_ExposesRequiresQuoteConfirmationForLegacyAndConfigured()
+        private static VisionHandler WithBundledImageModels(string root, IGenerationSecretStore secrets)
         {
-            using var temp = TempDir.Create();
             var catalog = new Rook.Services.Vision.Fal.Models.FalCatalogCompiler().Compile(
                 Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "Rook", "Services", "Vision", "Fal", "Models"),
                 VisionProviderRegistrations.GetLegacyModelIds()).Catalog!;
@@ -825,13 +823,74 @@ namespace Rook.Tests.Handlers
                 VisionProviderRegistrations.CreateImageRegistrations(
                     () => null, () => null, () => null, null, catalog, executor, adapters),
                 catalog);
-            var visionHandler = new VisionHandler(
-                new ArtifactStore(Path.Combine(temp.Path, "artifacts")),
-                new InMemoryGenerationSecretStore(),
-                new PromptEnhancer(),
-                new ViewportHandler(),
-                registry);
+            return new VisionHandler(new ArtifactStore(Path.Combine(root, "artifacts")),
+                secrets, new PromptEnhancer(), new ViewportHandler(), registry);
+        }
 
+        [Fact]
+        public void FalOnly_NanoBanana3Alias_QuotesTransparentImageWithoutGoogleKey()
+        {
+            using var temp = TempDir.Create();
+            var secrets = new InMemoryGenerationSecretStore();
+            secrets.SetSecret(GenerationSecretKeys.FalApiKey, "fal-test-key");
+            var handler = new ImageJobOpHandler(new StubImageJobManager(), WithBundledImageModels(temp.Path, secrets));
+            var response = handler.DispatchOffUi("""
+                {"op":"image_estimate","model":"nano-banana-3","prompt":"A pavilion",
+                 "options":{"background":"transparent","output_format":"png"}}
+                """);
+            Assert.True(response.Success, JsonSerializer.Serialize(response.Data));
+            var quote = JsonSerializer.SerializeToElement(response.Data);
+            Assert.True(quote.GetProperty("requires_quote_confirmation").GetBoolean());
+            Assert.False(string.IsNullOrEmpty(quote.GetProperty("quote_fingerprint").GetString()));
+            Assert.Contains("google/nano-banana-3", quote.GetRawText());
+        }
+
+        [Theory]
+        [InlineData("\"seed\":42")]
+        [InlineData("\"options\":{\"safety_tolerance\":\"4\"}")]
+        [InlineData("\"options\":{\"output_format\":\"webp\"}")]
+        public void NanoBanana3Alias_QuotesFalForSettingsGoogleCannotHonor(string settings)
+        {
+            using var temp = TempDir.Create();
+            var secrets = new InMemoryGenerationSecretStore();
+            secrets.SetSecret(GenerationSecretKeys.GeminiApiKey, "google-test-key");
+            secrets.SetSecret(GenerationSecretKeys.FalApiKey, "fal-test-key");
+            var handler = new ImageJobOpHandler(new StubImageJobManager(), WithBundledImageModels(temp.Path, secrets));
+            var body = $$"""
+                {"op":"image_estimate","model":"nano-banana-3","prompt":"A pavilion",{{settings}}}
+                """;
+            var response = handler.DispatchOffUi(body);
+            Assert.True(response.Success, JsonSerializer.Serialize(response.Data));
+            var quote = JsonSerializer.SerializeToElement(response.Data);
+            Assert.Contains("google/nano-banana-3", quote.GetRawText());
+            Assert.True(quote.GetProperty("requires_quote_confirmation").GetBoolean());
+            Assert.False(string.IsNullOrWhiteSpace(quote.GetProperty("quote_fingerprint").GetString()));
+            Assert.False(handler.DispatchOffUi(body.Replace("nano-banana-3", "gemini-nano-banana-3")).Success);
+        }
+
+        [Fact]
+        public void NanoBanana2Alias_SelectsVertexOnlyWhenConfiguredWithoutOtherKeys()
+        {
+            using var temp = TempDir.Create();
+            var tokens = new Rook.Tests.Services.Vision.Generation.VertexTestTokenSource();
+            var registry = new DefaultImageProviderRegistry(VisionProviderRegistrations.CreateImageRegistrations(
+                () => null, () => null, () => null, tokens));
+            var vision = new VisionHandler(new ArtifactStore(Path.Combine(temp.Path, "artifacts")),
+                new InMemoryGenerationSecretStore(), new PromptEnhancer(), new ViewportHandler(), registry);
+            var handler = new ImageJobOpHandler(new StubImageJobManager(), vision);
+            const string body = """{"op":"image_estimate","model":"nano-banana-2","prompt":"A pavilion"}""";
+            var response = handler.DispatchOffUi(body);
+            Assert.True(response.Success, JsonSerializer.Serialize(response.Data));
+            Assert.Equal("vertex_ai", AssertDataDict(response)["provider_name"]);
+            tokens.Failure = new("vertex_signed_out", "Signed out.", false);
+            Assert.Equal("gemini", AssertDataDict(handler.DispatchOffUi(body))["provider_name"]);
+        }
+
+        [Fact]
+        public void ListImageModels_ExposesRequiresQuoteConfirmationForLegacyAndConfigured()
+        {
+            using var temp = TempDir.Create();
+            var visionHandler = WithBundledImageModels(temp.Path, new InMemoryGenerationSecretStore());
             var response = visionHandler.ListImageModels(new Dictionary<string, JsonElement>());
             Assert.True(response.Success, JsonSerializer.Serialize(response.Data));
             var data = AssertDataDict(response);

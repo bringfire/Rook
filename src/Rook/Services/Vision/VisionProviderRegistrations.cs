@@ -51,8 +51,10 @@ namespace Rook.Services.Vision
             var fal = new FalVideoProvider(falKeyProvider);
             var registrations = new List<IVideoProviderRegistration> {
                 new VeoProviderRegistration(new VeoProvider(geminiKeyProvider)),
+                new OmniProviderRegistration(new OmniProvider(geminiKeyProvider)),
                 new FalVideoProviderRegistration(fal),
                 new FalVeoProviderRegistration(fal, new FalVeoBindingCatalog()),
+                new FalOmniProviderRegistration(fal),
                 new VertexVeoProviderRegistration(new VertexVeoProvider(vertexAccessTokenSource ?? UnavailableVertexAccessTokenSource.Instance)),
             };
             if (catalog != null)

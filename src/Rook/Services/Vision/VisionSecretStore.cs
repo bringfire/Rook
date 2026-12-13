@@ -67,6 +67,22 @@ namespace Rook.Services.Vision
     public sealed class VisionSecretStore
     {
         private const string SectionName = "vision";
+        private const string PreferenceSection = "visionMediaProvider";
+
+        internal static string ReadProviderPreference(RookSettingsStore settings) =>
+            settings.LoadSection<string>(PreferenceSection) is string value && value is "gemini" or "fal" or "vertex_ai"
+                ? value : "auto";
+
+        internal string ProviderPreference
+        {
+            get => ReadProviderPreference(_settings);
+            set
+            {
+                if (value is not ("auto" or "gemini" or "fal" or "vertex_ai"))
+                    throw new ArgumentException("Unknown Vision media provider.");
+                _settings.SaveSection(PreferenceSection, value);
+            }
+        }
         /// <summary>
         /// Purpose-binding entropy. Changing this string would invalidate
         /// existing stored keys — callers would need to re-enter their

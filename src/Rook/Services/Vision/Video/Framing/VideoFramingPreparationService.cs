@@ -24,6 +24,7 @@ namespace Rook.Services.Vision.Video.Framing
         {
             if (request.SourceFraming == null) return null;
             if (request.SourceFraming is not (SourceFramingMode.Fit or SourceFramingMode.Fill) || !VideoSubmissionCoordinator.IsAffectedModel(request.Model) ||
+                VideoSubmissionCoordinator.IsOmniModel(request.Model) ||
                 request.Mode is not (VideoMode.I2V or VideoMode.Interp) || request.StartFrame == null || (request.ReferenceFrames?.Count ?? 0) != 0 ||
                 request.Mode == VideoMode.I2V && request.EndFrame != null || request.Mode == VideoMode.Interp && request.EndFrame == null)
                 return new(GenerationErrorCode.InvalidRequest, "Source framing supports Veo 3.1 image-to-video and interpolation with start/end frames.", false, "source_framing");

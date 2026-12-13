@@ -179,6 +179,8 @@ namespace Rook.GhMedia.UI
             }
 
             string badge = state.StatusText ?? state.Phase.ToString();
+            if (state.SelectedToken?.Provider is { Length: > 0 } provider)
+                badge += $" · {provider}";
             if (!string.IsNullOrWhiteSpace(state.ModelBadge))
                 badge += $" · {state.ModelBadge}";
             if (state.EstimatedCostUsd is > 0m)

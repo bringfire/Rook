@@ -17,7 +17,7 @@ namespace Rook.Services.Vision.Image.Gemini
                 return ValidationResult.Fail("Request is null.", "request");
             if (capability is null)
                 return ValidationResult.Fail("Capability is null.", "capability");
-            if (options is not GeminiImageOptions)
+            if (options is not GeminiImageOptions gemini)
                 return ValidationResult.Fail(
                     $"Gemini image provider requires {nameof(GeminiImageOptions)}; got " +
                     $"{options?.GetType().Name ?? "null"}.",
@@ -26,6 +26,22 @@ namespace Rook.Services.Vision.Image.Gemini
                 return ValidationResult.Fail(
                     "number_of_images must be 1 for Gemini image generation.",
                     "number_of_images");
+
+            bool layers = capability.Id == GeminiImageCapabilities.NanoBanana3Layers;
+            if (!GeminiImageCapabilities.IsNanoBanana3(capability.Id) &&
+                (gemini.Background != null || gemini.ThinkingLevel != null || gemini.OutputFormat != null || gemini.NumLayers.HasValue))
+                return ValidationResult.Fail("These image options require Nano Banana 3.", "options");
+            if (gemini.Background is not (null or "auto" or "transparent" or "opaque") ||
+                (layers && gemini.Background is not (null or "auto")))
+                return ValidationResult.Fail(layers ? "Layer decomposition requires an automatic background." :
+                    "background must be auto, transparent or opaque.", "options.background");
+            if (gemini.ThinkingLevel is not (null or "minimal" or "medium" or "high"))
+                return ValidationResult.Fail("thinking_level must be minimal, medium or high.", "options.thinking_level");
+            if (gemini.OutputFormat is not (null or "png" or "jpeg") ||
+                ((layers || gemini.Background == "transparent") && gemini.OutputFormat == "jpeg"))
+                return ValidationResult.Fail("Use PNG or JPEG. Transparency and layers require PNG.", "options.output_format");
+            if (gemini.NumLayers.HasValue && (!layers || gemini.NumLayers is < 3 or > 6))
+                return ValidationResult.Fail("num_layers requires layer decomposition and must be 3 to 6.", "options.num_layers");
 
             var resolution = string.IsNullOrWhiteSpace(request.Resolution)
                 ? "1K"
@@ -39,6 +55,7 @@ namespace Rook.Services.Vision.Image.Gemini
             }
 
             if (!string.IsNullOrWhiteSpace(request.AspectRatio)
+                && request.AspectRatio != "auto"
                 && !capability.AspectRatios.Contains(request.AspectRatio, StringComparer.Ordinal))
             {
                 return ValidationResult.Fail(
@@ -60,10 +77,15 @@ namespace Rook.Services.Vision.Image.Gemini
 
         public JsonObject Serialize(ProviderOptions options)
         {
-            if (options is not GeminiImageOptions)
+            if (options is not GeminiImageOptions gemini)
                 throw new ArgumentException(
                     $"Expected {nameof(GeminiImageOptions)}.", nameof(options));
-            return new JsonObject();
+            var json = new JsonObject();
+            if (gemini.Background != null) json["background"] = gemini.Background;
+            if (gemini.OutputFormat != null) json["output_format"] = gemini.OutputFormat;
+            if (gemini.ThinkingLevel != null) json["thinking_level"] = gemini.ThinkingLevel;
+            if (gemini.NumLayers.HasValue) json["num_layers"] = gemini.NumLayers.Value;
+            return json;
         }
 
         public ProviderOptionsDecodeResult Deserialize(JsonObject json)
@@ -75,14 +97,21 @@ namespace Rook.Services.Vision.Image.Gemini
                     Retryable: false,
                     Field: "options"));
 
-            if (json.Count != 0)
+            foreach (var field in json)
+            {
+                if (field.Value is JsonValue value &&
+                    (field.Key == "num_layers" && value.TryGetValue<int>(out _) ||
+                     field.Key is "background" or "output_format" or "thinking_level" && value.TryGetValue<string>(out _)))
+                    continue;
                 return ProviderOptionsDecodeResult.Fail(new GenerationError(
-                    Code: GenerationErrorCode.InvalidRequest,
-                    Message: "Gemini image options do not accept provider-specific fields.",
-                    Retryable: false,
-                    Field: "options"));
-
-            return ProviderOptionsDecodeResult.Ok(new GeminiImageOptions());
+                    GenerationErrorCode.InvalidRequest, $"Invalid or unsupported Gemini image option '{field.Key}'.",
+                    false, Field: "options." + field.Key));
+            }
+            return ProviderOptionsDecodeResult.Ok(new GeminiImageOptions(
+                background: json["background"]?.GetValue<string>(),
+                outputFormat: json["output_format"]?.GetValue<string>(),
+                thinkingLevel: json["thinking_level"]?.GetValue<string>(),
+                numLayers: json["num_layers"]?.GetValue<int>()));
         }
     }
 }

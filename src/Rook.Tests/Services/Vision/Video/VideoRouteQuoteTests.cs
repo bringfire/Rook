@@ -64,6 +64,61 @@ namespace Rook.Tests.Services.Vision.Video
         }
         internal static VideoRequestIntent Intent() => VideoRequestIntent.Normalize(TestVideoFixtures.DefaultT2vRequest(model: "veo-3.1-generate-preview", resolution: "1080p"), new JsonObject());
 
+        [Theory]
+        [InlineData(true, false, false, "gemini")]
+        [InlineData(false, true, false, "fal")]
+        [InlineData(true, true, false, "gemini")]
+        [InlineData(true, true, true, "fal")]
+        public async Task Omni_routes_only_to_configured_accounts_and_never_reposts_an_uncertain_job(
+            bool google, bool fal, bool requestFal, string expected)
+        {
+            var secrets = new Secrets { Google = google ? "test" : null, Fal = fal ? "test" : null };
+            var registry = new DefaultVideoProviderRegistry(new IVideoProviderRegistration[] {
+                new OmniProviderRegistration(new FakeVideoProvider()),
+                new FalOmniProviderRegistration(new FalVideoProvider(() => null))
+            });
+            var coordinator = new VideoSubmissionCoordinator(registry, new FalVeoBindingCatalog(), secrets);
+            var service = new VideoRouteQuoteService(coordinator, new Media(), new FakeVideoJobClock());
+            var id = requestFal ? FalOmniProviderRegistration.ModelId : OmniCapabilities.ModelId;
+            var request = new VideoGenerationRequest(id, VideoMode.T2V, 6, "720p", "16:9",
+                "Pan across the atrium", null, null, null, null, new OmniOptions(), 1);
+            var result = await service.QuoteAsync(VideoRequestIntent.Normalize(request, new JsonObject()), CancellationToken.None);
+            Assert.Null(result.Error);
+            var quote = result.Quote!;
+            var first = coordinator.SelectInitial(quote);
+            Assert.Equal(expected, first.Model.ProviderName);
+            Assert.Equal(google && fal ? 2 : 1, quote.Candidates.Count);
+            Assert.Null(coordinator.OmniFallback(quote, first, VideoCredentialErrors.Unknown()));
+            var next = coordinator.OmniFallback(quote, first, VideoCredentialErrors.Missing(expected));
+            if (google && fal)
+            {
+                Assert.NotNull(next);
+                Assert.NotEqual(first.Model.ProviderName, next!.Model.ProviderName);
+                Assert.Null(coordinator.OmniFallback(quote, next, VideoCredentialErrors.Missing(next.Model.ProviderName)));
+                Assert.True(next.Estimate!.DollarsUsd <= quote.MaximumEstimatedCostUsd);
+            }
+            else Assert.Null(next);
+        }
+
+        [Fact]
+        public async Task Retired_google_veo_accepts_only_same_model_fallback()
+        {
+            var secrets = new Secrets { Fal = null };
+            var catalog = new FalVeoBindingCatalog();
+            var registry = new DefaultVideoProviderRegistry(new IVideoProviderRegistration[] {
+                new VeoProviderRegistration(new FakeVideoProvider()),
+                new FalVeoProviderRegistration(new FalVideoProvider(() => null), catalog)
+            });
+            var service = new VideoRouteQuoteService(new VideoSubmissionCoordinator(registry, catalog, secrets),
+                new Media(), new FakeVideoJobClock { Now = new DateTimeOffset(2026, 12, 12, 0, 0, 0, TimeSpan.Zero) });
+            var blocked = await service.QuoteAsync(Intent(), CancellationToken.None);
+            Assert.Contains("retired", blocked.Error!.Message);
+            secrets.Fal = "test";
+            var quoted = await service.QuoteAsync(Intent(), CancellationToken.None);
+            Assert.Null(quoted.Error);
+            Assert.Equal("fal-ai/veo3.1", Assert.Single(quoted.Quote!.Candidates).Model.ModelId);
+        }
+
         [Fact]
         public void Configured_direct_quote_has_one_candidate_and_does_not_select_Google_fallback()
         {

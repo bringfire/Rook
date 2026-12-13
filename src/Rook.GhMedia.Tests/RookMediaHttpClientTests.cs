@@ -492,6 +492,88 @@ namespace Rook.GhMedia.Tests
             Assert.Contains("\"expected_sha256\":\"abc\"", handler.Requests[2].Body);
         }
 
+        [Theory]
+        [InlineData("nano-banana-3", false, false)]
+        [InlineData("gemini-nano-banana-3", false, false)]
+        [InlineData("google/nano-banana-3", false, true)]
+        [InlineData("nano-banana-3-layer-decomposition", true, true)]
+        [InlineData("gemini-nano-banana-3/layer-decomposition", true, false)]
+        [InlineData("google/nano-banana-3/layer-decomposition", true, true)]
+        public async Task NanoBanana3_PreservesMediaAndOptionsAcrossEstimateAndSubmit(string model, bool layers, bool configured)
+        {
+            var handler = new FakeHttpMessageHandler((req, _) => (HttpStatusCode.OK,
+                req.RequestUri!.AbsolutePath.EndsWith("/estimate")
+                    ? JsonSerializer.Serialize(new { success = true, data = new { quote_fingerprint = configured ? "fp" : null, max_estimated_cost_usd = 0.35m } })
+                    : JsonSerializer.Serialize(new { success = true, data = new { job_id = Guid.NewGuid() } })));
+            using var client = new RookMediaHttpClient(new Uri("http://127.0.0.1:50000/"), handler);
+            var source = new ArtifactRefDto(Guid.NewGuid());
+            var prompt = layers ? "Separate the furniture" : "Isolate the chair";
+            int? count = layers ? 5 : null;
+            int? seed = configured ? 42 : null;
+            var estimate = await client.EstimateImageAsync(new ImageEstimateRequestDto(model, prompt,
+                InputImage: source, Seed: seed, Transparent: !layers, NumLayers: count));
+            await client.StartImageJobAsync(new ImageJobStartRequestDto(model, prompt, InputImage: source,
+                QuoteFingerprint: estimate.QuoteFingerprint, MaxEstimatedCostUsd: estimate.MaximumEstimatedCostUsd,
+                Seed: seed, Transparent: !layers, NumLayers: count));
+
+            foreach (var req in handler.Requests)
+            {
+                using var parsed = JsonDocument.Parse(req.Body!);
+                var body = parsed.RootElement;
+                Assert.Equal(model, body.GetProperty("model").GetString());
+                Assert.Equal(prompt, body.GetProperty("prompt").GetString());
+                Assert.Equal(source.ArtifactId, body.GetProperty("media")[0].GetProperty("artifact_id").GetGuid());
+                if (configured) Assert.Equal(42, body.GetProperty("seed").GetInt32());
+                else Assert.False(body.TryGetProperty("seed", out _));
+                var options = body.GetProperty("options");
+                if (layers)
+                    Assert.Equal(5, options.GetProperty("num_layers").GetInt32());
+                else
+                {
+                    Assert.Equal("transparent", options.GetProperty("background").GetString());
+                    Assert.Equal("png", options.GetProperty("output_format").GetString());
+                }
+                if (req.Path.EndsWith("/jobs"))
+                {
+                    Assert.Equal(0.35m, body.GetProperty("max_estimated_cost_usd").GetDecimal());
+                    Assert.Equal(configured, body.TryGetProperty("quote_fingerprint", out _));
+                }
+            }
+        }
+
+        [Theory]
+        [InlineData("omni", "edit")]
+        [InlineData("google/gemini-omni-flash/v1.2", "extend")]
+        [InlineData("gemini-omni-1.2-flash", "edit")]
+        public async Task Omni_UsesClipAndInheritedSettingsForEstimateAndSubmit(string model, string mode)
+        {
+            var handler = new FakeHttpMessageHandler((req, _) => (HttpStatusCode.OK,
+                req.RequestUri!.AbsolutePath.EndsWith("/estimate")
+                    ? JsonSerializer.Serialize(new { success = true, data = new { estimate_fingerprint = "estimate", maximum_estimated_cost_usd = 1.23m } })
+                    : JsonSerializer.Serialize(new { success = true, data = new { job_id = Guid.NewGuid() } })));
+            using var client = new RookMediaHttpClient(new Uri("http://127.0.0.1:50000/"), handler);
+            var clip = new ArtifactRefDto(Guid.NewGuid(), "video");
+            var estimate = await client.EstimateVideoAsync(new VideoEstimateRequestDto(model, mode, 4, "720p", "16:9", "Dusk", clip));
+            await client.StartVideoJobAsync(new VideoJobStartRequestDto(model, mode, 4, "720p", "16:9", "Dusk", clip,
+                EstimateFingerprint: estimate.EstimateFingerprint, MaxEstimatedCostUsd: estimate.MaximumEstimatedCostUsd));
+            foreach (var req in handler.Requests)
+            {
+                using var parsed = JsonDocument.Parse(req.Body!);
+                var body = parsed.RootElement;
+                Assert.Equal(clip.ArtifactId, body.GetProperty("source_video").GetProperty("artifact_id").GetGuid());
+                Assert.Equal("video", body.GetProperty("source_video").GetProperty("role").GetString());
+                Assert.False(body.TryGetProperty("start_frame", out _));
+                Assert.False(body.TryGetProperty("source_framing", out _));
+                Assert.False(body.TryGetProperty("aspect_ratio", out _));
+                Assert.Equal(mode == "extend", body.TryGetProperty("duration_seconds", out _));
+                if (req.Path.EndsWith("/jobs"))
+                {
+                    Assert.Equal("estimate", body.GetProperty("estimate_fingerprint").GetString());
+                    Assert.Equal(1.23m, body.GetProperty("max_estimated_cost_usd").GetDecimal());
+                }
+            }
+        }
+
         [Fact]
         public async Task Upsample_OmitsPromptAndAspectRatioInEstimateAndSubmit_AndMarksPromptOptional()
         {

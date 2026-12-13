@@ -12,6 +12,7 @@ using Rhino;
 using Rook.Services.Vision.Generation;
 using Rook.Services.Vision.Video;
 using Rook.Services.Vision.Video.Framing;
+using Rook.Services.Vision.Video.Fal;
 
 // Both Generation.JobPricing (modality-neutral; used by typed pricing
 // model outputs) and Video.JobPricing (durable ledger record type) exist
@@ -196,6 +197,7 @@ namespace Rook.Handlers
         private async Task<ApiResponse> SubmitAsync(
             Dictionary<string, JsonElement> args, CancellationToken ct)
         {
+            args = ResolveVideoAlias(args);
             JobSubmitResult result;
             if (IsConfigured(args)) return await SubmitConfiguredAsync(args, ct).ConfigureAwait(false);
             if (ConfirmedManager is { } confirmed && VideoSubmissionCoordinator.IsAffectedModel(GetStringArg(args, "model") ?? ""))
@@ -368,8 +370,19 @@ namespace Rook.Handlers
             return Ok(new Dictionary<string, object?> { ["fit"] = Variant(result.Fit!), ["fill"] = Variant(result.Fill!) });
         }
 
+        private static Dictionary<string, JsonElement> ResolveVideoAlias(Dictionary<string, JsonElement> args)
+        {
+            var id = GetStringArg(args, "model");
+            if (id is not ("omni" or "gemini-omni-1.1-flash")) return args;
+            var preferFal = id == "omni" && Services.Vision.VisionSecretStore.ReadProviderPreference(new RookSettingsStore()) == "fal";
+            return new Dictionary<string, JsonElement>(args) {
+                ["model"] = JsonSerializer.SerializeToElement(preferFal ? FalOmniProviderRegistration.ModelId : OmniCapabilities.ModelId)
+            };
+        }
+
         private ApiResponse Estimate(Dictionary<string, JsonElement> args, CancellationToken ct)
         {
+            args = ResolveVideoAlias(args);
             if (IsConfigured(args)) return ConfiguredAsync(args, false, ct).GetAwaiter().GetResult();
             if (ConfirmedManager is { } confirmed && VideoSubmissionCoordinator.IsAffectedModel(GetStringArg(args, "model") ?? ""))
             {
@@ -472,6 +485,14 @@ namespace Rook.Handlers
                 var row = ModelDescriptorToObj(d);
                 if (d.Operations != null) row["operations"] = d.Operations.Select(o => o.ToJson()).ToArray();
                 if (ConfirmedManager is { } confirmed) foreach (var kv in confirmed.ModelAvailability(d.ModelId)) row[kv.Key] = kv.Value;
+                if (row.TryGetValue("availability_reason", out var reason) && reason?.ToString() == "retired")
+                    continue; // Still resolve saved identities and job history.
+                if (VideoSubmissionCoordinator.IsOmniModel(d.ModelId))
+                {
+                    row["model_alias"] = "omni";
+                    row["source_video_modes"] = new[] { "edit", "extend" };
+                    row["pricing_note"] = "Output seconds only. Additional token charges may apply.";
+                }
                 models.Add(row);
             }
 
@@ -660,18 +681,35 @@ namespace Rook.Handlers
                     $"Unknown model: '{model}'."));
             }
 
+            if (resolvedModel.ProviderName == "veo" && !VideoSubmissionCoordinator.IsGoogleModel(model!)
+                && ConfirmedManager != null && VideoSubmissionCoordinator.RetiredVeo(model!, DateTimeOffset.UtcNow))
+                return (null, BadField("model", "Google retired this Veo endpoint. Choose Gemini Omni 1.2 Flash for a new generation."));
+
             var modeStr = GetStringArg(args, "mode") ?? string.Empty;
             if (!TryParseMode(modeStr, out var mode))
-                return (null, BadField("mode", $"'mode' must be one of t2v|i2v|interp, got '{modeStr}'."));
+                return (null, BadField("mode", $"'mode' must be one of t2v|i2v|interp|edit|extend, got '{modeStr}'."));
 
-            if (!TryGetInt(args, "duration_seconds", out var duration))
+            bool videoInput = mode is VideoMode.Edit or VideoMode.Extend;
+            if (videoInput && (!VideoSubmissionCoordinator.IsOmniModel(model!) || args.ContainsKey("start_frame")
+                || args.ContainsKey("end_frame") || args.ContainsKey("reference_frames") || !args.ContainsKey("source_video")))
+                return (null, BadField("source_video", "Omni edit and extend need one source_video artifact and no image frames."));
+            if (!videoInput && args.ContainsKey("source_video"))
+                return (null, BadField("source_video", "Only Omni edit and extend accept a video source."));
+
+            if (videoInput && args.ContainsKey("aspect_ratio"))
+                return (null, BadField("aspect_ratio", "Omit aspect_ratio. The source video determines the output aspect ratio."));
+            if (mode == VideoMode.Edit && args.ContainsKey("duration_seconds"))
+                return (null, BadField("duration_seconds", "Omit duration_seconds. Edits preserve the source duration."));
+            if (!TryGetInt(args, "duration_seconds", out var duration) && mode != VideoMode.Edit)
                 return (null, BadField("duration_seconds", "Missing or invalid 'duration_seconds' (must be int)."));
 
             var resolution = GetStringArg(args, "resolution");
             if (string.IsNullOrEmpty(resolution))
                 return (null, BadField("resolution", "Missing required 'resolution' field."));
 
-            var aspect = GetStringArg(args, "aspect_ratio");
+            // Edits inherit the clip length. Quote the maximum supported input duration.
+            if (mode == VideoMode.Edit) duration = 15;
+            var aspect = videoInput ? "16:9" : GetStringArg(args, "aspect_ratio");
             if (string.IsNullOrEmpty(aspect))
                 return (null, BadField("aspect_ratio", "Missing required 'aspect_ratio' field."));
 
@@ -685,11 +723,12 @@ namespace Rook.Handlers
             }
 
             MediaRef? startFrame = null, endFrame = null;
-            var (startEl, startErr) = GetOptionalObject(args, "start_frame");
+            var startField = videoInput ? "source_video" : "start_frame";
+            var (startEl, startErr) = GetOptionalObject(args, startField);
             if (startErr is not null) return (null, startErr);
             if (startEl is JsonElement startE)
             {
-                var (mr, mrErr) = ParseMediaRef(startE, "start_frame");
+                var (mr, mrErr) = ParseMediaRef(startE, startField);
                 if (mrErr is not null) return (null, mrErr);
                 startFrame = mr;
             }
@@ -735,7 +774,7 @@ namespace Rook.Handlers
             if (optionsJson is null)
                 return (null, BadField("options", "'options' must be a JSON object."));
 
-            if (normalizeAffected && VideoSubmissionCoordinator.IsGoogleModel(model!) && !optionsJson.ContainsKey("person_generation"))
+            if (normalizeAffected && resolvedModel.ProviderName == "veo" && VideoSubmissionCoordinator.IsGoogleModel(model!) && !optionsJson.ContainsKey("person_generation"))
                 optionsJson["person_generation"] = mode == VideoMode.T2V && (referenceFrames?.Count ?? 0) == 0 && startFrame == null && endFrame == null ? "allow_all" : "allow_adult";
             var decodedOptions = resolvedModel.OptionsCodec.Deserialize(optionsJson);
             if (!decodedOptions.Success)
@@ -838,6 +877,11 @@ namespace Rook.Handlers
 
             try
             {
+                if (fieldPath == "source_video")
+                {
+                    if (role != null && role != "video") return (null, BadField("source_video.role", "Expected role 'video'."));
+                    return (MediaRef.ForArtifact(artifactId, "video"), null);
+                }
                 var resolvedRole = role ?? VideoMediaRoles.Image;
                 if (!IsVideoFrameRole(resolvedRole))
                 {
@@ -868,6 +912,8 @@ namespace Rook.Handlers
                 case "t2v": mode = VideoMode.T2V; return true;
                 case "i2v": mode = VideoMode.I2V; return true;
                 case "interp": mode = VideoMode.Interp; return true;
+                case "edit": mode = VideoMode.Edit; return true;
+                case "extend": mode = VideoMode.Extend; return true;
                 default: mode = default; return false;
             }
         }

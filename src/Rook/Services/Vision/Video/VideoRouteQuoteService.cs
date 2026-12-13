@@ -77,7 +77,13 @@ namespace Rook.Services.Vision.Video
             if (availability.Error != null) return Task.FromResult(new VideoRouteQuoteResult(null, availability.Error));
             bool googleConfigured = availability.Google, falConfigured = availability.Fal;
             var candidates = _coordinator.ResolveCandidates(intent, preparedMedia, _clock.UtcNow());
-            var primary = candidates.FirstOrDefault(c => c.Model.ProviderName == (googleConfigured ? "veo" : "fal"));
+            bool omni = VideoSubmissionCoordinator.IsOmniModel(intent.Request.Model);
+            if (omni)
+                candidates = candidates.Where(c => c.Model.ProviderName == "fal" ? falConfigured : googleConfigured).ToArray();
+            var primary = omni
+                ? candidates.OrderByDescending(c => c.Model.ModelId == intent.Request.Model)
+                    .FirstOrDefault(c => c.EligibilityError == null && c.Estimate?.Pricing.TotalUsd != null) ?? candidates.FirstOrDefault()
+                : candidates.FirstOrDefault(c => c.Model.ProviderName == (googleConfigured ? "veo" : "fal"));
             if (primary is null) return Task.FromResult(new VideoRouteQuoteResult(null, Error("No compatible video binding is registered.", "model")));
             if (primary.EligibilityError != null || primary.Estimate?.Pricing.TotalUsd is null) return Task.FromResult(new VideoRouteQuoteResult(null, primary.EligibilityError ?? Error("Pricing is unavailable.", "pricing")));
             // Configuration presence is metadata, not credential validation. Missing fal can still be quoted,
@@ -104,7 +110,7 @@ namespace Rook.Services.Vision.Video
                 });
             }
             var canonical = new JsonObject {
-                ["version"] = 1, ["policy"] = "google-first-veo-v2",
+                ["version"] = 1, ["policy"] = omni ? "omni-v1" : "google-first-veo-v2",
                 ["request"] = new JsonObject { ["model"] = request.Model, ["mode"] = request.Mode.ToString(), ["prompt"] = request.Prompt, ["duration"] = request.DurationSeconds, ["resolution"] = request.Resolution, ["aspect"] = request.AspectRatio, ["seed"] = request.Seed, ["outputs"] = request.NumberOfVideos, ["supplied_options"] = intent.SuppliedOptions, ["normalized_options"] = normalizedOptions, ["person_generation_supplied"] = intent.PersonGenerationSupplied },
                 ["media"] = ProjectMedia(preparedMedia), ["google_configured"] = googleConfigured, ["fal_configured"] = falConfigured,
                 ["candidates"] = candidateJson, ["maximum_estimated_cost_usd"] = maximum

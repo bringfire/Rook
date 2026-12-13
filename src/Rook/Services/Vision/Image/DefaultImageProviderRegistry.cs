@@ -97,7 +97,8 @@ namespace Rook.Services.Vision.Image
 
         public bool TryResolve(string modelId, out ResolvedImageModel model)
         {
-            if (!string.IsNullOrWhiteSpace(modelId) && _byId.TryGetValue(modelId, out var found))
+            if (!string.IsNullOrWhiteSpace(modelId) &&
+                _byId.TryGetValue(Gemini.GeminiImageCapabilities.ResolveRetiredId(modelId), out var found))
             {
                 model = found;
                 return true;

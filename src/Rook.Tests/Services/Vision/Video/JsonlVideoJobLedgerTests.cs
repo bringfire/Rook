@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
+using Rook.Artifacts;
 using Rook.Services.Vision.Generation;
 using Rook.Services.Vision.Video;
 using Xunit;
@@ -144,6 +145,37 @@ namespace Rook.Tests.Services.Vision.Video
 
             var got = Assert.Single(read.Records);
             Assert.Equal(artifactId, got.ResultArtifactId);
+        }
+
+        [Fact]
+        public void Reopened_job_still_resolves_the_video_after_poster_loss()
+        {
+            var root = _filePath + ".artifacts";
+            try
+            {
+                var store = new ArtifactStore(root);
+                var video = store.Create("generated_video", new[]
+                {
+                    new BlobInput("video", new byte[] { 1, 2, 3 }, "mp4"),
+                    new BlobInput("poster", new byte[] { 4 }, "png"),
+                });
+                _ledger.Append(MakeRecord(state: VideoJobState.Complete, resultArtifactId: video.Id));
+                File.Delete(store.GetBlobAbsolutePath(video.Id, "poster"));
+
+                var job = Assert.Single(new JsonlVideoJobLedger(_filePath).ReadAll().Records);
+                var reopened = new ArtifactStore(root);
+                var saved = reopened.Get(job.ResultArtifactId!.Value)!;
+                Assert.Equal(video.Id, saved.Id);
+                Assert.True(reopened.HasRequiredBlobFiles(saved));
+                var path = reopened.GetBlobAbsolutePath(saved.Id, "video");
+                Assert.Equal(new byte[] { 1, 2, 3 }, File.ReadAllBytes(path));
+                File.Delete(path);
+                Assert.False(reopened.HasRequiredBlobFiles(saved));
+            }
+            finally
+            {
+                if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+            }
         }
 
         [Fact]

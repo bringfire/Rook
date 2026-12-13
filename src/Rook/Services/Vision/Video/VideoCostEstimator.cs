@@ -127,6 +127,11 @@ namespace Rook.Services.Vision.Video
             var label = request.NumberOfVideos == 1
                 ? $"{cap.Name} @ {request.Resolution} × {request.DurationSeconds}s"
                 : $"{cap.Name} @ {request.Resolution} × {request.DurationSeconds}s × {request.NumberOfVideos} videos";
+            if (request.Options is OmniOptions)
+            {
+                var length = request.Mode == VideoMode.Edit ? "up to 15s" : $"{request.DurationSeconds}s";
+                label = $"{cap.Name} @ {request.Resolution} × {length} (video output only)";
+            }
 
             return new[]
             {

@@ -215,6 +215,8 @@ namespace Rook.GhMedia.Client
                 request.InputImage,
                 request.ReferenceImages,
                 request.Operation,
+                request.Transparent,
+                request.NumLayers,
                 quoteFingerprint: null,
                 maxCostUsd: null);
 
@@ -241,8 +243,10 @@ namespace Rook.GhMedia.Client
                     "unsupported_mask_channel");
             }
 
-            // When quoteFingerprint is present, send the configured Fal schema; otherwise send standard ImageJobOpHandler schema.
-            var useConfigured = !string.IsNullOrWhiteSpace(request.QuoteFingerprint);
+            // Nano Banana 3 accepts the same media and options schema on both routes.
+            var useConfigured = !string.IsNullOrWhiteSpace(request.QuoteFingerprint)
+                || IsNanoBanana3(request.Model) || IsLayerDecomposition(request.Model)
+                || request.Transparent || request.NumLayers.HasValue;
             var body = useConfigured
                 ? BuildConfiguredImageBody(
                     request.Model,
@@ -253,6 +257,8 @@ namespace Rook.GhMedia.Client
                     request.InputImage,
                     request.ReferenceImages,
                     request.Operation,
+                    request.Transparent,
+                    request.NumLayers,
                     request.QuoteFingerprint,
                     request.MaxEstimatedCostUsd)
                 : BuildStandardImageBody(request);
@@ -378,6 +384,8 @@ namespace Rook.GhMedia.Client
             ArtifactRefDto? inputImage,
             IReadOnlyList<ArtifactRefDto>? referenceImages,
             string? operation,
+            bool transparent,
+            int? numLayers,
             string? quoteFingerprint,
             decimal? maxCostUsd)
         {
@@ -389,6 +397,19 @@ namespace Rook.GhMedia.Client
             if (!string.IsNullOrWhiteSpace(operation)) body["operation"] = operation;
             if (!isPromptless && !string.IsNullOrWhiteSpace(prompt)) body["prompt"] = prompt;
             if (!isPromptless && seed.HasValue) body["seed"] = seed.Value;
+
+            if (transparent)
+            {
+                if (!IsNanoBanana3(model))
+                    throw new RookMediaClientException("Transparent output requires Nano Banana 3.");
+                body["options"] = new JsonObject { ["background"] = "transparent", ["output_format"] = "png" };
+            }
+            if (numLayers.HasValue)
+            {
+                if (!IsLayerDecomposition(model) || numLayers is < 3 or > 6)
+                    throw new RookMediaClientException("NumLayers requires Nano Banana 3 layer decomposition and a count from 3 to 6.");
+                body["options"] = new JsonObject { ["num_layers"] = numLayers.Value };
+            }
 
             if (string.Equals(model, "fal-ai/flux-2", StringComparison.Ordinal))
             {
@@ -437,6 +458,12 @@ namespace Rook.GhMedia.Client
         internal static bool IsPromptlessImageModel(string? modelId) =>
             string.Equals(modelId?.Trim(), "google/nano-banana-3/upsample", StringComparison.Ordinal);
 
+        internal static bool IsNanoBanana3(string model) =>
+            model is "nano-banana-3" or "gemini-nano-banana-3" or "google/nano-banana-3";
+
+        internal static bool IsLayerDecomposition(string model) =>
+            model is "nano-banana-3-layer-decomposition" or "gemini-nano-banana-3/layer-decomposition" or "google/nano-banana-3/layer-decomposition";
+
         internal static string? MapFlux2ImageSize(string? aspectRatio)
         {
             if (string.IsNullOrWhiteSpace(aspectRatio)) return null;
@@ -475,11 +502,21 @@ namespace Rook.GhMedia.Client
             {
                 ["model"] = model,
                 ["mode"] = mode,
-                ["duration_seconds"] = durationSeconds,
                 ["resolution"] = resolution,
-                ["aspect_ratio"] = aspectRatio,
                 ["options"] = new JsonObject(),
             };
+            if (mode != "edit") body["duration_seconds"] = durationSeconds;
+            if (mode is "edit" or "extend")
+            {
+                if (startFrame?.Role != "video" || endFrame != null || referenceFrames is { Count: > 0 })
+                    throw new RookMediaClientException("Omni edit and extend require one source video and no image frames.");
+                body["source_video"] = ToArtifactRefNode(startFrame);
+            }
+            else
+            {
+                body["aspect_ratio"] = aspectRatio;
+                if (startFrame is { } start) body["start_frame"] = ToArtifactRefNode(start);
+            }
             var effectiveFraming = !string.IsNullOrWhiteSpace(sourceFraming)
                 ? sourceFraming!.Trim()
                 : (SupportsVeo31SourceFraming(model, mode, startFrame, endFrame, referenceFrames) ? "fill" : null);
@@ -487,7 +524,6 @@ namespace Rook.GhMedia.Client
             if (!string.IsNullOrWhiteSpace(operation)) body["operation"] = operation;
             if (!string.IsNullOrWhiteSpace(prompt)) body["prompt"] = prompt;
             if (seed.HasValue) body["seed"] = seed.Value;
-            if (startFrame is { } start) body["start_frame"] = ToArtifactRefNode(start);
             if (endFrame is { } end) body["end_frame"] = ToArtifactRefNode(end);
             if (referenceFrames is { Count: > 0 })
             {

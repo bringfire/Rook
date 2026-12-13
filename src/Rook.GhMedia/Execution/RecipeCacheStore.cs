@@ -117,7 +117,7 @@ namespace Rook.GhMedia.Execution
                     && scope.Entries.TryGetValue((this, recipeHash), out entry)
                     && entry != null)
                 {
-                    if (IsBackingMediaPresent(entry.Token))
+                    if (TryValidateMedia(ref entry))
                         return true;
 
                     scope.Entries.TryRemove((this, recipeHash), out _);
@@ -126,7 +126,7 @@ namespace Rook.GhMedia.Execution
                     && _unscopedTransientAliases.TryGetValue(recipeHash, out entry)
                     && entry != null)
                 {
-                    if (IsBackingMediaPresent(entry.Token))
+                    if (TryValidateMedia(ref entry))
                         return true;
 
                     _unscopedTransientAliases.TryRemove(recipeHash, out _);
@@ -182,7 +182,7 @@ namespace Rook.GhMedia.Execution
                     return false;
             }
 
-            if (verifyFilesExist && entry != null && !IsBackingMediaPresent(entry.Token))
+            if (verifyFilesExist && entry != null && !TryValidateMedia(ref entry))
             {
                 Remove(recipeHash);
                 entry = null;
@@ -192,12 +192,19 @@ namespace Rook.GhMedia.Execution
             return entry != null;
         }
 
-        private static bool IsBackingMediaPresent(MediaToken token)
+        private static bool TryValidateMedia(ref CachedMediaEntry entry)
         {
+            var token = entry.Token;
             if (!string.IsNullOrWhiteSpace(token.FilePath) && !File.Exists(token.FilePath))
                 return false;
-            if (!string.IsNullOrWhiteSpace(token.PreviewImagePath) && !File.Exists(token.PreviewImagePath))
+            if (string.IsNullOrWhiteSpace(token.PreviewImagePath) || File.Exists(token.PreviewImagePath))
+                return true;
+
+            // Losing a display-only poster must not invalidate an existing video recipe.
+            if (token.Kind != MediaKind.Video || !token.IsMaterialized || string.IsNullOrWhiteSpace(token.FilePath))
                 return false;
+
+            entry = entry with { Token = token.WithoutMissingPreview() };
             return true;
         }
 

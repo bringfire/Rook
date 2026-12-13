@@ -106,7 +106,7 @@ namespace Rook.Tests.Services.Vision.Image
             var reg=new VertexImageProviderRegistration(new VertexImageProvider(UnavailableVertexAccessTokenSource.Instance));
             Assert.Equal("vertex_ai/gemini-3.1-flash-image",Assert.Single(reg.Models).Key);
             Assert.Empty(reg.SecretRequirements);
-            Assert.Equal("gemini-3.1-flash-image-preview",GeminiImageCapabilities.DefaultModel);
+            Assert.Equal("gemini-3.1-flash-image",GeminiImageCapabilities.DefaultModel);
         }
         [Fact]
         public async Task OversizedHeadersAndCallerCancellationCannotSubmitAgain()

@@ -30,7 +30,8 @@ namespace Rook.GhMedia.Components
             MediaToken? StartFrame,
             MediaToken? EndFrame,
             IReadOnlyList<MediaToken> ReferenceFrames,
-            string? LegacyV1RecipeHash = null);
+            string? LegacyV1RecipeHash = null,
+            decimal? PlannedMaximumUsd = null);
 
         private readonly List<PendingVideoSpec> _pendingSpecs = new();
         private readonly List<MediaToken> _solvedTokens = new();
@@ -42,7 +43,7 @@ namespace Rook.GhMedia.Components
             : base(
                 "Rook Video Generate",
                 "RookVideo",
-                "Generates video clips (T2V, I2V, or Start+End interpolation) and outputs display Poster + exact EndFrame for NLE chaining.",
+                "Generates clips from text or frames. Gemini Omni also edits or extends a video.",
                 "Generate")
         {
         }
@@ -86,18 +87,21 @@ namespace Rook.GhMedia.Components
         protected override void RegisterInputParams(GH_InputParamManager pManager)
         {
             pManager.AddTextParameter("Prompt", "P", "Video motion & scene prompt.", GH_ParamAccess.item, string.Empty);
-            pManager.AddTextParameter("Model", "M", "Rook video model id (defaults to fal-ai/veo3.1/fast supporting T2V, I2V, and Interp).", GH_ParamAccess.item, "fal-ai/veo3.1/fast");
+            pManager.AddTextParameter("Model", "M", "Use omni for the preferred provider, gemini-omni-1.2-flash for Google or google/gemini-omni-flash/v1.2 for fal.", GH_ParamAccess.item, "fal-ai/veo3.1/fast");
             pManager.AddParameter(new MediaTokenParam(), "StartFrame", "Start", "Optional start frame ImageToken (or EndFrame from previous shot).", GH_ParamAccess.item);
             pManager[2].Optional = true;
             pManager.AddParameter(new MediaTokenParam(), "EndFrame", "End", "Optional end frame ImageToken for interpolation.", GH_ParamAccess.item);
             pManager[3].Optional = true;
             pManager.AddParameter(new MediaTokenParam(), "Reference", "Ref", "Optional reference frame ImageTokens.", GH_ParamAccess.list);
             pManager[4].Optional = true;
-            pManager.AddIntegerParameter("Duration", "Dur", "Duration in seconds (4, 6, or 8 for Veo 3.1; 8 required with 1080p/4k or Reference).", GH_ParamAccess.item, 4);
-            pManager.AddTextParameter("AspectRatio", "AR", "Aspect ratio (e.g. 16:9, 9:16).", GH_ParamAccess.item, "16:9");
+            pManager.AddIntegerParameter("Duration", "Dur", "Seconds. Veo 3.1 accepts 4, 6 or 8. Omni accepts 3 to 15, up to 10 for interpolation or extension. Edits inherit clip length.", GH_ParamAccess.item, 4);
+            pManager.AddTextParameter("AspectRatio", "AR", "Aspect ratio (16:9 or 9:16). Edits and extensions inherit the source aspect ratio.", GH_ParamAccess.item, "16:9");
             pManager.AddTextParameter("Resolution", "Res", "Resolution (e.g. 720p, 1080p).", GH_ParamAccess.item, "720p");
             pManager.AddBooleanParameter("Run", "R", "Rising-edge trigger to execute video job.", GH_ParamAccess.item, false);
             pManager.AddBooleanParameter("Freeze", "F", "Lock cached video output.", GH_ParamAccess.item, false);
+            pManager.AddTextParameter("Mode", "Mode", "Auto selects t2v, i2v or interp from connected frames. Choose edit or extend for an Omni SourceVideo.", GH_ParamAccess.item, "auto");
+            pManager.AddParameter(new VideoTokenParam(), "SourceVideo", "Clip", "MP4 VideoToken or video artifact ID for Omni edit or extend.", GH_ParamAccess.item);
+            pManager[11].Optional = true;
         }
 
         protected override void RegisterOutputParams(GH_OutputParamManager pManager)
@@ -133,6 +137,8 @@ namespace Rook.GhMedia.Components
             string resolution = "720p";
             bool run = false;
             bool freezeInput = false;
+            string mode = "auto";
+            VideoTokenGoo? sourceVideo = null;
 
             DA.GetData(0, ref prompt);
             DA.GetData(1, ref model);
@@ -144,6 +150,8 @@ namespace Rook.GhMedia.Components
             DA.GetData(7, ref resolution);
             DA.GetData(8, ref run);
             DA.GetData(9, ref freezeInput);
+            DA.GetData(10, ref mode);
+            DA.GetData(11, ref sourceVideo);
 
             SetFrozenFromPin(freezeInput);
             RecordRunPinInSolve(run);
@@ -218,8 +226,22 @@ namespace Rook.GhMedia.Components
                 return;
             }
 
-            var mode = (startTok != null && endTok != null) ? "interp"
+            var frameMode = (startTok != null && endTok != null) ? "interp"
                 : (startTok != null ? "i2v" : "t2v");
+            mode = string.IsNullOrWhiteSpace(mode) ? "auto" : mode.Trim().ToLowerInvariant();
+            if (mode == "auto") mode = frameMode;
+            bool usesVideo = mode is "edit" or "extend";
+            if (usesVideo
+                ? sourceVideo?.Value is not { Kind: MediaKind.Video, Role: "video" } || startTok != null || refs.Count > 0
+                : mode != frameMode || sourceVideo != null || Params.Input[11].SourceCount > 0)
+            {
+                const string err = "Match Mode to the connected frames or use auto. For Omni edit or extend, connect only SourceVideo.";
+                HasValidationError = true;
+                AddRuntimeMessage(GH_RuntimeMessageLevel.Error, err);
+                SetNodeError(null, "Invalid video inputs");
+                DA.SetData(4, err);
+                return;
+            }
 
             if (!VideoModelCapabilities.IsSupportedFrameRole(startTok?.Role)
                 || !VideoModelCapabilities.IsSupportedFrameRole(endTok?.Role)
@@ -233,6 +255,14 @@ namespace Rook.GhMedia.Components
                 return;
             }
 
+            if (usesVideo)
+            {
+                // The backend uses the start slot for a source clip. Keep inherited
+                // settings out of the recipe identity and the outgoing request.
+                startTok = sourceVideo!.Value;
+                aspectRatio = "16:9";
+                if (mode == "edit") duration = 15;
+            }
             if (!ValidateModelCapabilities(model, mode, duration, resolution, aspectRatio, refs.Count, prompt, out var capErr))
             {
                 HasValidationError = true;
@@ -323,7 +353,7 @@ namespace Rook.GhMedia.Components
             }
 
             DA.SetData(3, videoTok.ArtifactId?.ToString("D") ?? string.Empty);
-            DA.SetData(4, status);
+            DA.SetData(4, videoTok.StatusWithProvider(status));
         }
 
         protected override void AfterSolveInstance()
@@ -407,10 +437,13 @@ namespace Rook.GhMedia.Components
 
             decimal cost = 0m;
             int unknown = 0;
-            foreach (var s in selected)
+            for (int i = 0; i < selected.Count; i++)
             {
-                if (_estimateCache.TryGetValue(s.MaterializedCacheKey, out var est) && est.HasValue)
+                if (_estimateCache.TryGetValue(selected[i].MaterializedCacheKey, out var est) && est.HasValue)
+                {
+                    selected[i] = selected[i] with { PlannedMaximumUsd = est.Value };
                     cost += est.Value;
+                }
                 else
                     unknown++;
             }
@@ -479,10 +512,7 @@ namespace Rook.GhMedia.Components
         }
 
         public override Func<CancellationToken, Task> CaptureExecutionSnapshot()
-        {
-            var snapshot = _pendingSpecs.ToList();
-            return ct => ExecuteSnapshotAsync(snapshot, ct);
-        }
+            => CaptureScopedExecutionPlan(null).ExecuteSnapshotAsync;
 
         public override Task ExecuteNodeAsync(CancellationToken ct)
             => CaptureExecutionSnapshot()(ct);
@@ -567,6 +597,7 @@ namespace Rook.GhMedia.Components
                         _estimateCache[spec.MaterializedCacheKey] = quotedCost;
                         RuntimeState.EstimatedCostUsd = quotedCost;
                     }
+                    estimate.EnsureWithinPlan(spec.PlannedMaximumUsd);
 
                     RuntimeState.StatusText = "Generating video...";
                     ct.ThrowIfCancellationRequested();
@@ -606,7 +637,7 @@ namespace Rook.GhMedia.Components
                             primaryRole: "video",
                             modelId: spec.Model,
                             estimatedCostUsd: quotedCost,
-                            summary: $"{spec.DurationSeconds}s {spec.Mode}");
+                            summary: spec.Mode == "edit" ? "Edited video" : $"{spec.DurationSeconds}s {spec.Mode}");
 
                         CacheStore.Put(actualCacheKey, token, actualParentSig);
                         if (!string.Equals(spec.MaterializedCacheKey, actualCacheKey, StringComparison.Ordinal))
@@ -712,6 +743,28 @@ namespace Rook.GhMedia.Components
             out string? error)
         {
             error = null;
+            if (model is "omni" or "gemini-omni-1.2-flash" or "gemini-omni-1.1-flash" or "google/gemini-omni-flash/v1.2")
+            {
+                int maxSeconds = mode is "interp" or "extend" ? 10 : 15;
+                if (string.IsNullOrWhiteSpace(prompt))
+                    error = "Gemini Omni requires a non-empty Prompt.";
+                else if (mode != "edit" && (duration < 3 || duration > maxSeconds))
+                    error = $"Gemini Omni {mode} requires 3 to {maxSeconds} seconds.";
+                else if (resolution is not ("360p" or "720p" or "1080p" or "4k"))
+                    error = "Gemini Omni requires 360p, 720p, 1080p or 4k.";
+                else if (mode is not ("edit" or "extend") && aspectRatio is not ("16:9" or "9:16"))
+                    error = "Gemini Omni requires an aspect ratio of 16:9 or 9:16.";
+                else if (referenceCount > 0 && mode != "t2v")
+                    error = "Gemini Omni accepts Reference images only in t2v mode.";
+                else if (referenceCount > 10)
+                    error = "Gemini Omni supports at most 10 reference images.";
+                return error == null;
+            }
+            if (mode is "edit" or "extend")
+            {
+                error = "Choose Gemini Omni (omni) to edit or extend a video.";
+                return false;
+            }
             bool isFalVeo31 = model.StartsWith("fal-ai/veo3.1", StringComparison.OrdinalIgnoreCase);
             if (mode == "t2v" && string.IsNullOrWhiteSpace(prompt))
             {

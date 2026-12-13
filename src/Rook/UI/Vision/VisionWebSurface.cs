@@ -184,6 +184,7 @@ p { margin: 8px 0; line-height: 1.4; }
                 ["consume_approved"] = VisionOpRoute.OffUi,
                 ["set_api_key"] = VisionOpRoute.OffUi,
                 ["set_provider_secret"] = VisionOpRoute.OffUi,
+                ["set_media_provider"] = VisionOpRoute.OffUi,
                 ["clear_provider_secret"] = VisionOpRoute.OffUi,
                 ["get_settings_overview"] = VisionOpRoute.OffUi,
                 ["list_image_models"] = VisionOpRoute.OffUi,
@@ -844,7 +845,7 @@ p { margin: 8px 0; line-height: 1.4; }
                 var artifact = _artifactStore.Get(artifactId);
                 bool visible = artifact != null
                     && !_artifactStore.HasDeletingMarker(artifactId)
-                    && _artifactStore.HasAllBlobFiles(artifact)
+                    && _artifactStore.HasRequiredBlobFiles(artifact)
                     && (VideoPublicationService.IsAffectedArtifact(artifact)
                         ? (_videoArtifactIsVisible?.Invoke(artifact) ?? false)
                         : (_imageArtifactIsVisible == null || _imageArtifactIsVisible(artifact)));

@@ -84,6 +84,20 @@ namespace Rook.Services.Vision.Video.Fal
                     "Request is null.",
                     nameof(request));
 
+            if (request.Model == FalOmniProviderRegistration.ModelId)
+            {
+                try
+                {
+                    using var phase = await VideoPreparationResources.Shared.AcquireAsync(ct).ConfigureAwait(false);
+                    VideoPreparedMediaSnapshot snapshot;
+                    try { snapshot = VideoPreparedMediaSnapshot.Capture(request, resolvedMedia, phase); }
+                    catch (ArgumentException) { return FailedSubmit(GenerationErrorCode.InvalidRequest, "Missing or oversized Omni source media.", "media"); }
+                    using (snapshot)
+                        return await _veo.SubmitPreparedAsync(request, snapshot, () => { }, ct, phase).ConfigureAwait(false);
+                }
+                catch (VideoPreparationBusyException) { return new FailedSubmitOutcome(VideoSourcePreparationErrors.Busy("media")); }
+            }
+
             if (string.Equals(request.Model, FalVideoCapabilities.WanT2v, StringComparison.Ordinal))
                 return await SubmitWanAsync(request, ct).ConfigureAwait(false);
 

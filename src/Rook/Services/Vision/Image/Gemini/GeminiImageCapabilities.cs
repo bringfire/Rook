@@ -6,8 +6,10 @@ namespace Rook.Services.Vision.Image.Gemini
     public static class GeminiImageCapabilities
     {
         public const string ProviderName = "gemini";
-        public const string NanoBanana2 = "gemini-3.1-flash-image-preview";
-        public const string NanoBananaPro = "gemini-3-pro-image-preview";
+        public const string NanoBanana2 = "gemini-3.1-flash-image";
+        public const string NanoBananaPro = "gemini-3-pro-image";
+        public const string NanoBanana3 = "gemini-nano-banana-3";
+        public const string NanoBanana3Layers = NanoBanana3 + "/layer-decomposition";
         public const string DefaultModel = NanoBanana2;
         public const string DefaultShortName = "nano-banana-2";
 
@@ -16,6 +18,8 @@ namespace Rook.Services.Vision.Image.Gemini
             {
                 ["nano-banana-2"] = NanoBanana2,
                 ["nano-banana-pro"] = NanoBananaPro,
+                ["nano-banana-3"] = NanoBanana3,
+                ["nano-banana-3-layer-decomposition"] = NanoBanana3Layers,
             };
 
         private static readonly string[] CommonAspectRatios =
@@ -31,7 +35,7 @@ namespace Rook.Services.Vision.Image.Gemini
                 [NanoBanana2] = new ImageCapability(
                     Id: NanoBanana2,
                     Name: "Nano Banana 2",
-                    Status: "preview",
+                    Status: "stable",
                     Resolutions: new[] { "512", "1K", "2K", "4K" },
                     AspectRatios: CommonAspectRatios,
                     MaxReferenceImages: 8,
@@ -40,12 +44,20 @@ namespace Rook.Services.Vision.Image.Gemini
                 [NanoBananaPro] = new ImageCapability(
                     Id: NanoBananaPro,
                     Name: "Nano Banana Pro",
-                    Status: "preview",
+                    Status: "stable",
                     Resolutions: new[] { "1K", "2K", "4K" },
                     AspectRatios: CommonAspectRatios,
                     MaxReferenceImages: 8,
                     SupportsImageToImage: true,
                     SupportsTextToImage: true),
+                [NanoBanana3] = new ImageCapability(
+                    NanoBanana3, "Nano Banana 3", "stable",
+                    new[] { "1K", "2K", "4K", "8K" }, CommonAspectRatios,
+                    MaxReferenceImages: 8, SupportsImageToImage: true, SupportsTextToImage: true),
+                [NanoBanana3Layers] = new ImageCapability(
+                    NanoBanana3Layers, "Nano Banana 3 Layer Decomposition", "stable",
+                    new[] { "1K", "2K", "4K" }, CommonAspectRatios,
+                    MaxReferenceImages: 0, SupportsImageToImage: true, SupportsTextToImage: false),
             };
 
         public static readonly IReadOnlyList<IReadOnlyDictionary<string, object?>> AvailableModels =
@@ -65,22 +77,44 @@ namespace Rook.Services.Vision.Image.Gemini
                     ["description"] = "Highest quality",
                     ["supported_resolutions"] = new[] { "1K", "2K", "4K" },
                 },
+                new Dictionary<string, object?>
+                {
+                    ["short_name"] = "nano-banana-3",
+                    ["label"] = Models[NanoBanana3].Name,
+                    ["description"] = "Generate and edit images with optional transparency",
+                    ["supported_resolutions"] = Models[NanoBanana3].Resolutions,
+                },
+                new Dictionary<string, object?>
+                {
+                    ["short_name"] = "nano-banana-3-layer-decomposition",
+                    ["label"] = Models[NanoBanana3Layers].Name,
+                    ["description"] = "Separate an image into 3 to 6 PNG layers",
+                    ["supported_resolutions"] = Models[NanoBanana3Layers].Resolutions,
+                },
             };
+
+        public static bool IsNanoBanana3(string id) => id is NanoBanana3 or NanoBanana3Layers;
+
+        public static string ResolveRetiredId(string modelId) => modelId switch
+        {
+            "gemini-3.1-flash-image-preview" => NanoBanana2,
+            "gemini-3-pro-image-preview" => NanoBananaPro,
+            _ => modelId
+        };
 
         public static string ResolveShortName(string? nameOrId)
         {
             if (string.IsNullOrEmpty(nameOrId)) return DefaultModel;
             return ShortNameToId.TryGetValue(nameOrId!, out var fullId)
                 ? fullId
-                : nameOrId!;
+                : ResolveRetiredId(nameOrId!);
         }
 
         public static string ShortNameForMessage(string model)
         {
-            if (string.Equals(model, NanoBananaPro, System.StringComparison.Ordinal))
-                return "nano-banana-pro";
-            if (string.Equals(model, NanoBanana2, System.StringComparison.Ordinal))
-                return "nano-banana-2";
+            model = ResolveRetiredId(model);
+            foreach (var pair in ShortNameToId)
+                if (pair.Value == model) return pair.Key;
             return model;
         }
 
