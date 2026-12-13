@@ -449,6 +449,9 @@ namespace Rook.Services.Vision.Image.Jobs
                     var latest = FindDurableRecord(record.JobId);
                     if (latest != null && IsTerminal(latest.State)) continue;
                     var effectiveRecord = latest == null ? record : ToLedgerRecord(latest);
+                    var beforeSubmission = effectiveRecord.State == ImageJobState.Queued
+                        && effectiveRecord.ProviderJobId == null
+                        && effectiveRecord.FalDispatchState is not (ImageFalDispatchState.IntentRecorded or ImageFalDispatchState.Attempted);
                     var interrupted = ImageJobLedgerRecordFactory.WithState(
                         effectiveRecord,
                         ImageJobState.Interrupted,
@@ -461,8 +464,9 @@ namespace Rook.Services.Vision.Image.Jobs
                             GenerationErrorCode.Interrupted,
                             effectiveRecord.FalDispatchState is ImageFalDispatchState.IntentRecorded or ImageFalDispatchState.Attempted
                                 ? "Image job interrupted after fal dispatch admission; submission outcome is unknown. A deliberately new request may create another billed generation."
-                                : "Image job interrupted by plugin reload.",
-                            Retryable: effectiveRecord.FalDispatchState is not (ImageFalDispatchState.IntentRecorded or ImageFalDispatchState.Attempted)),
+                                : beforeSubmission ? "Image job interrupted before submission."
+                                : "Image monitoring stopped. Check the original job before submitting again to avoid a second charge.",
+                            Retryable: beforeSubmission),
                         routing: effectiveRecord.ImageRoute == null ? null : new(effectiveRecord.ImageRoute with { Phase = ImageExecutionPhase.Interruption }, null));
                     _ledger.Append(interrupted);
                     InvalidateLedgerCache();

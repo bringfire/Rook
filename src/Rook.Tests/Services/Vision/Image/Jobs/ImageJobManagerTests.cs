@@ -878,6 +878,7 @@ namespace Rook.Tests.Services.Vision.Image.Jobs
             Assert.Equal(ImageJobState.Interrupted, latest.State);
             Assert.Equal(stale.ProviderJobId, latest.ProviderJobId);
             Assert.Equal(GenerationErrorCode.Interrupted, latest.Error!.Code);
+            Assert.Equal(state == ImageJobState.Queued, latest.Error.Retryable);
             Assert.DoesNotContain("Submit", _provider.Calls);
             Assert.DoesNotContain("GetStatus", _provider.Calls);
         }

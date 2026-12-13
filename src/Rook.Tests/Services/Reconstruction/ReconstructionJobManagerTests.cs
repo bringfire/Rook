@@ -979,7 +979,7 @@ public sealed class ReconstructionJobManagerTests : IDisposable
         Assert.Equal("https://queue.fal.run/cancel/req-9", running.ProviderCancelUrl);
         Assert.Equal("PUT", running.ProviderCancelHttpMethod);
         Assert.Equal("interrupted", running.Error!.Code);
-        Assert.True(running.Error.Retryable);
+        Assert.False(running.Error.Retryable);
 
         var complete = fixture.Manager.Status(completeId).Job!;
         Assert.Equal(ReconstructionJobState.Complete, complete.State);                 // terminal left untouched

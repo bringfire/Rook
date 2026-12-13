@@ -1007,14 +1007,17 @@ public sealed class ReconstructionJobManager : IDisposable
         {
             if (IsTerminal(record.State)) continue;
 
+            var beforeSubmission = record.State == ReconstructionJobState.Queued
+                && record.Stage == ReconstructionJobStage.Queued && record.ProviderJobId == null;
             _ledger.Append(record with
             {
                 State = ReconstructionJobState.Interrupted,
                 Stage = ReconstructionJobStage.Error,
                 Error = new ReconstructionFailure(
                     "interrupted",
-                    "Job interrupted by plugin reload.",
-                    Retryable: true,
+                    beforeSubmission ? "Reconstruction interrupted before submission."
+                        : "Reconstruction monitoring stopped. Check the original job before submitting again to avoid a second charge.",
+                    Retryable: beforeSubmission,
                     Field: null,
                     Details: new Dictionary<string, object?>()),
                 UpdatedAt = DateTimeOffset.UtcNow,

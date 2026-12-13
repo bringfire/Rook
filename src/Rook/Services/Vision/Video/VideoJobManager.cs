@@ -984,6 +984,7 @@ namespace Rook.Services.Vision.Video
                 // Mid-flight at last shutdown. Per v3.1 D4: append
                 // Interrupted; don't auto-resume. provider_job_id stays
                 // in the record so explicit cancel can still clean up.
+                var beforeSubmission = record.State == VideoJobState.Queued && record.ProviderJobId == null;
                 var interrupted = VideoJobRecordFactory.WithState(
                     record,
                     VideoJobState.Interrupted,
@@ -994,8 +995,9 @@ namespace Rook.Services.Vision.Video
                             : "Configured video job interrupted by reload; no work was resumed."), false,
                         ProviderErrorCode: configuredRead.Snapshot?.OutcomeUnknown == true ? "fal_submission_unknown" : null) : (GenerationError)new VideoJobError(
                         Code: VideoErrorCode.Interrupted,
-                        Message: "Job interrupted by plugin reload.",
-                        Retryable: true));
+                        Message: beforeSubmission ? "Video job interrupted before submission."
+                            : "Video monitoring stopped. Check the original job before submitting again to avoid a second charge.",
+                        Retryable: beforeSubmission));
                 AppendCommittedSnapshot(interrupted);
             }
             RepairRoutedArtifacts();
