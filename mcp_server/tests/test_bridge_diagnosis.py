@@ -85,6 +85,7 @@ def test_read_timeout_is_request_timeout(monkeypatch):
     ("/array/linear", "Rhino"),
     ("/surface/loft", "Rhino"),
     ("/block/insert", "Rhino"),
+    ("/block/remove-objects", "indices"),
     ("/block/transform-instance-batch", "Rhino"),
     ("/vision/video/jobs", "rhino_video_jobs"),
 ])

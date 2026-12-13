@@ -1072,6 +1072,10 @@ _WRITE_RECOVERY = {
         "/subd/subdivide", "/subd/to-brep", "/subd/to-mesh",
         "/import", "/gh/bake", "/reconstruction/2d-to-3d/import",
     ), "Check the original Rhino document and affected objects before repeating the operation."),
+    "/block/remove-objects": (
+        "Inspect the original Rhino block definition before removing anything else. "
+        "The same indices may now refer to different objects."
+    ),
     **dict.fromkeys((
         "/gh/edit", "/gh/undo", "/gh/create-component", "/gh/create-slider", "/gh/create-panel",
         "/gh/connect", "/gh/delete",
