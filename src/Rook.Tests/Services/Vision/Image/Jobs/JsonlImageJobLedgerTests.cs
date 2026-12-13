@@ -34,6 +34,21 @@ namespace Rook.Tests.Services.Vision.Image.Jobs
         }
 
         [Fact]
+        public void Append_after_interrupted_write_keeps_the_next_provider_receipt()
+        {
+            var ledger = Ledger();
+            var first = Initial(Guid.NewGuid(), ImageJobState.Queued);
+            ledger.Append(first);
+            File.AppendAllText(ledger.FilePath, "{\"job_id\":");
+            ledger.Append(ImageJobLedgerRecordFactory.WithState(first, ImageJobState.Polling,
+                first.UpdatedAt.AddSeconds(1), providerJobId: "prediction-123"));
+
+            var read = ledger.ReadAll();
+            Assert.Equal("prediction-123", Assert.Single(read.Records).ProviderJobId);
+            Assert.Single(read.Errors);
+        }
+
+        [Fact]
         public void Append_and_read_compacts_last_record_per_job()
         {
             var ledger = Ledger();

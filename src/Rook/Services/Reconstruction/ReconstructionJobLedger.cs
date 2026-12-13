@@ -144,13 +144,7 @@ public sealed class JsonlReconstructionJobLedger
             if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
                 Directory.CreateDirectory(dir);
 
-            using var stream = new FileStream(
-                _filePath,
-                FileMode.Append,
-                FileAccess.Write,
-                FileShare.Read);
-            using var writer = new StreamWriter(stream, new UTF8Encoding(false));
-            writer.WriteLine(line);
+            JobLedgerWriter.Append(_filePath, line, FileShare.Read, flushToDisk: false);
         }
     }
 

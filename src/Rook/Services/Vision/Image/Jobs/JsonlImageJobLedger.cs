@@ -56,15 +56,7 @@ namespace Rook.Services.Vision.Image.Jobs
 
                 using var crossProcessLock = AcquireCrossProcessLock(_filePath, ct);
                 ct.ThrowIfCancellationRequested();
-                using var stream = new FileStream(
-                    _filePath,
-                    FileMode.Append,
-                    FileAccess.Write,
-                    FileShare.ReadWrite);
-                using var writer = new StreamWriter(stream, new UTF8Encoding(false));
-                writer.WriteLine(line);
-                writer.Flush();
-                stream.Flush(flushToDisk: true);
+                JobLedgerWriter.Append(_filePath, line, FileShare.ReadWrite, flushToDisk: true);
             }
             finally { _lock.Release(); }
         }

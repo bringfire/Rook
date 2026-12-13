@@ -81,12 +81,7 @@ namespace Rook.Services.Vision.Video
                     Directory.CreateDirectory(dir);
 
                 ct.ThrowIfCancellationRequested();
-                using var stream = new FileStream(
-                    _filePath, FileMode.Append, FileAccess.Write, FileShare.Read);
-                using var writer = new StreamWriter(stream, new UTF8Encoding(false));
-                writer.WriteLine(line);
-                writer.Flush();
-                stream.Flush(flushToDisk: true);
+                JobLedgerWriter.Append(_filePath, line, FileShare.Read, flushToDisk: true);
             }
             finally { _lock.Release(); }
         }

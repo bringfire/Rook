@@ -86,6 +86,21 @@ namespace Rook.Tests.Services.Vision.Video
         }
 
         [Fact]
+        public void Append_after_interrupted_write_preserves_complete_result()
+        {
+            var jobId = Guid.NewGuid();
+            var artifactId = Guid.NewGuid();
+            _ledger.Append(MakeRecord(jobId, VideoJobState.Polling, providerJobId: "op-1"));
+            File.AppendAllText(_filePath, "{\"job_id\":");
+            _ledger.Append(MakeRecord(jobId, VideoJobState.Complete, providerJobId: "op-1",
+                resultArtifactId: artifactId));
+
+            var read = _ledger.ReadAll();
+            Assert.Equal(artifactId, Assert.Single(read.Records).ResultArtifactId);
+            Assert.Single(read.Errors);
+        }
+
+        [Fact]
         public void Append_then_ReadAll_roundtrips_basic_record()
         {
             var jobId = Guid.NewGuid();
