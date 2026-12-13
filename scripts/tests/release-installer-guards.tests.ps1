@@ -325,6 +325,8 @@ function Test-InstallerPackagesBundledPythonRuntime {
     Assert-Contains -Text $content -Expected 'requirements-chirp-lock.txt' -Message 'Installer must package Chirp lockfile.'
     Assert-Contains -Text $content -Expected 'requirements-prime-kernel-lock.txt' -Message 'Installer must package Prime kernel lockfile.'
     Assert-Contains -Text $content -Expected 'python-runtime-manifest.json' -Message 'Installer must package Python runtime manifest.'
+    Assert-Contains -Text $content -Expected 'rook_dpapi.py' -Message 'Installer must ship current-user data protection.'
+    Assert-Contains -Text $content -Expected 'rook_client_config.py' -Message 'Setup and doctor must use the same client configuration helper.'
     Assert-Contains -Text $content -Expected 'python_runtime_install.py' -Message 'Installer must package runtime install helper.'
 }
 
@@ -623,6 +625,7 @@ function Test-InstallerVerifiesRhinoPluginRegistrationAfterInstall {
 function Test-UninstallRemovesGeneratedRuntimeArtifacts {
     $installerContent = Get-Content -Path $InstallerScript -Raw
     $postInstallContent = Get-Content -Path $PostInstallScript -Raw
+    Assert-True -Condition ($installerContent -match '(?im)^UninstallLogMode=overwrite\s*$') -Message 'Upgrades must retire the legacy recursive Temp\rook uninstall instruction.'
     $uninstallDeleteMatch = [regex]::Match($installerContent, '(?ms)^\[UninstallDelete\]\s*(?<block>.*?)(?=^\[)')
     Assert-True -Condition $uninstallDeleteMatch.Success -Message 'Installer must define an [UninstallDelete] block.'
     $uninstallDeleteBlock = $uninstallDeleteMatch.Groups['block'].Value
@@ -631,20 +634,26 @@ function Test-UninstallRemovesGeneratedRuntimeArtifacts {
     $uninstallCleanup = $uninstallCleanupMatch.Value
 
     foreach ($path in @(
-        '{localappdata}\Rook\app',
+        '{app}\prime',
         '{localappdata}\Rook\python',
         '{localappdata}\Rook\venv',
         '{localappdata}\Rook\logs',
-        '{localappdata}\Rook\discovery',
-        '{localappdata}\Temp\rook'
+        '{localappdata}\Rook\discovery'
     )) {
         Assert-Contains -Text $uninstallDeleteBlock -Expected "Type: filesandordirs; Name: `"$path`"" -Message "Uninstall must remove generated disposable Rook path: $path"
     }
 
     foreach ($path in @(
+        '{app}',
+        '{app}\mcp_server',
+        '{app}\chirp',
+        '{localappdata}\Rook\app',
         '{localappdata}\Rook',
         '{localappdata}\Rook\data',
         '{localappdata}\Rook\rookvision_director',
+        '{localappdata}\Rook\gh2',
+        '{localappdata}\Rook\registry',
+        '{localappdata}\Temp\rook',
         '{userappdata}\Rook',
         '{userappdata}\Rook\artifacts'
     )) {
@@ -652,7 +661,9 @@ function Test-UninstallRemovesGeneratedRuntimeArtifacts {
     }
 
     Assert-Contains -Text $uninstallDeleteBlock -Expected 'Preserve user data and RookVision artifact stores.' -Message 'Uninstall block must document durable artifact preservation.'
-    Assert-Contains -Text $uninstallCleanup -Expected 'Path(tempfile.gettempdir()) / "rook"' -Message 'Uninstall cleanup must remove the actual user temp Rook diagnostics directory.'
+    Assert-NotContains -Text $uninstallCleanup -Unexpected '(runtime_root / "app",' -Message 'The app directory may contain user .env files.'
+    Assert-NotContains -Text $uninstallCleanup -Unexpected '(temp_root,' -Message 'The temp Rook directory also holds fallback user state.'
+    Assert-Contains -Text $uninstallCleanup -Expected 'temp_root / "chat_service.log"' -Message 'Remove only named temporary diagnostics.'
     Assert-Contains -Text $uninstallCleanup -Expected 'runtime_root / "python"' -Message 'Uninstall cleanup must remove the private Python runtime installed by the public installer.'
     Assert-Contains -Text $uninstallCleanup -Expected 'runtime_root / "venv"' -Message 'Uninstall cleanup must remove the managed Python venv created by post_install.py.'
     Assert-Contains -Text $uninstallCleanup -Expected 'runtime_root / "discovery"' -Message 'Uninstall cleanup must remove shared Rook discovery metadata for a fresh reinstall surface.'

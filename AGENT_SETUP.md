@@ -363,8 +363,19 @@ reconnect by themselves:**
   data. Recreating it with `chirp_create` also works, but you must rewire it, and it starts
   with no frozen results.
 
-Tracked in [#603](https://github.com/bringfire/Rook/issues/603). Installing a newer Rook over an existing one keeps both `.env` files;
-uninstalling Rook deletes them, so keep a copy of your keys.
+Tracked in [#603](https://github.com/bringfire/Rook/issues/603).
+
+## What uninstall keeps in 1.9.1
+
+Uninstall leaves your creative work and both user-created `.env` files in place. It removes Rook’s active Claude Code, Claude Desktop and Codex registrations. Before removing them, Rook saves custom options and environment variables in `%LOCALAPPDATA%\Rook\data\client-settings`, encrypted for the current Windows user.
+
+Reinstalling under the same Windows account restores each client’s saved settings once when its Rook entry is absent. An existing entry takes precedence. After writing the registration, Rook removes that client’s saved copy. If the saved settings are damaged, setup warns you and uses defaults. Recheck your profile, credentials and custom data directories before resuming work.
+
+To clear credentials after uninstall, keep your other Rook data and check these locations.
+
+- Remove the relevant keys from `%LOCALAPPDATA%\Rook\app\mcp_server\.env` and `%LOCALAPPDATA%\Rook\app\chirp\.env`.
+- Remove the corresponding `claude_user`, `claude_desktop` or `codex` settings files under `%LOCALAPPDATA%\Rook\data\client-settings`, including any `.unreadable` copy. This also clears that client’s saved preferences.
+- Earlier installers may have copied credentials in plaintext to `%APPDATA%\Claude\claude_desktop_config.json.bak`. If present, remove only the Rook credentials under `mcpServers.rook.env` and keep unrelated settings. Rook 1.9.1 leaves existing backups untouched and no longer creates this file.
 
 ## Troubleshooting
 

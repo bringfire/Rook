@@ -1904,6 +1904,7 @@ begin
       ForceDirectories(ExpandConstant('{app}') + '\chirp\.venv\Scripts');
       WriteTextUtf8NoBomAtomic(ExpandConstant('{app}') + '\chirp\.venv\Scripts\python.exe', 'new-chirp-venv');
       WriteTextUtf8NoBomAtomic(GetRookUserProfile() + '\.claude.json', '{"mcpServers":{"rook":{"command":"new"}}}');
+      SafeDeleteFile(GetLocalRookRoot() + '\data\client-settings\claude_user.bin');
       if TxNeedCodex then
       begin
         ForceDirectories(GetRookUserProfile() + '\.codex\skills\design-grasshopper');
@@ -2993,6 +2994,8 @@ begin
 
   // Snapshot installer-owned {app} files/subpaths on {app}'s own volume (never moving .env, traces, .venv, prime/runtimes)
   AddAppEntryBackup('post_install.py', False);
+  AddAppEntryBackup('rook_client_config.py', False);
+  AddAppEntryBackup('rook_dpapi.py', False);
   AddAppEntryBackup('python_runtime_install.py', False);
   AddAppEntryBackup('process_rebuild_guard.py', False);
   AddAppEntryBackup('LICENSE', False);
@@ -3076,6 +3079,10 @@ begin
     SnapshotClientFile(GetRookUserProfile() + '\.claude.json', 'claude.json');
     SnapshotClientFile(GetRookUserAppData() + '\Claude\claude_desktop_config.json', 'claude_desktop_config.json');
     SnapshotClientFile(GetRookUserProfile() + '\.codex\config.toml', 'codex_config.toml');
+    // Registration consumes these one-time settings. Rollback must put them back too.
+    SnapshotClientFile(TxLocalRookRoot + '\data\client-settings\claude_user.bin', 'claude_user.bin');
+    SnapshotClientFile(TxLocalRookRoot + '\data\client-settings\claude_desktop.bin', 'claude_desktop.bin');
+    SnapshotClientFile(TxLocalRookRoot + '\data\client-settings\codex.bin', 'codex.bin');
 
     CodexSkillsDir := GetRookUserProfile() + '\.codex\skills';
     if DirExists(CodexSkillsDir) then
