@@ -264,6 +264,71 @@ def test_panel_lock_rejects_out_of_lock_session(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_scene_reads_follow_the_live_document_and_report_failed_refresh(monkeypatch):
+    from rook import server
+    from rook.scene import scene_graph
+
+    instances = [_inst(9950, 7101), _inst(9951, 7102)]
+    instances[1]["hostGenerationId"] = "22222222-2222-2222-2222-222222222222"
+    generations = {i["port"]: i["hostGenerationId"] for i in instances}
+    monkeypatch.setattr(targeting, "discover_instances", lambda: instances)
+    monkeypatch.setattr(server, "discover_instances", lambda: instances)
+    monkeypatch.setattr(scene_graph, "_instance", None)
+    monkeypatch.setattr(server, "should_inject", lambda *_: False)
+    monkeypatch.setattr(server, "_record_observation", lambda *_: None)
+    serial = 1
+    offline = False
+    truncated = False
+    reads = []
+
+    async def host(endpoint, method="GET", data=None, *, port=None, **kwargs):
+        if endpoint == "/document":
+            return {"success": True, "data": {
+                "hostGenerationId": generations[port],
+                "documentSerialNumber": serial,
+            }}
+        reads.append(endpoint)
+        if offline:
+            return {"success": False, "data": "scene unavailable"}
+        if endpoint == "/scene/graph/diff":
+            return {"success": True, "data": {"currentSequence": 5, "truncated": truncated}}
+        assert endpoint == "/scene/graph"
+        count = (1 if port == 9950 else 2) + serial - 1
+        nodes = [{"id": str(i), "name": f"doc-{serial}"} for i in range(count)]
+        return {"success": True, "data": {"sequence": 5, "nodes": nodes, "edges": []}}
+
+    monkeypatch.setattr(scene_graph, "call_rhino", host)
+    monkeypatch.setattr(server, "call_rhino", host)
+
+    async def stats(port):
+        return await server.call_tool("scene_stats", {"port": port}, _public_mcp=True)
+
+    assert (await stats(9950)).structuredContent["data"]["nodes"] == 1
+    assert (await stats(9951)).structuredContent["data"]["nodes"] == 2
+    serial = 2  # Same process, same name and change sequence, different document.
+    cached = await server.call_tool(
+        "scene_context", {"port": 9951, "object_ids": ["0"], "sync": False}, _public_mcp=True
+    )
+    assert "not in scene graph" in cached.structuredContent["data"]
+    assert (await stats(9951)).structuredContent["data"]["nodes"] == 3
+    assert (await stats(9951)).structuredContent["data"]["nodes"] == 3
+    assert reads[-1] == "/scene/graph/diff"
+    truncated = True
+    assert (await stats(9951)).structuredContent["data"]["nodes"] == 3
+    assert reads[-2:] == ["/scene/graph/diff", "/scene/graph"]
+    generations[9950] = "33333333-3333-3333-3333-333333333333"
+    read_count = len(reads)
+    assert (await stats(9950)).isError
+    assert len(reads) == read_count
+    offline = True
+    assert (await stats(9951)).isError
+    result = await server.call_tool(
+        "scene_context", {"port": 9951, "object_ids": ["0"]}, _public_mcp=True
+    )
+    assert result.isError
+
+
+@pytest.mark.asyncio
 async def test_call_tool_routes_by_session_sets_context(monkeypatch):
     # Mirrors the proven context-capture pattern (a read tool that reaches
     # call_rhino without per-tool preprocessing). Session=rhino-7102 must route to

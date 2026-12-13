@@ -291,7 +291,9 @@ class ExactAdjacencyProjector:
             return {"success": False,
                     "error": f"unsupported candidate_scope {candidate_scope!r}; "
                              f"v1 supports only {DEFAULT_CANDIDATE_SCOPE!r}"}
-        await self._analytics.sync(port=port)
+        refresh = await self._analytics.sync(port=port)
+        if refresh.get("synced") is False:
+            return {"success": False, "error": refresh["error"]}
         graph_sequence = self._analytics.sequence
         self._prune_if_advanced(graph_sequence)
 
@@ -336,6 +338,7 @@ _projector: ExactAdjacencyProjector | None = None
 def get_exact_projector(analytics: SceneGraphAnalytics | None = None) -> ExactAdjacencyProjector:
     """Module singleton, bound to the shared scene-graph analytics mirror."""
     global _projector
-    if _projector is None:
-        _projector = ExactAdjacencyProjector(analytics or get_scene_graph())
+    analytics = analytics or get_scene_graph()
+    if _projector is None or _projector._analytics is not analytics:
+        _projector = ExactAdjacencyProjector(analytics)
     return _projector

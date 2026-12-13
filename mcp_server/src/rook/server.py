@@ -16,6 +16,7 @@ import tempfile
 import textwrap
 import uuid
 from collections.abc import Mapping
+from contextlib import nullcontext
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
@@ -4254,6 +4255,16 @@ _ROUTED_DISPATCH_TARGET: ContextVar[tuple[int | None, dict[str, Any] | None, lis
 )
 
 
+# Native graph sequences restart per document. Scope only the tools that use
+# the Python mirror, including cached reads of projected relationship facts.
+_SCENE_MIRROR_TOOLS = {
+    "scene_stats", "scene_context", "scene_exact_neighbors", "scene_refine_containment",
+    "scene_project_bim_relationships", "scene_project_relationship_facts",
+    "scene_semantic_relationships", "scene_relationship_evidence",
+    "scene_object_semantic_context", "scene_bim_facts", "rookbim_export_preset_to_rhino",
+}
+
+
 async def _call_tool_dispatch_with_gh_context(
     name: str,
     arguments: dict[str, Any],
@@ -4263,9 +4274,27 @@ async def _call_tool_dispatch_with_gh_context(
     verified_instance: dict[str, Any] | None = None,
     discovered_instances: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
+    scene_scope = nullcontext()
+    if routed_port is not None and name in _SCENE_MIRROR_TOOLS:
+        from .scene.scene_graph import scene_document_scope
+
+        document = await call_rhino("/document", "GET", port=routed_port)
+        if not document.get("success"):
+            return document
+        info = document.get("data")
+        if not isinstance(info, dict):
+            return {"success": False, "data": {"error": "scene_document_identity_unavailable"}}
+        generation = info.get("hostGenerationId")
+        serial = info.get("documentSerialNumber")
+        if not isinstance(generation, str) or not generation or type(serial) is not int or serial <= 0:
+            return {"success": False, "data": {"error": "scene_document_identity_unavailable"}}
+        expected = (verified_instance or {}).get("hostGenerationId")
+        if expected and generation != expected:
+            return {"success": False, "data": {"error": "scene_host_changed"}}
+        scene_scope = scene_document_scope(generation, serial)
     token = _ROUTED_DISPATCH_TARGET.set((routed_port, verified_instance, discovered_instances))
     try:
-        with gh_dispatch_scope(context):
+        with gh_dispatch_scope(context), scene_scope:
             result = await _call_tool_dispatch(name, arguments)
             return project_current_gh_document_id(result, context)
     finally:
@@ -10120,27 +10149,24 @@ async def _call_tool_dispatch(name: str, arguments: dict[str, Any]) -> dict[str,
             depth = arguments.get("depth", "compact")
             result = await call_rhino("/scene/graph", "GET", {"depth": depth}, port=port)
 
-        case "scene_context":
+        case "scene_context" | "scene_stats":
             object_ids = arguments.get("object_ids", [])
-            if not object_ids:
+            if name == "scene_context" and not object_ids:
                 result = {"success": False, "data": "Missing object_ids parameter"}
             else:
                 from .scene.scene_graph import get_scene_graph
                 sg = get_scene_graph()
-                if arguments.get("sync", True):
-                    await sg.sync(port=port)
-                context = sg.get_context(object_ids)
-                result = {"success": True, "data": context}
+                sync = name == "scene_stats" or arguments.get("sync", True)
+                refresh = await sg.sync(port=port) if sync else None
+                if refresh and not refresh["synced"]:
+                    result = {"success": False, "data": refresh["error"]}
+                else:
+                    data = sg.get_stats() if name == "scene_stats" else sg.get_context(object_ids)
+                    result = {"success": True, "data": data}
 
         case "scene_query":
             query_args = {k: v for k, v in arguments.items() if k != "port"}
             result = await call_rhino("/scene/graph/query", "POST", query_args, port=port)
-
-        case "scene_stats":
-            from .scene.scene_graph import get_scene_graph
-            sg = get_scene_graph()
-            await sg.sync(port=port)
-            result = {"success": True, "data": sg.get_stats()}
 
         case "scene_exact_neighbors":
             object_ids = arguments.get("object_ids", [])

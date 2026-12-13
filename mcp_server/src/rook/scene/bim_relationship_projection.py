@@ -826,7 +826,9 @@ async def project_bim_relationships_for_tool(
 
         analytics = get_scene_graph()
 
-    await analytics.sync(port=port)
+    refresh = await analytics.sync(port=port)
+    if refresh.get("synced") is False:
+        return {"success": False, "error": refresh["error"]}
     sidecar, fingerprint = load_sidecar_path(
         sidecar_path,
         include_rooms=include_rooms,

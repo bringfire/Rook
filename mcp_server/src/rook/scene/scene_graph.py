@@ -20,6 +20,8 @@ Sync strategy:
 from __future__ import annotations
 
 import logging
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 
 import networkx as nx
@@ -28,13 +30,31 @@ from ..bridge import call_rhino
 
 logger = logging.getLogger(__name__)
 
-# Module-level singleton
+# Keep only the last mirror, but let an in-flight request finish on its own graph.
 _instance: SceneGraphAnalytics | None = None
+_request_graph: ContextVar[SceneGraphAnalytics | None] = ContextVar("scene_graph", default=None)
+
+
+@contextmanager
+def scene_document_scope(host_generation: str, document_serial: int):
+    global _instance
+    source = (host_generation, document_serial)
+    if _instance is None or _instance.source != source:
+        _instance = SceneGraphAnalytics()
+        _instance.source = source
+    token = _request_graph.set(_instance)
+    try:
+        yield
+    finally:
+        _request_graph.reset(token)
 
 
 def get_scene_graph() -> SceneGraphAnalytics:
-    """Get or create the singleton SceneGraphAnalytics instance."""
+    """Use the routed document's mirror throughout a request, including projections."""
     global _instance
+    current = _request_graph.get()
+    if current is not None:
+        return current
     if _instance is None:
         _instance = SceneGraphAnalytics()
     return _instance
@@ -44,6 +64,7 @@ class SceneGraphAnalytics:
     """NetworkX mirror of the Rhino scene graph with graph algorithms."""
 
     def __init__(self) -> None:
+        self.source: tuple[str, int] | None = None
         # MultiDiGraph (not DiGraph) so parallel edges with different
         # relationships are preserved. The C++ ComputePairRelationships
         # function (SceneGraph.cpp) can emit multiple SceneEdges for the
@@ -74,7 +95,7 @@ class SceneGraphAnalytics:
     # ================================================================
 
     async def sync(self, port: int | None = None) -> dict[str, Any]:
-        """Sync graph from C#. Uses diff if we have a prior sequence, else full fetch.
+        """Sync the native graph using a diff when a prior sequence is available.
 
         Returns summary of what changed.
         """
@@ -128,8 +149,8 @@ class SceneGraphAnalytics:
         # C++ HandleSceneGraphDiff emits camelCase keys.
         new_seq = data.get("currentSequence", self._sequence)
 
-        # If the Rhino-side sequence is behind ours (e.g., graph was cleared), do full sync
-        if new_seq < self._sequence:
+        # A reset or an incomplete history cannot advance the mirror reliably.
+        if new_seq < self._sequence or data.get("truncated"):
             return await self._full_sync(port)
 
         added = data.get("addedNodes", [])
