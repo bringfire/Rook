@@ -260,7 +260,7 @@ namespace Rook.Tests.UI.Vision
             {
                 // Image (PR-5a/5b)
                 "generate", "enhance_prompt", "test_api_key",
-                "capture_depth", "capture_viewport", "preview_viewport",
+                "capture_depth", "capture_viewport", "preview_viewport", "save_viewport_preview",
                 "list_views",
                 "list_artifacts", "get_artifact", "approve_artifact",
                 "delete_artifact", "consume_approved",
@@ -305,6 +305,7 @@ namespace Rook.Tests.UI.Vision
         [InlineData("capture_depth", "Ui")]
         [InlineData("capture_viewport", "Ui")]
         [InlineData("preview_viewport", "Ui")]
+        [InlineData("save_viewport_preview", "OffUi")]
         [InlineData("list_views", "Ui")]
         [InlineData("list_artifacts", "OffUi")]
         [InlineData("get_artifact", "OffUi")]

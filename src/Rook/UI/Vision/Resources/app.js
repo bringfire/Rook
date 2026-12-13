@@ -111,14 +111,16 @@ function syncConfiguredImageForms() {
     for (const surface of ['generate','studio']) {
         const studio = surface === 'studio', prefix = studio ? 'studio-' : '';
         const model = selectedImageModel(studio ? el.studioModelSelect : el.modelSelect);
-        const descriptors = configuredOperations(model), signature = JSON.stringify(descriptors);
+        const operations = configuredOperations(model);
+        const edit = !studio && operations.find(d => d.operation_id === 'image_to_image');
+        const descriptors = edit ? [edit] : operations, signature = JSON.stringify(descriptors);
         const old = configuredImageForms[surface], container = document.getElementById(`${surface}-configured-controls`);
         if (!container) continue;
         if (old?.hasActiveJob?.()) continue;
         if (old?.signature !== signature) {
             old?.dispose(); delete configuredImageForms[surface];
             if (descriptors.length) {
-                const form = createConfiguredModelForm(container, model, () => {});
+                const form = createConfiguredModelForm(container, {...model, operations:descriptors}, () => {}, !!edit);
                 form.signature = signature; configuredImageForms[surface] = form;
             }
         }
@@ -201,7 +203,7 @@ const CONFIGURED_MAX_INPUT_BYTES = 30 * 1024 * 1024;
 const CONFIGURED_VIDEO_MAX_INPUT_BYTES = 8_000_000;
 const CONFIGURED_MAX_AGGREGATE_BYTES = 64 * 1024 * 1024;
 
-function createConfiguredModelForm(container, model, onChange) {
+function createConfiguredModelForm(container, model, onChange, useViewport = false) {
     let revision = 0, disposed = false, quote = null, controls, common, options, descriptor, mediaSlots = [], mediaRevision = 0;
     const listeners = [], mediaListeners = [], sizeBytesByChoice = new Map();
     const state = {get descriptor(){return descriptor;},get common(){return common;},get options(){return options;},readMedia};
@@ -224,7 +226,12 @@ function createConfiguredModelForm(container, model, onChange) {
     function listen(node,event,fn,list = listeners){node.addEventListener(event,fn);list.push(()=>node.removeEventListener(event,fn));}
     function identity(){return `${descriptor.model_id}/${descriptor.operation_id}/${descriptor.definition_hash}/${descriptor.revision}`;}
     function invalidate(){revision++;quote=null;price.textContent='Obtain a fresh estimate before generation.';}
-    function readMedia(){return mediaSlots.filter(s=>s.input.value).map(s=>({semantic_role:s.role,...JSON.parse(s.input.value)}));}
+    function readMedia(){
+        const inputs=mediaSlots.filter(s=>s.input.value).map(s=>({semantic_role:s.role,...JSON.parse(s.input.value)}));
+        if(useViewport && capturedViewport?.artifact_id)
+            inputs.unshift({semantic_role:'primary_image',artifact_id:capturedViewport.artifact_id,artifact_role:'image'});
+        return inputs;
+    }
     function validateMediaBudget(){
         let total=0, hasAnySize=false;
         for(const s of mediaSlots){
@@ -294,6 +301,10 @@ function createConfiguredModelForm(container, model, onChange) {
             ...(descriptor.options||[]).map(f=>({...f,scope:f.scope||'options'}))]},changed);
         common=controls.scope('request');options=controls.scope('options');
         for(const role of descriptor.media||[]) {
+            if(useViewport && role.role==='primary_image') {
+                media.appendChild(named('Base image is the Rhino viewport preview.'));
+                continue;
+            }
             const roleName=CONFIGURED_MEDIA_NAMES[role.role] || window.RookModelControls.displayName(role.role);
             const count=role.max_count>1 ? `up to ${role.max_count}${role.ordered ? ', in order' : ''}` : role.min_count>0 ? 'required' : 'optional';
             const group=document.createElement('fieldset'),legend=document.createElement('legend');legend.textContent=`${roleName} (${count})`;group.appendChild(legend);
@@ -313,9 +324,21 @@ function createConfiguredModelForm(container, model, onChange) {
         if(disposed)throw new Error('Form is no longer active.');
         if(descriptor.selectable===false || descriptor.status==='disabled' || descriptor.pricing_available===false)throw new Error('Operation or pricing unavailable.');
         if(!validateMediaBudget())throw new Error(errors.textContent);
-        invalidate();const args=buildConfiguredModelRequest(state),key=JSON.stringify(args),id=identity(),token=revision;
+        invalidate();const id=identity(),token=revision;
         price.textContent='Checking estimate…';
         try{
+            if(useViewport){
+                const capture=capturedViewport;
+                if(isCapturingViewport)throw new Error('Wait for the viewport capture to finish.');
+                if(!capture?.preview_id)throw new Error('Capture a viewport first.');
+                if(!capture.artifact_id){
+                    const saved=await bridgeCall('save_viewport_preview',{preview_id:capture.preview_id});
+                    if(disposed || token!==revision || capture!==capturedViewport)return null;
+                    if(!saved?.artifact_id)throw new Error('Capture the viewport again.');
+                    capture.artifact_id=saved.artifact_id;
+                }
+            }
+            const args=buildConfiguredModelRequest(state),key=JSON.stringify(args);
             const data=await bridgeCall(op,args);
             if(disposed || token!==revision || id!==identity() || key!==JSON.stringify(buildConfiguredModelRequest(state)))return null;
             if(typeof data.quote_fingerprint!=='string' || typeof data.max_estimated_cost_usd!=='number')throw new Error('Estimate did not include configured confirmation.');
@@ -342,6 +365,7 @@ function createConfiguredModelForm(container, model, onChange) {
     });
     render();
     return {request:()=>buildConfiguredModelRequest(state),estimate,confirmedRequest,setValidation,refreshMedia,invalidate,
+        viewportChanged(){if(useViewport)changed();},
         setJob(id,onDetach = null){jobId=id;detachHandler=onDetach;operation.disabled=!!id;cancelButton.hidden=!id;detachButton.hidden=!id || !onDetach;},
         hasActiveJob(){return !!jobId;},
         get descriptor(){return descriptor;},
@@ -379,9 +403,8 @@ function providerRank(name) {
     return ({gemini: 1, fal: 2, vertex_ai: 3})[name] || 4;
 }
 
-// Viewport capture output (artifact envelope, keyed by view so we can
-// re-feed its file_path into `generate` as `input_image_path`).
-let capturedViewport = null;          // { artifact_id, file_path, ... } | null
+// The preview stays temporary until a configured image estimate needs an artifact.
+let capturedViewport = null;          // { preview_id, file_path, artifact_id?, ... } | null
 let isCapturingViewport = false;
 let viewportOptionsByValue = new Map(); // select value -> { width, height }
 
@@ -484,6 +507,8 @@ async function captureViewport() {
 
     const selectedKey = el.viewportSelect.value || "";
     isCapturingViewport = true;
+    capturedViewport = null;
+    configuredImageForms.generate?.viewportChanged();
     showStatus("Capturing viewport...", "info");
     el.captureBtn.disabled = true;
     // Hide stale dims caption — the `load` handler re-shows it with
@@ -499,8 +524,8 @@ async function captureViewport() {
         }
         const capture = await bridgeCall("preview_viewport", args);
 
-        capturedViewport = capture;
         if (capture.preview_url) {
+            capturedViewport = capture;
             el.previewImage.src = `${capture.preview_url}?ts=${Date.now()}`;
             el.previewImage.style.display = "";
             el.previewPlaceholder.classList.add("hidden");
@@ -514,6 +539,10 @@ async function captureViewport() {
         showStatus(e.message, "error");
     } finally {
         isCapturingViewport = false;
+        if (!capturedViewport) {
+            el.previewImage.style.display = "none";
+            el.previewPlaceholder.classList.remove("hidden");
+        }
         updateGenerateInputMode();
     }
 }
@@ -1373,6 +1402,8 @@ function isCredentialFailureMessage(message) {
 function validateGenerateModelForSubmit(selectEl) {
     const model = selectedImageModel(selectEl);
     if (!model) return null;
+    if (isCapturingViewport && model.supports_image_to_image !== false)
+        return "Wait for the viewport capture to finish.";
     const availability = effectiveCredentialAvailability(model);
     if (availability === "missing_required_secret") {
         return imageModelCredentialGuidance(model);

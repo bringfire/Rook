@@ -178,6 +178,8 @@ namespace Rook.Handlers
         //   preview_viewport        (UI)      — transient source preview for
         //                                        Vision; does not create an
         //                                        artifact.
+        //   save_viewport_preview (off-UI)    — persist the displayed capture for
+        //                                        configured image jobs.
         //   list_views              (UI)      — view enumeration for the UI's
         //                                        viewport selector.
         //   open_image_picker       (UI)      — opens an OS file dialog; no
@@ -227,6 +229,8 @@ namespace Rook.Handlers
         private readonly IGenerationSecretStore? _generationSecrets;
         private readonly PromptEnhancer _enhancer;
         private readonly ViewportHandler _viewportHandler;
+        private sealed record ViewportPreview(string Id, Lazy<ApiResponse> Saved);
+        private volatile ViewportPreview? _viewportPreview;
         private readonly IImageProviderRegistry _imageProviderRegistry;
         private readonly ImageArtifactMaterializer _imageArtifactMaterializer;
         private readonly ImageSubmissionExecutor _imageSubmissionExecutor;
@@ -392,7 +396,7 @@ namespace Rook.Handlers
                         $"op '{op}' must be routed through the async dispatcher, not the sync dispatcher."),
                     "list_artifacts" or "get_artifact" or "approve_artifact"
                         or "delete_artifact" or "consume_approved"
-                        or "import_image"
+                        or "save_viewport_preview" or "import_image"
                         or "import_image_artifact"
                         or "publish_director_video"
                         or "set_api_key" or "get_settings_overview"
@@ -460,6 +464,7 @@ namespace Rook.Handlers
                     "approve_artifact" => ApproveArtifact(args),
                     "delete_artifact" => DeleteArtifact(args),
                     "consume_approved" => ConsumeApproved(args),
+                    "save_viewport_preview" => SaveViewportPreview(args),
                     "import_image" => ImportImage(args),
                     "import_image_artifact" => ImportImageArtifact(args),
                     "publish_director_video" => PublishDirectorVideo(args),
@@ -552,7 +557,7 @@ namespace Rook.Handlers
                         $"op '{op}' must be routed through the sync dispatcher, not the async dispatcher."),
                     "list_artifacts" or "get_artifact" or "approve_artifact"
                         or "delete_artifact" or "consume_approved"
-                        or "import_image"
+                        or "save_viewport_preview" or "import_image"
                         or "import_image_artifact"
                         or "publish_director_video"
                         or "set_api_key" or "get_settings_overview"
@@ -2060,7 +2065,11 @@ namespace Rook.Handlers
         {
             var captureResp = CaptureViewportToTemp(args);
             if (!captureResp.Success) return captureResp;
-            var data = (Dictionary<string, object?>)captureResp.Data!;
+            return StoreViewport((Dictionary<string, object?>)captureResp.Data!, DateTimeOffset.UtcNow, keepPreview: false);
+        }
+
+        private ApiResponse StoreViewport(Dictionary<string, object?> data, DateTimeOffset capturedAt, bool keepPreview)
+        {
             var filePath = (string)data["filePath"]!;
 
             byte[] pngBytes;
@@ -2096,8 +2105,7 @@ namespace Rook.Handlers
                 metadata["capture_backend"] = JsonValue.Create(cbStr);
             if (data.TryGetValue("raytracedSamples", out var rs) && rs is int rsInt)
                 metadata["raytraced_samples"] = JsonValue.Create(rsInt);
-            metadata["captured_at"] = JsonValue.Create(
-                DateTimeOffset.UtcNow.ToString("o"));
+            metadata["captured_at"] = JsonValue.Create(capturedAt.ToString("o"));
 
             var blob = new BlobInput("image", pngBytes, "png");
             var artifact = _artifactStore.Create(
@@ -2105,10 +2113,12 @@ namespace Rook.Handlers
                 blobs: new[] { blob },
                 metadata: metadata);
 
-            // Best-effort cleanup of the Tier 3 temp file. The artifact store
-            // has its own copy; the temp file is no longer needed.
-            try { File.Delete(filePath); }
-            catch { /* non-fatal — %TEMP%\rook\viewports accumulates otherwise */ }
+            // A displayed preview must remain available to the panel and path-based models.
+            if (!keepPreview)
+            {
+                try { File.Delete(filePath); }
+                catch { /* Best-effort cleanup of the Tier 3 temp file. */ }
+            }
 
             return Ok(ArtifactEnvelope(RefreshIfProvisionalImage(artifact)));
         }
@@ -2125,12 +2135,23 @@ namespace Rook.Handlers
         {
             var captureResp = CaptureViewportToTemp(args);
             if (!captureResp.Success) return captureResp;
-            var data = (Dictionary<string, object?>)captureResp.Data!;
+            return CreateViewportPreview((Dictionary<string, object?>)captureResp.Data!);
+        }
+
+        internal ApiResponse CreateViewportPreview(Dictionary<string, object?> data)
+        {
             var filePath = (string)data["filePath"]!;
             var fileName = Path.GetFileName(filePath);
+            var capturedAt = DateTimeOffset.UtcNow;
+            // Configured models need an artifact. Save only on demand, once per
+            // preview, using the original capture rather than a path from the UI.
+            var preview = new ViewportPreview(Guid.NewGuid().ToString("N"),
+                new Lazy<ApiResponse>(() => StoreViewport(data, capturedAt, keepPreview: true)));
+            _viewportPreview = preview;
 
             return Ok(new Dictionary<string, object?>
             {
+                ["preview_id"] = preview.Id,
                 ["file_path"] = filePath,
                 ["preview_url"] = $"/viewport-preview/{fileName}",
                 ["width"] = data.TryGetValue("width", out var w) ? w : null,
@@ -2139,8 +2160,16 @@ namespace Rook.Handlers
                 ["view_name"] = data.TryGetValue("viewName", out var vn) ? vn : null,
                 ["display_mode"] = data.TryGetValue("displayMode", out var dm) ? dm : null,
                 ["capture_backend"] = data.TryGetValue("captureBackend", out var cb) ? cb : null,
-                ["captured_at"] = DateTimeOffset.UtcNow.ToString("o"),
+                ["captured_at"] = capturedAt.ToString("o"),
             });
+        }
+
+        private ApiResponse SaveViewportPreview(Dictionary<string, JsonElement> args)
+        {
+            var preview = _viewportPreview;
+            if (preview == null || preview.Id != GetStringArg(args, "preview_id"))
+                return Fail("The viewport preview has changed. Capture the viewport again.");
+            return preview.Saved.Value;
         }
 
         private ApiResponse CaptureViewportToTemp(Dictionary<string, JsonElement> args)

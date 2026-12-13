@@ -168,6 +168,7 @@ p { margin: 8px 0; line-height: 1.4; }
                 ["capture_depth"] = VisionOpRoute.Ui,
                 ["capture_viewport"] = VisionOpRoute.Ui,
                 ["preview_viewport"] = VisionOpRoute.Ui,
+                ["save_viewport_preview"] = VisionOpRoute.OffUi,
                 ["list_views"] = VisionOpRoute.Ui,
 
                 // Presentation reconciler (spec 2026-06-10): substrate-
