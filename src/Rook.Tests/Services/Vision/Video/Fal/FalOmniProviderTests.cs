@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Text.Json.Nodes;
@@ -55,19 +58,60 @@ namespace Rook.Tests.Services.Vision.Video.Fal
             Assert.Equal(new[] { "POST " + Queue + Model + "/text-to-video", "GET " + Job + "/status", "GET " + Job }, sends);
         }
 
-        [Fact]
-        public void OversizedStartFrameExplainsTheFalLimitBeforeUpload()
+        private static byte[] LargeFrame()
         {
+            // A high-detail, incompressible PNG exercises the actual decoder without a large fixture.
+            using var bitmap = new Bitmap(2304, 1296, PixelFormat.Format24bppRgb);
+            var data = bitmap.LockBits(new Rectangle(0, 0, bitmap.Width, bitmap.Height),
+                ImageLockMode.WriteOnly, bitmap.PixelFormat);
+            try
+            {
+                var pixels = new byte[data.Stride * bitmap.Height];
+                new Random(42).NextBytes(pixels);
+                System.Runtime.InteropServices.Marshal.Copy(pixels, 0, data.Scan0, pixels.Length);
+            }
+            finally { bitmap.UnlockBits(data); }
+            using var stream = new MemoryStream();
+            bitmap.Save(stream, ImageFormat.Png);
+            return stream.ToArray();
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task LargeOmniFrameStaysOnFalAndUploadsOriginalBytes(bool googleConfigured)
+        {
+            var bytes = LargeFrame();
+            Assert.InRange(bytes.Length, 8_000_001, (int)VideoPreparationLimits.OriginalBytes);
             var input = MediaRef.ForArtifact(Guid.NewGuid(), "image");
             var request = Request(VideoMode.I2V, input);
-            using var snapshot = VideoPreparedMediaSnapshot.Capture(request, new Dictionary<MediaRef, ResolvedMedia>
-            {
-                [input] = new ResolvedMedia(new byte[10_914_608], "image/png"),
+            var media = new VideoRouteQuoteTests.Media();
+            media.Values[input] = new ResolvedMedia(bytes, "image/png");
+            var registry = new DefaultVideoProviderRegistry(new IVideoProviderRegistration[] {
+                new OmniProviderRegistration(new FakeVideoProvider()),
+                new FalOmniProviderRegistration(new FalVideoProvider(() => "test"))
             });
-            var error = FalOmniProviderRegistration.Validate(FalVeoCompatibility.DispatchIntent(request), snapshot);
-            Assert.Equal("start_frame", error?.Field);
-            Assert.Contains("10,914,608", error!.Message);
-            Assert.Contains("8,000,000", error.Message);
+            var coordinator = new VideoSubmissionCoordinator(registry, new FalVeoBindingCatalog(),
+                new VideoRouteQuoteTests.Secrets { Google = googleConfigured ? "test" : null });
+            var service = new VideoRouteQuoteService(coordinator, media, new FakeVideoJobClock());
+            var result = await service.QuoteAsync(FalVeoCompatibility.DispatchIntent(request), default);
+            Assert.Null(result.Error);
+            var selected = coordinator.SelectInitial(result.Quote!);
+            Assert.Equal("fal", selected.Model.ProviderName);
+
+            var http = new Http { Send = async message => {
+                if (message.RequestUri!.Host == "rest.fal.ai")
+                    return Http.Json(200, "{\"upload_url\":\"https://v3.fal.media/upload/frame\",\"file_url\":\"https://v3.fal.media/files/frame.png\"}");
+                Assert.Equal(HttpMethod.Put, message.Method);
+                var uploaded = await message.Content!.ReadAsByteArrayAsync();
+                Assert.True(bytes.SequenceEqual(uploaded));
+                return Http.Json(200, "{}");
+            } };
+            using var snapshot = VideoPreparedMediaSnapshot.Capture(request, media.Values);
+            var transport = new FalSourceFrameTransport(new FalApiClient(new HttpClient(http)));
+            var upload = await transport.ResolveAndUploadVeoAsync(selected.Binding!, request, snapshot, "test", default);
+            Assert.Null(upload.Error);
+            Assert.Equal("https://v3.fal.media/files/frame.png", upload.Urls!.Start);
         }
 
         [Theory]

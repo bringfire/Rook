@@ -45,14 +45,14 @@ test('Omni shows the actual first provider and explains the unavailable fal rout
     candidate_routes:[
       {provider:'gemini',model:'gemini-omni-1.2-flash',eligible:true,total:1.6},
       {provider:'fal',model:'google/gemini-omni-flash/v1.2',eligible:false,total:1.85,
-       incompatible_field:'start_frame',incompatible_reason:'The start frame is 10,914,608 bytes. Choose an image up to 8,000,000 bytes for fal.ai.'}
+       incompatible_field:'start_frame',incompatible_reason:'The image format does not match its content.'}
     ]}})});
   await h.run('Video.runEstimate()');
   assert.match(h.get('video-cost-detail').textContent,/Google AI Studio/);
   h.run('Video.openCostModalIfHaveEstimate()');
   assert.match(h.get('video-cost-modal-model').textContent,/Google AI Studio/);
   const rows=h.get('video-cost-breakdown-body').innerHTML;
-  assert.match(rows,/fal\.ai.*10,914,608.*8,000,000/);
+  assert.match(rows,/fal\.ai.*image format does not match its content/);
   assert.doesNotMatch(rows,/\$1\.85/);
   const notice=h.run('videoExecutionNotice({effective_provider:"gemini",video_route:{fallback_reason:"fal_unavailable"}})');
   assert.match(notice,/Google AI Studio.*fal\.ai unavailable/);

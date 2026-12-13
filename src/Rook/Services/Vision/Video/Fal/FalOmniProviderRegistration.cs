@@ -68,9 +68,8 @@ namespace Rook.Services.Vision.Video.Fal
             foreach (var slot in media.Slots)
             {
                 if (slot.Role == "source_video") continue;
-                if (slot.ByteLength > VideoPreparationLimits.UploadBytes)
-                    return FalVeoBindingCatalog.Error(FormattableString.Invariant(
-                        $"The {slot.Role.Replace('_', ' ')} is {slot.ByteLength:N0} bytes. Choose an image up to {VideoPreparationLimits.UploadBytes:N0} bytes for fal.ai."), slot.Role);
+                // Omni uploads the original via CDN. The snapshot already enforces
+                // the original image and bundle limits. Veo's framing budget does not apply.
                 var image = VideoStillImageInspector.Inspect(slot.Buffer, slot.Role);
                 if (image.Error != null) return image.Error;
                 if (image.Info?.MimeType != slot.MimeType)
