@@ -949,6 +949,31 @@ public sealed class ReconstructionJobManagerTests : IDisposable
     }
 
     [Fact]
+    public async Task Reconcile_skips_live_reconstruction_until_owner_exits()
+    {
+        var owner = CreateFixture();
+        owner.Provider.BlockStatusUntilCancelled = true;
+        var source = owner.Store.Create("generated_image",
+            new[] { new BlobInput("image", new byte[] { 1, 2, 3 }, "png") });
+        var submitted = await owner.Manager.SubmitAsync(Request(source.Id), CancellationToken.None);
+        var id = submitted.Job!.JobId;
+        await WaitUntil(() => owner.Provider.StatusCallStarted, 5000);
+
+        var other = CreateFixture(sharedLedger: owner.Ledger.FilePath);
+        other.Provider.FixedStatusComplete = true;
+        other.Manager.ReconcileInterruptedJobs();
+        var status = await other.Manager.StatusAsync(id, CancellationToken.None);
+        Assert.Equal(ReconstructionJobState.Running, status.Job!.State);
+        Assert.Equal(0, other.Provider.ResultCallCount);
+        Assert.NotNull((await other.Manager.CancelAsync(id, CancellationToken.None)).Failure);
+        Assert.Empty(other.Provider.CancelCalls);
+
+        owner.Manager.Dispose();
+        other.Manager.ReconcileInterruptedJobs();
+        Assert.Equal(ReconstructionJobState.Interrupted, other.Manager.Status(id).Job!.State);
+    }
+
+    [Fact]
     public void ReconcileInterruptedJobs_NonTerminalBecomeInterrupted_PreserveProviderFields_TerminalUntouched()
     {
         var fixture = CreateFixture();
@@ -1483,11 +1508,11 @@ public sealed class ReconstructionJobManagerTests : IDisposable
     }
     """)!;
 
-    private Fixture CreateFixture(TimeSpan? pollInterval = null)
+    private Fixture CreateFixture(TimeSpan? pollInterval = null, string? sharedLedger = null)
     {
         var root = NewTempRoot();
         var store = new ArtifactStore(Path.Combine(root, "artifacts"));
-        var ledger = new JsonlReconstructionJobLedger(Path.Combine(root, "ledger.jsonl"));
+        var ledger = new JsonlReconstructionJobLedger(sharedLedger ?? Path.Combine(root, "ledger.jsonl"));
         var provider = new FakeReconstructionProvider();
         var downloader = new FakeDownloader();
         var publisher = new FakeSourceImagePublisher();

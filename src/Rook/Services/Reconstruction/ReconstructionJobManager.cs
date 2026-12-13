@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Rook.Artifacts;
 using Rook.Services.Reconstruction.Fal;
+using Rook.Services.Vision;
 using Rook.Services.Vision.Fal;
 using Rook.Services.Vision.Generation;
 
@@ -54,6 +55,7 @@ public sealed class ReconstructionJobManager : IDisposable
     private readonly ArtifactStore _store;
     private readonly ReconstructionModelCatalog _catalog;
     private readonly JsonlReconstructionJobLedger _ledger;
+    private string LocksDir => _ledger.FilePath + ".locks";
     private readonly IReconstructionProvider _provider;
     private readonly ReconstructionPackageMaterializer _materializer;
     private readonly ReconstructionPreprocessMaterializer _preprocessMaterializer;
@@ -231,6 +233,28 @@ public sealed class ReconstructionJobManager : IDisposable
             request.SourceRole,
             DeriveTextureExpected(request.Options, model),
             task);
+        var lease = JobProcessLease.TryAcquire(LocksDir, jobId);
+        if (lease == null)
+            return SubmitFail("dependency_unavailable", "Could not acquire the reconstruction job lock.", null);
+        try
+        {
+            return await SubmitValidatedAsync(request, validatedViews, queued, lease, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            // A successful submission transfers the lease to the background loop.
+            if (!_runningJobs.ContainsKey(jobId)) lease.Dispose();
+        }
+    }
+
+    private async Task<ReconstructionSubmitResult> SubmitValidatedAsync(
+        ReconstructionSubmitRequest request,
+        IReadOnlyList<(ResolvedView View, string AbsolutePath)> validatedViews,
+        ReconstructionJobLedgerRecord queued,
+        JobProcessLease lease,
+        CancellationToken ct)
+    {
+        var jobId = queued.JobId;
         _ledger.Append(queued);
 
         var submitting = WithState(
@@ -324,7 +348,7 @@ public sealed class ReconstructionJobManager : IDisposable
                 // Stash full multi-view provenance for the materialize step (queued only — failed
                 // submits never start a loop, so this avoids a stale entry). Read in PollActiveJobAsync.
                 _jobSourceArtifactIds[jobId] = sourceArtifactIds.ToArray();
-                StartBackgroundLoop(polling);
+                StartBackgroundLoop(polling, lease);
                 return new ReconstructionSubmitResult(true, queued, null);
 
             case FailedSubmitOutcome failedOutcome:
@@ -447,6 +471,9 @@ public sealed class ReconstructionJobManager : IDisposable
 
             if (IsTerminal(current.State))
                 return new ReconstructionCancelResult(current.State, null);
+            if (OwnedByAnotherSession(jobId))
+                return new ReconstructionCancelResult(current.State, Failure("dependency_unavailable",
+                    "Cancel this reconstruction in the Rhino session that is running it.", "job_id"));
 
             job = current;
             _ledger.Append(current with
@@ -541,7 +568,13 @@ public sealed class ReconstructionJobManager : IDisposable
             ? ReconstructionArtifactKinds.PreprocessedImage
             : ReconstructionArtifactKinds.Package;
 
-    public async Task PollActiveJobAsync(Guid jobId, CancellationToken ct)
+    private bool OwnedByAnotherSession(Guid jobId) =>
+        !_runningJobs.ContainsKey(jobId) && JobProcessLease.IsLeaseHeld(LocksDir, jobId);
+
+    public Task PollActiveJobAsync(Guid jobId, CancellationToken ct) =>
+        OwnedByAnotherSession(jobId) ? Task.CompletedTask : PollOwnedJobAsync(jobId, ct);
+
+    private async Task PollOwnedJobAsync(Guid jobId, CancellationToken ct)
     {
         var gate = _pollLocks.GetOrAdd(jobId, _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(ct).ConfigureAwait(false);
@@ -1003,9 +1036,13 @@ public sealed class ReconstructionJobManager : IDisposable
     /// </summary>
     public void ReconcileInterruptedJobs()
     {
-        foreach (var record in _ledger.List(int.MaxValue).Jobs)
+        foreach (var snapshot in _ledger.List(int.MaxValue).Jobs)
         {
-            if (IsTerminal(record.State)) continue;
+            if (IsTerminal(snapshot.State)) continue;
+            using var lease = JobProcessLease.TryAcquire(LocksDir, snapshot.JobId);
+            if (lease == null) continue;
+            var record = FindJob(snapshot.JobId);
+            if (record == null || IsTerminal(record.State)) continue;
 
             var beforeSubmission = record.State == ReconstructionJobState.Queued
                 && record.Stage == ReconstructionJobStage.Queued && record.ProviderJobId == null;
@@ -1026,9 +1063,9 @@ public sealed class ReconstructionJobManager : IDisposable
     }
 
     // Kicks a per-job background poll loop, linked to the shutdown token and tracked for drain on
-    // Dispose. The loop reuses PollActiveJobAsync, so it shares the per-job single-flight gate with
+    // Dispose. The loop reuses PollOwnedJobAsync, so it shares the per-job single-flight gate with
     // any on-demand StatusAsync caller — exactly one terminal transition + materialization per job.
-    private void StartBackgroundLoop(ReconstructionJobLedgerRecord record)
+    private void StartBackgroundLoop(ReconstructionJobLedgerRecord record, JobProcessLease lease)
     {
         if (_disposed || _shutdownCts.IsCancellationRequested)
             return;
@@ -1038,9 +1075,10 @@ public sealed class ReconstructionJobManager : IDisposable
         // Assign Loop BEFORE publishing into _runningJobs. Otherwise Dispose could observe a
         // half-initialized entry (Loop == Task.CompletedTask), conclude everything is drained, dispose
         // _shutdownCts/_concurrency, and then the real loop starts and touches disposed primitives.
-        // Task.Run queues to the thread pool, so the loop cannot start — let alone finish and
-        // self-remove — before the publish line below executes on this thread.
-        running.Loop = Task.Run(() => RunJobAsync(record.JobId, running), CancellationToken.None);
+        running.Loop = Task.Run(async () =>
+        {
+            using (lease) await RunJobAsync(record.JobId, running).ConfigureAwait(false);
+        }, CancellationToken.None);
         _runningJobs[record.JobId] = running;
     }
 
@@ -1056,7 +1094,7 @@ public sealed class ReconstructionJobManager : IDisposable
             while (true)
             {
                 ct.ThrowIfCancellationRequested();
-                await PollActiveJobAsync(jobId, ct).ConfigureAwait(false);
+                await PollOwnedJobAsync(jobId, ct).ConfigureAwait(false);
 
                 var job = FindJob(jobId);
                 if (job is null || IsTerminal(job.State))

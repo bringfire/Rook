@@ -144,6 +144,7 @@ public sealed class JsonlReconstructionJobLedger
             if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
                 Directory.CreateDirectory(dir);
 
+            using var crossProcessLock = JobLedgerWriter.AcquireCrossProcessLock(_filePath, default);
             JobLedgerWriter.Append(_filePath, line, FileShare.Read, flushToDisk: false);
         }
     }
@@ -162,6 +163,7 @@ public sealed class JsonlReconstructionJobLedger
         string[] lines;
         lock (_lock)
         {
+            using var crossProcessLock = JobLedgerWriter.AcquireCrossProcessLock(_filePath, default);
             lines = File.ReadAllLines(_filePath, Encoding.UTF8);
         }
 
