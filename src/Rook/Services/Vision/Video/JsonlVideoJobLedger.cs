@@ -28,9 +28,7 @@ namespace Rook.Services.Vision.Video
     ///     MissingRequiredField, MalformedJson; valid prior records are
     ///     still returned.
     ///
-    /// Thread safety: single-writer (the manager); the lock here
-    /// serializes appends and protects against partial writes during
-    /// concurrent reads on the same instance.
+    /// Serialize reads and writes both within a manager and across Rhino sessions.
     /// </summary>
     public sealed class JsonlVideoJobLedger : ICancellationAwareVideoJobLedger
     {
@@ -81,6 +79,7 @@ namespace Rook.Services.Vision.Video
                     Directory.CreateDirectory(dir);
 
                 ct.ThrowIfCancellationRequested();
+                using var crossProcessLock = JobLedgerWriter.AcquireCrossProcessLock(_filePath, ct);
                 JobLedgerWriter.Append(_filePath, line, FileShare.Read, flushToDisk: true);
             }
             finally { _lock.Release(); }
@@ -101,6 +100,7 @@ namespace Rook.Services.Vision.Video
             try
             {
                 ct.ThrowIfCancellationRequested();
+                using var crossProcessLock = JobLedgerWriter.AcquireCrossProcessLock(_filePath, ct);
                 lines = File.ReadAllLines(_filePath, Encoding.UTF8);
             }
             finally { _lock.Release(); }

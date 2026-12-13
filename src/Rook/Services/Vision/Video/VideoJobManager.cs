@@ -67,6 +67,27 @@ namespace Rook.Services.Vision.Video
         private readonly SemaphoreSlim _concurrency;
         private readonly CancellationTokenSource _shutdownCts = new();
         private readonly ConcurrentDictionary<Guid, RunningJob> _runningJobs = new();
+        private readonly ConcurrentDictionary<Guid, byte> _observedJobs = new();
+        private string? LocksDir => (_ledger as JsonlVideoJobLedger)?.FilePath is string path
+            ? path + ".locks" : null;
+
+        private JobProcessLease? AppendInitialSnapshot(VideoJobRecord record)
+        {
+            JobProcessLease? lease = null;
+            if (LocksDir is { } dir)
+                lease = JobProcessLease.TryAcquire(dir, record.JobId)
+                    ?? throw new IOException("Could not acquire the video job lock.");
+            try
+            {
+                AppendCommittedSnapshot(record);
+                return lease;
+            }
+            catch
+            {
+                lease?.Dispose();
+                throw;
+            }
+        }
 
         public VideoJobManager(
             IVideoProviderRegistry registry,
@@ -188,14 +209,15 @@ namespace Rook.Services.Vision.Video
                 jobId, request, model, estimate.Estimate!,
                 VideoJobState.Queued, now);
 
-            try { AppendCommittedSnapshot(initial); }
+            JobProcessLease? lease;
+            try { lease = AppendInitialSnapshot(initial); }
             catch { mediaResult.Dispose(); throw; }
 
             // Kick off background task. Caller returns immediately with
             // Queued state; the task drives the state machine.
             var jobCts = CancellationTokenSource.CreateLinkedTokenSource(_shutdownCts.Token);
             if (model.Provider is ILocalMonitoringProvider) jobCts.CancelAfter(TimeSpan.FromMinutes(15));
-            var running = new RunningJob(initial, jobCts, model) { MediaOwner = mediaResult };
+            var running = new RunningJob(initial, jobCts, model) { MediaOwner = mediaResult, Lease = lease };
             _runningJobs[jobId] = running;
 
             // Always enter the worker's finally, even if cancellation preceded scheduling.
@@ -243,11 +265,12 @@ namespace Rook.Services.Vision.Video
                 if (quotes.Validate(quoted.Quote!, normalized, media, confirmation) is { } confirmationError) return Task.FromResult(JobSubmitResult.Fail(confirmationError));
                 var snapshot = FalExecutionSnapshot.Create(normalized, media, quoted.Quote!.Pricing);
                 var initial = VideoJobRecordFactory.FromConfigured(_idGenerator.NewJobId(), request, model, snapshot, _clock.UtcNow());
-                try { AppendCommittedSnapshot(initial); }
+                JobProcessLease? lease;
+                try { lease = AppendInitialSnapshot(initial); }
                 catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) { return Task.FromResult(JobSubmitResult.Fail(PersistenceError())); }
                 var budget = new VideoExecutionBudget(_clock.UtcNow().AddMinutes(20), _clock, _routeTimer);
                 var cts = CancellationTokenSource.CreateLinkedTokenSource(_shutdownCts.Token, budget.Token);
-                var running = new RunningJob(initial, cts, model) { ConfiguredMedia = media, ConfiguredBudget = budget, ConfiguredQuote = quoted.Quote, ConfiguredConfirmation = confirmation };
+                var running = new RunningJob(initial, cts, model) { Lease = lease, ConfiguredMedia = media, ConfiguredBudget = budget, ConfiguredQuote = quoted.Quote, ConfiguredConfirmation = confirmation };
                 _runningJobs[initial.JobId] = running; transferred = true;
                 _ = Task.Run(() => RunJobAsync(initial.JobId, request, new Dictionary<MediaRef, ResolvedMedia>(), running));
                 return Task.FromResult(JobSubmitResult.Ok(initial.JobId, VideoJobState.Queued));
@@ -444,6 +467,10 @@ namespace Rook.Services.Vision.Video
         {
             // Preserve the running-job probe before ledger reads, including on the legacy path.
             _runningJobs.TryGetValue(jobId, out var configuredRunning);
+            if (configuredRunning == null && !_routedJobs.ContainsKey(jobId)
+                && LocksDir is { } dir && JobProcessLease.IsLeaseHeld(dir, jobId))
+                return JobCancelResult.Fail(new VideoJobError(VideoErrorCode.DependencyUnavailable,
+                    "Cancel this video in the Rhino session that is running it.", false));
             if (configuredRunning?.LatestRecord.ConfiguredFalExecution != null
                 || configuredRunning == null && FindLedgerRecord(jobId)?.ConfiguredFalExecution != null)
                 return await CancelConfiguredAsync(jobId, ct).ConfigureAwait(false);
@@ -971,16 +998,29 @@ namespace Rook.Services.Vision.Video
             _routeReadErrors = read.Errors;
             var now = _clock.UtcNow();
 
-            foreach (var record in read.Records)
+            foreach (var snapshot in read.Records)
             {
+                _routeRecordCache[snapshot.JobId] = snapshot;
+                if (IsTerminal(snapshot.State)) continue;
+                // Another Rhino may be polling or publishing this exact job.
+                var dir = LocksDir;
+                using var lease = dir == null ? null : JobProcessLease.TryAcquire(dir, snapshot.JobId);
+                if (dir != null && lease == null)
+                {
+                    if (!_routedJobs.ContainsKey(snapshot.JobId) && !_runningJobs.ContainsKey(snapshot.JobId))
+                        _observedJobs.TryAdd(snapshot.JobId, 0);
+                    continue;
+                }
+                // The owner could have completed between the first read and acquisition.
+                var record = lease == null ? snapshot : FindLedgerRecord(snapshot.JobId);
+                if (record == null) continue;
                 _routeRecordCache[record.JobId] = record;
+                if (IsTerminal(record.State)) continue;
                 if (record.Extensions?.ContainsKey("video_execution") == true)
                 {
                     ReconcileRoutedRecord(record);
                     continue;
                 }
-                if (IsTerminal(record.State)) continue;
-
                 // Mid-flight at last shutdown. Per v3.1 D4: append
                 // Interrupted; don't auto-resume. provider_job_id stays
                 // in the record so explicit cancel can still clean up.
@@ -1267,6 +1307,7 @@ namespace Rook.Services.Vision.Video
                 running.MediaOwner?.Dispose();
                 _runningJobs.TryRemove(jobId, out _);
                 running.Cts.Dispose();
+                running.Lease?.Dispose();
                 AfterRunForTests?.Invoke(jobId);
             }
         }
@@ -1780,6 +1821,7 @@ namespace Rook.Services.Vision.Video
             public readonly CancellationTokenSource Cts;
             public readonly ResolvedVideoModel Model;
             public IDisposable? MediaOwner;
+            public JobProcessLease? Lease;
             public FalMediaSnapshot? ConfiguredMedia;
             public FalQuote? ConfiguredQuote;
             public FalSubmitConfirmation? ConfiguredConfirmation;

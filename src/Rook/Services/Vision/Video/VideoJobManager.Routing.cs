@@ -59,6 +59,7 @@ namespace Rook.Services.Vision.Video
             internal VideoRouteCandidate Candidate;
             internal volatile ProviderJobHandle? KnownHandle;
             internal VideoPreparedBundleLease? Bundle;
+            internal JobProcessLease? Lease;
             internal volatile VideoStopPersistence StopPersistence;
             internal volatile bool PersistenceFailed;
             internal int CleanupRunning;
@@ -98,9 +99,10 @@ namespace Rook.Services.Vision.Video
                 if (bundle.SourcePreparation != null) data["source_preparation"] = bundle.SourcePreparation;
                 record = VideoExecutionSnapshot.Write(record, new VideoExecutionSnapshot(1, data));
                 ct.ThrowIfCancellationRequested();
-                try { _ledger.Append(record); _routeRecordCache[record.JobId] = record; }
+                JobProcessLease? lease;
+                try { lease = AppendInitialSnapshot(record); }
                 catch { return JobSubmitResult.Fail(PersistenceError()) with { Execution = new VideoExecutionProjection(new JsonObject { ["execution_stopped"] = true, ["stop_persistence"] = "failed", ["durability_unknown"] = true, ["job_id"] = record.JobId.ToString("D") }) }; }
-                var job = new RoutedJob(record, intent, quote, confirmation, new VideoExecutionBudget(now.AddMinutes(20), _clock, _routeTimer), candidate) { Bundle = bundle };
+                var job = new RoutedJob(record, intent, quote, confirmation, new VideoExecutionBudget(now.AddMinutes(20), _clock, _routeTimer), candidate) { Bundle = bundle, Lease = lease };
                 _routedJobs[record.JobId] = job; transferred = true;
                 job.Budget.Token.Register(() => {
                     if (job.Budget.FirstStopReason is null) return;
@@ -266,6 +268,7 @@ namespace Rook.Services.Vision.Video
                 job.Finished.TrySetResult(true);
                 job.Budget.Dispose();
                 if (acquired) try { _concurrency.Release(); } catch (ObjectDisposedException) { }
+                job.Lease?.Dispose();
                 AfterRunForTests?.Invoke(job.Durable.JobId);
             }
         }
@@ -447,9 +450,24 @@ namespace Rook.Services.Vision.Video
                 throw;
             }
         }
+        // The local worker updates its cache on every transition. Jobs owned
+        // by a different session need a fresh ledger read until they settle.
+        private void RefreshObservedJobs(Guid? requestedId = null)
+        {
+            if (_observedJobs.IsEmpty || (requestedId.HasValue && !_observedJobs.ContainsKey(requestedId.Value))) return;
+            var read = _ledger.ReadAll();
+            foreach (var latest in read.Records)
+            {
+                if (!_observedJobs.ContainsKey(latest.JobId)) continue;
+                _routeRecordCache.AddOrUpdate(latest.JobId, latest,
+                    (_, current) => IsTerminal(current.State) ? current : latest);
+                if (IsTerminal(latest.State)) _observedJobs.TryRemove(latest.JobId, out _);
+            }
+        }
         private bool TryGetRoutedRecord(Guid id, out VideoJobRecord? record)
         {
             if (_routedJobs.TryGetValue(id, out var job)) { record = job.Durable; return true; }
+            RefreshObservedJobs(id);
             if (_routeRecordCache.TryGetValue(id, out record) && record.Extensions?.ContainsKey("video_execution") == true) return true;
             record = null; return false;
         }
@@ -499,7 +517,12 @@ namespace Rook.Services.Vision.Video
             if (artifact == null || !IsArtifactVisible(artifact)) return JobFetchResult.Failed(VideoJobState.Error, VideoProviderOutcomeAdapters.ToVideoJobError(RoutingError("Completed video artifact is unavailable."))) with { Execution = projection };
             return JobFetchResult.Complete(id, artifact.Files.Select(f => new JobResultFile(f.Role, f.Path)).ToArray()) with { Execution = projection };
         }
-        private VideoJobLedgerReadResult ReadConsumerLedger() => _routeCoordinator is null ? _ledger.ReadAll() : new VideoJobLedgerReadResult(_routeRecordCache.Values.ToArray(), _routeReadErrors);
+        private VideoJobLedgerReadResult ReadConsumerLedger()
+        {
+            if (_routeCoordinator is null) return _ledger.ReadAll();
+            RefreshObservedJobs();
+            return new VideoJobLedgerReadResult(_routeRecordCache.Values.ToArray(), _routeReadErrors);
+        }
         private void AppendCommittedSnapshot(VideoJobRecord record) { _ledger.Append(record); _routeRecordCache[record.JobId] = record; }
         private void ReconcileRoutedRecord(VideoJobRecord record)
         {

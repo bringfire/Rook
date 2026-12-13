@@ -1,10 +1,32 @@
+using System;
 using System.IO;
 using System.Text;
+using System.Threading;
 
 namespace Rook.Services;
 
 internal static class JobLedgerWriter
 {
+    internal static FileStream AcquireCrossProcessLock(string ledgerPath, CancellationToken ct)
+    {
+        var lockPath = ledgerPath + ".lock";
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        var delayMs = 2;
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException) when (DateTime.UtcNow < deadline)
+            {
+                Thread.Sleep(delayMs);
+                delayMs = Math.Min(50, delayMs * 2);
+            }
+        }
+    }
+
     // Call under the ledger's existing write lock. A crash can leave the last
     // record without a newline. Keep its bytes intact and isolate the next one.
     internal static void Append(string path, string line, FileShare share, bool flushToDisk)

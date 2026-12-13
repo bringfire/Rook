@@ -54,7 +54,7 @@ namespace Rook.Services.Vision.Image.Jobs
                 if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
                     Directory.CreateDirectory(dir);
 
-                using var crossProcessLock = AcquireCrossProcessLock(_filePath, ct);
+                using var crossProcessLock = JobLedgerWriter.AcquireCrossProcessLock(_filePath, ct);
                 ct.ThrowIfCancellationRequested();
                 JobLedgerWriter.Append(_filePath, line, FileShare.ReadWrite, flushToDisk: true);
             }
@@ -76,7 +76,7 @@ namespace Rook.Services.Vision.Image.Jobs
             try
             {
                 ct.ThrowIfCancellationRequested();
-                using var crossProcessLock = AcquireCrossProcessLock(_filePath, ct);
+                using var crossProcessLock = JobLedgerWriter.AcquireCrossProcessLock(_filePath, ct);
                 if (!File.Exists(_filePath))
                     return new ImageJobLedgerReadResult(
                         Array.Empty<ImageJobLedgerRecord>(),
@@ -109,26 +109,6 @@ namespace Rook.Services.Vision.Image.Jobs
             }
 
             return new ImageJobLedgerReadResult(byJobId.Values.ToArray(), errors);
-        }
-
-        private static FileStream AcquireCrossProcessLock(string ledgerPath, CancellationToken ct)
-        {
-            var lockPath = ledgerPath + ".lock";
-            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
-            var delayMs = 2;
-            while (true)
-            {
-                ct.ThrowIfCancellationRequested();
-                try
-                {
-                    return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-                }
-                catch (IOException) when (DateTime.UtcNow < deadline)
-                {
-                    Thread.Sleep(delayMs);
-                    delayMs = Math.Min(50, delayMs * 2);
-                }
-            }
         }
 
         private static ImageJobLedgerRecord SanitizeRecord(ImageJobLedgerRecord record)
