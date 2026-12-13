@@ -82,6 +82,10 @@ def test_read_timeout_is_request_timeout(monkeypatch):
     ("/bim/run-transaction", "rookbim_transaction_receipt"),
     ("/import", "Rhino"),
     ("/transform", "Rhino"),
+    ("/array/linear", "Rhino"),
+    ("/surface/loft", "Rhino"),
+    ("/block/insert", "Rhino"),
+    ("/block/transform-instance-batch", "Rhino"),
     ("/vision/video/jobs", "rhino_video_jobs"),
 ])
 @pytest.mark.parametrize("error", [httpx.ReadTimeout, httpx.ReadError])
@@ -97,6 +101,8 @@ def test_lost_write_response_requires_verification(monkeypatch, endpoint, check,
     ("/gh/bake", "POST", httpx.ConnectError),
     ("/gh/bake", "POST", httpx.PoolTimeout),
     ("/bim/transaction-receipt", "POST", httpx.ReadTimeout),
+    ("/block/find-instances", "POST", httpx.ReadTimeout),
+    ("/measure/area", "POST", httpx.ReadTimeout),
     ("/vision/video/jobs", "GET", httpx.ReadTimeout),
 ])
 def test_pre_send_failure_and_read_queries_remain_retryable(monkeypatch, endpoint, method, error):

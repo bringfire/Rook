@@ -707,6 +707,7 @@ async def dispatch_gh2_bake(
                     return unresolved(failure)
                 if (res.get("success") or transport_exception is not None or not data
                         or data.get("outcome") == "indeterminate" or data.get("changed") is True
+                        or data.get("error") == "ui_dispatch_in_progress"
                         or data.get("code") == "rook_native_request_timeout"):
                     return unresolved({**data, "receiptError": failure})
 

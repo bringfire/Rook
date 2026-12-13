@@ -116,7 +116,7 @@ def _make_receipt(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("lookup", ["committed", "unavailable", "other_execution"])
+@pytest.mark.parametrize("lookup", ["committed", "unavailable", "other_execution", "in_progress"])
 async def test_lost_bake_response_preserves_execution_id_and_checks_commit(monkeypatch, tmp_path, lookup):
     from rook.gh2_graphroots.service import dispatch_gh2_bake
 
@@ -128,8 +128,15 @@ async def test_lost_bake_response_preserves_execution_id_and_checks_commit(monke
     async def host(endpoint, method, payload, **kwargs):
         calls.append((endpoint, payload["execution_id"]))
         if endpoint == "/gh2/bake":
+            if lookup == "in_progress":
+                return {"success": False, "data": {
+                    "error": "ui_dispatch_in_progress", "changed": None, "operationId": "op-1",
+                    "nextAction": "Poll gh2_status before retrying.",
+                }}
             return {"success": False, "data": {"code": "rook_native_request_timeout"}}
         assert payload["action"] == "fetch_execution_receipt"
+        if lookup == "in_progress":
+            return {"success": False, "data": {"error": "receipt_not_found"}}
         if lookup == "unavailable":
             return {"success": False, "data": "response could not be decoded"}
         summary = {
@@ -154,6 +161,8 @@ async def test_lost_bake_response_preserves_execution_id_and_checks_commit(monke
         assert not result["success"] and data["retryable"] is False
         assert data["outcome"] == "indeterminate"
         assert execution_id in data["recoveryHint"]
+        if lookup == "in_progress":
+            assert data["operationId"] == "op-1" and "gh2_status" in data["nextAction"]
 
 
 @pytest.mark.asyncio

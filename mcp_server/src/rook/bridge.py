@@ -1056,6 +1056,20 @@ def _resolve_target_liveness(target: dict[str, Any]) -> dict[str, Any]:
 _WRITE_RECOVERY = {
     **dict.fromkeys((
         "/create", "/copy", "/transform", "/delete", "/undo", "/redo", "/execute", "/command",
+        "/array/linear", "/array/rectangular", "/array/polar",
+        "/surface/loft", "/surface/sweep1", "/surface/sweep2", "/surface/revolve",
+        "/surface/pipe", "/surface/edge", "/surface/patch", "/surface/network",
+        "/curve/blend", "/curve/project", "/curve/pull", "/curve/offset", "/curve/offset-on-surface",
+        "/offset/brep", "/split/face", "/split/disjoint-breps",
+        "/block/create", "/block/insert", "/block/explode", "/block/duplicate", "/block/add-objects",
+        "/block/transform-object", "/block/transform-object-batch", "/block/transform-instance",
+        "/block/transform-instance-batch", "/block/array-instances", "/block/distribute-along-curve",
+        "/annotation/text", "/annotation/dot", "/annotation/leader", "/annotation/dim-linear",
+        "/annotation/dim-aligned", "/annotation/dim-radius", "/annotation/dim-diameter", "/annotation/dim-angle",
+        "/mesh/from-brep", "/mesh/box", "/mesh/sphere", "/mesh/cylinder", "/mesh/cone",
+        "/mesh/boolean", "/mesh/reduce", "/mesh/quad-remesh", "/mesh/smooth",
+        "/subd/box", "/subd/sphere", "/subd/cylinder", "/subd/from-mesh", "/subd/from-surface",
+        "/subd/subdivide", "/subd/to-brep", "/subd/to-mesh",
         "/import", "/gh/bake", "/reconstruction/2d-to-3d/import",
     ), "Check the original Rhino document and affected objects before repeating the operation."),
     **dict.fromkeys((
