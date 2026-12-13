@@ -55,6 +55,21 @@ namespace Rook.Tests.Services.Vision.Video.Fal
             Assert.Equal(new[] { "POST " + Queue + Model + "/text-to-video", "GET " + Job + "/status", "GET " + Job }, sends);
         }
 
+        [Fact]
+        public void OversizedStartFrameExplainsTheFalLimitBeforeUpload()
+        {
+            var input = MediaRef.ForArtifact(Guid.NewGuid(), "image");
+            var request = Request(VideoMode.I2V, input);
+            using var snapshot = VideoPreparedMediaSnapshot.Capture(request, new Dictionary<MediaRef, ResolvedMedia>
+            {
+                [input] = new ResolvedMedia(new byte[10_914_608], "image/png"),
+            });
+            var error = FalOmniProviderRegistration.Validate(FalVeoCompatibility.DispatchIntent(request), snapshot);
+            Assert.Equal("start_frame", error?.Field);
+            Assert.Contains("10,914,608", error!.Message);
+            Assert.Contains("8,000,000", error.Message);
+        }
+
         [Theory]
         [InlineData(VideoMode.I2V, "image-to-video")]
         [InlineData(VideoMode.Interp, "image-to-video")]

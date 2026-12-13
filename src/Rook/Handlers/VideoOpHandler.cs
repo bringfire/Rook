@@ -394,13 +394,19 @@ namespace Rook.Handlers
                 if (quoted.Error != null) return FailWithError(quoted.Error);
                 var quote = quoted.Quote!;
                 var quotedEstimate = quote.PrimaryEstimate;
+                // Explain local compatibility checks on the response copy only.
+                // The canonical quote and its confirmation fingerprint stay unchanged.
+                var routes = quote.CanonicalSnapshot["candidates"]!.AsArray();
+                for (int i = 0; i < routes.Count; i++)
+                    if (quote.Candidates[i].EligibilityError is { } error)
+                        routes[i]!["incompatible_reason"] = error.Message;
                 return Ok(new Dictionary<string, object?> {
                     ["dollars_usd"] = quotedEstimate.DollarsUsd, ["model"] = quotedEstimate.Model,
                     ["resolution"] = quotedEstimate.Resolution, ["duration_seconds"] = quotedEstimate.DurationSeconds,
                     ["number_of_videos"] = quotedEstimate.NumberOfVideos, ["pricing"] = PricingToObj(quotedEstimate.Pricing),
                     ["estimate_fingerprint"] = quote.EstimateFingerprint,
                     ["maximum_estimated_cost_usd"] = quote.MaximumEstimatedCostUsd,
-                    ["candidate_routes"] = quote.CanonicalSnapshot["candidates"],
+                    ["candidate_routes"] = routes,
                     ["primary_provider"] = quote.Candidates.First(c => c.Model.ModelId == quotedEstimate.Model).Model.ProviderName,
                     ["source_preparation"] = quote.SourcePreparation,
                 });

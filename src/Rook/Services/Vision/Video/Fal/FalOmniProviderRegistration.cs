@@ -69,7 +69,8 @@ namespace Rook.Services.Vision.Video.Fal
             {
                 if (slot.Role == "source_video") continue;
                 if (slot.ByteLength > VideoPreparationLimits.UploadBytes)
-                    return FalVeoBindingCatalog.Error("The fal image upload limit is 8,000,000 bytes.", slot.Role);
+                    return FalVeoBindingCatalog.Error(FormattableString.Invariant(
+                        $"The {slot.Role.Replace('_', ' ')} is {slot.ByteLength:N0} bytes. Choose an image up to {VideoPreparationLimits.UploadBytes:N0} bytes for fal.ai."), slot.Role);
                 var image = VideoStillImageInspector.Inspect(slot.Buffer, slot.Role);
                 if (image.Error != null) return image.Error;
                 if (image.Info?.MimeType != slot.MimeType)

@@ -1313,8 +1313,13 @@ function videoExecutionNotice(data) {
     if (typeof data.effective_estimated_cost_usd === "number") parts.push(`Estimated $${data.effective_estimated_cost_usd.toFixed(2)}`);
     if (data.video_route) {
         const reason = data.video_route.fallback_reason || data.video_route.reason;
-        const labels = { gemini_key_missing: "Google key missing", gemini_key_rejected: "Google key rejected", google_not_accepted: "Google request not accepted; connection unavailable" };
-        parts.push(`Fallback: ${labels[reason] || "Google route unavailable"}`);
+        const labels = {
+            gemini_key_missing: "Google key missing", gemini_key_rejected: "Google key rejected",
+            google_not_accepted: "Google request not accepted; connection unavailable",
+            fal_unavailable: "fal.ai unavailable for this request",
+            fal_key_missing: "fal.ai key missing", fal_key_rejected: "fal.ai key rejected"
+        };
+        parts.push(`Fallback: ${labels[reason] || "Requested route unavailable"}`);
     }
     if (data.credential_failure && data.credential_failure.kind === "missing") parts.push(`${providerDisplayName(data.credential_failure.provider)} key missing; configure it in Settings.`);
     if (data.execution_stopped && ["pending", "failed"].includes(data.stop_persistence)) parts.push(`Execution stopped · stop persistence ${data.stop_persistence}`);
@@ -2594,7 +2599,7 @@ function clearSecretOverlay(providerName, secretKey) {
 }
 
 function providerDisplayName(name) {
-    if (name === "gemini") return "Google AI Studio";
+    if (name === "gemini" || name === "veo") return "Google AI Studio";
     if (name === "vertex_ai") return "Vertex AI";
     if (name === "fal") return "fal.ai";
     return name || "Provider";
@@ -3938,7 +3943,9 @@ const Video = (() => {
                 if (estimatePending !== token || key !== JSON.stringify(buildSubmitArgs())) return null;
                 if (!previewMatchesQuote(data)) throw { code: "invalid_request", detail_code: "estimate_stale", message: "Preview and estimate changed. Retry preparation and estimate.", retryable: true };
                 estimateState = { status: "ready", key, result: data, error: null, promise: null };
-                ve.costAmount.textContent = videoPriceLabel(data); ve.costDetail.textContent = configuredForm ? `${data.currency} · ${data.pricing?.source || ""}` : `${data.resolution} · ${data.duration_seconds}s · ${data.number_of_videos}×`;
+                ve.costAmount.textContent = videoPriceLabel(data);
+                ve.costDetail.textContent = configuredForm ? `${data.currency} · ${data.pricing?.source || ""}`
+                    : `${quotedProviderLabel(data)}${data.resolution} · ${data.duration_seconds}s · ${data.number_of_videos}×`;
                 ve.costStrip.dataset.lastEstimate = JSON.stringify(data); ve.costStrip.dataset.lastEstimateArgs = key;
                 renderPreflightActions(null); ve.statusMessage.classList.add("hidden"); updateGenerateEnablement(); return data;
             } catch (error) {
@@ -3957,6 +3964,10 @@ const Video = (() => {
     function formatDollars(n) {
         if (typeof n !== "number" || !Number.isFinite(n)) return "0.00";
         return n.toFixed(2);
+    }
+
+    function quotedProviderLabel(data) {
+        return data.primary_provider ? providerDisplayName(data.primary_provider) + " · " : "";
     }
 
     function videoPriceLabel(data) {
@@ -3989,7 +4000,7 @@ const Video = (() => {
         }
         const data = JSON.parse(raw);
         ve.costModalAmount.textContent = videoPriceLabel(data);
-        ve.costModalModel.textContent = data.model || configuredForm?.descriptor.model_id || "—";
+        ve.costModalModel.textContent = quotedProviderLabel(data) + (data.model || configuredForm?.descriptor.model_id || "—");
         ve.costModalResolution.textContent = data.resolution || "—";
         ve.costModalDuration.textContent =
             data.duration_seconds ? `${data.duration_seconds} s` : "—";
@@ -3997,7 +4008,11 @@ const Video = (() => {
             (data.pricing && (data.pricing.source || data.pricing.pricing_source)) || "—";
         confirmedEstimate = { data: JSON.parse(raw), args: cachedArgs };
         const routes = data.candidate_routes || [];
-        const routeRows = routes.map(route => `<tr><td>${escapeHtml(route.provider)} · ${escapeHtml(route.model)}${route.eligible ? "" : " · unavailable: " + escapeHtml(route.incompatible_field || "compatibility")}</td><td>${typeof route.total === "number" ? "$" + formatDollars(route.total) : "Unavailable"}</td></tr>`).join("");
+        const routeRows = routes.map(route => {
+            const reason = route.eligible ? "" : " · " + (route.incompatible_reason || route.incompatible_field || "Incompatible settings");
+            const price = route.eligible && typeof route.total === "number" ? "$" + formatDollars(route.total) : "Unavailable";
+            return `<tr><td>${escapeHtml(providerDisplayName(route.provider))} · ${escapeHtml(route.model)}${escapeHtml(reason)}</td><td>${price}</td></tr>`;
+        }).join("");
         ve.costBreakdownBody.innerHTML = routeRows || (data.pricing && data.pricing.pricing_source === "vertex-project-billing-unpriced" ? "" : (data.breakdown || []).map(row => `
             <tr>
                 <td>${escapeHtml(row.label || "")}</td>
