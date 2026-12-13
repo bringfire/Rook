@@ -159,6 +159,11 @@ class SceneGraphAnalytics:
         added_edges = data.get("addedEdges", [])
         removed_edges = data.get("removedEdges", [])
 
+        # Native diffs group events by type. With both an add and a removal,
+        # only the current graph can distinguish create-undo from delete-undo.
+        if added and removed and not set(removed).isdisjoint(node.get("id") for node in added):
+            return await self._full_sync(port)
+
         changes = len(added) + len(removed) + len(modified) + len(added_edges) + len(removed_edges)
 
         if changes > 0:

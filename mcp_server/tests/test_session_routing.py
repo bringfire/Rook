@@ -264,6 +264,25 @@ def test_panel_lock_rejects_out_of_lock_session(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_scene_create_then_undo_between_reads_does_not_leave_phantom_geometry(monkeypatch):
+    from rook.scene import scene_graph
+
+    async def host(endpoint, *args, **kwargs):
+        if endpoint == "/scene/graph/diff":
+            return {"success": True, "data": {
+                "currentSequence": 3, "addedNodes": [{"id": "undone"}], "removedNodeIds": ["undone"],
+            }}
+        assert endpoint == "/scene/graph"
+        return {"success": True, "data": {"sequence": 3, "nodes": [{"id": "kept"}]}}
+
+    monkeypatch.setattr(scene_graph, "call_rhino", host)
+    mirror = scene_graph.SceneGraphAnalytics()
+    mirror._sequence = 1
+    assert (await mirror.sync())["mode"] == "full"
+    assert set(mirror.graph) == {"kept"}
+
+
+@pytest.mark.asyncio
 async def test_scene_reads_follow_the_live_document_and_report_failed_refresh(monkeypatch):
     from rook import server
     from rook.scene import scene_graph
