@@ -495,7 +495,18 @@ namespace Rook.Services.Vision.Video
         {
             if (!VideoPublicationService.IsAffectedArtifact(artifact)) return true;
             if (!artifact.Metadata.TryGetValue("video_job_id", out var owner) || owner is not JsonValue value || !value.TryGetValue<string>(out var text) || !Guid.TryParse(text, out var jobId)) return false;
-            return _publication.IsVisible(artifact, _routeRecordCache.TryGetValue(jobId, out var record) ? record : null);
+            // Gallery can be the first view opened after another session publishes a video.
+            RefreshObservedJobs(jobId);
+            if (!_routeRecordCache.TryGetValue(jobId, out var record) && _ledger is JsonlVideoJobLedger)
+            {
+                record = FindLedgerRecord(jobId);
+                if (record != null)
+                {
+                    _routeRecordCache.TryAdd(jobId, record);
+                    if (!IsTerminal(record.State)) _observedJobs.TryAdd(jobId, 0);
+                }
+            }
+            return _publication.IsVisible(artifact, record);
         }
         private void RepairRoutedArtifacts()
         {

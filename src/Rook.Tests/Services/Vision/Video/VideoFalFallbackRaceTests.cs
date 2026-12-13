@@ -24,6 +24,8 @@ namespace Rook.Tests.Services.Vision.Video
                 routeQuotes: rig.Quotes, deadlineTimer: new VideoExecutionBudgetTests.Timer());
             using var owner = Open();
             using var observer = Open();
+            using var earlier = Open();
+            earlier.ReconcileInterruptedJobs();
             var polling = Signal<bool>();
             var resume = Signal<bool>();
             rig.Google.Poll = async (handle, ct) =>
@@ -44,6 +46,10 @@ namespace Rook.Tests.Services.Vision.Video
             await Limit(rig.Done.Task);
             Assert.Equal(VideoJobState.Polling, observed);
             Assert.NotNull(cancel.Error);
+            // Gallery checks visibility before the video queue is opened.
+            var artifact = rig.Store.Get(rig.Record(id).ResultArtifactId!.Value)!;
+            Assert.True(observer.IsArtifactVisible(artifact));
+            Assert.True(earlier.IsArtifactVisible(artifact));
             Assert.Equal(VideoJobState.Complete, Assert.Single((await observer.ListJobsAsync(10, default)).Jobs).State);
             Assert.Equal(VideoJobState.Complete, (await observer.GetStatusAsync(id, default)).State);
             Assert.Equal(VideoJobState.Complete, (await observer.FetchResultAsync(id, default)).State);
