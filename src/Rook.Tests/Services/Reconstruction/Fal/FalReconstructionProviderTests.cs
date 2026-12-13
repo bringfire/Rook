@@ -124,21 +124,27 @@ public sealed class FalReconstructionProviderTests
         Assert.Equal(GenerationErrorCode.DependencyUnavailable, failed.Error.Code);
     }
 
-    [Fact]
-    public async Task Submit_MissingRequestId_ReturnsFailedSubmit_NotThrow()
+    [Theory]
+    [InlineData(200, "{\"status_url\":\"https://queue.fal.run/s\"}")]
+    [InlineData(200, "truncated")]
+    [InlineData(408, "timeout")]
+    [InlineData(502, "gateway error")]
+    public async Task Submit_UnconfirmedAcceptance_IsNotRetryable(int status, string body)
     {
         var transport = new FakeTransport();
-        transport.Posts.Enqueue(Resp(200, @"{""status_url"":""https://queue.fal.run/s""}"));
+        transport.Posts.Enqueue(Resp(status, body));
 
         var outcome = await new FalReconstructionProvider(transport).SubmitAsync(
             Req(HunyuanModelId, "https://rook.local/s.png", new JsonObject()),
             CancellationToken.None);
 
-        Assert.IsType<FailedSubmitOutcome>(outcome);
+        var failed = Assert.IsType<FailedSubmitOutcome>(outcome);
+        Assert.Equal(SubmissionDisposition.Unknown, failed.Disposition);
+        Assert.False(failed.Error.Retryable);
     }
 
     [Fact]
-    public async Task Submit_TransportThrowsHttpRequestException_ReturnsFailedDependencyUnavailableRetryable()
+    public async Task Submit_TransportThrowsHttpRequestException_PreservesUncertainty()
     {
         var transport = new FakeTransport { PostException = new HttpRequestException("connection reset") };
 
@@ -148,14 +154,15 @@ public sealed class FalReconstructionProviderTests
 
         var failed = Assert.IsType<FailedSubmitOutcome>(outcome);
         Assert.Equal(GenerationErrorCode.DependencyUnavailable, failed.Error.Code);
-        Assert.True(failed.Error.Retryable);
+        Assert.Equal(SubmissionDisposition.Unknown, failed.Disposition);
+        Assert.False(failed.Error.Retryable);
     }
 
     [Fact]
-    public async Task Submit_TransportTimesOut_ReturnsFailedDependencyUnavailableRetryable()
+    public async Task Submit_TransportTimesOut_PreservesUncertainty()
     {
         // A TaskCanceledException with no cancellation requested is an HttpClient timeout, not a caller
-        // cancel — it must map to a typed retryable failure rather than escaping to the manager.
+        // cancel. The queue may already have accepted the job.
         var transport = new FakeTransport { PostException = new TaskCanceledException("timed out") };
 
         var outcome = await new FalReconstructionProvider(transport).SubmitAsync(
@@ -164,7 +171,8 @@ public sealed class FalReconstructionProviderTests
 
         var failed = Assert.IsType<FailedSubmitOutcome>(outcome);
         Assert.Equal(GenerationErrorCode.DependencyUnavailable, failed.Error.Code);
-        Assert.True(failed.Error.Retryable);
+        Assert.Equal(SubmissionDisposition.Unknown, failed.Disposition);
+        Assert.False(failed.Error.Retryable);
     }
 
     [Fact]

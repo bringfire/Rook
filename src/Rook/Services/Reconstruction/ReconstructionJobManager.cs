@@ -353,9 +353,16 @@ public sealed class ReconstructionJobManager : IDisposable
 
             case FailedSubmitOutcome failedOutcome:
                 var submitFailure = ReconstructionErrorMapping.ToFailure(failedOutcome.Error);
+                var unknown = failedOutcome.Disposition == SubmissionDisposition.Unknown;
+                if (unknown)
+                {
+                    var details = submitFailure.Details.ToDictionary(pair => pair.Key, pair => pair.Value);
+                    details["job_id"] = jobId.ToString("D");
+                    submitFailure = submitFailure with { Retryable = false, Details = details };
+                }
                 _ledger.Append(submitting with
                 {
-                    State = ReconstructionJobState.Error,
+                    State = unknown ? ReconstructionJobState.Interrupted : ReconstructionJobState.Error,
                     Stage = ReconstructionJobStage.Error,
                     Error = submitFailure,
                     UpdatedAt = DateTimeOffset.UtcNow,

@@ -777,9 +777,12 @@ public sealed class ReconstructionJobManagerTests : IDisposable
 
         Assert.False(submit.Success);
         Assert.Equal("provider_unavailable", submit.Failure!.Code);
-        Assert.True(submit.Failure.Retryable);
+        Assert.False(submit.Failure.Retryable);
         var terminal = manager.List(10).Jobs.Single();
-        Assert.Equal(ReconstructionJobState.Error, terminal.State);
+        Assert.Equal(ReconstructionJobState.Interrupted, terminal.State);
+        Assert.Equal(terminal.JobId.ToString("D"), submit.Failure.Details["job_id"]);
+        Assert.False(terminal.Error!.Retryable);
+        Assert.Equal("fal_submission_unknown", terminal.Error.Details["provider_error_code"]);
         Assert.Equal("provider_unavailable", terminal.Error!.Code);
     }
 
