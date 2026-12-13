@@ -1,6 +1,6 @@
 Rook — AI agents for Rhino 3D & Grasshopper
 
-Rook connects your AI assistant directly to Rhino 8 and Grasshopper for
+Rook connects your AI assistant to Rhino 8 or Rhino 9 and Grasshopper for
 AI-assisted modeling, parametric automation, and conversational design. It works
 with the Claude and ChatGPT desktop apps, and with other MCP-capable assistants.
 No terminal, Git, or config files are needed.
@@ -14,7 +14,8 @@ What gets installed:
     skills for ChatGPT. Claude gets the skills from the Rook plugin after setup.
 
 Requirements:
-  - Rhino 8 (must be installed before running this installer)
+  - Install Rhino 8 or Rhino 9 before selecting its plugins. You can choose
+    both hosts. Grasshopper 2 requires Rhino 9.
   - The Claude or ChatGPT desktop app. Install Claude and open it once BEFORE
     you run this installer: Rook connects to Claude only if Claude is already
     installed. If you install Claude later: open Claude once, fully
@@ -29,7 +30,7 @@ Important:
     the plugins for that user's Rhino session.
 
 After installation:
-  1. Start Rhino 8 from the Start menu.
+  1. Start the Rhino version you selected during setup.
   2. Fully quit your AI app and open it again (closing the window is not
      always enough; use Quit from its icon near the clock).
   3. Claude only: add Rook's skills in the Claude app. Open Customize >
