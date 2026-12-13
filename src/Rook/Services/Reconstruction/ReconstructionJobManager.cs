@@ -194,6 +194,10 @@ public sealed class ReconstructionJobManager : IDisposable
         string task,
         CancellationToken ct)
     {
+        // Both bridges stop waiting at 180s. Include uploads in the same budget
+        // and leave room for fal's 10s response-body grace and the ledger write.
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(160));
         // ── Pass A: resolve the effective slot→artifact map and validate every slot (pre-ledger) so a
         // rejected submit creates no phantom ledger job and typed failures aren't swallowed by the
         // publish try below. The front slot preserves the original single-source error semantics. ──
@@ -238,7 +242,13 @@ public sealed class ReconstructionJobManager : IDisposable
             return SubmitFail("dependency_unavailable", "Could not acquire the reconstruction job lock.", null);
         try
         {
-            return await SubmitValidatedAsync(request, validatedViews, queued, lease, ct).ConfigureAwait(false);
+            return await SubmitValidatedAsync(request, validatedViews, queued, lease, deadline.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            // The fal provider returns Unknown once it has started the queue POST.
+            return RecordSubmitFailure(queued, Failure("provider_unavailable",
+                "Reconstruction source preparation timed out before submission.", null, retryable: true));
         }
         finally
         {

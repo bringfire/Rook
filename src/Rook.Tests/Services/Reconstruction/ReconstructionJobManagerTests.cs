@@ -749,16 +749,18 @@ public sealed class ReconstructionJobManagerTests : IDisposable
         Assert.Equal(new[] { source.Id }, artifact.ParentIds.ToArray());
     }
 
-    [Fact]
-    public async Task ProviderTransportFailure_DuringSubmit_SurfacesProviderUnavailable_NotSubmitFailed()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ProviderTransportFailure_DuringSubmit_PreservesUncertainJob(bool cancelDuringPost)
     {
-        // Real provider over a transport whose submit POST throws a raw HttpRequestException (the fault
-        // FalApiClient's JSON path does not wrap). The convergence goal is that this is a typed
-        // provider_unavailable, never the opaque submit_failed catch-all.
+        using var deadline = new CancellationTokenSource();
         var root = NewTempRoot();
         var store = new ArtifactStore(Path.Combine(root, "artifacts"));
         var ledger = new JsonlReconstructionJobLedger(Path.Combine(root, "ledger.jsonl"));
-        var transport = new FakeFalTransport { PostException = new HttpRequestException("connection reset") };
+        var transport = cancelDuringPost
+            ? new FakeFalTransport { OnPost = deadline.Cancel }
+            : new FakeFalTransport { PostException = new HttpRequestException("connection reset") };
         var manager = new ReconstructionJobManager(
             store,
             ReconstructionModelCatalog.FromJson(CatalogJson),
@@ -773,7 +775,7 @@ public sealed class ReconstructionJobManagerTests : IDisposable
             "generated_image",
             new[] { new BlobInput("image", new byte[] { 1, 2, 3 }, "png") });
 
-        var submit = await manager.SubmitAsync(Request(source.Id), CancellationToken.None);
+        var submit = await manager.SubmitAsync(Request(source.Id), deadline.Token);
 
         Assert.False(submit.Success);
         Assert.Equal("provider_unavailable", submit.Failure!.Code);
@@ -1708,8 +1710,13 @@ public sealed class ReconstructionJobManagerTests : IDisposable
         public Exception? GetException { get; set; }
         public Exception? SendException { get; set; }
 
+        public Action? OnPost { get; set; }
         public Task<FalHttpResponse> PostJsonAsync(Uri url, string bodyJson, CancellationToken ct)
-            => PostException is not null ? throw PostException : Task.FromResult(Posts.Dequeue());
+        {
+            OnPost?.Invoke();
+            ct.ThrowIfCancellationRequested();
+            return PostException is not null ? throw PostException : Task.FromResult(Posts.Dequeue());
+        }
 
         public Task<FalHttpResponse> GetAsync(Uri url, CancellationToken ct)
             => GetException is not null ? throw GetException : Task.FromResult(Gets.Dequeue());

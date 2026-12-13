@@ -176,6 +176,8 @@ public sealed class FalReconstructionProvider : IReconstructionProvider
         if (request is null) throw new ArgumentNullException(nameof(request));
 
         var payload = BuildSubmitPayload(request);
+        // Cancellation before dispatch is safe. After dispatch the queue may have accepted the work.
+        cancellationToken.ThrowIfCancellationRequested();
         FalHttpResponse response;
         try
         {
@@ -183,10 +185,6 @@ public sealed class FalReconstructionProvider : IReconstructionProvider
                 QueueSubmitUri(request.ModelId),
                 payload.ToJsonString(),
                 cancellationToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
         }
         catch (Exception ex) when (ex is OperationCanceledException or HttpRequestException or System.IO.IOException or System.IO.InvalidDataException)
         {
