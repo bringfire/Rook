@@ -252,6 +252,22 @@ namespace Rook.Tests.UI.Chat
         }
 
         [Fact]
+        public void PanelStartupAndRestartKeepProcessWaitsOffTheUiThread()
+        {
+            var source = ReadSourceFile("src", "Rook", "UI", "Chat", "ChatServiceManager.cs");
+            var startup = ExtractMethod(source, "private async Task<ChatServiceHealth> EnsureStartedUnderGateAsync(");
+            var restart = ExtractMethod(source, "public async Task<ChatServiceHealth> RestartAsync(");
+            Assert.Contains("Task.Run(LoadManifest, ct)", startup);
+            Assert.Contains("Task.Run(StopServicesBestEffort, ct)", startup);
+            Assert.Contains("Task.Run(StopServicesBestEffort, ct)", restart);
+
+            var command = ReadSourceFile("src", "Rook", "Commands", "RestartRookChatServiceCommand.cs");
+            Assert.Contains("RestartAsync(wait.Token)", command);
+            Assert.Contains("wait.Wait(restart, doc)", command);
+            Assert.DoesNotContain("RestartAsync().GetAwaiter().GetResult()", command);
+        }
+
+        [Fact]
         public void Health_projection_uses_ACP_service_status_and_runtime_availability()
         {
             var source = ReadSourceFile("src", "Rook", "UI", "Chat", "ChatServiceManager.cs");
