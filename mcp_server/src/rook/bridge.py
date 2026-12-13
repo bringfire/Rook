@@ -870,9 +870,7 @@ async def get_session_capabilities(session_id: Any) -> dict[str, Any]:
     }
 
 
-# Per-code policy: (retryable, next_action). The single source of truth for how a
-# bridge-failure code maps to agent-facing guidance. Only rhino_session_dead is
-# non-retryable, and the only path to it is a PID confirmed not-alive.
+# Per-code defaults. A lost response to a write needs operation-specific guidance.
 _BRIDGE_ERROR_POLICY: dict[str, tuple[bool, str]] = {
     "rhino_session_dead": (
         False,
@@ -1055,7 +1053,51 @@ def _resolve_target_liveness(target: dict[str, Any]) -> dict[str, Any]:
     return {"state": "indeterminate", "pidAlive": None, "portListening": None}
 
 
+_WRITE_RECOVERY = {
+    **dict.fromkeys((
+        "/create", "/copy", "/transform", "/delete", "/undo", "/redo", "/execute", "/command",
+        "/import", "/gh/bake", "/reconstruction/2d-to-3d/import",
+    ), "Check the original Rhino document and affected objects before repeating the operation."),
+    **dict.fromkeys((
+        "/gh/edit", "/gh/undo", "/gh/create-component", "/gh/create-slider", "/gh/create-panel",
+        "/gh/connect", "/gh/delete",
+    ), "Check gh_snapshot in the original definition before repeating the edit."),
+    **dict.fromkeys((
+        "/gh2/edit", "/gh2/undo", "/gh2/create-script", "/gh2/update-script",
+    ), "Check gh2_snapshot in the original definition before repeating the edit."),
+    "/gh2/bake": "Use gh2_graphroots_push with action recover_receipt and the original execution_id.",
+    "/bim/run-transaction": (
+        "List recent receipts with rookbim_transaction_receipt. Match name, document and time. "
+        "If uncertain, read back the Revit model before another write."
+    ),
+    "/bim/export-preset": "Check the destination files before running the export again.",
+    "/bim/export-elements": "Check the destination files before running the export again.",
+    "/vision/generate": "Check rhino_vision_artifacts and the provider before another paid generation.",
+    "/vision/image/jobs": "Check rhino_image_jobs before submitting another paid job.",
+    "/vision/video/jobs": "Check rhino_video_jobs before submitting another paid job.",
+    "/reconstruction/2d-to-3d/jobs": "Check rhino_2d_to_3d_jobs before submitting another paid job.",
+    "/reconstruction/2d-to-3d/background-removals": "Check rhino_2d_to_3d_jobs before another paid job.",
+}
+
+
 def diagnose_bridge_failure(target: dict[str, Any], exc: Exception) -> dict[str, Any]:
+    result = _classify_bridge_failure(target, exc)
+    # Keep transport codes and liveness evidence used by Speckle and other callers.
+    # Connection and pool failures occur before the host receives the request.
+    if target.get("method") in ("POST", "DELETE") and not isinstance(
+        exc, (*_PRE_SEND_CONNECT_ERRORS, httpx.PoolTimeout)
+    ):
+        hint = _WRITE_RECOVERY.get(_normalize_endpoint(target.get("endpoint") or ""))
+        if hint:
+            result["data"].update(
+                retryable=False,
+                outcome="indeterminate",
+                next_action=f"The write may have taken effect. {hint}",
+            )
+    return result
+
+
+def _classify_bridge_failure(target: dict[str, Any], exc: Exception) -> dict[str, Any]:
     """Classify an httpx transport failure into a structured bridge-error envelope.
 
     Order matters: connectivity errors (incl. ConnectTimeout) are tested before the
