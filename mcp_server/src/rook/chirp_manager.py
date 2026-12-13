@@ -893,11 +893,16 @@ async def _wait_for_existing_model(
 ) -> dict:
     elapsed = 0.0
     while elapsed < STARTUP_MAX_WAIT:
+        await asyncio.sleep(STARTUP_POLL_INTERVAL)
+        elapsed += STARTUP_POLL_INTERVAL
+        # Another client can replace the shared adapter on a different port.
+        current = _find_live_discovery()
+        if current is None:
+            continue
+        discovery = current
         result = await _handle_live_discovery(discovery, effective_model)
         if result is not None:
             return result
-        await asyncio.sleep(STARTUP_POLL_INTERVAL)
-        elapsed += STARTUP_POLL_INTERVAL
     return {
         "running": False,
         "host": discovery.get("host", "127.0.0.1"),
