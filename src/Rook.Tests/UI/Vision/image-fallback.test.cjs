@@ -190,6 +190,40 @@ test("job receipt drives fallback notice; provider alone does not", () => {
     assert.equal(h.run("imageResultNotice(fixture.job_fallback_result.data)"), "Generated with fal.ai");
     assert.equal(h.run('imageResultNotice({metadata:{provider:"fal"}})'), "Image generated.");
 });
+test("Generate lists viewport models only and keeps a supported selection across refresh", () => {
+    const h = harness("catalog_fal_only", "fal-ai/nano-banana-2");
+    h.run(`
+        modelCatalog.push(...[
+            {model_id: "fal-ai/flux/schnell", submission_mode: "sync"},
+            {model_id: "black-forest-labs/flux-schnell", submission_mode: "async_image_job"}
+        ].map(m => normalizeImageModelDescriptor({...m, capability: {supports_image_to_image: false}})));
+        populateImageModelDropdowns(modelCatalog);
+    `);
+    assert.equal(h.nodes.modelSelect.value, "fal-ai/nano-banana-2");
+    assert.ok(h.nodes.modelSelect.options.some(o => o.value === "openai/gpt-image-2/edit"));
+    for (const id of ["fal-ai/flux/schnell", "black-forest-labs/flux-schnell"]) {
+        assert.ok(!h.nodes.modelSelect.options.some(o => o.value === id));
+        assert.ok(h.nodes.studioModelSelect.options.find(o => o.value === id)?.disabled);
+    }
+    assert.equal(h.nodes.captureBtn.disabled, false);
+});
+
+test("Generate never submits a stale text-only selection or an empty viewport catalog", async () => {
+    const h = harness();
+    h.run(`
+        modelCatalog = [normalizeLegacyAvailableModel({model_id: "text-only", supports_image_to_image: false})];
+        populateImageModelDropdowns(modelCatalog);
+    `);
+    assert.equal(h.nodes.modelSelect.value, "");
+    await h.run("generateImage()");
+    assert.match(h.nodes.statusMessage.textContent, /viewport/i);
+    h.nodes.modelSelect.value = "text-only";
+    await h.run("generateImage()");
+    assert.match(h.nodes.statusMessage.textContent, /viewport/i);
+    assert.equal(h.calls.length, 0);
+    assert.equal(h.confirms, 0);
+});
+
 test("fresh missing fal stays disabled; refresh preserves selection", () => {
     const h = harness("catalog_neither", "fal-ai/nano-banana-2");
     assert.equal(h.run("shouldDisableGenerateModel(selectedImageModel(el.modelSelect))"), true);

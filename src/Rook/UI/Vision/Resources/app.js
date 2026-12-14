@@ -695,15 +695,15 @@ function promptEnhancementLabel(artifact) {
 
 async function generateImage() {
     if (el.generateBtn.disabled) return;
-    if (configuredImageForms.generate) return generateConfiguredImage(configuredImageForms.generate, false);
-    const prompt = el.prompt.value.trim();
-    const model = selectedImageModel(el.modelSelect);
-    if (!prompt && !isGeminiLayers(model)) { showStatus("Please enter a prompt.", "error"); return; }
     const modelError = validateGenerateModelForSubmit(el.modelSelect);
     if (modelError) {
         showStatus(modelError, "error");
         return;
     }
+    if (configuredImageForms.generate) return generateConfiguredImage(configuredImageForms.generate, false);
+    const prompt = el.prompt.value.trim();
+    const model = selectedImageModel(el.modelSelect);
+    if (!prompt && !isGeminiLayers(model)) { showStatus("Please enter a prompt.", "error"); return; }
 
     if (isAsyncImageJobModel(model)) {
         const sourcePath = capturedViewport && capturedViewport.file_path;
@@ -1406,14 +1406,17 @@ function isCredentialFailureMessage(message) {
 
 function validateGenerateModelForSubmit(selectEl) {
     const model = selectedImageModel(selectEl);
-    if (!model) return null;
-    if (isCapturingViewport && model.supports_image_to_image !== false)
+    // Allow the embedded defaults only when no model catalog is available.
+    if (!model) return modelCatalog.length ? "Select a model that accepts a viewport image." : null;
+    if (model.supports_image_to_image === false) return "This model cannot use a viewport image.";
+    if (isCapturingViewport)
         return "Wait for the viewport capture to finish.";
     const availability = effectiveCredentialAvailability(model);
     if (availability === "missing_required_secret") {
         return imageModelCredentialGuidance(model);
     }
-    if (!(capturedViewport && capturedViewport.file_path)
+    // Configured forms validate the captured preview before estimating.
+    if (!configuredImageForms.generate && !(capturedViewport && capturedViewport.file_path)
         && !canRunPromptOnlyAsyncImageJob(model)) {
         return "Capture a viewport first.";
     }
@@ -1577,7 +1580,9 @@ function populateImageModelDropdowns(models) {
     const rank = m => (primaryCredentialAvailability(m) === "missing_required_secret" ? 20 : 0)
         + providerRank(m.provider_name) + (/nano-banana-3$/.test(m.model_id) ? 0 : 5);
     models = [...models].sort((a, b) => rank(a) - rank(b));
-    const generateOptions = models.map(m => buildImageModelOption(m, shouldDisableGenerateModel(m))).join("");
+    const generateOptions = models.filter(m => m.supports_image_to_image !== false)
+        .map(m => buildImageModelOption(m, shouldDisableGenerateModel(m))).join("")
+        || '<option value="" disabled selected>No models accept a viewport image</option>';
     const studioOptions = models.map(m => buildImageModelOption(m, shouldDisableStudioModel(m))).join("");
     if (el.modelSelect) el.modelSelect.innerHTML = generateOptions;
     if (el.studioModelSelect) el.studioModelSelect.innerHTML = studioOptions;
@@ -2508,7 +2513,7 @@ async function loadSettingsOverview() {
                 modelCatalog = data.available_models.map(normalizeLegacyAvailableModel);
                 populateImageModelDropdowns(modelCatalog);
                 if (data.default_model) {
-                    if (el.modelSelect) el.modelSelect.value = data.default_model;
+                    restoreSelectValueIfSelectable(el.modelSelect, data.default_model);
                     if (el.studioModelSelect) el.studioModelSelect.value = data.default_model;
                     syncResolutionOptions();
                 }
