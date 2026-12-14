@@ -1144,16 +1144,6 @@ def _validate_doctor_ownership_dict(parsed: dict[str, Any]) -> bool:
     return True
 
 
-def _read_doctor_owned_codex_skills(data_root: Path) -> set[str]:
-    ownership_path = data_root / "client-assets-ownership.json"
-    if not ownership_path.exists():
-        return set()
-    parsed, status = _read_json_mcp_config(ownership_path)
-    if status != "ok" or parsed is None or not _validate_doctor_ownership_dict(parsed):
-        return set()
-    return set(parsed.get("codex_skills") or []) & set(CURATED_AGENT_SKILLS)
-
-
 def _record_doctor_ownership(
     data_root: Path,
     *,
@@ -1187,8 +1177,7 @@ def _record_doctor_ownership(
     if codex_registered is not None:
         current["codex_registered"] = bool(current.get("codex_registered")) or codex_registered
     if codex_skills is not None:
-        existing_skills = [str(s) for s in (current.get("codex_skills") or []) if isinstance(s, str)]
-        current["codex_skills"] = sorted(set(existing_skills) | (set(codex_skills) & set(CURATED_AGENT_SKILLS)))
+        current["codex_skills"] = sorted(set(codex_skills) & set(CURATED_AGENT_SKILLS))
     if antigravity_plugin is not None:
         current["antigravity_plugin"] = bool(current.get("antigravity_plugin")) or antigravity_plugin
     _write_text_utf8_atomic(ownership_path, json.dumps(current, indent=2) + "\n")
@@ -1281,17 +1270,14 @@ def run_doctor(
                 fixed_path = _write_codex_config(runtime_paths, python_path, chirp_home=chirp_home)
                 result.fixes_applied.append(f"updated {fixed_path}")
                 _record_doctor_ownership(runtime_paths.data_root, codex_registered=True)
-                owned_codex_skills = _read_doctor_owned_codex_skills(runtime_paths.data_root)
                 copied_ok, copied_names = client_config.copy_skill_tree_with_names(
                     codex_source_root,
                     targets["codex_skill_root"],
                     allowed_names=CURATED_AGENT_SKILLS,
-                    already_owned_names=owned_codex_skills,
                 )
                 if copied_ok:
                     result.fixes_applied.append(f"synced {targets['codex_skill_root']}")
-                    if copied_names:
-                        _record_doctor_ownership(runtime_paths.data_root, codex_skills=copied_names)
+                    _record_doctor_ownership(runtime_paths.data_root, codex_skills=copied_names)
             except Exception as exc:
                 result.checks.append(
                     DoctorCheck(name="--fix Codex integration", ok=False, detail=str(exc), severity="warning")

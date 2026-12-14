@@ -211,9 +211,13 @@ def test_codex_install_and_uninstall_leave_user_skill_files_alone(tmp_path, monk
     assert note.read_bytes() == b"keep me"
     assert "project-setup" not in mod._read_client_ownership(runtime_root)["codex_skills"]
     assert (skills / "chirp" / "SKILL.md").exists()
+    later = skills / "twisted-column" / "personal.txt"
+    later.write_bytes(b"added later")
+    monkeypatch.setattr(mod, "__file__", str(install_dir / "post_install.py"))
     monkeypatch.setattr(mod, "_UNINSTALL_RUNTIME_ROOT", runtime_root)
     mod.uninstall_cleanup()
     assert note.read_bytes() == b"keep me"
+    assert later.read_bytes() == b"added later"
     assert not (skills / "chirp").exists()
 
 

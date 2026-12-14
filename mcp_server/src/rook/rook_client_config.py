@@ -262,10 +262,26 @@ def _dir_has_extra_entries(src_dir: Path, dst_dir: Path) -> bool:
         if entry.name not in src_names:
             return True
         src_child = src_dir / entry.name
-        if src_child.is_dir() and entry.is_dir() and not _is_reparse_or_symlink(entry):
+        if _is_reparse_or_symlink(entry) or src_child.is_dir() != entry.is_dir():
+            return True
+        if src_child.is_dir():
             if _dir_has_extra_entries(src_child, entry):
                 return True
     return False
+
+
+def can_remove_skill(source: Path, target: Path) -> bool:
+    """Ownership at installation cannot account for files added afterwards."""
+    try:
+        return (
+            source.is_dir()
+            and target.is_dir()
+            and not _is_reparse_or_symlink(target.parent)
+            and not _is_reparse_or_symlink(target)
+            and not _dir_has_extra_entries(source, target)
+        )
+    except OSError:
+        return False
 
 
 def _copy_dir_no_reparse(src_dir: Path, dst_dir: Path) -> bool:
@@ -289,7 +305,6 @@ def copy_skill_tree_with_names(
     target_root: Path,
     *,
     allowed_names: tuple[str, ...] | set[str] | None = None,
-    already_owned_names: set[str] | None = None,
 ) -> tuple[bool, list[str]]:
     if not source_root.exists():
         return False, []
@@ -299,7 +314,6 @@ def copy_skill_tree_with_names(
     if _is_reparse_or_symlink(target_root):
         return False, []
     allowed_set = set(allowed_names) if allowed_names is not None else None
-    owned_set = set(already_owned_names) if already_owned_names is not None else set()
     copied: list[str] = []
     for child in source_root.iterdir():
         if allowed_set is not None and child.name not in allowed_set:
@@ -310,7 +324,6 @@ def copy_skill_tree_with_names(
         if child.is_dir():
             had_unowned_extras = (
                 destination.exists()
-                and child.name not in owned_set
                 and _dir_has_extra_entries(child, destination)
             )
             if not _copy_dir_no_reparse(child, destination):

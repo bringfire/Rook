@@ -2246,6 +2246,8 @@ def uninstall_cleanup() -> None:
                 destination = target_root / child.name
                 try:
                     if destination.is_dir():
+                        if not client_config.can_remove_skill(child, destination):
+                            continue
                         shutil.rmtree(destination)
                         print(f"Removed {label} directory {destination}")
                     elif destination.exists():
@@ -2267,8 +2269,11 @@ def uninstall_cleanup() -> None:
                     if target.parent != resolved_root or target.name != skill_name:
                         print(f"Warning: skipped non-child Codex skill path {skill_name}")
                         continue
+                    source = install_dir / ".agents" / "skills" / skill_name
+                    if not client_config.can_remove_skill(source, codex_skills_root / skill_name):
+                        continue
                     outcome = _remove_retired_codex_skill(target)
-                    if outcome["outcome"] == "removed":
+                    if outcome["outcome"] == "removed_directory":
                         print(f"Removed Codex skill directory {target}")
                     elif outcome["outcome"] == "failed":
                         print(f"Warning: could not remove {target}: {outcome.get('error', 'unknown error')}")
