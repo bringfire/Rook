@@ -10,12 +10,19 @@ namespace Rook.UI.Web
     {
         private static readonly object s_lock = new();
         private static readonly List<RookWebSurface> s_surfaces = new();
+        private static object? s_lastDisposedVision;
 
         public static void Register(RookWebSurface surface)
         { lock (s_lock) { if (!s_surfaces.Contains(surface)) s_surfaces.Add(surface); } }
 
         public static void Deregister(RookWebSurface surface)
-        { lock (s_lock) { s_surfaces.Remove(surface); } }
+        {
+            lock (s_lock)
+            {
+                if (s_surfaces.Remove(surface) && surface.RetainPresentationHistory)
+                    s_lastDisposedVision = surface.SnapshotPresentationDiagnostics();
+            }
+        }
 
         public static string DumpAll()
         {
@@ -23,12 +30,9 @@ namespace Rook.UI.Web
             {
                 var dump = new List<object>();
                 foreach (var s in s_surfaces)
-                    dump.Add(new
-                    {
-                        surfaceId = s.SurfaceId,
-                        disposed = s.IsDisposed,
-                        entries = s.GetHostPresentationDiagnosticEntries()
-                    });
+                    dump.Add(s.SnapshotPresentationDiagnostics());
+                if (s_lastDisposedVision != null)
+                    dump.Add(s_lastDisposedVision);
                 return JsonSerializer.Serialize(dump,
                     new JsonSerializerOptions { WriteIndented = true });
             }
