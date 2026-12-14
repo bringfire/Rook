@@ -377,6 +377,19 @@ def _validate_codex_config(
     return True, None
 
 
+def _desktop_comparison_entry(entry: dict[str, Any]) -> dict[str, Any]:
+    """Compare Desktop paths without rewriting the user's Windows separators."""
+    normalized = {**entry, "env": dict(entry.get("env", {}))}
+    for fields, keys in (
+        (normalized, ("command", "cwd")),
+        (normalized["env"], PATH_LIKE_ENV_KEYS | {"DSPY_CACHEDIR"}),
+    ):
+        for key in keys:
+            if isinstance(fields.get(key), str):
+                fields[key] = _normalize_path_string(fields[key])
+    return normalized
+
+
 def _write_claude_config(
     key: str,
     runtime_paths: RuntimePaths,
@@ -395,14 +408,15 @@ def _write_claude_config(
         extra_env=extra_env,
     )
     previous = servers.get("rook")
+    updated = client_config.merge_registration(previous, generated, key)
     if key == "claude_desktop" and previous is not None:
         # Desktop can drop these fields when saving its own settings.
         for field in ("type", "cwd"):
             if field not in previous:
-                generated.pop(field)
-    servers["rook"] = client_config.merge_registration(previous, generated, key)
-    if key == "claude_desktop" and servers["rook"] == previous:
-        return None
+                updated.pop(field)
+        if _desktop_comparison_entry(updated) == _desktop_comparison_entry(previous):
+            return None
+    servers["rook"] = updated
     data_dir = runtime_paths.data_root if runtime_paths.mode == "release" else None
     client_config.write_config(target, json.dumps(existing, indent=2), data_dir=data_dir, client=key)
     return target
@@ -1405,6 +1419,8 @@ def run_doctor(
                 )
                 continue
             entry = (data or {}).get("mcpServers", {}).get("rook")
+            if key == "claude_desktop" and entry is not None:
+                entry = _desktop_comparison_entry(entry)
             if key == "claude_user" or entry is not None or path.exists() or path.parent.exists():
                 ok, detail = _validate_mcp_entry(
                     entry,

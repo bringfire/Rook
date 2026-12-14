@@ -551,6 +551,38 @@ def test_doctor_preserves_claude_desktop_omissions_only(tmp_path, monkeypatch, o
     assert json.loads(desktop.read_bytes()) == config
 
 
+@pytest.mark.parametrize("trimmed", [True, False])
+def test_doctor_does_not_claim_desktop_for_equivalent_windows_paths(tmp_path, monkeypatch, trimmed):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    monkeypatch.setenv("CHIRP_HOME", str(tmp_path))
+    runtime = _runtime_paths(tmp_path)
+    monkeypatch.setattr(doctor, "resolve_runtime_paths", lambda: runtime)
+    entry = doctor._build_expected_mcp_entry(
+        runtime, sys.executable, extra_env={"ROOK_MCP_TARGET_MODE": "shared_client"},
+    )
+    if trimmed:
+        del entry["type"], entry["cwd"]
+        entry["command"] = sys.executable
+    else:
+        entry["cwd"] = entry["cwd"].replace("/", "\\")
+        for key in ("ROOK_INSTALL_ROOT", "ROOK_DATA_DIR", "DSPY_CACHEDIR", "CHIRP_HOME"):
+            entry["env"][key] = entry["env"][key].replace("/", "\\")
+
+    desktop = _config_targets()["claude_desktop"]
+    desktop.parent.mkdir(parents=True)
+    desktop.write_text(json.dumps({"mcpServers": {"rook": entry}}), encoding="utf-8")
+    original = desktop.read_bytes()
+    doctor._record_doctor_ownership(runtime.data_root, claude_desktop_registered=False)
+    ledger = runtime.data_root / "client-assets-ownership.json"
+
+    result = doctor.run_doctor(check_claude=True, skip_handshake=True, fix=True)
+    assert next(c for c in result.checks if c.name == "Claude Desktop config").ok
+    assert json.loads(ledger.read_bytes())["claude_desktop_registered"] is False
+    assert desktop.read_bytes() == original
+    assert f"updated {desktop}" not in result.fixes_applied
+
+
 def test_release_doctor_rejects_wrong_desktop_interpreter_without_python_path(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
@@ -575,6 +607,8 @@ def test_release_doctor_rejects_wrong_desktop_interpreter_without_python_path(tm
     assert doctor.main([*args, "--fix"]) == 0
     entry["command"] = Path(sys.executable).as_posix()
     assert json.loads(desktop.read_bytes())["mcpServers"]["rook"] == entry
+    ledger = runtime.data_root / "client-assets-ownership.json"
+    assert json.loads(ledger.read_bytes())["claude_desktop_registered"] is True
 
 
 def test_doctor_fix_antigravity_and_claude_desktop_target_mode(tmp_path: Path, monkeypatch):
