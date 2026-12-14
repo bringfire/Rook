@@ -24,20 +24,51 @@ from typing import Any
 
 import networkx as nx
 
-from ..bridge import call_rhino
+from ..bridge import call_rhino, get_rhino_request_context
 
 logger = logging.getLogger(__name__)
 
-# Module-level singleton
+# Module-level fallback singleton and per-Rhino scope map
 _instance: SceneGraphAnalytics | None = None
+_instances_by_scope: dict[str, SceneGraphAnalytics] = {}
 
 
-def get_scene_graph() -> SceneGraphAnalytics:
-    """Get or create the singleton SceneGraphAnalytics instance."""
+def _resolve_scene_graph_scope(port: int | None = None, process_id: int | None = None) -> str:
+    ctx = get_rhino_request_context() or {}
+    ctx_port = ctx.get("port")
+    ctx_pid = ctx.get("process_id")
+    eff_pid = process_id if process_id is not None else ctx_pid
+    eff_port = port if port is not None else ctx_port
+    if eff_pid is not None:
+        return f"pid:{eff_pid}"
+    if eff_port is not None:
+        return f"port:{eff_port}"
+    return "default"
+
+
+def reset_scene_graphs_for_tests() -> None:
+    """Clear cached SceneGraphAnalytics mirrors across sessions (for tests)."""
     global _instance
-    if _instance is None:
-        _instance = SceneGraphAnalytics()
-    return _instance
+    _instance = None
+    _instances_by_scope.clear()
+
+
+def get_scene_graph(
+    port: int | None = None,
+    process_id: int | None = None,
+) -> SceneGraphAnalytics:
+    """Get or create the SceneGraphAnalytics instance scoped to the active Rhino."""
+    global _instance
+    scope = _resolve_scene_graph_scope(port=port, process_id=process_id)
+    if scope == "default" and _instance is not None:
+        return _instance
+    sg = _instances_by_scope.get(scope)
+    if sg is None:
+        sg = SceneGraphAnalytics()
+        _instances_by_scope[scope] = sg
+        if scope == "default":
+            _instance = sg
+    return sg
 
 
 class SceneGraphAnalytics:

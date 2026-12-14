@@ -10151,7 +10151,7 @@ async def _call_tool_dispatch(name: str, arguments: dict[str, Any]) -> dict[str,
                 result = {"success": False, "data": "Missing object_ids parameter"}
             else:
                 from .scene.scene_graph import get_scene_graph
-                sg = get_scene_graph()
+                sg = get_scene_graph(port=port)
                 if arguments.get("sync", True):
                     await sg.sync(port=port)
                 context = sg.get_context(object_ids)
@@ -10163,7 +10163,7 @@ async def _call_tool_dispatch(name: str, arguments: dict[str, Any]) -> dict[str,
 
         case "scene_stats":
             from .scene.scene_graph import get_scene_graph
-            sg = get_scene_graph()
+            sg = get_scene_graph(port=port)
             await sg.sync(port=port)
             result = {"success": True, "data": sg.get_stats()}
 
@@ -10174,7 +10174,7 @@ async def _call_tool_dispatch(name: str, arguments: dict[str, Any]) -> dict[str,
             else:
                 from .scene.scene_graph import get_scene_graph
                 from .scene.exact_projection import get_exact_projector
-                sg = get_scene_graph()
+                sg = get_scene_graph(port=port)
                 projector = get_exact_projector(sg)
                 payload = await projector.project(
                     object_ids,
@@ -10193,7 +10193,7 @@ async def _call_tool_dispatch(name: str, arguments: dict[str, Any]) -> dict[str,
             else:
                 from .scene.scene_graph import get_scene_graph
                 from .scene.containment_refinement import get_containment_refiner
-                sg = get_scene_graph()
+                sg = get_scene_graph(port=port)
                 refiner = get_containment_refiner(sg)
                 payload = await refiner.refine(object_ids, port=port)
                 if not payload.get("success", True):
@@ -10256,7 +10256,7 @@ async def _call_tool_dispatch(name: str, arguments: dict[str, Any]) -> dict[str,
             from .scene.semantic_relationship_inspector import query_semantic_relationships
 
             payload = query_semantic_relationships(
-                get_scene_graph(),
+                get_scene_graph(port=port),
                 object_ids=arguments.get("object_ids"),
                 graph_source=arguments.get("graph_source"),
                 graph_revision=arguments.get("graph_revision"),
@@ -10303,7 +10303,7 @@ async def _call_tool_dispatch(name: str, arguments: dict[str, Any]) -> dict[str,
             from .scene.scene_graph import get_scene_graph
 
             payload = query_object_semantic_context(
-                get_scene_graph(),
+                get_scene_graph(port=port),
                 object_ids=arguments.get("object_ids"),
                 graph_source=arguments.get("graph_source"),
                 graph_revision=arguments.get("graph_revision"),
@@ -10325,7 +10325,7 @@ async def _call_tool_dispatch(name: str, arguments: dict[str, Any]) -> dict[str,
             from .scene.scene_graph import get_scene_graph
             from .scene.bim_facts_query import query_bim_facts
 
-            sg = get_scene_graph()
+            sg = get_scene_graph(port=port)
             payload = query_bim_facts(
                 sg,
                 mode=arguments.get("mode", ""),

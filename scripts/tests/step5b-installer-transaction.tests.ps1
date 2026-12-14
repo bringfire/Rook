@@ -819,6 +819,18 @@ try {
     Assert-True ((Get-Content -LiteralPath $priorPyExe -Raw) -eq 'prior-python-bytes') 'Scenario P abort before python custody must preserve pre-existing python runtime'
     Assert-True ((Get-Content -LiteralPath $priorAgManifest -Raw) -eq '{"name":"rook","version":"prior"}') 'Scenario P abort before plugin custody must preserve pre-existing managed plugin'
 
+    # Scenario Q: Codex-only rollback does not clobber external Antigravity config
+    Write-Host '3Q. Codex-only rollback leaves unselected Antigravity config untouched...'
+    $sbQ = New-Sandbox -BaseTemp $TempRoot -Name 'scQ'
+    $unselectedAg = Join-Path $sbQ.UserProfile '.gemini\config\mcp_config.json'
+    New-FileWithContent $unselectedAg '{"mcpServers":{"user":"v2"}}'
+    $resQ = Invoke-HarnessRun -ExePath $HarnessExe -SetupArgs @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/COMPONENTS="mcp,codex"', "/DIR=`"$($sbQ.AppDir)`"") -EnvVars (New-SandboxEnv $sbQ @{
+        'ROOK_TEST_SIMULATE_STATE_MUTATION' = '1'
+        'ROOK_TEST_FAULT' = 'fail-postinstall'
+    })
+    Assert-True ($resQ.ExitCode -ne 0) 'Scenario Q expected non-zero exit on fail-postinstall'
+    Assert-True ((Get-Content -LiteralPath $unselectedAg -Raw) -eq '{"mcpServers":{"user":"v2"}}') 'Scenario Q must not overwrite unselected client config'
+
     Write-Host 'All Step 5B installer transaction tests passed.'
 }
 finally {

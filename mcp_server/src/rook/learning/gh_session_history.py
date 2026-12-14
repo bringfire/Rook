@@ -542,17 +542,19 @@ class GHSessionRecorder:
                 legacy_path.unlink(missing_ok=True)
             return session
 
-        # Pre-upgrade active file lacks PID custody; archive it under its existing session_id
+        # Pre-upgrade active file lacks PID custody; archive it under a collision-free session_id
         # so prior notes stay accessible without risking cross-PID contamination.
         session.status = "ended"
         if not session.ended:
             session.ended = datetime.utcnow().isoformat() + "Z"
         archive_path = self.storage_dir / f"{session.session_id}.json"
-        if not archive_path.exists():
-            payload = session.to_dict()
-            payload["doc_key"] = raw_body
-            with open(archive_path, "w", encoding="utf-8") as f:
-                json.dump(payload, f, indent=2, ensure_ascii=False)
+        if archive_path.exists():
+            session.session_id = f"{session.session_id}_{uuid.uuid4().hex[:6]}"
+            archive_path = self.storage_dir / f"{session.session_id}.json"
+        payload = session.to_dict()
+        payload["doc_key"] = raw_body
+        with open(archive_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2, ensure_ascii=False)
         legacy_path.unlink(missing_ok=True)
         return None
 

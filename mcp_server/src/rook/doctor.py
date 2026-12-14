@@ -205,7 +205,7 @@ def _read_json_mcp_config(path: Path) -> tuple[dict[str, Any] | None, str]:
     if not path.exists():
         return None, "missing"
     try:
-        raw = path.read_text(encoding="utf-8")
+        raw = path.read_text(encoding="utf-8-sig")
     except UnicodeDecodeError:
         try:
             raw = path.read_text(encoding="cp1252")
@@ -475,25 +475,37 @@ def _write_codex_config(runtime_paths: RuntimePaths, python_path: str, chirp_hom
     return target
 
 
-def _copy_skill_tree(
+def _copy_skill_tree_with_names(
     source_root: Path,
     target_root: Path,
     *,
     allowed_names: tuple[str, ...] | set[str] | None = None,
-) -> bool:
+) -> tuple[bool, list[str]]:
     if not source_root.exists():
-        return False
+        return False, []
     target_root.mkdir(parents=True, exist_ok=True)
     allowed_set = set(allowed_names) if allowed_names is not None else None
+    copied: list[str] = []
     for child in source_root.iterdir():
         if allowed_set is not None and child.name not in allowed_set:
             continue
         destination = target_root / child.name
         if child.is_dir():
             shutil.copytree(child, destination, dirs_exist_ok=True)
+            copied.append(child.name)
         else:
             shutil.copy2(child, destination)
-    return True
+    return True, sorted(copied)
+
+
+def _copy_skill_tree(
+    source_root: Path,
+    target_root: Path,
+    *,
+    allowed_names: tuple[str, ...] | set[str] | None = None,
+) -> bool:
+    ok, _ = _copy_skill_tree_with_names(source_root, target_root, allowed_names=allowed_names)
+    return ok
 
 
 def _resolve_rook_version(mcp_server_dir: Path) -> str:
@@ -600,17 +612,28 @@ def _write_antigravity_plugin(
             else:
                 global_state = "custom"
 
-    plugin_dir.mkdir(parents=True, exist_ok=True)
-    # Establish ownership immediately for Rook-owned/new directories so an interrupted
-    # copy leaves the partial bundle recoverable rather than stranding it as unmanaged.
-    _write_text_utf8_atomic(
-        marker_path,
-        json.dumps({"schema_version": 1, "managed_by": "rook-doctor"}, indent=2) + "\n",
-    )
-
     if global_state in ("custom", "unreadable") and targets["antigravity_mcp"].exists():
-        # Suppress write-capable plugin MCP before fallible manifest/skill work.
+        # Suppress write-capable plugin MCP BEFORE rewriting marker or any fallible step.
         targets["antigravity_mcp"].unlink()
+
+    skill_src = _codex_skill_source_root(runtime_paths)
+    if not skill_src.exists():
+        raise RuntimeError(f"Curated skills directory missing: {skill_src}")
+
+    created_fresh = not plugin_dir.exists()
+    plugin_dir.mkdir(parents=True, exist_ok=True)
+    # Establish ownership immediately for newly created plugin dirs so an interrupted
+    # copy leaves the partial bundle recoverable rather than stranding it as unmanaged.
+    try:
+        if not marker_path.is_file():
+            _write_text_utf8_atomic(
+                marker_path,
+                json.dumps({"schema_version": 1, "managed_by": "rook-doctor"}, indent=2) + "\n",
+            )
+    except Exception:
+        if created_fresh and not marker_path.exists():
+            shutil.rmtree(plugin_dir, ignore_errors=True)
+        raise
 
     version = _resolve_rook_version(runtime_paths.mcp_server_dir)
     manifest_payload = {
@@ -629,7 +652,6 @@ def _write_antigravity_plugin(
     }
     _write_text_utf8_atomic(targets["antigravity_manifest"], json.dumps(manifest_payload, indent=2) + "\n")
 
-    skill_src = _codex_skill_source_root(runtime_paths)
     if not _copy_skill_tree(skill_src, targets["antigravity_skills"], allowed_names=CURATED_AGENT_SKILLS):
         raise RuntimeError(f"Curated skills directory missing: {skill_src}")
 
@@ -1304,9 +1326,15 @@ def run_doctor(
                 fixed_path = _write_codex_config(runtime_paths, python_path, chirp_home=chirp_home)
                 result.fixes_applied.append(f"updated {fixed_path}")
                 _record_doctor_ownership(runtime_paths.data_root, codex_registered=True)
-                if _copy_skill_tree(codex_source_root, targets["codex_skill_root"], allowed_names=CURATED_AGENT_SKILLS):
+                copied_ok, copied_names = _copy_skill_tree_with_names(
+                    codex_source_root,
+                    targets["codex_skill_root"],
+                    allowed_names=CURATED_AGENT_SKILLS,
+                )
+                if copied_ok:
                     result.fixes_applied.append(f"synced {targets['codex_skill_root']}")
-                    _record_doctor_ownership(runtime_paths.data_root, codex_skills=list(CURATED_AGENT_SKILLS))
+                    if copied_names:
+                        _record_doctor_ownership(runtime_paths.data_root, codex_skills=copied_names)
             except Exception as exc:
                 result.checks.append(
                     DoctorCheck(name="--fix Codex integration", ok=False, detail=str(exc), severity="warning")
@@ -1547,11 +1575,13 @@ def run_doctor(
             )
 
             global_data, global_status = _read_json_mcp_config(ag_global)
-            global_rook = None
+            has_global_rook = False
+            global_rook: Any = None
             if global_status == "ok" and isinstance(global_data, dict):
                 servers = global_data.get("mcpServers")
-                if isinstance(servers, dict):
-                    global_rook = servers.get("rook")
+                if isinstance(servers, dict) and "rook" in servers:
+                    has_global_rook = True
+                    global_rook = servers["rook"]
 
             if global_status == "unreadable":
                 result.checks.append(
@@ -1573,7 +1603,7 @@ def run_doctor(
                         value="omitted (unreadable global config preserved)" if not ag_mcp.exists() else str(ag_mcp),
                     )
                 )
-            elif global_rook is not None:
+            elif has_global_rook:
                 is_legacy = _is_exact_legacy_rook_global_entry(
                     global_rook,
                     runtime_paths,

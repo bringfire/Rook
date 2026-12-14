@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import weakref
 from dataclasses import dataclass, field
 
 from ..bridge import call_rhino
@@ -331,11 +332,20 @@ class ExactAdjacencyProjector:
 
 
 _projector: ExactAdjacencyProjector | None = None
+_projectors_by_analytics: weakref.WeakKeyDictionary[SceneGraphAnalytics, ExactAdjacencyProjector] = weakref.WeakKeyDictionary()
 
 
 def get_exact_projector(analytics: SceneGraphAnalytics | None = None) -> ExactAdjacencyProjector:
-    """Module singleton, bound to the shared scene-graph analytics mirror."""
+    """Return an ExactAdjacencyProjector bound to the given or active scene graph."""
     global _projector
-    if _projector is None:
-        _projector = ExactAdjacencyProjector(analytics or get_scene_graph())
-    return _projector
+    if analytics is None and _projector is not None:
+        return _projector
+    resolved = analytics or get_scene_graph()
+    cached = _projectors_by_analytics.get(resolved)
+    if cached is not None:
+        return cached
+    created = ExactAdjacencyProjector(resolved)
+    _projectors_by_analytics[resolved] = created
+    if analytics is None:
+        _projector = created
+    return created

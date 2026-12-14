@@ -17,7 +17,7 @@ function Get-RepoPath {
 
 function Get-Text {
     param([string]$RelativePath)
-    return (Get-Content -LiteralPath (Get-RepoPath $RelativePath) -Raw) -replace "`r`n", "`n"
+    return (Get-Content -LiteralPath (Get-RepoPath $RelativePath) -Raw -Encoding UTF8) -replace "`r`n", "`n"
 }
 
 function Assert-True {

@@ -462,7 +462,7 @@ def verify_mcp_entry(
     venv_python: Path,
     install_root: Path,
     data_root: Path,
-    chirp_home: Path,
+    chirp_home: Path | None = None,
     expected_extra_env: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     expected_cwd = install_root / "mcp_server"
@@ -487,11 +487,13 @@ def verify_mcp_entry(
     env = entry.get("env")
     if not isinstance(env, dict):
         raise ProofFailure("mcp_config_stale", f"Rook MCP env missing in {config_path}")
-    for key, expected in {
+    required_paths: dict[str, Path] = {
         "ROOK_INSTALL_ROOT": install_root,
         "ROOK_DATA_DIR": data_root,
-        "CHIRP_HOME": chirp_home,
-    }.items():
+    }
+    if chirp_home is not None and chirp_home.exists():
+        required_paths["CHIRP_HOME"] = chirp_home
+    for key, expected in required_paths.items():
         if not _path_equal(env.get(key), expected):
             raise ProofFailure(
                 "mcp_config_stale",
@@ -549,7 +551,7 @@ def verify_json_mcp_config(
     venv_python: Path,
     install_root: Path,
     data_root: Path,
-    chirp_home: Path,
+    chirp_home: Path | None = None,
     expected_extra_env: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     data = _read_json(config_path)
@@ -637,7 +639,7 @@ def verify_codex_mcp_config(
     venv_python: Path,
     install_root: Path,
     data_root: Path,
-    chirp_home: Path,
+    chirp_home: Path | None = None,
 ) -> dict[str, Any]:
     if not config_path.exists():
         raise ProofFailure("mcp_config_missing", f"Codex MCP config not found: {config_path}")
@@ -812,7 +814,7 @@ def _verify_antigravity_plugin(
     venv_python: Path,
     install_root: Path,
     data_root: Path,
-    chirp_home: Path,
+    chirp_home: Path | None = None,
 ) -> dict[str, Any]:
     plugin_dir = gemini_config / "plugins" / "rook"
     marker_path = plugin_dir / ".rook-managed.json"
@@ -842,11 +844,11 @@ def _verify_antigravity_plugin(
     global_mcp_path = gemini_config / "mcp_config.json"
     plugin_mcp_path = plugin_dir / "mcp_config.json"
     global_data, global_status = _read_json_mcp_config_relaxed(global_mcp_path)
-    global_rook = None
+    has_global_rook = False
     if global_status == "ok" and isinstance(global_data, dict):
         servers = global_data.get("mcpServers")
-        if isinstance(servers, dict):
-            global_rook = servers.get("rook")
+        if isinstance(servers, dict) and "rook" in servers:
+            has_global_rook = True
 
     if global_status == "unreadable":
         if plugin_mcp_path.exists():
@@ -863,7 +865,7 @@ def _verify_antigravity_plugin(
             "global_unreadable": True,
         }
 
-    if isinstance(global_rook, dict):
+    if has_global_rook:
         if plugin_mcp_path.exists():
             raise ProofFailure(
                 "mcp_config_stale",
@@ -903,7 +905,7 @@ def verify_effective_configs(
     *,
     paths: Any,
     venv_python: Path,
-    chirp_home: Path,
+    chirp_home: Path | None = None,
     require_chat_manifests: bool = True,
 ) -> dict[str, Any]:
     appdata_value = os.environ.get("APPDATA")

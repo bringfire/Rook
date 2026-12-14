@@ -3472,4 +3472,39 @@ def test_verify_effective_configs_antigravity_only_and_shared_client_desktop(
     )
     assert res_unreadable["antigravity_plugin"]["global_unreadable"] is True
 
+    # Round 2 P2 #8: Partial MCP+Antigravity install without Chirp omits CHIRP_HOME cleanly.
+    import shutil
+
+    shutil.rmtree(chirp_home)
+    (home / ".gemini" / "config" / "mcp_config.json").unlink()
+    no_chirp_mcp = _json.loads((ag_plugin / "mcp_config.json").read_text(encoding="utf-8")) if (ag_plugin / "mcp_config.json").exists() else {
+        "mcpServers": {
+            "rook": {
+                "command": str(venv_python),
+                "args": ["-m", "rook"],
+                "cwd": str(install_root / "mcp_server"),
+                "env": {
+                    "ROOK_INSTALL_ROOT": str(install_root),
+                    "ROOK_DATA_DIR": str(data_root),
+                    "ROOK_MODE": "release",
+                    "PYTHONPATH": "",
+                    "PYTHONHOME": "",
+                    "ROOK_DSPY_RESTRICT_PICKLE": "1",
+                    "DSPY_CACHEDIR": str(data_root / "dspy-cache"),
+                    "ROOK_MCP_TOOL_PROFILE": "lean",
+                    "ROOK_MCP_TARGET_MODE": "shared_client",
+                },
+            }
+        }
+    }
+    no_chirp_mcp["mcpServers"]["rook"]["env"].pop("CHIRP_HOME", None)
+    (ag_plugin / "mcp_config.json").write_text(_json.dumps(no_chirp_mcp), encoding="utf-8")
+    res_no_chirp = proof.verify_effective_configs(
+        paths=SimpleNamespace(install_root=install_root, data_root=data_root),
+        venv_python=venv_python,
+        chirp_home=chirp_home,
+        require_chat_manifests=False,
+    )
+    assert res_no_chirp["antigravity_plugin"]["target_mode"] == "shared_client"
+
 

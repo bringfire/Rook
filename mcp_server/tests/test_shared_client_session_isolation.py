@@ -341,3 +341,78 @@ async def test_legacy_gh_session_migration_and_pid_scoped_archiving(tmp_path: Pa
     assert archived.is_file()
     archived_data = _json.loads(archived.read_text(encoding="utf-8"))
     assert archived_data["entries"][0]["notes"] == "important pre-upgrade note"
+
+    # Case 3: Second distinct legacy session with colliding session_id gets unique archive filename.
+    legacy_payload_2 = dict(legacy_payload)
+    legacy_payload_2["document"] = "Roof.gh"
+    legacy_payload_2["document_path"] = r"C:\work\Roof.gh"
+    legacy_payload_2["entries"] = [{
+        "entry_id": 1,
+        "timestamp": "2026-12-01T10:02:00Z",
+        "action": "gh_edit",
+        "params": {},
+        "outcome": "success",
+        "notes": "second legacy note",
+    }]
+    raw_body_2 = legacy_payload_2["document_path"].replace("\\", "/").lower()
+    legacy_file_2 = recorder._legacy_active_file(raw_body_2)
+    legacy_file_2.write_text(_json.dumps(legacy_payload_2), encoding="utf-8")
+    with bridge.rhino_request_context(port=9950, process_id=5150):
+        await recorder._load_session(f"rhino-5150::{raw_body_2}")
+    assert not legacy_file_2.exists()
+    colliding_archives = sorted(tmp_path.glob("gh_session_legacy_001*.json"))
+    assert len(colliding_archives) == 2
+    assert any("second legacy note" in p.read_text(encoding="utf-8") for p in colliding_archives)
+
+
+@pytest.mark.asyncio
+async def test_scene_graph_isolated_across_sessions_with_equal_sequence(monkeypatch):
+    from rook import bridge
+    from rook.scene import scene_graph
+
+    scene_graph.reset_scene_graphs_for_tests()
+    monkeypatch.setattr(targeting, "_TARGET_MODE", "shared_client")
+    monkeypatch.setattr(
+        targeting,
+        "discover_instances",
+        lambda: [
+            {"port": 9950, "processId": 7101, "pluginType": "native", "documentName": "A.3dm"},
+            {"port": 9951, "processId": 7102, "pluginType": "native", "documentName": "B.3dm"},
+        ],
+    )
+
+    async def fake_call_rhino(route, method="GET", payload=None, port=None):
+        eff_port = port if port is not None else (bridge.get_rhino_request_context() or {}).get("port")
+        if route == "/scene/graph":
+            obj_id = "obj-a" if eff_port == 9950 else "obj-b"
+            layer = "LayerA" if eff_port == 9950 else "LayerB"
+            return {
+                "success": True,
+                "data": {
+                    "sequence": 5,
+                    "nodes": [{"id": obj_id, "name": obj_id, "layer": layer, "geometryType": "Brep"}],
+                    "edges": [],
+                },
+            }
+        if route == "/scene/graph/diff":
+            return {
+                "success": True,
+                "data": {"currentSequence": 5, "addedNodes": [], "removedNodeIds": [], "modifiedNodes": [], "addedEdges": [], "removedEdges": []},
+            }
+        raise AssertionError(f"Unexpected route: {route}")
+
+    monkeypatch.setattr(server, "call_rhino", fake_call_rhino)
+    monkeypatch.setattr(scene_graph, "call_rhino", fake_call_rhino)
+
+    res_a = json.loads((await server.call_tool("scene_stats", {"session": "rhino-7101"}))[0].text)
+    res_b = json.loads((await server.call_tool("scene_stats", {"session": "rhino-7102"}))[0].text)
+    assert res_a["nodes"] == 1
+    assert res_b["nodes"] == 1
+
+    ctx_b = (await server.call_tool("scene_context", {"session": "rhino-7102", "object_ids": ["obj-a"], "sync": False}))[0].text
+    assert "not in scene graph" in ctx_b
+    assert "LayerA" not in ctx_b
+    ctx_b_own = (await server.call_tool("scene_context", {"session": "rhino-7102", "object_ids": ["obj-b"], "sync": False}))[0].text
+    assert "obj-b" in ctx_b_own
+    assert "LayerB" in ctx_b_own
+    scene_graph.reset_scene_graphs_for_tests()

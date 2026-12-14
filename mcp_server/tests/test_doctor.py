@@ -609,3 +609,41 @@ def test_doctor_warns_on_duplicate_legacy_global_and_migrates_with_fix(tmp_path:
     ownership = _json.loads((runtime_paths.data_root / "client-assets-ownership.json").read_text(encoding="utf-8"))
     assert ownership["antigravity_plugin"] is True
 
+    # Round 2 P2 #4: Doctor records only Codex skills actually present/copied from source, not absent ones.
+    partial_home = tmp_path / "partial"
+    partial_home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: partial_home)
+    partial_rt = _runtime_paths(partial_home)
+    monkeypatch.setattr(doctor, "resolve_runtime_paths", lambda: partial_rt)
+    partial_mcp = partial_rt.mcp_server_dir
+    partial_mcp.mkdir(parents=True, exist_ok=True)
+    (partial_mcp / "pyproject.toml").write_text('[project]\nname="rook"\nversion="1.9.0"\n', encoding="utf-8")
+    partial_src = partial_rt.install_root / ".agents" / "skills" / "design-grasshopper"
+    partial_src.mkdir(parents=True, exist_ok=True)
+    (partial_src / "SKILL.md").write_text("# dg\n", encoding="utf-8")
+    doctor.run_doctor(
+        fix=True,
+        check_codex=True,
+        explicit_client_selection=True,
+        skip_handshake=True,
+        expected_python_path=real_python,
+    )
+    partial_ownership = _json.loads((partial_rt.data_root / "client-assets-ownership.json").read_text(encoding="utf-8"))
+    assert partial_ownership["codex_skills"] == ["design-grasshopper"]
+
+    # Round 2 P2 #7: UTF-8 BOM + {"mcpServers": {"rook": null}} treated as custom global preserved in doctor.
+    bom_global = partial_home / ".gemini" / "config" / "mcp_config.json"
+    bom_global.parent.mkdir(parents=True, exist_ok=True)
+    bom_global.write_bytes(b'\xef\xbb\xbf{"mcpServers": {"rook": null}}')
+    res_null_rook = doctor.run_doctor(
+        fix=True,
+        check_antigravity=True,
+        explicit_client_selection=True,
+        skip_handshake=True,
+        expected_python_path=real_python,
+    )
+    null_checks = {c.name: c for c in res_null_rook.checks}
+    assert null_checks["Antigravity MCP config"].ok is True
+    assert null_checks["Antigravity MCP config"].value == "custom global rook preserved"
+    assert not (partial_home / ".gemini" / "config" / "plugins" / "rook" / "mcp_config.json").exists()
+

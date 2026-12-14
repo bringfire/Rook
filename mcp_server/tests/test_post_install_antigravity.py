@@ -365,6 +365,22 @@ def test_ownership_hardening_mcp_only_unreadable_ledger_and_codex_skill_allowlis
     mod.uninstall_cleanup()
     assert json.loads(claude_cfg.read_text(encoding="utf-8"))["mcpServers"]["rook"]["command"] == "user"
 
+    # Round 2 P2 #3: String "false" in boolean field is malformed -> treated as unreadable, never authorizes deletion.
+    mod._client_ownership_path(runtime_root).write_text(
+        json.dumps({"schema_version": 1, "claude_code_registered": "false", "codex_registered": "false"}),
+        encoding="utf-8",
+    )
+    assert mod._read_client_ownership_state(runtime_root) == (None, "unreadable")
+    mod.uninstall_cleanup()
+    assert json.loads(claude_cfg.read_text(encoding="utf-8"))["mcpServers"]["rook"]["command"] == "user"
+
+    # Round 2 P2 #7: UTF-8 BOM + "rook": null global config classification matches across post_install & doctor.
+    bom_global = home / ".gemini" / "config" / "mcp_config.json"
+    bom_global.parent.mkdir(parents=True, exist_ok=True)
+    bom_global.write_bytes(b'\xef\xbb\xbf{"mcpServers": {"rook": null}}')
+    parsed_bom, status_bom = mod._read_json_mcp_config(bom_global)
+    assert status_bom == "ok" and "rook" in parsed_bom["mcpServers"]
+
 
 def test_configure_antigravity_suppresses_mcp_and_sets_marker_before_skill_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

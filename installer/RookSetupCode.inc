@@ -101,6 +101,7 @@ var
   TxNeedMcp: Boolean;
   TxNeedChirp: Boolean;
   TxNeedKnowledge: Boolean;
+  TxNeedClaude: Boolean;
   TxNeedCodex: Boolean;
   TxNeedAntigravity: Boolean;
   TxAgPluginLiveDir: String;
@@ -2931,12 +2932,13 @@ begin
   SafeDelTree(TxLocalBackupDir);
 end;
 
-procedure SnapshotSkillChild(const SkillsRoot, SkillName: String; var List: array of TClientFileBackup);
+function TrySnapshotSkillChild(const SkillsRoot, SkillName: String; var List: array of TClientFileBackup): Boolean;
 var
   LiveDir, BakDir: String;
   Idx: Integer;
   Rec: TClientFileBackup;
 begin
+  Result := True;
   LiveDir := SkillsRoot + '\' + SkillName;
   BakDir := SkillsRoot + '\.rook-tx-backup-' + TxGuid + '-' + SkillName;
   Rec.LivePath := LiveDir;
@@ -2945,9 +2947,25 @@ begin
   if Rec.HadPrior then
   begin
     if DirExists(LiveDir) then
-      CopyDirTree(LiveDir, BakDir)
+    begin
+      if not CopyDirTree(LiveDir, BakDir) then
+      begin
+        Log('ERROR: failed to snapshot Codex skill dir ' + LiveDir + ' -> ' + BakDir);
+        SafeDelTree(BakDir);
+        Result := False;
+        Exit;
+      end;
+    end
     else
-      CopyFile(LiveDir, BakDir, False);
+    begin
+      if not CopyFile(LiveDir, BakDir, False) then
+      begin
+        Log('ERROR: failed to snapshot Codex skill file ' + LiveDir + ' -> ' + BakDir);
+        SafeDeleteFile(BakDir);
+        Result := False;
+        Exit;
+      end;
+    end;
   end;
   Idx := GetArrayLength(List);
   SetArrayLength(List, Idx + 1);
@@ -2973,6 +2991,7 @@ begin
   TxNeedMcp := WizardIsComponentSelected('mcp');
   TxNeedChirp := WizardIsComponentSelected('chirp');
   TxNeedKnowledge := WizardIsComponentSelected('knowledge');
+  TxNeedClaude := WizardIsComponentSelected('claude');
   TxNeedCodex := WizardIsComponentSelected('codex');
   TxNeedAntigravity := WizardIsComponentSelected('antigravity');
   TxNeedPost := PostInstallSelected();
@@ -3140,15 +3159,36 @@ begin
       end;
     end;
 
-    if (not TrySnapshotClientFile(GetRookUserProfile() + '\.claude.json', 'claude.json')) or
-       (not TrySnapshotClientFile(GetRookUserAppData() + '\Claude\claude_desktop_config.json', 'claude_desktop_config.json')) or
-       (not TrySnapshotClientFile(GetRookUserProfile() + '\.codex\config.toml', 'codex_config.toml')) or
-       (not TrySnapshotClientFile(GeminiRoot + '\config\mcp_config.json', 'gemini_mcp_config.json')) or
-       (not TrySnapshotClientFile(GeminiRoot + '\config\mcp_config.json.bak', 'gemini_mcp_config.json.bak')) or
-       (not TrySnapshotClientFile(TxLocalRookRoot + '\data\client-assets-ownership.json', 'client_assets_ownership.json')) then
+    if TxNeedClaude then
+    begin
+      if (not TrySnapshotClientFile(GetRookUserProfile() + '\.claude.json', 'claude.json')) or
+         (not TrySnapshotClientFile(GetRookUserAppData() + '\Claude\claude_desktop_config.json', 'claude_desktop_config.json')) then
+      begin
+        CleanupPreflightScratch();
+        RaiseException('Snapshot preflight failed for an existing Claude config file.');
+      end;
+    end;
+    if TxNeedCodex then
+    begin
+      if not TrySnapshotClientFile(GetRookUserProfile() + '\.codex\config.toml', 'codex_config.toml') then
+      begin
+        CleanupPreflightScratch();
+        RaiseException('Snapshot preflight failed for existing Codex config.toml.');
+      end;
+    end;
+    if TxNeedAntigravity then
+    begin
+      if (not TrySnapshotClientFile(GeminiRoot + '\config\mcp_config.json', 'gemini_mcp_config.json')) or
+         (not TrySnapshotClientFile(GeminiRoot + '\config\mcp_config.json.bak', 'gemini_mcp_config.json.bak')) then
+      begin
+        CleanupPreflightScratch();
+        RaiseException('Snapshot preflight failed for existing Antigravity mcp_config.json.');
+      end;
+    end;
+    if not TrySnapshotClientFile(TxLocalRookRoot + '\data\client-assets-ownership.json', 'client_assets_ownership.json') then
     begin
       CleanupPreflightScratch();
-      RaiseException('Snapshot preflight failed for an existing client or ownership config file.');
+      RaiseException('Snapshot preflight failed for existing client-assets-ownership.json.');
     end;
   end;
 
@@ -3238,14 +3278,15 @@ begin
     MovedPriorPythonDir := True;
   end;
 
-  if TxNeedPost then
+  if TxNeedPost and TxNeedCodex then
   begin
     CodexSkillsDir := GetRookUserProfile() + '\.codex\skills';
     if DirExists(CodexSkillsDir) then
     begin
-      SnapshotSkillChild(CodexSkillsDir, 'design-road', RetiredSkillBackups);
-      SnapshotSkillChild(CodexSkillsDir, 'masterplan-roads', RetiredSkillBackups);
-      SnapshotSkillChild(CodexSkillsDir, 'consolidate', RetiredSkillBackups);
+      if (not TrySnapshotSkillChild(CodexSkillsDir, 'design-road', RetiredSkillBackups)) or
+         (not TrySnapshotSkillChild(CodexSkillsDir, 'masterplan-roads', RetiredSkillBackups)) or
+         (not TrySnapshotSkillChild(CodexSkillsDir, 'consolidate', RetiredSkillBackups)) then
+        RaiseException('Failed to snapshot retired Codex skills before cleanup.');
     end;
   end;
 
@@ -3285,22 +3326,46 @@ begin
   end;
 end;
 
-procedure RestoreSkillList(const List: array of TClientFileBackup);
+function RestoreSkillList(const List: array of TClientFileBackup): Boolean;
 var
   I: Integer;
+  TmpOld: String;
 begin
+  Result := True;
   for I := 0 to GetArrayLength(List) - 1 do
   begin
     if List[I].HadPrior then
     begin
       if DirExists(List[I].BackupPath) then
       begin
+        TmpOld := List[I].LivePath + '.rook-rollback-tmp-' + TxGuid;
         if DirExists(List[I].LivePath) then
-          SafeDelTree(List[I].LivePath)
-        else
+        begin
+          SafeDelTree(TmpOld);
+          if not MoveSameVolumeWithRetry(List[I].LivePath, TmpOld) then
+          begin
+            Log('ERROR: failed to stage live Codex skill before restore (backup retained): ' + List[I].BackupPath);
+            Result := False;
+            Continue;
+          end;
+        end
+        else if FileExists(List[I].LivePath) then
           SafeDeleteFile(List[I].LivePath);
-        CopyDirTree(List[I].BackupPath, List[I].LivePath);
-        SafeDelTree(List[I].BackupPath);
+
+        if not CopyDirTree(List[I].BackupPath, List[I].LivePath) then
+        begin
+          Log('ERROR: failed to restore Codex skill backup (retained): ' + List[I].BackupPath);
+          SafeDelTree(List[I].LivePath);
+          if DirExists(TmpOld) then
+            MoveSameVolumeWithRetry(TmpOld, List[I].LivePath);
+          Result := False;
+        end
+        else
+        begin
+          if DirExists(TmpOld) then
+            SafeDelTree(TmpOld);
+          SafeDelTree(List[I].BackupPath);
+        end;
       end
       else if FileExists(List[I].BackupPath) then
       begin
@@ -3309,8 +3374,18 @@ begin
         else
           SafeDeleteFile(List[I].LivePath);
         ForceDirectories(ExtractFileDir(List[I].LivePath));
-        CopyFile(List[I].BackupPath, List[I].LivePath, False);
-        SafeDeleteFile(List[I].BackupPath);
+        if not CopyFile(List[I].BackupPath, List[I].LivePath, False) then
+        begin
+          Log('ERROR: failed to restore Codex skill file backup (retained): ' + List[I].BackupPath);
+          Result := False;
+        end
+        else
+          SafeDeleteFile(List[I].BackupPath);
+      end
+      else
+      begin
+        Log('ERROR: missing Codex skill backup during rollback: ' + List[I].BackupPath);
+        Result := False;
       end;
     end
     else
@@ -3510,8 +3585,10 @@ begin
         SafeDeleteFile(ClientFileBackups[I].BackupPath);
       end;
     end;
-    RestoreSkillList(CuratedSkillBackups);
-    RestoreSkillList(RetiredSkillBackups);
+    if not RestoreSkillList(CuratedSkillBackups) then
+      RestoreAllOk := False;
+    if not RestoreSkillList(RetiredSkillBackups) then
+      RestoreAllOk := False;
   end;
 
   if TxNeedAntigravity then
@@ -3630,11 +3707,29 @@ begin
     if PriorV2UninsStem <> '' then
     begin
       if FileExists(TxAppBackupDir + '\unins\' + PriorV2UninsStem + '.exe') then
-        CopyFile(TxAppBackupDir + '\unins\' + PriorV2UninsStem + '.exe', TxAppDir + '\' + PriorV2UninsStem + '.exe', False);
+      begin
+        if not CopyFile(TxAppBackupDir + '\unins\' + PriorV2UninsStem + '.exe', TxAppDir + '\' + PriorV2UninsStem + '.exe', False) then
+        begin
+          Log('ERROR: failed to restore uninstaller exe backup (retained): ' + PriorV2UninsStem + '.exe');
+          RestoreAllOk := False;
+        end;
+      end;
       if FileExists(TxAppBackupDir + '\unins\' + PriorV2UninsStem + '.dat') then
-        CopyFile(TxAppBackupDir + '\unins\' + PriorV2UninsStem + '.dat', TxAppDir + '\' + PriorV2UninsStem + '.dat', False);
+      begin
+        if not CopyFile(TxAppBackupDir + '\unins\' + PriorV2UninsStem + '.dat', TxAppDir + '\' + PriorV2UninsStem + '.dat', False) then
+        begin
+          Log('ERROR: failed to restore uninstaller dat backup (retained): ' + PriorV2UninsStem + '.dat');
+          RestoreAllOk := False;
+        end;
+      end;
       if FileExists(TxAppBackupDir + '\unins\' + PriorV2UninsStem + '.msg') then
-        CopyFile(TxAppBackupDir + '\unins\' + PriorV2UninsStem + '.msg', TxAppDir + '\' + PriorV2UninsStem + '.msg', False);
+      begin
+        if not CopyFile(TxAppBackupDir + '\unins\' + PriorV2UninsStem + '.msg', TxAppDir + '\' + PriorV2UninsStem + '.msg', False) then
+        begin
+          Log('ERROR: failed to restore uninstaller msg backup (retained): ' + PriorV2UninsStem + '.msg');
+          RestoreAllOk := False;
+        end;
+      end;
     end;
     RestoreRegKeySnapshot(HKCU, PriorV2UninstallSnap);
   end
@@ -3967,7 +4062,10 @@ begin
         try
           repeat
             if (FindRec.Name <> '.') and (FindRec.Name <> '..') then
-              SnapshotSkillChild(CodexSkillsDir, FindRec.Name, CuratedSkillBackups);
+            begin
+              if not TrySnapshotSkillChild(CodexSkillsDir, FindRec.Name, CuratedSkillBackups) then
+                RaiseException('Failed to snapshot existing Codex skill: ' + FindRec.Name);
+            end;
           until not FindNext(FindRec);
         finally
           FindClose(FindRec);

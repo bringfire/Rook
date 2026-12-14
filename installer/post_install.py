@@ -1079,7 +1079,7 @@ def _read_json_mcp_config(path: Path) -> tuple[dict[str, Any] | None, str]:
         return None, "missing"
     raw = None
     try:
-        raw = path.read_text(encoding="utf-8")
+        raw = path.read_text(encoding="utf-8-sig")
     except UnicodeDecodeError:
         try:
             raw = path.read_text(encoding="cp1252")
@@ -1107,11 +1107,26 @@ def _read_client_ownership_state(runtime_root: Path) -> tuple[dict[str, Any] | N
     if not path.exists():
         return None, "missing"
     try:
-        parsed = json.loads(path.read_text(encoding="utf-8"))
+        parsed = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None, "unreadable"
     if not isinstance(parsed, dict):
         return None, "unreadable"
+    sv = parsed.get("schema_version", 1)
+    if isinstance(sv, bool) or not isinstance(sv, int):
+        return None, "unreadable"
+    for bool_key in (
+        "claude_code_registered",
+        "claude_desktop_registered",
+        "codex_registered",
+        "antigravity_plugin",
+    ):
+        if bool_key in parsed and not isinstance(parsed[bool_key], bool):
+            return None, "unreadable"
+    if "codex_skills" in parsed:
+        skills_val = parsed["codex_skills"]
+        if not isinstance(skills_val, list) or not all(isinstance(s, str) for s in skills_val):
+            return None, "unreadable"
     return parsed, "ok"
 
 
@@ -1571,18 +1586,9 @@ def configure_antigravity(
             else:
                 global_state = "custom"
 
-    plugin_dir.mkdir(parents=True, exist_ok=True)
-    # Establish ownership immediately for Rook-owned/new plugin dirs so a failed copy
-    # remains recoverable as Rook-managed rather than stranding an "unmanaged" orphan.
-    _write_text_utf8_atomic(
-        marker_path,
-        json.dumps({"schema_version": 1, "managed_by": "rook-installer"}, indent=2) + "\n",
-    )
-    if runtime_root is not None:
-        _record_client_ownership(runtime_root, antigravity_plugin=True)
-
-    # Fail-safe: remove any existing Rook-managed plugin MCP config BEFORE fallible
-    # manifest/skill writes whenever a custom or unreadable global rook config exists.
+    # Fail-safe FIRST: remove any existing Rook-managed plugin MCP config BEFORE
+    # mutating marker/ledger/manifest or copying skills whenever a custom or
+    # unreadable global rook config exists.
     if global_state in ("custom", "unreadable") and paths["mcp_config"].exists():
         try:
             paths["mcp_config"].unlink()
@@ -1590,6 +1596,28 @@ def configure_antigravity(
             print(f"ERROR: Could not suppress {paths['mcp_config']} ({exc})")
             _INSTALL_LOGGER.error("Failed to remove suppressed plugin MCP config %s: %s", paths["mcp_config"], exc)
             return False
+
+    skills_src = install_dir / ".agents" / "skills"
+    if not skills_src.exists():
+        print(f"ERROR: Antigravity curated skills directory missing: {skills_src}")
+        return False
+
+    created_fresh = not plugin_dir.exists()
+    plugin_dir.mkdir(parents=True, exist_ok=True)
+    # Establish ownership immediately for newly created plugin dirs so a failed copy
+    # remains recoverable as Rook-managed rather than stranding an "unmanaged" orphan.
+    try:
+        if not marker_path.is_file():
+            _write_text_utf8_atomic(
+                marker_path,
+                json.dumps({"schema_version": 1, "managed_by": "rook-installer"}, indent=2) + "\n",
+            )
+    except Exception:
+        if created_fresh and not marker_path.exists():
+            shutil.rmtree(plugin_dir, ignore_errors=True)
+        raise
+    if runtime_root is not None:
+        _record_client_ownership(runtime_root, antigravity_plugin=True)
 
     version = _resolve_rook_version(mcp_server_dir)
     manifest_payload = {
@@ -1608,7 +1636,6 @@ def configure_antigravity(
     }
     _write_text_utf8_atomic(paths["manifest"], json.dumps(manifest_payload, indent=2) + "\n")
 
-    skills_src = install_dir / ".agents" / "skills"
     if not _copy_children(
         skills_src,
         paths["skills"],
@@ -2200,14 +2227,14 @@ def uninstall_cleanup() -> None:
         clean_antigravity = False
         clean_agents_md = True
     else:
-        clean_claude_code = bool(ownership.get("claude_code_registered"))
-        clean_claude_desktop = bool(ownership.get("claude_desktop_registered"))
-        clean_codex_reg = bool(ownership.get("codex_registered"))
+        clean_claude_code = ownership.get("claude_code_registered") is True
+        clean_claude_desktop = ownership.get("claude_desktop_registered") is True
+        clean_codex_reg = ownership.get("codex_registered") is True
         owned_codex_skills = [
             str(s) for s in (ownership.get("codex_skills") or [])
             if isinstance(s, str) and s in CURATED_AGENT_SKILLS
         ]
-        clean_antigravity = bool(ownership.get("antigravity_plugin"))
+        clean_antigravity = ownership.get("antigravity_plugin") is True
         clean_agents_md = clean_codex_reg or clean_antigravity
 
     if clean_claude_code:

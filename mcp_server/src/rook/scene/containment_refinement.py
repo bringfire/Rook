@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import weakref
 from dataclasses import dataclass, field
 
 from .scene_graph import SceneGraphAnalytics, get_scene_graph
@@ -421,11 +422,20 @@ class ContainmentRefiner:
 
 
 _refiner: ContainmentRefiner | None = None
+_refiners_by_analytics: weakref.WeakKeyDictionary[SceneGraphAnalytics, ContainmentRefiner] = weakref.WeakKeyDictionary()
 
 
 def get_containment_refiner(analytics: SceneGraphAnalytics | None = None) -> ContainmentRefiner:
-    """Module singleton, bound to the shared scene-graph analytics mirror."""
+    """Return a ContainmentRefiner bound to the given or active scene graph."""
     global _refiner
-    if _refiner is None:
-        _refiner = ContainmentRefiner(analytics or get_scene_graph())
-    return _refiner
+    if analytics is None and _refiner is not None:
+        return _refiner
+    resolved = analytics or get_scene_graph()
+    cached = _refiners_by_analytics.get(resolved)
+    if cached is not None:
+        return cached
+    created = ContainmentRefiner(resolved)
+    _refiners_by_analytics[resolved] = created
+    if analytics is None:
+        _refiner = created
+    return created

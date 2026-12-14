@@ -1317,7 +1317,7 @@ def build_local_tools() -> Dict[str, Any]:
         ) -> dict:
             if not object_ids:
                 return {"success": False, "data": "Missing object_ids parameter"}
-            sg = get_scene_graph()
+            sg = get_scene_graph(port=port)
             projector = get_exact_projector(sg)
             payload = await projector.project(
                 object_ids, candidate_scope=candidate_scope, port=port)
@@ -1337,7 +1337,7 @@ def build_local_tools() -> Dict[str, Any]:
         async def _scene_refine_containment(object_ids=None, port: int | None = None, **kwargs) -> dict:
             if not object_ids:
                 return {"success": False, "data": "Missing object_ids parameter"}
-            sg = get_scene_graph()
+            sg = get_scene_graph(port=port)
             refiner = get_containment_refiner(sg)
             payload = await refiner.refine(object_ids, port=port)
             if not payload.get("success", True):
