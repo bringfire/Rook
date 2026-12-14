@@ -283,3 +283,61 @@ async def test_gh_session_recorder_isolates_windows_paths_and_same_second_end(tm
     assert end_8102["file_path"] != end_8101["file_path"]
     assert Path(end_8102["file_path"]).is_file()
     assert Path(end_8101["file_path"]).is_file()
+
+
+@pytest.mark.asyncio
+async def test_internal_dispatch_gh_canvas_zoom_invalid_returns_envelope_without_nameerror():
+    res = await server._call_tool_dispatch("gh_canvas_zoom", {})
+    assert res["success"] is False
+    assert res["data"]["error"] == "invalid_arguments"
+    assert res["data"]["name"] == "gh_canvas_zoom"
+
+
+@pytest.mark.asyncio
+async def test_legacy_gh_session_migration_and_pid_scoped_archiving(tmp_path: Path):
+    import json as _json
+    from rook.learning.gh_session_history import GHSessionRecorder, load_session
+    from rook import bridge
+
+    recorder = GHSessionRecorder(storage_dir=tmp_path)
+    legacy_doc_path = r"C:\work\Truss.gh"
+    raw_body = legacy_doc_path.replace("\\", "/").lower()
+    legacy_file = recorder._legacy_active_file(raw_body)
+    legacy_payload = {
+        "session_id": "gh_session_legacy_001",
+        "document": "Truss.gh",
+        "document_path": legacy_doc_path,
+        "started": "2026-12-01T10:00:00Z",
+        "last_activity": "2026-12-01T10:05:00Z",
+        "status": "active",
+        "entries": [
+            {
+                "entry_id": 1,
+                "timestamp": "2026-12-01T10:01:00Z",
+                "action": "gh_edit",
+                "params": {},
+                "outcome": "success",
+                "notes": "important pre-upgrade note",
+            }
+        ],
+    }
+
+    # Case 1: Unscoped legacy session migrates directly into the new hashed filename.
+    legacy_file.write_text(_json.dumps(legacy_payload), encoding="utf-8")
+    loaded = await recorder._load_session(raw_body)
+    assert loaded is not None
+    assert loaded.session_id == "gh_session_legacy_001"
+    assert loaded.entries[0].notes == "important pre-upgrade note"
+    assert not legacy_file.exists()
+    assert recorder._session_file(raw_body, active=True).is_file()
+
+    # Case 2: PID-scoped load archives unowned legacy active session under its session_id.
+    legacy_file.write_text(_json.dumps(legacy_payload), encoding="utf-8")
+    with bridge.rhino_request_context(port=9950, process_id=5150):
+        scoped_loaded = await recorder._load_session(f"rhino-5150::{raw_body}")
+    assert scoped_loaded is None
+    assert not legacy_file.exists()
+    archived = tmp_path / "gh_session_legacy_001.json"
+    assert archived.is_file()
+    archived_data = _json.loads(archived.read_text(encoding="utf-8"))
+    assert archived_data["entries"][0]["notes"] == "important pre-upgrade note"

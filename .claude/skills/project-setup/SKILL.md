@@ -15,12 +15,12 @@ description: |
 Bootstrap the current project directory so your coding client has Rook context
 when working here.
 
-- **Claude Code:** creates or merges `./CLAUDE.md` from `%LOCALAPPDATA%\Rook\CLAUDE.md` and reminds you to run `/init` if `.claude/` is missing.
+- **Claude Code / Claude Desktop:** creates or merges `./CLAUDE.md` from `%LOCALAPPDATA%\Rook\CLAUDE.md` (and reminds Claude Code users to run `/init` if `.claude/` is missing).
 - **Antigravity / Codex:** creates or merges `./AGENTS.md` (or updates `./GEMINI.md` if you already use one in Antigravity) from `%LOCALAPPDATA%\Rook\AGENTS.md`.
 
 ## Prerequisites
 
-- Rook must be installed (Claude Code in `~/.claude.json`, Codex in `~/.codex/config.toml`, or Antigravity plugin in `~/.gemini/config/plugins/rook/`)
+- Rook must be installed (Claude Code in `~/.claude.json`, Claude Desktop in `%APPDATA%\Claude\claude_desktop_config.json`, Codex in `~/.codex/config.toml`, or Antigravity plugin in `~\.gemini\config\plugins\rook\`)
 - The current working directory should be the user's project folder,
   NOT the Rook install directory (`%LOCALAPPDATA%\Rook`)
 
@@ -37,7 +37,7 @@ Check the current directory and target instruction file:
 
 2. Choose the workspace instruction file based on client context (ask briefly
    if ambiguous):
-   - **Claude Code:** `./CLAUDE.md` using `%LOCALAPPDATA%\Rook\CLAUDE.md` (fallback in Rook repo: `installer/CLAUDE.md`)
+   - **Claude Code / Claude Desktop:** `./CLAUDE.md` using `%LOCALAPPDATA%\Rook\CLAUDE.md` (fallback in Rook repo: `installer/CLAUDE.md`)
    - **Codex:** `./AGENTS.md` using `%LOCALAPPDATA%\Rook\AGENTS.md` (fallback in Rook repo: `installer/AGENTS.md`)
    - **Antigravity:** `./GEMINI.md` if `./GEMINI.md` already exists, otherwise `./AGENTS.md`, using `%LOCALAPPDATA%\Rook\AGENTS.md` (fallback in Rook repo: `installer/AGENTS.md`)
 
@@ -51,7 +51,7 @@ Check the current directory and target instruction file:
 
 ### Step 1A: Create Instruction File (no existing file)
 
-Read the canonical template for the target client (`%LOCALAPPDATA%\Rook\CLAUDE.md` for Claude Code, or `%LOCALAPPDATA%\Rook\AGENTS.md` for Antigravity / Codex; fallback to `installer/CLAUDE.md` or `installer/AGENTS.md` inside the Rook repo).
+Read the canonical template for the target client (`%LOCALAPPDATA%\Rook\CLAUDE.md` for Claude Code / Claude Desktop, or `%LOCALAPPDATA%\Rook\AGENTS.md` for Antigravity / Codex; fallback to `installer/CLAUDE.md` or `installer/AGENTS.md` inside the Rook repo).
 
 Write the new file (`./CLAUDE.md` or `./AGENTS.md`) with this structure:
 
@@ -95,8 +95,7 @@ Tell the user: "Appended Rook agent instructions to your existing
     and allowed tools).
   - **If `.claude/` already exists:** Skip this step — project config
     is already initialized.
-- **If Antigravity or Codex:** No extra `/init` step is needed — workspace
-  instructions are picked up automatically from `./AGENTS.md` (or `./GEMINI.md`).
+- **If Claude Desktop, Antigravity, or Codex:** No `/init` step is needed — project instructions are picked up from `./CLAUDE.md` (Claude Desktop) or `./AGENTS.md` / `./GEMINI.md` (Antigravity / Codex).
 
 ### Step 3: Confirm
 

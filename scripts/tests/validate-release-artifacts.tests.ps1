@@ -1788,6 +1788,24 @@ function Test-ValidatorChecksAntigravityPluginConfigIdentityWhenPresent {
         )
         Assert-True -Condition ($badResult.ExitCode -ne 0) -Message 'Validator accepted Antigravity config_identity with target_mode != shared_client.'
         Assert-Contains -Text $badResult.Output -Expected 'antigravity_plugin.target_mode' -Message "Antigravity validator error was not specific. Output: $($badResult.Output)"
+
+        $smokeManifest.config_identity.antigravity_plugin['target_mode'] = 'default'
+        $smokeManifest.config_identity.antigravity_plugin['global_rook_preserved'] = 'false'
+        $smokeManifest | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $fixture.SmokeManifestPath -Encoding UTF8
+        $badStrBoolResult = Invoke-Validator -Arguments @(
+            '-File', $Validator,
+            '-Version', $fixture.Version,
+            '-RepoRoot', $RepoRoot,
+            '-GitSha', $fixture.GitSha,
+            '-InstallerPath', $fixture.InstallerPath,
+            '-FfmpegSourceBundleManifestPath', $fixture.SourceBundleManifestPath,
+            '-OcctSourceBundleManifestPath', $fixture.OcctSourceBundleManifestPath,
+            '-SmokeManifestPath', $fixture.SmokeManifestPath,
+            '-OutputManifestPath', $fixture.OutputManifestPath,
+            '-MinInstallerBytes', '1'
+        )
+        Assert-True -Condition ($badStrBoolResult.ExitCode -ne 0) -Message 'Validator accepted non-boolean string global_rook_preserved.'
+        Assert-Contains -Text $badStrBoolResult.Output -Expected 'must be a boolean' -Message "Boolean error not reported. Output: $($badStrBoolResult.Output)"
     } finally {
         Remove-Item -LiteralPath $fixture.TempRoot -Recurse -Force -ErrorAction SilentlyContinue
     }

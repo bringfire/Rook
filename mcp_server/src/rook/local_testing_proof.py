@@ -783,6 +783,29 @@ _CURATED_ANTIGRAVITY_SKILLS = (
 )
 
 
+def _read_json_mcp_config_relaxed(path: Path) -> tuple[dict[str, Any] | None, str]:
+    if not path.exists():
+        return None, "missing"
+    try:
+        raw = path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        try:
+            raw = path.read_text(encoding="cp1252")
+        except (UnicodeDecodeError, OSError):
+            return None, "unreadable"
+    except OSError:
+        return None, "unreadable"
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        return None, "unreadable"
+    if not isinstance(parsed, dict):
+        return None, "unreadable"
+    if "mcpServers" in parsed and not isinstance(parsed["mcpServers"], dict):
+        return None, "unreadable"
+    return parsed, "ok"
+
+
 def _verify_antigravity_plugin(
     *,
     gemini_config: Path,
@@ -818,14 +841,27 @@ def _verify_antigravity_plugin(
 
     global_mcp_path = gemini_config / "mcp_config.json"
     plugin_mcp_path = plugin_dir / "mcp_config.json"
+    global_data, global_status = _read_json_mcp_config_relaxed(global_mcp_path)
     global_rook = None
-    if global_mcp_path.exists():
-        global_data = _read_json(global_mcp_path)
+    if global_status == "ok" and isinstance(global_data, dict):
         servers = global_data.get("mcpServers")
-        if servers is not None and not isinstance(servers, dict):
-            raise ProofFailure("mcp_config_stale", f"Antigravity global mcpServers must be an object: {global_mcp_path}")
         if isinstance(servers, dict):
             global_rook = servers.get("rook")
+
+    if global_status == "unreadable":
+        if plugin_mcp_path.exists():
+            raise ProofFailure(
+                "mcp_config_stale",
+                f"Antigravity plugin {plugin_mcp_path} must not exist while global {global_mcp_path} is unreadable",
+            )
+        return {
+            "plugin_dir": str(plugin_dir),
+            "managed": True,
+            "version": manifest["version"],
+            "skill_count": len(_CURATED_ANTIGRAVITY_SKILLS),
+            "global_rook_preserved": True,
+            "global_unreadable": True,
+        }
 
     if isinstance(global_rook, dict):
         if plugin_mcp_path.exists():
@@ -940,7 +976,15 @@ def verify_effective_configs(
     gemini_config = home / ".gemini" / "config"
     ag_plugin_dir = gemini_config / "plugins" / "rook"
     if ag_plugin_dir.exists():
-        try:
+        if not (ag_plugin_dir / ".rook-managed.json").is_file():
+            warnings.append(
+                {
+                    "path": str(ag_plugin_dir),
+                    "failure_label": "antigravity_unmanaged",
+                    "error": f"Preserved unmanaged Antigravity plugin at {ag_plugin_dir}",
+                }
+            )
+        else:
             ag_details = _verify_antigravity_plugin(
                 gemini_config=gemini_config,
                 venv_python=venv_python,
@@ -948,25 +992,8 @@ def verify_effective_configs(
                 data_root=paths.data_root,
                 chirp_home=chirp_home,
             )
-            if ag_details.get("managed"):
-                antigravity_plugin = ag_details
-                checked[str(ag_plugin_dir)] = ag_details
-            else:
-                warnings.append(
-                    {
-                        "path": str(ag_plugin_dir),
-                        "failure_label": "antigravity_unmanaged",
-                        "error": f"Preserved unmanaged Antigravity plugin at {ag_plugin_dir}",
-                    }
-                )
-        except ProofFailure as exc:
-            warnings.append(
-                {
-                    "path": str(ag_plugin_dir),
-                    "failure_label": exc.failure_label,
-                    "error": str(exc),
-                }
-            )
+            antigravity_plugin = ag_details
+            checked[str(ag_plugin_dir)] = ag_details
 
     if not checked:
         raise ProofFailure(

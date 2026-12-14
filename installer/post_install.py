@@ -1102,15 +1102,28 @@ def _client_ownership_path(runtime_root: Path) -> Path:
     return runtime_root / "data" / "client-assets-ownership.json"
 
 
-def _read_client_ownership(runtime_root: Path) -> dict[str, Any] | None:
+def _read_client_ownership_state(runtime_root: Path) -> tuple[dict[str, Any] | None, str]:
     path = _client_ownership_path(runtime_root)
     if not path.exists():
-        return None
+        return None, "missing"
     try:
         parsed = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return None
-    return parsed if isinstance(parsed, dict) else None
+        return None, "unreadable"
+    if not isinstance(parsed, dict):
+        return None, "unreadable"
+    return parsed, "ok"
+
+
+def _read_client_ownership(runtime_root: Path) -> dict[str, Any] | None:
+    parsed, status = _read_client_ownership_state(runtime_root)
+    return parsed if status == "ok" else None
+
+
+def _ensure_client_ownership_initialized(runtime_root: Path) -> None:
+    _, status = _read_client_ownership_state(runtime_root)
+    if status == "missing":
+        _record_client_ownership(runtime_root)
 
 
 def _record_client_ownership(
@@ -1123,7 +1136,11 @@ def _record_client_ownership(
     antigravity_plugin: bool | None = None,
 ) -> None:
     path = _client_ownership_path(runtime_root)
-    current = _read_client_ownership(runtime_root) or {
+    existing, status = _read_client_ownership_state(runtime_root)
+    if status == "unreadable":
+        _INSTALL_LOGGER.warning("Preserved unreadable client ownership ledger at %s", path)
+        return
+    current = dict(existing) if existing is not None else {
         "schema_version": 1,
         "claude_code_registered": False,
         "claude_desktop_registered": False,
@@ -1139,9 +1156,12 @@ def _record_client_ownership(
     if codex_registered is not None:
         current["codex_registered"] = bool(current.get("codex_registered")) or codex_registered
     if codex_skills is not None:
-        existing_skills = [str(s) for s in (current.get("codex_skills") or []) if isinstance(s, str)]
-        merged = sorted(set(existing_skills) | set(codex_skills))
-        current["codex_skills"] = merged
+        existing_skills = [
+            str(s) for s in (current.get("codex_skills") or [])
+            if isinstance(s, str) and s in CURATED_AGENT_SKILLS
+        ]
+        allowed_new = {s for s in codex_skills if s in CURATED_AGENT_SKILLS}
+        current["codex_skills"] = sorted(set(existing_skills) | allowed_new)
     if antigravity_plugin is not None:
         current["antigravity_plugin"] = bool(antigravity_plugin)
     _write_text_utf8_atomic(path, json.dumps(current, indent=2) + "\n")
@@ -1552,6 +1572,25 @@ def configure_antigravity(
                 global_state = "custom"
 
     plugin_dir.mkdir(parents=True, exist_ok=True)
+    # Establish ownership immediately for Rook-owned/new plugin dirs so a failed copy
+    # remains recoverable as Rook-managed rather than stranding an "unmanaged" orphan.
+    _write_text_utf8_atomic(
+        marker_path,
+        json.dumps({"schema_version": 1, "managed_by": "rook-installer"}, indent=2) + "\n",
+    )
+    if runtime_root is not None:
+        _record_client_ownership(runtime_root, antigravity_plugin=True)
+
+    # Fail-safe: remove any existing Rook-managed plugin MCP config BEFORE fallible
+    # manifest/skill writes whenever a custom or unreadable global rook config exists.
+    if global_state in ("custom", "unreadable") and paths["mcp_config"].exists():
+        try:
+            paths["mcp_config"].unlink()
+        except OSError as exc:
+            print(f"ERROR: Could not suppress {paths['mcp_config']} ({exc})")
+            _INSTALL_LOGGER.error("Failed to remove suppressed plugin MCP config %s: %s", paths["mcp_config"], exc)
+            return False
+
     version = _resolve_rook_version(mcp_server_dir)
     manifest_payload = {
         "name": "rook",
@@ -1596,10 +1635,6 @@ def configure_antigravity(
         }
         _write_text_utf8_atomic(paths["mcp_config"], json.dumps(plugin_mcp_payload, indent=2) + "\n")
     else:
-        # Fail-safe: when a custom/restricted (e.g. readonly) or unreadable global `rook`
-        # entry exists, preserve it and omit plugin mcp_config.json so `rook_rook` cannot
-        # silently introduce elevated/write access alongside the user's global server.
-        paths["mcp_config"].unlink(missing_ok=True)
         reason = (
             f"unreadable {global_mcp_path}"
             if global_state == "unreadable"
@@ -1613,14 +1648,6 @@ def configure_antigravity(
             "Preserved %s and omitted Antigravity plugin mcp_config.json",
             reason,
         )
-
-    _write_text_utf8_atomic(
-        marker_path,
-        json.dumps({"schema_version": 1, "managed_by": "rook-installer"}, indent=2) + "\n",
-    )
-
-    if runtime_root is not None:
-        _record_client_ownership(runtime_root, antigravity_plugin=True)
 
     # Migrate recognized legacy Rook entry only AFTER plugin files are written and validated.
     if global_state == "exact_legacy" and isinstance(global_data, dict):
@@ -1954,9 +1981,9 @@ def _filter_doctor_client_checks(
                 if _is_unreadable_json_config(target):
                     warnings.append(f"{name}: existing config unreadable; left untouched")
                     continue
-            if install_antigravity and not fix_clients and name in antigravity_names:
+            if install_antigravity and not fix_clients and name == "Antigravity global MCP config":
                 ag_paths = _antigravity_plugin_paths()
-                if any(_is_unreadable_json_config(p) for p in (ag_paths["global_mcp"], ag_paths["mcp_config"], ag_paths["manifest"])):
+                if _is_unreadable_json_config(ag_paths["global_mcp"]):
                     warnings.append(f"{name}: existing config unreadable; left untouched")
                     continue
             if install_codex and not fix_clients and name == "Codex config":
@@ -2151,14 +2178,25 @@ def _remove_tree(path: Path, label: str) -> None:
 def uninstall_cleanup() -> None:
     """Remove installed runtime files while preserving user data and artifacts."""
     runtime_root = _UNINSTALL_RUNTIME_ROOT or get_runtime_root()
-    ownership = _read_client_ownership(runtime_root)
+    ownership, ownership_status = _read_client_ownership_state(runtime_root)
 
-    if ownership is None:
+    if ownership_status == "unreadable":
+        print(
+            f"WARNING: Unreadable client ownership ledger at {_client_ownership_path(runtime_root)}; "
+            "preserving client registrations and skills."
+        )
+        clean_claude_code = False
+        clean_claude_desktop = False
+        clean_codex_reg = False
+        owned_codex_skills: list[str] | None = []
+        clean_antigravity = False
+        clean_agents_md = False
+    elif ownership_status == "missing" or ownership is None:
         # Legacy pre-ownership install fallback: clean Claude/Codex as before, never touch Antigravity.
         clean_claude_code = True
         clean_claude_desktop = True
         clean_codex_reg = True
-        owned_codex_skills: list[str] | None = None
+        owned_codex_skills = None
         clean_antigravity = False
         clean_agents_md = True
     else:
@@ -2166,7 +2204,8 @@ def uninstall_cleanup() -> None:
         clean_claude_desktop = bool(ownership.get("claude_desktop_registered"))
         clean_codex_reg = bool(ownership.get("codex_registered"))
         owned_codex_skills = [
-            str(s) for s in (ownership.get("codex_skills") or []) if isinstance(s, str)
+            str(s) for s in (ownership.get("codex_skills") or [])
+            if isinstance(s, str) and s in CURATED_AGENT_SKILLS
         ]
         clean_antigravity = bool(ownership.get("antigravity_plugin"))
         clean_agents_md = clean_codex_reg or clean_antigravity
@@ -2223,7 +2262,7 @@ def uninstall_cleanup() -> None:
 
     install_dir = Path(__file__).resolve().parent
 
-    if ownership is None:
+    if ownership_status == "missing":
         skill_cleanup_roots = [
             (install_dir / ".claude" / "skills", Path.home() / ".claude" / "skills", "Claude skill"),
             (install_dir / ".claude" / "agents", Path.home() / ".claude" / "agents", "Claude agent"),
@@ -2243,20 +2282,25 @@ def uninstall_cleanup() -> None:
                         print(f"Removed {label} file {destination}")
                 except Exception as e:
                     print(f"Warning: could not remove {destination}: {e}")
-    else:
+    elif ownership_status == "ok":
         codex_skills_root = Path.home() / ".codex" / "skills"
         if owned_codex_skills and codex_skills_root.exists():
-            for skill_name in owned_codex_skills:
-                destination = codex_skills_root / skill_name
-                try:
-                    if destination.is_dir():
-                        shutil.rmtree(destination)
-                        print(f"Removed Codex skill directory {destination}")
-                    elif destination.exists():
-                        destination.unlink()
-                        print(f"Removed Codex skill file {destination}")
-                except Exception as e:
-                    print(f"Warning: could not remove {destination}: {e}")
+            try:
+                resolved_root = codex_skills_root.resolve(strict=False)
+            except OSError as e:
+                print(f"Warning: could not resolve Codex skills root {codex_skills_root}: {e}")
+                resolved_root = None
+            if resolved_root is not None:
+                for skill_name in owned_codex_skills:
+                    target = resolved_root / skill_name
+                    if target.parent != resolved_root or target.name != skill_name:
+                        print(f"Warning: skipped non-child Codex skill path {skill_name}")
+                        continue
+                    outcome = _remove_retired_codex_skill(target)
+                    if outcome["outcome"] == "removed":
+                        print(f"Removed Codex skill directory {target}")
+                    elif outcome["outcome"] == "failed":
+                        print(f"Warning: could not remove {target}: {outcome.get('error', 'unknown error')}")
 
     if clean_codex_reg:
         # Remove from Codex CLI config (~/.codex/config.toml)
@@ -2501,6 +2545,7 @@ def main() -> int:
 
         # Step 3: Generate user-level MCP config (includes CHIRP_HOME if Chirp installed)
         _, data_dir, _ = get_runtime_paths(runtime_root)
+        _ensure_client_ownership_initialized(runtime_root)
         if args.claude:
             if not configure_claude_code(install_dir, data_dir, managed_python_path, mcp_server_dir, chirp_dir, runtime_root=runtime_root):
                 print("\nERROR: Failed to configure Claude Code MCP registration.")

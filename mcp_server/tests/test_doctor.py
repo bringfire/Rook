@@ -605,3 +605,7 @@ def test_doctor_warns_on_duplicate_legacy_global_and_migrates_with_fix(tmp_path:
     updated_global = _json.loads(global_mcp.read_text(encoding="utf-8"))
     assert "rook" not in updated_global["mcpServers"]
 
+    # P2 #2: Doctor --fix persists ownership ledger entries so uninstall cleans repaired clients.
+    ownership = _json.loads((runtime_paths.data_root / "client-assets-ownership.json").read_text(encoding="utf-8"))
+    assert ownership["antigravity_plugin"] is True
+

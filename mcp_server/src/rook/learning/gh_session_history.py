@@ -504,12 +504,64 @@ class GHSessionRecorder:
             return self.active_dir / filename
         return self.storage_dir / filename
 
+    def _legacy_active_file(self, raw_body: str) -> Path:
+        safe_name = raw_body.replace("/", "_").replace(":", "_").replace("\\", "_")
+        if len(safe_name) > 100:
+            safe_name = safe_name[-100:]
+        return self.active_dir / f"{safe_name}.json"
+
+    async def _migrate_legacy_active_session(self, doc_key: str) -> Optional[Session]:
+        """Handle pre-upgrade active session files stored under sanitized filenames."""
+        raw_body = doc_key.split("::", 1)[1] if "::" in doc_key else doc_key
+        legacy_path = self._legacy_active_file(raw_body)
+        hashed_path = self._session_file(doc_key, active=True)
+        if legacy_path == hashed_path or not legacy_path.is_file():
+            return None
+
+        try:
+            with open(legacy_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception as e:
+            logger.error(f"Failed to read legacy active session {legacy_path}: {e}")
+            return None
+
+        if not isinstance(data, dict):
+            return None
+        stored_path = str(data.get("document_path") or "").replace("\\", "/").lower()
+        stored_doc = str(data.get("document") or "").lower()
+        legacy_body = stored_path or stored_doc
+        if legacy_body != raw_body:
+            return None
+        stored_key = data.get("doc_key")
+        if stored_key is not None and stored_key not in (doc_key, raw_body):
+            return None
+
+        session = Session.from_dict(data)
+        if "::" not in doc_key or stored_key == doc_key:
+            if await self._save_session(session, doc_key):
+                legacy_path.unlink(missing_ok=True)
+            return session
+
+        # Pre-upgrade active file lacks PID custody; archive it under its existing session_id
+        # so prior notes stay accessible without risking cross-PID contamination.
+        session.status = "ended"
+        if not session.ended:
+            session.ended = datetime.utcnow().isoformat() + "Z"
+        archive_path = self.storage_dir / f"{session.session_id}.json"
+        if not archive_path.exists():
+            payload = session.to_dict()
+            payload["doc_key"] = raw_body
+            with open(archive_path, "w", encoding="utf-8") as f:
+                json.dump(payload, f, indent=2, ensure_ascii=False)
+        legacy_path.unlink(missing_ok=True)
+        return None
+
     async def _load_session(self, doc_key: str) -> Optional[Session]:
         """Load session from disk if exists and matches ``doc_key``."""
         path = self._session_file(doc_key, active=True)
 
         if not path.exists():
-            return None
+            return await self._migrate_legacy_active_session(doc_key)
 
         try:
             with open(path, "r", encoding="utf-8") as f:

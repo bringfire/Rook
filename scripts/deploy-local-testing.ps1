@@ -2340,18 +2340,47 @@ function Test-McpClientConfigs {
         }
         $agPluginMcpPath = Join-Path $antigravityPluginDir 'mcp_config.json'
         $agGlobalMcpPath = Join-Path $UserHomeRoot '.gemini\config\mcp_config.json'
-        $globalRookPresent = $false
+        $globalState = 'missing'
         if (Test-Path -LiteralPath $agGlobalMcpPath -PathType Leaf) {
+            $inspectScript = @"
+import json, sys
+from pathlib import Path
+p = Path(sys.argv[1])
+raw = None
+for enc in ("utf-8-sig", "cp1252"):
+    try:
+        raw = p.read_text(encoding=enc)
+        break
+    except UnicodeDecodeError:
+        pass
+    except OSError:
+        print("unreadable")
+        raise SystemExit(0)
+if raw is None:
+    print("unreadable")
+    raise SystemExit(0)
+try:
+    data = json.loads(raw)
+except json.JSONDecodeError:
+    print("unreadable")
+    raise SystemExit(0)
+if not isinstance(data, dict) or ("mcpServers" in data and not isinstance(data["mcpServers"], dict)):
+    print("unreadable")
+    raise SystemExit(0)
+servers = data.get("mcpServers") or {}
+print("has_rook" if "rook" in servers else "no_rook")
+"@
+            $inspectPath = Join-Path $env:TEMP 'rook_deploy_local_testing_ag_global.py'
+            Set-Content -Path $inspectPath -Value $inspectScript -Encoding UTF8
             try {
-                $null = Get-JsonRookMcpEntry -ConfigPath $agGlobalMcpPath
-                $globalRookPresent = $true
-            } catch {
-                $globalRookPresent = $false
+                $globalState = ([string](& $VenvPython $inspectPath $agGlobalMcpPath)).Trim()
+            } finally {
+                Remove-Item -LiteralPath $inspectPath -ErrorAction SilentlyContinue
             }
         }
-        if ($globalRookPresent) {
+        if ($globalState -eq 'has_rook' -or $globalState -eq 'unreadable') {
             if (Test-Path -LiteralPath $agPluginMcpPath -PathType Leaf) {
-                throw "Antigravity plugin mcp_config.json must not coexist with global rook entry in $agGlobalMcpPath"
+                throw "Antigravity plugin mcp_config.json must not coexist with global rook or unreadable $agGlobalMcpPath (state=$globalState)"
             }
         } else {
             $agEntry = Get-JsonRookMcpEntry -ConfigPath $agPluginMcpPath

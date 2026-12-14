@@ -798,6 +798,27 @@ try {
     $leftoverScratch = @(Get-ChildItem -LiteralPath $sbO.UserProfile -Filter '.rook-tx-backup-*' -Force -ErrorAction SilentlyContinue)
     Assert-True ($leftoverScratch.Count -eq 0) 'Scenario O preflight abort must clean up scratch snapshot files'
 
+    # Scenario P: Early custody abort (locked app file) preserves pre-existing python runtime and managed plugins\rook
+    Write-Host '3P. Early move abort preserves pre-existing python runtime and managed plugins\rook...'
+    $sbP = New-Sandbox -BaseTemp $TempRoot -Name 'scP'
+    $priorPyExe = Join-Path $sbP.LocalAppData 'Rook\python\cpython-3.11.9\python.exe'
+    $priorAgMarker = Join-Path $sbP.UserProfile '.gemini\config\plugins\rook\.rook-managed.json'
+    $priorAgManifest = Join-Path $sbP.UserProfile '.gemini\config\plugins\rook\plugin.json'
+    $lockedAppFile = Join-Path $sbP.AppDir 'post_install.py'
+    New-FileWithContent $priorPyExe 'prior-python-bytes'
+    New-FileWithContent $priorAgMarker '{"schema_version":1}'
+    New-FileWithContent $priorAgManifest '{"name":"rook","version":"prior"}'
+    New-FileWithContent $lockedAppFile 'locked'
+    $lockHandle = [IO.File]::Open($lockedAppFile, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    try {
+        $resP = Invoke-HarnessRun -ExePath $HarnessExe -SetupArgs @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/COMPONENTS="mcp,antigravity"', "/DIR=`"$($sbP.AppDir)`"") -EnvVars (New-SandboxEnv $sbP)
+    } finally {
+        $lockHandle.Dispose()
+    }
+    Assert-True ($resP.ExitCode -ne 0) 'Scenario P expected non-zero exit when app file backup move fails'
+    Assert-True ((Get-Content -LiteralPath $priorPyExe -Raw) -eq 'prior-python-bytes') 'Scenario P abort before python custody must preserve pre-existing python runtime'
+    Assert-True ((Get-Content -LiteralPath $priorAgManifest -Raw) -eq '{"name":"rook","version":"prior"}') 'Scenario P abort before plugin custody must preserve pre-existing managed plugin'
+
     Write-Host 'All Step 5B installer transaction tests passed.'
 }
 finally {

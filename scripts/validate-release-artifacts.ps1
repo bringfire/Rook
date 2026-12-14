@@ -676,7 +676,13 @@ function Assert-PythonRuntimeEvidence {
         if ($skillCount -ne 10) {
             Fail "release smoke manifest.config_identity.antigravity_plugin.skill_count must be 10; actual: $skillCount"
         }
-        $globalPreserved = $agPlugin.PSObject.Properties['global_rook_preserved'] -and [bool]$agPlugin.global_rook_preserved
+        $globalPreserved = $false
+        if ($agPlugin.PSObject.Properties['global_rook_preserved']) {
+            if ($agPlugin.global_rook_preserved -isnot [bool]) {
+                Fail "release smoke manifest.config_identity.antigravity_plugin.global_rook_preserved must be a boolean."
+            }
+            $globalPreserved = [bool]$agPlugin.global_rook_preserved
+        }
         if (-not $globalPreserved) {
             $agTargetMode = [string](Require-JsonField -Json $agPlugin -Field 'target_mode' -Label 'release smoke manifest.config_identity.antigravity_plugin')
             if ($agTargetMode -ne 'shared_client') {

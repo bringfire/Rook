@@ -4340,17 +4340,14 @@ async def _call_tool_dispatch(name: str, arguments: dict[str, Any]) -> dict[str,
         if not any(
             arguments.get(field) is not None for field in ("zoom", "centerX", "centerY")
         ):
-            return _project_tool_result(
-                {
-                    "success": False,
-                    "data": {
-                        "error": "invalid_arguments",
-                        "name": name,
-                        "fields": ["Provide at least one of 'zoom', 'centerX', or 'centerY'."],
-                    },
+            return {
+                "success": False,
+                "data": {
+                    "error": "invalid_arguments",
+                    "name": name,
+                    "fields": ["Provide at least one of 'zoom', 'centerX', or 'centerY'."],
                 },
-                public_mcp=_public_mcp,
-            )
+            }
     if name == "gh_edit":
         admission = admit_gh_edit_request(arguments)
         if admission is not None:

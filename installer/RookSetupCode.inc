@@ -105,10 +105,12 @@ var
   TxNeedAntigravity: Boolean;
   TxAgPluginLiveDir: String;
   TxAgPluginBackupDir: String;
+  TxAgPluginExistedPrior: Boolean;
   TxAgPluginManagedPrior: Boolean;
   TxAgCreatedGeminiDir: Boolean;
   TxAgCreatedGeminiConfigDir: Boolean;
   TxAgCreatedGeminiPluginsDir: Boolean;
+  MovedPriorPythonDir: Boolean;
   TxAppDir: String;
   TxLocalRookRoot: String;
   TxAppBackupDir: String;
@@ -2988,13 +2990,19 @@ begin
   R8HadPriorLive := False; R9HadPriorLive := False; GhMHadPriorLive := False;
   HadPriorR9Manifest := False;
   R9ManifestBackupPath := '';
-  TxAgPluginManagedPrior := False;
   GeminiRoot := GetRookUserProfile() + '\.gemini';
   TxAgPluginLiveDir := GeminiRoot + '\config\plugins\rook';
   TxAgPluginBackupDir := GeminiRoot + '\config\plugins\.rook-tx-backup-' + TxGuid + '-rook';
+  TxAgPluginExistedPrior := TxNeedAntigravity and DirExists(TxAgPluginLiveDir);
+  TxAgPluginManagedPrior := False;
   TxAgCreatedGeminiDir := not DirExists(GeminiRoot);
   TxAgCreatedGeminiConfigDir := not DirExists(GeminiRoot + '\config');
   TxAgCreatedGeminiPluginsDir := not DirExists(GeminiRoot + '\config\plugins');
+
+  HadPriorRookVenv := DirExists(TxLocalRookRoot + '\venv');
+  HadPriorChirpVenv := DirExists(TxAppDir + '\chirp\.venv');
+  HadPriorPythonDir := TxNeedMcp and DirExists(TxLocalRookRoot + '\python\cpython-3.11.9');
+  MovedPriorPythonDir := False;
 
   SetArrayLength(AppEntryBackups, 0);
   SetArrayLength(LocalEntryBackups, 0);
@@ -3223,12 +3231,11 @@ begin
 
   // Snapshot private Python runtime if mcp selected
   PythonDirBackupPath := TxLocalBackupDir + '\python\cpython-3.11.9';
-  HadPriorPythonDir := False;
-  if TxNeedMcp and DirExists(TxLocalRookRoot + '\python\cpython-3.11.9') then
+  if HadPriorPythonDir then
   begin
     if not MoveSameVolumeWithRetry(TxLocalRookRoot + '\python\cpython-3.11.9', PythonDirBackupPath) then
       RaiseException('Failed to snapshot private Python runtime directory.');
-    HadPriorPythonDir := True;
+    MovedPriorPythonDir := True;
   end;
 
   if TxNeedPost then
@@ -3336,7 +3343,13 @@ begin
     if HadPriorR9Manifest then
     begin
       if FileExists(R9ManifestBackupPath) then
-        MoveFileReplaceAtomic(R9ManifestBackupPath, GetR9PkgBase() + '\manifest.txt');
+      begin
+        if not MoveFileReplaceAtomic(R9ManifestBackupPath, GetR9PkgBase() + '\manifest.txt') then
+        begin
+          Log('ERROR: failed to restore Rhino 9 manifest.txt backup (retained): ' + R9ManifestBackupPath);
+          RestoreAllOk := False;
+        end;
+      end;
     end
     else
       SafeDeleteFile(GetR9PkgBase() + '\manifest.txt');
@@ -3359,26 +3372,50 @@ begin
   begin
     SafeDelTree(GetR8LiveDir());
     if R8HadPriorLive and DirExists(GetR8RollbackDir()) then
-      MoveSameVolumeWithRetry(GetR8RollbackDir(), GetR8LiveDir());
+    begin
+      if not MoveSameVolumeWithRetry(GetR8RollbackDir(), GetR8LiveDir()) then
+      begin
+        Log('ERROR: failed to restore Rhino 8 plugin backup (retained): ' + GetR8RollbackDir());
+        RestoreAllOk := False;
+      end;
+    end;
   end;
   if R9Swapped then
   begin
     SafeDelTree(GetR9LiveDir());
     if R9HadPriorLive and DirExists(GetR9RollbackDir()) then
-      MoveSameVolumeWithRetry(GetR9RollbackDir(), GetR9LiveDir());
+    begin
+      if not MoveSameVolumeWithRetry(GetR9RollbackDir(), GetR9LiveDir()) then
+      begin
+        Log('ERROR: failed to restore Rhino 9 plugin backup (retained): ' + GetR9RollbackDir());
+        RestoreAllOk := False;
+      end;
+    end;
   end;
   if GhMSwapped then
   begin
     SafeDelTree(GetGhMLiveDir());
     if GhMHadPriorLive and DirExists(GetGhMRollbackDir()) then
-      MoveSameVolumeWithRetry(GetGhMRollbackDir(), GetGhMLiveDir());
+    begin
+      if not MoveSameVolumeWithRetry(GetGhMRollbackDir(), GetGhMLiveDir()) then
+      begin
+        Log('ERROR: failed to restore GhMedia backup (retained): ' + GetGhMRollbackDir());
+        RestoreAllOk := False;
+      end;
+    end;
   end;
 
   // 4. Restore Prime pointer (or delete if first-time promotion)
   if HadPriorPrimePointer then
   begin
     if FileExists(PrimePointerBackupPath) then
-      MoveFileReplaceAtomic(PrimePointerBackupPath, TxAppDir + '\prime\current.json');
+    begin
+      if not MoveFileReplaceAtomic(PrimePointerBackupPath, TxAppDir + '\prime\current.json') then
+      begin
+        Log('ERROR: failed to restore Prime pointer backup (retained): ' + PrimePointerBackupPath);
+        RestoreAllOk := False;
+      end;
+    end;
   end
   else
     SafeDeleteFile(TxAppDir + '\prime\current.json');
@@ -3387,7 +3424,13 @@ begin
   if HadPriorOwnership then
   begin
     if FileExists(OwnershipBackupPath) then
-      MoveFileReplaceAtomic(OwnershipBackupPath, TxAppDir + '\install-ownership.json');
+    begin
+      if not MoveFileReplaceAtomic(OwnershipBackupPath, TxAppDir + '\install-ownership.json') then
+      begin
+        Log('ERROR: failed to restore install-ownership.json backup (retained): ' + OwnershipBackupPath);
+        RestoreAllOk := False;
+      end;
+    end;
   end
   else
     SafeDeleteFile(TxAppDir + '\install-ownership.json');
@@ -3396,7 +3439,11 @@ begin
   if DirExists(TxLocalBackupDir + '\venv') then
   begin
     SafeDelTree(TxLocalRookRoot + '\venv');
-    MoveSameVolumeWithRetry(TxLocalBackupDir + '\venv', TxLocalRookRoot + '\venv');
+    if not MoveSameVolumeWithRetry(TxLocalBackupDir + '\venv', TxLocalRookRoot + '\venv') then
+    begin
+      Log('ERROR: failed to restore Rook venv backup (retained): ' + TxLocalBackupDir + '\venv');
+      RestoreAllOk := False;
+    end;
   end
   else if not HadPriorRookVenv then
     SafeDelTree(TxLocalRookRoot + '\venv');
@@ -3404,7 +3451,11 @@ begin
   if DirExists(TxAppDir + '\chirp\.venv.tx-backup-' + TxGuid) then
   begin
     SafeDelTree(TxAppDir + '\chirp\.venv');
-    MoveSameVolumeWithRetry(TxAppDir + '\chirp\.venv.tx-backup-' + TxGuid, TxAppDir + '\chirp\.venv');
+    if not MoveSameVolumeWithRetry(TxAppDir + '\chirp\.venv.tx-backup-' + TxGuid, TxAppDir + '\chirp\.venv') then
+    begin
+      Log('ERROR: failed to restore Chirp venv backup (retained): ' + TxAppDir + '\chirp\.venv.tx-backup-' + TxGuid);
+      RestoreAllOk := False;
+    end;
   end
   else if not HadPriorChirpVenv then
     SafeDelTree(TxAppDir + '\chirp\.venv');
@@ -3478,9 +3529,9 @@ begin
         end;
       end;
     end
-    else
+    else if not TxAgPluginExistedPrior then
     begin
-      // Only remove plugins\rook if Rook created it (.rook-managed.json present); never delete unmanaged user plugins.
+      // Only remove plugins\rook when this transaction created it fresh (never wipe pre-existing prior or unmanaged plugins).
       if FileExists(TxAgPluginLiveDir + '\.rook-managed.json') then
         SafeDelTree(TxAgPluginLiveDir);
     end;
@@ -3496,15 +3547,17 @@ begin
   // 8. Restore private Python & {localappdata}\Rook docs & {app} owned subpaths
   if TxNeedMcp then
   begin
-    SafeDelTree(TxLocalRookRoot + '\python\cpython-3.11.9');
-    if HadPriorPythonDir and DirExists(PythonDirBackupPath) then
+    if MovedPriorPythonDir and DirExists(PythonDirBackupPath) then
     begin
+      SafeDelTree(TxLocalRookRoot + '\python\cpython-3.11.9');
       if not MoveSameVolumeWithRetry(PythonDirBackupPath, TxLocalRookRoot + '\python\cpython-3.11.9') then
       begin
         Log('ERROR: failed to restore private Python runtime backup (retained): ' + PythonDirBackupPath);
         RestoreAllOk := False;
       end;
-    end;
+    end
+    else if not HadPriorPythonDir then
+      SafeDelTree(TxLocalRookRoot + '\python\cpython-3.11.9');
   end;
 
   for I := 0 to GetArrayLength(LocalEntryBackups) - 1 do
@@ -3593,13 +3646,13 @@ begin
   // 10. Clean up stage, PrimeIncomingDir & backup scratch directories
   if (PrimeIncomingDir <> '') and DirExists(PrimeIncomingDir) then
     SafeDelTree(PrimeIncomingDir);
-  if R9ManifestBackupPath <> '' then
-    SafeDeleteFile(R9ManifestBackupPath);
   SafeDelTree(GetR8StageRoot());
   SafeDelTree(GetR9StageRoot());
   SafeDelTree(GetGhMStageRoot());
   if RestoreAllOk then
   begin
+    if R9ManifestBackupPath <> '' then
+      SafeDeleteFile(R9ManifestBackupPath);
     SafeDelTree(TxAppBackupDir);
     SafeDelTree(TxLocalBackupDir);
   end

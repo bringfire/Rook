@@ -601,6 +601,17 @@ def _write_antigravity_plugin(
                 global_state = "custom"
 
     plugin_dir.mkdir(parents=True, exist_ok=True)
+    # Establish ownership immediately for Rook-owned/new directories so an interrupted
+    # copy leaves the partial bundle recoverable rather than stranding it as unmanaged.
+    _write_text_utf8_atomic(
+        marker_path,
+        json.dumps({"schema_version": 1, "managed_by": "rook-doctor"}, indent=2) + "\n",
+    )
+
+    if global_state in ("custom", "unreadable") and targets["antigravity_mcp"].exists():
+        # Suppress write-capable plugin MCP before fallible manifest/skill work.
+        targets["antigravity_mcp"].unlink()
+
     version = _resolve_rook_version(runtime_paths.mcp_server_dir)
     manifest_payload = {
         "name": "rook",
@@ -640,11 +651,6 @@ def _write_antigravity_plugin(
         _write_text_utf8_atomic(targets["antigravity_mcp"], json.dumps(mcp_payload, indent=2) + "\n")
     else:
         targets["antigravity_mcp"].unlink(missing_ok=True)
-
-    _write_text_utf8_atomic(
-        marker_path,
-        json.dumps({"schema_version": 1, "managed_by": "rook-doctor"}, indent=2) + "\n",
-    )
 
     if global_state == "exact_legacy" and isinstance(global_data, dict):
         if (
@@ -1171,6 +1177,46 @@ def _rhino9_has_any_deployment() -> bool:
     return pkg_base.exists() or bool(n_fn) or bool(c_fn)
 
 
+def _record_doctor_ownership(
+    data_root: Path,
+    *,
+    claude_code_registered: bool | None = None,
+    claude_desktop_registered: bool | None = None,
+    codex_registered: bool | None = None,
+    codex_skills: list[str] | None = None,
+    antigravity_plugin: bool | None = None,
+) -> None:
+    ownership_path = data_root / "client-assets-ownership.json"
+    current: dict[str, Any]
+    if ownership_path.exists():
+        parsed, status = _read_json_mcp_config(ownership_path)
+        if status == "unreadable" or parsed is None:
+            return
+        current = dict(parsed)
+    else:
+        current = {
+            "schema_version": 1,
+            "claude_code_registered": False,
+            "claude_desktop_registered": False,
+            "codex_registered": False,
+            "codex_skills": [],
+            "antigravity_plugin": False,
+        }
+    current["schema_version"] = 1
+    if claude_code_registered is not None:
+        current["claude_code_registered"] = bool(current.get("claude_code_registered")) or claude_code_registered
+    if claude_desktop_registered is not None:
+        current["claude_desktop_registered"] = bool(current.get("claude_desktop_registered")) or claude_desktop_registered
+    if codex_registered is not None:
+        current["codex_registered"] = bool(current.get("codex_registered")) or codex_registered
+    if codex_skills is not None:
+        existing_skills = [str(s) for s in (current.get("codex_skills") or []) if isinstance(s, str)]
+        current["codex_skills"] = sorted(set(existing_skills) | (set(codex_skills) & set(CURATED_AGENT_SKILLS)))
+    if antigravity_plugin is not None:
+        current["antigravity_plugin"] = bool(current.get("antigravity_plugin")) or antigravity_plugin
+    _write_text_utf8_atomic(ownership_path, json.dumps(current, indent=2) + "\n")
+
+
 def run_doctor(
     *,
     fix: bool = False,
@@ -1219,6 +1265,7 @@ def run_doctor(
             try:
                 fixed_path = _write_claude_user_config(runtime_paths, python_path, chirp_home=chirp_home)
                 result.fixes_applied.append(f"updated {fixed_path}")
+                _record_doctor_ownership(runtime_paths.data_root, claude_code_registered=True)
             except _UnreadableConfigError as exc:
                 skipped_unreadable.add("claude_user")
                 result.checks.append(
@@ -1237,6 +1284,7 @@ def run_doctor(
                 desktop_fixed = _write_claude_desktop_config(runtime_paths, python_path, chirp_home=chirp_home)
                 if desktop_fixed is not None:
                     result.fixes_applied.append(f"updated {desktop_fixed}")
+                    _record_doctor_ownership(runtime_paths.data_root, claude_desktop_registered=True)
             except _UnreadableConfigError as exc:
                 skipped_unreadable.add("claude_desktop")
                 result.checks.append(
@@ -1255,8 +1303,10 @@ def run_doctor(
             try:
                 fixed_path = _write_codex_config(runtime_paths, python_path, chirp_home=chirp_home)
                 result.fixes_applied.append(f"updated {fixed_path}")
+                _record_doctor_ownership(runtime_paths.data_root, codex_registered=True)
                 if _copy_skill_tree(codex_source_root, targets["codex_skill_root"], allowed_names=CURATED_AGENT_SKILLS):
                     result.fixes_applied.append(f"synced {targets['codex_skill_root']}")
+                    _record_doctor_ownership(runtime_paths.data_root, codex_skills=list(CURATED_AGENT_SKILLS))
             except Exception as exc:
                 result.checks.append(
                     DoctorCheck(name="--fix Codex integration", ok=False, detail=str(exc), severity="warning")
@@ -1280,8 +1330,10 @@ def run_doctor(
                     )
                 elif antigravity_fix_outcome in ("preserved_custom", "unreadable_global"):
                     result.fixes_applied.append(f"updated {ag_dir} (preserved global rook MCP config)")
+                    _record_doctor_ownership(runtime_paths.data_root, antigravity_plugin=True)
                 else:
                     result.fixes_applied.append(f"updated {ag_dir}")
+                    _record_doctor_ownership(runtime_paths.data_root, antigravity_plugin=True)
             except Exception as exc:
                 result.checks.append(
                     DoctorCheck(name="--fix Antigravity integration", ok=False, detail=str(exc), severity="warning")

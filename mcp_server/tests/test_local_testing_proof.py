@@ -3449,4 +3449,27 @@ def test_verify_effective_configs_antigravity_only_and_shared_client_desktop(
     assert str(desktop_cfg) not in res_desktop["mcp_configs"]
     assert any(w["path"] == str(desktop_cfg) for w in res_desktop["mcp_config_warnings"])
 
+    # P2 #3: Broken managed Antigravity plugin fails release smoke instead of becoming a warning.
+    (ag_plugin / "skills" / "design-grasshopper" / "SKILL.md").unlink()
+    with pytest.raises(proof.ProofFailure) as exc_broken_ag:
+        proof.verify_effective_configs(
+            paths=SimpleNamespace(install_root=install_root, data_root=data_root),
+            venv_python=venv_python,
+            chirp_home=chirp_home,
+            require_chat_manifests=False,
+        )
+    assert exc_broken_ag.value.failure_label == "mcp_config_missing"
+
+    # Restore skill + test unreadable global config suppression (plugin mcp_config.json omitted).
+    (ag_plugin / "skills" / "design-grasshopper" / "SKILL.md").write_text("# ok\n", encoding="utf-8")
+    (ag_plugin / "mcp_config.json").unlink()
+    (home / ".gemini" / "config" / "mcp_config.json").write_bytes(b"{not-valid-json")
+    res_unreadable = proof.verify_effective_configs(
+        paths=SimpleNamespace(install_root=install_root, data_root=data_root),
+        venv_python=venv_python,
+        chirp_home=chirp_home,
+        require_chat_manifests=False,
+    )
+    assert res_unreadable["antigravity_plugin"]["global_unreadable"] is True
+
 

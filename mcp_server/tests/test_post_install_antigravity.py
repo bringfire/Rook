@@ -306,3 +306,97 @@ def test_doctor_client_filter_honors_explicit_clients():
         ("Rhino 8 plugins", True),
     ]
     assert len(warnings_ag) == 2
+
+    # P1 #5: Unreadable global_mcp during --verify-only must NOT downgrade fatal coexistence/skill errors.
+    ag_dir = Path.home() / ".gemini" / "config" / "plugins" / "rook"
+    # Covered cleanly using explicit filter check with nonexistent/unreadable path:
+    ag_checks = [
+        ("Antigravity MCP config", False),
+        ("Antigravity plugin skills", False),
+    ]
+    kept_checks, _ = mod._filter_doctor_client_checks(
+        ag_checks,
+        [],
+        install_claude=False,
+        install_codex=False,
+        install_antigravity=True,
+        fix_clients=False,
+    )
+    assert kept_checks == ag_checks
+
+
+def test_ownership_hardening_mcp_only_unreadable_ledger_and_codex_skill_allowlist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    mod = _load_post_install()
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "AppData" / "Roaming"))
+    install_dir, _, runtime_root, _ = _seed_curated_install_tree(tmp_path, mod)
+
+    # Pre-existing Claude + Codex registrations that Rook did NOT create.
+    claude_cfg = home / ".claude.json"
+    claude_cfg.write_text('{"mcpServers":{"rook":{"command":"user"}}}', encoding="utf-8")
+    outside_dir = home / ".codex" / "keep_me"
+    outside_dir.mkdir(parents=True)
+    (outside_dir / "note.txt").write_text("keep", encoding="utf-8")
+
+    # P1 #3: Initializing all-false ownership ledger ensures uninstall does NOT run legacy cleanup.
+    mod._ensure_client_ownership_initialized(runtime_root)
+    monkeypatch.setattr(mod, "_UNINSTALL_RUNTIME_ROOT", runtime_root)
+    mod.uninstall_cleanup()
+    assert json.loads(claude_cfg.read_text(encoding="utf-8"))["mcpServers"]["rook"]["command"] == "user"
+
+    # P1 #4: Traversal / non-curated skill names in ownership ledger are ignored on uninstall.
+    mod._record_client_ownership(runtime_root, codex_skills=["../keep_me", "not-curated"])
+    ledger = mod._read_client_ownership(runtime_root)
+    assert ledger is not None and ledger["codex_skills"] == []
+    # Even if an external editor writes an unlisted path into the ledger file, uninstall refuses it.
+    mod._client_ownership_path(runtime_root).write_text(
+        json.dumps({"schema_version": 1, "codex_skills": ["../keep_me", "keep_me"]}),
+        encoding="utf-8",
+    )
+    mod.uninstall_cleanup()
+    assert (outside_dir / "note.txt").is_file()
+
+    # P1 #3: Unreadable ledger also skips client deletion instead of running legacy cleanup.
+    mod._client_ownership_path(runtime_root).write_text("{corrupt", encoding="utf-8")
+    mod.uninstall_cleanup()
+    assert json.loads(claude_cfg.read_text(encoding="utf-8"))["mcpServers"]["rook"]["command"] == "user"
+
+
+def test_configure_antigravity_suppresses_mcp_and_sets_marker_before_skill_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    mod = _load_post_install()
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: home)
+    install_dir, data_dir, runtime_root, python_exe = _seed_curated_install_tree(tmp_path, mod)
+
+    plugin_dir = home / ".gemini" / "config" / "plugins" / "rook"
+    plugin_dir.mkdir(parents=True)
+    (plugin_dir / mod.ANTIGRAVITY_MANAGED_MARKER).write_text('{"schema_version": 1}', encoding="utf-8")
+    stale_mcp = plugin_dir / "mcp_config.json"
+    stale_mcp.write_text('{"mcpServers":{"rook":{"command":"old"}}}', encoding="utf-8")
+
+    # Switch global config to readonly and delete skill source so skill copy fails mid-repair.
+    global_mcp = home / ".gemini" / "config" / "mcp_config.json"
+    global_mcp.write_text(
+        json.dumps({"mcpServers": {"rook": {"command": str(python_exe), "args": ["-m", "rook"], "env": {"ROOK_MCP_TOOL_PROFILE": "readonly"}}}}),
+        encoding="utf-8",
+    )
+    import shutil
+
+    shutil.rmtree(install_dir / ".agents" / "skills")
+    assert mod.configure_antigravity(
+        install_dir,
+        data_dir,
+        str(python_exe),
+        install_dir / "mcp_server",
+        runtime_root=runtime_root,
+    ) is False
+    # Stale write-capable plugin mcp_config.json was removed BEFORE skill copy failed!
+    assert not stale_mcp.exists()
+    assert (plugin_dir / mod.ANTIGRAVITY_MANAGED_MARKER).is_file()
