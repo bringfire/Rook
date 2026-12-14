@@ -221,6 +221,43 @@ def test_discover_instances_accepts_rhino_inside_native_record(discovery_dir: Pa
     assert instances[0]["capabilities"] == {"ghProvider": "callback", "ghRoutes": []}
 
 
+@pytest.mark.parametrize("mode", ["default", "shared_client"])
+def test_empty_discovery_after_release_repair(discovery_dir, monkeypatch, mode):
+    from rook import runtime_paths, targeting
+
+    monkeypatch.setenv("ROOK_MODE", "release")
+    monkeypatch.setenv("ROOK_INSTALL_ROOT", str(discovery_dir / "app"))
+    monkeypatch.setenv("ROOK_DATA_DIR", str(discovery_dir / "data"))
+    monkeypatch.setattr(runtime_paths, "_cached_runtime_paths", None)
+    state = discovery_dir / "data" / "install-state.json"
+    state.parent.mkdir()
+    original = {"rook": {"installed_utc": "2026-12-10T12:00:00Z"}}
+    _write_instance(state, original)
+    targeting.initialize_from_environment({"ROOK_MCP_TARGET_MODE": "shared_client"} if mode == "shared_client" else {})
+
+    def failure(**selectors):
+        route = targeting.resolve_tool_route("rhino_ping", **selectors)
+        return targeting.route_error_result(route)["data"]
+
+    assert failure()["error"] == "no_rhino_instance"
+    _write_instance(state, {**original, "chirp": {"installed_utc": "2026-12-11T12:00:00Z"}})
+    assert failure()["error"] == "no_rhino_instance"
+    state.write_text("{", encoding="utf-8")
+    assert failure()["error"] == "no_rhino_instance"
+
+    _write_instance(state, {"rook": {"installed_utc": "2026-12-12T12:00:00Z"}})
+    for data in (failure(), failure(explicit_port=57011), failure(explicit_session="rhino-528", has_explicit_session=True)):
+        assert data["error"] == "mcp_session_stale_after_install"
+        assert "restart" in data["message"].lower()
+
+    # Discovery still rescans the same folder and respects explicit selectors.
+    _write_instance(discovery_dir / "instance-528-native.json", {
+        "host": "127.0.0.1", "port": 57011, "processId": 528, "pluginType": "native",
+    })
+    assert targeting.resolve_tool_route("rhino_ping").target.port == 57011
+    assert failure(explicit_port=57012)["error"] == "requested_port_not_discovered"
+
+
 def test_normalize_instance_preserves_capability_domains() -> None:
     raw = {
         "host": "127.0.0.1",

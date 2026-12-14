@@ -578,7 +578,7 @@ function Test-PreflightMessageUsesCountOnlyWhenOwnersAreUnknown {
 
     Assert-True ($message.Contains('Rook Setup found 1 running Rook agent server(s).')) 'Unresolved owners must use count-only dialog wording.'
     Assert-True (-not $message.Contains('started by Unknown')) 'Unresolved owners must not render "started by Unknown".'
-    Assert-True ($message.Contains('reconnect automatically or on your next request')) 'Reconnect wording must match observed client behavior.'
+    Assert-True ($message.Contains('fully quit and restart your AI apps')) 'Unknown owners need explicit restart guidance.'
 }
 
 function Test-PreflightMessageUsesCountOnlyWhenAnyOwnerIsUnknown {
@@ -597,7 +597,7 @@ function Test-PreflightMessageNamesResolvedOwners {
     $message = New-PreflightMessage -ServerCount 2 -Owners @('Claude', 'Codex')
 
     Assert-True ($message.Contains('started by Claude and Codex')) 'Resolved owners must still be named in the dialog.'
-    Assert-True ($message.Contains('reconnect automatically or on your next request')) 'Reconnect wording must match observed client behavior.'
+    Assert-True ($message.Contains('fully quit and restart your AI apps')) 'Named owners need explicit restart guidance.'
 }
 
 function Test-EnumerateModeReturnsEnumerationFailureExitCodeWhenCimEnumerationFails {

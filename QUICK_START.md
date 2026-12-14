@@ -26,6 +26,10 @@ configured profile admits.
    - **Codex** — Auto-configure OpenAI Codex CLI (optional)
 3. No system Python installation is required.
 4. Restart Rhino.
+5. After an install, update, or repair, fully quit and restart Codex, Claude,
+   Antigravity, or whichever MCP client you use. Setup may close Rook's server
+   while the client still has the old connection open. Use **Quit** from the
+   system tray if closing the window leaves the app running.
 
 ## Verify Installation
 
@@ -34,6 +38,10 @@ configured profile admits.
 - Run `ShowRookChat` to verify the plugin is loaded
 
 ### In your MCP client
+
+If an existing conversation reports `Transport closed` or
+`mcp_session_stale_after_install`, restart the client and call `rhino_sessions`
+with Rhino open. Confirm the intended session before resuming work.
 
 Inspect the client's MCP server list and confirm that `rook` is connected. The tool
 catalog varies by client profile; Codex uses progressive discovery for tools outside
