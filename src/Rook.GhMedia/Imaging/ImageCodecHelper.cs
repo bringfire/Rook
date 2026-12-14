@@ -306,6 +306,8 @@ namespace Rook.GhMedia.Imaging
             }
         }
 
+        internal static Action? TestOnScaledFileDecodeInvoked { get; set; }
+
         public static Bitmap DecodeScaledFileTo32bppArgbBitmap(string filePath, int maxEdge)
             => DecodeScaledFileTo32bppArgbBitmap(
                 filePath,
@@ -321,6 +323,7 @@ namespace Rook.GhMedia.Imaging
             Func<byte[], int, bool, Bitmap>? wicDecoderOverride,
             Func<byte[], string?, Bitmap>? fullDecoderOverride = null)
         {
+            TestOnScaledFileDecodeInvoked?.Invoke();
             var (w, h) = ReadImageDimensions(filePath, wicProbeOverride);
             if ((long)w * h > MaxSourceDecodePixels)
                 throw new InvalidOperationException($"Source image dimensions {w}x{h} exceed maximum decode limit ({MaxSourceDecodePixels} pixels).");

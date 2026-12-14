@@ -19,34 +19,35 @@ namespace Rook.GhMedia.UI
         void OnRunOrCancelClicked();
         void OnFreezeToggled();
         void OnStudioHandOffRequested();
+        void OnPageChanged(int clampedPage) { }
     }
 
     /// <summary>
     /// Custom GH_ComponentAttributes rendering an xFigura-style visual card
     /// directly beneath the standard Grasshopper parameter capsule:
     /// inline thumbnail, status/cost badge, Run/Cancel & Freeze buttons,
-    /// Data Tree pager, drag-resize grip, and double-click Studio hand-off.
+    /// Data Tree pager, drag-resize grip, optional custom bottom strip, and Studio hand-off.
     /// </summary>
-    public sealed class MediaComponentAttributes : GH_ComponentAttributes
+    public class MediaComponentAttributes : GH_ComponentAttributes
     {
-        private const float MinCardWidth = 190f;
-        private const float MinCardHeight = 148f;
-        private const float MaxCardWidth = 720f;
-        private const float MaxCardHeight = 720f;
-        private const float CardPadding = 6f;
-        private const float HeaderBarHeight = 22f;
-        private const float FooterBarHeight = 24f;
+        protected const float MinCardWidth = 190f;
+        protected const float MinCardHeight = 148f;
+        protected const float MaxCardWidth = 720f;
+        protected const float MaxCardHeight = 720f;
+        protected const float CardPadding = 6f;
+        protected const float HeaderBarHeight = 22f;
+        protected const float FooterBarHeight = 24f;
 
         private float _cardWidth = 220f;
         private float _cardHeight = 185f;
 
-        private RectangleF _cardRect;
-        private RectangleF _thumbRect;
-        private RectangleF _runBtnRect;
-        private RectangleF _freezeBtnRect;
-        private RectangleF _prevPageRect;
-        private RectangleF _nextPageRect;
-        private RectangleF _resizeGripRect;
+        protected RectangleF _cardRect;
+        protected RectangleF _thumbRect;
+        protected RectangleF _runBtnRect;
+        protected RectangleF _freezeBtnRect;
+        protected RectangleF _prevPageRect;
+        protected RectangleF _nextPageRect;
+        protected RectangleF _resizeGripRect;
 
         private bool _resizing;
         private PointF _resizeStartCanvasPt;
@@ -67,6 +68,13 @@ namespace Rook.GhMedia.UI
             get => _cardHeight;
             set => _cardHeight = Math.Clamp(value, MinCardHeight, MaxCardHeight);
         }
+
+        protected virtual float ExtraBottomContentHeight => 0f;
+        protected virtual void LayoutExtraContent(RectangleF extraRect) { }
+        protected virtual void RenderExtraContent(Graphics g, IMediaCanvasNode node, MediaNodeRuntimeState state) { }
+        protected virtual GH_ObjectResponse HandleExtraMouseDown(GH_Canvas sender, GH_CanvasMouseEvent e, IMediaCanvasNode node) => GH_ObjectResponse.Ignore;
+        protected virtual GH_ObjectResponse HandleExtraMouseMove(GH_Canvas sender, GH_CanvasMouseEvent e, IMediaCanvasNode node) => GH_ObjectResponse.Ignore;
+        protected virtual GH_ObjectResponse HandleExtraMouseUp(GH_Canvas sender, GH_CanvasMouseEvent e, IMediaCanvasNode node) => GH_ObjectResponse.Ignore;
 
         protected override void Layout()
         {
@@ -90,17 +98,26 @@ namespace Rook.GhMedia.UI
                 }
             }
 
+            float extraH = Math.Max(0f, ExtraBottomContentHeight);
+            float totalCardH = _cardHeight + extraH;
             float cardTop = Bounds.Bottom + 4f;
             float actualCardW = Bounds.Width - CardPadding * 2f;
-            _cardRect = new RectangleF(Bounds.X + CardPadding, cardTop, actualCardW, _cardHeight);
+            _cardRect = new RectangleF(Bounds.X + CardPadding, cardTop, actualCardW, totalCardH);
 
-            Bounds = new RectangleF(Bounds.X, Bounds.Y, Bounds.Width, Bounds.Height + _cardHeight + CardPadding + 4f);
+            Bounds = new RectangleF(Bounds.X, Bounds.Y, Bounds.Width, Bounds.Height + totalCardH + CardPadding + 4f);
 
+            float thumbHeight = Math.Max(32f, _cardRect.Height - HeaderBarHeight - FooterBarHeight - extraH - 8f);
             _thumbRect = new RectangleF(
                 _cardRect.X + 4f,
                 _cardRect.Y + HeaderBarHeight + 2f,
                 _cardRect.Width - 8f,
-                Math.Max(32f, _cardRect.Height - HeaderBarHeight - FooterBarHeight - 8f));
+                thumbHeight);
+
+            if (extraH > 0f)
+            {
+                var extraRect = new RectangleF(_cardRect.X + 4f, _thumbRect.Bottom + 3f, _cardRect.Width - 8f, extraH - 3f);
+                LayoutExtraContent(extraRect);
+            }
 
             float btnY = _cardRect.Bottom - FooterBarHeight + 2f;
             float btnH = FooterBarHeight - 5f;
@@ -158,6 +175,7 @@ namespace Rook.GhMedia.UI
 
                 RenderHeader(graphics, state);
                 RenderThumbnail(graphics, state);
+                RenderExtraContent(graphics, node, state);
                 RenderFooter(graphics, node, state);
                 RenderResizeGrip(graphics);
             }
@@ -263,7 +281,7 @@ namespace Rook.GhMedia.UI
             g.DrawLine(pen, _resizeGripRect.Right - 8f, _resizeGripRect.Bottom - 2f, _resizeGripRect.Right - 2f, _resizeGripRect.Bottom - 8f);
         }
 
-        private static void DrawButton(Graphics g, RectangleF rect, string label, Color bg, Color fg, Font font, StringFormat sf)
+        protected static void DrawButton(Graphics g, RectangleF rect, string label, Color bg, Color fg, Font font, StringFormat sf)
         {
             if (rect.IsEmpty) return;
             using var path = RoundedRect(rect, 3.5f);
@@ -296,7 +314,7 @@ namespace Rook.GhMedia.UI
                 h);
         }
 
-        private static GraphicsPath RoundedRect(RectangleF rect, float radius)
+        protected static GraphicsPath RoundedRect(RectangleF rect, float radius)
         {
             var path = new GraphicsPath();
             float d = radius * 2f;
@@ -339,16 +357,22 @@ namespace Rook.GhMedia.UI
                     if (_prevPageRect.Contains(e.CanvasLocation))
                     {
                         node.RuntimeState.StepPage(-1);
-                        RefreshSelectedThumbnail(node, sender);
+                        node.OnPageChanged(node.RuntimeState.CurrentPageIndex);
+                        sender?.Refresh();
                         return GH_ObjectResponse.Handled;
                     }
                     if (_nextPageRect.Contains(e.CanvasLocation))
                     {
                         node.RuntimeState.StepPage(1);
-                        RefreshSelectedThumbnail(node, sender);
+                        node.OnPageChanged(node.RuntimeState.CurrentPageIndex);
+                        sender?.Refresh();
                         return GH_ObjectResponse.Handled;
                     }
                 }
+
+                var extra = HandleExtraMouseDown(sender, e, node);
+                if (extra != GH_ObjectResponse.Ignore)
+                    return extra;
             }
 
             return base.RespondToMouseDown(sender, e);
@@ -363,8 +387,14 @@ namespace Rook.GhMedia.UI
                 CardWidth = _resizeStartSize.Width + dx;
                 CardHeight = _resizeStartSize.Height + dy;
                 ExpireLayout();
-                sender.Refresh();
+                sender?.Refresh();
                 return GH_ObjectResponse.Handled;
+            }
+            if (Owner is IMediaCanvasNode node)
+            {
+                var extra = HandleExtraMouseMove(sender, e, node);
+                if (extra != GH_ObjectResponse.Ignore)
+                    return extra;
             }
             return base.RespondToMouseMove(sender, e);
         }
@@ -376,8 +406,17 @@ namespace Rook.GhMedia.UI
                 _resizing = false;
                 return GH_ObjectResponse.Release;
             }
+            if (Owner is IMediaCanvasNode node)
+            {
+                var extra = HandleExtraMouseUp(sender, e, node);
+                if (extra != GH_ObjectResponse.Ignore)
+                    return extra;
+            }
             return base.RespondToMouseUp(sender, e);
         }
+
+        internal RectangleF PrevPageRect => _prevPageRect;
+        internal RectangleF NextPageRect => _nextPageRect;
 
         public override GH_ObjectResponse RespondToMouseDoubleClick(GH_Canvas sender, GH_CanvasMouseEvent e)
         {
@@ -387,16 +426,6 @@ namespace Rook.GhMedia.UI
                 return GH_ObjectResponse.Handled;
             }
             return base.RespondToMouseDoubleClick(sender, e);
-        }
-
-        private static void RefreshSelectedThumbnail(IMediaCanvasNode node, GH_Canvas canvas)
-        {
-            var token = node.RuntimeState.SelectedToken;
-            node.RuntimeState.EnsureThumbnailLoadedAsync(
-                token?.PreviewImagePath,
-                action => RhinoApp.InvokeOnUiThread(action),
-                () => canvas.Refresh());
-            canvas.Refresh();
         }
     }
 }

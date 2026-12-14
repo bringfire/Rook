@@ -539,10 +539,13 @@ namespace Rook.GhMedia.Components
                 ? (string.IsNullOrWhiteSpace(camera.Name) ? $"Cam ({resolvedPrimaryMode ?? "Active"})" : camera.Name)
                 : (resolvedPrimaryMode ?? viewName ?? "Active View");
 
+            var hasActiveError = !string.IsNullOrWhiteSpace(LastErrorMessage)
+                && (string.IsNullOrEmpty(LastFailedSignature)
+                    || LastFailedSignature!.Contains(imgHash, StringComparison.Ordinal));
             var statusText = IsFrozen
                 ? "Frozen"
                 : (HasStaleOrUncachedWork
-                    ? (!string.IsNullOrWhiteSpace(LastErrorMessage) ? $"Error: {LastErrorMessage}" : "Ready to capture")
+                    ? (hasActiveError ? $"Error: {LastErrorMessage}" : "Ready to capture")
                     : "Captured");
 
             DA.SetData(0, new ImageTokenGoo(imgToken));
@@ -967,6 +970,15 @@ namespace Rook.GhMedia.Components
             return $"active:{vpSuffix}";
         }
 
+        internal static string? FormatActiveViewId(Guid viewportId, uint viewRuntimeSerialNumber)
+        {
+            if (viewportId != Guid.Empty)
+                return viewportId.ToString("D");
+            if (viewRuntimeSerialNumber > 0)
+                return viewRuntimeSerialNumber.ToString(CultureInfo.InvariantCulture);
+            return null;
+        }
+
         private (string DocKey, uint? DocSerial, string? ViewId, string? HostDisplayMode) GetActiveDocAndViewSnapshot()
             => TestActiveDocAndViewSnapshotOverride != null
                 ? TestActiveDocAndViewSnapshotOverride()
@@ -979,11 +991,12 @@ namespace Rook.GhMedia.Components
                 var doc = RhinoDoc.ActiveDoc;
                 if (doc == null) return ("no-doc", null, null, null);
                 var docKey = $"{doc.RuntimeSerialNumber}:{doc.Path ?? doc.Name ?? "untitled"}";
-                var vp = doc.Views.ActiveView?.ActiveViewport;
-                if (vp == null) return (docKey, doc.RuntimeSerialNumber, null, null);
+                var activeView = doc.Views.ActiveView;
+                var vp = activeView?.ActiveViewport;
+                if (activeView == null || vp == null) return (docKey, doc.RuntimeSerialNumber, null, null);
                 var dm = vp.DisplayMode;
                 var dmName = dm == null ? null : (string.IsNullOrWhiteSpace(dm.EnglishName) ? dm.LocalName : dm.EnglishName);
-                return (docKey, doc.RuntimeSerialNumber, vp.Id.ToString("D"), dmName);
+                return (docKey, doc.RuntimeSerialNumber, FormatActiveViewId(vp.Id, activeView.RuntimeSerialNumber), dmName);
             }
             catch
             {

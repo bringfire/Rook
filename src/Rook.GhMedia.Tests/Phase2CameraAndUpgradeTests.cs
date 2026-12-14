@@ -894,6 +894,71 @@ namespace Rook.GhMedia.Tests
         }
 
         [Fact]
+        public void ViewportCaptureV2_FormatActiveViewId_FallsBackFromEmptyGuidToViewSerial()
+        {
+            var id = Guid.Parse("6e6fb909-a03d-4d02-a338-1286986fc7d2");
+            Assert.Equal("6e6fb909-a03d-4d02-a338-1286986fc7d2", ViewportCaptureComponentV2.FormatActiveViewId(id, 42u));
+            Assert.Equal("42", ViewportCaptureComponentV2.FormatActiveViewId(Guid.Empty, 42u));
+            Assert.Null(ViewportCaptureComponentV2.FormatActiveViewId(Guid.Empty, 0u));
+        }
+
+        [Fact]
+        public async Task ViewportCaptureV2_DirectRunFailure_TransitionsCardToErrorPhase()
+        {
+            var cachePath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"rook_v2_err_{Guid.NewGuid():N}.json");
+            try
+            {
+                var store = new RecipeCacheStore(cachePath);
+                var client = new FailingViewportStubClient("Simulated viewport failure");
+                var comp = new ViewportCaptureComponentV2
+                {
+                    TestCacheStoreOverride = store,
+                    TestMediaClientOverride = client,
+                    TestUiDispatcherOverride = a => a(),
+                    TestActiveDocAndViewSnapshotOverride = () => ("1:test.3dm", 1u, "6e6fb909-a03d-4d02-a338-1286986fc7d2", "Arctic"),
+                };
+                comp.CreateAttributes();
+
+                var settledTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                int expireCount = 0;
+                comp.TestExpireSolutionHook = () =>
+                {
+                    if (Interlocked.Increment(ref expireCount) >= 2)
+                        settledTcs.TrySetResult(true);
+                };
+
+                FakeDataAccess BuildIteration() => new(0, new Dictionary<int, object?>
+                {
+                    [2] = 256,
+                    [3] = 256,
+                    [4] = false,
+                    [5] = false,
+                    [6] = false,
+                });
+
+                comp.RunTestSolvePass(new[] { BuildIteration() });
+                Assert.Equal(MediaNodePhase.Stale, comp.RuntimeState.Phase);
+
+                comp.OnRunOrCancelClicked();
+                var completed = await Task.WhenAny(settledTcs.Task, Task.Delay(TimeSpan.FromSeconds(5)));
+                Assert.Same(settledTcs.Task, completed);
+
+                var verifyDa = BuildIteration();
+                comp.RunTestSolvePass(new[] { verifyDa });
+
+                Assert.Equal(MediaNodePhase.Error, comp.RuntimeState.Phase);
+                Assert.Contains("Simulated viewport failure", comp.RuntimeState.StatusText, StringComparison.Ordinal);
+                Assert.NotEmpty(comp.RuntimeMessages(GH_RuntimeMessageLevel.Error));
+                var statusOut = Assert.IsType<string>(verifyDa.Outputs[3]);
+                Assert.Contains("Error: Simulated viewport failure", statusOut, StringComparison.Ordinal);
+            }
+            finally
+            {
+                try { System.IO.File.Delete(cachePath); } catch { }
+            }
+        }
+
+        [Fact]
         public async Task ViewportCaptureV1_DepthOnlyDemand_SkipsPrimaryRgbCapture()
         {
             var cachePath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"rook_v1_depth_{Guid.NewGuid():N}.json");
@@ -1124,6 +1189,35 @@ namespace Rook.GhMedia.Tests
                     Array.Empty<Guid>(),
                     new Dictionary<string, string?> { ["depth_source"] = "arctic_fallback" }));
             }
+
+            public Task<Client.ArtifactEnvelopeDto> ImportImageArtifactAsync(byte[] imageBytes, string kind = "mask", string role = "image", IReadOnlyList<Guid>? parentIds = null, IReadOnlyDictionary<string, object?>? metadata = null, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<Client.ArtifactEnvelopeDto> ImportImageFromPathAsync(string filePath, string kind = "imported_image", IReadOnlyDictionary<string, object?>? metadata = null, string? expectedSha256 = null, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<Client.ArtifactEnvelopeDto> GetArtifactAsync(Guid artifactId, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<IReadOnlyList<string>> ListImageModelsAsync(CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<Client.MediaEstimateDto> EstimateImageAsync(Client.ImageEstimateRequestDto request, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<Client.JobSubmitDto> StartImageJobAsync(Client.ImageJobStartRequestDto request, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<Client.JobStatusDto> GetImageJobStatusAsync(Guid jobId, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<Client.JobResultDto> GetImageJobResultAsync(Guid jobId, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task CancelImageJobAsync(Guid jobId, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<IReadOnlyList<string>> ListVideoModelsAsync(CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<Client.MediaEstimateDto> EstimateVideoAsync(Client.VideoEstimateRequestDto request, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<Client.JobSubmitDto> StartVideoJobAsync(Client.VideoJobStartRequestDto request, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<Client.JobStatusDto> GetVideoJobStatusAsync(Guid jobId, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task<Client.JobResultDto> GetVideoJobResultAsync(Guid jobId, CancellationToken ct = default) => throw new NotImplementedException();
+            public Task CancelVideoJobAsync(Guid jobId, CancellationToken ct = default) => throw new NotImplementedException();
+        }
+
+        private sealed class FailingViewportStubClient : Client.IRookMediaClient
+        {
+            private readonly string _errorMessage;
+
+            public FailingViewportStubClient(string errorMessage) => _errorMessage = errorMessage;
+
+            public Task<Client.ArtifactEnvelopeDto> CaptureViewportAsync(Client.ViewportCaptureRequestDto request, CancellationToken ct = default)
+                => Task.FromException<Client.ArtifactEnvelopeDto>(new Client.RookMediaClientException(_errorMessage, 400));
+
+            public Task<Client.ArtifactEnvelopeDto> CaptureDepthAsync(Client.DepthCaptureRequestDto request, CancellationToken ct = default)
+                => Task.FromException<Client.ArtifactEnvelopeDto>(new Client.RookMediaClientException(_errorMessage, 400));
 
             public Task<Client.ArtifactEnvelopeDto> ImportImageArtifactAsync(byte[] imageBytes, string kind = "mask", string role = "image", IReadOnlyList<Guid>? parentIds = null, IReadOnlyDictionary<string, object?>? metadata = null, CancellationToken ct = default) => throw new NotImplementedException();
             public Task<Client.ArtifactEnvelopeDto> ImportImageFromPathAsync(string filePath, string kind = "imported_image", IReadOnlyDictionary<string, object?>? metadata = null, string? expectedSha256 = null, CancellationToken ct = default) => throw new NotImplementedException();

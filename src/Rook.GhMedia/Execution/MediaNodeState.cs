@@ -40,6 +40,7 @@ namespace Rook.GhMedia.Execution
         public int CurrentPageIndex { get; set; }
         public bool IsFrozen { get; set; }
         public IReadOnlyList<MediaToken> OutputTokens { get; set; } = Array.Empty<MediaToken>();
+        internal Task? TestLastThumbnailLoadTask { get; private set; }
 
         public MediaToken? SelectedToken
         {
@@ -52,12 +53,39 @@ namespace Rook.GhMedia.Execution
             }
         }
 
+        public int SetOutputTokens(IReadOnlyList<MediaToken> tokens, int? preferredPageIndex = null)
+        {
+            var list = tokens ?? Array.Empty<MediaToken>();
+            OutputTokens = list;
+            int maxIdx = Math.Max(0, list.Count - 1);
+            CurrentPageIndex = Math.Clamp(preferredPageIndex ?? CurrentPageIndex, 0, maxIdx);
+            return CurrentPageIndex;
+        }
+
         public void StepPage(int delta)
         {
             if (OutputTokens.Count <= 1) return;
             var next = (CurrentPageIndex + delta) % OutputTokens.Count;
             if (next < 0) next += OutputTokens.Count;
             CurrentPageIndex = next;
+        }
+
+        /// <summary>
+        /// Must be called strictly on the UI thread to swap the preview bitmap immediately
+        /// (e.g., 60 FPS scrubber drag filmstrip preview) while invalidating older async loads.
+        /// </summary>
+        public void SetImmediatePreviewBitmapForUiThread(Bitmap? ownedClone, string? contentIdentity)
+        {
+            if (_disposed)
+            {
+                ownedClone?.Dispose();
+                return;
+            }
+
+            Interlocked.Increment(ref _thumbLoadVersion);
+            _loadedThumbIdentity = contentIdentity;
+            _thumbnail?.Dispose();
+            _thumbnail = ownedClone;
         }
 
         /// <summary>
@@ -70,7 +98,9 @@ namespace Rook.GhMedia.Execution
             string? imagePath,
             Action<Action> invokeOnUiThread,
             Action onUpdated,
-            string? contentIdentity = null)
+            string? contentIdentity = null,
+            int? strictMaxBytes = null,
+            int? strictMaxHeaderEdge = null)
         {
             if (_disposed) return;
 
@@ -104,16 +134,30 @@ namespace Rook.GhMedia.Execution
             }
 
             var loadVersion = Interlocked.Increment(ref _thumbLoadVersion);
-            _ = Task.Run(() =>
+            TestLastThumbnailLoadTask = Task.Run(() =>
             {
                 Bitmap? loaded = null;
                 try
                 {
-                    if (!File.Exists(imagePath))
-                        return;
-
-                    loaded = Rook.GhMedia.Imaging.ImageCodecHelper.DecodeScaledFileTo32bppArgbBitmap(
-                        imagePath!, maxEdge: 512);
+                    if (File.Exists(imagePath))
+                    {
+                        if (strictMaxBytes.HasValue && strictMaxHeaderEdge.HasValue)
+                        {
+                            var ext = Path.GetExtension(imagePath!).TrimStart('.').ToLowerInvariant();
+                            string formatHint = ext is "jpg" or "jpeg" ? "jpeg" : "png";
+                            loaded = Rook.GhMedia.Video.FfmpegVideoService.LoadValidatedImageFromSingleStream(
+                                imagePath!,
+                                formatHint,
+                                strictMaxBytes.Value,
+                                strictMaxHeaderEdge.Value,
+                                strictMaxHeaderEdge.Value);
+                        }
+                        else
+                        {
+                            loaded = Rook.GhMedia.Imaging.ImageCodecHelper.DecodeScaledFileTo32bppArgbBitmap(
+                                imagePath!, maxEdge: 512);
+                        }
+                    }
                 }
                 catch
                 {
@@ -129,10 +173,22 @@ namespace Rook.GhMedia.Execution
                         return;
                     }
 
-                    _loadedThumbIdentity = thumbIdentity;
-                    _thumbnail?.Dispose();
-                    _thumbnail = loaded;
-                    onUpdated();
+                    bool hadPrevious = _thumbnail != null || _loadedThumbIdentity != null;
+                    if (loaded != null)
+                    {
+                        _loadedThumbIdentity = thumbIdentity;
+                        _thumbnail?.Dispose();
+                        _thumbnail = loaded;
+                        onUpdated();
+                    }
+                    else
+                    {
+                        _loadedThumbIdentity = null;
+                        _thumbnail?.Dispose();
+                        _thumbnail = null;
+                        if (hadPrevious)
+                            onUpdated();
+                    }
                 });
             });
         }

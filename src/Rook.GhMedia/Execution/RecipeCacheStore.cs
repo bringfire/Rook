@@ -15,7 +15,8 @@ namespace Rook.GhMedia.Execution
         string RecipeHash,
         MediaToken Token,
         DateTimeOffset CachedAtUtc,
-        string? ParentSignature = null);
+        string? ParentSignature = null,
+        IReadOnlyDictionary<string, string?>? Metadata = null);
 
     /// <summary>
     /// Thread- and cross-process-safe RecipeHash -> MediaToken cache backed by
@@ -137,7 +138,11 @@ namespace Rook.GhMedia.Execution
             return false;
         }
 
-        public void PutTransientAlias(string provisionalKey, MediaToken token, string? parentSignature = null)
+        public void PutTransientAlias(
+            string provisionalKey,
+            MediaToken token,
+            string? parentSignature = null,
+            IReadOnlyDictionary<string, string?>? metadata = null)
         {
             if (string.IsNullOrWhiteSpace(provisionalKey) || token == null)
                 return;
@@ -145,11 +150,13 @@ namespace Rook.GhMedia.Execution
             var normalized = string.IsNullOrWhiteSpace(token.RecipeHash)
                 ? token with { RecipeHash = provisionalKey }
                 : token;
+            var copiedMetadata = CopyMetadata(metadata);
             var aliasEntry = new CachedMediaEntry(
                 provisionalKey,
                 normalized,
                 DateTimeOffset.UtcNow,
-                parentSignature);
+                parentSignature,
+                copiedMetadata);
 
             var scope = _activeAliasScope.Value;
             if (scope != null)
@@ -200,15 +207,26 @@ namespace Rook.GhMedia.Execution
             if (string.IsNullOrWhiteSpace(token.PreviewImagePath) || File.Exists(token.PreviewImagePath))
                 return true;
 
-            // Losing a display-only poster must not invalidate an existing video recipe.
-            if (token.Kind != MediaKind.Video || !token.IsMaterialized || string.IsNullOrWhiteSpace(token.FilePath))
+            // Losing a display-only preview/poster must not invalidate a verified or materialized recipe whose full-res blob exists.
+            bool isValidVideoRecipe = token.Kind == MediaKind.Video
+                && !string.IsNullOrWhiteSpace(token.FilePath)
+                && (token.IsMaterialized || !string.IsNullOrWhiteSpace(token.ContentSha256));
+            bool isValidImageRecipe = token.Kind == MediaKind.Image
+                && token.IsMaterialized
+                && !string.IsNullOrWhiteSpace(token.FilePath)
+                && File.Exists(token.FilePath);
+            if (!isValidVideoRecipe && !isValidImageRecipe)
                 return false;
 
             entry = entry with { Token = token.WithoutMissingPreview() };
             return true;
         }
 
-        public void Put(string recipeHash, MediaToken token, string? parentSignature = null)
+        public void Put(
+            string recipeHash,
+            MediaToken token,
+            string? parentSignature = null,
+            IReadOnlyDictionary<string, string?>? metadata = null)
         {
             if (string.IsNullOrWhiteSpace(recipeHash))
                 throw new ArgumentException("RecipeHash must be non-empty.", nameof(recipeHash));
@@ -218,9 +236,17 @@ namespace Rook.GhMedia.Execution
             var normalized = string.IsNullOrWhiteSpace(token.RecipeHash)
                 ? token with { RecipeHash = recipeHash }
                 : token;
-            var entry = new CachedMediaEntry(recipeHash, normalized, DateTimeOffset.UtcNow, parentSignature);
+            var copiedMetadata = CopyMetadata(metadata);
+            var entry = new CachedMediaEntry(recipeHash, normalized, DateTimeOffset.UtcNow, parentSignature, copiedMetadata);
             _entries[recipeHash] = entry;
             MergeAndSaveToDisk(upserts: new[] { entry }, removals: null);
+        }
+
+        private static IReadOnlyDictionary<string, string?>? CopyMetadata(IReadOnlyDictionary<string, string?>? metadata)
+        {
+            if (metadata == null || metadata.Count == 0)
+                return null;
+            return new Dictionary<string, string?>(metadata, StringComparer.Ordinal);
         }
 
         public bool Remove(string recipeHash)

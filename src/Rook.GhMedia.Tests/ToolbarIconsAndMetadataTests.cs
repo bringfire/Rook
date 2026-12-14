@@ -103,9 +103,9 @@ namespace Rook.GhMedia.Tests
                 }
             }
 
-            Assert.Equal(10, visibleCount);
+            Assert.Equal(12, visibleCount);
             Assert.Equal(
-                new HashSet<string>(StringComparer.Ordinal) { "Camera", "Capture", "Generate", "Compose" },
+                new HashSet<string>(StringComparer.Ordinal) { "Camera", "Capture", "Generate", "Edit", "Compose" },
                 visibleSubCategories);
         }
 

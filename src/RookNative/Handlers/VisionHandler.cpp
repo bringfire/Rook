@@ -1202,16 +1202,27 @@ bool TryPopulateNativeZBufferDepth(
                 struct ScopedZBufferVisibilityId
                 {
                     CRhinoViewport* vp = nullptr;
+                    ON_UUID originalId = ON_nil_uuid;
+                    bool modified = false;
                     ~ScopedZBufferVisibilityId()
                     {
-                        if (vp)
-                            vp->m_v.m_vp.ChangeViewportId(ON_nil_uuid);
+                        if (modified && vp)
+                            vp->m_v.m_vp.ChangeViewportId(originalId);
                     }
                 };
                 CRhinoViewport* pZVp = const_cast<CRhinoViewport*>(zbuffer.RhinoVP());
-                if (pZVp && ON_UuidIsNotNil(visibilityViewportId))
-                    pZVp->m_v.m_vp.ChangeViewportId(visibilityViewportId);
-                ScopedZBufferVisibilityId zbufVisGuard{ pZVp };
+                ScopedZBufferVisibilityId zbufVisGuard{};
+                if (pZVp && pZVp != &captureViewport && ON_UuidIsNotNil(visibilityViewportId))
+                {
+                    const ON_UUID currentId = pZVp->ViewportId();
+                    if (currentId != visibilityViewportId)
+                    {
+                        zbufVisGuard.vp = pZVp;
+                        zbufVisGuard.originalId = currentId;
+                        zbufVisGuard.modified = true;
+                        pZVp->m_v.m_vp.ChangeViewportId(visibilityViewportId);
+                    }
+                }
 
                 if (!zbuffer.Capture())
                     return nlohmann::json{ { "__error", "CRhinoZBuffer::Capture() returned false." } };

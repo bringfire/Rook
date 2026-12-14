@@ -645,6 +645,10 @@ namespace Rook.GhMedia.Client
             return new RookMediaClientException(fallback, status);
         }
 
+        internal static bool IsVideoArtifactKind(string? kind)
+            => string.Equals(kind, "generated_video", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(kind, "imported_video", StringComparison.OrdinalIgnoreCase);
+
         internal static ArtifactEnvelopeDto ParseArtifactEnvelope(JsonElement data)
         {
             var id = Guid.Parse(data.GetProperty("artifact_id").GetString()!);
@@ -675,7 +679,7 @@ namespace Rook.GhMedia.Client
 
             if (!string.IsNullOrWhiteSpace(filePath) && rolePaths.Count == 0)
             {
-                rolePaths[kind == "generated_video" ? "video" : "image"] = filePath!;
+                rolePaths[IsVideoArtifactKind(kind) ? "video" : "image"] = filePath!;
             }
 
             var parents = new List<Guid>();

@@ -60,6 +60,7 @@ namespace Rook.GhMedia.Components
         {
         }
 
+        internal Action? TestExpireSolutionHook { get; set; }
         internal Action<Action>? TestUiDispatcherOverride { get; set; }
         internal RecipeCacheStore? TestCacheStoreOverride { get; set; }
         internal IRookMediaClient? TestMediaClientOverride { get; set; }
@@ -227,7 +228,16 @@ namespace Rook.GhMedia.Components
                 foreach (var k in token.RolePaths.Keys)
                     strippedRoles[k] = string.Empty;
             }
-            return token with { FilePath = null, PreviewImagePath = null, RolePaths = strippedRoles };
+            bool redactSummary = (token.ArtifactId == null && string.Equals(token.ArtifactKind, "imported_video", StringComparison.OrdinalIgnoreCase))
+                || (!token.IsMaterialized && string.IsNullOrWhiteSpace(token.ContentSha256) && !string.IsNullOrWhiteSpace(token.FilePath));
+
+            return token with
+            {
+                FilePath = null,
+                PreviewImagePath = null,
+                RolePaths = strippedRoles,
+                Summary = redactSummary ? null : token.Summary,
+            };
         }
 
         protected void SetFrozenFromPin(bool pinFrozen)
@@ -263,11 +273,20 @@ namespace Rook.GhMedia.Components
             _runPinHighThisSolve = false;
             _hasCompletedInitialSolve = true;
 
-            if (risingEdge && !IsFrozen && !HasValidationError)
+            if (risingEdge)
             {
-                ClearNodeError();
-                OnDirectRunRequested();
-                TriggerCascadeAndExecute();
+                if (HasValidationError)
+                {
+                    TryHandleRetryableRun();
+                    return;
+                }
+
+                if (!IsFrozen)
+                {
+                    ClearNodeError();
+                    OnDirectRunRequested();
+                    TriggerCascadeAndExecute();
+                }
             }
         }
 
@@ -358,12 +377,17 @@ namespace Rook.GhMedia.Components
             }
 
             if (HasValidationError)
+            {
+                TryHandleRetryableRun();
                 return;
+            }
 
             ClearNodeError();
             OnDirectRunRequested();
             TriggerCascadeAndExecute();
         }
+
+        protected virtual bool TryHandleRetryableRun() => false;
 
         protected virtual void OnDirectRunRequested() { }
 
@@ -414,7 +438,7 @@ namespace Rook.GhMedia.Components
 
         protected virtual Task CancelServerJobAsync(Guid jobId, CancellationToken ct) => Task.CompletedTask;
 
-        public void OnFreezeToggled()
+        public virtual void OnFreezeToggled()
         {
             if (!SupportsRunAndFreeze) return;
             _isFrozenByButton = !_isFrozenByButton;
@@ -489,7 +513,16 @@ namespace Rook.GhMedia.Components
             try
             {
                 plan = UpstreamCascadePlanner.BuildPlan(this);
-                capturedFailureSig = GetCurrentFailureSignature();
+                string? targetStepFailureSig = null;
+                for (int i = plan.Steps.Count - 1; i >= 0; i--)
+                {
+                    if (plan.Steps[i].Node.NodeId == NodeId)
+                    {
+                        targetStepFailureSig = plan.Steps[i].FailureSignature;
+                        break;
+                    }
+                }
+                capturedFailureSig = targetStepFailureSig ?? GetCurrentFailureSignature();
             }
             catch (Exception ex)
             {
@@ -687,9 +720,16 @@ namespace Rook.GhMedia.Components
 
         public abstract Task ExecuteNodeAsync(CancellationToken ct);
 
+        protected virtual (int MaxBytes, int MaxEdge)? StrictPreviewHeaderLimits => null;
+
         protected void UpdatePreviewFromTokens(IReadOnlyList<MediaToken> tokens)
         {
             RuntimeState.OutputTokens = tokens;
+            RefreshSelectedThumbnailForUi();
+        }
+
+        protected void RefreshSelectedThumbnailForUi()
+        {
             var selected = RuntimeState.SelectedToken;
             if (selected == null)
             {
@@ -698,6 +738,7 @@ namespace Rook.GhMedia.Components
             }
 
             var previewIdentity = $"{selected.RecipeHash}|{selected.ArtifactId:D}";
+            var limits = StrictPreviewHeaderLimits;
 
             if (!string.IsNullOrWhiteSpace(selected.PreviewImagePath))
             {
@@ -709,7 +750,9 @@ namespace Rook.GhMedia.Components
                         if (!_disposed)
                             OnDisplayExpired(false);
                     },
-                    contentIdentity: previewIdentity);
+                    contentIdentity: previewIdentity,
+                    strictMaxBytes: limits?.MaxBytes,
+                    strictMaxHeaderEdge: limits?.MaxEdge);
                 return;
             }
 
@@ -747,7 +790,9 @@ namespace Rook.GhMedia.Components
                                     if (!_disposed)
                                         OnDisplayExpired(false);
                                 },
-                                contentIdentity: previewIdentity);
+                                contentIdentity: previewIdentity,
+                                strictMaxBytes: limits?.MaxBytes,
+                                strictMaxHeaderEdge: limits?.MaxEdge);
                         }
                         else
                         {
@@ -780,6 +825,12 @@ namespace Rook.GhMedia.Components
         protected void SafeExpireSolution()
         {
             if (_disposed) return;
+            if (TestExpireSolutionHook != null)
+            {
+                TestExpireSolutionHook();
+                return;
+            }
+
             try
             {
                 RhinoApp.InvokeOnUiThread(() =>
@@ -878,37 +929,46 @@ namespace Rook.GhMedia.Components
             return true;
         }
 
+        public virtual void OnPageChanged(int clampedPage)
+        {
+            RefreshSelectedThumbnailForUi();
+        }
+
+        protected static (Guid? ArtifactId, string RolePart, bool IsMaterialized) ComputeCanonicalParentPart(
+            MediaToken? tok,
+            RecipeCacheStore cache)
+        {
+            if (tok == null)
+                return (null, "null", true);
+
+            var baseRole = string.IsNullOrWhiteSpace(tok.Role) ? "image" : tok.Role;
+            if (tok.ArtifactId is { } explicitId && explicitId != Guid.Empty)
+                return (explicitId, baseRole, true);
+
+            if (cache.TryGet(tok.GetPlannedCacheLookupKey(), out var cached) && cached != null)
+            {
+                if (cached.Token.ArtifactId is { } cachedId && cachedId != Guid.Empty)
+                    return (cachedId, baseRole, true);
+
+                if (!string.IsNullOrWhiteSpace(cached.Token.ContentSha256))
+                    return (null, $"{baseRole}|sha256:{cached.Token.ContentSha256}", true);
+            }
+
+            if (!string.IsNullOrWhiteSpace(tok.ContentSha256))
+                return (null, $"{baseRole}|sha256:{tok.ContentSha256}", true);
+
+            return (null, $"{baseRole}|planned:{tok.ExpectedCacheKey ?? tok.RecipeHash}", false);
+        }
+
         protected (string ParentSignature, bool AllMaterialized) ResolveInputParentSignature(IEnumerable<MediaToken?> tokens)
         {
             var parts = new List<(Guid? ArtifactId, string? Role)>();
             bool allMaterialized = true;
             foreach (var tok in tokens)
             {
-                if (tok == null)
-                {
-                    parts.Add((null, "null"));
-                    continue;
-                }
-
-                var baseRole = string.IsNullOrWhiteSpace(tok.Role) ? "image" : tok.Role;
-                Guid? effectiveId = null;
-                if (tok.ArtifactId is { } explicitId && explicitId != Guid.Empty)
-                {
-                    effectiveId = explicitId;
-                }
-                else if (CacheStore.TryGet(tok.GetPlannedCacheLookupKey(), out var cached)
-                    && cached?.Token.ArtifactId is { } cachedId && cachedId != Guid.Empty)
-                {
-                    effectiveId = cachedId;
-                }
-                else
-                {
+                var (effectiveId, partRole, isMat) = ComputeCanonicalParentPart(tok, CacheStore);
+                if (!isMat)
                     allMaterialized = false;
-                }
-
-                string partRole = effectiveId == null && !string.IsNullOrWhiteSpace(tok.ExpectedCacheKey)
-                    ? $"{baseRole}|planned:{tok.ExpectedCacheKey}"
-                    : baseRole;
                 parts.Add((effectiveId, partRole));
             }
             return (RecipeHasher.ComputeParentSignature(parts), allMaterialized);
