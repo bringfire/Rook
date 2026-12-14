@@ -38,6 +38,10 @@ namespace Rook.GhMedia.Components
         private readonly List<MediaToken?> _positionalTokens = new();
         private readonly ConcurrentDictionary<string, MediaEstimateDto?> _estimateCache = new(StringComparer.Ordinal);
         private int _frozenReplayIndex;
+        private volatile string? _vertexJobKey;
+
+        protected override string CancellationStatus => _vertexJobKey == null
+            ? base.CancellationStatus : "Stopped locally · Vertex may still bill";
 
         public VideoGenerateComponent()
             : base(
@@ -346,7 +350,9 @@ namespace Rook.GhMedia.Components
             if (personGeneration != null)
             {
                 RuntimeState.ModelBadge = "Vertex AI · price unknown";
-                pendingStatus += " · Vertex AI bills your Google Cloud project. Price unavailable.";
+                if (_vertexJobKey == materializedCacheKey && RuntimeState.Phase == MediaNodePhase.Stale)
+                    pendingStatus = CancellationStatus;
+                pendingStatus += " · Vertex AI bills your Google Cloud project. Price unavailable. Cancel stops local monitoring only. Accepted jobs may continue to run and incur charges.";
             }
             else if (_estimateCache.TryGetValue(materializedCacheKey, out var quote) && quote?.QuotedProvider is { } provider)
             {
@@ -423,7 +429,8 @@ namespace Rook.GhMedia.Components
                 if (RuntimeState.Phase is not (MediaNodePhase.Running or MediaNodePhase.Queued))
                 {
                     RuntimeState.Phase = MediaNodePhase.Stale;
-                    RuntimeState.StatusText = $"{_pendingSpecs.Count} stale";
+                    RuntimeState.StatusText = _vertexJobKey is { } key && _pendingSpecs.Any(s => s.MaterializedCacheKey == key)
+                        ? CancellationStatus : $"{_pendingSpecs.Count} stale";
                 }
             }
             else if (_solvedTokens.Count > 0)
@@ -491,20 +498,29 @@ namespace Rook.GhMedia.Components
         private void UpdatePendingEstimate()
         {
             RuntimeState.EstimatedCostUsd = EstimatedPendingCostUsd;
-            string? provider = null;
+            if (_pendingSpecs.Count == 1)
+            {
+                if (_estimateCache.TryGetValue(_pendingSpecs[0].MaterializedCacheKey, out var quote) && quote?.QuotedProvider is { } name)
+                    RuntimeState.ModelBadge = $"Quoted via {name}";
+                return;
+            }
+
+            // Direct quotes can omit primary_provider. Account for every item in
+            // the total and keep mixed labels short enough for the card price.
+            var labels = new HashSet<string>(StringComparer.Ordinal);
             foreach (var spec in _pendingSpecs)
             {
-                if (!_estimateCache.TryGetValue(spec.MaterializedCacheKey, out var quote) || quote?.QuotedProvider is not { } name)
-                    return;
-                if (provider != null && provider != name)
+                _estimateCache.TryGetValue(spec.MaterializedCacheKey, out var quote);
+                labels.Add(quote?.QuotedProvider switch
                 {
-                    RuntimeState.ModelBadge = "Multiple providers";
-                    return;
-                }
-                provider = name;
+                    "Google AI Studio" => "AI Studio",
+                    { } provider => provider,
+                    _ when RookMediaHttpClient.IsVertexVeo(spec.Model) => "Vertex n/a",
+                    _ when spec.Model.StartsWith("fal-ai/", StringComparison.Ordinal) => "fal.ai",
+                    _ => quote == null ? "pending" : "other"
+                });
             }
-            if (provider != null)
-                RuntimeState.ModelBadge = $"Quoted via {provider}";
+            if (labels.Count > 0) RuntimeState.ModelBadge = string.Join(" + ", labels);
         }
 
         private void ScheduleEstimateIfNeeded(PendingVideoSpec spec)
@@ -614,6 +630,7 @@ namespace Rook.GhMedia.Components
             if (IsFrozen || specs.Count == 0)
                 return;
 
+            _vertexJobKey = null;
             RuntimeState.Phase = MediaNodePhase.Running;
             var confirmedNotices = new HashSet<string>(StringComparer.Ordinal);
 
@@ -718,10 +735,13 @@ namespace Rook.GhMedia.Components
                             MaxEstimatedCostUsd: quotedCost) { PersonGeneration = spec.PersonGeneration }, submitCts.Token).ConfigureAwait(false);
                     }
 
-                    SetActiveJobId(submit.JobId);
+                    // Keep the warning through the cancellation callbacks and the next solve.
+                    if (RookMediaHttpClient.IsVertexVeo(spec.Model)) _vertexJobKey = spec.MaterializedCacheKey;
                     try
                     {
+                        SetActiveJobId(submit.JobId);
                         var artifactId = await PollUntilCompleteAsync(submit.JobId, ct).ConfigureAwait(false);
+                        _vertexJobKey = null;
                         var envelope = await MediaClient.GetArtifactAsync(artifactId, ct).ConfigureAwait(false);
 
                         var token = MediaToken.FromArtifactEnvelope(
@@ -740,6 +760,7 @@ namespace Rook.GhMedia.Components
                     }
                     finally
                     {
+                        if (!ct.IsCancellationRequested) _vertexJobKey = null;
                         SetActiveJobId(null);
                     }
                 }).ConfigureAwait(false);

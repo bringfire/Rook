@@ -343,6 +343,8 @@ namespace Rook.GhMedia.Components
             }
         }
 
+        protected virtual string CancellationStatus => "Cancelled";
+
         public void OnRunOrCancelClicked()
         {
             if (!SupportsRunAndFreeze) return;
@@ -350,7 +352,7 @@ namespace Rook.GhMedia.Components
             if (CancelActiveExecution(cancelRemote: true))
             {
                 RuntimeState.Phase = MediaNodePhase.Stale;
-                RuntimeState.StatusText = "Cancelled";
+                RuntimeState.StatusText = CancellationStatus;
                 SafeExpireSolution();
                 return;
             }
@@ -534,7 +536,7 @@ namespace Rook.GhMedia.Components
                 catch (OperationCanceledException)
                 {
                     RuntimeState.Phase = MediaNodePhase.Stale;
-                    RuntimeState.StatusText = "Cancelled";
+                    RuntimeState.StatusText = CancellationStatus;
                     SafeExpireSolution();
                 }
                 catch (Exception ex)
@@ -625,7 +627,7 @@ namespace Rook.GhMedia.Components
         public virtual void NotifyCascadeStepCancelled()
         {
             RuntimeState.Phase = MediaNodePhase.Stale;
-            RuntimeState.StatusText = "Cancelled";
+            RuntimeState.StatusText = CancellationStatus;
             SafeExpireSolution();
         }
 
