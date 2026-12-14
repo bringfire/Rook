@@ -1409,7 +1409,10 @@ def run_doctor(
                 ok, detail = _validate_mcp_entry(
                     entry,
                     runtime_paths,
-                    expected_python_path=expected_python_path,
+                    expected_python_path=(
+                        python_path if key == "claude_desktop" and runtime_paths.mode == "release"
+                        else expected_python_path
+                    ),
                     expected_extra_env=extra_env,
                     require_type=key != "claude_desktop",
                     require_cwd=key != "claude_desktop",

@@ -551,6 +551,32 @@ def test_doctor_preserves_claude_desktop_omissions_only(tmp_path, monkeypatch, o
     assert json.loads(desktop.read_bytes()) == config
 
 
+def test_release_doctor_rejects_wrong_desktop_interpreter_without_python_path(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    runtime = _runtime_paths(tmp_path)
+    monkeypatch.setattr(doctor, "resolve_runtime_paths", lambda: runtime)
+    doctor._write_claude_user_config(runtime, sys.executable)
+    other_python = tmp_path / "other-python.exe"
+    other_python.touch()
+    entry = doctor._build_expected_mcp_entry(
+        runtime, str(other_python), include_type=False, extra_env={"ROOK_MCP_TARGET_MODE": "shared_client"},
+    )
+    del entry["cwd"]
+    desktop = _config_targets()["claude_desktop"]
+    desktop.parent.mkdir(parents=True)
+    desktop.write_text(json.dumps({"mcpServers": {"rook": entry}}), encoding="utf-8")
+
+    args = ["--skip-handshake", "--json"]
+    assert doctor.main(args) == 1
+    checks = {c["name"]: c for c in json.loads(capsys.readouterr().out)["checks"]}
+    assert checks["Claude Code config"]["ok"]
+    assert "expected command" in checks["Claude Desktop config"]["detail"]
+    assert doctor.main([*args, "--fix"]) == 0
+    entry["command"] = Path(sys.executable).as_posix()
+    assert json.loads(desktop.read_bytes())["mcpServers"]["rook"] == entry
+
+
 def test_doctor_fix_antigravity_and_claude_desktop_target_mode(tmp_path: Path, monkeypatch):
     import json as _json
 
