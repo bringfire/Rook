@@ -65,7 +65,7 @@ namespace Rook.GhMedia.Components
         internal IRookMediaClient? TestMediaClientOverride { get; set; }
         protected virtual IRookMediaClient MediaClient => TestMediaClientOverride ?? SharedMediaServices.Client;
         protected virtual RecipeCacheStore CacheStore => TestCacheStoreOverride ?? RecipeCacheStore.Shared;
-        private Action<Action> UiDispatcher => TestUiDispatcherOverride ?? (action => RhinoApp.InvokeOnUiThread(action));
+        protected Action<Action> UiDispatcher => TestUiDispatcherOverride ?? (action => RhinoApp.InvokeOnUiThread(action));
 
         internal void RunTestSolvePass(IEnumerable<IGH_DataAccess> iterations)
         {

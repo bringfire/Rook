@@ -1239,6 +1239,48 @@ namespace Rook.GhMedia.Tests
             Assert.Null(outTok.PreviewImagePath);
         }
 
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task Omni_ConfirmsClipNoticeOnlyAtExecutionBeforeSubmit(bool approve)
+        {
+            var client = new RecordingGenerativeClient(_tempDir, new Dictionary<Guid, string>())
+                { ClipUploadNote = "Audio adjustment" };
+            var notices = new List<string>();
+            var component = new VideoGenerateComponent
+            {
+                TestCacheStoreOverride = new RecipeCacheStore(Path.Combine(_tempDir, "clip-cache.json")),
+                TestMediaClientOverride = client,
+                TestUiDispatcherOverride = a => a(),
+                TestConfirmClipUploadOverride = note =>
+                {
+                    Assert.Empty(client.StartedVideoPrompts);
+                    notices.Add(note);
+                    return approve;
+                }
+            };
+            component.CreateAttributes();
+            component.RunTestSolvePass(new[] { new ListDataAccess(new Dictionary<int, object?>
+            {
+                [0] = "Dusk", [1] = "omni", [4] = Array.Empty<IGH_Goo>(), [5] = 4,
+                [6] = "16:9", [7] = "720p", [8] = false, [9] = false, [10] = "edit",
+                [11] = new VideoTokenGoo(new MediaToken(MediaKind.Video, "source-clip", ArtifactId: Guid.NewGuid(),
+                    Role: "video", FilePath: Path.Combine(_tempDir, "source.mp4")))
+            }) });
+            Assert.Empty(notices);
+            if (approve)
+            {
+                await component.ExecuteNodeAsync(CancellationToken.None);
+                Assert.Single(client.StartedVideoPrompts);
+            }
+            else
+            {
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => component.ExecuteNodeAsync(CancellationToken.None));
+                Assert.Empty(client.StartedVideoPrompts);
+            }
+            Assert.Equal("Audio adjustment", Assert.Single(notices));
+        }
+
         private sealed class RecordingGenerativeClient : IRookMediaClient
         {
             private readonly RecordingImportClient _importClient;
@@ -1247,6 +1289,7 @@ namespace Rook.GhMedia.Tests
             public Guid? LastImageInputId { get; private set; }
             public Guid? LastVideoStartId { get; private set; }
             public decimal VideoEstimate { get; set; } = .10m;
+            public string? ClipUploadNote { get; set; }
             public List<string> StartedImagePrompts { get; } = new();
             public List<string> StartedVideoPrompts { get; } = new();
 
@@ -1307,7 +1350,7 @@ namespace Rook.GhMedia.Tests
                 => Task.FromResult(new JobResultDto(jobId, "complete", jobId, new Dictionary<string, string>()));
 
             public Task<MediaEstimateDto> EstimateVideoAsync(VideoEstimateRequestDto request, CancellationToken ct = default)
-                => Task.FromResult(new MediaEstimateDto(true, VideoEstimate, VideoEstimate, "vq", "ve", request.Model));
+                => Task.FromResult(new MediaEstimateDto(true, VideoEstimate, VideoEstimate, "vq", "ve", request.Model) { ClipUploadNote = ClipUploadNote });
 
             public Task<JobSubmitDto> StartVideoJobAsync(VideoJobStartRequestDto request, CancellationToken ct = default)
             {

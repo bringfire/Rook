@@ -549,11 +549,12 @@ namespace Rook.GhMedia.Tests
         {
             var handler = new FakeHttpMessageHandler((req, _) => (HttpStatusCode.OK,
                 req.RequestUri!.AbsolutePath.EndsWith("/estimate")
-                    ? JsonSerializer.Serialize(new { success = true, data = new { estimate_fingerprint = "estimate", maximum_estimated_cost_usd = 1.23m } })
+                    ? JsonSerializer.Serialize(new { success = true, data = new { estimate_fingerprint = "estimate", maximum_estimated_cost_usd = 1.23m, clip_upload_note = "Audio adjustment" } })
                     : JsonSerializer.Serialize(new { success = true, data = new { job_id = Guid.NewGuid() } })));
             using var client = new RookMediaHttpClient(new Uri("http://127.0.0.1:50000/"), handler);
             var clip = new ArtifactRefDto(Guid.NewGuid(), "video");
             var estimate = await client.EstimateVideoAsync(new VideoEstimateRequestDto(model, mode, 4, "720p", "16:9", "Dusk", clip));
+            Assert.Equal("Audio adjustment", estimate.ClipUploadNote);
             await client.StartVideoJobAsync(new VideoJobStartRequestDto(model, mode, 4, "720p", "16:9", "Dusk", clip,
                 EstimateFingerprint: estimate.EstimateFingerprint, MaxEstimatedCostUsd: estimate.MaximumEstimatedCostUsd));
             foreach (var req in handler.Requests)

@@ -712,7 +712,11 @@ namespace Rook.GhMedia.Client
                 ? eEl.GetString() : null;
             var model = data.TryGetProperty("model", out var mEl) && mEl.ValueKind == JsonValueKind.String
                 ? mEl.GetString() : requestedModel;
-            return new MediaEstimateDto(true, dollars, maxDollars, quoteFp, estFp, model);
+            return new MediaEstimateDto(true, dollars, maxDollars, quoteFp, estFp, model)
+            {
+                ClipUploadNote = data.TryGetProperty("clip_upload_note", out var note) && note.ValueKind == JsonValueKind.String
+                    ? note.GetString() : null
+            };
         }
 
         private static JobSubmitDto ParseJobSubmit(JsonElement data)

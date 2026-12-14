@@ -145,6 +145,8 @@ namespace Rook.Services.Vision.Video
         public GenerationError? ValidatePreparedMedia(VideoPreparedMediaSnapshot preparedMedia, VideoRouteQuote quote) => JsonNode.DeepEquals(ProjectMedia(preparedMedia), quote.CanonicalSnapshot["media"]) ? null : Error("Source media changed; obtain a fresh estimate and confirm a new job.", "media", "estimate_stale");
         public GenerationError? ValidateConfirmation(VideoRouteQuote current, VideoSubmitConfirmation confirmation, VideoRouteCandidate? selected)
         {
+            if (current.ClipUploadNote is { } note && confirmation.EstimateFingerprint == null)
+                return Error($"{note} Review the video estimate and confirm with estimate_fingerprint and max_estimated_cost_usd before uploading.", "estimate_fingerprint");
             if (confirmation.EstimateFingerprint != null && (!confirmation.MaxEstimatedCostUsd.HasValue || confirmation.EstimateFingerprint.Length != 67 || !confirmation.EstimateFingerprint.StartsWith("v1:", StringComparison.Ordinal) || confirmation.EstimateFingerprint.Skip(3).Any(c => !Uri.IsHexDigit(c)))) return Error("A valid estimate fingerprint requires a numeric cost cap.", "estimate_fingerprint");
             if (confirmation.MaxEstimatedCostUsd < 0) return Error("Cost cap cannot be negative.", "max_estimated_cost_usd");
             if (confirmation.EstimateFingerprint != null && confirmation.EstimateFingerprint != current.EstimateFingerprint) return Error("Estimate changed; obtain a fresh estimate and confirm a new job.", "estimate_fingerprint", "estimate_stale");

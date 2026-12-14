@@ -143,8 +143,17 @@ namespace Rook.Tests.Services.Vision.Video
             using var held = result.Bundle;
             Assert.Null(result.Error);
             var quote = result.Quote!;
-            Assert.Equal(mode == VideoMode.Edit, quote.CanonicalSnapshot["clip_upload_note"]?.ToString().Contains("40 ms") == true);
+            Assert.Equal(mode == VideoMode.Edit, quote.ClipUploadNote?.Contains("40 ms") == true);
             var selected = coordinator.SelectInitial(quote);
+            bool needsNotice = google || mode == VideoMode.Edit;
+            Assert.Equal(needsNotice, quote.ClipUploadNote != null);
+            foreach (decimal? cap in new decimal?[] { null, quote.MaximumEstimatedCostUsd })
+            {
+                var error = service.ValidateConfirmation(quote, new(null, cap), selected);
+                if (needsNotice) Assert.Contains(quote.ClipUploadNote!, error?.Message);
+                else Assert.Null(error);
+            }
+            Assert.NotNull(service.ValidateConfirmation(quote, new(quote.EstimateFingerprint, null), selected));
             Assert.Equal(request.Model, selected.Model.ModelId);
             using var phase = await new VideoPreparationResources().AcquireAsync(default);
             var current = await service.RevalidateForDispatchAsync(intent, held!, quote,

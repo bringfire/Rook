@@ -551,8 +551,8 @@ VISION_GENERATION_TOOLS: tuple[Tool, ...] = (
                 "seed": {"type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991, "description": "Optional deterministic seed."},
                 "number_of_videos": {"type": "integer", "description": "Omit or set to 1; v1 policy rejects any other value (CapabilityValidator). Multi-variant generation is not yet supported."},
                 "quote_fingerprint": {"type": "string", "description": "Configured fal quote fingerprint from rhino_video_estimate; requires max_estimated_cost_usd."},
-                "estimate_fingerprint": {"type": "string", "description": "Optional versioned fingerprint from rhino_video_estimate; requires max_estimated_cost_usd. A stale quote requires fresh human confirmation."},
-                "max_estimated_cost_usd": {"type": "number", "minimum": 0, "maximum": 1000000000, "description": "Maximum authorized estimate in USD for a single route. Cap-only legacy clients authorize any compatible route within the cap."},
+                "estimate_fingerprint": {"type": "string", "description": "Fingerprint from rhino_video_estimate. Required with max_estimated_cost_usd when the estimate includes clip_upload_note. Show the notice to the user and obtain confirmation first. A stale quote requires fresh human confirmation."},
+                "max_estimated_cost_usd": {"type": "number", "minimum": 0, "maximum": 1000000000, "description": "Maximum authorized estimate in USD for a single route. A cap alone cannot confirm a clip upload notice."},
                 "port": {"type": "integer", "description": "Specific Rhino port to target."},
             },
             "required": ["model"],
@@ -622,7 +622,7 @@ VISION_GENERATION_TOOLS: tuple[Tool, ...] = (
             "number_of_videos, breakdown[], pricing}. A null dollars_usd means price unavailable. "
             "Vertex bills the Google Cloud project. Seedance estimates vary with output size and final token usage. "
             "Read pricing_status and pricing_note when present. Configured quotes return quote_fingerprint and max_estimated_cost_usd; confirmed configured submission requires both. No provider submission, "
-            "no job created. Google 3.1 estimates inspect local source media and return conditional route prices, maximum_estimated_cost_usd, and estimate_fingerprint. Confirm that fingerprint and bound at submission; prices are estimates, not final billing."
+            "no job created. If clip_upload_note is present, show it to the user and obtain confirmation before submitting with estimate_fingerprint and maximum_estimated_cost_usd as max_estimated_cost_usd. Google 3.1 estimates inspect local source media and return conditional route prices, maximum_estimated_cost_usd, and estimate_fingerprint. Confirm that fingerprint and bound at submission; prices are estimates, not final billing."
         ),
         inputSchema={
             "type": "object",

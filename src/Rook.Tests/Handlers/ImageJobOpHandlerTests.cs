@@ -827,6 +827,37 @@ namespace Rook.Tests.Handlers
                 secrets, new PromptEnhancer(), new ViewportHandler(), registry);
         }
 
+        [Theory]
+        [InlineData("nano-banana-2", "gemini-3.1-flash-image", "512", "0.5K")]
+        [InlineData("nano-banana-pro", "gemini-3-pro-image", "1K", "1K")]
+        public void AutoAlias_UsesFalLimitsBeforeValidationWhenOnlyFalIsConfigured(
+            string alias, string googleModel, string resolution, string falResolution)
+        {
+            using var temp = TempDir.Create();
+            var bytes = new byte[16 * 1024 * 1024];
+            new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }.CopyTo(bytes, 0);
+            var store = new ArtifactStore(Path.Combine(temp.Path, "artifacts"));
+            var image = store.Create(Rook.Services.Vision.MediaImport.MediaImportConstants.ImportedImageKind,
+                new[] { new BlobInput(ImageMediaRoles.Image, bytes, "png") });
+            var secrets = new InMemoryGenerationSecretStore();
+            secrets.SetSecret(GenerationSecretKeys.FalApiKey, "test");
+            var vision = WithBundledImageModels(temp.Path, secrets);
+            var args = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(JsonSerializer.Serialize(new {
+                model = alias, resolution, prompt = "Revisit the facade",
+                input_image = new { kind = "artifact_id", artifact_id = image.Id, role = "image" }
+            }))!;
+            var result = vision.BuildImageGenerationWorkItem(args, VisionHandler.ImageGenerationWorkItemOptions.AsyncImageJob);
+            Assert.True(result.Success, JsonSerializer.Serialize(result.Failure?.Data));
+            Assert.Equal("fal-ai/" + alias, result.WorkItem!.Request.Model);
+            Assert.Equal(falResolution, vision.ResolveImageAlias(args)["resolution"].GetString());
+            Assert.Equal(bytes.Length, Assert.Single(result.WorkItem.ResolvedMedia).Value.Bytes.Length);
+
+            var explicitGoogle = new Dictionary<string, JsonElement>(args) { ["model"] = JsonSerializer.SerializeToElement(googleModel) };
+            Assert.Same(explicitGoogle, vision.ResolveImageAlias(explicitGoogle));
+            secrets.SetSecret(GenerationSecretKeys.GeminiApiKey, "test");
+            Assert.Equal(googleModel, vision.ResolveImageAlias(args)["model"].GetString());
+        }
+
         [Fact]
         public void ReuseLargeGeneratedPngAcrossImageTransports()
         {

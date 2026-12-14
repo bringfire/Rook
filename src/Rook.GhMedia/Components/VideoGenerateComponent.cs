@@ -520,12 +520,34 @@ namespace Rook.GhMedia.Components
         protected override Task CancelServerJobAsync(Guid jobId, CancellationToken ct)
             => MediaClient.CancelVideoJobAsync(jobId, ct);
 
+        internal Func<string, bool>? TestConfirmClipUploadOverride { get; set; }
+
+        private async Task ConfirmClipUploadAsync(string note, CancellationToken ct)
+        {
+            var answer = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            UiDispatcher(() =>
+            {
+                try
+                {
+                    answer.TrySetResult(!ct.IsCancellationRequested && !IsDisposed &&
+                        (TestConfirmClipUploadOverride?.Invoke(note) ?? Eto.Forms.MessageBox.Show(
+                            note + "\n\nContinue with uploads carrying this notice for this run?",
+                            "Rook Video Upload", Eto.Forms.MessageBoxButtons.YesNo,
+                            Eto.Forms.MessageBoxType.Question) == Eto.Forms.DialogResult.Yes));
+                }
+                catch (Exception ex) { answer.TrySetException(ex); }
+            });
+            if (!await answer.Task.WaitAsync(ct).ConfigureAwait(false))
+                throw new OperationCanceledException("Clip upload cancelled.", ct);
+        }
+
         private async Task ExecuteSnapshotAsync(List<PendingVideoSpec> specs, CancellationToken ct)
         {
             if (IsFrozen || specs.Count == 0)
                 return;
 
             RuntimeState.Phase = MediaNodePhase.Running;
+            var confirmedNotices = new HashSet<string>(StringComparer.Ordinal);
 
             foreach (var spec in specs)
             {
@@ -598,6 +620,11 @@ namespace Rook.GhMedia.Components
                         RuntimeState.EstimatedCostUsd = quotedCost;
                     }
                     estimate.EnsureWithinPlan(spec.PlannedMaximumUsd);
+                    if (estimate.ClipUploadNote is { Length: > 0 } note && !confirmedNotices.Contains(note))
+                    {
+                        await ConfirmClipUploadAsync(note, ct).ConfigureAwait(false);
+                        confirmedNotices.Add(note);
+                    }
 
                     RuntimeState.StatusText = "Generating video...";
                     ct.ThrowIfCancellationRequested();

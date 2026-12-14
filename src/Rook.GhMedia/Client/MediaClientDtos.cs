@@ -112,6 +112,8 @@ namespace Rook.GhMedia.Client
         string? EstimateFingerprint,
         string? Model)
     {
+        public string? ClipUploadNote { get; init; }
+
         internal void EnsureWithinPlan(decimal? plannedMaximumUsd)
         {
             if (!Supported)

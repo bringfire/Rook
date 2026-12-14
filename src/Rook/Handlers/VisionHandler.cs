@@ -1157,13 +1157,12 @@ namespace Rook.Handlers
             bool google = Available("gemini"), fal = Available("fal");
             if (!GeminiImageCapabilities.IsNanoBanana3(direct))
             {
-                // Preserve the legacy Google-to-fal execution receipt unless a different
-                // provider was requested or Vertex is the only configured account.
+                // Select the configured transport before applying its media size limits.
                 if (direct == GeminiImageCapabilities.NanoBanana2 && (preference == "vertex_ai" || !google && !fal)
                     && _imageProviderRegistry.TryResolve(VertexImageProvider.ModelKey, out var vertex)
                     && vertex.Provider is VertexImageProvider provider && provider.HasConfiguredAccount())
                     return WithModel(VertexImageProvider.ModelKey);
-                if (preference != "fal" || !fal) return WithModel(direct);
+                if (!fal || (google && preference != "fal")) return WithModel(direct);
                 var legacy = WithModel(ImageRoutingCodec.FalModel(direct)!);
                 if (direct == GeminiImageCapabilities.NanoBanana2 && GetStringArg(args, "resolution") == "512")
                     legacy["resolution"] = JsonSerializer.SerializeToElement("0.5K");
