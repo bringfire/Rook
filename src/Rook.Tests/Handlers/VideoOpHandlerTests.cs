@@ -647,6 +647,22 @@ namespace Rook.Tests.Handlers
                 var response = Estimate(image.Id);
                 AssertOk(response, 200);
                 AssertNoFalSourceTransportMarkers(JsonSerializer.Serialize(response.Data));
+                var quote = JsonSerializer.SerializeToElement(response.Data);
+                if (model.StartsWith("vertex_ai/", StringComparison.Ordinal))
+                {
+                    Assert.Equal("unavailable", quote.GetProperty("pricing_status").GetString());
+                    Assert.Contains("Google Cloud project", quote.GetProperty("pricing_note").GetString());
+                    Assert.Equal(JsonValueKind.Null, quote.GetProperty("dollars_usd").ValueKind);
+                    Assert.Equal(JsonValueKind.Null, quote.GetProperty("pricing").GetProperty("total_usd").ValueKind);
+                    Assert.Empty(quote.GetProperty("breakdown").EnumerateArray());
+                }
+                if (model == FalVideoCapabilities.SeedanceI2v)
+                {
+                    Assert.Equal("estimated", quote.GetProperty("pricing_status").GetString());
+                    Assert.Equal(2.4192m, quote.GetProperty("dollars_usd").GetDecimal());
+                    Assert.Equal(2.4192m, quote.GetProperty("breakdown")[0].GetProperty("dollars_usd").GetDecimal());
+                    Assert.Equal("per_second", quote.GetProperty("pricing").GetProperty("kind").GetString());
+                }
                 AssertFail(Estimate(image.Id, "video"), GenerationErrorCode.InvalidRequest, 400);
                 Assert.Equal("end_frame", AssertDataDict(Estimate(image.Id, end: Guid.NewGuid()))["field"]);
                 var path = store.GetBlobAbsolutePath(image.Id, "image");

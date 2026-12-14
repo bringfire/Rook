@@ -14,7 +14,7 @@ namespace Rook.Services.Vision.Video
     /// from this single value rather than recomputing pricing.
     /// </summary>
     public sealed record VideoCostEstimate(
-        decimal DollarsUsd,
+        decimal? DollarsUsd,
         string Model,
         string Resolution,
         int? DurationSeconds,

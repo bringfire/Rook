@@ -619,7 +619,9 @@ VISION_GENERATION_TOOLS: tuple[Tool, ...] = (
             "rhino_render_video (model, mode, duration, resolution, "
             "aspect_ratio, options, optional number_of_videos). Returns "
             "{dollars_usd, model, resolution, duration_seconds, "
-            "number_of_videos, breakdown[], pricing}. Configured quotes return quote_fingerprint and max_estimated_cost_usd; confirmed configured submission requires both. No provider submission, "
+            "number_of_videos, breakdown[], pricing}. A null dollars_usd means price unavailable. "
+            "Vertex bills the Google Cloud project. Seedance estimates vary with output size and final token usage. "
+            "Read pricing_status and pricing_note when present. Configured quotes return quote_fingerprint and max_estimated_cost_usd; confirmed configured submission requires both. No provider submission, "
             "no job created. Google 3.1 estimates inspect local source media and return conditional route prices, maximum_estimated_cost_usd, and estimate_fingerprint. Confirm that fingerprint and bound at submission; prices are estimates, not final billing."
         ),
         inputSchema={

@@ -100,7 +100,7 @@ namespace Rook.Services.Vision.Video
             var breakdown = BuildBreakdown(model.Capability, request, pricing);
 
             return VideoCostEstimateResult.Ok(new VideoCostEstimate(
-                DollarsUsd: pricing.TotalUsd ?? 0m,
+                DollarsUsd: pricing.TotalUsd,
                 Model: request.Model,
                 Resolution: request.Resolution,
                 DurationSeconds: request.DurationSeconds,
@@ -124,6 +124,8 @@ namespace Rook.Services.Vision.Video
         private static IReadOnlyList<CostBreakdownComponent> BuildBreakdown(
             VideoCapability cap, VideoGenerationRequest request, JobPricing pricing)
         {
+            // Project-billed jobs have no priced line items. Preserve a real zero if supplied.
+            if (pricing.TotalUsd is not decimal total) return Array.Empty<CostBreakdownComponent>();
             var label = request.NumberOfVideos == 1
                 ? $"{cap.Name} @ {request.Resolution} × {request.DurationSeconds}s"
                 : $"{cap.Name} @ {request.Resolution} × {request.DurationSeconds}s × {request.NumberOfVideos} videos";
@@ -137,7 +139,7 @@ namespace Rook.Services.Vision.Video
             {
                 new CostBreakdownComponent(
                     Label: label,
-                    DollarsUsd: pricing.TotalUsd ?? 0m),
+                    DollarsUsd: total),
             };
         }
 

@@ -89,7 +89,7 @@ namespace Rook.Services.Vision.Video
             // Configuration presence is metadata, not credential validation. Missing fal can still be quoted,
             // but cannot be submitted. This preserves a price-only quote without decrypting unused secrets.
             var eligible = candidates.Where(c => c.EligibilityError is null && c.Estimate?.Pricing.TotalUsd != null && (googleConfigured || c.Model.ProviderName == "fal")).ToArray();
-            var maximum = eligible.Max(c => c.Estimate!.DollarsUsd);
+            var maximum = eligible.Max(c => c.Estimate!.Pricing.TotalUsd!.Value);
             var request = intent.Request;
             var normalizedOptions = _coordinator.Registry.TryResolve(request.Model, out var requested) ? requested.OptionsCodec.Serialize(request.Options) : new JsonObject();
             var candidateJson = new JsonArray();

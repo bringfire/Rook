@@ -76,6 +76,27 @@ namespace Rook.Tests.Services.Vision.Video.Fal
             Assert.Equal(FalSeedanceI2vPricingModel.Source, result.Pricing.PricingSource);
         }
 
+        [Theory]
+        [InlineData("480p", "16:9", "1.124928")]
+        [InlineData("480p", "9:16", "1.124928")]
+        [InlineData("480p", "1:1", "1.0752")]
+        [InlineData("720p", "16:9", "2.4192")]
+        [InlineData("720p", "4:3", "2.434446")]
+        [InlineData("1080p", "16:9", "5.4432")]
+        [InlineData("1080p", "21:9", "5.4780495")]
+        public void Eight_second_estimate_reflects_output_pixels(string resolution, string aspect, string expected)
+        {
+            var source = MediaRef.ForArtifact(Guid.NewGuid(), "image");
+            var request = new VideoGenerationRequest(FalVideoCapabilities.SeedanceI2v, VideoMode.Interp, 8,
+                resolution, aspect, "clip", source, source, null, null, new FalVideoOptions(), 1);
+            var model = FalVideoCapabilities.Models[request.Model];
+            var result = model.PricingModel.Estimate(request, model.Capability);
+            Assert.True(result.Success);
+            Assert.False(result.Estimate!.IsExact);
+            Assert.Equal(decimal.Parse(expected, System.Globalization.CultureInfo.InvariantCulture), result.Pricing!.TotalUsd);
+            Assert.Equal(result.Pricing.TotalUsd, result.Pricing.Quantity * result.Pricing.UnitPrice);
+        }
+
         [Fact]
         public void ExtractActualSpend_returns_null()
         {

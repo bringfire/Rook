@@ -457,7 +457,7 @@ namespace Rook.Handlers
                 });
             }
 
-            return Ok(new Dictionary<string, object?>
+            var data = new Dictionary<string, object?>
             {
                 ["dollars_usd"] = estimate.DollarsUsd,
                 ["model"] = estimate.Model,
@@ -466,7 +466,20 @@ namespace Rook.Handlers
                 ["number_of_videos"] = estimate.NumberOfVideos,
                 ["breakdown"] = breakdown,
                 ["pricing"] = PricingToObj(estimate.Pricing),
-            });
+            };
+            if (estimate.DollarsUsd is null)
+            {
+                data["pricing_status"] = "unavailable";
+                data["pricing_note"] = request.Model == VertexVeoProvider.ModelKey
+                    ? "Billed to your Google Cloud project. Price unavailable."
+                    : "Price unavailable.";
+            }
+            else if (request.Model == FalVideoCapabilities.SeedanceI2v)
+            {
+                data["pricing_status"] = "estimated";
+                data["pricing_note"] = "Based on expected output dimensions. Final token charges may vary.";
+            }
+            return Ok(data);
         }
 
         // ─── List ops (PR-V3) ────────────────────────────────────────────

@@ -3972,9 +3972,10 @@ const Video = (() => {
 
     function videoPriceLabel(data) {
         if (data.quote_fingerprint) return configuredPriceLabel(data);
-        return data.pricing && data.pricing.pricing_source === "vertex-project-billing-unpriced"
-            ? "Billed to your Google Cloud project — price unavailable"
-            : `$${formatDollars(data.dollars_usd)}`;
+        if (data.pricing?.pricing_source === "vertex-project-billing-unpriced")
+            return "Billed to your Google Cloud project — price unavailable";
+        if (typeof data.dollars_usd !== "number" || !Number.isFinite(data.dollars_usd)) return "Price unavailable";
+        return (data.pricing_status === "estimated" ? "Est. $" : "$") + formatDollars(data.dollars_usd);
     }
 
     async function onGenerateClicked() {
@@ -4019,6 +4020,8 @@ const Video = (() => {
                 <td class="video-cost-breakdown-amount">$${formatDollars(row.dollars_usd)}</td>
             </tr>`).join(""));
         if (typeof data.maximum_estimated_cost_usd === "number") ve.costModalAmount.textContent += ` · Maximum $${formatDollars(data.maximum_estimated_cost_usd)}`;
+        if (data.pricing_status === "estimated" && data.pricing_note)
+            ve.costBreakdownBody.innerHTML += '<tr><td colspan="2">' + escapeHtml(data.pricing_note) + '</td></tr>';
         if (data.clip_upload_note) ve.costBreakdownBody.innerHTML += '<tr><td colspan="2">' + escapeHtml(data.clip_upload_note) + '</td></tr>';
         if (currentModel()?.pricing_note) ve.costModalAmount.textContent += " · " + currentModel().pricing_note;
         ve.costModal.classList.remove("hidden");
