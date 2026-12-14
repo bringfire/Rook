@@ -318,6 +318,34 @@ namespace Rook.GhMedia.Tests
         }
 
         [Fact]
+        public async Task Omni_SevenReferencesRetainQuotedProviderAndCompatibilityReason()
+        {
+            var handler = new FakeHttpMessageHandler((_, _) => (HttpStatusCode.OK, """
+                {"success":true,"data":{
+                    "model":"google/gemini-omni-flash/v1.2","primary_provider":"fal",
+                    "maximum_estimated_cost_usd":1.25,"estimate_fingerprint":"quote",
+                    "candidate_routes":[
+                        {"provider":"gemini","eligible":false,"incompatible_field":"reference_frames",
+                         "incompatible_reason":"At most six reference images."},
+                        {"provider":"fal","eligible":true}
+                    ]
+                }}
+                """));
+            using var client = new RookMediaHttpClient(new Uri("http://127.0.0.1:50000/"), handler);
+            var refs = new List<ArtifactRefDto>();
+            for (int i = 0; i < 7; i++) refs.Add(new ArtifactRefDto(Guid.NewGuid(), "image"));
+            var quote = await client.EstimateVideoAsync(new VideoEstimateRequestDto(
+                "gemini-omni-1.2-flash", "t2v", 8, "720p", "16:9", "Orbit", ReferenceFrames: refs));
+
+            Assert.Equal("fal", quote.PrimaryProvider);
+            Assert.Equal("fal.ai", quote.QuotedProvider);
+            Assert.Contains("Google AI Studio", quote.RouteNote);
+            Assert.Contains("six reference images", quote.RouteNote);
+            Assert.Equal(1.25m, quote.EstimatedMaximum);
+            Assert.Equal("quote", quote.EstimateFingerprint);
+        }
+
+        [Fact]
         public async Task VideoClient_IncludesSourceFramingFill_OnlyForVeo31I2vAndInterp()
         {
             var startId = Guid.NewGuid();

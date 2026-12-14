@@ -7,7 +7,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Grasshopper.Kernel;
 using Grasshopper.Kernel.Types;
-using Rhino;
 using Rook.GhMedia.Client;
 using Rook.GhMedia.Execution;
 using Rook.GhMedia.Tokens;
@@ -32,12 +31,12 @@ namespace Rook.GhMedia.Components
             IReadOnlyList<MediaToken> ReferenceFrames,
             string? PersonGeneration,
             string? LegacyV1RecipeHash = null,
-            decimal? PlannedMaximumUsd = null);
+            MediaEstimateDto? PlannedEstimate = null);
 
         private readonly List<PendingVideoSpec> _pendingSpecs = new();
         private readonly List<MediaToken> _solvedTokens = new();
         private readonly List<MediaToken?> _positionalTokens = new();
-        private readonly ConcurrentDictionary<string, decimal?> _estimateCache = new(StringComparer.Ordinal);
+        private readonly ConcurrentDictionary<string, MediaEstimateDto?> _estimateCache = new(StringComparer.Ordinal);
         private int _frozenReplayIndex;
 
         public VideoGenerateComponent()
@@ -61,9 +60,9 @@ namespace Rook.GhMedia.Components
                 bool any = false;
                 foreach (var spec in _pendingSpecs)
                 {
-                    if (_estimateCache.TryGetValue(spec.MaterializedCacheKey, out var est) && est.HasValue)
+                    if (_estimateCache.TryGetValue(spec.MaterializedCacheKey, out var est) && est?.EstimatedMaximum is decimal amount)
                     {
-                        sum += est.Value;
+                        sum += amount;
                         any = true;
                     }
                 }
@@ -78,7 +77,7 @@ namespace Rook.GhMedia.Components
                 int unknown = 0;
                 foreach (var spec in _pendingSpecs)
                 {
-                    if (!_estimateCache.TryGetValue(spec.MaterializedCacheKey, out var est) || !est.HasValue)
+                    if (!_estimateCache.TryGetValue(spec.MaterializedCacheKey, out var est) || est?.EstimatedMaximum == null)
                         unknown++;
                 }
                 return unknown;
@@ -349,6 +348,11 @@ namespace Rook.GhMedia.Components
                 RuntimeState.ModelBadge = "Vertex AI · price unknown";
                 pendingStatus += " · Vertex AI bills your Google Cloud project. Price unavailable.";
             }
+            else if (_estimateCache.TryGetValue(materializedCacheKey, out var quote) && quote?.QuotedProvider is { } provider)
+            {
+                pendingStatus += $" · Quoted via {provider}";
+                if (quote.RouteNote != null) pendingStatus += " · " + quote.RouteNote;
+            }
             DA.SetData(4, IsFrozen ? "Frozen" : pendingStatus);
 
             ScheduleEstimateIfNeeded(spec);
@@ -412,7 +416,7 @@ namespace Rook.GhMedia.Components
                 return;
             }
 
-            RuntimeState.EstimatedCostUsd = EstimatedPendingCostUsd;
+            UpdatePendingEstimate();
 
             if (_pendingSpecs.Count > 0)
             {
@@ -468,11 +472,10 @@ namespace Rook.GhMedia.Components
             int unknown = 0;
             for (int i = 0; i < selected.Count; i++)
             {
-                if (_estimateCache.TryGetValue(selected[i].MaterializedCacheKey, out var est) && est.HasValue)
-                {
-                    selected[i] = selected[i] with { PlannedMaximumUsd = est.Value };
-                    cost += est.Value;
-                }
+                _estimateCache.TryGetValue(selected[i].MaterializedCacheKey, out var est);
+                selected[i] = selected[i] with { PlannedEstimate = est };
+                if (est?.EstimatedMaximum is decimal amount)
+                    cost += amount;
                 else
                     unknown++;
             }
@@ -483,6 +486,25 @@ namespace Rook.GhMedia.Components
                 cost,
                 unknown,
                 string.Join("|", selected.Select(s => s.MaterializedCacheKey)));
+        }
+
+        private void UpdatePendingEstimate()
+        {
+            RuntimeState.EstimatedCostUsd = EstimatedPendingCostUsd;
+            string? provider = null;
+            foreach (var spec in _pendingSpecs)
+            {
+                if (!_estimateCache.TryGetValue(spec.MaterializedCacheKey, out var quote) || quote?.QuotedProvider is not { } name)
+                    return;
+                if (provider != null && provider != name)
+                {
+                    RuntimeState.ModelBadge = "Multiple providers";
+                    return;
+                }
+                provider = name;
+            }
+            if (provider != null)
+                RuntimeState.ModelBadge = $"Quoted via {provider}";
         }
 
         private void ScheduleEstimateIfNeeded(PendingVideoSpec spec)
@@ -521,16 +543,14 @@ namespace Rook.GhMedia.Components
                         EndFrame: endRef,
                         ReferenceFrames: refDtos) { PersonGeneration = spec.PersonGeneration }).ConfigureAwait(false);
 
-                    if (est.Supported && (est.MaximumEstimatedCostUsd ?? est.DollarsUsd) is { } cost)
+                    // A late preview must not overwrite a fresh execution quote.
+                    if (est.Supported && _estimateCache.TryUpdate(spec.MaterializedCacheKey, est, null))
                     {
-                        _estimateCache[spec.MaterializedCacheKey] = cost;
-                        RhinoApp.InvokeOnUiThread(() =>
+                        UiDispatcher(() =>
                         {
-                            if (OnPingDocument() != null)
-                            {
-                                RuntimeState.EstimatedCostUsd = EstimatedPendingCostUsd ?? cost;
-                                OnDisplayExpired(false);
-                            }
+                            if (IsDisposed || RuntimeState.Phase != MediaNodePhase.Stale) return;
+                            UpdatePendingEstimate();
+                            if (OnPingDocument() != null) OnDisplayExpired(false);
                         });
                     }
                 }
@@ -549,9 +569,28 @@ namespace Rook.GhMedia.Components
         protected override Task CancelServerJobAsync(Guid jobId, CancellationToken ct)
             => MediaClient.CancelVideoJobAsync(jobId, ct);
 
-        internal Func<string, bool>? TestConfirmClipUploadOverride { get; set; }
+        internal Func<string, bool>? TestConfirmVideoOverride { get; set; }
 
-        private async Task ConfirmClipUploadAsync(string note, CancellationToken ct)
+        private static string? ConfirmationNotice(PendingVideoSpec spec, MediaEstimateDto quote)
+        {
+            if (quote.QuotedProvider is not { } provider) return quote.ClipUploadNote;
+            // The Omni alias follows the preferred account. An explicit model may instead
+            // be quoted on a compatible provider when the requested route is unavailable.
+            bool confirmRoute = spec.Model switch
+            {
+                "omni" => spec.PlannedEstimate?.PrimaryProvider == null || quote.RouteNote != null,
+                "gemini-omni-1.1-flash" => quote.PrimaryProvider != "gemini",
+                _ => quote.Model != spec.Model
+            };
+            if (!confirmRoute && quote.ClipUploadNote == null) return null;
+
+            var notice = $"This video is quoted via {provider}.";
+            if (quote.RouteNote != null) notice += "\n" + quote.RouteNote;
+            if (quote.ClipUploadNote != null) notice += "\n" + quote.ClipUploadNote;
+            return notice;
+        }
+
+        private async Task ConfirmVideoAsync(string note, CancellationToken ct)
         {
             var answer = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             UiDispatcher(() =>
@@ -559,15 +598,15 @@ namespace Rook.GhMedia.Components
                 try
                 {
                     answer.TrySetResult(!ct.IsCancellationRequested && !IsDisposed &&
-                        (TestConfirmClipUploadOverride?.Invoke(note) ?? Eto.Forms.MessageBox.Show(
-                            note + "\n\nContinue with uploads carrying this notice for this run?",
-                            "Rook Video Upload", Eto.Forms.MessageBoxButtons.YesNo,
+                        (TestConfirmVideoOverride?.Invoke(note) ?? Eto.Forms.MessageBox.Show(
+                            note + "\n\nContinue for all videos with this notice in this run?",
+                            "Rook Video Generate", Eto.Forms.MessageBoxButtons.YesNo,
                             Eto.Forms.MessageBoxType.Question) == Eto.Forms.DialogResult.Yes));
                 }
                 catch (Exception ex) { answer.TrySetException(ex); }
             });
             if (!await answer.Task.WaitAsync(ct).ConfigureAwait(false))
-                throw new OperationCanceledException("Clip upload cancelled.", ct);
+                throw new OperationCanceledException("Video generation cancelled.", ct);
         }
 
         private async Task ExecuteSnapshotAsync(List<PendingVideoSpec> specs, CancellationToken ct)
@@ -641,17 +680,16 @@ namespace Rook.GhMedia.Components
                         EndFrame: endRef,
                         ReferenceFrames: refDtos) { PersonGeneration = spec.PersonGeneration }, ct).ConfigureAwait(false);
 
-                    decimal? quotedCost = estimate.MaximumEstimatedCostUsd ?? estimate.DollarsUsd;
-                    if (quotedCost.HasValue)
+                    decimal? quotedCost = estimate.EstimatedMaximum;
+                    _estimateCache[actualCacheKey] = estimate;
+                    _estimateCache[spec.MaterializedCacheKey] = estimate;
+                    RuntimeState.EstimatedCostUsd = quotedCost;
+                    if (spec.PlannedEstimate?.QuotedProvider is { } planned && spec.PlannedEstimate.PrimaryProvider != estimate.PrimaryProvider)
+                        throw new RookMediaClientException($"{planned} → {estimate.QuotedProvider ?? "unknown"}. Review and rerun.");
+                    estimate.EnsureWithinPlan(spec.PlannedEstimate?.EstimatedMaximum);
+                    if (ConfirmationNotice(spec, estimate) is { Length: > 0 } note && !confirmedNotices.Contains(note))
                     {
-                        _estimateCache[actualCacheKey] = quotedCost;
-                        _estimateCache[spec.MaterializedCacheKey] = quotedCost;
-                        RuntimeState.EstimatedCostUsd = quotedCost;
-                    }
-                    estimate.EnsureWithinPlan(spec.PlannedMaximumUsd);
-                    if (estimate.ClipUploadNote is { Length: > 0 } note && !confirmedNotices.Contains(note))
-                    {
-                        await ConfirmClipUploadAsync(note, ct).ConfigureAwait(false);
+                        await ConfirmVideoAsync(note, ct).ConfigureAwait(false);
                         confirmedNotices.Add(note);
                     }
 

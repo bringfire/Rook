@@ -732,10 +732,26 @@ namespace Rook.GhMedia.Client
                  (data.TryGetProperty("pricing", out var pricing) && pricing.ValueKind == JsonValueKind.Object &&
                   ReadString(pricing, "pricing_source") == "vertex-project-billing-unpriced")))
                 dollars = maxDollars = null;
+            var primary = ReadString(data, "primary_provider");
+            string? routeNote = null;
+            if (primary != null && data.TryGetProperty("candidate_routes", out var routes) && routes.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var route in routes.EnumerateArray())
+                {
+                    if (route.ValueKind != JsonValueKind.Object || ReadString(route, "provider") is not { } provider ||
+                        provider == primary || !route.TryGetProperty("eligible", out var eligible) || eligible.ValueKind != JsonValueKind.False)
+                        continue;
+                    var reason = ReadString(route, "incompatible_reason") ?? ReadString(route, "incompatible_field") ?? "Incompatible settings";
+                    routeNote = $"{MediaEstimateDto.ProviderLabel(provider)} is unavailable. {reason}";
+                    break;
+                }
+            }
             return new MediaEstimateDto(true, dollars, maxDollars,
                 ReadString(data, "quote_fingerprint"), ReadString(data, "estimate_fingerprint"), model)
             {
-                ClipUploadNote = ReadString(data, "clip_upload_note")
+                ClipUploadNote = ReadString(data, "clip_upload_note"),
+                PrimaryProvider = primary,
+                RouteNote = routeNote
             };
         }
 

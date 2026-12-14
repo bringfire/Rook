@@ -119,13 +119,25 @@ namespace Rook.GhMedia.Client
         string? Model)
     {
         public string? ClipUploadNote { get; init; }
+        public string? PrimaryProvider { get; init; }
+        public string? RouteNote { get; init; }
+
+        internal decimal? EstimatedMaximum => MaximumEstimatedCostUsd ?? DollarsUsd;
+        internal static string ProviderLabel(string provider) => provider switch
+        {
+            "gemini" or "veo" => "Google AI Studio",
+            "fal" => "fal.ai",
+            _ => provider
+        };
+
+        internal string? QuotedProvider => PrimaryProvider is { Length: > 0 } provider ? ProviderLabel(provider) : null;
 
         internal void EnsureWithinPlan(decimal? plannedMaximumUsd)
         {
             if (!Supported)
                 throw new RookMediaClientException($"Model '{Model}' is unavailable. Choose an available model before running.");
             if (plannedMaximumUsd.HasValue &&
-                ((MaximumEstimatedCostUsd ?? DollarsUsd) is not decimal current || current > plannedMaximumUsd.Value))
+                (EstimatedMaximum is not decimal current || current > plannedMaximumUsd.Value))
                 throw new RookMediaClientException("The new estimate exceeds the planned price or is unavailable. Review the estimate and run again.");
         }
     }
