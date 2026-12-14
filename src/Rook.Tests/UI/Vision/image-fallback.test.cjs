@@ -23,7 +23,7 @@ class Element {
     querySelectorAll() { return []; }
     addEventListener() {}
 }
-function harness(catalog = "catalog_fal_only", selected = "gemini-3.1-flash-image-preview", responses = {}) {
+function harness(catalog = "catalog_fal_only", selected = "gemini-3.1-flash-image", responses = {}) {
     const nodes = Object.fromEntries([...new Set([...source.matchAll(/\bel\.([A-Za-z]\w*)/g)].map(m => m[1]))]
         .map(key => [key, new Element()]));
     const calls = []; let confirms = 0;
@@ -95,14 +95,14 @@ for (const surface of ["generateImage()", "studioGenerate()"]) {
         assert.equal(h.run("shouldDisableGenerateModel(selectedImageModel(el.modelSelect))"), true);
     });
     for (const [response, selected, expected] of [
-        ["fallback_403", "gemini-3.1-flash-image-preview", null],
-        ["fallback_401", "gemini-3.1-flash-image-preview", "invalid"],
-        ["fallback_missing", "gemini-3.1-flash-image-preview", null],
+        ["fallback_403", "gemini-3.1-flash-image", null],
+        ["fallback_401", "gemini-3.1-flash-image", "invalid"],
+        ["fallback_missing", "gemini-3.1-flash-image", null],
         ["direct_missing", "fal-ai/nano-banana-2", null],
         ["direct_401", "fal-ai/nano-banana-2", "invalid"],
         ["direct_403", "fal-ai/nano-banana-2", null],
-        ["incompatible", "gemini-3.1-flash-image-preview", null],
-        ["materialization_failed", "gemini-3.1-flash-image-preview", null]
+        ["incompatible", "gemini-3.1-flash-image", null],
+        ["materialization_failed", "gemini-3.1-flash-image", null]
     ]) {
         test(surface + ": " + response + " warns only explicitly rejected fal", async () => {
             const h = harness("catalog_fal_only", selected, { generate: response }); await h.run(surface);
@@ -132,6 +132,45 @@ test("bridge preserves direct fal evidence without a receipt", async () => {
     assert.ok(error); assert.equal(error.provider, "fal"); assert.equal(error.image_route == null, true);
     assert.equal(error.credential_failure.kind, "missing"); assert.equal(error.fal_dispatch_state, "not_started");
 });
+for (const id of ["gemini-nano-banana-3", "gemini-nano-banana-3/layer-decomposition"]) {
+    test("Studio preserves the requested Google aspect and fal quote guidance for " + id, async () => {
+        const fallback = id.replace("gemini-", "google/");
+        const h = harness("catalog_fal_only", id, {
+            image_generate_start: { success: true, data: { job_id: "test-job" } },
+            image_job_status: { success: false, data: {
+                code: "invalid_request", field: "quote_fingerprint", retryable: false,
+                message: "Key rejected", provider: "gemini", model: id, fallback_provider: "fal",
+                fallback_model: fallback, requires_quote_confirmation: true
+            } }
+        });
+        for (const aspect_ratio of ["16:9", undefined]) {
+            h.context.args = { model: id, aspect_ratio };
+            await assert.rejects(h.run("studioGenerateImageJob(args, selectedImageModel(el.studioModelSelect))"), err => {
+                h.context.failure = err;
+                assert.equal(err.fallback_provider, "fal");
+                assert.ok(h.run("imageErrorMessage(failure)").includes(fallback));
+                return true;
+            });
+            assert.equal(h.calls.at(-2).aspect_ratio, aspect_ratio);
+        }
+        assert.equal(h.calls.length, 4);
+    });
+}
+test("A rejected Google key without a fal account keeps the original credential error", async () => {
+    const h = harness("catalog_google", "gemini-nano-banana-3", {
+        image_generate_start: { success: true, data: { job_id: "test-job" } },
+        image_job_status: { success: true, data: { state: "error", error: {
+            message: "Google rejected the key.", provider: "gemini", model: "gemini-nano-banana-3",
+            credential_failure: { provider: "gemini", kind: "rejected" }
+        } } }
+    });
+    await assert.rejects(h.run("awaitImageJobResult({}, () => {})"), err => {
+        h.context.failure = err;
+        assert.equal(h.run("imageErrorMessage(failure)"), "Google rejected the key.");
+        return true;
+    });
+    assert.equal(h.calls.length, 2);
+});
 test("restored intent survives job errors without retry or confirmation", async () => {
     const h = harness("catalog_fal_only", undefined, {
         image_generate_start: { success: true, data: { job_id: "11111111-1111-1111-1111-111111111111" } },
@@ -151,6 +190,79 @@ test("job receipt drives fallback notice; provider alone does not", () => {
     assert.equal(h.run("imageResultNotice(fixture.job_fallback_result.data)"), "Generated with fal.ai");
     assert.equal(h.run('imageResultNotice({metadata:{provider:"fal"}})'), "Image generated.");
 });
+test("Generate lists viewport models only and keeps a supported selection across refresh", () => {
+    const h = harness("catalog_fal_only", "fal-ai/nano-banana-2");
+    h.run(`
+        modelCatalog.push(...[
+            {model_id: "fal-ai/flux/schnell", submission_mode: "sync"},
+            {model_id: "black-forest-labs/flux-schnell", submission_mode: "async_image_job"}
+        ].map(m => normalizeImageModelDescriptor({...m, capability: {supports_image_to_image: false}})));
+        populateImageModelDropdowns(modelCatalog);
+    `);
+    assert.equal(h.nodes.modelSelect.value, "fal-ai/nano-banana-2");
+    assert.ok(h.nodes.modelSelect.options.some(o => o.value === "openai/gpt-image-2/edit"));
+    for (const id of ["fal-ai/flux/schnell", "black-forest-labs/flux-schnell"]) {
+        assert.ok(!h.nodes.modelSelect.options.some(o => o.value === id));
+        assert.equal(h.nodes.studioModelSelect.options.find(o => o.value === id)?.disabled, false);
+    }
+    assert.equal(h.nodes.captureBtn.disabled, false);
+});
+
+test("Generate cannot fall back to a prompt after a failed viewport recapture", async () => {
+    const h = harness("catalog_google", "gemini-nano-banana-3", {
+        preview_viewport: { success: false, message: "Capture failed" }
+    });
+    await h.run("captureViewport()");
+    await h.run("generateImage()");
+    assert.match(h.nodes.statusMessage.textContent, /capture a viewport/i);
+    assert.deepEqual(h.calls.map(c => c.op), ["preview_viewport"]);
+});
+
+for (const [id, submission_mode] of [["fal-ai/flux/schnell", "sync"], ["black-forest-labs/flux-schnell", "async_image_job"]]) {
+    test("Studio sends only the prompt and options for " + id, async () => {
+        const h = harness("catalog_fal_only", id, {
+            image_generate_start: { success: true, data: { job_id: "test-job" } },
+            image_job_status: { success: true, data: { state: "complete" } },
+            image_job_result: { success: true, data: { result_artifact_id: "image", files: [] } }
+        });
+        h.context.model = { model_id: id, submission_mode, capability: { supports_image_to_image: false, supports_text_to_image: true } };
+        h.run("modelCatalog = [normalizeImageModelDescriptor(model)]; populateImageModelDropdowns(modelCatalog)");
+        h.nodes.studioAspectSelect.value = "16:9";
+        for (const source of [null, { path: "unrelated.png" }]) {
+            h.context.src = source;
+            h.run("studioSource = src; studioReferences = [{ path: 'unrelated-reference.png' }]");
+            await h.run("studioGenerate()");
+            assert.deepEqual(h.calls.map(c => c.op), ["image_generate_start", "image_job_status", "image_job_result"]);
+            assert.deepEqual({ ...h.calls[0] }, { op: "image_generate_start", model: id, prompt: "test prompt", resolution: "1K", aspect_ratio: "16:9" });
+            h.calls.length = 0;
+        }
+    });
+}
+
+test("Studio edit still requires a source even when the model also accepts prompts", async () => {
+    const h = harness("catalog_google", "gemini-nano-banana-3");
+    h.run("studioSource = null");
+    await h.run("studioGenerate()");
+    assert.match(h.nodes.studioStatusMessage.textContent, /source image/i);
+    assert.equal(h.calls.length, 0);
+});
+
+test("Generate never submits a stale text-only selection or an empty viewport catalog", async () => {
+    const h = harness();
+    h.run(`
+        modelCatalog = [normalizeLegacyAvailableModel({model_id: "text-only", supports_image_to_image: false})];
+        populateImageModelDropdowns(modelCatalog);
+    `);
+    assert.equal(h.nodes.modelSelect.value, "");
+    await h.run("generateImage()");
+    assert.match(h.nodes.statusMessage.textContent, /viewport/i);
+    h.nodes.modelSelect.value = "text-only";
+    await h.run("generateImage()");
+    assert.match(h.nodes.statusMessage.textContent, /viewport/i);
+    assert.equal(h.calls.length, 0);
+    assert.equal(h.confirms, 0);
+});
+
 test("fresh missing fal stays disabled; refresh preserves selection", () => {
     const h = harness("catalog_neither", "fal-ai/nano-banana-2");
     assert.equal(h.run("shouldDisableGenerateModel(selectedImageModel(el.modelSelect))"), true);
@@ -183,9 +295,9 @@ test("text credential warnings cannot disable a mapped image fallback", () => {
     assert.equal(h.run("selectedImageModel(el.modelSelect).credential_availability"), "missing_required_secret");
 });
 for (const [catalog, selected, invalidProvider, expected] of [
-    ["catalog_fal_only", "gemini-3.1-flash-image-preview", null, ["Google AI", "fal.ai fallback configured"]],
-    ["catalog_neither", "gemini-3.1-flash-image-preview", null, ["Google AI", "fal.ai fallback not configured", "configure Gemini or fal.ai key"]],
-    ["catalog_fal_only", "gemini-3.1-flash-image-preview", "fal", ["Google AI", "fal.ai fallback configured", "fal.ai credential warning"]],
+    ["catalog_fal_only", "gemini-3.1-flash-image", null, ["Google AI", "fal.ai fallback configured"]],
+    ["catalog_neither", "gemini-3.1-flash-image", null, ["Google AI", "fal.ai fallback not configured", "configure Gemini or fal.ai key"]],
+    ["catalog_fal_only", "gemini-3.1-flash-image", "fal", ["Google AI", "fal.ai fallback configured", "fal.ai credential warning"]],
     ["catalog_neither", "fal-ai/nano-banana-2", null, ["fal.ai", "configure key"]],
     ["catalog_fal_only", "fal-ai/nano-banana-2", "fal", ["fal.ai", "credential warning"]]
 ]) {

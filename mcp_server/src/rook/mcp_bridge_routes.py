@@ -259,8 +259,9 @@ MCP_BRIDGE_ROUTES: dict[str, McpBridgeRoute] = {
     'rhino_capture_depth': McpBridgeRoute('/vision/capture-depth', forward_port=True),
     'rhino_vision_consume_approved': McpBridgeRoute('/vision/artifacts/consume-approved', forward_port=True),
     'rhino_vision_import_image': McpBridgeRoute('/vision/artifacts/import-image', forward_port=True),
-    'rhino_2d_to_3d_submit': McpBridgeRoute('/reconstruction/2d-to-3d/jobs', forward_port=True),
-    'rhino_2d_to_3d_remove_background': McpBridgeRoute('/reconstruction/2d-to-3d/background-removals', forward_port=True),
+    # Let the 180s reconstruction callback return the local job ID on an uncertain submission.
+    'rhino_2d_to_3d_submit': McpBridgeRoute('/reconstruction/2d-to-3d/jobs', forward_port=True, timeout=185.0),
+    'rhino_2d_to_3d_remove_background': McpBridgeRoute('/reconstruction/2d-to-3d/background-removals', forward_port=True, timeout=185.0),
     'rhino_2d_to_3d_assemble_view_set': McpBridgeRoute('/reconstruction/2d-to-3d/view-sets', forward_port=True),
     'rhino_2d_to_3d_import': McpBridgeRoute('/reconstruction/2d-to-3d/import', forward_port=True),
     'rookbim_status': McpBridgeRoute('/bim/status', method='GET', payload='none', forward_port=True),

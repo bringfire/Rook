@@ -672,15 +672,26 @@ async def dispatch_gh2_bake(
 
     receipt: dict[str, Any] | None = None
     summary_only: dict[str, Any] | None = None
+    recovery_hint = (
+        f"gh2_graphroots_push(action='recover_receipt', execution_id='{execution_id}', recover_live=True)"
+    )
 
-    if transport_exception is None and res.get("success"):
-        if data.get("receiptComplete") is True and isinstance(data.get("executionReceipt"), dict):
-            receipt = data["executionReceipt"]
-        elif data.get("summaryOnly") is True:
-            summary_only = data
-        else:
-            receipt = _try_read_local_pending_receipt(execution_id)
-            if receipt is None:
+    def unresolved(details: dict[str, Any]) -> dict[str, Any]:
+        return {"success": False, "data": {
+            **details, "executionId": execution_id, "retryable": False,
+            "outcome": "indeterminate", "recoveryHint": recovery_hint,
+            "next_action": "Check the original bake receipt before baking again.",
+        }}
+
+    if res.get("success") and data.get("receiptComplete") is True and isinstance(data.get("executionReceipt"), dict):
+        receipt = data["executionReceipt"]
+    elif res.get("success") and data.get("summaryOnly") is True:
+        summary_only = data
+    else:
+        # Truncated or lost reply. Only read evidence here, never repeat the bake.
+        receipt = _try_read_local_pending_receipt(execution_id)
+        if receipt is None:
+            try:
                 receipt, summary_only, fetch_err = await _fetch_live_execution_receipt(
                     execution_id,
                     port=selected_port,
@@ -688,21 +699,25 @@ async def dispatch_gh2_bake(
                     host_gen=host_gen,
                     call_rhino_fn=call_rhino_fn,
                 )
-                if fetch_err is not None:
-                    return fetch_err
-    else:
-        # 504 / 413 / dropped connection: recover from disk pending receipt or live Rhino 9
-        receipt = _try_read_local_pending_receipt(execution_id)
-        if receipt is None:
-            receipt, summary_only, fetch_err = await _fetch_live_execution_receipt(
-                execution_id,
-                port=selected_port,
-                verified_instance=selected_instance,
-                host_gen=host_gen,
-                call_rhino_fn=call_rhino_fn,
-            )
-            if fetch_err is not None and (fetch_err.get("data") or {}).get("error") == "invalid_overflow_path":
-                return fetch_err
+            except (OSError, TimeoutError):
+                return unresolved({**data, "receiptError": "receipt_lookup_failed"})
+            if fetch_err is not None:
+                failure = fetch_err.get("data")
+                if isinstance(failure, dict) and failure.get("error") == "invalid_overflow_path":
+                    return unresolved(failure)
+                if (res.get("success") or transport_exception is not None or not data
+                        or data.get("outcome") == "indeterminate" or data.get("changed") is True
+                        or data.get("error") == "ui_dispatch_in_progress"
+                        or data.get("code") == "rook_native_request_timeout"):
+                    return unresolved({**data, "receiptError": failure})
+
+    evidence = receipt if receipt is not None else summary_only
+    if evidence is not None:
+        doc_id = arguments.get("doc_identity")
+        if (str(evidence.get("executionId")).lower() != execution_id
+                or (doc_id and evidence.get("gh2DocIdentity")
+                    and str(evidence["gh2DocIdentity"]).lower() != str(doc_id).lower())):
+            return unresolved({"error": "bake_receipt_mismatch"})
 
     if receipt is not None:
         rec_res = ledger.record_execution_receipt(receipt)
@@ -763,9 +778,11 @@ async def dispatch_gh2_bake(
         out_data["recoveryHint"] = f"gh2_graphroots_push(action='recover_receipt', execution_id='{execution_id}')"
         return {"success": bool(res.get("success")), "data": out_data}
 
-    if summary_only is not None and res.get("success"):
+    if summary_only is not None:
         ex_rec, _, _ = ledger.lookup_execution(execution_id)
-        out_data = dict(data)
+        out_data = dict(summary_only)
+        out_data["summaryOnly"] = True
+        out_data["receiptComplete"] = False
         out_data["executionId"] = execution_id
         out_data["ledgerStatus"] = "already_recorded" if ex_rec is not None else "summary_only_unrecorded"
         return {"success": True, "data": out_data}

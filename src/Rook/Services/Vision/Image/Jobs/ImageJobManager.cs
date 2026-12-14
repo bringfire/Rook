@@ -13,6 +13,7 @@ using Rook.Services.Vision.Generation;
 using Rook.Services.Vision.Fal;
 using Rook.Services.Vision.Fal.Models;
 using Rook.Services.Vision.Image.Fal;
+using Rook.Services.Vision.Image.Gemini;
 
 namespace Rook.Services.Vision.Image.Jobs
 {
@@ -448,6 +449,9 @@ namespace Rook.Services.Vision.Image.Jobs
                     var latest = FindDurableRecord(record.JobId);
                     if (latest != null && IsTerminal(latest.State)) continue;
                     var effectiveRecord = latest == null ? record : ToLedgerRecord(latest);
+                    var beforeSubmission = effectiveRecord.State == ImageJobState.Queued
+                        && effectiveRecord.ProviderJobId == null
+                        && effectiveRecord.FalDispatchState is not (ImageFalDispatchState.IntentRecorded or ImageFalDispatchState.Attempted);
                     var interrupted = ImageJobLedgerRecordFactory.WithState(
                         effectiveRecord,
                         ImageJobState.Interrupted,
@@ -460,8 +464,9 @@ namespace Rook.Services.Vision.Image.Jobs
                             GenerationErrorCode.Interrupted,
                             effectiveRecord.FalDispatchState is ImageFalDispatchState.IntentRecorded or ImageFalDispatchState.Attempted
                                 ? "Image job interrupted after fal dispatch admission; submission outcome is unknown. A deliberately new request may create another billed generation."
-                                : "Image job interrupted by plugin reload.",
-                            Retryable: effectiveRecord.FalDispatchState is not (ImageFalDispatchState.IntentRecorded or ImageFalDispatchState.Attempted)),
+                                : beforeSubmission ? "Image job interrupted before submission."
+                                : "Image monitoring stopped. Check the original job before submitting again to avoid a second charge.",
+                            Retryable: beforeSubmission),
                         routing: effectiveRecord.ImageRoute == null ? null : new(effectiveRecord.ImageRoute with { Phase = ImageExecutionPhase.Interruption }, null));
                     _ledger.Append(interrupted);
                     InvalidateLedgerCache();
@@ -563,12 +568,12 @@ namespace Rook.Services.Vision.Image.Jobs
             if (artifact is null) return false;
             if (artifactDir != null)
             {
-                if (!ArtifactStore.HasAllBlobFilesInDirectory(artifact, artifactDir)) return false;
+                if (!ArtifactStore.HasRequiredBlobFilesInDirectory(artifact, artifactDir)) return false;
             }
             else
             {
                 if (_artifactStore.HasDeletingMarker(artifact.Id)) return false;
-                if (!_artifactStore.HasAllBlobFiles(artifact)) return false;
+                if (!_artifactStore.HasRequiredBlobFiles(artifact)) return false;
             }
 
             return IsImagePublicationVisible(artifact, artifactDir);
@@ -896,7 +901,8 @@ namespace Rook.Services.Vision.Image.Jobs
                                 current,
                                 ImageJobState.Error,
                                 failed.Disposition == SubmissionDisposition.Unknown
-                                    ? failed.Error with { Retryable = false, ProviderErrorCode = "fal_submission_unknown" }
+                                    ? failed.Error with { Retryable = false, ProviderErrorCode =
+                                        current.Provider == "gemini" ? "gemini_submission_unknown" : "fal_submission_unknown" }
                                     : failed.Error);
                             running.LatestRecord = current;
                             return;
@@ -1200,7 +1206,8 @@ namespace Rook.Services.Vision.Image.Jobs
                 ["image_publication"] = JsonValue.Create("provisional"),
             };
 
-            if (configuredSnapshot != null && (success.Envelope.Artifacts.Count > 1 || imageArtifact.Body is RemoteArtifactBody))
+            if (GeminiImageCapabilities.IsNanoBanana3(running.Model.ModelId) ||
+                (configuredSnapshot != null && (success.Envelope.Artifacts.Count > 1 || imageArtifact.Body is RemoteArtifactBody)))
             {
                 var orderedArtifacts = new List<ResultArtifact>(success.Envelope.Artifacts.Count) { imageArtifact };
                 var seenRoles = new HashSet<string>(StringComparer.Ordinal) { ImageMediaRoles.Image };
@@ -1219,7 +1226,8 @@ namespace Rook.Services.Vision.Image.Jobs
                     orderedArtifacts.Add(candidate);
                 }
 
-                bool multiLayer = configuredSnapshot.Binding.Result.MaxCardinality > 1;
+                bool multiLayer = running.Model.ModelId == GeminiImageCapabilities.NanoBanana3Layers ||
+                    configuredSnapshot?.Binding.Result.MaxCardinality > 1;
                 long maxPixelArea = multiLayer
                     ? ImageDimensionValidator.MaxLayerPixelArea
                     : ImageDimensionValidator.MaxSingleOutputPixelArea;
@@ -1335,21 +1343,28 @@ namespace Rook.Services.Vision.Image.Jobs
                     }
 
                     running.Context.SetPhase(ImageExecutionPhase.Publication);
-                    var fields = configuredSnapshot.Request.EffectiveRequestFields;
                     metadata["mime_type"] = primaryMime;
-                    metadata["prompt"] = fields["prompt"]?.DeepClone();
-                    metadata["resolution"] = fields["resolution"]?.DeepClone();
-                    metadata["aspect_ratio"] = fields["aspect_ratio"]?.DeepClone();
                     metadata["output_count"] = stagedFiles.Count;
                     metadata["file_roles"] = rolesArray;
-                    metadata[FalExecutionSnapshot.ExtensionKey] = FalExecutionSnapshotCodec.SerializePublic(configuredSnapshot);
-
-                    var parents = configuredSnapshot.Request.Media
-                        .Select(m => m.Input.Source.ArtifactId)
-                        .Where(id => id.HasValue)
-                        .Select(id => id!.Value)
-                        .Distinct()
-                        .ToArray();
+                    var parents = running.Start.ParentArtifactIds;
+                    if (configuredSnapshot != null)
+                    {
+                        var fields = configuredSnapshot.Request.EffectiveRequestFields;
+                        metadata["prompt"] = fields["prompt"]?.DeepClone();
+                        metadata["resolution"] = fields["resolution"]?.DeepClone();
+                        metadata["aspect_ratio"] = fields["aspect_ratio"]?.DeepClone();
+                        metadata[FalExecutionSnapshot.ExtensionKey] = FalExecutionSnapshotCodec.SerializePublic(configuredSnapshot);
+                        parents = configuredSnapshot.Request.Media
+                            .Select(m => m.Input.Source.ArtifactId)
+                            .Where(id => id.HasValue)
+                            .Select(id => id!.Value)
+                            .Distinct()
+                            .ToArray();
+                    }
+                    else
+                    {
+                        metadata["options"] = running.Model.OptionsCodec.Serialize(running.Request.Options);
+                    }
 
                     artifact = _artifactStore.CreateFromFiles(
                         kind: VisionHandler.ArtifactKindGeneratedImage,
@@ -2201,6 +2216,8 @@ namespace Rook.Services.Vision.Image.Jobs
 
         private static TimeSpan ExecutionDeadlineFor(ImageJobRecord record, ResolvedImageModel requestedModel)
         {
+            if (GeminiImageCapabilities.IsNanoBanana3(requestedModel.ModelId))
+                return ConfiguredQueueExecutionDeadline;
             if (record.ConfiguredFalExecution?.Snapshot?.Binding is { } binding)
             {
                 return string.Equals(binding.Invocation, "queue", StringComparison.Ordinal)
@@ -2285,64 +2302,6 @@ namespace Rook.Services.Vision.Image.Jobs
                     ? CancellationTokenSource.CreateLinkedTokenSource(ExecutionBudget.Token)
                     : CancellationTokenSource.CreateLinkedTokenSource(cts.Token, shutdown);
                 Context.Initialize(start.Request, model);
-            }
-        }
-
-        private sealed class JobProcessLease : IDisposable
-        {
-            private readonly FileStream _stream;
-            private readonly string _path;
-            private int _disposed;
-
-            private JobProcessLease(FileStream stream, string path)
-            {
-                _stream = stream;
-                _path = path;
-            }
-
-            public static JobProcessLease? TryAcquire(string locksDir, Guid jobId)
-            {
-                try
-                {
-                    Directory.CreateDirectory(locksDir);
-                    var path = Path.Combine(locksDir, $"{jobId:D}.lock");
-                    var stream = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-                    return new JobProcessLease(stream, path);
-                }
-                catch (IOException)
-                {
-                    return null;
-                }
-                catch (UnauthorizedAccessException)
-                {
-                    return null;
-                }
-            }
-
-            public static bool IsLeaseHeld(string locksDir, Guid jobId)
-            {
-                var path = Path.Combine(locksDir, $"{jobId:D}.lock");
-                if (!File.Exists(path)) return false;
-                try
-                {
-                    using var stream = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-                    return false;
-                }
-                catch (IOException)
-                {
-                    return true;
-                }
-                catch (UnauthorizedAccessException)
-                {
-                    return true;
-                }
-            }
-
-            public void Dispose()
-            {
-                if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-                try { _stream.Dispose(); } catch { }
-                try { if (File.Exists(_path)) File.Delete(_path); } catch { }
             }
         }
 

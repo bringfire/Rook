@@ -1,5 +1,6 @@
 using Rhino;
 using Rhino.Commands;
+using Rhino.Input.Custom;
 using Rook.UI.Chat;
 
 namespace Rook.Commands
@@ -15,7 +16,14 @@ namespace Rook.Commands
         {
             try
             {
-                var health = ChatServiceManager.Instance.RestartAsync().GetAwaiter().GetResult();
+                // Let Rhino process UI events and Escape while the service restarts.
+                using var wait = new GetCancel();
+                var restart = ChatServiceManager.Instance.RestartAsync(wait.Token);
+                var result = wait.Wait(restart, doc);
+                if (result != Result.Success)
+                    return result;
+
+                var health = restart.GetAwaiter().GetResult();
                 if (!health.ServiceAvailable)
                 {
                     RhinoApp.WriteLine("Rook chat service restart failed: " + health.ServiceMessage);

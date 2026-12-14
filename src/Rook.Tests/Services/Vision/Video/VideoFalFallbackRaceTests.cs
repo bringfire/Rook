@@ -14,6 +14,56 @@ namespace Rook.Tests.Services.Vision.Video
 {
     public class VideoFalFallbackRaceTests
     {
+        [Fact]
+        public async Task SecondManagerOpeningTheSameLedgerLeavesLiveVideoAlone()
+        {
+            using var rig = new Rig();
+            VideoJobManager Open() => new(rig.Coordinator.Registry, rig.Media,
+                new JsonlVideoJobLedger(rig.Ledger.Inner.FilePath), new VideoCostEstimator(),
+                rig.Store, rig.Clock, null, TimeSpan.Zero, 2, null, coordinator: rig.Coordinator,
+                routeQuotes: rig.Quotes, deadlineTimer: new VideoExecutionBudgetTests.Timer());
+            using var owner = Open();
+            using var observer = Open();
+            using var earlier = Open();
+            earlier.ReconcileInterruptedJobs();
+            using var afterCompletion = Open();
+            afterCompletion.ReconcileInterruptedJobs();
+            var polling = Signal<bool>();
+            var resume = Signal<bool>();
+            rig.Google.Poll = async (handle, ct) =>
+            {
+                polling.TrySetResult(true);
+                await resume.Task;
+                return new ProviderCompleteStatusOutcome(handle);
+            };
+            owner.AfterRunForTests = id => rig.Done.TrySetResult(id);
+            var submitted = await ((IVideoConfirmedJobManager)owner).SubmitConfirmedAsync(
+                VideoRouteQuoteTests.Intent(), new(null, null), default);
+            var id = submitted.JobId!.Value;
+            await Limit(polling.Task);
+            var duringPoll = await earlier.ListJobsAsync(10, default);
+            observer.ReconcileInterruptedJobs();
+            var observed = rig.Record(id).State;
+            var cancel = await observer.CancelAsync(id, default);
+            resume.TrySetResult(true);
+            await Limit(rig.Done.Task);
+            Assert.Equal(VideoJobState.Polling, observed);
+            Assert.NotNull(cancel.Error);
+            Assert.Equal(VideoJobState.Polling, Assert.Single(duringPoll.Jobs).State);
+            Assert.Equal(VideoJobState.Complete, (await earlier.GetStatusAsync(id, default)).State);
+            Assert.Equal(VideoJobState.Complete, Assert.Single((await earlier.ListJobsAsync(10, default)).Jobs).State);
+            Assert.Equal(VideoJobState.Complete, Assert.Single((await afterCompletion.ListJobsAsync(10, default)).Jobs).State);
+            // Gallery checks visibility before the video queue is opened.
+            var artifact = rig.Store.Get(rig.Record(id).ResultArtifactId!.Value)!;
+            Assert.True(observer.IsArtifactVisible(artifact));
+            Assert.True(earlier.IsArtifactVisible(artifact));
+            Assert.Equal(VideoJobState.Complete, Assert.Single((await observer.ListJobsAsync(10, default)).Jobs).State);
+            Assert.Equal(VideoJobState.Complete, (await observer.GetStatusAsync(id, default)).State);
+            Assert.Equal(VideoJobState.Complete, (await observer.FetchResultAsync(id, default)).State);
+            Assert.Equal(1, rig.Google.Submits);
+            Assert.Equal(0, rig.Google.Cancels);
+        }
+
         // Model the worker having selected its failure before the stop wins the
         // transition gate. Invoke the actual commit boundary after that stop.
         [Fact]

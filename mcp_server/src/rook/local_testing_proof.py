@@ -446,12 +446,24 @@ def verify_rook_dspy_cache(data_root: Path) -> dict[str, Any]:
 def _read_json(path: Path, missing_label: str = "mcp_config_missing") -> dict[str, Any]:
     if not path.exists():
         raise ProofFailure(missing_label, f"JSON file not found: {path}")
+    raw_text: str | None = None
+    last_exc: Exception | None = None
+    for encoding in ("utf-8-sig", "cp1252"):
+        try:
+            raw_text = path.read_text(encoding=encoding)
+            break
+        except (UnicodeDecodeError, OSError) as exc:
+            last_exc = exc
+    if raw_text is None:
+        raise ProofFailure("mcp_config_stale", f"JSON file cannot be read: {path}") from last_exc
     try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        data = json.loads(raw_text)
     except json.JSONDecodeError as exc:
         raise ProofFailure("mcp_config_stale", f"JSON file is malformed: {path}") from exc
     if not isinstance(data, dict):
         raise ProofFailure("mcp_config_stale", f"JSON file must contain an object: {path}")
+    if "mcpServers" in data and data["mcpServers"] is not None and not isinstance(data["mcpServers"], dict):
+        raise ProofFailure("mcp_config_stale", f"JSON file mcpServers must be an object: {path}")
     return data
 
 
@@ -462,7 +474,8 @@ def verify_mcp_entry(
     venv_python: Path,
     install_root: Path,
     data_root: Path,
-    chirp_home: Path,
+    chirp_home: Path | None = None,
+    expected_extra_env: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     expected_cwd = install_root / "mcp_server"
     if not _path_equal(entry.get("command"), venv_python):
@@ -486,11 +499,13 @@ def verify_mcp_entry(
     env = entry.get("env")
     if not isinstance(env, dict):
         raise ProofFailure("mcp_config_stale", f"Rook MCP env missing in {config_path}")
-    for key, expected in {
+    required_paths: dict[str, Path] = {
         "ROOK_INSTALL_ROOT": install_root,
         "ROOK_DATA_DIR": data_root,
-        "CHIRP_HOME": chirp_home,
-    }.items():
+    }
+    if chirp_home is not None and chirp_home.exists():
+        required_paths["CHIRP_HOME"] = chirp_home
+    for key, expected in required_paths.items():
         if not _path_equal(env.get(key), expected):
             raise ProofFailure(
                 "mcp_config_stale",
@@ -527,7 +542,19 @@ def verify_mcp_entry(
             f"Rook MCP env DSPY_CACHEDIR mismatch in {config_path}",
             {"actual": env.get("DSPY_CACHEDIR")},
         )
-    return {"config_path": str(config_path), "cwd": str(expected_cwd)}
+    for key, expected in (expected_extra_env or {}).items():
+        if env.get(key) != expected:
+            raise ProofFailure(
+                "mcp_config_stale",
+                f"Rook MCP env {key} mismatch in {config_path}",
+                {"actual": env.get(key), "expected": expected},
+            )
+    result = {"config_path": str(config_path), "cwd": str(expected_cwd)}
+    if "ROOK_MCP_TARGET_MODE" in env:
+        result["target_mode"] = str(env["ROOK_MCP_TARGET_MODE"])
+    if "ROOK_MCP_TOOL_PROFILE" in env:
+        result["tool_profile"] = str(env["ROOK_MCP_TOOL_PROFILE"])
+    return result
 
 
 def verify_json_mcp_config(
@@ -536,7 +563,8 @@ def verify_json_mcp_config(
     venv_python: Path,
     install_root: Path,
     data_root: Path,
-    chirp_home: Path,
+    chirp_home: Path | None = None,
+    expected_extra_env: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     data = _read_json(config_path)
     entry = (data.get("mcpServers") or {}).get("rook")
@@ -549,6 +577,7 @@ def verify_json_mcp_config(
         install_root=install_root,
         data_root=data_root,
         chirp_home=chirp_home,
+        expected_extra_env=expected_extra_env,
     )
 
 
@@ -622,7 +651,7 @@ def verify_codex_mcp_config(
     venv_python: Path,
     install_root: Path,
     data_root: Path,
-    chirp_home: Path,
+    chirp_home: Path | None = None,
 ) -> dict[str, Any]:
     if not config_path.exists():
         raise ProofFailure("mcp_config_missing", f"Codex MCP config not found: {config_path}")
@@ -754,11 +783,144 @@ def _read_rhino9_manifest_version(manifest_txt: Path, *, container_root: Path) -
         ) from exc
 
 
+_CURATED_ANTIGRAVITY_SKILLS = (
+    "capture-convention",
+    "chirp",
+    "chirp-cascade",
+    "clean-layers",
+    "design-grasshopper",
+    "execute-grasshopper",
+    "grasshopper2",
+    "plan-grasshopper",
+    "project-setup",
+    "twisted-column",
+)
+
+
+def _read_json_mcp_config_relaxed(path: Path, *, allow_empty: bool = False) -> tuple[dict[str, Any] | None, str]:
+    if not path.exists():
+        return None, "missing"
+    try:
+        raw = path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        try:
+            raw = path.read_text(encoding="cp1252")
+        except (UnicodeDecodeError, OSError):
+            return None, "unreadable"
+    except OSError:
+        return None, "unreadable"
+    if allow_empty and not raw.strip():
+        return {}, "ok"
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        return None, "unreadable"
+    if not isinstance(parsed, dict):
+        return None, "unreadable"
+    if "mcpServers" in parsed and not isinstance(parsed["mcpServers"], dict):
+        return None, "unreadable"
+    return parsed, "ok"
+
+
+def _verify_antigravity_plugin(
+    *,
+    gemini_config: Path,
+    venv_python: Path,
+    install_root: Path,
+    data_root: Path,
+    chirp_home: Path | None = None,
+) -> dict[str, Any]:
+    plugin_dir = gemini_config / "plugins" / "rook"
+    marker_path = plugin_dir / ".rook-managed.json"
+    if not marker_path.is_file():
+        return {"plugin_dir": str(plugin_dir), "managed": False}
+
+    manifest_path = plugin_dir / "plugin.json"
+    manifest = _read_json(manifest_path)
+    if manifest.get("name") != "rook" or not isinstance(manifest.get("version"), str) or not manifest["version"].strip():
+        raise ProofFailure(
+            "mcp_config_stale",
+            f"Antigravity plugin manifest is invalid in {manifest_path}",
+            {"manifest": manifest},
+        )
+
+    skills_dir = plugin_dir / "skills"
+    missing_skills = [
+        name for name in _CURATED_ANTIGRAVITY_SKILLS if not (skills_dir / name / "SKILL.md").is_file()
+    ]
+    if missing_skills:
+        raise ProofFailure(
+            "mcp_config_missing",
+            f"Antigravity plugin missing curated skills in {skills_dir}",
+            {"missing_skills": missing_skills},
+        )
+
+    global_mcp_path = gemini_config / "mcp_config.json"
+    plugin_mcp_path = plugin_dir / "mcp_config.json"
+    global_data, global_status = _read_json_mcp_config_relaxed(global_mcp_path, allow_empty=True)
+    has_global_rook = False
+    if global_status == "ok" and isinstance(global_data, dict):
+        servers = global_data.get("mcpServers")
+        if isinstance(servers, dict) and "rook" in servers:
+            has_global_rook = True
+
+    if global_status == "unreadable":
+        if plugin_mcp_path.exists():
+            raise ProofFailure(
+                "mcp_config_stale",
+                f"Antigravity plugin {plugin_mcp_path} must not exist while global {global_mcp_path} is unreadable",
+            )
+        return {
+            "plugin_dir": str(plugin_dir),
+            "managed": True,
+            "version": manifest["version"],
+            "skill_count": len(_CURATED_ANTIGRAVITY_SKILLS),
+            "global_rook_preserved": True,
+            "global_unreadable": True,
+        }
+
+    if has_global_rook:
+        if plugin_mcp_path.exists():
+            raise ProofFailure(
+                "mcp_config_stale",
+                f"Antigravity plugin {plugin_mcp_path} must not coexist with global rook entry in {global_mcp_path}",
+            )
+        return {
+            "plugin_dir": str(plugin_dir),
+            "managed": True,
+            "version": manifest["version"],
+            "skill_count": len(_CURATED_ANTIGRAVITY_SKILLS),
+            "global_rook_preserved": True,
+        }
+
+    verified_mcp = verify_json_mcp_config(
+        config_path=plugin_mcp_path,
+        venv_python=venv_python,
+        install_root=install_root,
+        data_root=data_root,
+        chirp_home=chirp_home,
+        expected_extra_env={
+            "ROOK_MCP_TOOL_PROFILE": "lean",
+            "ROOK_MCP_TARGET_MODE": "shared_client",
+        },
+    )
+    return {
+        "plugin_dir": str(plugin_dir),
+        "managed": True,
+        "version": manifest["version"],
+        "skill_count": len(_CURATED_ANTIGRAVITY_SKILLS),
+        "mcp_config": str(plugin_mcp_path),
+        "target_mode": verified_mcp.get("target_mode", "shared_client"),
+        "tool_profile": verified_mcp.get("tool_profile", "lean"),
+    }
+
+
 def verify_effective_configs(
     *,
     paths: Any,
     venv_python: Path,
-    chirp_home: Path,
+    chirp_home: Path | None = None,
+    require_chat_manifests: bool = True,
 ) -> dict[str, Any]:
     appdata_value = os.environ.get("APPDATA")
     if not appdata_value:
@@ -768,27 +930,44 @@ def verify_effective_configs(
     checked: dict[str, Any] = {}
     warnings: list[dict[str, str]] = []
 
-    for config_path in (
-        home / ".claude.json",
-        appdata / "Claude" / "claude_desktop_config.json",
-    ):
-        if config_path.exists():
-            try:
-                checked[str(config_path)] = verify_json_mcp_config(
-                    config_path=config_path,
-                    venv_python=venv_python,
-                    install_root=paths.install_root,
-                    data_root=paths.data_root,
-                    chirp_home=chirp_home,
-                )
-            except ProofFailure as exc:
-                warnings.append(
-                    {
-                        "path": str(config_path),
-                        "failure_label": exc.failure_label,
-                        "error": str(exc),
-                    }
-                )
+    claude_user = home / ".claude.json"
+    if claude_user.exists():
+        try:
+            checked[str(claude_user)] = verify_json_mcp_config(
+                config_path=claude_user,
+                venv_python=venv_python,
+                install_root=paths.install_root,
+                data_root=paths.data_root,
+                chirp_home=chirp_home,
+            )
+        except ProofFailure as exc:
+            warnings.append(
+                {
+                    "path": str(claude_user),
+                    "failure_label": exc.failure_label,
+                    "error": str(exc),
+                }
+            )
+
+    claude_desktop = appdata / "Claude" / "claude_desktop_config.json"
+    if claude_desktop.exists():
+        try:
+            checked[str(claude_desktop)] = verify_json_mcp_config(
+                config_path=claude_desktop,
+                venv_python=venv_python,
+                install_root=paths.install_root,
+                data_root=paths.data_root,
+                chirp_home=chirp_home,
+                expected_extra_env={"ROOK_MCP_TARGET_MODE": "shared_client"},
+            )
+        except ProofFailure as exc:
+            warnings.append(
+                {
+                    "path": str(claude_desktop),
+                    "failure_label": exc.failure_label,
+                    "error": str(exc),
+                }
+            )
 
     codex_config = home / ".codex" / "config.toml"
     if codex_config.exists():
@@ -808,6 +987,29 @@ def verify_effective_configs(
                     "error": str(exc),
                 }
             )
+
+    antigravity_plugin: dict[str, Any] | None = None
+    gemini_config = home / ".gemini" / "config"
+    ag_plugin_dir = gemini_config / "plugins" / "rook"
+    if ag_plugin_dir.exists():
+        if not (ag_plugin_dir / ".rook-managed.json").is_file():
+            warnings.append(
+                {
+                    "path": str(ag_plugin_dir),
+                    "failure_label": "antigravity_unmanaged",
+                    "error": f"Preserved unmanaged Antigravity plugin at {ag_plugin_dir}",
+                }
+            )
+        else:
+            ag_details = _verify_antigravity_plugin(
+                gemini_config=gemini_config,
+                venv_python=venv_python,
+                install_root=paths.install_root,
+                data_root=paths.data_root,
+                chirp_home=chirp_home,
+            )
+            antigravity_plugin = ag_details
+            checked[str(ag_plugin_dir)] = ag_details
 
     if not checked:
         raise ProofFailure(
@@ -897,18 +1099,21 @@ def verify_effective_configs(
         if primary_chat_manifest is None:
             primary_chat_manifest = r9_root_manifest
 
-    if primary_chat_manifest is None:
+    if require_chat_manifests and primary_chat_manifest is None:
         raise ProofFailure(
             "chat_manifest_missing",
             "no installed Rhino host chat service manifests were found to verify",
         )
 
-    return {
+    effective: dict[str, Any] = {
         "mcp_configs": checked,
         "mcp_config_warnings": warnings,
         "chat_manifest": primary_chat_manifest,
         "chat_manifests": chat_manifests,
     }
+    if antigravity_plugin is not None:
+        effective["antigravity_plugin"] = antigravity_plugin
+    return effective
 
 
 def verify_command_knowledge_runtime() -> dict[str, Any]:
@@ -1157,6 +1362,16 @@ def build_release_smoke_python_evidence(installed_details: dict[str, Any]) -> di
     install_state = _read_optional_json(install_state_path)
     chat_manifest = installed_details.get("chat_manifest") or {}
 
+    config_identity: dict[str, Any] = {
+        "chat_service_python_path": str(chat_manifest.get("python_path", "")),
+        "chirp_home": str(chat_manifest.get("chirp_home", "")),
+        "release_pythonpath_entries": bool(
+            chat_manifest.get("release_pythonpath_entries", True)
+        ),
+    }
+    if installed_details.get("antigravity_plugin"):
+        config_identity["antigravity_plugin"] = installed_details["antigravity_plugin"]
+
     return {
         "python_runtime_manifest": str(runtime_manifest_path),
         "install_state": str(install_state_path),
@@ -1178,13 +1393,7 @@ def build_release_smoke_python_evidence(installed_details: dict[str, Any]) -> di
         "rook_dspy_cache": installed_details.get("rook_dspy_cache") or {},
         "chirp_dspy_cache": installed_details.get("chirp_dspy_cache") or {},
         "license_provenance": {"manifest_path": str(runtime_manifest_path)},
-        "config_identity": {
-            "chat_service_python_path": str(chat_manifest.get("python_path", "")),
-            "chirp_home": str(chat_manifest.get("chirp_home", "")),
-            "release_pythonpath_entries": bool(
-                chat_manifest.get("release_pythonpath_entries", True)
-            ),
-        },
+        "config_identity": config_identity,
         "no_index_install": True,
         "chirp_git_sha": str(runtime_manifest.get("chirp_git_sha", "")),
         "chirp_source_archive_sha256": str(

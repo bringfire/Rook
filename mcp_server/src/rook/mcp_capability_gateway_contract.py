@@ -97,7 +97,9 @@ def build_mcp_capability_gateway_tools() -> tuple[Tool, ...]:
             description=(
                 "Invoke any dispatchable Rook tool by name with its arguments, through the normal "
                 "policy path (the readonly profile wall still applies to the target). Use "
-                "rook_tools_read first to get the target's input schema. "
+                "rook_tools_read first to get the target's input schema. Nest all target arguments "
+                "(including 'session') inside 'arguments', e.g. "
+                '{"name": "rhino_layers", "arguments": {"session": "rhino-123"}}. '
                 "For hidden GH tools discovered by name, this invokes targets such as "
                 "gh_update_script, gh_set_script_pins, gh_status, gh_create_csharp_script, "
                 "and gh_snapshot through the normal policy path."
@@ -115,6 +117,7 @@ def build_mcp_capability_gateway_tools() -> tuple[Tool, ...]:
                     },
                 },
                 "required": ["name"],
+                "additionalProperties": False,
             },
         ),
     )

@@ -684,11 +684,18 @@ async def project_relationship_facts_for_tool(
         return _invalid_list_result("object_ids")
 
     if analytics is None:
+        from ..bridge import get_rhino_request_context, rhino_request_context
         from .scene_graph import get_scene_graph
 
-        analytics = get_scene_graph()
+        if port is not None and (get_rhino_request_context() or {}).get("port") != port:
+            with rhino_request_context(port=port):
+                analytics = get_scene_graph()
+        else:
+            analytics = get_scene_graph()
 
-    await analytics.sync(port=port)
+    refresh = await analytics.sync(port=port)
+    if refresh.get("synced") is False:
+        return {"success": False, "error": refresh["error"]}
     candidate_object_ids = _scene_candidate_object_ids(analytics)
     records, hydration_diagnostics = await hydrate_runtime_object_records(candidate_object_ids, port=port)
 

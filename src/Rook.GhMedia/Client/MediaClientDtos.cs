@@ -54,7 +54,9 @@ namespace Rook.GhMedia.Client
         ArtifactRefDto? InputImage = null,
         IReadOnlyList<ArtifactRefDto>? ReferenceImages = null,
         ArtifactRefDto? MaskImage = null,
-        string? Operation = null);
+        string? Operation = null,
+        bool Transparent = false,
+        int? NumLayers = null);
 
     public sealed record ImageJobStartRequestDto(
         string Model,
@@ -67,7 +69,9 @@ namespace Rook.GhMedia.Client
         ArtifactRefDto? MaskImage = null,
         string? Operation = null,
         string? QuoteFingerprint = null,
-        decimal? MaxEstimatedCostUsd = null);
+        decimal? MaxEstimatedCostUsd = null,
+        bool Transparent = false,
+        int? NumLayers = null);
 
     public sealed record VideoEstimateRequestDto(
         string Model,
@@ -81,7 +85,10 @@ namespace Rook.GhMedia.Client
         IReadOnlyList<ArtifactRefDto>? ReferenceFrames = null,
         int? Seed = null,
         string? Operation = null,
-        string? SourceFraming = null);
+        string? SourceFraming = null)
+    {
+        public string? PersonGeneration { get; init; }
+    }
 
     public sealed record VideoJobStartRequestDto(
         string Model,
@@ -98,7 +105,10 @@ namespace Rook.GhMedia.Client
         string? QuoteFingerprint = null,
         string? EstimateFingerprint = null,
         decimal? MaxEstimatedCostUsd = null,
-        string? SourceFraming = null);
+        string? SourceFraming = null)
+    {
+        public string? PersonGeneration { get; init; }
+    }
 
     public sealed record MediaEstimateDto(
         bool Supported,
@@ -106,7 +116,31 @@ namespace Rook.GhMedia.Client
         decimal? MaximumEstimatedCostUsd,
         string? QuoteFingerprint,
         string? EstimateFingerprint,
-        string? Model);
+        string? Model)
+    {
+        public string? ClipUploadNote { get; init; }
+        public string? PrimaryProvider { get; init; }
+        public string? RouteNote { get; init; }
+
+        internal decimal? EstimatedMaximum => MaximumEstimatedCostUsd ?? DollarsUsd;
+        internal static string ProviderLabel(string provider) => provider switch
+        {
+            "gemini" or "veo" => "Google AI Studio",
+            "fal" => "fal.ai",
+            _ => provider
+        };
+
+        internal string? QuotedProvider => PrimaryProvider is { Length: > 0 } provider ? ProviderLabel(provider) : null;
+
+        internal void EnsureWithinPlan(decimal? plannedMaximumUsd)
+        {
+            if (!Supported)
+                throw new RookMediaClientException($"Model '{Model}' is unavailable. Choose an available model before running.");
+            if (plannedMaximumUsd.HasValue &&
+                (EstimatedMaximum is not decimal current || current > plannedMaximumUsd.Value))
+                throw new RookMediaClientException("The new estimate exceeds the planned price or is unavailable. Review the estimate and run again.");
+        }
+    }
 
     public sealed record JobSubmitDto(
         Guid JobId,

@@ -3332,3 +3332,225 @@ def test_verify_effective_configs_rejects_invalid_r9_manifest_and_missing_r9_chi
         )
     assert exc_net8.value.failure_label == "chat_manifest_missing"
 
+
+def test_verify_effective_configs_antigravity_only_and_shared_client_desktop(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    import json as _json
+    from types import SimpleNamespace
+
+    home = tmp_path / "home"
+    appdata = tmp_path / "AppData" / "Roaming"
+    rook_root = tmp_path / "AppData" / "Local" / "Rook"
+    install_root = rook_root / "app"
+    data_root = rook_root / "data"
+    chirp_home = install_root / "chirp"
+    venv_python = rook_root / "venv" / "Scripts" / "python.exe"
+
+    home.mkdir(parents=True)
+    appdata.mkdir(parents=True)
+    install_root.mkdir(parents=True)
+    data_root.mkdir(parents=True)
+    chirp_home.mkdir(parents=True)
+    venv_python.parent.mkdir(parents=True)
+    venv_python.write_bytes(b"MZ")
+
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setenv("APPDATA", str(appdata))
+
+    ag_plugin = home / ".gemini" / "config" / "plugins" / "rook"
+    ag_plugin.mkdir(parents=True)
+    (ag_plugin / ".rook-managed.json").write_text('{"schema_version": 1}', encoding="utf-8")
+    (ag_plugin / "plugin.json").write_text('{"name":"rook","version":"2.0.0"}', encoding="utf-8")
+    for name in proof._CURATED_ANTIGRAVITY_SKILLS:
+        sdir = ag_plugin / "skills" / name
+        sdir.mkdir(parents=True)
+        (sdir / "SKILL.md").write_text(f"# {name}\n", encoding="utf-8")
+    (ag_plugin / "mcp_config.json").write_text(
+        _json.dumps(
+            {
+                "mcpServers": {
+                    "rook": {
+                        "command": str(venv_python),
+                        "args": ["-m", "rook"],
+                        "cwd": str(install_root / "mcp_server"),
+                        "env": {
+                            "ROOK_INSTALL_ROOT": str(install_root),
+                            "ROOK_DATA_DIR": str(data_root),
+                            "CHIRP_HOME": str(chirp_home),
+                            "ROOK_MODE": "release",
+                            "PYTHONPATH": "",
+                            "PYTHONHOME": "",
+                            "ROOK_DSPY_RESTRICT_PICKLE": "1",
+                            "DSPY_CACHEDIR": str(data_root / "dspy-cache"),
+                            "ROOK_MCP_TOOL_PROFILE": "lean",
+                            "ROOK_MCP_TARGET_MODE": "shared_client",
+                        },
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(proof.ProofFailure) as exc_chat:
+        proof.verify_effective_configs(
+            paths=SimpleNamespace(install_root=install_root, data_root=data_root),
+            venv_python=venv_python,
+            chirp_home=chirp_home,
+            require_chat_manifests=True,
+        )
+    assert exc_chat.value.failure_label == "chat_manifest_missing"
+
+    result = proof.verify_effective_configs(
+        paths=SimpleNamespace(install_root=install_root, data_root=data_root),
+        venv_python=venv_python,
+        chirp_home=chirp_home,
+        require_chat_manifests=False,
+    )
+    assert result["antigravity_plugin"]["target_mode"] == "shared_client"
+    assert result["antigravity_plugin"]["skill_count"] == 10
+    assert str(ag_plugin) in result["mcp_configs"]
+
+    # Claude Desktop missing ROOK_MCP_TARGET_MODE=shared_client emits a warning instead of passing.
+    (appdata / "Claude").mkdir(parents=True)
+    desktop_cfg = appdata / "Claude" / "claude_desktop_config.json"
+    desktop_cfg.write_text(
+        _json.dumps(
+            {
+                "mcpServers": {
+                    "rook": {
+                        "type": "stdio",
+                        "command": str(venv_python),
+                        "args": ["-m", "rook"],
+                        "cwd": str(install_root / "mcp_server"),
+                        "env": {
+                            "ROOK_INSTALL_ROOT": str(install_root),
+                            "ROOK_DATA_DIR": str(data_root),
+                            "CHIRP_HOME": str(chirp_home),
+                            "ROOK_MODE": "release",
+                            "PYTHONPATH": "",
+                            "PYTHONHOME": "",
+                            "ROOK_DSPY_RESTRICT_PICKLE": "1",
+                            "DSPY_CACHEDIR": str(data_root / "dspy-cache"),
+                        },
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    res_desktop = proof.verify_effective_configs(
+        paths=SimpleNamespace(install_root=install_root, data_root=data_root),
+        venv_python=venv_python,
+        chirp_home=chirp_home,
+        require_chat_manifests=False,
+    )
+    assert str(desktop_cfg) not in res_desktop["mcp_configs"]
+    assert any(w["path"] == str(desktop_cfg) for w in res_desktop["mcp_config_warnings"])
+
+    # P2 #3: Broken managed Antigravity plugin fails release smoke instead of becoming a warning.
+    (ag_plugin / "skills" / "design-grasshopper" / "SKILL.md").unlink()
+    with pytest.raises(proof.ProofFailure) as exc_broken_ag:
+        proof.verify_effective_configs(
+            paths=SimpleNamespace(install_root=install_root, data_root=data_root),
+            venv_python=venv_python,
+            chirp_home=chirp_home,
+            require_chat_manifests=False,
+        )
+    assert exc_broken_ag.value.failure_label == "mcp_config_missing"
+
+    # Restore skill + test unreadable global config suppression (plugin mcp_config.json omitted).
+    (ag_plugin / "skills" / "design-grasshopper" / "SKILL.md").write_text("# ok\n", encoding="utf-8")
+    (ag_plugin / "mcp_config.json").unlink()
+    (home / ".gemini" / "config" / "mcp_config.json").write_bytes(b"{not-valid-json")
+    res_unreadable = proof.verify_effective_configs(
+        paths=SimpleNamespace(install_root=install_root, data_root=data_root),
+        venv_python=venv_python,
+        chirp_home=chirp_home,
+        require_chat_manifests=False,
+    )
+    assert res_unreadable["antigravity_plugin"]["global_unreadable"] is True
+
+    # Round 2 P2 #8: Partial MCP+Antigravity install without Chirp omits CHIRP_HOME cleanly.
+    import shutil
+
+    shutil.rmtree(chirp_home)
+    (home / ".gemini" / "config" / "mcp_config.json").unlink()
+    no_chirp_mcp = _json.loads((ag_plugin / "mcp_config.json").read_text(encoding="utf-8")) if (ag_plugin / "mcp_config.json").exists() else {
+        "mcpServers": {
+            "rook": {
+                "command": str(venv_python),
+                "args": ["-m", "rook"],
+                "cwd": str(install_root / "mcp_server"),
+                "env": {
+                    "ROOK_INSTALL_ROOT": str(install_root),
+                    "ROOK_DATA_DIR": str(data_root),
+                    "ROOK_MODE": "release",
+                    "PYTHONPATH": "",
+                    "PYTHONHOME": "",
+                    "ROOK_DSPY_RESTRICT_PICKLE": "1",
+                    "DSPY_CACHEDIR": str(data_root / "dspy-cache"),
+                    "ROOK_MCP_TOOL_PROFILE": "lean",
+                    "ROOK_MCP_TARGET_MODE": "shared_client",
+                },
+            }
+        }
+    }
+    no_chirp_mcp["mcpServers"]["rook"]["env"].pop("CHIRP_HOME", None)
+    (ag_plugin / "mcp_config.json").write_text(_json.dumps(no_chirp_mcp), encoding="utf-8")
+    res_no_chirp = proof.verify_effective_configs(
+        paths=SimpleNamespace(install_root=install_root, data_root=data_root),
+        venv_python=venv_python,
+        chirp_home=chirp_home,
+        require_chat_manifests=False,
+    )
+    assert res_no_chirp["antigravity_plugin"]["target_mode"] == "shared_client"
+
+    # Round 3 P2 #5: cp1252-encoded or list-shaped mcpServers in Claude config raises ProofFailure cleanly,
+    # never unhandled UnicodeDecodeError/AttributeError.
+    claude_cfg = home / ".claude.json"
+    claude_cfg.write_bytes('{"mcpServers": {"rook": {"command": "caf\xe9"}}}'.encode("cp1252"))
+    with pytest.raises(proof.ProofFailure) as exc_cp1252:
+        proof.verify_json_mcp_config(
+            config_path=claude_cfg,
+            venv_python=venv_python,
+            install_root=install_root,
+            data_root=data_root,
+        )
+    assert exc_cp1252.value.failure_label == "mcp_config_stale"
+
+    claude_cfg.write_text('{"mcpServers": ["unexpected-list"]}', encoding="utf-8")
+    with pytest.raises(proof.ProofFailure) as exc_list:
+        proof.verify_json_mcp_config(
+            config_path=claude_cfg,
+            venv_python=venv_python,
+            install_root=install_root,
+            data_root=data_root,
+        )
+    assert exc_list.value.failure_label == "mcp_config_stale"
+
+    # Even when Claude Desktop config is cp1252 + malformed list, healthy Antigravity proof still completes cleanly.
+    claude_cfg.unlink()
+    desktop_cfg = appdata / "Claude" / "claude_desktop_config.json"
+    desktop_cfg.parent.mkdir(parents=True, exist_ok=True)
+    desktop_cfg.write_bytes(b'{"mcpServers": ["bad"]}')
+    res_with_bad_desktop = proof.verify_effective_configs(
+        paths=SimpleNamespace(install_root=install_root, data_root=data_root),
+        venv_python=venv_python,
+        chirp_home=None,
+        require_chat_manifests=False,
+    )
+    assert res_with_bad_desktop["antigravity_plugin"]["target_mode"] == "shared_client"
+    assert res_with_bad_desktop["mcp_config_warnings"]
+
+    # 0-byte ~/.gemini/config/mcp_config.json is valid empty state alongside active plugin mcp_config.json.
+    (home / ".gemini" / "config" / "mcp_config.json").write_bytes(b"")
+    res_zero_global = proof.verify_effective_configs(
+        paths=SimpleNamespace(install_root=install_root, data_root=data_root),
+        venv_python=venv_python,
+        chirp_home=None,
+        require_chat_manifests=False,
+    )
+    assert res_zero_global["antigravity_plugin"]["target_mode"] == "shared_client"
+    assert not res_zero_global["antigravity_plugin"].get("global_unreadable")

@@ -301,17 +301,24 @@ namespace Rook.Artifacts
         internal static bool HasDeletingMarkerInDirectory(string artifactDir) =>
             File.Exists(Path.Combine(artifactDir, DeletingMarkerFileName));
 
-        internal static bool HasAllBlobFilesInDirectory(Artifact artifact, string artifactDir)
+        internal static bool HasRequiredBlobFilesInDirectory(Artifact artifact, string artifactDir)
         {
             if (artifact.Files.Count == 0 || HasDeletingMarkerInDirectory(artifactDir))
                 return false;
+            // A generated video's poster is only a preview. The MP4 and any other
+            // declared outputs must still be available before exposing the job.
             foreach (var f in artifact.Files)
             {
+                if (IsOptionalVideoPoster(artifact, f)) continue;
                 if (TryResolveBlobPath(artifactDir, f) is null)
                     return false;
             }
             return true;
         }
+
+        internal static bool IsOptionalVideoPoster(Artifact artifact, ArtifactFile file) =>
+            file.Role == "poster" && artifact.Kind == "generated_video"
+            && artifact.Files.Any(f => f.Role == "video");
 
         internal Artifact? TryReadArtifactInDirectory(string artifactDir)
         {
@@ -325,10 +332,10 @@ namespace Rook.Artifacts
             return dirs.Count == 1 && HasDeletingMarkerInDirectory(dirs[0]);
         }
 
-        internal bool HasAllBlobFiles(Artifact artifact)
+        internal bool HasRequiredBlobFiles(Artifact artifact)
         {
             var dirs = FindFinalizedDirs(artifact.Id);
-            return dirs.Count == 1 && HasAllBlobFilesInDirectory(artifact, dirs[0]);
+            return dirs.Count == 1 && HasRequiredBlobFilesInDirectory(artifact, dirs[0]);
         }
 
         private static bool TryParseJobOwnedTempDir(string dirName, out Guid ownerJobId)

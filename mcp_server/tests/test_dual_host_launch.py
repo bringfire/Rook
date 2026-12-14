@@ -14,6 +14,15 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 
+@pytest.fixture(autouse=True)
+def _reset_targeting_state():
+    from rook import targeting
+
+    targeting.reset_targeting_state_for_tests()
+    yield
+    targeting.reset_targeting_state_for_tests()
+
+
 def _parse_tool_text(text: str) -> dict:
     raw = text[len("Error: "):] if text.startswith("Error: ") else text
     return json.loads(raw)
@@ -214,3 +223,39 @@ async def test_panel_lock_rejects_mismatched_explicit_rhino_version(monkeypatch)
     payload = _parse_tool_text(res[0].text)
     assert payload["code"] == "workbench_requires_external_scope"
     mock_launch.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_rhino_launch_auto_skips_unreachable_first_candidate_without_rebind(monkeypatch):
+    from rook import server, targeting
+
+    targeting.reset_targeting_state_for_tests()
+    monkeypatch.setenv("ROOK_MCP_TARGET_MODE", "shared_client")
+    monkeypatch.setattr(targeting, "discover_instances", lambda: [
+        {"host": "127.0.0.1", "port": 9950, "processId": 8100, "pluginType": "native", "hostGenerationId": "11111111-1111-1111-1111-111111111118"},
+        {"host": "127.0.0.1", "port": 9951, "processId": 9100, "pluginType": "native", "hostGenerationId": "11111111-1111-1111-1111-111111111119"},
+    ])
+
+    async def fake_call_rhino(endpoint, *args, port=None, **kwargs):
+        assert endpoint == "/capabilities"
+        if port is None or port == 9950:
+            return {"success": False, "error": "connection refused"}
+        return {
+            "schemaVersion": 1,
+            "processId": 9100,
+            "hostGenerationId": "11111111-1111-1111-1111-111111111119",
+            "rhinoMajorVersion": 9,
+            "domains": [],
+        }
+
+    monkeypatch.setattr(server, "call_rhino", fake_call_rhino)
+    with patch.object(server.workbench, "launch_owned_workbench", new_callable=AsyncMock) as mock_launch:
+        result = await server.call_tool("rhino_launch", {})
+
+    payload = _parse_tool_text(result[0].text)
+    assert payload["status"] == "already_running"
+    assert payload["processId"] == 9100
+    assert payload["rhinoMajorVersion"] == 9
+    mock_launch.assert_not_awaited()
+    assert targeting.get_active_target() is None
+    assert targeting.should_auto_bind_launched_instance() is False

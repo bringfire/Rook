@@ -94,6 +94,35 @@ def test_register_mcp_never_clobbers_unreadable_config(tmp_path, monkeypatch, ca
     assert "leaving it untouched" in capsys.readouterr().out
 
 
+def test_desktop_registration_preserves_unreadable_config_and_existing_backup(tmp_path, monkeypatch):
+    module = _load_post_install()
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    config = tmp_path / "Claude" / "claude_desktop_config.json"
+    config.parent.mkdir()
+    backup = config.with_suffix(".json.bak")
+    backup.write_bytes(b'{"mcpServers":{"other":{}}}')
+    broken = b'{"mcpServers": {"other":'
+    config.write_bytes(broken)
+
+    assert module.configure_claude_desktop(tmp_path, tmp_path / "data", "C:/python.exe", tmp_path / "mcp")
+    assert config.read_bytes() == broken
+    assert backup.read_bytes() == b'{"mcpServers":{"other":{}}}'
+
+
+def test_codex_upgrade_preserves_indented_peer_registration(tmp_path, monkeypatch):
+    module = _load_post_install()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    config = tmp_path / ".codex" / "config.toml"
+    config.parent.mkdir()
+    peer = '  [mcp_servers.other] # workplace server\n  command = "other"\n'
+    config.write_text('[mcp_servers.rook]\ncommand = "old"\n' + peer, encoding="utf-8")
+
+    assert module.configure_codex(tmp_path, tmp_path / "data", "C:/python.exe", tmp_path / "mcp")
+    updated = config.read_text(encoding="utf-8")
+    assert peer in updated
+    assert 'command = "old"' not in updated
+
+
 def _call_args(source: str, open_paren_idx: int) -> str:
     """Return the balanced-paren argument text starting at '('."""
     depth = 0

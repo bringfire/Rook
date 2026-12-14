@@ -20,30 +20,96 @@ Sync strategy:
 from __future__ import annotations
 
 import logging
-from typing import Any
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import TYPE_CHECKING, Any
 
 import networkx as nx
 
-from ..bridge import call_rhino
+from ..bridge import call_rhino, get_rhino_request_context
+
+if TYPE_CHECKING:
+    from .containment_refinement import ContainmentRefiner
+    from .exact_projection import ExactAdjacencyProjector
 
 logger = logging.getLogger(__name__)
 
-# Module-level singleton
+# Per-Rhino scope map plus fallback default singleton and per-request document pin.
 _instance: SceneGraphAnalytics | None = None
+_instances_by_scope: dict[str, SceneGraphAnalytics] = {}
+_request_graph: ContextVar[SceneGraphAnalytics | None] = ContextVar("scene_graph", default=None)
 
 
-def get_scene_graph() -> SceneGraphAnalytics:
-    """Get or create the singleton SceneGraphAnalytics instance."""
+def _resolve_scene_graph_scope(port: int | None = None, process_id: int | None = None) -> str:
+    ctx = get_rhino_request_context() or {}
+    ctx_port = ctx.get("port")
+    ctx_pid = ctx.get("process_id")
+    eff_pid = process_id if process_id is not None else ctx_pid
+    eff_port = port if port is not None else ctx_port
+    if eff_pid is not None:
+        return f"pid:{eff_pid}"
+    if eff_port is not None:
+        return f"port:{eff_port}"
+    return "default"
+
+
+def reset_scene_graphs_for_tests() -> None:
+    """Clear cached SceneGraphAnalytics mirrors across sessions (for tests)."""
     global _instance
-    if _instance is None:
-        _instance = SceneGraphAnalytics()
-    return _instance
+    _instance = None
+    _instances_by_scope.clear()
+    _request_graph.set(None)
+
+
+@contextmanager
+def scene_document_scope(host_generation: str, document_serial: int):
+    global _instance
+    scope = _resolve_scene_graph_scope()
+    source = (host_generation, document_serial)
+    sg = _instance if scope == "default" else _instances_by_scope.get(scope)
+    if sg is None or sg.source != source:
+        sg = SceneGraphAnalytics()
+        sg.source = source
+        _instances_by_scope[scope] = sg
+        if scope == "default":
+            _instance = sg
+    token = _request_graph.set(sg)
+    try:
+        yield
+    finally:
+        _request_graph.reset(token)
+
+
+def get_scene_graph(
+    port: int | None = None,
+    process_id: int | None = None,
+) -> SceneGraphAnalytics:
+    """Get the scoped SceneGraphAnalytics mirror (honoring in-flight document pins)."""
+    global _instance
+    if port is None and process_id is None:
+        current = _request_graph.get()
+        if current is not None:
+            return current
+    scope = _resolve_scene_graph_scope(port=port, process_id=process_id)
+    if scope == "default" and _instance is not None:
+        return _instance
+    sg = _instances_by_scope.get(scope)
+    if sg is None:
+        sg = SceneGraphAnalytics()
+        _instances_by_scope[scope] = sg
+        if scope == "default":
+            _instance = sg
+    return sg
 
 
 class SceneGraphAnalytics:
     """NetworkX mirror of the Rhino scene graph with graph algorithms."""
 
     def __init__(self) -> None:
+        self.source: tuple[str, int] | None = None
+        # Helpers reference this mirror. Keep their lifetime tied to the document.
+        self._exact_projector: ExactAdjacencyProjector | None = None
+        self._containment_refiner: ContainmentRefiner | None = None
         # MultiDiGraph (not DiGraph) so parallel edges with different
         # relationships are preserved. The C++ ComputePairRelationships
         # function (SceneGraph.cpp) can emit multiple SceneEdges for the
@@ -74,7 +140,7 @@ class SceneGraphAnalytics:
     # ================================================================
 
     async def sync(self, port: int | None = None) -> dict[str, Any]:
-        """Sync graph from C#. Uses diff if we have a prior sequence, else full fetch.
+        """Sync the native graph using a diff when a prior sequence is available.
 
         Returns summary of what changed.
         """
@@ -128,8 +194,8 @@ class SceneGraphAnalytics:
         # C++ HandleSceneGraphDiff emits camelCase keys.
         new_seq = data.get("currentSequence", self._sequence)
 
-        # If the Rhino-side sequence is behind ours (e.g., graph was cleared), do full sync
-        if new_seq < self._sequence:
+        # A reset or an incomplete history cannot advance the mirror reliably.
+        if new_seq < self._sequence or data.get("truncated"):
             return await self._full_sync(port)
 
         added = data.get("addedNodes", [])
@@ -137,6 +203,11 @@ class SceneGraphAnalytics:
         modified = data.get("modifiedNodes", [])
         added_edges = data.get("addedEdges", [])
         removed_edges = data.get("removedEdges", [])
+
+        # Native diffs group events by type. With both an add and a removal,
+        # only the current graph can distinguish create-undo from delete-undo.
+        if added and removed and not set(removed).isdisjoint(node.get("id") for node in added):
+            return await self._full_sync(port)
 
         changes = len(added) + len(removed) + len(modified) + len(added_edges) + len(removed_edges)
 

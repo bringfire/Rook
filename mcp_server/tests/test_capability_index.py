@@ -209,3 +209,18 @@ def test_validate_arguments_unknown_error_precedes_existing_errors():
         "unknown fields: query; accepted fields: limit",
         "limit: required field missing",
     ]
+
+
+def test_validate_arguments_supports_union_types_and_string_lengths():
+    union_schema = {
+        "type": "object",
+        "properties": {
+            "param_name_or_index": {"type": ["string", "integer"]},
+            "session": {"type": "string", "minLength": 1, "maxLength": 12},
+        },
+    }
+    assert validate_arguments(union_schema, {"param_name_or_index": 0}) == []
+    assert validate_arguments(union_schema, {"param_name_or_index": "Value"}) == []
+    assert any("param_name_or_index" in e for e in validate_arguments(union_schema, {"param_name_or_index": True}))
+    assert any("minLength" in e for e in validate_arguments(union_schema, {"session": ""}))
+    assert any("maxLength" in e for e in validate_arguments(union_schema, {"session": "rhino-123456789"}))

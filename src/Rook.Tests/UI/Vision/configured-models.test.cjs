@@ -11,22 +11,79 @@ async function capturePanelSubmission(d,values,config={}) {
  const descriptors=Array.isArray(d)?d:[d], first=descriptors[0],video=first.submission_contract==='video_job';
  const model={model_id:first.model_id,provider_name:'fal',submission_mode:video?'video_job':'async_image_job',pricing_kind:'configured',pricing_source:'test',capability:{},operations:descriptors};
  const h=harness({image_estimate:async()=>({success:true,data:selectedQuote}),estimate_video_job:async()=>({success:true,data:selectedQuote}),list_video_models:async()=>({success:true,data:{models:[model],catalog_diagnostics:[]}}),list_video_jobs:async()=>({success:true,data:{jobs:[]}}),get_video_job:async()=>({success:true,data:{job_id:'j1',state:'complete'}}),list_artifacts:async()=>({success:true,data:{artifacts:config.artifacts||[]}})});
+ const studio=!video && config.media?.some(m=>m.semantic_role==='primary_image');
  if(video){h.run('Video.cacheEls();Video.wireEvents();');await h.run('Video.onEnter()');}
+ else if(studio){
+  h.context.model=model;
+  h.run(`modelCatalog=[normalizeImageModelDescriptor(model)];
+   for(const key of ['studioModelSelect','studioGenerateBtn','studioGenerateText','studioGenerateSpinner','studioStatusMessage','studioResultImage','studioResultPanel'])
+    el[key]=document.getElementById(key);
+   el.studioModelSelect.value=model.model_id;syncConfiguredImageForms();`);
+ }
  else {h.context.model=model;h.run('modelCatalog=[normalizeImageModelDescriptor(model)]; Object.assign(el,{modelSelect:document.getElementById("model-select"),generateBtn:document.getElementById("generate-btn"),generateText:document.getElementById("generate-text"),generateSpinner:document.getElementById("generate-spinner"),statusMessage:document.getElementById("status-message"),resultImage:document.getElementById("result-image"),resultPanel:document.getElementById("result-panel")});el.modelSelect.value=model.model_id;syncConfiguredImageForms();');}
- const root=h.get(video?'video-configured-controls':'generate-configured-controls');
+ const root=h.get(video?'video-configured-controls':studio?'studio-configured-controls':'generate-configured-controls');
  if(config.operation){const select=descendants(root).find(x=>x.dataset.configuredOperation);select.value=config.operation;await select.fire('change');}
  for(const [key,value]of Object.entries(values)){if(typeof value!=='string')throw new TypeError('Capture values must be raw input strings.');await input(root,key,value);}
  if(config.media?.length){const refresh=descendants(root).find(x=>x.textContent==='Refresh image artifacts');await refresh.fire('click');const used={};for(const item of config.media){const index=used[item.semantic_role]||0;used[item.semantic_role]=index+1;const slot=descendants(root).filter(x=>x.dataset.mediaRole===item.semantic_role)[index];const value=JSON.stringify({artifact_id:item.artifact_id,artifact_role:item.artifact_role});assert.ok(slot?.options.some(o=>o.value===value),'Capture media must be a real offered artifact/role');slot.value=value;await slot.fire('change');}}
  if(video){for(let i=0;i<(config.repeat||1);i++){await h.get('video-generate-btn').fire('click');await h.get('video-cost-confirm-btn').fire('click');}}
- else await h.run('generateImage()');
+ else await h.run(studio?'studioGenerate()':'generateImage()');
  const estimate=h.calls.find(c=>c.op===(video?'estimate_video_job':'image_estimate'))||null;
  const submit=h.calls.find(c=>c.op===(video?'submit_video_job':'image_generate_start'))||null;
- const status=h.get(video?'video-status-message':'status-message').textContent||'';
+ const status=h.get(video?'video-status-message':studio?'studioStatusMessage':'status-message').textContent||'';
  return {descriptor:d,estimate,submit,status,errors:submit?'':status,calls:h.calls};
 }
 module.exports={capturePanelSubmission};
 if(process.argv.includes('--export')){const at=process.argv.indexOf('--input');const spec=at<0?{}:JSON.parse(fs.readFileSync(process.argv[at+1],'utf8'));capturePanelSubmission(spec.descriptor,spec.values,spec.config).then(c=>fs.writeFileSync(process.argv[process.argv.indexOf('--export')+1],JSON.stringify(c,null,2))).catch(e=>{console.error(e);process.exitCode=1;});}
 else {
+ test('Generate estimates and submits the displayed viewport, while Studio retains text and image operations',async()=>{
+  let serial=0;
+  const h=harness({
+   preview_viewport:async()=>++serial===3 ? {success:false,data:'Capture failed'} :
+    {success:true,data:{preview_id:String(serial),preview_url:'/viewport-preview/test.png',file_path:'temp.png'}},
+   list_artifacts:async a=>({success:true,data:{artifacts:a.kind==='generated_image'?
+    [{artifact_id:'ref',kind:a.kind,files:[{role:'image'}]}]:[]}}),
+   save_viewport_preview:async a=>({success:true,data:{artifact_id:'capture-'+a.preview_id}}),
+   image_estimate:async()=>({success:true,data:quote})
+  });
+  const model_id='google/nano-banana-3';
+  h.context.model={model_id,provider_name:'fal',submission_mode:'async_image_job',operations:[
+   descriptor({model_id}),descriptor({model_id,operation_id:'image_to_image',media:[
+    {role:'primary_image',min_count:1,max_count:1},{role:'reference_image',min_count:0,max_count:2}]})]};
+  h.run(`modelCatalog=[normalizeImageModelDescriptor(model)];
+   for(const key of ['modelSelect','studioModelSelect','generateBtn','generateText','generateSpinner','statusMessage','resultImage','resultPanel','viewportSelect','captureBtn','previewImage','previewPlaceholder'])
+    el[key]=document.getElementById(key);
+   el.modelSelect.value=el.studioModelSelect.value=model.model_id;syncConfiguredImageForms();`);
+  const root=h.get('generate-configured-controls'), form=h.run('configuredImageForms.generate');
+  assert.equal(form.descriptor.operation_id,'image_to_image');
+  assert.equal(descendants(root).some(x=>x.dataset.mediaRole==='primary_image'),false);
+  assert.equal(descendants(h.get('studio-configured-controls')).find(x=>x.dataset.configuredOperation).options.length,2);
+  await input(root,'request.prompt','garden');
+  await h.run('generateImage()');
+  assert.match(h.get('statusMessage').textContent,/capture a viewport/i);
+  assert.equal(h.calls.length,0);
+  await h.run('captureViewport()');
+  assert.deepEqual(h.calls.map(c=>c.op),['preview_viewport']);
+  await form.estimate('image_estimate');
+  assert.equal(form.confirmedRequest().media[0].artifact_id,'capture-1');
+  await h.run('captureViewport()');
+  assert.throws(()=>form.confirmedRequest(),/estimate/i);
+  await form.refreshMedia();
+  const ref=descendants(root).find(x=>x.dataset.mediaRole==='reference_image');
+  ref.value=ref.options[1].value;
+  await ref.fire('change');
+  await form.estimate('image_estimate');
+  await h.run('generateImage()');
+  const submit=h.calls.find(c=>c.op==='image_generate_start');
+  assert.equal(submit.operation,'image_to_image');
+  assert.deepEqual(submit.media,[{semantic_role:'primary_image',artifact_id:'capture-2',artifact_role:'image'},
+   {semantic_role:'reference_image',artifact_id:'ref',artifact_role:'image'}]);
+  assert.deepEqual(submit.media,h.calls.filter(c=>c.op==='image_estimate').at(-1).media);
+  assert.equal(h.calls.filter(c=>c.op==='save_viewport_preview').length,2);
+  await h.run('captureViewport()');
+  await h.run('generateImage()');
+  assert.match(h.get('statusMessage').textContent,/capture a viewport/i);
+  assert.equal(h.calls.filter(c=>c.op==='image_generate_start').length,1);
+ });
  test('single production builder sends identical estimate/submit inputs and exact confirmation',async()=>{const c=await capturePanelSubmission();const {op:a,...estimate}=c.estimate;const {op:b,quote_fingerprint,max_estimated_cost_usd,...submit}=c.submit;assert.deepEqual(estimate,submit);assert.equal(quote_fingerprint,quote.quote_fingerprint);assert.equal(max_estimated_cost_usd,quote.max_estimated_cost_usd);assert.equal(submit.seed,9007199254740991);assert.equal(submit.options.strength,0.7);assert.equal(submit.options.audio,false);});
  test('common defaults omit stale legacy controls',()=>{const h=harness();const form=h.mount(descriptor({request_fields:descriptor().request_fields.slice(1)}));h.get('resolution-select').value='4K';assert.deepEqual(plain(form.request()),{model:'synthetic/image',operation:'text_to_image',options:{}});});
  test('operation and hash changes discard controls and quotes',async()=>{const h=harness({image_estimate:async()=>({success:true,data:quote})});const f=h.mount(descriptor());await input(h.get('form'),'request.seed','0');await f.estimate('image_estimate');assert.ok(f.confirmedRequest());const g=h.mount(descriptor({definition_hash:'hash-b',options:[]}));assert.deepEqual(plain(g.request()).options,{});assert.throws(()=>g.confirmedRequest(),/estimate|quote/i);f.dispose();});

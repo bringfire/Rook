@@ -36,7 +36,11 @@ RHINO_SESSION_CORE_TOOLS: tuple[Tool, ...] = (
     ),
     Tool(
         name="rhino_set_active_instance",
-        description="Bind this MCP session to a specific Rhino instance by port, process ID, or document/window-title match. Use when multiple Rhino windows are open.",
+        description=(
+            "Bind this entire MCP server process to a specific Rhino instance by port, "
+            "process ID, or document/window-title match. Prefer passing per-call `session` "
+            "(from rhino_instances or rhino_sessions) when running shared clients or concurrent chats."
+        ),
         inputSchema={
             "type": "object",
             "properties": {

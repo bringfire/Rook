@@ -193,6 +193,35 @@ namespace Rook.Tests.Handlers
         }
 
         [Fact]
+        public async Task DispatchAsync_Start_AllowsPromptOnlyForFalSchnellThroughJobEndpoint()
+        {
+            ImageJobStartRequest? captured = null;
+            var manager = new StubImageJobManager
+            {
+                SubmitImpl = (request, _) =>
+                {
+                    captured = request;
+                    return ImageJobSubmitResult.Ok(SampleJobId, ImageJobState.Queued);
+                },
+            };
+            var handler = new ImageJobOpHandler(manager, NewVisionHandler());
+            var response = await handler.DispatchAsync("""
+                {
+                  "op": "image_generate_start",
+                  "model": "fal-ai/flux/schnell",
+                  "prompt": "sunlit courtyard",
+                  "resolution": "1K",
+                  "aspect_ratio": "16:9"
+                }
+                """);
+
+            AssertOk(response);
+            Assert.Equal("fal-ai/flux/schnell", captured!.Request.Model);
+            Assert.Empty(captured.ResolvedMedia);
+            Assert.Equal(ImageSubmissionMode.Sync, captured.ResolvedModel!.SubmissionMode);
+        }
+
+        [Fact]
         public async Task DispatchAsync_Start_AllowsSourceImageForAsyncImageToImageModel()
         {
             using var temp = TempDir.Create();
@@ -812,10 +841,8 @@ namespace Rook.Tests.Handlers
             Assert.Contains("redacted", payload, StringComparison.OrdinalIgnoreCase);
         }
 
-        [Fact]
-        public void ListImageModels_ExposesRequiresQuoteConfirmationForLegacyAndConfigured()
+        private static VisionHandler WithBundledImageModels(string root, IGenerationSecretStore secrets)
         {
-            using var temp = TempDir.Create();
             var catalog = new Rook.Services.Vision.Fal.Models.FalCatalogCompiler().Compile(
                 Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "Rook", "Services", "Vision", "Fal", "Models"),
                 VisionProviderRegistrations.GetLegacyModelIds()).Catalog!;
@@ -825,13 +852,132 @@ namespace Rook.Tests.Handlers
                 VisionProviderRegistrations.CreateImageRegistrations(
                     () => null, () => null, () => null, null, catalog, executor, adapters),
                 catalog);
-            var visionHandler = new VisionHandler(
-                new ArtifactStore(Path.Combine(temp.Path, "artifacts")),
-                new InMemoryGenerationSecretStore(),
-                new PromptEnhancer(),
-                new ViewportHandler(),
-                registry);
+            return new VisionHandler(new ArtifactStore(Path.Combine(root, "artifacts")),
+                secrets, new PromptEnhancer(), new ViewportHandler(), registry);
+        }
 
+        [Theory]
+        [InlineData("nano-banana-2", "gemini-3.1-flash-image", "512", "0.5K")]
+        [InlineData("nano-banana-pro", "gemini-3-pro-image", "1K", "1K")]
+        public void AutoAlias_UsesFalLimitsBeforeValidationWhenOnlyFalIsConfigured(
+            string alias, string googleModel, string resolution, string falResolution)
+        {
+            using var temp = TempDir.Create();
+            var bytes = new byte[16 * 1024 * 1024];
+            new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }.CopyTo(bytes, 0);
+            var store = new ArtifactStore(Path.Combine(temp.Path, "artifacts"));
+            var image = store.Create(Rook.Services.Vision.MediaImport.MediaImportConstants.ImportedImageKind,
+                new[] { new BlobInput(ImageMediaRoles.Image, bytes, "png") });
+            var secrets = new InMemoryGenerationSecretStore();
+            secrets.SetSecret(GenerationSecretKeys.FalApiKey, "test");
+            var vision = WithBundledImageModels(temp.Path, secrets);
+            var args = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(JsonSerializer.Serialize(new {
+                model = alias, resolution, prompt = "Revisit the facade",
+                input_image = new { kind = "artifact_id", artifact_id = image.Id, role = "image" }
+            }))!;
+            var result = vision.BuildImageGenerationWorkItem(args, VisionHandler.ImageGenerationWorkItemOptions.AsyncImageJob);
+            Assert.True(result.Success, JsonSerializer.Serialize(result.Failure?.Data));
+            Assert.Equal("fal-ai/" + alias, result.WorkItem!.Request.Model);
+            Assert.Equal(falResolution, vision.ResolveImageAlias(args)["resolution"].GetString());
+            Assert.Equal(bytes.Length, Assert.Single(result.WorkItem.ResolvedMedia).Value.Bytes.Length);
+
+            var explicitGoogle = new Dictionary<string, JsonElement>(args) { ["model"] = JsonSerializer.SerializeToElement(googleModel) };
+            Assert.Same(explicitGoogle, vision.ResolveImageAlias(explicitGoogle));
+            secrets.SetSecret(GenerationSecretKeys.GeminiApiKey, "test");
+            Assert.Equal(googleModel, vision.ResolveImageAlias(args)["model"].GetString());
+        }
+
+        [Fact]
+        public void ReuseLargeGeneratedPngAcrossImageTransports()
+        {
+            using var temp = TempDir.Create();
+            var bytes = new byte[10_914_608];
+            new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }.CopyTo(bytes, 0);
+            var store = new ArtifactStore(Path.Combine(temp.Path, "artifacts"));
+            var image = store.Create(Rook.Services.Vision.MediaImport.MediaImportConstants.ImportedImageKind,
+                new[] { new BlobInput(ImageMediaRoles.Image, bytes, "png") });
+            var secrets = new InMemoryGenerationSecretStore();
+            secrets.SetSecret(GenerationSecretKeys.FalApiKey, "test");
+            var vision = WithBundledImageModels(temp.Path, secrets);
+            foreach (var model in new[] { "gemini-3.1-flash-image", "gemini-3-pro-image", "gemini-nano-banana-3",
+                "gemini-nano-banana-3/layer-decomposition", "fal-ai/nano-banana-2", "fal-ai/nano-banana-pro",
+                "openai/gpt-image-2/edit", "vertex_ai/gemini-3.1-flash-image" })
+            {
+                var args = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(JsonSerializer.Serialize(new {
+                    model, prompt = "Revisit the facade", operation = "image_to_image",
+                    input_image = new { kind = "artifact_id", artifact_id = image.Id, role = "image" }
+                }))!;
+                var result = vision.BuildImageGenerationWorkItem(args, VisionHandler.ImageGenerationWorkItemOptions.AsyncImageJob);
+                Assert.True(result.Success, model + " " + JsonSerializer.Serialize(result.Failure?.Data));
+                Assert.Equal(model, result.WorkItem!.Request.Model);
+                Assert.True(bytes.SequenceEqual(Assert.Single(result.WorkItem.ResolvedMedia).Value.Bytes));
+            }
+        }
+
+        [Fact]
+        public void FalOnly_NanoBanana3Alias_QuotesTransparentImageWithoutGoogleKey()
+        {
+            using var temp = TempDir.Create();
+            var secrets = new InMemoryGenerationSecretStore();
+            secrets.SetSecret(GenerationSecretKeys.FalApiKey, "fal-test-key");
+            var handler = new ImageJobOpHandler(new StubImageJobManager(), WithBundledImageModels(temp.Path, secrets));
+            var response = handler.DispatchOffUi("""
+                {"op":"image_estimate","model":"nano-banana-3","prompt":"A pavilion",
+                 "options":{"background":"transparent","output_format":"png"}}
+                """);
+            Assert.True(response.Success, JsonSerializer.Serialize(response.Data));
+            var quote = JsonSerializer.SerializeToElement(response.Data);
+            Assert.True(quote.GetProperty("requires_quote_confirmation").GetBoolean());
+            Assert.False(string.IsNullOrEmpty(quote.GetProperty("quote_fingerprint").GetString()));
+            Assert.Contains("google/nano-banana-3", quote.GetRawText());
+        }
+
+        [Theory]
+        [InlineData("\"seed\":42")]
+        [InlineData("\"options\":{\"safety_tolerance\":\"4\"}")]
+        [InlineData("\"options\":{\"output_format\":\"webp\"}")]
+        public void NanoBanana3Alias_QuotesFalForSettingsGoogleCannotHonor(string settings)
+        {
+            using var temp = TempDir.Create();
+            var secrets = new InMemoryGenerationSecretStore();
+            secrets.SetSecret(GenerationSecretKeys.GeminiApiKey, "google-test-key");
+            secrets.SetSecret(GenerationSecretKeys.FalApiKey, "fal-test-key");
+            var handler = new ImageJobOpHandler(new StubImageJobManager(), WithBundledImageModels(temp.Path, secrets));
+            var body = $$"""
+                {"op":"image_estimate","model":"nano-banana-3","prompt":"A pavilion",{{settings}}}
+                """;
+            var response = handler.DispatchOffUi(body);
+            Assert.True(response.Success, JsonSerializer.Serialize(response.Data));
+            var quote = JsonSerializer.SerializeToElement(response.Data);
+            Assert.Contains("google/nano-banana-3", quote.GetRawText());
+            Assert.True(quote.GetProperty("requires_quote_confirmation").GetBoolean());
+            Assert.False(string.IsNullOrWhiteSpace(quote.GetProperty("quote_fingerprint").GetString()));
+            Assert.False(handler.DispatchOffUi(body.Replace("nano-banana-3", "gemini-nano-banana-3")).Success);
+        }
+
+        [Fact]
+        public void NanoBanana2Alias_SelectsVertexOnlyWhenConfiguredWithoutOtherKeys()
+        {
+            using var temp = TempDir.Create();
+            var tokens = new Rook.Tests.Services.Vision.Generation.VertexTestTokenSource();
+            var registry = new DefaultImageProviderRegistry(VisionProviderRegistrations.CreateImageRegistrations(
+                () => null, () => null, () => null, tokens));
+            var vision = new VisionHandler(new ArtifactStore(Path.Combine(temp.Path, "artifacts")),
+                new InMemoryGenerationSecretStore(), new PromptEnhancer(), new ViewportHandler(), registry);
+            var handler = new ImageJobOpHandler(new StubImageJobManager(), vision);
+            const string body = """{"op":"image_estimate","model":"nano-banana-2","prompt":"A pavilion"}""";
+            var response = handler.DispatchOffUi(body);
+            Assert.True(response.Success, JsonSerializer.Serialize(response.Data));
+            Assert.Equal("vertex_ai", AssertDataDict(response)["provider_name"]);
+            tokens.Failure = new("vertex_signed_out", "Signed out.", false);
+            Assert.Equal("gemini", AssertDataDict(handler.DispatchOffUi(body))["provider_name"]);
+        }
+
+        [Fact]
+        public void ListImageModels_ExposesRequiresQuoteConfirmationForLegacyAndConfigured()
+        {
+            using var temp = TempDir.Create();
+            var visionHandler = WithBundledImageModels(temp.Path, new InMemoryGenerationSecretStore());
             var response = visionHandler.ListImageModels(new Dictionary<string, JsonElement>());
             Assert.True(response.Success, JsonSerializer.Serialize(response.Data));
             var data = AssertDataDict(response);

@@ -496,13 +496,9 @@ def test_prime_pointer_rollback_is_exception_safe(
         assert not pointer.exists()
 
 
-def test_uninstall_signature_preserved_and_runtime_root_forwarded(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+@pytest.fixture
+def uninstall_profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     pi = _load_post_install()
-    sig = inspect.signature(pi.uninstall_cleanup)
-    assert len(sig.parameters) == 0
-
     fake_home = tmp_path / "home"
     fake_appdata = tmp_path / "appdata"
     fake_temp = tmp_path / "temp"
@@ -512,10 +508,6 @@ def test_uninstall_signature_preserved_and_runtime_root_forwarded(
 
     custom_root = tmp_path / "custom-local-rook"
     decoy_root = tmp_path / "decoy-local-rook"
-    (custom_root / "venv").mkdir(parents=True, exist_ok=True)
-    (custom_root / "CLAUDE.md").write_text("remove", encoding="utf-8")
-    (decoy_root / "venv").mkdir(parents=True, exist_ok=True)
-
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
     monkeypatch.setenv("USERPROFILE", str(fake_home))
     monkeypatch.setenv("APPDATA", str(fake_appdata))
@@ -523,17 +515,213 @@ def test_uninstall_signature_preserved_and_runtime_root_forwarded(
     monkeypatch.setattr(pi.tempfile, "gettempdir", lambda: str(fake_temp))
     monkeypatch.setattr(pi.shutil, "which", lambda _cmd: None)
     monkeypatch.setattr(pi, "get_runtime_root", lambda explicit=None: Path(explicit) if explicit else decoy_root)
+    monkeypatch.setattr(sys, "argv", ["post_install.py", "--uninstall", "--runtime-root", str(custom_root)])
+    return pi, custom_root, decoy_root
 
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        ["post_install.py", "--uninstall", "--runtime-root", str(custom_root)],
-    )
+
+def test_uninstall_signature_preserved_and_runtime_root_forwarded(uninstall_profile) -> None:
+    pi, custom_root, decoy_root = uninstall_profile
+    assert len(inspect.signature(pi.uninstall_cleanup).parameters) == 0
+    fake_home = Path.home()
+    fake_appdata = Path(os.environ["APPDATA"])
+    fake_temp = Path(pi.tempfile.gettempdir())
+    (custom_root / "venv").mkdir(parents=True, exist_ok=True)
+    (custom_root / "CLAUDE.md").write_text("remove", encoding="utf-8")
+    (decoy_root / "venv").mkdir(parents=True, exist_ok=True)
+
+    temp_rook = fake_temp / "rook"
+    preserved = [
+        fake_appdata / "Rook" / "artifacts" / "design" / "image.png",
+        fake_appdata / "Rook" / "artifacts" / "clip" / "video.mp4",
+        fake_appdata / "Rook" / "settings.json",
+        custom_root / "app" / "mcp_server" / ".env",
+        custom_root / "app" / "chirp" / ".env",
+        custom_root / "gh-media-cache.json",
+        custom_root / "gh2" / "committed-executions.jsonl",
+        temp_rook / "registry" / "artifacts.db",
+        temp_rook / "gh-media-cache.json",
+        temp_rook / "gh" / "canvas_001.png",
+    ]
+    for path in preserved:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(path.name.encode())
+    diagnostic = temp_rook / "chat_service.log"
+    diagnostic.write_bytes(b"diagnostic")
+    codex = fake_home / ".codex" / "config.toml"
+    codex.parent.mkdir()
+    peer = '  [mcp_servers.other] # workplace server\n  command = "other"\n'
+    codex.write_text('[mcp_servers.rook]\ncommand = "old"\n[mcp_servers.rook.env]\nA = "a"\n' + peer, encoding="utf-8")
+
     assert pi.main() == 0
     assert not (custom_root / "venv").exists()
     assert not (custom_root / "CLAUDE.md").exists()
     assert (decoy_root / "venv").exists()
+    assert not diagnostic.exists()
+    assert codex.read_text(encoding="utf-8") == peer
+    for path in preserved:
+        assert path.read_bytes() == path.name.encode()
     assert pi._UNINSTALL_RUNTIME_ROOT is None
+
+
+def test_upgrade_and_repair_keep_client_overrides_and_custom_notes(uninstall_profile, tmp_path, monkeypatch):
+    from rook import doctor
+    from rook.gh2_knowledge import store
+    from rook.runtime_paths import RuntimePaths
+
+    pi, runtime_root, _ = uninstall_profile
+    notes = tmp_path / "studio notes"
+    monkeypatch.setenv("ROOK_GH2_DATA_DIR", str(notes))
+    store.record_user_note(note_id="facade", note_type="topic", title="Facade", summary="Keep fins")
+    monkeypatch.delenv("ROOK_GH2_DATA_DIR")
+    overrides = {
+        "ROOK_MCP_TOOL_PROFILE": "readonly",
+        "ROOK_GH2_DATA_DIR": str(notes),
+        "ROOK_SPECKLE_TOKEN": "synthetic",
+    }
+    targets = doctor._config_targets()
+    for target in (targets["claude_user"], targets["claude_desktop"]):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps({"mcpServers": {
+            "rook": {"command": "old", "env": overrides, "disabled": True},
+            "other": {"command": "peer"},
+        }}), encoding="utf-8")
+
+    codex = targets["codex"]
+    codex.parent.mkdir()
+    peer = '[mcp_servers.other] # workplace\ncommand = "peer"\n'
+    instructions = 'instructions = """\n[mcp_servers.rook]\nexample\n"""\n'
+    codex.write_text(
+        instructions + '[mcp_servers."rook"]\ncommand="old"\nenabled=false\ntool_timeout_sec=300\n'
+        + peer + "[mcp_servers.rook.env]\n"
+        + "".join(f"{k} = {json.dumps(v)}\n" for k, v in overrides.items()), encoding="utf-8",
+    )
+    rp = RuntimePaths(mode="release", install_root=tmp_path, data_root=runtime_root / "data",
+                      runtime_root=runtime_root, logs_root=runtime_root / "logs",
+                      mcp_server_dir=tmp_path / "mcp_server", repo_root=tmp_path)
+    for step in ("upgrade", "repair", "reinstall"):
+        python = f"C:/{step}/python.exe"
+        if step == "reinstall":
+            monkeypatch.delenv("ROOK_GH2_DATA_DIR")
+            assert pi.main() == 0
+            assert codex.read_text(encoding="utf-8") == instructions + peer
+            for key in ("claude_user", "claude_desktop"):
+                assert "rook" not in json.loads(targets[key].read_text(encoding="utf-8"))["mcpServers"]
+            retained = list((rp.data_root / "client-settings").glob("*.bin"))
+            assert len(retained) == 3
+            assert all(b"synthetic" not in path.read_bytes() for path in retained)
+        if step != "repair":
+            for configure in (pi.configure_claude_code, pi.configure_claude_desktop, pi.configure_codex):
+                assert configure(tmp_path, rp.data_root, python, rp.mcp_server_dir)
+        else:
+            doctor._write_claude_user_config(rp, python)
+            doctor._write_claude_desktop_config(rp, python)
+            doctor._write_codex_config(rp, python)
+
+        text = codex.read_text(encoding="utf-8")
+        assert peer in text and instructions in text
+        entry = doctor._load_codex_toml(text)["mcp_servers"]["rook"]
+        assert entry["enabled"] is False and entry["tool_timeout_sec"] == 300
+        clients = [entry]
+        for target in (targets["claude_user"], targets["claude_desktop"]):
+            servers = json.loads(target.read_text(encoding="utf-8"))["mcpServers"]
+            assert servers["other"] == {"command": "peer"}
+            assert servers["rook"]["disabled"] is True
+            clients.append(servers["rook"])
+        for client in clients:
+            assert client["command"] == python
+            assert overrides.items() <= client["env"].items()
+            assert Path(client["env"]["ROOK_DATA_DIR"]) == rp.data_root
+        monkeypatch.setenv("ROOK_GH2_DATA_DIR", entry["env"]["ROOK_GH2_DATA_DIR"])
+        assert [n.logical_note_id for n in store.load_user_notes(store.resolve_data_dir())] == ["facade"]
+
+    # No plaintext backup or reusable token should be left for the next registration.
+    assert not targets["claude_desktop"].with_suffix(".json.bak").exists()
+    assert not list((rp.data_root / "client-settings").glob("*.bin"))
+    for key in ("claude_user", "claude_desktop", "codex"):
+        targets[key].unlink()
+    doctor._write_claude_user_config(rp, python)
+    doctor._write_claude_desktop_config(rp, python)
+    doctor._write_codex_config(rp, python)
+    for key in ("claude_user", "claude_desktop", "codex"):
+        assert "ROOK_SPECKLE_TOKEN" not in targets[key].read_text(encoding="utf-8")
+
+
+def test_damaged_preferences_do_not_block_install(uninstall_profile, tmp_path, capsys):
+    pi, runtime_root, _ = uninstall_profile
+    data = runtime_root / "data"
+    folder = data / "client-settings"
+    folder.mkdir(parents=True)
+    for key in ("claude_user", "claude_desktop", "codex"):
+        (folder / f"{key}.bin").write_bytes(b"damaged-test-data")
+    (Path(os.environ["APPDATA"]) / "Claude").mkdir()
+    for configure in (pi.configure_claude_code, pi.configure_claude_desktop, pi.configure_codex):
+        assert configure(tmp_path, data, "C:/new/python.exe", tmp_path / "mcp")
+    errors = capsys.readouterr().err
+    assert errors.count("could not restore") == 3
+    assert "damaged-test-data" not in errors
+    assert not list(folder.glob("*.bin"))
+
+
+def test_failed_client_replace_preserves_file_and_retry_settings(uninstall_profile, tmp_path, monkeypatch):
+    pi, runtime_root, _ = uninstall_profile
+    data = runtime_root / "data"
+    pi.client_config.retain_preferences(data, "claude_user", {"env": {"CUSTOM": "synthetic"}})
+    backup = data / "client-settings" / "claude_user.bin"
+    original = b'{"mcpServers":{"other":{"command":"peer"}}}'
+    target = Path.home() / ".claude.json"
+    target.write_bytes(original)
+    before = set(target.parent.iterdir())
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", mock.Mock(side_effect=PermissionError("busy")))
+        with pytest.raises(PermissionError):
+            pi.configure_claude_code(tmp_path, data, "C:/new/python.exe", tmp_path / "mcp")
+    assert target.read_bytes() == original and set(target.parent.iterdir()) == before
+    assert backup.exists()
+    assert pi.configure_claude_code(tmp_path, data, "C:/new/python.exe", tmp_path / "mcp")
+    assert json.loads(target.read_text(encoding="utf-8"))["mcpServers"]["rook"]["env"]["CUSTOM"] == "synthetic"
+    assert not backup.exists()
+
+
+def test_reopen_gh2_notes_and_speckle_history_after_cleanup(uninstall_profile, tmp_path, monkeypatch):
+    from rook import runtime_paths
+    from rook.gh2_knowledge import store
+    from rook.speckle.lineage import (
+        build_graphroots_computational_record,
+        build_lineage_sidecar,
+        write_lineage_sidecar,
+    )
+    from rook.speckle.paths import atomic_write_json, read_json_file
+    from rook.speckle.principals import PrincipalStorage
+
+    pi, runtime_root, _ = uninstall_profile
+    monkeypatch.delenv("ROOK_GH2_DATA_DIR", raising=False)
+    store.record_user_note(note_id="design", note_type="topic", title="Facade", summary="Keep the fins.")
+    account = dict(canonical_origin="https://app.speckle.systems", user_id="designer")
+    original = PrincipalStorage.for_principal(**account, data_root=runtime_root / "data")
+    graph = build_graphroots_computational_record(
+        gh_document_id="gh", document_hash="hash", graphroots_document_id="doc", graphroots_version_id="v1"
+    )
+    sidecar = build_lineage_sidecar(
+        storage=original, operation_id="op-1", project_id="project", model_id="model",
+        version_id="version", payload_format="parquet_v4", graphroots=graph,
+    )
+    write_lineage_sidecar(original, sidecar)
+    pending = {"operationId": "op-2", "principalKey": original.principal_key, "state": "pending_reconciliation"}
+    atomic_write_json(original.op_ledger_path("op-2"), pending, original.speckle_root)
+
+    assert pi.main() == 0
+
+    # A new MCP process uses the reinstall's generated environment, not the old in-memory paths.
+    _, data_dir, _ = pi.get_runtime_paths(runtime_root)
+    env = pi._build_mcp_env(tmp_path / "reinstalled", data_dir, "release", None)
+    for name in ("ROOK_INSTALL_ROOT", "ROOK_DATA_DIR", "ROOK_MODE"):
+        monkeypatch.setenv(name, env[name])
+    monkeypatch.setattr(runtime_paths, "_cached_runtime_paths", None)
+    reopened = PrincipalStorage.for_principal(**account)
+    path = reopened.lineage_sidecar_path("project", "model", "op-1")
+    assert read_json_file(path, reopened.speckle_root) == sidecar
+    assert read_json_file(reopened.op_ledger_path("op-2"), reopened.speckle_root) == pending
+    assert [note.logical_note_id for note in store.load_user_notes(store.resolve_data_dir())] == ["design"]
 
 
 @pytest.mark.skipif(

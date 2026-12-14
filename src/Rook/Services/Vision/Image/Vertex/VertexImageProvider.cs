@@ -21,6 +21,10 @@ namespace Rook.Services.Vision.Image.Vertex
         { _tokens = tokens; _transport = new VertexMediaTransport(http); }
         public string ProviderName => "vertex_ai";
 
+        internal bool HasConfiguredAccount() =>
+            _tokens is IVertexConfigurationProbe probe &&
+            Task.Run(() => probe.IsConfiguredAsync(CancellationToken.None)).GetAwaiter().GetResult();
+
         public async Task<ProviderSubmitOutcome> SubmitAsync(ImageGenerationRequest request, IReadOnlyDictionary<MediaRef, ResolvedMedia> resolvedMedia, CancellationToken ct)
         {
             if (request is null || request.Model != ModelKey || request.Options is not GeminiImageOptions)

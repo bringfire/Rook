@@ -51,7 +51,7 @@ Before starting, verify the user has:
 
 | Requirement | How to Check | Required |
 |-------------|-------------|----------|
-| **Rhino 8** (Windows) | `where rhinoceros` or ask the user | Yes |
+| **Rhino 8 or Rhino 9** (Windows) | Check the installed Rhino versions and confirm the target host | For modeling |
 | **Compatible MCP client** | Confirm the client can register a stdio MCP server | Yes |
 
 > **Don't have a CLI agent installed yet?** Use its official native installer (Windows):
@@ -204,7 +204,7 @@ Look for `rook` in the list. The admitted tool catalog depends on the configured
 Ask: "Ping Rhino" or call `rhino_ping`. Expected response: `"pong"`.
 
 If this fails:
-- Rhino 8 must be running with the RookNative plugin loaded
+- Rhino 8 or Rhino 9 must be running with the RookNative plugin loaded
 - Run `ShowRookChat` in the Rhino command line to verify the plugin is loaded
 - The plugin binds to an OS-assigned port and writes a discovery file to `%TEMP%\rook\`
 - The MCP server reads this discovery file to find the port
@@ -363,15 +363,32 @@ reconnect by themselves:**
   data. Recreating it with `chirp_create` also works, but you must rewire it, and it starts
   with no frozen results.
 
-Tracked in [#603](https://github.com/bringfire/Rook/issues/603). Installing a newer Rook over an existing one keeps both `.env` files;
-uninstalling Rook deletes them, so keep a copy of your keys.
+Tracked in [#603](https://github.com/bringfire/Rook/issues/603).
+
+## Recovering interrupted operations in 1.9.1
+
+When a write returns `outcome: indeterminate`, keep the original host, document and operation IDs. Inspect the affected geometry or receipt before repeating anything. A block removal can shift the remaining object indices. For a GH2 bake, use `gh2_graphroots_push` with `action="recover_receipt"`, the original `execution_id` and `recover_live=true`. Check Revit transaction receipts with `rookbim_transaction_receipt`.
+
+For media, check `rhino_image_jobs`, `rhino_video_jobs` or `rhino_2d_to_3d_jobs` and the existing Gallery artifacts. A local job ID identifies Rook's record. Only provider evidence can confirm whether an uncertain paid submission was accepted. Avoid automatically resubmitting or switching providers while that is unresolved.
+
+## What uninstall keeps in 1.9.1
+
+Uninstall leaves your creative work and both user-created `.env` files in place. It removes Rook’s active Claude Code, Claude Desktop and Codex registrations. Before removing them, Rook saves custom options and environment variables in `%LOCALAPPDATA%\Rook\data\client-settings`, encrypted for the current Windows user.
+
+Reinstalling under the same Windows account restores each client’s saved settings once when its Rook entry is absent. An existing entry takes precedence. After writing the registration, Rook removes that client’s saved copy. If the saved settings are damaged, setup warns you and uses defaults. Recheck your profile, credentials and custom data directories before resuming work.
+
+To clear credentials after uninstall, keep your other Rook data and check these locations.
+
+- Remove the relevant keys from `%LOCALAPPDATA%\Rook\app\mcp_server\.env` and `%LOCALAPPDATA%\Rook\app\chirp\.env`.
+- Remove the corresponding `claude_user`, `claude_desktop` or `codex` settings files under `%LOCALAPPDATA%\Rook\data\client-settings`, including any `.unreadable` copy. This also clears that client’s saved preferences.
+- Earlier installers may have copied credentials in plaintext to `%APPDATA%\Claude\claude_desktop_config.json.bak`. If present, remove only the Rook credentials under `mcpServers.rook.env` and keep unrelated settings. Rook 1.9.1 leaves existing backups untouched and no longer creates this file.
 
 ## Troubleshooting
 
 | Symptom | Cause | Fix |
 |---------|-------|-----|
 | `rook` not in `/mcp` list | MCP config missing or wrong path | Re-run installer, or manually add to `~/.claude.json` |
-| `rhino_ping` returns error | Rhino not running or plugin not loaded | Start Rhino 8, run `ShowRookChat` to confirm plugin is loaded |
+| `rhino_ping` returns error | Rhino not running or plugin not loaded | Start Rhino 8 or 9 and run `ShowRookChat` to confirm the plugin loaded |
 | "Connection refused" | Plugin port not discovered | Check `%TEMP%\rook\` for discovery JSON files |
 | pip install fails | Python <3.10 or missing dependencies | Verify `python --version` is 3.10+ |
 | Tools timeout | Rhino showing a modal dialog | Dismiss any dialog in Rhino, then retry |

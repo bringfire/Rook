@@ -1271,6 +1271,7 @@ namespace Rook.Tests.Services.Vision.Video
             Assert.Equal("op-stale-123", latest.ProviderJobId);  // persisted for explicit cancel
             Assert.NotNull(latest.Error);
             Assert.Equal(GenErrorCode.Interrupted, latest.Error!.Code);
+            Assert.False(latest.Error.Retryable);
         }
 
         [Fact]

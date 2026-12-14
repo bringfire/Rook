@@ -1209,9 +1209,16 @@ function Sync-AppPayload {
     Get-ChildItem (Join-Path $RepoRoot 'installer') -Filter '*.py' -File | ForEach-Object {
         Copy-RequiredFile $_.FullName (Join-Path $InstallRoot $_.Name)
     }
+    Copy-RequiredFile (Join-Path $RepoRoot 'mcp_server\src\rook\rook_client_config.py') (Join-Path $InstallRoot 'rook_client_config.py')
+    Copy-RequiredFile (Join-Path $RepoRoot 'mcp_server\src\rook\rook_dpapi.py') (Join-Path $InstallRoot 'rook_dpapi.py')
     Copy-OptionalFile (Join-Path $RepoRoot 'installer\rook-icon.ico') (Join-Path $InstallRoot 'rook-icon.ico')
     Copy-OptionalFile (Join-Path $RepoRoot 'installer\CLAUDE.md') (Join-Path $InstallRoot 'CLAUDE.md')
     Copy-OptionalFile (Join-Path $RepoRoot 'installer\AGENTS.md') (Join-Path $InstallRoot 'AGENTS.md')
+    Copy-OptionalFile (Join-Path $RepoRoot 'installer\agent-assets\ROOK_ANTIGRAVITY_POST_INSTALL.md') (Join-Path $InstallRoot 'ROOK_ANTIGRAVITY_POST_INSTALL.md')
+    $curatedSkillsSrc = Join-Path $RepoRoot 'installer\agent-assets\codex-skills'
+    if (Test-Path -LiteralPath $curatedSkillsSrc -PathType Container) {
+        Sync-Directory $curatedSkillsSrc (Join-Path $InstallRoot '.agents\skills')
+    }
 }
 
 function Sync-ReleasePythonPayload {
@@ -1840,6 +1847,7 @@ function Invoke-PostInstallConfig {
         '--prime-incoming-dir', $PrimeIncomingDir,
         '--claude',
         '--codex',
+        '--antigravity',
         '--plugins',
         '--skip-chat-manifest',
         '--skip-validation'
@@ -2298,12 +2306,97 @@ function Test-McpClientConfigs {
     }
 
     if (Test-Path $claudeDesktopConfig) {
-        Assert-RookMcpEntry -ConfigPath $claudeDesktopConfig -Entry (Get-JsonRookMcpEntry -ConfigPath $claudeDesktopConfig)
+        $desktopEntry = Get-JsonRookMcpEntry -ConfigPath $claudeDesktopConfig
+        Assert-RookMcpEntry -ConfigPath $claudeDesktopConfig -Entry $desktopEntry
+        if ([string](Get-ObjectValue -ObjectValue $desktopEntry.env -Key 'ROOK_MCP_TARGET_MODE') -ne 'shared_client') {
+            throw "Claude Desktop Rook MCP env ROOK_MCP_TARGET_MODE must be 'shared_client' in $claudeDesktopConfig"
+        }
         $checked += 1
     }
 
     if (Test-Path $codexConfig) {
         Assert-RookMcpEntry -ConfigPath $codexConfig -Entry (Get-CodexRookMcpEntry -ConfigPath $codexConfig)
+        $checked += 1
+    }
+
+    $antigravityPluginDir = Join-Path $UserHomeRoot '.gemini\config\plugins\rook'
+    if (Test-Path (Join-Path $antigravityPluginDir '.rook-managed.json')) {
+        $agManifestPath = Join-Path $antigravityPluginDir 'plugin.json'
+        if (-not (Test-Path -LiteralPath $agManifestPath -PathType Leaf)) {
+            throw "Antigravity plugin manifest missing: $agManifestPath"
+        }
+        $agManifest = Get-Content -LiteralPath $agManifestPath -Raw | ConvertFrom-Json
+        if ($agManifest.name -ne 'rook' -or [string]::IsNullOrWhiteSpace([string]$agManifest.version)) {
+            throw "Antigravity plugin manifest invalid in $agManifestPath"
+        }
+        $expectedCurated = @(
+            'capture-convention', 'chirp', 'chirp-cascade', 'clean-layers',
+            'design-grasshopper', 'execute-grasshopper', 'grasshopper2',
+            'plan-grasshopper', 'project-setup', 'twisted-column'
+        )
+        foreach ($skillName in $expectedCurated) {
+            $skillMd = Join-Path $antigravityPluginDir "skills\$skillName\SKILL.md"
+            if (-not (Test-Path -LiteralPath $skillMd -PathType Leaf)) {
+                throw "Antigravity plugin curated skill missing: $skillMd"
+            }
+        }
+        $agPluginMcpPath = Join-Path $antigravityPluginDir 'mcp_config.json'
+        $agGlobalMcpPath = Join-Path $UserHomeRoot '.gemini\config\mcp_config.json'
+        $globalState = 'missing'
+        if (Test-Path -LiteralPath $agGlobalMcpPath -PathType Leaf) {
+            $inspectScript = @"
+import json, sys
+from pathlib import Path
+p = Path(sys.argv[1])
+raw = None
+for enc in ("utf-8-sig", "cp1252"):
+    try:
+        raw = p.read_text(encoding=enc)
+        break
+    except UnicodeDecodeError:
+        pass
+    except OSError:
+        print("unreadable")
+        raise SystemExit(0)
+if raw is None:
+    print("unreadable")
+    raise SystemExit(0)
+if not raw.strip():
+    print("no_rook")
+    raise SystemExit(0)
+try:
+    data = json.loads(raw)
+except json.JSONDecodeError:
+    print("unreadable")
+    raise SystemExit(0)
+if not isinstance(data, dict) or ("mcpServers" in data and not isinstance(data["mcpServers"], dict)):
+    print("unreadable")
+    raise SystemExit(0)
+servers = data.get("mcpServers") or {}
+print("has_rook" if "rook" in servers else "no_rook")
+"@
+            $inspectPath = Join-Path $env:TEMP 'rook_deploy_local_testing_ag_global.py'
+            Set-Content -Path $inspectPath -Value $inspectScript -Encoding UTF8
+            try {
+                $globalState = ([string](& $VenvPython $inspectPath $agGlobalMcpPath)).Trim()
+            } finally {
+                Remove-Item -LiteralPath $inspectPath -ErrorAction SilentlyContinue
+            }
+        }
+        if ($globalState -eq 'has_rook' -or $globalState -eq 'unreadable') {
+            if (Test-Path -LiteralPath $agPluginMcpPath -PathType Leaf) {
+                throw "Antigravity plugin mcp_config.json must not coexist with global rook or unreadable $agGlobalMcpPath (state=$globalState)"
+            }
+        } else {
+            $agEntry = Get-JsonRookMcpEntry -ConfigPath $agPluginMcpPath
+            Assert-RookMcpEntry -ConfigPath $agPluginMcpPath -Entry $agEntry
+            if ([string](Get-ObjectValue -ObjectValue $agEntry.env -Key 'ROOK_MCP_TOOL_PROFILE') -ne 'lean') {
+                throw "Antigravity plugin Rook MCP env ROOK_MCP_TOOL_PROFILE must be 'lean' in $agPluginMcpPath"
+            }
+            if ([string](Get-ObjectValue -ObjectValue $agEntry.env -Key 'ROOK_MCP_TARGET_MODE') -ne 'shared_client') {
+                throw "Antigravity plugin Rook MCP env ROOK_MCP_TARGET_MODE must be 'shared_client' in $agPluginMcpPath"
+            }
+        }
         $checked += 1
     }
 

@@ -16,6 +16,7 @@ import tempfile
 import textwrap
 import uuid
 from collections.abc import Mapping
+from contextlib import nullcontext
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
@@ -3216,6 +3217,9 @@ SERVER_INSTRUCTIONS = (
     "Rook connects AI to Rhino 3D and Grasshopper for geometry creation, "
     "parametric modeling, and scene queries. "
     "Call rhino_ping to verify the connection — it should return pong. "
+    "When multiple Rhino windows are open, call rhino_instances or rhino_sessions and "
+    "pass session='rhino-<pid>' on each Rhino/Grasshopper tool call so concurrent chats "
+    "stay isolated. "
     "If all tools suddenly hang, a modal dialog is blocking Rhino's UI thread. "
     "Only the user can dismiss it by switching to the Rhino window.\n\n"
     "Some Rook tools may be hidden by the active tool profile: find one with "
@@ -3259,14 +3263,26 @@ async def _all_live_tools() -> list[Tool]:
             for tool in all_tools
             if tool.name not in _DEPRECATED_INTERACTIVE_COMMAND_TOOLS
         ]
-    admitted = [tool for tool in all_tools if resolve_contained_tool(tool.name) is None]
+    shared_client = targeting.is_shared_client_mode()
+    admitted = [
+        tool
+        for tool in all_tools
+        if resolve_contained_tool(tool.name) is None
+        and not (shared_client and tool.name in targeting.SHARED_CLIENT_HIDDEN_TOOLS)
+    ]
+    gh_panel_locked = _panel_gh_custody_active()
+    session_panel_locked = targeting.is_panel_schema_suppressed()
     return [
         tool.model_copy(
             update={
-                "inputSchema": augment_gh_input_schema(
+                "inputSchema": targeting.augment_session_input_schema(
                     tool.name,
-                    tool.inputSchema,
-                    panel_locked=_panel_gh_custody_active(),
+                    augment_gh_input_schema(
+                        tool.name,
+                        tool.inputSchema,
+                        panel_locked=gh_panel_locked,
+                    ),
+                    panel_locked=session_panel_locked,
                 )
             }
         )
@@ -4254,6 +4270,16 @@ _ROUTED_DISPATCH_TARGET: ContextVar[tuple[int | None, dict[str, Any] | None, lis
 )
 
 
+# Native graph sequences restart per document. Scope only the tools that use
+# the Python mirror, including cached reads of projected relationship facts.
+_SCENE_MIRROR_TOOLS = {
+    "scene_stats", "scene_context", "scene_exact_neighbors", "scene_refine_containment",
+    "scene_project_bim_relationships", "scene_project_relationship_facts",
+    "scene_semantic_relationships", "scene_relationship_evidence",
+    "scene_object_semantic_context", "scene_bim_facts", "rookbim_export_preset_to_rhino",
+}
+
+
 async def _call_tool_dispatch_with_gh_context(
     name: str,
     arguments: dict[str, Any],
@@ -4263,9 +4289,27 @@ async def _call_tool_dispatch_with_gh_context(
     verified_instance: dict[str, Any] | None = None,
     discovered_instances: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
+    scene_scope = nullcontext()
+    if routed_port is not None and name in _SCENE_MIRROR_TOOLS:
+        from .scene.scene_graph import scene_document_scope
+
+        document = await call_rhino("/document", "GET", port=routed_port)
+        if not document.get("success"):
+            return document
+        info = document.get("data")
+        if not isinstance(info, dict):
+            return {"success": False, "data": {"error": "scene_document_identity_unavailable"}}
+        generation = info.get("hostGenerationId")
+        serial = info.get("documentSerialNumber")
+        if not isinstance(generation, str) or not generation or type(serial) is not int or serial <= 0:
+            return {"success": False, "data": {"error": "scene_document_identity_unavailable"}}
+        expected = (verified_instance or {}).get("hostGenerationId")
+        if expected and generation != expected:
+            return {"success": False, "data": {"error": "scene_host_changed"}}
+        scene_scope = scene_document_scope(generation, serial)
     token = _ROUTED_DISPATCH_TARGET.set((routed_port, verified_instance, discovered_instances))
     try:
-        with gh_dispatch_scope(context):
+        with gh_dispatch_scope(context), scene_scope:
             result = await _call_tool_dispatch(name, arguments)
             return project_current_gh_document_id(result, context)
     finally:
@@ -4321,6 +4365,18 @@ async def _call_tool_dispatch(name: str, arguments: dict[str, Any]) -> dict[str,
     handoff = model_facing_script_handoff(name, arguments)
     if handoff is not None:
         return handoff
+    if name == "gh_canvas_zoom":
+        if not any(
+            arguments.get(field) is not None for field in ("zoom", "centerX", "centerY")
+        ):
+            return {
+                "success": False,
+                "data": {
+                    "error": "invalid_arguments",
+                    "name": name,
+                    "fields": ["Provide at least one of 'zoom', 'centerX', or 'centerY'."],
+                },
+            }
     if name == "gh_edit":
         admission = admit_gh_edit_request(arguments)
         if admission is not None:
@@ -4467,18 +4523,16 @@ async def _call_tool_dispatch(name: str, arguments: dict[str, Any]) -> dict[str,
                             "data": already_data,
                         })
                 else:
-                    try:
-                        cap = await call_rhino("/capabilities")
-                    except Exception:
-                        cap = None
+                    if raw_rhino_version == "auto":
+                        try:
+                            cap = await call_rhino("/capabilities")
+                        except Exception:
+                            cap = None
+                        if _is_valid_cap(cap):
+                            matched_running = cap
 
-                    if _is_valid_cap(cap) and (
-                        raw_rhino_version == "auto"
-                        or cap.get("rhinoMajorVersion") == int(raw_rhino_version)
-                    ):
-                        matched_running = cap
-                    elif raw_rhino_version in ("8", "9"):
-                        target_major = int(raw_rhino_version)
+                    if matched_running is None:
+                        target_major = int(raw_rhino_version) if raw_rhino_version in ("8", "9") else None
                         for inst in targeting.discover_instances() or []:
                             port_val = inst.get("port")
                             if not isinstance(port_val, int) or isinstance(port_val, bool):
@@ -4489,7 +4543,7 @@ async def _call_tool_dispatch(name: str, arguments: dict[str, Any]) -> dict[str,
                                 continue
                             if not _is_valid_cap(cand_cap):
                                 continue
-                            if cand_cap.get("rhinoMajorVersion") != target_major:
+                            if target_major is not None and cand_cap.get("rhinoMajorVersion") != target_major:
                                 continue
                             inst_pid = inst.get("processId")
                             if inst_pid is not None and cand_cap.get("processId") != inst_pid:
@@ -10120,27 +10174,24 @@ async def _call_tool_dispatch(name: str, arguments: dict[str, Any]) -> dict[str,
             depth = arguments.get("depth", "compact")
             result = await call_rhino("/scene/graph", "GET", {"depth": depth}, port=port)
 
-        case "scene_context":
+        case "scene_context" | "scene_stats":
             object_ids = arguments.get("object_ids", [])
-            if not object_ids:
+            if name == "scene_context" and not object_ids:
                 result = {"success": False, "data": "Missing object_ids parameter"}
             else:
                 from .scene.scene_graph import get_scene_graph
                 sg = get_scene_graph()
-                if arguments.get("sync", True):
-                    await sg.sync(port=port)
-                context = sg.get_context(object_ids)
-                result = {"success": True, "data": context}
+                sync = name == "scene_stats" or arguments.get("sync", True)
+                refresh = await sg.sync(port=port) if sync else None
+                if refresh and not refresh["synced"]:
+                    result = {"success": False, "data": refresh["error"]}
+                else:
+                    data = sg.get_stats() if name == "scene_stats" else sg.get_context(object_ids)
+                    result = {"success": True, "data": data}
 
         case "scene_query":
             query_args = {k: v for k, v in arguments.items() if k != "port"}
             result = await call_rhino("/scene/graph/query", "POST", query_args, port=port)
-
-        case "scene_stats":
-            from .scene.scene_graph import get_scene_graph
-            sg = get_scene_graph()
-            await sg.sync(port=port)
-            result = {"success": True, "data": sg.get_stats()}
 
         case "scene_exact_neighbors":
             object_ids = arguments.get("object_ids", [])
@@ -10759,7 +10810,7 @@ def _with_rhino_launch_canonical_tool(result: dict[str, Any]) -> dict[str, Any]:
 
 META_TOOL_NAMES = MCP_CAPABILITY_GATEWAY_NAMES
 _CAPABILITY_INDEX = None
-_CAPABILITY_INDEX_STATE: tuple[int, frozenset[str], int] | None = None
+_CAPABILITY_INDEX_STATE: tuple[int, frozenset[str], int, str, bool, bool, bool] | None = None
 
 
 def _reset_capability_index_cache() -> None:  # test hook
@@ -10829,6 +10880,10 @@ async def _get_capability_index():
         registry_revision(),
         frozenset(TOOL_HANDLERS.keys()),
         len(EXTRACTED_SCHEMA_PROVIDERS),
+        targeting.effective_target_mode(),
+        targeting.is_panel_schema_suppressed(),
+        _panel_gh_custody_active(),
+        _interactive_command_learning_enabled(),
     )
     if _CAPABILITY_INDEX is None or _CAPABILITY_INDEX_STATE != state:
         tools = await _all_live_tools()
@@ -10885,11 +10940,11 @@ async def _handle_meta_tool(name, arguments, profile, *, _public_mcp=False):
                                         public_mcp=_public_mcp)
         return _project_tool_result({"success": True, "data": rec}, public_mcp=_public_mcp)
     # rook_tools_call — untrusted input; guards in order: recursion -> readonly wall(target) ->
-    # mcp_dispatchable -> arguments-is-object -> field validation -> dispatch.
+    # shared_client hidden binding tool -> outer-key check -> mcp_dispatchable ->
+    # arguments-is-object -> field validation -> dispatch.
     target = str(arguments.get("name") or "")
-    targs = arguments.get("arguments")
-    if targs is None:
-        targs = {}
+    has_arguments_key = "arguments" in arguments
+    targs = arguments.get("arguments") if has_arguments_key else {}
     if target in META_TOOL_NAMES:
         return _project_tool_result({"success": False, "data": {"error": "meta_recursion_forbidden",
                                                                   "name": target}},
@@ -10902,6 +10957,30 @@ async def _handle_meta_tool(name, arguments, profile, *, _public_mcp=False):
     # oracle for the hidden surface), so keep the wall first.
     if tool_blocked(target, profile):
         return _project_tool_result(profile_blocked_envelope(target, profile), public_mcp=_public_mcp)
+    if targeting.is_shared_client_mode() and target in targeting.SHARED_CLIENT_HIDDEN_TOOLS:
+        return _project_tool_result(targeting.shared_client_stateless_result(target), public_mcp=_public_mcp)
+    extra_outer = sorted(key for key in arguments if key not in {"name", "arguments"})
+    if extra_outer:
+        return _project_tool_result(
+            {
+                "success": False,
+                "data": {
+                    "error": "invalid_arguments",
+                    "name": "rook_tools_call",
+                    "fields": [
+                        f"unexpected outer fields: {', '.join(extra_outer)}; "
+                        "nest target arguments (including 'session') inside 'arguments', "
+                        'e.g. {"name": "rhino_layers", "arguments": {"session": "rhino-123"}}'
+                    ],
+                },
+            },
+            public_mcp=_public_mcp,
+        )
+    if has_arguments_key and targs is None:
+        return _project_tool_result({"success": False, "data": {"error": "invalid_arguments",
+                                                                  "name": target,
+                                                                  "fields": ["arguments: must be an object"]}},
+                                    public_mcp=_public_mcp)
     rec = index.read(target)
     if rec is None:                                                # covers unknown + non-dispatchable
         return _project_tool_result({"success": False, "data": {"error": "not_mcp_dispatchable",
@@ -10954,6 +11033,12 @@ async def call_tool(
     if tool_blocked(name, _active_profile):
         return _project_tool_result(profile_blocked_envelope(name, _active_profile),
                                     public_mcp=_public_mcp)
+
+    if targeting.is_shared_client_mode() and name in targeting.SHARED_CLIENT_HIDDEN_TOOLS:
+        return _project_tool_result(
+            targeting.shared_client_stateless_result(name),
+            public_mcp=_public_mcp,
+        )
 
     if name.startswith("rhino_director_"):
         return _project_tool_result({"success": False, "data": f"Unknown tool: {name}"},
@@ -11008,6 +11093,21 @@ async def call_tool(
     if handoff is not None:
         handoff.pop("_is_handoff", None)
         return _project_tool_result(handoff, public_mcp=_public_mcp)
+    if name == "gh_canvas_zoom":
+        if not any(
+            arguments.get(field) is not None for field in ("zoom", "centerX", "centerY")
+        ):
+            return _project_tool_result(
+                {
+                    "success": False,
+                    "data": {
+                        "error": "invalid_arguments",
+                        "name": name,
+                        "fields": ["Provide at least one of 'zoom', 'centerX', or 'centerY'."],
+                    },
+                },
+                public_mcp=_public_mcp,
+            )
     if name == "gh_edit":
         admission = admit_gh_edit_request(arguments)
         if admission is not None:
@@ -11075,6 +11175,40 @@ async def call_tool(
         if has_explicit_session and not targeting.allows_non_routed_session_argument(name):
             return _project_tool_result(targeting.session_not_targetable_result(name),
                                         public_mcp=_public_mcp)
+        if name in targeting._SCENE_SESSION_READ_TOOLS:
+            scene_route = targeting.resolve_tool_route(
+                name,
+                explicit_port=explicit_port,
+                explicit_session=explicit_session,
+                has_explicit_session=has_explicit_session,
+                policy_override=targeting.RhinoToolPolicy(True, "read"),
+                refuse_ambiguous_read=eff_policy.refuse_ambiguous_read,
+            )
+            if scene_route.success and scene_route.target is not None:
+                dispatch_arguments = dict(arguments)
+                if explicit_port is not None:
+                    dispatch_arguments["port"] = scene_route.target.port
+                dispatch_arguments.pop("session", None)
+                with rhino_request_context(
+                    port=scene_route.target.port,
+                    process_id=scene_route.target.process_id,
+                    document_serial_number=scene_route.document_serial_number,
+                ):
+                    raw_result = await _call_tool_dispatch_with_gh_context(
+                        name,
+                        dispatch_arguments,
+                        context=gh_context,
+                        routed_port=scene_route.target.port,
+                        verified_instance=scene_route.instance,
+                        discovered_instances=scene_route.instances,
+                    )
+                return _project_tool_result(raw_result, public_mcp=_public_mcp)
+            if (
+                has_explicit_session
+                or explicit_port is not None
+                or scene_route.error in {"multiple_rhino_instances", "active_rhino_instance_unavailable"}
+            ):
+                return _project_tool_result(targeting.route_error_result(scene_route), public_mcp=_public_mcp)
         raw_result = await _call_tool_dispatch_with_gh_context(
             name,
             arguments,
@@ -11234,8 +11368,28 @@ def _install_mcp_call_tool_containment_wrapper() -> None:
         if raw_name == "rook_tools_call":
             outer = raw_arguments
             target = outer.get("name") if isinstance(outer, Mapping) else None
-            if resolve_contained_tool(target) is not None:
-                result = await call_tool(raw_name, outer, _public_mcp=True)
+            active_profile = resolve_profile(os.environ)
+            if (
+                resolve_contained_tool(target) is not None
+                or (isinstance(target, str) and tool_blocked(target, active_profile))
+                or (
+                    isinstance(target, str)
+                    and targeting.is_shared_client_mode()
+                    and target in targeting.SHARED_CLIENT_HIDDEN_TOOLS
+                )
+                or (
+                    isinstance(outer, Mapping)
+                    and (
+                        any(key not in {"name", "arguments"} for key in outer)
+                        or ("arguments" in outer and outer["arguments"] is None)
+                    )
+                )
+            ):
+                result = await call_tool(
+                    raw_name,
+                    dict(outer) if isinstance(outer, Mapping) else None,
+                    _public_mcp=True,
+                )
                 return mcp_types.ServerResult(result)
 
         return await retained_handler(request)

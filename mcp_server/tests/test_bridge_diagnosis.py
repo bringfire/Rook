@@ -75,6 +75,43 @@ def test_read_timeout_is_request_timeout(monkeypatch):
     assert out["data"]["retryable"] is True
 
 
+@pytest.mark.parametrize(("endpoint", "check"), [
+    ("/gh/bake", "Rhino"),
+    ("/gh2/bake", "recover_receipt"),
+    ("/gh2/edit", "gh2_snapshot"),
+    ("/bim/run-transaction", "rookbim_transaction_receipt"),
+    ("/import", "Rhino"),
+    ("/transform", "Rhino"),
+    ("/array/linear", "Rhino"),
+    ("/surface/loft", "Rhino"),
+    ("/block/insert", "Rhino"),
+    ("/block/remove-objects", "indices"),
+    ("/block/transform-instance-batch", "Rhino"),
+    ("/vision/video/jobs", "rhino_video_jobs"),
+])
+@pytest.mark.parametrize("error", [httpx.ReadTimeout, httpx.ReadError])
+def test_lost_write_response_requires_verification(monkeypatch, endpoint, check, error):
+    target = _target(endpoint=endpoint, method="POST")
+    data = _diag(error("lost response"), monkeypatch, target=target)["data"]
+    assert data["retryable"] is False
+    assert data["outcome"] == "indeterminate"
+    assert check in data["next_action"]
+
+
+@pytest.mark.parametrize(("endpoint", "method", "error"), [
+    ("/gh/bake", "POST", httpx.ConnectError),
+    ("/gh/bake", "POST", httpx.PoolTimeout),
+    ("/bim/transaction-receipt", "POST", httpx.ReadTimeout),
+    ("/block/find-instances", "POST", httpx.ReadTimeout),
+    ("/measure/area", "POST", httpx.ReadTimeout),
+    ("/vision/video/jobs", "GET", httpx.ReadTimeout),
+])
+def test_pre_send_failure_and_read_queries_remain_retryable(monkeypatch, endpoint, method, error):
+    data = _diag(error("offline"), monkeypatch, target=_target(endpoint=endpoint, method=method))["data"]
+    assert data["retryable"] is True
+    assert "outcome" not in data
+
+
 def test_timeout_masking_death_is_dead(monkeypatch):
     # A death can surface as a ReadTimeout. PID known-dead => rhino_session_dead.
     out = _diag(httpx.ReadTimeout("slow"), monkeypatch, pid_alive=False)

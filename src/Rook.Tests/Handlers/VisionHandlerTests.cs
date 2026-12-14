@@ -819,7 +819,7 @@ namespace Rook.Tests.Handlers
             try
             {
                 var inputPath = Path.Combine(root, "source.png");
-                File.WriteAllBytes(inputPath, CreatePngBytes(12 * 1024 * 1024, 1024, 768));
+                File.WriteAllBytes(inputPath, CreatePngBytes(16 * 1024 * 1024, 1024, 768));
                 var handler = new VisionHandler(
                     new ArtifactStore(Path.Combine(root, "artifacts")),
                     new InMemoryGenerationSecretStore(),
@@ -856,7 +856,7 @@ namespace Rook.Tests.Handlers
             try
             {
                 var artifactStore = new ArtifactStore(Path.Combine(root, "artifacts"));
-                var oversizedBytes = new byte[(int)VisionHandler.MaxInputImageBytes + 1];
+                var oversizedBytes = new byte[(int)VisionHandler.MaxAggregateImageBytes + 1];
                 var input = artifactStore.Create(
                     MediaImportConstants.ImportedImageKind,
                     new[] { new BlobInput(ImageMediaRoles.Image, oversizedBytes, "png") });
@@ -2102,6 +2102,53 @@ namespace Rook.Tests.Handlers
         }
 
         [Fact]
+        public async Task GoogleKeyTest_ListsModelsWithoutGeneratingAndKeepsLastGoodResult()
+        {
+            var store = new InMemoryGenerationSecretStore();
+            store.SetSecret(GenerationSecretKeys.GeminiApiKey, "stored-key");
+            var handler = NewHandlerWithSecrets(store);
+            var args = VisionHandler.ParseObjectBody(
+                """{"provider_name":"gemini","secret_key":"gemini.api_key"}""");
+            int calls = 0;
+            using var http = new HttpClient(new CapturingHttpMessageHandler(request =>
+            {
+                Assert.Equal(HttpMethod.Get, request.Method);
+                Assert.Equal("/v1beta/models", request.RequestUri!.AbsolutePath);
+                Assert.DoesNotContain("stored-key", request.RequestUri.Query);
+                Assert.Equal("stored-key", Assert.Single(request.Headers.GetValues("x-goog-api-key")));
+                if (++calls > 1) throw new HttpRequestException("should never reach the UI");
+                return new HttpResponseMessage(HttpStatusCode.OK) {
+                    Content = new StringContent("""{"models":[{"name":"models/gemini-nano-banana-3"},{"name":"models/gemini-omni-1.2-flash"}]}""")
+                };
+            }));
+            handler.GeminiDirectoryClient = http;
+            foreach (var state in new[] { "valid", "inconclusive" })
+            {
+                var response = await handler.TestProviderSecretAsync(args, CancellationToken.None);
+                var data = Assert.IsType<Dictionary<string, object?>>(response.Data);
+                Assert.Equal(state, data["validation_state"]);
+                var message = Assert.IsType<string>(data["message"]);
+                Assert.Contains("Nano Banana 3", message);
+                Assert.Contains("Omni 1.2 Flash", message);
+                Assert.DoesNotContain("should never reach", message);
+            }
+        }
+
+        [Fact]
+        public void PreferredMediaProvider_SurvivesReopenWithoutChangingCredentials()
+        {
+            var path = Path.Combine(CreateTempRoot("rook-vision-preference"), "settings.json");
+            var secrets = new VisionSecretStore(new RookSettingsStore(path));
+            Assert.Equal("auto", secrets.ProviderPreference);
+            secrets.SetGeminiApiKey("test-key");
+            secrets.ProviderPreference = "fal";
+            var reopened = new VisionSecretStore(new RookSettingsStore(path));
+            Assert.Equal("fal", reopened.ProviderPreference);
+            Assert.Equal("test-key", reopened.GetGeminiApiKey());
+            Assert.Throws<ArgumentException>(() => reopened.ProviderPreference = "unknown");
+        }
+
+        [Fact]
         public async Task TestProviderSecret_FalInvalidProbe_ReturnsInvalidEnvelope()
         {
             var store = new InMemoryGenerationSecretStore();
@@ -2545,7 +2592,7 @@ namespace Rook.Tests.Handlers
         // ─── Model catalog + short-name resolution ──────────────────────
 
         [Fact]
-        public void Models_AvailableCatalog_OffersTwoPaidOnlyEntries()
+        public void Models_AvailableCatalog_OffersFourPaidOnlyEntries()
         {
             // The UI dropdown is populated from AvailableModels. Changing
             // the count or the short-name set is a user-visible change —
@@ -2553,9 +2600,11 @@ namespace Rook.Tests.Handlers
             var shortNames = GeminiImageCapabilities.AvailableModels
                 .Select(m => (string?)m["short_name"])
                 .ToList();
-            Assert.Equal(2, shortNames.Count);
+            Assert.Equal(4, shortNames.Count);
             Assert.Contains("nano-banana-2", shortNames);
             Assert.Contains("nano-banana-pro", shortNames);
+            Assert.Contains("nano-banana-3", shortNames);
+            Assert.Contains("nano-banana-3-layer-decomposition", shortNames);
         }
 
         [Fact]
@@ -2627,8 +2676,10 @@ namespace Rook.Tests.Handlers
         }
 
         [Theory]
-        [InlineData("nano-banana-2", "gemini-3.1-flash-image-preview")]
-        [InlineData("nano-banana-pro", "gemini-3-pro-image-preview")]
+        [InlineData("nano-banana-2", "gemini-3.1-flash-image")]
+        [InlineData("nano-banana-pro", "gemini-3-pro-image")]
+        [InlineData("nano-banana-3", "gemini-nano-banana-3")]
+        [InlineData("nano-banana-3-layer-decomposition", "gemini-nano-banana-3/layer-decomposition")]
         public void Models_ResolveShortName_MapsKnownShortNames(string shortName, string expectedFullId)
         {
             Assert.Equal(expectedFullId, GeminiImageCapabilities.ResolveShortName(shortName));
@@ -2667,16 +2718,10 @@ namespace Rook.Tests.Handlers
         }
 
         [Fact]
-        public void AggregateCap_IsBelowGeminiInlinePayloadLimit()
+        public void InlineBudget_BoundsBase64BeforeJsonEncoding()
         {
-            // Gemini's inline-payload guidance is ~20 MB per request;
-            // after base64 expansion (~1.33x) and JSON envelope overhead,
-            // the raw aggregate must stay under 20 MB. 15 MB raw = ~20 MB
-            // base64 leaves safety margin.
-            const long GeminiInlineLimit = 20L * 1024 * 1024;
-            Assert.True(
-                VisionHandler.MaxAggregateImageBytes < GeminiInlineLimit,
-                "Aggregate cap must leave headroom under Gemini's inline limit.");
+            long encoded = ((VisionHandler.MaxAggregateImageBytes + 2) / 3) * 4;
+            Assert.True(encoded <= 20L * 1024 * 1024);
         }
 
         [Fact]

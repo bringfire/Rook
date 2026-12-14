@@ -173,7 +173,7 @@ function New-Step5BFixtureTree {
     New-FileWithContent (Join-Path $Root 'knowledge\gh\gh.json') '{}'
     New-FileWithContent (Join-Path $Root 'knowledge\gh2\manifest.json') '{"schemaVersion":1}'
     foreach ($f in @('LICENSE','THIRD_PARTY_NOTICES.txt','QUICK_START.md','AGENT_SETUP.md','rook-icon.ico',
-        'python_runtime_install.py','process_rebuild_guard.py','requirements-bootstrap-lock.txt',
+        'python_runtime_install.py','rook_client_config.py','rook_dpapi.py','process_rebuild_guard.py','requirements-bootstrap-lock.txt',
         'requirements-installer-tools-lock.txt','requirements-rook-lock.txt','requirements-chirp-lock.txt',
         'requirements-prime-kernel-lock.txt','python-runtime-manifest.json')) {
         New-FileWithContent (Join-Path $Root "app_base\$f") 'new'
@@ -192,6 +192,7 @@ function New-Step5BFixtureTree {
     New-FileWithContent (Join-Path $Root 'local_docs\CLAUDE.md') 'new-claude'
     New-FileWithContent (Join-Path $Root 'local_docs\ROOK_CLAUDE_POST_INSTALL.md') 'new'
     New-FileWithContent (Join-Path $Root 'local_docs\ROOK_CODEX_POST_INSTALL.md') 'new'
+    New-FileWithContent (Join-Path $Root 'local_docs\ROOK_ANTIGRAVITY_POST_INSTALL.md') 'new'
     New-FileWithContent (Join-Path $Root 'local_docs\AGENTS.md') 'new-agents'
     New-FileWithContent (Join-Path $Root 'local_docs\docs\ONBOARDING_NEW_CLAUDE.md') 'doc'
 }
@@ -501,6 +502,8 @@ try {
     Set-TestRhinoHostReg -Sandbox $sbD -RegVer '8.0' -PathVal (Join-Path $StubsDir 'r8\System\')
     Set-TestRhinoHostReg -Sandbox $sbD -RegVer '9.0' -PathVal (Join-Path $StubsDir 'r9\System\')
     Seed-Legacy180Install -Sandbox $sbD -WithPriorPrime $true
+    $priorSettings = Join-Path $sbD.LocalAppData 'Rook\data\client-settings\claude_user.bin'
+    New-FileWithContent $priorSettings 'saved-overrides'
     New-FileWithContent (Join-Path $sbD.AppDir 'chirp\.venv\Scripts\python.exe') '1.8.0-chirp-venv'
     New-FileWithContent (Join-Path $sbD.UserProfile '.codex\skills\design-grasshopper\SKILL.md') 'old-skill'
     New-Item -Path "HKCU:\$($sbD.HkcuRhinoRoot)\8.0\Plug-Ins\A38E0E8F-E06E-40D2-A6BD-7EDBC2CB1906\Settings" -Force | Out-Null
@@ -512,6 +515,7 @@ try {
         'ROOK_TEST_SIMULATE_STATE_MUTATION' = '1'
     })
     Assert-True ($res.ExitCode -eq 1) "Scenario D expected exit 1, got $($res.ExitCode)"
+    Assert-True ([IO.File]::ReadAllText($priorSettings) -ceq 'saved-overrides') 'Scenario D lost one-time settings on rollback'
     Assert-True ((Get-Content -LiteralPath (Join-Path $sbD.AppData 'McNeel\Rhinoceros\8.0\Plug-ins\RookNative\RookNative.rhp') -Raw) -eq 'r8-180-native') 'Scenario D R8 plugin not restored'
     Assert-True ((Get-ItemProperty -Path "HKCU:\$($sbD.HkcuRhinoRoot)\8.0\Plug-Ins\A38E0E8F-E06E-40D2-A6BD-7EDBC2CB1906\Settings").CustomSetting -eq 'keep-me') 'Scenario D R8 Plug-In Settings subkey lost on rollback'
     Assert-True (Test-Path -LiteralPath "HKCU:\$($sbD.HkcuRhinoRoot)\8.0\Plug-Ins\A38E0E8F-E06E-40D2-A6BD-7EDBC2CB1906\EmptySubKey") 'Scenario D R8 empty subkey lost on rollback'
@@ -660,8 +664,24 @@ try {
     Set-TestRhinoHostReg -Sandbox $sbJ2 -RegVer '9.0' -PathVal (Join-Path $StubsDir 'r9\System\')
     $resJ2Pre = Invoke-HarnessRun -ExePath $HarnessExe -SetupArgs @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/COMPONENTS=plugins\rhino9,ghmedia', "/DIR=`"$($sbJ2.AppDir)`"") -EnvVars (New-SandboxEnv $sbJ2 @{ 'ROOK_TEST_SKIP_PYTHON' = '0' })
     Assert-True ($resJ2Pre.ExitCode -eq 0) "Scenario J2Pre explicit plugins\rhino9 failed: $($resJ2Pre.ExitCode)"
+    # Saved work must survive repair, uninstall and a fresh install under the same profile.
+    $artifactId = [guid]::NewGuid().ToString('D')
+    $artifactDir = Join-Path $sbJ2.AppData "Rook\artifacts\2026-12-12\$artifactId"
+    $savedWork = @(
+        (Join-Path $artifactDir 'video.mp4'),
+        (Join-Path $artifactDir 'manifest.json'),
+        (Join-Path $sbJ2.AppData 'Rook\video\job-ledger.jsonl'),
+        (Join-Path $sbJ2.AppData 'Rook\image\job-ledger.jsonl'),
+        (Join-Path $sbJ2.LocalAppData 'Rook\gh-media-cache.json'),
+        (Join-Path $sbJ2.LocalAppData 'Rook\gh2\committed-executions.jsonl')
+    )
+    foreach ($path in $savedWork) {
+        New-FileWithContent $path "$artifactId|$([IO.Path]::GetFileName($path))"
+    }
+
     # Now repair with /TYPE=pluginsonly (install-ownership.json v2 already present -> retains R9 + installs R8 without Python)
-    $resJ2 = Invoke-HarnessRun -ExePath $HarnessExe -SetupArgs @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/TYPE=pluginsonly', "/DIR=`"$($sbJ2.AppDir)`"") -EnvVars (New-SandboxEnv $sbJ2 @{ 'ROOK_TEST_SKIP_PYTHON' = '0' })
+    $pluginsOnlyArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/TYPE=pluginsonly', "/DIR=`"$($sbJ2.AppDir)`"")
+    $resJ2 = Invoke-HarnessRun -ExePath $HarnessExe -SetupArgs $pluginsOnlyArgs -EnvVars (New-SandboxEnv $sbJ2 @{ 'ROOK_TEST_SKIP_PYTHON' = '0' })
     Assert-True ($resJ2.ExitCode -eq 0) "Scenario J2 pluginsonly failed: $($resJ2.ExitCode)"
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $sbJ2.AppDir 'python_path.txt'))) 'Scenario J2 pluginsonly must not write python_path.txt'
     $ownJ2 = Get-Content -LiteralPath (Join-Path $sbJ2.AppDir 'install-ownership.json') -Raw | ConvertFrom-Json
@@ -670,6 +690,12 @@ try {
     Assert-True ($uninsJ2.ExitCode -eq 0) 'Scenario J2 pluginsonly uninstall failed'
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $sbJ2.AppData 'McNeel\Rhinoceros\8.0\Plug-ins\RookNative'))) 'Scenario J2 pluginsonly uninstall left R8 dir'
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $sbJ2.AppData 'McNeel\Rhinoceros\packages\9.0\Rook\1.9.0'))) 'Scenario J2 pluginsonly uninstall left R9 dir'
+
+    $reinstall = Invoke-HarnessRun -ExePath $HarnessExe -SetupArgs $pluginsOnlyArgs -EnvVars (New-SandboxEnv $sbJ2 @{ 'ROOK_TEST_SKIP_PYTHON' = '0' })
+    Assert-True ($reinstall.ExitCode -eq 0) "Scenario J2 reinstall failed: $($reinstall.ExitCode)"
+    foreach ($path in $savedWork) {
+        Assert-True ([IO.File]::ReadAllText($path) -ceq "$artifactId|$([IO.Path]::GetFileName($path))") "Scenario J2 changed saved work at $path"
+    }
 
     # Scenario K: Bare /COMPONENTS=plugins expansion + declinedByUser + partial repair retention + Revit.exe scoping
     Write-Host '3K. Bare /COMPONENTS=plugins, declinedByUser, partial repair & Revit.exe scoping...'
@@ -743,13 +769,147 @@ try {
     Assert-True ($probeLines.Count -eq 2) "Scenario L expected 2 Exec invocations (pre-swap + verify-only), got $($probeLines.Count)"
     $preSwapLine = $probeLines[0]
     $verifyLine = $probeLines[1]
-    foreach ($tok in @('post_install.py', '--tx-backup-id', '--skip-validation', '--prime-incoming-dir', '--rhino8-candidate-dir', '--rhino9-candidate-dir', '--rhino9-candidate-version', '1.9.0', '--ghmedia-candidate-dir', '--rhino8', '--rhino9', '--ghmedia', '--knowledge', '--claude', '--codex')) {
+    foreach ($tok in @('post_install.py', '--tx-backup-id', '--skip-validation', '--prime-incoming-dir', '--rhino8-candidate-dir', '--rhino9-candidate-dir', '--rhino9-candidate-version', '1.9.0', '--ghmedia-candidate-dir', '--rhino8', '--rhino9', '--ghmedia', '--knowledge', '--claude', '--codex', '--antigravity')) {
         Assert-True ($preSwapLine.Contains($tok)) "Scenario L pre-swap args missing $tok"
     }
-    foreach ($tok in @('post_install.py', '--verify-only', '--rhino8', '--rhino9', '--ghmedia', '--knowledge', '--check-chat-manifests', '--claude', '--codex')) {
+    foreach ($tok in @('post_install.py', '--verify-only', '--rhino8', '--rhino9', '--ghmedia', '--knowledge', '--check-chat-manifests', '--claude', '--codex', '--antigravity')) {
         Assert-True ($verifyLine.Contains($tok)) "Scenario L verify-only args missing $tok"
     }
     Assert-True (-not $verifyLine.Contains('.rook-stage')) 'Scenario L verify-only args must not reference .rook-stage'
+
+    # Scenario M: Antigravity-only install + rollback (codex deselected)
+    Write-Host '3M. Antigravity-only install + rollback leaves Codex untouched...'
+    $sbM = New-Sandbox -BaseTemp $TempRoot -Name 'scM'
+    $codexSkillSentinel = Join-Path $sbM.UserProfile '.codex\skills\design-grasshopper\SKILL.md'
+    New-FileWithContent $codexSkillSentinel 'user-codex-skill'
+    $resM = Invoke-HarnessRun -ExePath $HarnessExe -SetupArgs @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/COMPONENTS="mcp,antigravity"', "/DIR=`"$($sbM.AppDir)`"") -EnvVars (New-SandboxEnv $sbM @{
+        'ROOK_TEST_SIMULATE_STATE_MUTATION' = '1'
+        'ROOK_TEST_FAULT' = 'fail-postinstall'
+    })
+    Assert-True ($resM.ExitCode -ne 0) 'Scenario M expected non-zero exit on fail-postinstall rollback'
+    Assert-True (-not (Test-Path (Join-Path $sbM.UserProfile '.gemini'))) 'Scenario M rollback must remove newly created .gemini directories'
+    Assert-True (-not (Test-Path (Join-Path $sbM.AppDir '.agents\skills'))) 'Scenario M rollback must remove .agents\skills'
+    Assert-True (-not (Test-Path (Join-Path $sbM.LocalAppData 'Rook\AGENTS.md'))) 'Scenario M rollback must remove AGENTS.md when absent prior'
+    Assert-True ((Get-Content -LiteralPath $codexSkillSentinel -Raw) -eq 'user-codex-skill') 'Scenario M must not touch Codex skills when codex is deselected'
+
+    # Scenario N: Unmanaged plugins\rook (missing .rook-managed.json) preserved across install and rollback
+    Write-Host '3N. Unmanaged Antigravity plugin preserved untouched...'
+    $sbN = New-Sandbox -BaseTemp $TempRoot -Name 'scN'
+    $unmanagedManifest = Join-Path $sbN.UserProfile '.gemini\config\plugins\rook\plugin.json'
+    New-FileWithContent $unmanagedManifest '{"name":"rook","version":"0.0.1-user"}'
+    $resN = Invoke-HarnessRun -ExePath $HarnessExe -SetupArgs @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/COMPONENTS="mcp,antigravity"', "/DIR=`"$($sbN.AppDir)`"") -EnvVars (New-SandboxEnv $sbN @{
+        'ROOK_TEST_SIMULATE_STATE_MUTATION' = '1'
+        'ROOK_TEST_FAULT' = 'fail-postinstall'
+    })
+    Assert-True ($resN.ExitCode -ne 0) 'Scenario N expected non-zero exit on fail-postinstall rollback'
+    Assert-True (Test-Path -LiteralPath $unmanagedManifest) 'Scenario N must preserve unmanaged plugin.json across rollback'
+    Assert-True ((Get-Content -LiteralPath $unmanagedManifest -Raw) -eq '{"name":"rook","version":"0.0.1-user"}') 'Scenario N unmanaged plugin.json content altered'
+
+    # Scenario O: Checked snapshot preflight failure aborts before InstallStarted without wiping venv
+    Write-Host '3O. Checked preflight snapshot failure aborts cleanly before InstallStarted...'
+    $sbO = New-Sandbox -BaseTemp $TempRoot -Name 'scO'
+    $priorVenvPy = Join-Path $sbO.LocalAppData 'Rook\venv\Scripts\python.exe'
+    $priorClaude = Join-Path $sbO.UserProfile '.claude.json'
+    $priorCodex = Join-Path $sbO.UserProfile '.codex\config.toml'
+    New-FileWithContent $priorVenvPy 'prior-venv'
+    New-FileWithContent $priorClaude '{"mcpServers":{"rook":{"command":"prior"}}}'
+    New-FileWithContent $priorCodex '[mcp_servers.rook]'
+    $resO = Invoke-HarnessRun -ExePath $HarnessExe -SetupArgs @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/COMPONENTS="mcp,claude,codex"', "/DIR=`"$($sbO.AppDir)`"") -EnvVars (New-SandboxEnv $sbO @{
+        'ROOK_TEST_FAULT' = 'fail-snapshot'
+    })
+    Assert-True ($resO.ExitCode -ne 0) 'Scenario O expected non-zero exit on fail-snapshot preflight'
+    Assert-True ((Get-Content -LiteralPath $priorVenvPy -Raw) -eq 'prior-venv') 'Scenario O preflight abort must preserve existing venv'
+    Assert-True ((Get-Content -LiteralPath $priorClaude -Raw) -eq '{"mcpServers":{"rook":{"command":"prior"}}}') 'Scenario O preflight abort must preserve .claude.json'
+    $leftoverScratch = @(Get-ChildItem -LiteralPath $sbO.UserProfile -Filter '.rook-tx-backup-*' -Force -ErrorAction SilentlyContinue)
+    Assert-True ($leftoverScratch.Count -eq 0) 'Scenario O preflight abort must clean up scratch snapshot files'
+
+    # Scenario P: Early custody abort (locked app file) preserves pre-existing python runtime and managed plugins\rook
+    Write-Host '3P. Early move abort preserves pre-existing python runtime and managed plugins\rook...'
+    $sbP = New-Sandbox -BaseTemp $TempRoot -Name 'scP'
+    $priorPyExe = Join-Path $sbP.LocalAppData 'Rook\python\cpython-3.11.9\python.exe'
+    $priorAgMarker = Join-Path $sbP.UserProfile '.gemini\config\plugins\rook\.rook-managed.json'
+    $priorAgManifest = Join-Path $sbP.UserProfile '.gemini\config\plugins\rook\plugin.json'
+    $lockedAppFile = Join-Path $sbP.AppDir 'post_install.py'
+    New-FileWithContent $priorPyExe 'prior-python-bytes'
+    New-FileWithContent $priorAgMarker '{"schema_version":1}'
+    New-FileWithContent $priorAgManifest '{"name":"rook","version":"prior"}'
+    New-FileWithContent $lockedAppFile 'locked'
+    $lockHandle = [IO.File]::Open($lockedAppFile, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    try {
+        $resP = Invoke-HarnessRun -ExePath $HarnessExe -SetupArgs @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/COMPONENTS="mcp,antigravity"', "/DIR=`"$($sbP.AppDir)`"") -EnvVars (New-SandboxEnv $sbP)
+    } finally {
+        $lockHandle.Dispose()
+    }
+    Assert-True ($resP.ExitCode -ne 0) 'Scenario P expected non-zero exit when app file backup move fails'
+    Assert-True ((Get-Content -LiteralPath $priorPyExe -Raw) -eq 'prior-python-bytes') 'Scenario P abort before python custody must preserve pre-existing python runtime'
+    Assert-True ((Get-Content -LiteralPath $priorAgManifest -Raw) -eq '{"name":"rook","version":"prior"}') 'Scenario P abort before plugin custody must preserve pre-existing managed plugin'
+
+    # Scenario Q: Codex-only rollback does not clobber external Antigravity config
+    Write-Host '3Q. Codex-only rollback leaves unselected Antigravity config untouched...'
+    $sbQ = New-Sandbox -BaseTemp $TempRoot -Name 'scQ'
+    $unselectedAg = Join-Path $sbQ.UserProfile '.gemini\config\mcp_config.json'
+    New-FileWithContent $unselectedAg '{"mcpServers":{"user":"v2"}}'
+    $resQ = Invoke-HarnessRun -ExePath $HarnessExe -SetupArgs @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/COMPONENTS="mcp,codex"', "/DIR=`"$($sbQ.AppDir)`"") -EnvVars (New-SandboxEnv $sbQ @{
+        'ROOK_TEST_SIMULATE_STATE_MUTATION' = '1'
+        'ROOK_TEST_FAULT' = 'fail-postinstall'
+    })
+    Assert-True ($resQ.ExitCode -ne 0) 'Scenario Q expected non-zero exit on fail-postinstall'
+    Assert-True ((Get-Content -LiteralPath $unselectedAg -Raw) -eq '{"mcpServers":{"user":"v2"}}') 'Scenario Q must not overwrite unselected client config'
+
+    # Scenario R: Antigravity-only rollback restores retired Codex skill removed during post-install
+    Write-Host '3R. Antigravity-only rollback restores retired Codex skill design-road...'
+    $sbR = New-Sandbox -BaseTemp $TempRoot -Name 'scR'
+    $retiredRoadSkill = Join-Path $sbR.UserProfile '.codex\skills\design-road\SKILL.md'
+    New-FileWithContent $retiredRoadSkill 'prior-retired-road-skill'
+    $resR = Invoke-HarnessRun -ExePath $HarnessExe -SetupArgs @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/COMPONENTS="mcp,antigravity"', "/DIR=`"$($sbR.AppDir)`"") -EnvVars (New-SandboxEnv $sbR @{
+        'ROOK_TEST_SIMULATE_STATE_MUTATION' = '1'
+        'ROOK_TEST_FAULT' = 'fail-postinstall'
+    })
+    Assert-True ($resR.ExitCode -ne 0) 'Scenario R expected non-zero exit on fail-postinstall rollback'
+    Assert-True ((Get-Content -LiteralPath $retiredRoadSkill -Raw) -eq 'prior-retired-road-skill') 'Scenario R rollback must restore retired Codex skill even when Codex was deselected'
+
+    # Scenario S: Retired Codex skill junction preserved on rollback + Claude Desktop .json.bak preserved
+    Write-Host '3S. NTFS junction skill rollback & Claude Desktop .json.bak restoration...'
+    $sbS = New-Sandbox -BaseTemp $TempRoot -Name 'scS'
+    $junctionTarget = Join-Path $TempRoot 'scS-junction-target'
+    New-FileWithContent (Join-Path $junctionTarget 'keep.txt') 'target-intact'
+    $codexRootS = Join-Path $sbS.UserProfile '.codex\skills'
+    New-Item -ItemType Directory -Path $codexRootS -Force | Out-Null
+    $roadJunction = Join-Path $codexRootS 'design-road'
+    cmd /c "mklink /J `"$roadJunction`" `"$junctionTarget`"" | Out-Null
+    Assert-True ((Get-Item -LiteralPath $roadJunction -Force).Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) 'Scenario S setup failed to create NTFS junction'
+    $desktopCfgS = Join-Path $sbS.AppData 'Claude\claude_desktop_config.json'
+    $desktopBakS = Join-Path $sbS.AppData 'Claude\claude_desktop_config.json.bak'
+    New-FileWithContent $desktopCfgS '{"mcpServers":{"rook":{"command":"prior-desktop"}}}'
+    New-FileWithContent $desktopBakS '{"mcpServers":{"rook":{"command":"prior-desktop-bak"}}}'
+    $resS = Invoke-HarnessRun -ExePath $HarnessExe -SetupArgs @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/COMPONENTS="mcp,claude"', "/DIR=`"$($sbS.AppDir)`"") -EnvVars (New-SandboxEnv $sbS @{
+        'ROOK_TEST_SIMULATE_STATE_MUTATION' = '1'
+        'ROOK_TEST_FAULT' = 'fail-postinstall'
+    })
+    Assert-True ($resS.ExitCode -ne 0) 'Scenario S expected non-zero exit on fail-postinstall rollback'
+    $restoredItem = Get-Item -LiteralPath $roadJunction -Force
+    Assert-True ($restoredItem.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) 'Scenario S rollback must restore design-road as an NTFS junction'
+    Assert-True ((Get-Content -LiteralPath (Join-Path $junctionTarget 'keep.txt') -Raw) -eq 'target-intact') 'Scenario S junction target contents must stay untouched'
+    Assert-True ((Get-Content -LiteralPath $desktopCfgS -Raw) -eq '{"mcpServers":{"rook":{"command":"prior-desktop"}}}') 'Scenario S rollback must restore claude_desktop_config.json'
+    Assert-True ((Get-Content -LiteralPath $desktopBakS -Raw) -eq '{"mcpServers":{"rook":{"command":"prior-desktop-bak"}}}') 'Scenario S rollback must restore pre-existing claude_desktop_config.json.bak'
+
+    # Scenario T: Rollback keeps suppressed Antigravity plugin mcp_config.json removed when suppression flag is set
+    Write-Host '3T. Rollback keeps suppressed Antigravity plugin mcp_config.json removed...'
+    $sbT = New-Sandbox -BaseTemp $TempRoot -Name 'scT'
+    $agPluginDirT = Join-Path $sbT.UserProfile '.gemini\config\plugins\rook'
+    New-FileWithContent (Join-Path $agPluginDirT '.rook-managed.json') '{"schema_version":1,"managed_by":"rook-installer"}'
+    New-FileWithContent (Join-Path $agPluginDirT 'plugin.json') '{"name":"rook","version":"prior-ag"}'
+    New-FileWithContent (Join-Path $agPluginDirT 'mcp_config.json') '{"mcpServers":{"rook":{"command":"stale-write"}}}'
+    New-FileWithContent (Join-Path $sbT.UserProfile '.gemini\config\mcp_config.json') '{"mcpServers":{"rook":{"command":"custom"}}}'
+    $resT = Invoke-HarnessRun -ExePath $HarnessExe -SetupArgs @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/COMPONENTS="mcp,antigravity"', "/DIR=`"$($sbT.AppDir)`"") -EnvVars (New-SandboxEnv $sbT @{
+        'ROOK_TEST_SIMULATE_STATE_MUTATION' = '1'
+        'ROOK_TEST_SIMULATE_AG_SUPPRESSION' = '1'
+        'ROOK_TEST_FAULT' = 'fail-postinstall'
+    })
+    Assert-True ($resT.ExitCode -ne 0) 'Scenario T expected non-zero exit on fail-postinstall rollback'
+    Assert-True ((Get-Content -LiteralPath (Join-Path $agPluginDirT 'plugin.json') -Raw) -eq '{"name":"rook","version":"prior-ag"}') 'Scenario T rollback must restore prior plugin.json'
+    Assert-True (-not (Test-Path (Join-Path $agPluginDirT 'mcp_config.json'))) 'Scenario T rollback must keep suppressed plugin mcp_config.json removed'
+    Assert-True (-not (Test-Path (Join-Path $sbT.LocalAppData 'Rook\logs\ag_mcp_suppressed.flag'))) 'Scenario T rollback must clean up ag_mcp_suppressed.flag'
 
     Write-Host 'All Step 5B installer transaction tests passed.'
 }

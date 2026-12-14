@@ -17,6 +17,7 @@ def isolated_launch_store(monkeypatch, tmp_path):
     store = VertexStore(tmp_path / 'auth' / 'vertex.json', mutex_name='Local\\Rook.Chirp.Test.' + uuid.uuid4().hex)
     monkeypatch.setattr(VertexStore, 'production', lambda: store)
     # These tests fake Popen; real process tracking is covered by the integration tests.
+    monkeypatch.setattr(chirp_manager, "_chirp_process", None)
     from rook import chirp_launch_tracking
     monkeypatch.setattr(chirp_launch_tracking, 'process_identity', lambda pid: {'pid':pid, 'created':1})
     monkeypatch.setattr(chirp_launch_tracking, 'ProcessJob', lambda _: SimpleNamespace(assign=lambda _: None, close=lambda: None))
@@ -662,6 +663,28 @@ async def test_required_vertex_never_adopts_unmanaged_child(monkeypatch):
     assert result["running"] is False
     assert result["error_code"] == "vertex_restart_required"
     assert result["port"] == 9123
+
+
+@pytest.mark.asyncio
+async def test_shared_chirp_reload_can_move_to_a_new_port(monkeypatch):
+    discovery = {"host": "127.0.0.1", "port": 9123, "pid": 4101}
+
+    async def reload_during_wait(_seconds):
+        nonlocal discovery
+        discovery = {"host": "127.0.0.1", "port": 9124, "pid": 4102}
+
+    async def fake_health(_host, port):
+        return {"status": "ok"} if port == 9124 else None
+
+    monkeypatch.setattr(chirp_manager, "_find_live_discovery", lambda: discovery)
+    monkeypatch.setattr(chirp_manager, "_read_health", fake_health)
+    monkeypatch.setattr(chirp_manager.asyncio, "sleep", reload_during_wait)
+    monkeypatch.setattr(chirp_manager, "STARTUP_MAX_WAIT", 1.0)
+
+    result = await chirp_manager.ensure_chirp_running("anthropic/claude-sonnet-5")
+
+    assert result["running"] is True
+    assert result["port"] == 9124
 
 
 @pytest.mark.asyncio

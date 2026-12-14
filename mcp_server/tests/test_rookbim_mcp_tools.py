@@ -104,12 +104,13 @@ async def test_rookbim_status_active_document_and_clear_selection_have_port_only
     tools = await _tools_by_name()
 
     for name in ("rookbim_status", "rookbim_active_document", "rookbim_list_categories", "rookbim_clear_selection"):
-        assert tools[name].inputSchema == {
-            "type": "object",
-            "properties": {"port": PORT_SCHEMA},
-            "required": [],
-            "additionalProperties": False,
-        }
+        schema = tools[name].inputSchema
+        assert schema["type"] == "object"
+        assert schema["required"] == []
+        assert schema["additionalProperties"] is False
+        assert schema["properties"]["port"] == PORT_SCHEMA
+        assert schema["properties"]["session"]["type"] == "string"
+        assert set(schema["properties"]) == {"port", "session"}
 
 
 @pytest.mark.asyncio
@@ -392,6 +393,7 @@ async def test_rookbim_run_transaction_schema_requires_name_and_code():
         "timeoutSeconds",
         "documentKey",
         "port",
+        "session",
     }
     # documentKey is optional: an unsaved document may have none to pass.
     assert schema["properties"]["documentKey"]["type"] == "string"
@@ -577,7 +579,7 @@ async def test_rookbim_transaction_receipt_schema_takes_an_optional_id():
     assert schema["type"] == "object"
     assert schema["required"] == []
     assert schema["additionalProperties"] is False
-    assert set(schema["properties"]) == {"transactionId", "port"}
+    assert set(schema["properties"]) == {"transactionId", "port", "session"}
     assert schema["properties"]["transactionId"]["type"] == "string"
     assert schema["properties"]["transactionId"]["minLength"] == 1
     assert schema["properties"]["port"] == PORT_SCHEMA

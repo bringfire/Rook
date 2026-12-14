@@ -197,11 +197,23 @@ namespace Rook.Services.Vision.Image
                 throw new ArgumentException("Destination path is required.", nameof(destinationPath));
             if (maxBytes <= 0) throw new ArgumentOutOfRangeException(nameof(maxBytes));
 
-            if (artifact.Body is not RemoteArtifactBody remote)
+            if (artifact.Body is InlineArtifactBody inline)
             {
+                if (inline.Bytes.LongLength > maxBytes)
+                    return ImageArtifactFileMaterializationResult.Fail(ExecutionFailed(
+                        "Inline image exceeded the maximum allowed size."));
+                var mime = ImageMimeDetector.Detect(inline.Bytes);
+                if (!ImageMimeDetector.IsPngJpegOrWebp(mime) || mime != artifact.DeclaredMimeType)
+                    return ImageArtifactFileMaterializationResult.Fail(ExecutionFailed(
+                        "Inline image data does not match its declared format."));
+                using var output = new FileStream(destinationPath, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+                    81920, useAsync: true);
+                await output.WriteAsync(inline.Bytes, 0, inline.Bytes.Length, cancellationToken).ConfigureAwait(false);
+                return ImageArtifactFileMaterializationResult.Ok(destinationPath, inline.Bytes.LongLength, mime);
+            }
+            if (artifact.Body is not RemoteArtifactBody remote)
                 return ImageArtifactFileMaterializationResult.Fail(ExecutionFailed(
                     "Configured image artifact body type is unsupported."));
-            }
 
             var currentUri = remote.Url;
             using var downloadCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);

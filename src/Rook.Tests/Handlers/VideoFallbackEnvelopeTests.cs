@@ -16,6 +16,20 @@ namespace Rook.Tests.Handlers
     public class VideoFallbackEnvelopeTests
     {
         [Fact]
+        public void EstimateExplainsWhyTheAlternateRouteCannotHonorExplicitOptions()
+        {
+            using var rig = new Rig();
+            var request = Request();
+            request["options"] = new JsonObject { ["person_generation"] = "allow_all" };
+            var data = Data(Handler(rig).DispatchOffUi(request.ToJsonString()));
+            var fal = data["candidate_routes"]!.AsArray().Single(c => c!["provider"]!.GetValue<string>() == "fal")!;
+            Assert.False(fal["eligible"]!.GetValue<bool>());
+            Assert.Equal("options.person_generation", fal["incompatible_field"]!.GetValue<string>());
+            Assert.Contains("person_generation", fal["incompatible_reason"]!.GetValue<string>());
+            Assert.Equal("veo", data["primary_provider"]!.GetValue<string>());
+        }
+
+        [Fact]
         public async Task BridgeFixtureMatchesActualHandlers()
         {
             var fixtures = new JsonObject();

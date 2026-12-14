@@ -1744,4 +1744,73 @@ Test-ValidatorRejectsPythonRuntimeReleaseVersionMismatch
 Test-ValidatorRejectsChangedOcctSourceBundle
 Test-ValidatorRejectsOcctSourceBundleForAnotherCommit
 
+function Test-ValidatorChecksAntigravityPluginConfigIdentityWhenPresent {
+    $fixture = New-ValidatorFixture
+
+    try {
+        $smokeManifest = Get-Content -LiteralPath $fixture.SmokeManifestPath -Raw | ConvertFrom-Json
+        $smokeManifest.config_identity | Add-Member -NotePropertyName antigravity_plugin -NotePropertyValue ([ordered]@{
+            managed = $true
+            plugin_dir = 'C:/Users/test/.gemini/config/plugins/rook'
+            skill_count = 10
+            target_mode = 'shared_client'
+            tool_profile = 'lean'
+        })
+        $smokeManifest | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $fixture.SmokeManifestPath -Encoding UTF8
+
+        $okResult = Invoke-Validator -Arguments @(
+            '-File', $Validator,
+            '-Version', $fixture.Version,
+            '-RepoRoot', $RepoRoot,
+            '-GitSha', $fixture.GitSha,
+            '-InstallerPath', $fixture.InstallerPath,
+            '-FfmpegSourceBundleManifestPath', $fixture.SourceBundleManifestPath,
+            '-OcctSourceBundleManifestPath', $fixture.OcctSourceBundleManifestPath,
+            '-SmokeManifestPath', $fixture.SmokeManifestPath,
+            '-OutputManifestPath', $fixture.OutputManifestPath,
+            '-MinInstallerBytes', '1'
+        )
+        Assert-True -Condition ($okResult.ExitCode -eq 0) -Message "Validator rejected valid antigravity_plugin config_identity. Output: $($okResult.Output)"
+
+        $smokeManifest.config_identity.antigravity_plugin.target_mode = 'default'
+        $smokeManifest | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $fixture.SmokeManifestPath -Encoding UTF8
+        $badResult = Invoke-Validator -Arguments @(
+            '-File', $Validator,
+            '-Version', $fixture.Version,
+            '-RepoRoot', $RepoRoot,
+            '-GitSha', $fixture.GitSha,
+            '-InstallerPath', $fixture.InstallerPath,
+            '-FfmpegSourceBundleManifestPath', $fixture.SourceBundleManifestPath,
+            '-OcctSourceBundleManifestPath', $fixture.OcctSourceBundleManifestPath,
+            '-SmokeManifestPath', $fixture.SmokeManifestPath,
+            '-OutputManifestPath', $fixture.OutputManifestPath,
+            '-MinInstallerBytes', '1'
+        )
+        Assert-True -Condition ($badResult.ExitCode -ne 0) -Message 'Validator accepted Antigravity config_identity with target_mode != shared_client.'
+        Assert-Contains -Text $badResult.Output -Expected 'antigravity_plugin.target_mode' -Message "Antigravity validator error was not specific. Output: $($badResult.Output)"
+
+        $smokeManifest.config_identity.antigravity_plugin['target_mode'] = 'default'
+        $smokeManifest.config_identity.antigravity_plugin['global_rook_preserved'] = 'false'
+        $smokeManifest | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $fixture.SmokeManifestPath -Encoding UTF8
+        $badStrBoolResult = Invoke-Validator -Arguments @(
+            '-File', $Validator,
+            '-Version', $fixture.Version,
+            '-RepoRoot', $RepoRoot,
+            '-GitSha', $fixture.GitSha,
+            '-InstallerPath', $fixture.InstallerPath,
+            '-FfmpegSourceBundleManifestPath', $fixture.SourceBundleManifestPath,
+            '-OcctSourceBundleManifestPath', $fixture.OcctSourceBundleManifestPath,
+            '-SmokeManifestPath', $fixture.SmokeManifestPath,
+            '-OutputManifestPath', $fixture.OutputManifestPath,
+            '-MinInstallerBytes', '1'
+        )
+        Assert-True -Condition ($badStrBoolResult.ExitCode -ne 0) -Message 'Validator accepted non-boolean string global_rook_preserved.'
+        Assert-Contains -Text $badStrBoolResult.Output -Expected 'must be a boolean' -Message "Boolean error not reported. Output: $($badStrBoolResult.Output)"
+    } finally {
+        Remove-Item -LiteralPath $fixture.TempRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+Test-ValidatorChecksAntigravityPluginConfigIdentityWhenPresent
+
 Write-Host 'Release artifact validator tests passed.'

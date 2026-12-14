@@ -1,4 +1,4 @@
-param(
+﻿param(
     [ValidateSet('All', 'Metadata', 'Guidance', 'Workflow')]
     [string]$Area = 'All'
 )
@@ -17,7 +17,7 @@ function Get-RepoPath {
 
 function Get-Text {
     param([string]$RelativePath)
-    return (Get-Content -LiteralPath (Get-RepoPath $RelativePath) -Raw) -replace "`r`n", "`n"
+    return (Get-Content -LiteralPath (Get-RepoPath $RelativePath) -Raw -Encoding UTF8) -replace "`r`n", "`n"
 }
 
 function Assert-True {
@@ -208,12 +208,14 @@ function Test-Guidance {
     Assert-NotContains -Text $preInstall -Unexpected '/plugin marketplace add' -Message 'Pre-install readme must not send users to Claude Code CLI commands.'
     $claudePostInstall = Get-Text 'installer/agent-assets/ROOK_CLAUDE_POST_INSTALL.md'
     $codexPostInstall = Get-Text 'installer/agent-assets/ROOK_CODEX_POST_INSTALL.md'
+    $antigravityPostInstall = Get-Text 'installer/agent-assets/ROOK_ANTIGRAVITY_POST_INSTALL.md'
     Assert-Contains -Text $claudePostInstall -Expected 'Customize > Plugins > Add > Add marketplace' -Message 'Claude post-install prompt must give the no-terminal plugin path.'
     Assert-Contains -Text $claudePostInstall -Expected "Only if I'm using the Claude Code command line" -Message 'Claude post-install prompt may offer /plugin commands only as the command-line fallback.'
     Assert-NotContains -Text $claudePostInstall -Unexpected 'you can run slash commands' -Message 'Claude post-install prompt must not have the agent install the plugin by slash command.'
     Assert-NotContains -Text $codexPostInstall -Unexpected '/plugin' -Message 'Codex post-install prompt must not mention Claude plugin commands.'
+    Assert-NotContains -Text $antigravityPostInstall -Unexpected '/plugin' -Message 'Antigravity post-install prompt must not mention Claude plugin commands.'
     $expectedTenSkills = @('capture-convention', 'chirp', 'chirp-cascade', 'clean-layers', 'design-grasshopper', 'execute-grasshopper', 'grasshopper2', 'plan-grasshopper', 'project-setup', 'twisted-column')
-    foreach ($postInstall in @($claudePostInstall, $codexPostInstall)) {
+    foreach ($postInstall in @($claudePostInstall, $codexPostInstall, $antigravityPostInstall)) {
         Assert-Contains -Text $postInstall -Expected 'never ask me to use a terminal' -Message 'Post-install prompts must keep users out of the terminal.'
         Assert-Contains -Text $postInstall -Expected 'rook_tools_call' -Message 'Post-install prompts must warn about approving the rook_tools_call gateway.'
         Assert-Contains -Text $postInstall -Expected 'mark this step PASS when all ten are listed' -Message 'Post-install prompts must let the skills step pass from session evidence.'

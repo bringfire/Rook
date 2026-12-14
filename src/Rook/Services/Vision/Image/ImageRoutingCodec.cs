@@ -1,18 +1,22 @@
 using System;
 using System.Linq;
 using System.Text.Json.Nodes;
+using Rook.Services.Vision.Image.Gemini;
 
 namespace Rook.Services.Vision.Image
 {
     /// <summary>Closed, safe attribution. No upstream strings are admitted into a receipt.</summary>
     public static class ImageRoutingCodec
     {
-        public static string? FalModel(string model) => model switch
+        public static string? FalModel(string model) => GeminiImageCapabilities.ResolveRetiredId(model) switch
         {
-            "gemini-3.1-flash-image-preview" => "fal-ai/nano-banana-2",
-            "gemini-3-pro-image-preview" => "fal-ai/nano-banana-pro",
+            GeminiImageCapabilities.NanoBanana2 => "fal-ai/nano-banana-2",
+            GeminiImageCapabilities.NanoBananaPro => "fal-ai/nano-banana-pro",
+            GeminiImageCapabilities.NanoBanana3 => "google/nano-banana-3",
+            GeminiImageCapabilities.NanoBanana3Layers => "google/nano-banana-3/layer-decomposition",
             _ => null
         };
+        // Only these synchronous fal models can dispatch without a confirmed configured quote.
         public static bool IsFalModel(string model) =>
             model == "fal-ai/nano-banana-2" || model == "fal-ai/nano-banana-pro";
         public static bool IsAffected(string provider, string model) =>
@@ -65,7 +69,7 @@ namespace Rook.Services.Vision.Image
                 var requested = Str(r, "requested_model");
                 var effective = requested == null ? null : FalModel(requested);
                 var endpoint = Str(r, "provider_endpoint");
-                if (Str(r, "requested_provider") != "gemini" || effective == null ||
+                if (Str(r, "requested_provider") != "gemini" || effective == null || !IsFalModel(effective) ||
                     Str(r, "effective_provider") != "fal" || Str(r, "effective_model") != effective ||
                     provider != "fal" || model != effective || (endpoint != effective && endpoint != effective + "/edit") ||
                     !EnumText(Str(r, "fallback_reason"), out ImageFallbackReason reason) ||

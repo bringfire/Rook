@@ -170,22 +170,25 @@ namespace Rook.Tests.Services.Vision.Image.Jobs
             await WaitForArtifactCountAsync(0);
         }
 
-        [Fact]
-        public async Task Explicit_unknown_submit_retains_uncertainty_in_durable_history()
+        [Theory]
+        [InlineData("fal", "fal_submission_unknown")]
+        [InlineData("gemini", "gemini_submission_unknown")]
+        public async Task Explicit_unknown_submit_retains_uncertainty_in_durable_history(string provider, string code)
         {
             _provider.OnSubmit = (_, _) => new FailedSubmitOutcome(new GenerationError(
                 GenerationErrorCode.ExecutionFailed, "response lost", true), SubmissionDisposition.Unknown);
             using var manager = Manager();
-            var job = await manager.SubmitAsync(Start(), CancellationToken.None);
+            var model = SyntheticResolvedModel(_provider, "synthetic-image", provider);
+            var job = await manager.SubmitAsync(Start(model.ModelId, model), CancellationToken.None);
             var status = await WaitForTerminalAsync(manager, job.JobId!.Value);
             Assert.Equal(ImageJobState.Error, status.State);
-            Assert.Equal("fal_submission_unknown", status.Error!.ProviderErrorCode); Assert.False(status.Error.Retryable);
+            Assert.Equal(code, status.Error!.ProviderErrorCode); Assert.False(status.Error.Retryable);
             var durable = _ledger.AllRecords.Last(r => r.JobId == job.JobId.Value);
-            Assert.Equal("fal_submission_unknown", durable.Error!.ProviderErrorCode); Assert.False(durable.Error.Retryable);
+            Assert.Equal(code, durable.Error!.ProviderErrorCode); Assert.False(durable.Error.Retryable);
             var jsonl = new JsonlImageJobLedger(Path.Combine(_root, "unknown.jsonl")); jsonl.Append(durable);
-            Assert.Equal("fal_submission_unknown", Assert.Single(jsonl.ReadAll().Records).Error!.ProviderErrorCode);
+            Assert.Equal(code, Assert.Single(jsonl.ReadAll().Records).Error!.ProviderErrorCode);
             using var restarted = Manager();
-            Assert.Equal("fal_submission_unknown", (await restarted.GetStatusAsync(job.JobId.Value, CancellationToken.None)).Error!.ProviderErrorCode);
+            Assert.Equal(code, (await restarted.GetStatusAsync(job.JobId.Value, CancellationToken.None)).Error!.ProviderErrorCode);
             Assert.Empty(_artifactStore.List());
         }
 
@@ -875,6 +878,7 @@ namespace Rook.Tests.Services.Vision.Image.Jobs
             Assert.Equal(ImageJobState.Interrupted, latest.State);
             Assert.Equal(stale.ProviderJobId, latest.ProviderJobId);
             Assert.Equal(GenerationErrorCode.Interrupted, latest.Error!.Code);
+            Assert.Equal(state == ImageJobState.Queued, latest.Error.Retryable);
             Assert.DoesNotContain("Submit", _provider.Calls);
             Assert.DoesNotContain("GetStatus", _provider.Calls);
         }

@@ -272,6 +272,79 @@ namespace Rook.GhMedia.Tests
             Assert.Null(stripped.PreviewImagePath);
         }
 
+        [Theory]
+        [InlineData("t2v", null)]
+        [InlineData("i2v", "allow_adult")]
+        [InlineData("interp", "disallow")]
+        public async Task VertexVeo_EstimateAndSubmitUseTheSamePeoplePolicyWithoutFraming(string mode, string? people)
+        {
+            const string model = "vertex_ai/veo-3.1-fast-generate-001";
+            var handler = new FakeHttpMessageHandler((req, _) => (HttpStatusCode.OK,
+                req.RequestUri!.AbsolutePath.EndsWith("/estimate")
+                    ? """{"success":true,"data":{"pricing_status":"unavailable","dollars_usd":null}}"""
+                    : JsonSerializer.Serialize(new { success = true, data = new { job_id = Guid.NewGuid() } })));
+            using var client = new RookMediaHttpClient(new Uri("http://127.0.0.1:50000/"), handler);
+            var start = mode == "t2v" ? null : new ArtifactRefDto(Guid.NewGuid(), "image");
+            var end = mode == "interp" ? new ArtifactRefDto(Guid.NewGuid(), "end_frame") : null;
+            var quote = await client.EstimateVideoAsync(new VideoEstimateRequestDto(
+                model, mode, 8, "1080p", "16:9", "Camera glide", start, end) { PersonGeneration = people });
+            Assert.Null(quote.DollarsUsd);
+            Assert.Null(quote.MaximumEstimatedCostUsd);
+            await client.StartVideoJobAsync(new VideoJobStartRequestDto(
+                model, mode, 8, "1080p", "16:9", "Camera glide", start, end,
+                MaxEstimatedCostUsd: quote.MaximumEstimatedCostUsd, SourceFraming: "fill") { PersonGeneration = people });
+
+            Assert.Equal(handler.Requests[0].Body, handler.Requests[1].Body);
+            using var json = JsonDocument.Parse(handler.Requests[0].Body!);
+            var body = json.RootElement;
+            Assert.Equal(people ?? "allow_adult", body.GetProperty("options").GetProperty("person_generation").GetString());
+            Assert.False(body.TryGetProperty("source_framing", out _));
+            Assert.False(body.TryGetProperty("max_estimated_cost_usd", out _));
+            Assert.Equal(start != null, body.TryGetProperty("start_frame", out _));
+            Assert.Equal(end != null, body.TryGetProperty("end_frame", out _));
+        }
+
+        [Fact]
+        public async Task VertexVeo_LegacyExternalZeroIsUnknownButPricedZeroRemainsNumeric()
+        {
+            var handler = new FakeHttpMessageHandler((_, body) => (HttpStatusCode.OK,
+                body!.Contains("vertex_ai/")
+                    ? """{"success":true,"data":{"dollars_usd":0,"pricing":{"pricing_source":"vertex-project-billing-unpriced"}}}"""
+                    : """{"success":true,"data":{"dollars_usd":0}}"""));
+            using var client = new RookMediaHttpClient(new Uri("http://127.0.0.1:50000/"), handler);
+            var request = new VideoEstimateRequestDto("vertex_ai/veo-3.1-fast-generate-001", "t2v", 4, "720p", "16:9", "Orbit");
+            Assert.Null((await client.EstimateVideoAsync(request)).MaximumEstimatedCostUsd);
+            Assert.Equal(0m, (await client.EstimateVideoAsync(request with { Model = "fal-ai/veo3.1/fast" })).MaximumEstimatedCostUsd);
+        }
+
+        [Fact]
+        public async Task Omni_SevenReferencesRetainQuotedProviderAndCompatibilityReason()
+        {
+            var handler = new FakeHttpMessageHandler((_, _) => (HttpStatusCode.OK, """
+                {"success":true,"data":{
+                    "model":"google/gemini-omni-flash/v1.2","primary_provider":"fal",
+                    "maximum_estimated_cost_usd":1.25,"estimate_fingerprint":"quote",
+                    "candidate_routes":[
+                        {"provider":"gemini","eligible":false,"incompatible_field":"reference_frames",
+                         "incompatible_reason":"At most six reference images."},
+                        {"provider":"fal","eligible":true}
+                    ]
+                }}
+                """));
+            using var client = new RookMediaHttpClient(new Uri("http://127.0.0.1:50000/"), handler);
+            var refs = new List<ArtifactRefDto>();
+            for (int i = 0; i < 7; i++) refs.Add(new ArtifactRefDto(Guid.NewGuid(), "image"));
+            var quote = await client.EstimateVideoAsync(new VideoEstimateRequestDto(
+                "gemini-omni-1.2-flash", "t2v", 8, "720p", "16:9", "Orbit", ReferenceFrames: refs));
+
+            Assert.Equal("fal", quote.PrimaryProvider);
+            Assert.Equal("fal.ai", quote.QuotedProvider);
+            Assert.Contains("Google AI Studio", quote.RouteNote);
+            Assert.Contains("six reference images", quote.RouteNote);
+            Assert.Equal(1.25m, quote.EstimatedMaximum);
+            Assert.Equal("quote", quote.EstimateFingerprint);
+        }
+
         [Fact]
         public async Task VideoClient_IncludesSourceFramingFill_OnlyForVeo31I2vAndInterp()
         {
@@ -490,6 +563,89 @@ namespace Rook.GhMedia.Tests
             Assert.Equal(impId, imported.ArtifactId);
             Assert.Contains("\"file_path\":\"C:\\\\images\\\\ref.png\"", handler.Requests[2].Body);
             Assert.Contains("\"expected_sha256\":\"abc\"", handler.Requests[2].Body);
+        }
+
+        [Theory]
+        [InlineData("nano-banana-3", false, false)]
+        [InlineData("gemini-nano-banana-3", false, false)]
+        [InlineData("google/nano-banana-3", false, true)]
+        [InlineData("nano-banana-3-layer-decomposition", true, true)]
+        [InlineData("gemini-nano-banana-3/layer-decomposition", true, false)]
+        [InlineData("google/nano-banana-3/layer-decomposition", true, true)]
+        public async Task NanoBanana3_PreservesMediaAndOptionsAcrossEstimateAndSubmit(string model, bool layers, bool configured)
+        {
+            var handler = new FakeHttpMessageHandler((req, _) => (HttpStatusCode.OK,
+                req.RequestUri!.AbsolutePath.EndsWith("/estimate")
+                    ? JsonSerializer.Serialize(new { success = true, data = new { quote_fingerprint = configured ? "fp" : null, max_estimated_cost_usd = 0.35m } })
+                    : JsonSerializer.Serialize(new { success = true, data = new { job_id = Guid.NewGuid() } })));
+            using var client = new RookMediaHttpClient(new Uri("http://127.0.0.1:50000/"), handler);
+            var source = new ArtifactRefDto(Guid.NewGuid());
+            var prompt = layers ? "Separate the furniture" : "Isolate the chair";
+            int? count = layers ? 5 : null;
+            int? seed = configured ? 42 : null;
+            var estimate = await client.EstimateImageAsync(new ImageEstimateRequestDto(model, prompt,
+                InputImage: source, Seed: seed, Transparent: !layers, NumLayers: count));
+            await client.StartImageJobAsync(new ImageJobStartRequestDto(model, prompt, InputImage: source,
+                QuoteFingerprint: estimate.QuoteFingerprint, MaxEstimatedCostUsd: estimate.MaximumEstimatedCostUsd,
+                Seed: seed, Transparent: !layers, NumLayers: count));
+
+            foreach (var req in handler.Requests)
+            {
+                using var parsed = JsonDocument.Parse(req.Body!);
+                var body = parsed.RootElement;
+                Assert.Equal(model, body.GetProperty("model").GetString());
+                Assert.Equal(prompt, body.GetProperty("prompt").GetString());
+                Assert.Equal(source.ArtifactId, body.GetProperty("media")[0].GetProperty("artifact_id").GetGuid());
+                if (configured) Assert.Equal(42, body.GetProperty("seed").GetInt32());
+                else Assert.False(body.TryGetProperty("seed", out _));
+                var options = body.GetProperty("options");
+                if (layers)
+                    Assert.Equal(5, options.GetProperty("num_layers").GetInt32());
+                else
+                {
+                    Assert.Equal("transparent", options.GetProperty("background").GetString());
+                    Assert.Equal("png", options.GetProperty("output_format").GetString());
+                }
+                if (req.Path.EndsWith("/jobs"))
+                {
+                    Assert.Equal(0.35m, body.GetProperty("max_estimated_cost_usd").GetDecimal());
+                    Assert.Equal(configured, body.TryGetProperty("quote_fingerprint", out _));
+                }
+            }
+        }
+
+        [Theory]
+        [InlineData("omni", "edit")]
+        [InlineData("google/gemini-omni-flash/v1.2", "extend")]
+        [InlineData("gemini-omni-1.2-flash", "edit")]
+        public async Task Omni_UsesClipAndInheritedSettingsForEstimateAndSubmit(string model, string mode)
+        {
+            var handler = new FakeHttpMessageHandler((req, _) => (HttpStatusCode.OK,
+                req.RequestUri!.AbsolutePath.EndsWith("/estimate")
+                    ? JsonSerializer.Serialize(new { success = true, data = new { estimate_fingerprint = "estimate", maximum_estimated_cost_usd = 1.23m, clip_upload_note = "Audio adjustment" } })
+                    : JsonSerializer.Serialize(new { success = true, data = new { job_id = Guid.NewGuid() } })));
+            using var client = new RookMediaHttpClient(new Uri("http://127.0.0.1:50000/"), handler);
+            var clip = new ArtifactRefDto(Guid.NewGuid(), "video");
+            var estimate = await client.EstimateVideoAsync(new VideoEstimateRequestDto(model, mode, 4, "720p", "16:9", "Dusk", clip));
+            Assert.Equal("Audio adjustment", estimate.ClipUploadNote);
+            await client.StartVideoJobAsync(new VideoJobStartRequestDto(model, mode, 4, "720p", "16:9", "Dusk", clip,
+                EstimateFingerprint: estimate.EstimateFingerprint, MaxEstimatedCostUsd: estimate.MaximumEstimatedCostUsd));
+            foreach (var req in handler.Requests)
+            {
+                using var parsed = JsonDocument.Parse(req.Body!);
+                var body = parsed.RootElement;
+                Assert.Equal(clip.ArtifactId, body.GetProperty("source_video").GetProperty("artifact_id").GetGuid());
+                Assert.Equal("video", body.GetProperty("source_video").GetProperty("role").GetString());
+                Assert.False(body.TryGetProperty("start_frame", out _));
+                Assert.False(body.TryGetProperty("source_framing", out _));
+                Assert.False(body.TryGetProperty("aspect_ratio", out _));
+                Assert.Equal(mode == "extend", body.TryGetProperty("duration_seconds", out _));
+                if (req.Path.EndsWith("/jobs"))
+                {
+                    Assert.Equal("estimate", body.GetProperty("estimate_fingerprint").GetString());
+                    Assert.Equal(1.23m, body.GetProperty("max_estimated_cost_usd").GetDecimal());
+                }
+            }
         }
 
         [Fact]

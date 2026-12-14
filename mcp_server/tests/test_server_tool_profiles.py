@@ -207,3 +207,33 @@ def test_lean_keeps_dg009_hidden_gh_mutators_behind_gateway(monkeypatch):
         "gh_set_script_pins",
         "gh_create_csharp_script",
     }.isdisjoint(lean)
+
+
+def test_shared_client_mode_hides_only_process_global_binding_tools(monkeypatch):
+    from rook import targeting
+
+    targeting.reset_targeting_state_for_tests()
+    try:
+        monkeypatch.delenv("ROOK_ENABLE_INTERACTIVE_COMMAND_LEARNING", raising=False)
+        monkeypatch.setenv("ROOK_MCP_TARGET_MODE", "shared_client")
+
+        counts = {}
+        for prof in ("full", "readonly", "lean"):
+            monkeypatch.setenv("ROOK_MCP_TOOL_PROFILE", prof)
+            names = {tool.name for tool in asyncio.run(server.list_tools())}
+            assert targeting.SHARED_CLIENT_HIDDEN_TOOLS.isdisjoint(names)
+            counts[prof] = len(names)
+
+        monkeypatch.setenv("ROOK_MCP_TOOL_PROFILE", "full")
+        monkeypatch.setenv("ROOK_ENABLE_INTERACTIVE_COMMAND_LEARNING", "1")
+        full_with_dep = {tool.name for tool in asyncio.run(server.list_tools())}
+        counts["full_with_deprecated"] = len(full_with_dep)
+
+        assert counts == {
+            "full": 438,
+            "full_with_deprecated": 441,
+            "readonly": 153,
+            "lean": 17,
+        }
+    finally:
+        targeting.reset_targeting_state_for_tests()

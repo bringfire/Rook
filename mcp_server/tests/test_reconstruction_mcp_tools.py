@@ -113,6 +113,7 @@ async def test_reconstruction_submit_dispatches_post_with_artifact_body():
         await server.call_tool("rhino_2d_to_3d_submit", args_in)
     args, _ = mock.call_args
     assert args == ("/reconstruction/2d-to-3d/jobs", "POST", args_in)
+    assert mock.call_args.kwargs["timeout"] > 180  # Allow the managed callback to return the job ID.
 
 
 @pytest.mark.asyncio
@@ -138,6 +139,7 @@ async def test_reconstruction_remove_background_dispatches_owned_route():
         await server.call_tool("rhino_2d_to_3d_remove_background", args_in)
     args, _ = mock.call_args
     assert args == ("/reconstruction/2d-to-3d/background-removals", "POST", args_in)
+    assert mock.call_args.kwargs["timeout"] > 180
 
 
 def test_reconstruction_remove_background_bridge_route():

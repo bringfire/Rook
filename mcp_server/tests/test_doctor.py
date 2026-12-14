@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 import rook.doctor as doctor
 from rook.doctor import (
     _build_probe_server_parameters,
@@ -8,7 +10,6 @@ from rook.doctor import (
     _probe_stderr_buffer,
     _should_check_claude,
     _should_check_codex,
-    _upsert_toml_section,
     _validate_codex_config,
     _validate_mcp_entry,
 )
@@ -268,9 +269,8 @@ def test_upsert_toml_section_replaces_only_target_section():
         ]
     )
 
-    updated = _upsert_toml_section(
+    updated = doctor.client_config.edit_codex(
         original,
-        "[mcp_servers.rook]",
         "\n".join(
             [
                 "[mcp_servers.rook]",
@@ -284,6 +284,28 @@ def test_upsert_toml_section_replaces_only_target_section():
     assert '[mcp_servers.rook]\ncommand = "new"\nargs = ["-m", "rook"]' in updated
     assert '[beta]\nvalue = "b"' in updated
     assert 'command = "old"' not in updated
+
+
+@pytest.mark.parametrize("table", ["{}", '{ other = { command = "peer" } }'])
+def test_codex_root_inline_table_survives_setup_repair_and_removal(table):
+    original = f'mcp_servers = {table} # team\nmodel = "example"\n'
+    expected = doctor._load_codex_toml(original)
+    installed = doctor.client_config.edit_codex(original, '[mcp_servers.rook]\ncommand="old"')
+    repaired = doctor.client_config.edit_codex(installed, '[mcp_servers.rook]\ncommand="new"')
+    assert doctor._load_codex_toml(repaired)["mcp_servers"]["rook"] == {"command": "new"}
+    removed = doctor.client_config.edit_codex(repaired, None)
+    assert doctor._load_codex_toml(removed) == expected
+    assert "# team" in removed
+
+
+def test_codex_repair_preserves_peer_with_header_comment():
+    peer = '# these options belong to my team\n  [mcp_servers.other] # workplace server\n  command = "other"\n'
+    updated = doctor.client_config.edit_codex(
+        '[mcp_servers.rook]\ncommand = "old"\n' + peer,
+        '[mcp_servers.rook]\ncommand = "new"',
+    )
+    assert peer in updated
+    assert peer in doctor.client_config.edit_codex(updated, None)
 
 
 def test_validate_mcp_entry_fails_for_wrong_args(tmp_path: Path):
@@ -325,9 +347,8 @@ def test_validate_codex_config_fails_for_invalid_toml(tmp_path: Path):
 def test_upsert_toml_section_appends_when_missing():
     original = '[alpha]\nvalue = "a"\n'
 
-    updated = _upsert_toml_section(
+    updated = doctor.client_config.edit_codex(
         original,
-        "[mcp_servers.rook]",
         "\n".join(
             [
                 "[mcp_servers.rook]",
@@ -355,9 +376,8 @@ def test_upsert_toml_section_replaces_child_sections_with_parent():
         ]
     )
 
-    updated = _upsert_toml_section(
+    updated = doctor.client_config.edit_codex(
         original,
-        "[mcp_servers.rook]",
         "\n".join(
             [
                 "[mcp_servers.rook]",
@@ -408,6 +428,40 @@ def test_read_json_for_update_missing_file_and_cp1252_fallback(tmp_path: Path):
     assert "Café" in parsed["projects"]
 
 
+@pytest.mark.parametrize("original", [
+    'mcp_servers.rook.command="old"\nmcp_servers.rook.enabled=false\n',
+    '[mcp_servers]\nrook = {command="old", enabled=false}\n',
+])
+def test_codex_inline_and_dotted_registration(original):
+    updated = doctor.client_config.edit_codex(original, '[mcp_servers.rook]\ncommand="new"\n')
+    assert doctor._load_codex_toml(updated)["mcp_servers"]["rook"] == {"command": "new", "enabled": False}
+    removed = doctor.client_config.edit_codex(original, None)
+    assert "rook" not in doctor._load_codex_toml(removed).get("mcp_servers", {})
+
+
+@pytest.mark.parametrize("broken", [
+    b'{"mcpServers":null}',
+    b'{"mcpServers":{"rook":{"type":"stdio","command":["python"]}}}',
+    b'{"mcpServers":{"rook":{"type":"stdio","command":"python","args":null}}}',
+])
+def test_malformed_server_map_is_nonfatal_during_repair_and_verification(tmp_path, monkeypatch, broken):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    runtime_paths = _runtime_paths(tmp_path)
+    monkeypatch.setattr(doctor, "resolve_runtime_paths", lambda: runtime_paths)
+    targets = _config_targets()
+    for target in (targets["claude_user"], targets["claude_desktop"]):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(broken)
+    assert not _should_check_claude(False)
+    for fix in (True, False):
+        result = doctor.run_doctor(fix=fix, check_claude=True, skip_handshake=True)
+        for name in ("Claude Code config", "Claude Desktop config"):
+            check = next(c for c in result.checks if c.name == name)
+            assert not check.ok and check.severity == "warning"
+        assert targets["claude_user"].read_bytes() == targets["claude_desktop"].read_bytes() == broken
+
+
 def test_run_doctor_fix_survives_invalid_utf8_claude_config(tmp_path: Path, monkeypatch):
     """Re-review repro: run_doctor(fix=True, check_claude=True,
     skip_handshake=True) against an invalid-UTF-8 ~/.claude.json must not
@@ -431,3 +485,297 @@ def test_run_doctor_fix_survives_invalid_utf8_claude_config(tmp_path: Path, monk
     config_checks = [c for c in result.checks if c.name == "Claude Code config"]
     assert config_checks and config_checks[0].severity == "warning"
     assert "left untouched" in (config_checks[0].detail or "")
+
+
+def _seed_curated_skill_sources(runtime_paths, version: str = "2.1.0") -> None:
+    mcp_dir = runtime_paths.mcp_server_dir
+    mcp_dir.mkdir(parents=True, exist_ok=True)
+    (mcp_dir / "pyproject.toml").write_text(
+        f'[project]\nname = "rook"\nversion = "{version}"\n',
+        encoding="utf-8",
+    )
+    skills_src = runtime_paths.install_root / ".agents" / "skills"
+    for name in doctor.CURATED_AGENT_SKILLS:
+        sdir = skills_src / name
+        sdir.mkdir(parents=True, exist_ok=True)
+        (sdir / "SKILL.md").write_text(f"# {name}\n", encoding="utf-8")
+
+
+def test_doctor_fix_antigravity_and_claude_desktop_target_mode(tmp_path: Path, monkeypatch):
+    import json as _json
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    appdata = tmp_path / "appdata"
+    (appdata / "Claude").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("APPDATA", str(appdata))
+    runtime_paths = _runtime_paths(tmp_path)
+    _seed_curated_skill_sources(runtime_paths, version="2.3.4")
+    monkeypatch.setattr(doctor, "resolve_runtime_paths", lambda: runtime_paths)
+
+    fake_python = tmp_path / "python.exe"
+    fake_python.write_bytes(b"MZ")
+
+    result = doctor.run_doctor(
+        fix=True,
+        check_claude=True,
+        check_antigravity=True,
+        explicit_client_selection=True,
+        skip_handshake=True,
+        expected_python_path=str(fake_python),
+    )
+
+    ag_plugin = tmp_path / ".gemini" / "config" / "plugins" / "rook"
+    manifest = _json.loads((ag_plugin / "plugin.json").read_text(encoding="utf-8"))
+    assert manifest["version"] == "2.3.4"
+    ag_mcp = _json.loads((ag_plugin / "mcp_config.json").read_text(encoding="utf-8"))
+    assert ag_mcp["mcpServers"]["rook"]["env"]["ROOK_MCP_TOOL_PROFILE"] == "lean"
+    assert ag_mcp["mcpServers"]["rook"]["env"]["ROOK_MCP_TARGET_MODE"] == "shared_client"
+    assert "type" not in ag_mcp["mcpServers"]["rook"]
+
+    claude_user = _json.loads((tmp_path / ".claude.json").read_text(encoding="utf-8"))
+    assert "ROOK_MCP_TARGET_MODE" not in claude_user["mcpServers"]["rook"]["env"]
+
+    claude_desktop = _json.loads((appdata / "Claude" / "claude_desktop_config.json").read_text(encoding="utf-8"))
+    assert claude_desktop["mcpServers"]["rook"]["env"]["ROOK_MCP_TARGET_MODE"] == "shared_client"
+
+    check_map = {c.name: c for c in result.checks}
+    assert check_map["Antigravity plugin manifest"].ok is True
+    assert check_map["Antigravity plugin skills"].ok is True
+    assert check_map["Antigravity MCP config"].ok is True
+    assert check_map["Claude Desktop config"].ok is True
+
+
+def test_doctor_preserves_custom_global_antigravity_and_unmanaged_plugin(tmp_path: Path, monkeypatch):
+    import json as _json
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    runtime_paths = _runtime_paths(tmp_path)
+    _seed_curated_skill_sources(runtime_paths, version="2.3.4")
+    monkeypatch.setattr(doctor, "resolve_runtime_paths", lambda: runtime_paths)
+
+    fake_python = tmp_path / "python.exe"
+    fake_python.write_bytes(b"MZ")
+
+    global_mcp = tmp_path / ".gemini" / "config" / "mcp_config.json"
+    global_mcp.parent.mkdir(parents=True, exist_ok=True)
+    global_mcp.write_text(
+        _json.dumps(
+            {
+                "mcpServers": {
+                    "rook": {
+                        "command": str(fake_python),
+                        "args": ["-m", "rook"],
+                        "cwd": str(runtime_paths.mcp_server_dir),
+                        "env": {"ROOK_MCP_TOOL_PROFILE": "readonly"},
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    res = doctor.run_doctor(
+        fix=True,
+        check_antigravity=True,
+        explicit_client_selection=True,
+        skip_handshake=True,
+        expected_python_path=str(fake_python),
+    )
+    ag_plugin = tmp_path / ".gemini" / "config" / "plugins" / "rook"
+    assert not (ag_plugin / "mcp_config.json").exists()
+    check_map = {c.name: c for c in res.checks}
+    assert check_map["Antigravity MCP config"].ok is True
+    assert check_map["Antigravity MCP config"].value == "custom global rook preserved"
+
+    # Shape-aware _should_check_claude does not crash on null mcpServers.
+    (tmp_path / ".claude.json").write_text('{"mcpServers": null}', encoding="utf-8")
+    assert doctor._should_check_claude(False) is False
+
+
+def test_doctor_warns_on_duplicate_legacy_global_and_migrates_with_fix(tmp_path: Path, monkeypatch):
+    import json as _json
+    import sys as _sys
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    runtime_paths = _runtime_paths(tmp_path)
+    _seed_curated_skill_sources(runtime_paths, version="2.3.4")
+    monkeypatch.setattr(doctor, "resolve_runtime_paths", lambda: runtime_paths)
+
+    real_python = _sys.executable
+
+    # Seed managed plugin FIRST, then add an exact-legacy global rook entry alongside it.
+    doctor.run_doctor(
+        fix=True,
+        check_antigravity=True,
+        explicit_client_selection=True,
+        skip_handshake=True,
+        expected_python_path=real_python,
+    )
+    global_mcp = tmp_path / ".gemini" / "config" / "mcp_config.json"
+    global_mcp.parent.mkdir(parents=True, exist_ok=True)
+    legacy_env = doctor._build_expected_env(runtime_paths)
+    global_mcp.write_text(
+        _json.dumps(
+            {
+                "mcpServers": {
+                    "rook": {
+                        "type": "stdio",
+                        "command": real_python,
+                        "args": ["-m", "rook"],
+                        "cwd": str(runtime_paths.mcp_server_dir),
+                        "env": legacy_env,
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    res_warn = doctor.run_doctor(
+        fix=False,
+        check_antigravity=True,
+        explicit_client_selection=True,
+        skip_handshake=True,
+        expected_python_path=real_python,
+    )
+    assert res_warn.ok is True
+    warn_checks = {c.name: c for c in res_warn.checks}
+    assert warn_checks["Antigravity MCP config"].ok is True
+    assert warn_checks["Antigravity global MCP config"].severity == "warning"
+    assert "duplicate exact-legacy" in (warn_checks["Antigravity global MCP config"].detail or "")
+
+    # Migrate the duplicate without overwriting a user's backup with live credentials.
+    backup = global_mcp.with_suffix(".json.bak")
+    backup.write_bytes(b"prior backup")
+    res_fix = doctor.run_doctor(
+        fix=True,
+        check_antigravity=True,
+        explicit_client_selection=True,
+        skip_handshake=True,
+        expected_python_path=real_python,
+    )
+    assert res_fix.ok is True
+    assert backup.read_bytes() == b"prior backup"
+    updated_global = _json.loads(global_mcp.read_text(encoding="utf-8"))
+    assert "rook" not in updated_global["mcpServers"]
+
+    # P2 #2: Doctor --fix persists ownership ledger entries so uninstall cleans repaired clients.
+    ownership = _json.loads((runtime_paths.data_root / "client-assets-ownership.json").read_text(encoding="utf-8"))
+    assert ownership["antigravity_plugin"] is True
+
+    # Round 2 P2 #4: Doctor records only Codex skills actually present/copied from source, not absent ones.
+    partial_home = tmp_path / "partial"
+    partial_home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: partial_home)
+    partial_rt = _runtime_paths(partial_home)
+    monkeypatch.setattr(doctor, "resolve_runtime_paths", lambda: partial_rt)
+    partial_mcp = partial_rt.mcp_server_dir
+    partial_mcp.mkdir(parents=True, exist_ok=True)
+    (partial_mcp / "pyproject.toml").write_text('[project]\nname="rook"\nversion="1.9.0"\n', encoding="utf-8")
+    partial_src = partial_rt.install_root / ".agents" / "skills" / "design-grasshopper"
+    partial_src.mkdir(parents=True, exist_ok=True)
+    (partial_src / "SKILL.md").write_text("# dg\n", encoding="utf-8")
+    doctor.run_doctor(
+        fix=True,
+        check_codex=True,
+        explicit_client_selection=True,
+        skip_handshake=True,
+        expected_python_path=real_python,
+    )
+    partial_ownership = _json.loads((partial_rt.data_root / "client-assets-ownership.json").read_text(encoding="utf-8"))
+    assert partial_ownership["codex_skills"] == ["design-grasshopper"]
+
+    # Round 2 P2 #7: UTF-8 BOM + {"mcpServers": {"rook": null}} treated as custom global preserved in doctor.
+    bom_global = partial_home / ".gemini" / "config" / "mcp_config.json"
+    bom_global.parent.mkdir(parents=True, exist_ok=True)
+    bom_global.write_bytes(b'\xef\xbb\xbf{"mcpServers": {"rook": null}}')
+    res_null_rook = doctor.run_doctor(
+        fix=True,
+        check_antigravity=True,
+        explicit_client_selection=True,
+        skip_handshake=True,
+        expected_python_path=real_python,
+    )
+    null_checks = {c.name: c for c in res_null_rook.checks}
+    assert null_checks["Antigravity MCP config"].ok is True
+    assert null_checks["Antigravity MCP config"].value == "custom global rook preserved"
+    assert not (partial_home / ".gemini" / "config" / "plugins" / "rook" / "mcp_config.json").exists()
+
+    # Round 3 P2 #2: Corrupted ownership ledger (codex_skills dict) is rejected and left untouched.
+    corrupt_home = tmp_path / "corrupt_ledger"
+    corrupt_home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: corrupt_home)
+    corrupt_rt = _runtime_paths(corrupt_home)
+    monkeypatch.setattr(doctor, "resolve_runtime_paths", lambda: corrupt_rt)
+    (corrupt_rt.mcp_server_dir).mkdir(parents=True, exist_ok=True)
+    (corrupt_rt.mcp_server_dir / "pyproject.toml").write_text('[project]\nname="rook"\nversion="1.9.0"\n', encoding="utf-8")
+    (corrupt_rt.data_root).mkdir(parents=True, exist_ok=True)
+    corrupt_ledger_path = corrupt_rt.data_root / "client-assets-ownership.json"
+    corrupt_payload = _json.dumps({"schema_version": 1, "codex_skills": {"project-setup": False}})
+    corrupt_ledger_path.write_text(corrupt_payload, encoding="utf-8")
+    doctor._record_doctor_ownership(corrupt_rt.data_root, codex_skills=["chirp"])
+    assert corrupt_ledger_path.read_text(encoding="utf-8") == corrupt_payload
+
+    # Round 3 P1 #5: Unowned curated skill dir with user extra files is not claimed as owned, and symlinked targets are skipped.
+    safe_home = tmp_path / "safe_skills"
+    safe_home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: safe_home)
+    safe_rt = _runtime_paths(safe_home)
+    monkeypatch.setattr(doctor, "resolve_runtime_paths", lambda: safe_rt)
+    safe_rt.mcp_server_dir.mkdir(parents=True, exist_ok=True)
+    (safe_rt.mcp_server_dir / "pyproject.toml").write_text('[project]\nname="rook"\nversion="1.9.0"\n', encoding="utf-8")
+    for sname in ("project-setup", "chirp"):
+        sdir = safe_rt.install_root / ".agents" / "skills" / sname
+        sdir.mkdir(parents=True, exist_ok=True)
+        (sdir / "SKILL.md").write_text(f"# {sname}\n", encoding="utf-8")
+
+    user_skill = safe_home / ".codex" / "skills" / "project-setup"
+    user_skill.mkdir(parents=True, exist_ok=True)
+    (user_skill / "user_notes.txt").write_text("do not delete", encoding="utf-8")
+
+    outside_target = tmp_path / "outside_checkout"
+    outside_target.mkdir()
+    (outside_target / "SKILL.md").write_text("outside-original", encoding="utf-8")
+    symlink_skill = safe_home / ".codex" / "skills" / "chirp"
+    try:
+        symlink_skill.symlink_to(outside_target, target_is_directory=True)
+        created_link = True
+    except OSError:
+        created_link = False
+
+    doctor.run_doctor(
+        fix=True,
+        check_codex=True,
+        explicit_client_selection=True,
+        skip_handshake=True,
+        expected_python_path=real_python,
+    )
+    assert (user_skill / "user_notes.txt").read_text(encoding="utf-8") == "do not delete"
+    safe_ownership = _json.loads((safe_rt.data_root / "client-assets-ownership.json").read_text(encoding="utf-8"))
+    assert "project-setup" not in safe_ownership["codex_skills"]
+    if created_link:
+        assert (outside_target / "SKILL.md").read_text(encoding="utf-8") == "outside-original"
+        assert "chirp" not in safe_ownership["codex_skills"]
+
+    # 0-byte ~/.gemini/config/mcp_config.json (fresh Antigravity 2.0 default) is treated as empty, not unreadable.
+    empty_ag_home = tmp_path / "empty_ag_global"
+    empty_ag_home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: empty_ag_home)
+    empty_ag_rt = _runtime_paths(empty_ag_home)
+    _seed_curated_skill_sources(empty_ag_rt, version="1.9.0")
+    monkeypatch.setattr(doctor, "resolve_runtime_paths", lambda: empty_ag_rt)
+    empty_global = empty_ag_home / ".gemini" / "config" / "mcp_config.json"
+    empty_global.parent.mkdir(parents=True, exist_ok=True)
+    empty_global.write_bytes(b"")
+    res_empty_ag = doctor.run_doctor(
+        fix=True,
+        check_antigravity=True,
+        explicit_client_selection=True,
+        skip_handshake=True,
+        expected_python_path=real_python,
+    )
+    assert res_empty_ag.ok is True
+    assert (empty_ag_home / ".gemini" / "config" / "plugins" / "rook" / "mcp_config.json").is_file()
+    assert empty_global.read_bytes() == b""

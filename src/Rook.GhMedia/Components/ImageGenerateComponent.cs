@@ -28,7 +28,10 @@ namespace Rook.GhMedia.Components
             int? Seed,
             MediaToken? InputToken,
             IReadOnlyList<MediaToken> ReferenceTokens,
-            string? LegacyV1RecipeHash = null);
+            bool Transparent,
+            int? NumLayers,
+            string? LegacyV1RecipeHash = null,
+            decimal? PlannedMaximumUsd = null);
 
         private readonly List<PendingImageSpec> _pendingSpecs = new();
         private readonly List<MediaToken> _solvedTokens = new();
@@ -83,9 +86,9 @@ namespace Rook.GhMedia.Components
 
         protected override void RegisterInputParams(GH_InputParamManager pManager)
         {
-            pManager.AddTextParameter("Prompt", "P", "Text prompt describing the target render or edit (optional for promptless operations such as google/nano-banana-3/upsample).", GH_ParamAccess.item);
+            pManager.AddTextParameter("Prompt", "P", "Describe the render or edit. Layer decomposition accepts optional guidance. Upsampling ignores the prompt.", GH_ParamAccess.item);
             pManager[0].Optional = true;
-            pManager.AddTextParameter("Model", "M", "Rook image model id ('auto' picks fal-ai/flux-2 for T2I and fal-ai/nano-banana-2 for I2I).", GH_ParamAccess.item, "auto");
+            pManager.AddTextParameter("Model", "M", "Use nano-banana-3 or nano-banana-3-layer-decomposition for the preferred provider. Full IDs select a provider. Legacy auto uses fal Flux 2 for generation or Nano Banana 2 for edits.", GH_ParamAccess.item, "auto");
             pManager.AddParameter(new MediaTokenParam(), "Reference", "Ref", "Optional source/reference images (Viewport, Depth, or prior Images).", GH_ParamAccess.list);
             pManager[2].Optional = true;
             pManager.AddParameter(new MediaTokenParam(), "Mask", "Mask", "Optional mask token (reserved; currently rejected if wired until Rook backend adds mask role).", GH_ParamAccess.item);
@@ -98,6 +101,9 @@ namespace Rook.GhMedia.Components
             pManager[6].Optional = true;
             pManager.AddBooleanParameter("Run", "R", "Rising-edge trigger to execute uncached items.", GH_ParamAccess.item, false);
             pManager.AddBooleanParameter("Freeze", "F", "Lock cached outputs and block execution.", GH_ParamAccess.item, false);
+            pManager.AddBooleanParameter("Transparent", "Alpha", "Request a transparent PNG from Nano Banana 3.", GH_ParamAccess.item, false);
+            pManager.AddIntegerParameter("NumLayers", "N", "Nano Banana 3 layer decomposition count, 3 to 6 including the background. Defaults to 4.", GH_ParamAccess.item);
+            pManager[10].Optional = true;
         }
 
         protected override void RegisterOutputParams(GH_OutputParamManager pManager)
@@ -106,6 +112,7 @@ namespace Rook.GhMedia.Components
             pManager.AddTextParameter("ArtifactId", "Id", "Rook ArtifactStore GUID.", GH_ParamAccess.item);
             pManager.AddTextParameter("Cost", "$", "Estimated/quoted cost in USD when available.", GH_ParamAccess.item);
             pManager.AddTextParameter("Status", "S", "Execution status.", GH_ParamAccess.item);
+            pManager.AddParameter(new ImageTokenParam(), "Layers", "L", "Decomposed PNG layers in order, starting with the background.", GH_ParamAccess.list);
         }
 
         protected override void BeforeSolveInstance()
@@ -132,6 +139,8 @@ namespace Rook.GhMedia.Components
             bool hasSeed = false;
             bool run = false;
             bool freezeInput = false;
+            bool transparent = false;
+            int layerCount = 0;
 
             DA.GetData(0, ref prompt);
             DA.GetData(1, ref model);
@@ -142,6 +151,8 @@ namespace Rook.GhMedia.Components
             hasSeed = DA.GetData(6, ref seedVal);
             DA.GetData(7, ref run);
             DA.GetData(8, ref freezeInput);
+            DA.GetData(9, ref transparent);
+            int? numLayers = DA.GetData(10, ref layerCount) ? layerCount : null;
 
             SetFrozenFromPin(freezeInput);
             RecordRunPinInSolve(run);
@@ -159,7 +170,8 @@ namespace Rook.GhMedia.Components
                 DA.SetData(0, new ImageTokenGoo(replay));
                 DA.SetData(1, replay.ArtifactId?.ToString("D") ?? string.Empty);
                 DA.SetData(2, replay.EstimatedCostUsd is { } fc ? $"${fc:0.000}" : string.Empty);
-                DA.SetData(3, "Frozen");
+                DA.SetData(3, replay.StatusWithProvider("Frozen"));
+                EmitLayers(DA, replay);
                 return;
             }
 
@@ -207,6 +219,20 @@ namespace Rook.GhMedia.Components
                 ? (refs.Count == 0 ? "fal-ai/flux-2" : "fal-ai/nano-banana-2")
                 : rawModel;
             bool isPromptless = RookMediaHttpClient.IsPromptlessImageModel(resolvedModel);
+            bool isLayers = RookMediaHttpClient.IsLayerDecomposition(resolvedModel);
+            string? optionError = transparent && !RookMediaHttpClient.IsNanoBanana3(resolvedModel)
+                ? "Transparent requires the nano-banana-3 generation or edit model."
+                : numLayers.HasValue && (!isLayers || numLayers is < 3 or > 6)
+                    ? "NumLayers requires nano-banana-3-layer-decomposition and a count from 3 to 6."
+                    : isLayers && refs.Count != 1 ? "Layer decomposition requires exactly one Reference image." : null;
+            if (optionError != null)
+            {
+                HasValidationError = true;
+                AddRuntimeMessage(GH_RuntimeMessageLevel.Error, optionError);
+                SetNodeError(null, "Invalid image options");
+                DA.SetData(3, optionError);
+                return;
+            }
 
             aspectRatio = string.IsNullOrWhiteSpace(aspectRatio) ? null : aspectRatio!.Trim();
             resolution = string.IsNullOrWhiteSpace(resolution) ? null : resolution!.Trim();
@@ -230,7 +256,7 @@ namespace Rook.GhMedia.Components
                     aspectRatio = null;
                 }
             }
-            else if (string.IsNullOrWhiteSpace(effectivePrompt))
+            else if (!isLayers && string.IsNullOrWhiteSpace(effectivePrompt))
             {
                 return;
             }
@@ -256,7 +282,8 @@ namespace Rook.GhMedia.Components
                 }
             }
 
-            bool supportsSeed = string.Equals(resolvedModel, "fal-ai/flux-2", StringComparison.Ordinal);
+            bool supportsSeed = resolvedModel is "fal-ai/flux-2" or "nano-banana-3" or "nano-banana-3-layer-decomposition"
+                or "google/nano-banana-3" or "google/nano-banana-3/layer-decomposition";
             int? effectiveSeed = (hasSeed && supportsSeed) ? seedVal : null;
             if (hasSeed && !supportsSeed)
             {
@@ -278,6 +305,9 @@ namespace Rook.GhMedia.Components
                 ["resolution"] = resolution,
                 ["seed"] = effectiveSeed,
             };
+            // Leave existing recipe hashes untouched when the new controls are unused.
+            if (transparent) recipeParams["transparent"] = true;
+            if (numLayers.HasValue) recipeParams["num_layers"] = numLayers.Value;
             var recipeHash = RecipeHasher.Compute("image_generate", recipeParams, upstreamList);
             var legacyV1Hash = upstreamList.Count == 0
                 ? RecipeHasher.ComputeLegacyV1("image_generate", recipeParams, upstreamList)
@@ -298,11 +328,12 @@ namespace Rook.GhMedia.Components
                 DA.SetData(0, new ImageTokenGoo(hitToken));
                 DA.SetData(1, hitToken.ArtifactId?.ToString("D") ?? string.Empty);
                 DA.SetData(2, hitToken.EstimatedCostUsd is { } c ? $"${c:0.000}" : string.Empty);
-                DA.SetData(3, IsFrozen ? "Frozen" : "Cached");
+                DA.SetData(3, hitToken.StatusWithProvider(IsFrozen ? "Frozen" : "Cached"));
+                EmitLayers(DA, hitToken);
                 return;
             }
 
-            var spec = new PendingImageSpec(recipeHash, materializedCacheKey, parentSig, effectivePrompt, resolvedModel, resolution, aspectRatio, effectiveSeed, inputToken, extraRefs, legacyV1Hash);
+            var spec = new PendingImageSpec(recipeHash, materializedCacheKey, parentSig, effectivePrompt, resolvedModel, resolution, aspectRatio, effectiveSeed, inputToken, extraRefs, transparent, numLayers, legacyV1Hash);
             _pendingSpecs.Add(spec);
             HasStaleOrUncachedWork = true;
             PendingUncachedItemCount = _pendingSpecs.Count;
@@ -323,8 +354,22 @@ namespace Rook.GhMedia.Components
             DA.SetData(1, string.Empty);
             DA.SetData(2, cachedEstimate is { } ec ? $"~${ec:0.000}" : string.Empty);
             DA.SetData(3, IsFrozen ? "Frozen" : "Stale (click Run)");
+            if (isLayers) EmitLayers(DA, planned, numLayers ?? 4);
 
             ScheduleEstimateIfNeeded(spec);
+        }
+
+        private static void EmitLayers(IGH_DataAccess da, MediaToken token, int? plannedCount = null)
+        {
+            if (plannedCount == null && !token.HasRole("layer_1")) return;
+            var layers = new List<ImageTokenGoo> { new(token) };
+            for (int i = 1; i < (plannedCount ?? 6); i++)
+            {
+                string role = $"layer_{i}";
+                if (plannedCount == null && !token.HasRole(role)) break;
+                layers.Add(new ImageTokenGoo(token.WithRole(role)));
+            }
+            da.SetDataList(4, layers);
         }
 
         protected override void AfterSolveInstance()
@@ -408,10 +453,13 @@ namespace Rook.GhMedia.Components
 
             decimal cost = 0m;
             int unknown = 0;
-            foreach (var s in selected)
+            for (int i = 0; i < selected.Count; i++)
             {
-                if (_estimateCache.TryGetValue(s.MaterializedCacheKey, out var est) && est.HasValue)
+                if (_estimateCache.TryGetValue(selected[i].MaterializedCacheKey, out var est) && est.HasValue)
+                {
+                    selected[i] = selected[i] with { PlannedMaximumUsd = est.Value };
                     cost += est.Value;
+                }
                 else
                     unknown++;
             }
@@ -444,6 +492,8 @@ namespace Rook.GhMedia.Components
                         Resolution: spec.Resolution,
                         AspectRatio: spec.AspectRatio,
                         Seed: spec.Seed,
+                        Transparent: spec.Transparent,
+                        NumLayers: spec.NumLayers,
                         InputImage: ToRefDto(spec.InputToken),
                         ReferenceImages: spec.ReferenceTokens.Select(ToRefDto).Where(r => r != null).Cast<ArtifactRefDto>().ToList())).ConfigureAwait(false);
 
@@ -467,10 +517,7 @@ namespace Rook.GhMedia.Components
         }
 
         public override Func<CancellationToken, Task> CaptureExecutionSnapshot()
-        {
-            var snapshot = _pendingSpecs.ToList();
-            return ct => ExecuteSnapshotAsync(snapshot, ct);
-        }
+            => CaptureScopedExecutionPlan(null).ExecuteSnapshotAsync;
 
         public override Task ExecuteNodeAsync(CancellationToken ct)
             => CaptureExecutionSnapshot()(ct);
@@ -533,6 +580,8 @@ namespace Rook.GhMedia.Components
                         Resolution: spec.Resolution,
                         AspectRatio: spec.AspectRatio,
                         Seed: spec.Seed,
+                        Transparent: spec.Transparent,
+                        NumLayers: spec.NumLayers,
                         InputImage: inputRef,
                         ReferenceImages: refDtos), ct).ConfigureAwait(false);
 
@@ -543,6 +592,7 @@ namespace Rook.GhMedia.Components
                         _estimateCache[spec.MaterializedCacheKey] = quotedCost;
                         RuntimeState.EstimatedCostUsd = quotedCost;
                     }
+                    estimate.EnsureWithinPlan(spec.PlannedMaximumUsd);
 
                     ct.ThrowIfCancellationRequested();
                     if (IsDisposed)
@@ -559,6 +609,8 @@ namespace Rook.GhMedia.Components
                             Resolution: spec.Resolution,
                             AspectRatio: spec.AspectRatio,
                             Seed: spec.Seed,
+                            Transparent: spec.Transparent,
+                            NumLayers: spec.NumLayers,
                             InputImage: inputRef,
                             ReferenceImages: refDtos,
                             QuoteFingerprint: estimate.QuoteFingerprint,

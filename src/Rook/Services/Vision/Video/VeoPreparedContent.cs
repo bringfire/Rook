@@ -13,23 +13,48 @@ using Rook.Services.Vision.Video.Framing;
 
 namespace Rook.Services.Vision.Video
 {
-    // Only prepared dispatch uses this streaming content. Image bytes never become
-    // whole-image base64 strings or a second JSON payload buffer.
-    internal sealed class VeoPreparedContent : HttpContent
+    internal sealed class VeoPreparedContent : GooglePreparedContent
+    {
+        public VeoPreparedContent(VideoGenerationRequest request, VideoPreparedMediaSnapshot media,
+            object parameters, VideoPreparationLease phase, CancellationToken ct)
+            : base(request, media, phase, ct)
+        {
+            try
+            {
+                Text("{\"instances\":[{\"prompt\":" + JsonSerializer.Serialize(request.Prompt ?? ""));
+                foreach (var slot in media.Slots.Where(s => s.Role is "start_frame" or "end_frame"))
+                { Text(slot.Role == "start_frame" ? ",\"image\":" : ",\"lastFrame\":"); Image(slot); }
+                var references = media.Slots.Where(s => s.Role.StartsWith("reference_frames[", StringComparison.Ordinal)).ToArray();
+                if (references.Length > 0)
+                {
+                    Text(",\"referenceImages\":[");
+                    for (int i = 0; i < references.Length; i++) { Text(i == 0 ? "{\"image\":" : ",{\"image\":"); Image(references[i]); Text(",\"referenceType\":\"asset\"}"); }
+                    Text("]");
+                }
+                Text("}],\"parameters\":" + JsonSerializer.Serialize(parameters) + "}");
+            }
+            catch { Dispose(); throw; }
+        }
+        private void Image(VideoPreparedMediaSlot slot)
+        { Text("{\"bytesBase64Encoded\":\""); Base64(slot); Text("\",\"mimeType\":" + JsonSerializer.Serialize(slot.MimeType) + "}"); }
+    }
+
+    // Prepared Google requests stream the input bytes without building a
+    // whole-media base64 string or a second JSON payload buffer.
+    internal abstract class GooglePreparedContent : HttpContent
     {
         private sealed record Part(byte[]? Text, VideoPreparedMediaSlot? Image);
         private readonly object _gate = new();
         private readonly List<Part> _parts = new();
         private readonly SemaphoreSlim _serial = new(1, 1);
         private readonly CancellationToken _ct;
-        private readonly long _length;
         private VideoBufferReservation? _reservation;
         private byte[] _raw = Array.Empty<byte>(), _ascii = Array.Empty<byte>();
         private char[] _base64 = Array.Empty<char>();
         private int _active;
         private bool _disposed;
-        public VeoPreparedContent(VideoGenerationRequest request, VideoPreparedMediaSnapshot media,
-            object parameters, VideoPreparationLease phase, CancellationToken ct)
+        protected GooglePreparedContent(VideoGenerationRequest request, VideoPreparedMediaSnapshot media,
+            VideoPreparationLease phase, CancellationToken ct)
         {
             _ct = ct;
             // Conservative pre-allocation ceiling includes escaped text, serializer
@@ -42,28 +67,19 @@ namespace Rook.Services.Vision.Video
             {
                 _raw = new byte[49_152]; _base64 = new char[65_536]; _ascii = new byte[65_536];
                 Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
-                Text("{\"instances\":[{\"prompt\":" + JsonSerializer.Serialize(request.Prompt ?? ""));
-                foreach (var slot in media.Slots.Where(s => s.Role is "start_frame" or "end_frame"))
-                { Text(slot.Role == "start_frame" ? ",\"image\":" : ",\"lastFrame\":"); Image(slot); }
-                var references = media.Slots.Where(s => s.Role.StartsWith("reference_frames[", StringComparison.Ordinal)).ToArray();
-                if (references.Length > 0)
-                {
-                    Text(",\"referenceImages\":[");
-                    for (int i = 0; i < references.Length; i++) { Text(i == 0 ? "{\"image\":" : ",{\"image\":"); Image(references[i]); Text(",\"referenceType\":\"asset\"}"); }
-                    Text("]");
-                }
-                Text("}],\"parameters\":" + JsonSerializer.Serialize(parameters) + "}");
-                _length = _parts.Sum(p => p.Text?.LongLength ?? checked(((long)p.Image!.ByteLength + 2) / 3 * 4));
             }
             catch { Release(); throw; }
         }
-        private void Text(string value) => _parts.Add(new(Encoding.UTF8.GetBytes(value), null));
-        private void Image(VideoPreparedMediaSlot slot)
-        { Text("{\"bytesBase64Encoded\":\""); _parts.Add(new(null, slot)); Text("\",\"mimeType\":" + JsonSerializer.Serialize(slot.MimeType) + "}"); }
-        protected override bool TryComputeLength(out long length) { length = _length; return true; }
+        protected void Text(string value) => _parts.Add(new(Encoding.UTF8.GetBytes(value), null));
+        protected void Base64(VideoPreparedMediaSlot slot) => _parts.Add(new(null, slot));
+        protected override bool TryComputeLength(out long length)
+        {
+            length = _parts.Sum(p => p.Text?.LongLength ?? checked(((long)p.Image!.ByteLength + 2) / 3 * 4));
+            return true;
+        }
         protected override async Task SerializeToStreamAsync(Stream target, TransportContext? context)
         {
-            lock (_gate) { if (_disposed) throw new ObjectDisposedException(nameof(VeoPreparedContent)); _active++; }
+            lock (_gate) { if (_disposed) throw new ObjectDisposedException(GetType().Name); _active++; }
             bool entered = false;
             try
             {
@@ -91,7 +107,7 @@ namespace Rook.Services.Vision.Video
                 lock (_gate) { _active--; if (_disposed && _active == 0) Release(); }
             }
         }
-        private void CheckOpen() { _ct.ThrowIfCancellationRequested(); lock (_gate) if (_disposed) throw new ObjectDisposedException(nameof(VeoPreparedContent)); }
+        private void CheckOpen() { _ct.ThrowIfCancellationRequested(); lock (_gate) if (_disposed) throw new ObjectDisposedException(GetType().Name); }
         private void Release()
         { _parts.Clear(); _raw = Array.Empty<byte>(); _ascii = Array.Empty<byte>(); _base64 = Array.Empty<char>(); Interlocked.Exchange(ref _reservation, null)?.Dispose(); }
         protected override void Dispose(bool disposing)

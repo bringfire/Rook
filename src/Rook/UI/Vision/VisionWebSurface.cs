@@ -168,6 +168,7 @@ p { margin: 8px 0; line-height: 1.4; }
                 ["capture_depth"] = VisionOpRoute.Ui,
                 ["capture_viewport"] = VisionOpRoute.Ui,
                 ["preview_viewport"] = VisionOpRoute.Ui,
+                ["save_viewport_preview"] = VisionOpRoute.OffUi,
                 ["list_views"] = VisionOpRoute.Ui,
 
                 // Presentation reconciler (spec 2026-06-10): substrate-
@@ -184,6 +185,7 @@ p { margin: 8px 0; line-height: 1.4; }
                 ["consume_approved"] = VisionOpRoute.OffUi,
                 ["set_api_key"] = VisionOpRoute.OffUi,
                 ["set_provider_secret"] = VisionOpRoute.OffUi,
+                ["set_media_provider"] = VisionOpRoute.OffUi,
                 ["clear_provider_secret"] = VisionOpRoute.OffUi,
                 ["get_settings_overview"] = VisionOpRoute.OffUi,
                 ["list_image_models"] = VisionOpRoute.OffUi,
@@ -529,7 +531,7 @@ p { margin: 8px 0; line-height: 1.4; }
                                     () => _mediaImportHandler!.DispatchOffUi(body)).ConfigureAwait(false)
                             : isVideoOp
                                 ? await DispatchWithTimeoutAsync(op!, TimeSpan.FromSeconds(30),
-                                    ct => Task.Run(() => _videoHandler!.DispatchOffUi(body, ct)), "Video").ConfigureAwait(false)
+                                    ct => Task.FromResult(_videoHandler!.DispatchOffUi(body, ct)), "Video").ConfigureAwait(false)
                             : await Task.Run(
                                 () => _handler.DispatchOffUi(body)).ConfigureAwait(false);
                         break;
@@ -687,9 +689,12 @@ p { margin: 8px 0; line-height: 1.4; }
             ApiResponse response;
             try
             {
-                var task = dispatch(cts.Token);
+                // WebView callbacks enter on the UI thread. Media handlers can read
+                // entire reference files before reaching their first incomplete await.
+                var token = cts.Token;
+                var task = Task.Run(() => dispatch(token), token);
                 response = imageContext == null ? await task.ConfigureAwait(false)
-                    : await ImageSubmissionExecutor.AwaitAsync(task, cts.Token).ConfigureAwait(false);
+                    : await ImageSubmissionExecutor.AwaitAsync(task, token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cts.IsCancellationRequested)
             {
@@ -844,7 +849,7 @@ p { margin: 8px 0; line-height: 1.4; }
                 var artifact = _artifactStore.Get(artifactId);
                 bool visible = artifact != null
                     && !_artifactStore.HasDeletingMarker(artifactId)
-                    && _artifactStore.HasAllBlobFiles(artifact)
+                    && _artifactStore.HasRequiredBlobFiles(artifact)
                     && (VideoPublicationService.IsAffectedArtifact(artifact)
                         ? (_videoArtifactIsVisible?.Invoke(artifact) ?? false)
                         : (_imageArtifactIsVisible == null || _imageArtifactIsVisible(artifact)));

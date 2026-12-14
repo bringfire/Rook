@@ -12,8 +12,10 @@ Part of Path 2 meta-learning system. Sessions provide entry IDs for pattern cita
 
 import asyncio
 import functools
+import hashlib
 import json
 import logging
+import uuid
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -430,8 +432,9 @@ class GHSessionRecorder:
         # In-memory session cache: doc_key -> Session
         self._sessions: dict[str, Session] = {}
 
-        # Currently active document
+        # Currently active document (legacy global + PID-scoped)
         self._active_doc: Optional[str] = None
+        self._active_doc_by_pid: dict[int, str] = {}
 
         # Lock for thread safety
         self._lock = asyncio.Lock()
@@ -440,36 +443,134 @@ class GHSessionRecorder:
         self.storage_dir.mkdir(parents=True, exist_ok=True)
         self.active_dir.mkdir(parents=True, exist_ok=True)
 
-    def _doc_key(self, document: str, document_path: str) -> str:
-        """Create a unique key for a document."""
-        # Use path if available, otherwise just name
-        if document_path:
-            return document_path.replace("\\", "/").lower()
-        return document.lower()
+    @staticmethod
+    def _resolve_process_id(process_id: Optional[int] = None) -> Optional[int]:
+        if isinstance(process_id, int) and not isinstance(process_id, bool) and process_id > 0:
+            return process_id
+        from ..bridge import get_rhino_request_context
+
+        ctx_pid = get_rhino_request_context().get("process_id")
+        if isinstance(ctx_pid, int) and not isinstance(ctx_pid, bool) and ctx_pid > 0:
+            return ctx_pid
+        return None
+
+    def _get_active_doc_key(self, process_id: Optional[int]) -> Optional[str]:
+        if process_id is not None:
+            return self._active_doc_by_pid.get(process_id)
+        return self._active_doc
+
+    def _set_active_doc_key(self, process_id: Optional[int], doc_key: Optional[str]) -> None:
+        if process_id is not None:
+            if doc_key is None:
+                self._active_doc_by_pid.pop(process_id, None)
+            else:
+                self._active_doc_by_pid[process_id] = doc_key
+        else:
+            self._active_doc = doc_key
+
+    @staticmethod
+    def _matches_pid_scope(doc_key: str, process_id: Optional[int]) -> bool:
+        if process_id is not None:
+            return doc_key.startswith(f"rhino-{process_id}::")
+        return "::" not in doc_key
+
+    def _doc_key(
+        self,
+        document: str,
+        document_path: str,
+        process_id: Optional[int] = None,
+    ) -> str:
+        """Create a unique key for a document, scoped by Rhino PID when routed."""
+        pid = self._resolve_process_id(process_id)
+        base = document_path.replace("\\", "/").lower() if document_path else document.lower()
+        if pid is not None:
+            return f"rhino-{pid}::{base}"
+        return base
 
     def _session_file(self, doc_key: str, active: bool = True) -> Path:
-        """Get file path for a session."""
-        # Sanitize doc_key for filename
-        safe_name = doc_key.replace("/", "_").replace(":", "_").replace("\\", "_")
-        if len(safe_name) > 100:
-            safe_name = safe_name[-100:]
+        """Get collision-free file path for a session."""
+        if "::" in doc_key:
+            pid_prefix, raw_body = doc_key.split("::", 1)
+            pid_tag = f"{pid_prefix}__"
+        else:
+            raw_body = doc_key
+            pid_tag = ""
+        safe_stem = raw_body.replace("/", "_").replace(":", "_").replace("\\", "_")
+        safe_stem = safe_stem[:40] or "session"
+        digest = hashlib.sha256(doc_key.encode("utf-8")).hexdigest()[:12]
+        filename = f"{pid_tag}{safe_stem}_{digest}.json"
 
         if active:
-            return self.active_dir / f"{safe_name}.json"
-        else:
-            # Completed sessions go to main dir with session ID
-            return self.storage_dir / f"{safe_name}.json"
+            return self.active_dir / filename
+        return self.storage_dir / filename
+
+    def _legacy_active_file(self, raw_body: str) -> Path:
+        safe_name = raw_body.replace("/", "_").replace(":", "_").replace("\\", "_")
+        if len(safe_name) > 100:
+            safe_name = safe_name[-100:]
+        return self.active_dir / f"{safe_name}.json"
+
+    async def _migrate_legacy_active_session(self, doc_key: str) -> Optional[Session]:
+        """Handle pre-upgrade active session files stored under sanitized filenames."""
+        raw_body = doc_key.split("::", 1)[1] if "::" in doc_key else doc_key
+        legacy_path = self._legacy_active_file(raw_body)
+        hashed_path = self._session_file(doc_key, active=True)
+        if legacy_path == hashed_path or not legacy_path.is_file():
+            return None
+
+        try:
+            with open(legacy_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception as e:
+            logger.error(f"Failed to read legacy active session {legacy_path}: {e}")
+            return None
+
+        if not isinstance(data, dict):
+            return None
+        stored_path = str(data.get("document_path") or "").replace("\\", "/").lower()
+        stored_doc = str(data.get("document") or "").lower()
+        legacy_body = stored_path or stored_doc
+        if legacy_body != raw_body:
+            return None
+        stored_key = data.get("doc_key")
+        if stored_key is not None and stored_key not in (doc_key, raw_body):
+            return None
+
+        session = Session.from_dict(data)
+        if "::" not in doc_key or stored_key == doc_key:
+            if await self._save_session(session, doc_key):
+                legacy_path.unlink(missing_ok=True)
+            return session
+
+        # Pre-upgrade active file lacks PID custody; archive it under a collision-free session_id
+        # so prior notes stay accessible without risking cross-PID contamination.
+        session.status = "ended"
+        if not session.ended:
+            session.ended = datetime.utcnow().isoformat() + "Z"
+        archive_path = self.storage_dir / f"{session.session_id}.json"
+        if archive_path.exists():
+            session.session_id = f"{session.session_id}_{uuid.uuid4().hex[:6]}"
+            archive_path = self.storage_dir / f"{session.session_id}.json"
+        payload = session.to_dict()
+        payload["doc_key"] = raw_body
+        with open(archive_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2, ensure_ascii=False)
+        legacy_path.unlink(missing_ok=True)
+        return None
 
     async def _load_session(self, doc_key: str) -> Optional[Session]:
-        """Load session from disk if exists."""
+        """Load session from disk if exists and matches ``doc_key``."""
         path = self._session_file(doc_key, active=True)
 
         if not path.exists():
-            return None
+            return await self._migrate_legacy_active_session(doc_key)
 
         try:
             with open(path, "r", encoding="utf-8") as f:
                 data = json.load(f)
+            stored_key = data.get("doc_key")
+            if stored_key is not None and stored_key != doc_key:
+                return None
             return Session.from_dict(data)
         except Exception as e:
             logger.error(f"Failed to load session from {path}: {e}")
@@ -480,17 +581,26 @@ class GHSessionRecorder:
         path = self._session_file(doc_key, active=session.status != "ended")
 
         try:
+            payload = session.to_dict()
+            payload["doc_key"] = doc_key
             with open(path, "w", encoding="utf-8") as f:
-                json.dump(session.to_dict(), f, indent=2, ensure_ascii=False)
+                json.dump(payload, f, indent=2, ensure_ascii=False)
             return True
         except Exception as e:
             logger.error(f"Failed to save session to {path}: {e}")
             return False
 
-    async def _create_session(self, document: str, document_path: str) -> Session:
-        """Create a new session."""
+    async def _create_session(
+        self,
+        document: str,
+        document_path: str,
+        process_id: Optional[int] = None,
+    ) -> Session:
+        """Create a new session with a collision-free archive ID."""
         now = datetime.utcnow()
-        session_id = f"gh_session_{now.strftime('%Y%m%d_%H%M%S')}"
+        pid = self._resolve_process_id(process_id)
+        pid_part = f"rhino-{pid}_" if pid is not None else ""
+        session_id = f"gh_session_{pid_part}{now.strftime('%Y%m%d_%H%M%S_%f')}_{uuid.uuid4().hex[:6]}"
 
         session = Session(
             session_id=session_id,
@@ -536,27 +646,35 @@ class GHSessionRecorder:
         if doc_key in self._sessions:
             del self._sessions[doc_key]
 
-    async def ensure_session(self, document: str, document_path: str) -> Session:
+    async def ensure_session(
+        self,
+        document: str,
+        document_path: str,
+        process_id: Optional[int] = None,
+    ) -> Session:
         """Get or create session for document. Auto-switches if doc changed.
 
         Args:
             document: GH document name
             document_path: Full path to document
+            process_id: Optional Rhino process ID scope
 
         Returns:
             Active session for this document
         """
+        pid = self._resolve_process_id(process_id)
         async with self._lock:
-            doc_key = self._doc_key(document, document_path)
+            doc_key = self._doc_key(document, document_path, process_id=pid)
+            active_doc = self._get_active_doc_key(pid)
 
-            # Check if we're switching documents
-            if self._active_doc and self._active_doc != doc_key:
+            # Check if we're switching documents within this PID scope
+            if active_doc and active_doc != doc_key:
                 # Pause current session
-                if self._active_doc in self._sessions:
-                    old_session = self._sessions[self._active_doc]
+                if active_doc in self._sessions:
+                    old_session = self._sessions[active_doc]
                     if old_session.status == "active":
                         old_session.status = "paused"
-                        await self._save_session(old_session, self._active_doc)
+                        await self._save_session(old_session, active_doc)
                         logger.info(f"Paused session for {old_session.document}")
 
             # Get or create session for this document
@@ -566,7 +684,7 @@ class GHSessionRecorder:
                 # Check timeout
                 if await self._check_timeout(session, doc_key):
                     # Timed out - create new
-                    session = await self._create_session(document, document_path)
+                    session = await self._create_session(document, document_path, process_id=pid)
                     self._sessions[doc_key] = session
                 elif session.status == "paused":
                     # Resume
@@ -579,16 +697,16 @@ class GHSessionRecorder:
 
                 if session:
                     if await self._check_timeout(session, doc_key):
-                        session = await self._create_session(document, document_path)
+                        session = await self._create_session(document, document_path, process_id=pid)
                     elif session.status == "paused":
                         session.status = "active"
                         session.last_activity = datetime.utcnow().isoformat() + "Z"
                 else:
-                    session = await self._create_session(document, document_path)
+                    session = await self._create_session(document, document_path, process_id=pid)
 
                 self._sessions[doc_key] = session
 
-            self._active_doc = doc_key
+            self._set_active_doc_key(pid, doc_key)
             return session
 
     async def record(
@@ -599,6 +717,7 @@ class GHSessionRecorder:
         document: str,
         document_path: str,
         patterns_applied: Optional[list[str]] = None,
+        process_id: Optional[int] = None,
     ) -> int:
         """Record an entry to the session.
 
@@ -610,11 +729,13 @@ class GHSessionRecorder:
             document_path: Full document path
             patterns_applied: Optional list of pattern IDs that were used in this action
                              (Phase 2 integration)
+            process_id: Optional Rhino process ID scope
 
         Returns:
             Entry ID of the recorded action
         """
-        session = await self.ensure_session(document, document_path)
+        pid = self._resolve_process_id(process_id)
+        session = await self.ensure_session(document, document_path, process_id=pid)
 
         async with self._lock:
             entry = session.add_entry(action, params, result)
@@ -626,7 +747,7 @@ class GHSessionRecorder:
                         session.summary.patterns_applied.append(pattern_id)
 
             if WRITE_EVERY_ENTRY:
-                doc_key = self._doc_key(document, document_path)
+                doc_key = self._doc_key(document, document_path, process_id=pid)
                 await self._save_session(session, doc_key)
 
             logger.debug(f"Recorded entry #{entry.entry_id}: {action}")
@@ -638,6 +759,7 @@ class GHSessionRecorder:
         entry_id: Optional[int] = None,
         document: Optional[str] = None,
         document_path: Optional[str] = None,
+        process_id: Optional[int] = None,
     ) -> dict:
         """Add a note to an entry.
 
@@ -646,16 +768,19 @@ class GHSessionRecorder:
             entry_id: Specific entry to annotate (default: most recent)
             document: Document name (default: current active)
             document_path: Document path (default: current active)
+            process_id: Optional Rhino process ID scope
 
         Returns:
             {"success": bool, "attached_to_entry": int}
         """
+        pid = self._resolve_process_id(process_id)
         async with self._lock:
             # Find the session
+            active_doc = self._get_active_doc_key(pid)
             if document and document_path:
-                doc_key = self._doc_key(document, document_path)
-            elif self._active_doc:
-                doc_key = self._active_doc
+                doc_key = self._doc_key(document, document_path, process_id=pid)
+            elif active_doc:
+                doc_key = active_doc
             else:
                 return {"success": False, "error": "No active session"}
 
@@ -677,13 +802,15 @@ class GHSessionRecorder:
                 "error": None if success else "Entry not found",
             }
 
-    async def get_current(self) -> Optional[dict]:
+    async def get_current(self, process_id: Optional[int] = None) -> Optional[dict]:
         """Get current session info and stats."""
+        pid = self._resolve_process_id(process_id)
         async with self._lock:
-            if not self._active_doc or self._active_doc not in self._sessions:
+            active_doc = self._get_active_doc_key(pid)
+            if not active_doc or active_doc not in self._sessions:
                 return None
 
-            session = self._sessions[self._active_doc]
+            session = self._sessions[active_doc]
 
             return {
                 "session_id": session.session_id,
@@ -704,6 +831,7 @@ class GHSessionRecorder:
         outcome: Optional[OutcomeType] = None,
         document: Optional[str] = None,
         document_path: Optional[str] = None,
+        process_id: Optional[int] = None,
     ) -> dict:
         """Query session entries with pagination.
 
@@ -713,16 +841,19 @@ class GHSessionRecorder:
             outcome: Filter by outcome type
             document: Specific document (default: current)
             document_path: Document path
+            process_id: Optional Rhino process ID scope
 
         Returns:
             {"session_id", "total_entries", "returned", "offset", "entries"}
         """
+        pid = self._resolve_process_id(process_id)
         async with self._lock:
             # Find session
+            active_doc = self._get_active_doc_key(pid)
             if document and document_path:
-                doc_key = self._doc_key(document, document_path)
-            elif self._active_doc:
-                doc_key = self._active_doc
+                doc_key = self._doc_key(document, document_path, process_id=pid)
+            elif active_doc:
+                doc_key = active_doc
             else:
                 return {"error": "No active session", "entries": []}
 
@@ -750,31 +881,37 @@ class GHSessionRecorder:
         self,
         document: Optional[str] = None,
         document_path: Optional[str] = None,
+        process_id: Optional[int] = None,
     ) -> dict:
         """End a session and compute final summary.
 
         Args:
             document: Document name (default: current)
             document_path: Document path
+            process_id: Optional Rhino process ID scope
 
         Returns:
             {"session_id", "ended", "duration_minutes", "summary", "file_path"}
         """
+        pid = self._resolve_process_id(process_id)
         async with self._lock:
             # Find session
+            active_doc = self._get_active_doc_key(pid)
             if document and document_path:
-                doc_key = self._doc_key(document, document_path)
+                doc_key = self._doc_key(document, document_path, process_id=pid)
             elif document:
-                # Try to find session by document name alone
-                doc_key = self._doc_key(document, "")
+                # Try to find session by document name alone within the current PID scope
+                doc_key = self._doc_key(document, "", process_id=pid)
                 if doc_key not in self._sessions:
-                    # Search for a session matching this document name
                     for key, session in self._sessions.items():
-                        if session.document.lower() == document.lower():
+                        if (
+                            self._matches_pid_scope(key, pid)
+                            and session.document.lower() == document.lower()
+                        ):
                             doc_key = key
                             break
-            elif self._active_doc:
-                doc_key = self._active_doc
+            elif active_doc:
+                doc_key = active_doc
             else:
                 return {"error": "No active session"}
 
@@ -794,8 +931,8 @@ class GHSessionRecorder:
             await self._end_session(session, doc_key)
 
             # Clear active doc if this was it
-            if self._active_doc == doc_key:
-                self._active_doc = None
+            if self._get_active_doc_key(pid) == doc_key:
+                self._set_active_doc_key(pid, None)
 
             return {
                 "session_id": session.session_id,

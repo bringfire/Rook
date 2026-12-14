@@ -131,6 +131,17 @@ _JSON_TYPES = {"string": str, "integer": int, "number": (int, float),
                "boolean": bool, "array": list, "object": dict}
 
 
+def _matches_json_type(val: Any, schema_type: Any) -> bool:
+    if isinstance(schema_type, (list, tuple)):
+        return any(_matches_json_type(val, member) for member in schema_type)
+    py = _JSON_TYPES.get(schema_type)
+    if py is None:
+        return True
+    if schema_type in ("integer", "number") and isinstance(val, bool):
+        return False
+    return isinstance(val, py)
+
+
 def validate_arguments(schema, arguments) -> list[str]:
     errors: list[str] = []
     props = schema.get("properties", {}) if isinstance(schema, Mapping) else {}
@@ -149,12 +160,16 @@ def validate_arguments(schema, arguments) -> list[str]:
             continue
         val = arguments[key]
         t = spec.get("type")
-        py = _JSON_TYPES.get(t)
-        if py and not isinstance(val, py) or (t in ("integer", "number") and isinstance(val, bool)):
+        if t is not None and not _matches_json_type(val, t):
             errors.append(f"{key}: expected {t}")
             continue
         if "enum" in spec and val not in spec["enum"]:
             errors.append(f"{key}: must be one of {spec['enum']}")
+        if isinstance(val, str):
+            if "minLength" in spec and len(val) < spec["minLength"]:
+                errors.append(f"{key}: shorter than minLength {spec['minLength']}")
+            if "maxLength" in spec and len(val) > spec["maxLength"]:
+                errors.append(f"{key}: longer than maxLength {spec['maxLength']}")
         if isinstance(val, (int, float)) and not isinstance(val, bool):
             if "minimum" in spec and val < spec["minimum"]:
                 errors.append(f"{key}: below minimum {spec['minimum']}")
@@ -163,8 +178,7 @@ def validate_arguments(schema, arguments) -> list[str]:
         if t == "array" and isinstance(val, list):
             item_spec = spec.get("items") or {}
             item_t = item_spec.get("type") if isinstance(item_spec, Mapping) else None
-            ipy = _JSON_TYPES.get(item_t)
-            if ipy and any(not isinstance(v, ipy) or (item_t in ("integer", "number") and isinstance(v, bool)) for v in val):
+            if item_t is not None and any(not _matches_json_type(v, item_t) for v in val):
                 errors.append(f"{key}: array items must be {item_t}")
             elif isinstance(item_spec, Mapping) and "enum" in item_spec:
                 allowed = item_spec["enum"]

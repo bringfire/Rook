@@ -12,13 +12,18 @@ namespace Rook.Services.Vision.Video.Fal
 {
     internal static class FalVeoCompatibility
     {
+        internal static VideoRequestIntent DispatchIntent(VideoGenerationRequest request) =>
+            VideoRequestIntent.Normalize(request, request.Model == FalOmniProviderRegistration.ModelId
+                ? new System.Text.Json.Nodes.JsonObject()
+                : new FalVeoOptionsCodec().Serialize(request.Options));
+
         // Quote eligibility is metadata-only. Actual fal upload must also call
         // ValidateForUploadAsync: omitted framing has no prior pixel decode.
         internal static async Task<GenerationError?> ValidateForUploadAsync(VideoRequestIntent intent, FalVeoBinding binding,
             VideoPreparedMediaSnapshot snapshot, VideoPreparationLease phase, FfmpegVideoSourceValidator decoder, CancellationToken ct)
         {
             var error = ValidateMetadata(intent, binding, snapshot);
-            if (error != null || intent.Request.SourceFraming != null) return error;
+            if (error != null || intent.Request.SourceFraming != null || intent.Request.Mode is VideoMode.Edit or VideoMode.Extend) return error;
             var checkedSources = new HashSet<string>(StringComparer.Ordinal);
             foreach (var slot in snapshot.Slots)
             {
@@ -36,6 +41,7 @@ namespace Rook.Services.Vision.Video.Fal
         }
         public static GenerationError? ValidateMetadata(VideoRequestIntent intent, FalVeoBinding binding, VideoPreparedMediaSnapshot snapshot)
         {
+            if (binding.ModelId == FalOmniProviderRegistration.ModelId) return FalOmniProviderRegistration.Validate(intent, snapshot);
             var request = intent.Request;
             if (intent.PersonGenerationSupplied) return Error("Explicit Google person_generation cannot be translated to fal provider defaults.", "options.person_generation");
             if (string.IsNullOrWhiteSpace(request.Prompt)) return Error("fal Veo requires a nonempty prompt; supply a prompt or use Google.", "prompt");

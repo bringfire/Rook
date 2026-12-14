@@ -39,6 +39,25 @@ test('conditional_prices_and_maximum_are_confirmed', async()=>{
   const submit=h.calls.find(c=>c.op==='submit_video_job'); assert.equal(submit.estimate_fingerprint,h.estimate.estimate_fingerprint); assert.equal(submit.max_estimated_cost_usd,h.estimate.maximum_estimated_cost_usd);
   assert.match(h.get('video-cost-breakdown-body').innerHTML,/veo|fal/i);
 });
+test('Omni shows the actual first provider and explains the unavailable fal route before confirmation', async()=>{
+  const h=await harness({estimate_video_job:async()=>({success:true,data:{
+    ...fixture.estimate.data,primary_provider:'gemini',model:'gemini-omni-1.2-flash',
+    candidate_routes:[
+      {provider:'gemini',model:'gemini-omni-1.2-flash',eligible:true,total:1.6},
+      {provider:'fal',model:'google/gemini-omni-flash/v1.2',eligible:false,total:1.85,
+       incompatible_field:'start_frame',incompatible_reason:'The image format does not match its content.'}
+    ]}})});
+  await h.run('Video.runEstimate()');
+  assert.match(h.get('video-cost-detail').textContent,/Google AI Studio/);
+  h.run('Video.openCostModalIfHaveEstimate()');
+  assert.match(h.get('video-cost-modal-model').textContent,/Google AI Studio/);
+  const rows=h.get('video-cost-breakdown-body').innerHTML;
+  assert.match(rows,/fal\.ai.*image format does not match its content/);
+  assert.doesNotMatch(rows,/\$1\.85/);
+  const notice=h.run('videoExecutionNotice({effective_provider:"gemini",video_route:{fallback_reason:"fal_unavailable"}})');
+  assert.match(notice,/Google AI Studio.*fal\.ai unavailable/);
+  assert.doesNotMatch(notice,/Google route unavailable/);
+});
 test('stale_estimate_response_cannot_enable_submit', async()=>{
   let release; const h=await harness({estimate_video_job:()=>new Promise(r=>release=r)}); const pending=h.run('Video.runEstimate()');
   h.get('video-prompt').value='changed'; h.get('video-prompt').fire('input'); release(fixture.estimate.Data?{success:true,data:fixture.estimate.Data}:fixture.estimate); await pending; await h.get('video-cost-confirm-btn').fire('click'); assert.equal(h.calls.filter(c=>c.op==='submit_video_job').length,0);

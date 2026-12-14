@@ -289,6 +289,7 @@ $files = @(
   "installer\runtime\python-runtime-manifest.json",
   "installer\agent-assets\ROOK_CLAUDE_POST_INSTALL.md",
   "installer\agent-assets\ROOK_CODEX_POST_INSTALL.md",
+  "installer\agent-assets\ROOK_ANTIGRAVITY_POST_INSTALL.md",
   "installer\post_install.py",
   "installer\python_runtime_install.py",
   "installer\rook-icon.ico",

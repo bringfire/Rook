@@ -14,7 +14,7 @@
 
 #define MyAppName "Rook"
 #ifndef MyAppVersion
-#define MyAppVersion "1.9.0"
+#define MyAppVersion "1.9.1"
 #endif
 #define MyAppPublisher "Bringfire"
 #define MyAppURL "https://github.com/bringfire/rook-release"
@@ -84,6 +84,9 @@
 [Setup]
 ; v2 AppId prevents appending into legacy 1.8.0 unins000.dat; 1.8.0 is retired post-commit.
 AppId={{D4F7B8E2-9C1A-4E6B-8D3F-2A5C7E9B1D4F}
+; Older logs include recursive deletion of Temp\rook. Keep the same AppId, but
+; retire those instructions on upgrade. Plugin cleanup follows install-ownership.json.
+UninstallLogMode=overwrite
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
@@ -126,6 +129,7 @@ Name: "chirp"; Description: "Chirp — LLM-powered Grasshopper components (bundl
 Name: "knowledge"; Description: "Knowledge Stores (commands + Grasshopper + Grasshopper 2)"; Types: full custom
 Name: "claude"; Description: "Claude Code / Claude Desktop MCP configuration (requires MCP)"; Types: full custom
 Name: "codex"; Description: "OpenAI Codex CLI MCP configuration + curated skills (requires MCP)"; Types: full custom
+Name: "antigravity"; Description: "Antigravity plugin + MCP configuration + curated skills (requires MCP)"; Types: full custom
 
 ; ---------------------------------------------------------------------------
 ; Upgrade cleanup — clean stale stage dirs and non-plugin agent assets only.
@@ -139,7 +143,7 @@ Type: filesandordirs; Name: "{app}\.claude-plugin"
 Type: filesandordirs; Name: "{app}\.claude"
 Type: filesandordirs; Name: "{app}\hooks"
 Type: files; Name: "{app}\scripts\session-start.sh"
-Type: filesandordirs; Name: "{app}\.agents\skills"; Components: codex
+Type: filesandordirs; Name: "{app}\.agents\skills"; Components: codex antigravity
 Type: filesandordirs; Name: "{app}\Skills"
 Type: filesandordirs; Name: "{app}\.codex"
 Type: files; Name: "{app}\.mcp.json"
@@ -315,11 +319,14 @@ Source: "{#KnowledgeDir}\gh2\*"; DestDir: "{app}\knowledge\gh2"; Components: kno
 Source: "{#ScriptsDir}\rook-library\*"; DestDir: "{app}\scripts\rook-library"; Components: mcp; Flags: ignoreversion recursesubdirs createallsubdirs
 
 ; --- Curated Codex skill payload + post-install prompts ---
-Source: "{#CodexCuratedSkillsDir}\*"; DestDir: "{app}\.agents\skills"; Components: codex; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#CodexCuratedSkillsDir}\*"; DestDir: "{app}\.agents\skills"; Components: codex antigravity; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#RepoRoot}\installer\agent-assets\ROOK_CLAUDE_POST_INSTALL.md"; DestDir: "{localappdata}\Rook"; Flags: ignoreversion
 Source: "{#RepoRoot}\installer\agent-assets\ROOK_CODEX_POST_INSTALL.md"; DestDir: "{localappdata}\Rook"; Flags: ignoreversion
+Source: "{#RepoRoot}\installer\agent-assets\ROOK_ANTIGRAVITY_POST_INSTALL.md"; DestDir: "{localappdata}\Rook"; Flags: ignoreversion
 
 ; --- Post-install setup script (always included, launched from Pascal script) ---
+Source: "{#McpServerDir}\src\rook\rook_client_config.py"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#McpServerDir}\src\rook\rook_dpapi.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "post_install.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PrimeRuntimePayload}\*"; DestDir: "{code:GetPrimeIncomingDir}"; Components: mcp; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "python_runtime_install.py"; DestDir: "{app}"; Flags: ignoreversion
@@ -339,7 +346,7 @@ Source: "{#RepoRoot}\docs\TROUBLESHOOTING.md"; DestDir: "{localappdata}\Rook\doc
 
 ; --- Agent instruction files ---
 Source: "CLAUDE.md"; DestDir: "{localappdata}\Rook"; Flags: ignoreversion
-Source: "AGENTS.md"; DestDir: "{localappdata}\Rook"; Components: codex; Flags: ignoreversion
+Source: "AGENTS.md"; DestDir: "{localappdata}\Rook"; Components: codex antigravity; Flags: ignoreversion
 
 ; ---------------------------------------------------------------------------
 ; Zero [Registry] plugin rows — HKCU plugin registration is committed atomically
@@ -356,20 +363,35 @@ Source: "AGENTS.md"; DestDir: "{localappdata}\Rook"; Components: codex; Flags: i
 ;   {userappdata}\Rook\artifacts
 ;   {localappdata}\Rook\rookvision_director
 ;   {localappdata}\Rook\data
-Type: filesandordirs; Name: "{app}\mcp_server"
-Type: filesandordirs; Name: "{app}\chirp"
+; Keep user .env files in place, including when Python cleanup cannot run.
+; Inno removes its own [Files] entries. Also clean generated or carried-over payloads.
+Type: filesandordirs; Name: "{app}\mcp_server\src\rook"
+Type: filesandordirs; Name: "{app}\chirp\src\chirp"
+Type: filesandordirs; Name: "{app}\chirp\.venv"
+Type: filesandordirs; Name: "{app}\prime"
+Type: filesandordirs; Name: "{app}\python-wheelhouse"
+Type: filesandordirs; Name: "{app}\kernel-wheelhouse"
+Type: filesandordirs; Name: "{app}\__pycache__"
 Type: filesandordirs; Name: "{app}\knowledge"
-Type: filesandordirs; Name: "{localappdata}\Rook\app"
+Type: files; Name: "{app}\mcp_server\.env.example"
+Type: files; Name: "{app}\chirp\.env.example"
+Type: dirifempty; Name: "{app}\mcp_server\src"
+Type: dirifempty; Name: "{app}\chirp\src"
+Type: dirifempty; Name: "{app}\mcp_server"
+Type: dirifempty; Name: "{app}\chirp"
 Type: filesandordirs; Name: "{localappdata}\Rook\python"
 Type: filesandordirs; Name: "{localappdata}\Rook\venv"
 Type: filesandordirs; Name: "{localappdata}\Rook\installer-cache"
 Type: filesandordirs; Name: "{localappdata}\Rook\logs"
 Type: filesandordirs; Name: "{localappdata}\Rook\discovery"
-Type: filesandordirs; Name: "{localappdata}\Temp\rook"
+; Legacy TEMP storage can also hold registry databases, GH Media recipes and captures.
+Type: files; Name: "{localappdata}\Temp\rook\chat_service.log"
+Type: files; Name: "{localappdata}\Temp\rook\webview-focus.log"
+Type: dirifempty; Name: "{localappdata}\Temp\rook"
 Type: files; Name: "{localappdata}\Rook\CLAUDE.md"
-Type: files; Name: "{localappdata}\Rook\AGENTS.md"
 Type: files; Name: "{localappdata}\Rook\ROOK_CLAUDE_POST_INSTALL.md"
 Type: files; Name: "{localappdata}\Rook\ROOK_CODEX_POST_INSTALL.md"
+Type: files; Name: "{localappdata}\Rook\ROOK_ANTIGRAVITY_POST_INSTALL.md"
 Type: filesandordirs; Name: "{localappdata}\Rook\docs"
 
 ; ---------------------------------------------------------------------------

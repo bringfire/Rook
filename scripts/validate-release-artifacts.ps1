@@ -668,6 +668,32 @@ function Assert-PythonRuntimeEvidence {
     Assert-NormalizedPathEquals -Actual $chatServicePythonPath -Expected (Join-Path ([string]$SmokeManifest.rook_venv_path) 'Scripts\python.exe') -Label 'release smoke manifest.config_identity.chat_service_python_path'
     $chirpHome = ([string](Require-JsonField -Json $configIdentity -Field 'chirp_home' -Label 'release smoke manifest.config_identity')).Replace('/', '\')
     Assert-NormalizedPathEquals -Actual $chirpHome -Expected (Join-Path $expectedRookAppDir 'chirp') -Label 'release smoke manifest.config_identity.chirp_home'
+    if ($configIdentity.PSObject.Properties['antigravity_plugin'] -and $null -ne $configIdentity.antigravity_plugin) {
+        $agPlugin = $configIdentity.antigravity_plugin
+        Assert-BooleanField -Json $agPlugin -Field 'managed' -Label 'release smoke manifest.config_identity.antigravity_plugin' -Expected $true
+        $null = Require-JsonField -Json $agPlugin -Field 'plugin_dir' -Label 'release smoke manifest.config_identity.antigravity_plugin'
+        $skillCount = [int](Require-JsonField -Json $agPlugin -Field 'skill_count' -Label 'release smoke manifest.config_identity.antigravity_plugin')
+        if ($skillCount -ne 10) {
+            Fail "release smoke manifest.config_identity.antigravity_plugin.skill_count must be 10; actual: $skillCount"
+        }
+        $globalPreserved = $false
+        if ($agPlugin.PSObject.Properties['global_rook_preserved']) {
+            if ($agPlugin.global_rook_preserved -isnot [bool]) {
+                Fail "release smoke manifest.config_identity.antigravity_plugin.global_rook_preserved must be a boolean."
+            }
+            $globalPreserved = [bool]$agPlugin.global_rook_preserved
+        }
+        if (-not $globalPreserved) {
+            $agTargetMode = [string](Require-JsonField -Json $agPlugin -Field 'target_mode' -Label 'release smoke manifest.config_identity.antigravity_plugin')
+            if ($agTargetMode -ne 'shared_client') {
+                Fail "release smoke manifest.config_identity.antigravity_plugin.target_mode must be 'shared_client'; actual: $agTargetMode"
+            }
+            $agProfile = [string](Require-JsonField -Json $agPlugin -Field 'tool_profile' -Label 'release smoke manifest.config_identity.antigravity_plugin')
+            if ($agProfile -ne 'lean') {
+                Fail "release smoke manifest.config_identity.antigravity_plugin.tool_profile must be 'lean'; actual: $agProfile"
+            }
+        }
+    }
 
     if ([int]$installState.schema_version -ne 1) {
         Fail 'install_state.schema_version must be 1'

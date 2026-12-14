@@ -20,7 +20,7 @@ namespace Rook.Services.Vision.Video.Fal
         {
             using var ownedPhase = phase == null ? await VideoPreparationResources.Shared.AcquireAsync(ct).ConfigureAwait(false) : null;
             phase ??= ownedPhase!;
-            var error = await FalVeoCompatibility.ValidateForUploadAsync(VideoRequestIntent.Normalize(request, new FalVeoOptionsCodec().Serialize(request.Options)),
+            var error = await FalVeoCompatibility.ValidateForUploadAsync(FalVeoCompatibility.DispatchIntent(request),
                 binding, preparedMedia, phase, _veoSourceValidator, ct).ConfigureAwait(false);
             if (error != null) return (null, error);
             var uploaded = new Dictionary<string, string>();
@@ -32,12 +32,13 @@ namespace Rook.Services.Vision.Video.Fal
                 var contentKey = slot.MimeType + ":" + slot.Sha256;
                 if (!uploaded.TryGetValue(contentKey, out var url))
                 {
-                    var extension = slot.MimeType == "image/png" ? "png" : slot.MimeType == "image/jpeg" ? "jpg" : "webp";
-                    using var bytes = slot.Buffer.CopyOwned(phase.Buffers);
-                    url = await _client.UploadFileToCdnAsync(apiKey, "rook-veo-source." + extension, bytes.Bytes, slot.MimeType, FalUploadPlatformHeaders.ForSourceUpload(SourceMediaExpirationSeconds), ct).ConfigureAwait(false);
+                    var extension = slot.MimeType == "video/mp4" ? "mp4" : ExtensionForMime(slot.MimeType);
+                    var prefix = binding.ModelId == FalOmniProviderRegistration.ModelId ? "rook-omni-source." : "rook-veo-source.";
+                    using var stream = slot.Buffer.OpenRead(slot.EditPatch(request.Mode));
+                    url = await _client.UploadStreamToCdnAsync(apiKey, prefix + extension, stream, slot.MimeType, FalUploadPlatformHeaders.ForSourceUpload(SourceMediaExpirationSeconds), ct).ConfigureAwait(false);
                     uploaded.Add(contentKey, url);
                 }
-                if (slot.Role == "start_frame") start = url;
+                if (slot.Role is "start_frame" or "source_video") start = url;
                 else if (slot.Role == "end_frame") end = url;
                 else references.Add(url);
             }

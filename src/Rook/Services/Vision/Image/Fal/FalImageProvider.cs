@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Net.Http;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -184,7 +185,34 @@ namespace Rook.Services.Vision.Image.Fal
                 return new FailedSubmitOutcome(new GenerationError(GenerationErrorCode.DependencyUnavailable,
                     "fal API key is not configured.", false, ProviderErrorCode: ImageCredentialErrors.FalMissing));
             string payload;
-            try { payload = FalNanoBananaPayload.Encode(request, media); }
+            try
+            {
+                var ordered = FalNanoBananaPayload.OrderedInputs(request, media);
+                // Keep small requests inline. For larger bundles upload each unique
+                // input once and preserve repeated references in the provider payload.
+                if (ordered.Sum(k => media[k].Bytes.LongLength) > 10L * 1024 * 1024)
+                {
+                    var urls = new Dictionary<MediaRef, string>();
+                    foreach (var input in ordered.Distinct())
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        var source = media[input];
+                        urls[input] = await _client.UploadFileToCdnAsync(key!,
+                            $"rook-source-{Guid.NewGuid():N}.{ExtensionForMime(source.MimeType)}",
+                            source.Bytes, source.MimeType, FalUploadPlatformHeaders.ForSourceUpload(SourceMediaExpirationSeconds),
+                            ct).ConfigureAwait(false);
+                    }
+                    payload = FalNanoBananaPayload.Encode(request, ordered.Select(k => urls[k]));
+                }
+                else payload = FalNanoBananaPayload.Encode(request, media);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            { return FailedSubmit(GenerationErrorCode.Interrupted, "Image execution stopped."); }
+            catch (FalApiException ex) when (ex.AuthenticatedRequest && ex.StatusCode == 401)
+            { return new FailedSubmitOutcome(new GenerationError(GenerationErrorCode.DependencyUnavailable,
+                "fal.ai rejected its API key.", false, ProviderErrorCode: ImageCredentialErrors.FalRejected)); }
+            catch (Exception ex) when (ex is FalApiException or HttpRequestException or TaskCanceledException)
+            { return FailedSubmit(GenerationErrorCode.DependencyUnavailable, "fal source upload failed. No generation was submitted.", retryable: true); }
             catch (ArgumentException ex) { return FailedSubmit(GenerationErrorCode.InvalidRequest, ex.Message, ex.ParamName); }
             try
             {

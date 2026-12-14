@@ -888,6 +888,146 @@ namespace Rook.GhMedia.Tests
             Assert.Equal(compMatA.ArtifactId, client.LastVideoStartId);
         }
 
+        [Theory]
+        [InlineData(true, 9, 4)]
+        [InlineData(false, 10, 5)]
+        [InlineData(false, 12, 5)]
+        public void GenerationComponents_ReopenExistingPinsAndFrozenArtifacts(bool image, int inputs, int outputs)
+        {
+            MediaComponentBase Create() => image ? new ImageGenerateComponent() : new VideoGenerateComponent();
+            var legacy = Create();
+            foreach (var param in legacy.Params.Input.Skip(inputs).ToArray()) legacy.Params.UnregisterInputParameter(param);
+            foreach (var param in legacy.Params.Output.Skip(outputs).ToArray()) legacy.Params.UnregisterOutputParameter(param);
+            var frozen = new MediaToken(image ? MediaKind.Image : MediaKind.Video, "saved", Guid.NewGuid());
+            legacy.RestoreUpgradeBaseState(true, new[] { frozen }, null, null);
+            var archive = new GH_IO.Serialization.GH_LooseChunk("Legacy");
+            Assert.True(legacy.Write(archive));
+
+            var reopened = Create();
+            Assert.True(reopened.Read(archive));
+            Assert.Equal(legacy.Params.Input.Select(p => p.InstanceGuid), reopened.Params.Input.Take(inputs).Select(p => p.InstanceGuid));
+            Assert.Equal(legacy.Params.Output.Select(p => p.InstanceGuid), reopened.Params.Output.Take(outputs).Select(p => p.InstanceGuid));
+            Assert.Equal(image ? 11 : 13, reopened.Params.Input.Count);
+            if (!image) Assert.Equal("VertexPeople", reopened.Params.Input[12].Name);
+            Assert.True(reopened.IsFrozen);
+            Assert.Equal(frozen.ArtifactId, Assert.Single(reopened.CaptureBaseUpgradeState().FrozenTokensSnapshot)!.ArtifactId);
+        }
+
+        [Fact]
+        public void NanoBanana3_OptionalGuidanceAndTransparencyAffectRecipesWithoutRunningOnOpen()
+        {
+            var client = new RecordingGenerativeClient(_tempDir, new());
+            var component = new ImageGenerateComponent
+            {
+                TestCacheStoreOverride = new RecipeCacheStore(Path.Combine(_tempDir, "cache.json")),
+                TestMediaClientOverride = client,
+                TestUiDispatcherOverride = a => a(),
+            };
+            component.CreateAttributes();
+            Assert.Equal("Run", component.Params.Input[7].Name);
+            Assert.Equal("Freeze", component.Params.Input[8].Name);
+            var source = new ImageTokenGoo(new MediaToken(MediaKind.Image, "planned-input"));
+            string Solve(string prompt, bool transparent = false, int? layers = null, int? seed = null, string? model = null)
+            {
+                var da = new ListDataAccess(new Dictionary<int, object?>
+                {
+                    [0] = prompt, [1] = model ?? (layers.HasValue ? "nano-banana-3-layer-decomposition" : "nano-banana-3"),
+                    [6] = seed,
+                    [2] = new[] { source }, [7] = true, [9] = transparent, [10] = layers,
+                });
+                component.RunTestSolvePass(new[] { da });
+                if (layers.HasValue)
+                {
+                    var tokens = Assert.IsAssignableFrom<IEnumerable<ImageTokenGoo>>(da.Outputs[4]);
+                    Assert.Equal(layers.Value, tokens.Count());
+                    Assert.Equal("image", tokens.First().Value.Role);
+                    Assert.Equal($"layer_{layers.Value - 1}", tokens.Last().Value.Role);
+                }
+                return Assert.IsType<ImageTokenGoo>(da.Outputs[0]).Value.RecipeHash;
+            }
+
+            var unprompted = Solve("", layers: 3);
+            Assert.NotEqual(unprompted, Solve("Separate foliage", layers: 3));
+            Assert.NotEqual(unprompted, Solve("", layers: 4));
+            Assert.NotEqual(Solve("Chair"), Solve("Chair", transparent: true));
+            Assert.NotEqual(Solve("Chair", seed: 1), Solve("Chair", seed: 2));
+            Assert.NotEqual(Solve("", layers: 3, seed: 1), Solve("", layers: 3, seed: 2));
+            Assert.NotEqual(Solve("Chair", seed: 1, model: "google/nano-banana-3"),
+                Solve("Chair", seed: 2, model: "google/nano-banana-3"));
+            Assert.Empty(client.StartedImagePrompts);
+        }
+
+        [Fact]
+        public async Task VertexVeo_KeepsPolicyInRecipeAndExecutionAndCountsUnpricedWork()
+        {
+            var client = new RecordingGenerativeClient(_tempDir, new()) { VideoEstimate = null };
+            var component = new VideoGenerateComponent
+            {
+                TestCacheStoreOverride = new RecipeCacheStore(Path.Combine(_tempDir, "cache.json")),
+                TestMediaClientOverride = client,
+                TestUiDispatcherOverride = a => a(),
+            };
+            component.CreateAttributes();
+            ListDataAccess Solve(string? people, string resolution = "720p")
+            {
+                var da = new ListDataAccess(new Dictionary<int, object?>
+                {
+                    [0] = "Camera glide", [1] = "vertex_ai/veo-3.1-fast-generate-001",
+                    [5] = 8, [7] = resolution, [12] = people
+                });
+                component.RunTestSolvePass(new[] { da });
+                return da;
+            }
+
+            Assert.Contains("VertexPeople", Assert.IsType<string>(Solve("allow_all").Outputs[4]));
+            Assert.Contains("720p or 1080p", Assert.IsType<string>(Solve("disallow", "4k").Outputs[4]));
+            var standard = Assert.IsType<VideoTokenGoo>(Solve(null).Outputs[0]).Value!.RecipeHash;
+            Assert.Equal(standard, Assert.IsType<VideoTokenGoo>(Solve("allow_adult").Outputs[0]).Value!.RecipeHash);
+            var restricted = Solve("disallow");
+            Assert.NotEqual(standard, Assert.IsType<VideoTokenGoo>(restricted.Outputs[0]).Value!.RecipeHash);
+            Assert.Contains("Google Cloud project", Assert.IsType<string>(restricted.Outputs[4]));
+            Assert.Null(component.EstimatedPendingCostUsd);
+            var plan = component.CaptureScopedExecutionPlan(null);
+            Assert.Equal(1, plan.UnknownCostItems);
+            Assert.Empty(client.StartedVideoPrompts);
+            await plan.ExecuteSnapshotAsync(CancellationToken.None);
+            Assert.Equal("disallow", client.LastVideoRequest!.PersonGeneration);
+            Assert.Null(client.LastVideoRequest.MaxEstimatedCostUsd);
+        }
+
+        [Fact]
+        public async Task Omni_EditUsesVideoTokenAndRejectsRepricingBeforeSubmission()
+        {
+            var client = new RecordingGenerativeClient(_tempDir, new());
+            var component = new VideoGenerateComponent
+            {
+                TestCacheStoreOverride = new RecipeCacheStore(Path.Combine(_tempDir, "cache.json")),
+                TestMediaClientOverride = client,
+                TestUiDispatcherOverride = a => a(),
+            };
+            component.CreateAttributes();
+            Assert.Equal("Run", component.Params.Input[8].Name);
+            Assert.Equal("Freeze", component.Params.Input[9].Name);
+            var clip = new VideoTokenGoo();
+            Assert.True(clip.CastFrom(Guid.NewGuid().ToString("D")));
+            Assert.Equal("video", clip.Value.Role);
+            clip.Value = clip.Value with { FilePath = Path.Combine(_tempDir, "source.mp4") };
+            var da = new ListDataAccess(new Dictionary<int, object?>
+            {
+                [0] = "Change to dusk", [1] = "omni", [8] = true, [10] = "edit", [11] = clip,
+            });
+            component.RunTestSolvePass(new[] { da });
+            Assert.True(SpinWait.SpinUntil(() => component.EstimatedPendingCostUsd.HasValue, TimeSpan.FromSeconds(5)));
+            var plan = component.CaptureScopedExecutionPlan(null);
+            Assert.Equal(.10m, plan.EstimatedCostUsd);
+            client.VideoEstimate = .25m;
+            await Assert.ThrowsAsync<RookMediaClientException>(() => plan.ExecuteSnapshotAsync(CancellationToken.None));
+            Assert.Empty(client.StartedVideoPrompts);
+            await component.ExecuteNodeAsync(CancellationToken.None);
+            Assert.Single(client.StartedVideoPrompts);
+            Assert.Equal(clip.Value.ArtifactId, client.LastVideoStartId);
+        }
+
         [Fact]
         public async Task CascadeTraversal_WalksThroughMediaPreview_AndDisambiguatesStreamFilterBranches()
         {
@@ -1139,6 +1279,209 @@ namespace Rook.GhMedia.Tests
             Assert.Null(outTok.PreviewImagePath);
         }
 
+        [Theory]
+        [InlineData("fal", "vertex_ai/veo-3.1-fast-generate-001", false)]
+        [InlineData("fal", "vertex_ai/veo-3.1-fast-generate-001", true)]
+        [InlineData("gemini", "vertex_ai/veo-3.1-fast-generate-001", false)]
+        [InlineData("gemini", "fal-ai/wan/v2.7/text-to-video", false)]
+        public void MixedVideoList_ShowsBothRoutesBeforeFirstCardRun(string provider, string directModel, bool directFirst)
+        {
+            bool vertex = RookMediaHttpClient.IsVertexVeo(directModel);
+            var client = new RecordingGenerativeClient(_tempDir, new())
+            {
+                VideoEstimate = vertex ? null : .25m,
+                VideoQuote = new MediaEstimateDto(true, 1m, 1m, null, "quote",
+                    provider == "fal" ? "google/gemini-omni-flash/v1.2" : "gemini-omni-1.2-flash")
+                    { PrimaryProvider = provider }
+            };
+            // Deliver both background estimates after the initial solve, as on the GH UI thread.
+            var solveThread = Environment.CurrentManagedThreadId;
+            var previews = new System.Collections.Concurrent.ConcurrentQueue<Action>();
+            var component = new VideoGenerateComponent
+            {
+                TestCacheStoreOverride = new RecipeCacheStore(Path.Combine(_tempDir, "mixed.json")),
+                TestMediaClientOverride = client,
+                TestUiDispatcherOverride = a =>
+                {
+                    if (Environment.CurrentManagedThreadId == solveThread) a();
+                    else previews.Enqueue(a);
+                },
+                TestConfirmVideoOverride = _ => throw new InvalidOperationException("Provider was already shown")
+            };
+            component.CreateAttributes();
+            ListDataAccess Item(string model) => new(new Dictionary<int, object?> { [0] = "Dusk", [1] = model });
+            var omni = Item("omni");
+            var direct = Item(directModel);
+            component.RunTestSolvePass(directFirst ? new[] { direct, omni } : new[] { omni, direct });
+            Assert.True(SpinWait.SpinUntil(() => previews.Count >= 2, TimeSpan.FromSeconds(5)));
+            while (previews.TryDequeue(out var update)) update();
+            component.TestUiDispatcherOverride = a => a();
+            Assert.Contains(provider == "fal" ? "fal.ai" : "AI Studio", component.RuntimeState.ModelBadge);
+            Assert.Contains(vertex ? "Vertex n/a" : "fal.ai", component.RuntimeState.ModelBadge);
+            Assert.Equal(vertex ? 1m : 1.25m, component.EstimatedPendingCostUsd);
+            Assert.Equal(vertex ? 1 : 0, component.UnknownCostItemCount);
+            Assert.Empty(client.StartedVideoPrompts);
+
+            component.OnRunOrCancelClicked();
+            Assert.True(SpinWait.SpinUntil(() => component.RuntimeState.Phase == MediaNodePhase.Cached,
+                TimeSpan.FromSeconds(5)), component.RuntimeState.StatusText);
+            Assert.Equal(2, client.StartedVideoPrompts.Count);
+        }
+
+        [Theory]
+        [InlineData("vertex_ai/veo-3.1-fast-generate-001", "Stopped locally · Vertex may still bill")]
+        [InlineData("fal-ai/veo3.1/fast", "Cancelled")]
+        public async Task VideoCancel_ExplainsLocalStopOnlyForSubmittedVertex(string model, string expected)
+        {
+            var client = new RecordingGenerativeClient(_tempDir, new()) { HoldVideoPolling = true };
+            var component = new VideoGenerateComponent
+            {
+                TestCacheStoreOverride = new RecipeCacheStore(Path.Combine(_tempDir, "cancel.json")),
+                TestMediaClientOverride = client,
+                TestUiDispatcherOverride = a => a()
+            };
+            component.CreateAttributes();
+            ListDataAccess Solve()
+            {
+                var da = new ListDataAccess(new Dictionary<int, object?> { [0] = "Orbit", [1] = model });
+                component.RunTestSolvePass(new[] { da });
+                return da;
+            }
+
+            var initial = Assert.IsType<string>(Solve().Outputs[4]);
+            bool vertex = model.StartsWith("vertex_ai/");
+            Assert.Equal(vertex, initial.Contains("Cancel stops local monitoring only"));
+            using var handle = new CascadeCancellationHandle();
+            var plan = component.CaptureScopedExecutionPlan(null);
+            var execution = component.ExecuteStepAsync(handle, plan.ExecuteSnapshotAsync, plan.FailureSignature, handle.Token);
+            Assert.NotNull(component.GetActiveJobIdSnapshot());
+            component.OnRunOrCancelClicked();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => execution.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.Equal(expected, component.RuntimeState.StatusText);
+            var refreshed = Assert.IsType<string>(Solve().Outputs[4]);
+            if (vertex)
+            {
+                Assert.Contains(expected, refreshed);
+                Assert.Equal(expected, component.RuntimeState.StatusText);
+            }
+            else Assert.DoesNotContain("Vertex", refreshed);
+        }
+
+        [Fact]
+        public async Task Omni_StopsOnProviderChangeEvenAtTheSamePriceAndUsesFreshQuoteOnRerun()
+        {
+            var quote = new MediaEstimateDto(true, 1m, 1m, null, "first", "gemini-omni-1.2-flash")
+                { PrimaryProvider = "gemini" };
+            var client = new RecordingGenerativeClient(_tempDir, new()) { VideoQuote = quote };
+            var component = new VideoGenerateComponent
+            {
+                TestCacheStoreOverride = new RecipeCacheStore(Path.Combine(_tempDir, "plan-cache.json")),
+                TestMediaClientOverride = client,
+                TestUiDispatcherOverride = a => a(),
+                TestConfirmVideoOverride = _ => throw new InvalidOperationException("Unexpected confirmation")
+            };
+            component.CreateAttributes();
+            ListDataAccess Solve()
+            {
+                var da = new ListDataAccess(new Dictionary<int, object?> { [0] = "Dusk", [1] = "omni" });
+                component.RunTestSolvePass(new[] { da });
+                return da;
+            }
+            Solve();
+            Assert.True(SpinWait.SpinUntil(() => component.EstimatedPendingCostUsd == 1m, TimeSpan.FromSeconds(5)));
+            Assert.Contains("Google AI Studio", Assert.IsType<string>(Solve().Outputs[4]));
+            var plan = component.CaptureScopedExecutionPlan(null);
+            client.VideoQuote = quote with { PrimaryProvider = "fal", Model = "google/gemini-omni-flash/v1.2", EstimateFingerprint = "second" };
+            var error = await Assert.ThrowsAsync<RookMediaClientException>(() => plan.ExecuteSnapshotAsync(CancellationToken.None));
+            Assert.Contains("Google AI Studio", error.Message);
+            Assert.Contains("fal.ai", error.Message);
+            Assert.Empty(client.StartedVideoPrompts);
+
+            Assert.Contains("fal.ai", Assert.IsType<string>(Solve().Outputs[4]));
+            Assert.Contains("fal.ai", component.RuntimeState.ModelBadge);
+            await component.ExecuteNodeAsync(CancellationToken.None);
+            Assert.Single(client.StartedVideoPrompts);
+            Assert.Equal("second", client.LastVideoRequest!.EstimateFingerprint);
+            Assert.Equal(1m, client.LastVideoRequest.MaxEstimatedCostUsd);
+        }
+
+        [Fact]
+        public async Task Omni_ExplicitProviderMismatchShowsReasonAndCanBeDeclinedBeforeSubmit()
+        {
+            var client = new RecordingGenerativeClient(_tempDir, new())
+            {
+                VideoQuote = new MediaEstimateDto(true, 1m, 1m, null, "quote", "google/gemini-omni-flash/v1.2")
+                {
+                    PrimaryProvider = "fal",
+                    RouteNote = "Google AI Studio is unavailable. At most six reference images."
+                }
+            };
+            var notices = new List<string>();
+            var component = new VideoGenerateComponent
+            {
+                TestCacheStoreOverride = new RecipeCacheStore(Path.Combine(_tempDir, "route-cache.json")),
+                TestMediaClientOverride = client,
+                TestUiDispatcherOverride = a => a(),
+                TestConfirmVideoOverride = note => { notices.Add(note); return false; }
+            };
+            component.CreateAttributes();
+            component.RunTestSolvePass(new[] { new ListDataAccess(new Dictionary<int, object?>
+                { [0] = "Dusk", [1] = "gemini-omni-1.2-flash" }) });
+            Assert.Empty(notices);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => component.ExecuteNodeAsync(CancellationToken.None));
+            var notice = Assert.Single(notices);
+            Assert.Contains("fal.ai", notice);
+            Assert.Contains("six reference images", notice);
+            Assert.Empty(client.StartedVideoPrompts);
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task Omni_ConfirmsClipNoticeOnlyAtExecutionBeforeSubmit(bool approve)
+        {
+            var client = new RecordingGenerativeClient(_tempDir, new())
+            {
+                VideoQuote = new MediaEstimateDto(true, 1m, 1m, null, "quote", "google/gemini-omni-flash/v1.2")
+                    { PrimaryProvider = "fal", ClipUploadNote = "Audio adjustment" }
+            };
+            var notices = new List<string>();
+            var component = new VideoGenerateComponent
+            {
+                TestCacheStoreOverride = new RecipeCacheStore(Path.Combine(_tempDir, "clip-cache.json")),
+                TestMediaClientOverride = client,
+                TestUiDispatcherOverride = a => a(),
+                TestConfirmVideoOverride = note =>
+                {
+                    Assert.Empty(client.StartedVideoPrompts);
+                    notices.Add(note);
+                    return approve;
+                }
+            };
+            component.CreateAttributes();
+            component.RunTestSolvePass(new[] { new ListDataAccess(new Dictionary<int, object?>
+            {
+                [0] = "Dusk", [1] = "omni", [4] = Array.Empty<IGH_Goo>(), [5] = 4,
+                [6] = "16:9", [7] = "720p", [8] = false, [9] = false, [10] = "edit",
+                [11] = new VideoTokenGoo(new MediaToken(MediaKind.Video, "source-clip", ArtifactId: Guid.NewGuid(),
+                    Role: "video", FilePath: Path.Combine(_tempDir, "source.mp4")))
+            }) });
+            Assert.Empty(notices);
+            if (approve)
+            {
+                await component.ExecuteNodeAsync(CancellationToken.None);
+                Assert.Single(client.StartedVideoPrompts);
+            }
+            else
+            {
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => component.ExecuteNodeAsync(CancellationToken.None));
+                Assert.Empty(client.StartedVideoPrompts);
+            }
+            var notice = Assert.Single(notices);
+            Assert.Contains("Audio adjustment", notice);
+            Assert.Contains("fal.ai", notice);
+        }
+
         private sealed class RecordingGenerativeClient : IRookMediaClient
         {
             private readonly RecordingImportClient _importClient;
@@ -1146,6 +1489,10 @@ namespace Rook.GhMedia.Tests
             private readonly Dictionary<Guid, string> _generatedPaths = new();
             public Guid? LastImageInputId { get; private set; }
             public Guid? LastVideoStartId { get; private set; }
+            public decimal? VideoEstimate { get; set; } = .10m;
+            public VideoJobStartRequestDto? LastVideoRequest { get; private set; }
+            public MediaEstimateDto? VideoQuote { get; set; }
+            public bool HoldVideoPolling { get; set; }
             public List<string> StartedImagePrompts { get; } = new();
             public List<string> StartedVideoPrompts { get; } = new();
 
@@ -1206,10 +1553,12 @@ namespace Rook.GhMedia.Tests
                 => Task.FromResult(new JobResultDto(jobId, "complete", jobId, new Dictionary<string, string>()));
 
             public Task<MediaEstimateDto> EstimateVideoAsync(VideoEstimateRequestDto request, CancellationToken ct = default)
-                => Task.FromResult(new MediaEstimateDto(true, 0.10m, 0.10m, "vq", "ve", request.Model));
+                => Task.FromResult((request.Model is "omni" or "gemini-omni-1.2-flash") && VideoQuote != null ? VideoQuote :
+                    new MediaEstimateDto(true, VideoEstimate, VideoEstimate, "vq", "ve", request.Model));
 
             public Task<JobSubmitDto> StartVideoJobAsync(VideoJobStartRequestDto request, CancellationToken ct = default)
             {
+                LastVideoRequest = request;
                 StartedVideoPrompts.Add(request.Prompt ?? string.Empty);
                 LastVideoStartId = request.StartFrame?.ArtifactId;
                 var artId = Guid.NewGuid();
@@ -1219,8 +1568,11 @@ namespace Rook.GhMedia.Tests
                 return Task.FromResult(new JobSubmitDto(artId, "queued"));
             }
 
-            public Task<JobStatusDto> GetVideoJobStatusAsync(Guid jobId, CancellationToken ct = default)
-                => Task.FromResult(new JobStatusDto(jobId, "complete", 100.0, "ok", jobId, null));
+            public async Task<JobStatusDto> GetVideoJobStatusAsync(Guid jobId, CancellationToken ct = default)
+            {
+                if (HoldVideoPolling) await Task.Delay(Timeout.Infinite, ct);
+                return new JobStatusDto(jobId, "complete", 100.0, "ok", jobId, null);
+            }
 
             public Task<JobResultDto> GetVideoJobResultAsync(Guid jobId, CancellationToken ct = default)
                 => Task.FromResult(new JobResultDto(jobId, "complete", jobId, new Dictionary<string, string>()));

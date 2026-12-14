@@ -397,7 +397,9 @@ class ContainmentRefiner:
                 "refined": refined, "bySource": by_source}
 
     async def refine(self, object_ids, *, port=None) -> dict:
-        await self._analytics.sync(port=port)
+        refresh = await self._analytics.sync(port=port)
+        if refresh.get("synced") is False:
+            return {"success": False, "error": refresh["error"]}
         graph_sequence = self._analytics.sequence
         self._prune_if_advanced(graph_sequence)
 
@@ -420,12 +422,9 @@ class ContainmentRefiner:
         return payload
 
 
-_refiner: ContainmentRefiner | None = None
-
-
 def get_containment_refiner(analytics: SceneGraphAnalytics | None = None) -> ContainmentRefiner:
-    """Module singleton, bound to the shared scene-graph analytics mirror."""
-    global _refiner
-    if _refiner is None:
-        _refiner = ContainmentRefiner(analytics or get_scene_graph())
-    return _refiner
+    """Return a ContainmentRefiner bound to the given or active scene graph."""
+    resolved = analytics if analytics is not None else get_scene_graph()
+    if resolved._containment_refiner is None:
+        resolved._containment_refiner = ContainmentRefiner(resolved)
+    return resolved._containment_refiner
