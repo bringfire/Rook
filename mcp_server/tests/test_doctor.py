@@ -1,3 +1,5 @@
+import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -499,6 +501,54 @@ def _seed_curated_skill_sources(runtime_paths, version: str = "2.1.0") -> None:
         sdir = skills_src / name
         sdir.mkdir(parents=True, exist_ok=True)
         (sdir / "SKILL.md").write_text(f"# {name}\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("omitted", [("type",), ("cwd",), ("type", "cwd")])
+def test_doctor_preserves_claude_desktop_omissions_only(tmp_path, monkeypatch, omitted):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    runtime = _runtime_paths(tmp_path)
+    monkeypatch.setattr(doctor, "resolve_runtime_paths", lambda: runtime)
+    entry = doctor._build_expected_mcp_entry(
+        runtime, sys.executable, extra_env={"ROOK_MCP_TARGET_MODE": "shared_client"},
+    )
+    for field in omitted:
+        del entry[field]
+    targets = _config_targets()
+    config = {"mcpServers": {"rook": entry}, "preferences": {"theme": "dark"}}
+    desktop = targets["claude_desktop"]
+    desktop.parent.mkdir(parents=True)
+    for path in (desktop, targets["claude_user"]):
+        path.write_text(json.dumps(config), encoding="utf-8")
+
+    def check(*, fix=False):
+        result = doctor.run_doctor(
+            fix=fix, check_claude=True, skip_handshake=True, expected_python_path=sys.executable,
+        )
+        return {c.name: c for c in result.checks}
+
+    checks = check()
+    assert checks["Claude Desktop config"].ok
+    assert not checks["Claude Code config"].ok
+    original = desktop.read_bytes()
+    for _ in range(2):
+        checks = check(fix=True)
+        assert checks["Claude Desktop config"].ok and checks["Claude Code config"].ok
+        assert desktop.read_bytes() == original
+
+    # A wrong value still needs repair, without restoring the omitted keys.
+    broken = json.loads(original)
+    registration = broken["mcpServers"]["rook"]
+    if "type" in registration:
+        registration["type"] = "http"
+    elif "cwd" in registration:
+        registration["cwd"] = str(tmp_path)
+    else:
+        del registration["env"]["ROOK_MCP_TARGET_MODE"]
+    desktop.write_text(json.dumps(broken), encoding="utf-8")
+    assert not check()["Claude Desktop config"].ok
+    assert check(fix=True)["Claude Desktop config"].ok
+    assert json.loads(desktop.read_bytes()) == config
 
 
 def test_doctor_fix_antigravity_and_claude_desktop_target_mode(tmp_path: Path, monkeypatch):
