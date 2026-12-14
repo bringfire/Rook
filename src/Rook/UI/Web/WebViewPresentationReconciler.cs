@@ -11,6 +11,7 @@ namespace Rook.UI.Web
     /// </summary>
     internal interface IPresentationHost
     {
+        bool ProbeBeforeActivationRepair { get; }
         /// <summary>Structured visibility probe; never throws.</summary>
         Task<PresentationProbeReport> ProbeAsync();
         bool TrySetControllerVisible(bool visible);
@@ -132,11 +133,15 @@ namespace Rook.UI.Web
             return RunSerializedAsync(reason, forced: true);
         }
 
-        public void OnAppDeactivated(bool probeBeforeRepair)
+        public void OnAppDeactivated()
         {
             // With no suspect mark, activation idle follows the normal probe path.
-            if (probeBeforeRepair)
+            if (_host.ProbeBeforeActivationRepair)
+            {
+                // Invalidate in-flight probes before the queued app-state update runs.
+                SetAppActive(false);
                 _host.Record("activation-policy", "probe-first");
+            }
             else
                 MarkSuspect("AppDeactivated");
         }
@@ -266,6 +271,8 @@ namespace Rook.UI.Web
             var gen = _generation;
             var report = await _host.ProbeAsync();
             _host.Record("probe", report.Outcome + ";" + report.PayloadJson);
+            if (_host.ProbeBeforeActivationRepair && IsStale(gen))
+                return ReconcileDisposition.AbortedStale;
 
             if (report.Outcome == ProbeOutcome.Healthy)
                 return ReconcileDisposition.NoOpHealthy;
@@ -287,6 +294,8 @@ namespace Rook.UI.Web
 
                 var confirm = await _host.ProbeAsync();
                 _host.Record("confirm", attempt + ";" + confirm.Outcome);
+                if (_host.ProbeBeforeActivationRepair && IsStale(gen))
+                    return ReconcileDisposition.AbortedStale;
                 if (confirm.Outcome == ProbeOutcome.Healthy)
                     return ReconcileDisposition.Repaired;
                 if (confirm.Outcome == ProbeOutcome.RendererUnresponsive ||

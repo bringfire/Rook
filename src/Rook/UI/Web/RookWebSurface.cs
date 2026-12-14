@@ -451,6 +451,8 @@ namespace Rook.UI.Web
                 _surface = surface;
             }
 
+            public bool ProbeBeforeActivationRepair => _surface.ProbeBeforeActivationRepair;
+
             public Task<PresentationProbeReport> ProbeAsync()
             {
 #if ROOK_WEBVIEW2
@@ -982,7 +984,7 @@ namespace Rook.UI.Web
 
             // Choose the activation policy without touching the inactive WebView.
             if (!active)
-                _reconciler.OnAppDeactivated(ProbeBeforeActivationRepair);
+                _reconciler.OnAppDeactivated();
 
             try
             {
