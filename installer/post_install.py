@@ -1589,13 +1589,20 @@ def configure_antigravity(
     # Fail-safe FIRST: remove any existing Rook-managed plugin MCP config BEFORE
     # mutating marker/ledger/manifest or copying skills whenever a custom or
     # unreadable global rook config exists.
-    if global_state in ("custom", "unreadable") and paths["mcp_config"].exists():
-        try:
-            paths["mcp_config"].unlink()
-        except OSError as exc:
-            print(f"ERROR: Could not suppress {paths['mcp_config']} ({exc})")
-            _INSTALL_LOGGER.error("Failed to remove suppressed plugin MCP config %s: %s", paths["mcp_config"], exc)
-            return False
+    suppressed_flag = (runtime_root / "logs" / "ag_mcp_suppressed.flag") if runtime_root is not None else None
+    if global_state in ("custom", "unreadable"):
+        if paths["mcp_config"].exists():
+            try:
+                paths["mcp_config"].unlink()
+            except OSError as exc:
+                print(f"ERROR: Could not suppress {paths['mcp_config']} ({exc})")
+                _INSTALL_LOGGER.error("Failed to remove suppressed plugin MCP config %s: %s", paths["mcp_config"], exc)
+                return False
+        if suppressed_flag is not None:
+            suppressed_flag.parent.mkdir(parents=True, exist_ok=True)
+            _write_text_utf8_atomic(suppressed_flag, "1\n")
+    elif suppressed_flag is not None:
+        suppressed_flag.unlink(missing_ok=True)
 
     skills_src = install_dir / ".agents" / "skills"
     if not skills_src.exists():
@@ -2262,17 +2269,18 @@ def uninstall_cleanup() -> None:
             except Exception as e:
                 print(f"Warning: could not clean {user_config}: {e}")
 
-        # Clean legacy ~/.claude/.mcp.json (old path, may exist from prior installs)
-        legacy_mcp = Path.home() / ".claude" / ".mcp.json"
-        if legacy_mcp.exists():
-            try:
-                data = json.loads(legacy_mcp.read_text(encoding="utf-8"))
-                if "mcpServers" in data and "rook" in data["mcpServers"]:
-                    del data["mcpServers"]["rook"]
-                    legacy_mcp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-                    print(f"Removed rook from {legacy_mcp} (legacy)")
-            except Exception as e:
-                print(f"Warning: could not clean {legacy_mcp}: {e}")
+        # Clean legacy ~/.claude/.mcp.json only on legacy pre-ledger installs (ownership_status == "missing")
+        if ownership_status == "missing":
+            legacy_mcp = Path.home() / ".claude" / ".mcp.json"
+            if legacy_mcp.exists():
+                try:
+                    data = json.loads(legacy_mcp.read_text(encoding="utf-8"))
+                    if "mcpServers" in data and "rook" in data["mcpServers"]:
+                        del data["mcpServers"]["rook"]
+                        legacy_mcp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+                        print(f"Removed rook from {legacy_mcp} (legacy)")
+                except Exception as e:
+                    print(f"Warning: could not clean {legacy_mcp}: {e}")
 
     if clean_claude_desktop:
         # Remove from Claude Desktop config
@@ -2497,6 +2505,8 @@ def main() -> int:
     prime_prior_bytes: bytes | None = None
     prime_promoted = False
     completed_ok = False
+    suppressed_flag_path = runtime_root / "logs" / "ag_mcp_suppressed.flag"
+    suppressed_flag_path.unlink(missing_ok=True)
     try:
         cleanup_retired_codex_skills(runtime_root)
 
@@ -2572,7 +2582,6 @@ def main() -> int:
 
         # Step 3: Generate user-level MCP config (includes CHIRP_HOME if Chirp installed)
         _, data_dir, _ = get_runtime_paths(runtime_root)
-        _ensure_client_ownership_initialized(runtime_root)
         if args.claude:
             if not configure_claude_code(install_dir, data_dir, managed_python_path, mcp_server_dir, chirp_dir, runtime_root=runtime_root):
                 print("\nERROR: Failed to configure Claude Code MCP registration.")
@@ -2606,6 +2615,8 @@ def main() -> int:
                 return 1
         else:
             print("Antigravity not selected - skipping Antigravity plugin.")
+
+        _ensure_client_ownership_initialized(runtime_root)
 
         # Step 7: Write chat service manifest for Rhino panel
         if args.skip_chat_manifest:
@@ -2685,6 +2696,8 @@ def main() -> int:
         return 0
     finally:
         _ACTIVE_TX_BACKUP_ID = prev_tx_backup_id
+        if completed_ok:
+            suppressed_flag_path.unlink(missing_ok=True)
         if prime_promoted and not completed_ok:
             try:
                 if prime_had_prior and prime_prior_bytes is not None:

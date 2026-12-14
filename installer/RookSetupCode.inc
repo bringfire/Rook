@@ -10,6 +10,8 @@ const
   MOVEFILE_REPLACE_EXISTING = $1;
   MOVEFILE_WRITE_THROUGH = $8;
   ROOK_FILE_ATTRIBUTE_NORMAL = $80;
+  ROOK_FILE_ATTRIBUTE_REPARSE_POINT = $0400;
+  ROOK_INVALID_FILE_ATTRIBUTES = $FFFFFFFF;
 
 type
   TSystemTime = record
@@ -157,6 +159,8 @@ procedure GetSystemTime(var lpSystemTime: TSystemTime);
   external 'GetSystemTime@kernel32.dll stdcall';
 function SetFileAttributesW(lpFileName: String; dwFileAttributes: Cardinal): Boolean;
   external 'SetFileAttributesW@kernel32.dll stdcall';
+function GetFileAttributesW(lpFileName: String): Cardinal;
+  external 'GetFileAttributesW@kernel32.dll stdcall';
 
 // ---------------------------------------------------------------------------
 // Path & Registry Root Abstractions (production vs test-only harness)
@@ -563,6 +567,20 @@ begin
   end;
 end;
 
+function IsReparsePointPath(const TargetPath: String): Boolean;
+var
+  S: String;
+  Attrs: Cardinal;
+begin
+  Result := False;
+  if not CanonicalizeWinPath(TargetPath, S) then
+    Exit;
+  Attrs := GetFileAttributesW(S);
+  if Attrs = ROOK_INVALID_FILE_ATTRIBUTES then
+    Exit;
+  Result := (Attrs and ROOK_FILE_ATTRIBUTE_REPARSE_POINT) <> 0;
+end;
+
 function CopyDirTree(const SrcDir, DstDir: String): Boolean;
 var
   FindRec: TFindRec;
@@ -573,17 +591,24 @@ begin
     Exit;
   if not CanonicalizeWinPath(DstDir, D) then
     Exit;
+  if IsReparsePointPath(S) then
+    Exit;
   if not DirExists(S) then
     Exit;
   if not ForceDirectories(D) then
     Exit;
-  Result := True;
   if FindFirst(S + '\*', FindRec) then
   begin
+    Result := True;
     try
       repeat
         if (FindRec.Name <> '.') and (FindRec.Name <> '..') then
         begin
+          if (FindRec.Attributes and ROOK_FILE_ATTRIBUTE_REPARSE_POINT) <> 0 then
+          begin
+            Result := False;
+            Break;
+          end;
           SrcItem := S + '\' + FindRec.Name;
           DstItem := D + '\' + FindRec.Name;
           if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
@@ -607,7 +632,9 @@ begin
     finally
       FindClose(FindRec);
     end;
-  end;
+  end
+  else
+    Result := False;
 end;
 
 function WriteTextUtf8NoBomAtomic(const TargetPath, Content: String): Boolean;
@@ -663,6 +690,30 @@ begin
   Result := True;
   if DirExists(DirPath) then
     Result := DelTree(DirPath, True, True, True);
+end;
+
+procedure SafeRemoveDirOrReparse(const TargetPath: String);
+var
+  S: String;
+  Attrs: Cardinal;
+begin
+  if not CanonicalizeWinPath(TargetPath, S) then
+    Exit;
+  Attrs := GetFileAttributesW(S);
+  if Attrs = ROOK_INVALID_FILE_ATTRIBUTES then
+    Exit;
+  if (Attrs and ROOK_FILE_ATTRIBUTE_REPARSE_POINT) <> 0 then
+  begin
+    if (Attrs and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+      RemoveDir(S)
+    else
+      SafeDeleteFile(S);
+    Exit;
+  end;
+  if DirExists(S) then
+    SafeDelTree(S)
+  else
+    SafeDeleteFile(S);
 end;
 
 // ---------------------------------------------------------------------------
@@ -1925,6 +1976,13 @@ begin
       ForceDirectories(ExpandConstant('{app}') + '\chirp\.venv\Scripts');
       WriteTextUtf8NoBomAtomic(ExpandConstant('{app}') + '\chirp\.venv\Scripts\python.exe', 'new-chirp-venv');
       WriteTextUtf8NoBomAtomic(GetRookUserProfile() + '\.claude.json', '{"mcpServers":{"rook":{"command":"new"}}}');
+      if TxNeedClaude then
+      begin
+        ForceDirectories(GetRookUserAppData() + '\Claude');
+        WriteTextUtf8NoBomAtomic(GetRookUserAppData() + '\Claude\claude_desktop_config.json', '{"mcpServers":{"rook":{"command":"new"}}}');
+        WriteTextUtf8NoBomAtomic(GetRookUserAppData() + '\Claude\claude_desktop_config.json.bak', '{"mcpServers":{"rook":{"command":"new-bak"}}}');
+      end;
+      SafeRemoveDirOrReparse(GetRookUserProfile() + '\.codex\skills\design-road');
       if TxNeedCodex then
       begin
         ForceDirectories(GetRookUserProfile() + '\.codex\skills\design-grasshopper');
@@ -1943,6 +2001,12 @@ begin
           WriteTextUtf8NoBomAtomic(TxAgPluginLiveDir + '\mcp_config.json', '{"mcpServers":{"rook":{"command":"new"}}}');
           WriteTextUtf8NoBomAtomic(TxAgPluginLiveDir + '\skills\design-grasshopper\SKILL.md', 'new-ag-skill');
           WriteTextUtf8NoBomAtomic(TxAgPluginLiveDir + '\.rook-managed.json', '{"schema_version":1,"managed_by":"rook-installer"}');
+          if GetEnv('ROOK_TEST_SIMULATE_AG_SUPPRESSION') = '1' then
+          begin
+            SafeDeleteFile(TxAgPluginLiveDir + '\mcp_config.json');
+            ForceDirectories(TxLocalRookRoot + '\logs');
+            WriteTextUtf8NoBomAtomic(TxLocalRookRoot + '\logs\ag_mcp_suppressed.flag', '1');
+          end;
         end;
       end;
     end;
@@ -2943,15 +3007,25 @@ begin
   BakDir := SkillsRoot + '\.rook-tx-backup-' + TxGuid + '-' + SkillName;
   Rec.LivePath := LiveDir;
   Rec.BackupPath := BakDir;
-  Rec.HadPrior := DirExists(LiveDir) or FileExists(LiveDir);
+  Rec.HadPrior := IsReparsePointPath(LiveDir) or DirExists(LiveDir) or FileExists(LiveDir);
   if Rec.HadPrior then
   begin
-    if DirExists(LiveDir) then
+    if IsReparsePointPath(LiveDir) then
+    begin
+      SafeRemoveDirOrReparse(BakDir);
+      if not MoveSameVolumeWithRetry(LiveDir, BakDir) then
+      begin
+        Log('ERROR: failed to move Codex skill reparse point ' + LiveDir + ' -> ' + BakDir);
+        Result := False;
+        Exit;
+      end;
+    end
+    else if DirExists(LiveDir) then
     begin
       if not CopyDirTree(LiveDir, BakDir) then
       begin
         Log('ERROR: failed to snapshot Codex skill dir ' + LiveDir + ' -> ' + BakDir);
-        SafeDelTree(BakDir);
+        SafeRemoveDirOrReparse(BakDir);
         Result := False;
         Exit;
       end;
@@ -2998,6 +3072,7 @@ begin
 
   TxAppDir := RemoveBackslashUnlessRoot(ExpandFileName(ExpandConstant('{app}')));
   TxLocalRookRoot := GetLocalRookRoot();
+  SafeDeleteFile(TxLocalRookRoot + '\logs\ag_mcp_suppressed.flag');
   TxAppBackupDir := TxAppDir + '\.rook-tx-backup-' + TxGuid;
   TxLocalBackupDir := TxLocalRookRoot + '\.tx-backup-' + TxGuid;
 
@@ -3162,7 +3237,8 @@ begin
     if TxNeedClaude then
     begin
       if (not TrySnapshotClientFile(GetRookUserProfile() + '\.claude.json', 'claude.json')) or
-         (not TrySnapshotClientFile(GetRookUserAppData() + '\Claude\claude_desktop_config.json', 'claude_desktop_config.json')) then
+         (not TrySnapshotClientFile(GetRookUserAppData() + '\Claude\claude_desktop_config.json', 'claude_desktop_config.json')) or
+         (not TrySnapshotClientFile(GetRookUserAppData() + '\Claude\claude_desktop_config.json.bak', 'claude_desktop_config.json.bak')) then
       begin
         CleanupPreflightScratch();
         RaiseException('Snapshot preflight failed for an existing Claude config file.');
@@ -3278,7 +3354,7 @@ begin
     MovedPriorPythonDir := True;
   end;
 
-  if TxNeedPost and TxNeedCodex then
+  if TxNeedPost then
   begin
     CodexSkillsDir := GetRookUserProfile() + '\.codex\skills';
     if DirExists(CodexSkillsDir) then
@@ -3336,12 +3412,12 @@ begin
   begin
     if List[I].HadPrior then
     begin
-      if DirExists(List[I].BackupPath) then
+      if IsReparsePointPath(List[I].BackupPath) or DirExists(List[I].BackupPath) then
       begin
         TmpOld := List[I].LivePath + '.rook-rollback-tmp-' + TxGuid;
-        if DirExists(List[I].LivePath) then
+        if IsReparsePointPath(List[I].LivePath) or DirExists(List[I].LivePath) then
         begin
-          SafeDelTree(TmpOld);
+          SafeRemoveDirOrReparse(TmpOld);
           if not MoveSameVolumeWithRetry(List[I].LivePath, TmpOld) then
           begin
             Log('ERROR: failed to stage live Codex skill before restore (backup retained): ' + List[I].BackupPath);
@@ -3352,27 +3428,23 @@ begin
         else if FileExists(List[I].LivePath) then
           SafeDeleteFile(List[I].LivePath);
 
-        if not CopyDirTree(List[I].BackupPath, List[I].LivePath) then
+        if not MoveSameVolumeWithRetry(List[I].BackupPath, List[I].LivePath) then
         begin
           Log('ERROR: failed to restore Codex skill backup (retained): ' + List[I].BackupPath);
-          SafeDelTree(List[I].LivePath);
-          if DirExists(TmpOld) then
+          SafeRemoveDirOrReparse(List[I].LivePath);
+          if IsReparsePointPath(TmpOld) or DirExists(TmpOld) then
             MoveSameVolumeWithRetry(TmpOld, List[I].LivePath);
           Result := False;
         end
         else
         begin
-          if DirExists(TmpOld) then
-            SafeDelTree(TmpOld);
-          SafeDelTree(List[I].BackupPath);
+          if IsReparsePointPath(TmpOld) or DirExists(TmpOld) then
+            SafeRemoveDirOrReparse(TmpOld);
         end;
       end
       else if FileExists(List[I].BackupPath) then
       begin
-        if DirExists(List[I].LivePath) then
-          SafeDelTree(List[I].LivePath)
-        else
-          SafeDeleteFile(List[I].LivePath);
+        SafeRemoveDirOrReparse(List[I].LivePath);
         ForceDirectories(ExtractFileDir(List[I].LivePath));
         if not CopyFile(List[I].BackupPath, List[I].LivePath, False) then
         begin
@@ -3390,14 +3462,8 @@ begin
     end
     else
     begin
-      if DirExists(List[I].LivePath) then
-        SafeDelTree(List[I].LivePath)
-      else
-        SafeDeleteFile(List[I].LivePath);
-      if DirExists(List[I].BackupPath) then
-        SafeDelTree(List[I].BackupPath)
-      else
-        SafeDeleteFile(List[I].BackupPath);
+      SafeRemoveDirOrReparse(List[I].LivePath);
+      SafeRemoveDirOrReparse(List[I].BackupPath);
     end;
   end;
 end;
@@ -3603,6 +3669,19 @@ begin
         begin
           Log('ERROR: failed to restore Antigravity plugin backup (retained): ' + TxAgPluginBackupDir);
           RestoreAllOk := False;
+        end
+        else if FileExists(TxLocalRookRoot + '\logs\ag_mcp_suppressed.flag') then
+        begin
+          if FileExists(TxAgPluginLiveDir + '\mcp_config.json') then
+          begin
+            if not SafeDeleteFile(TxAgPluginLiveDir + '\mcp_config.json') then
+            begin
+              Log('ERROR: failed to keep suppressed Antigravity plugin mcp_config.json removed during rollback.');
+              RestoreAllOk := False;
+            end
+            else
+              Log('Preserved suppression of Antigravity plugin mcp_config.json during rollback.');
+          end;
         end;
       end;
     end
@@ -3612,6 +3691,7 @@ begin
       if FileExists(TxAgPluginLiveDir + '\.rook-managed.json') then
         SafeDelTree(TxAgPluginLiveDir);
     end;
+    SafeDeleteFile(TxLocalRookRoot + '\logs\ag_mcp_suppressed.flag');
     GeminiRoot := GetRookUserProfile() + '\.gemini';
     if TxAgCreatedGeminiPluginsDir then
       RemoveDir(GeminiRoot + '\config\plugins');
@@ -4009,16 +4089,11 @@ begin
     SafeDelTree(TxAgPluginBackupDir);
   for I := 0 to GetArrayLength(ClientFileBackups) - 1 do
     SafeDeleteFile(ClientFileBackups[I].BackupPath);
+  SafeDeleteFile(TxLocalRookRoot + '\logs\ag_mcp_suppressed.flag');
   for I := 0 to GetArrayLength(RetiredSkillBackups) - 1 do
-  begin
-    if DirExists(RetiredSkillBackups[I].BackupPath) then SafeDelTree(RetiredSkillBackups[I].BackupPath)
-    else SafeDeleteFile(RetiredSkillBackups[I].BackupPath);
-  end;
+    SafeRemoveDirOrReparse(RetiredSkillBackups[I].BackupPath);
   for I := 0 to GetArrayLength(CuratedSkillBackups) - 1 do
-  begin
-    if DirExists(CuratedSkillBackups[I].BackupPath) then SafeDelTree(CuratedSkillBackups[I].BackupPath)
-    else SafeDeleteFile(CuratedSkillBackups[I].BackupPath);
-  end;
+    SafeRemoveDirOrReparse(CuratedSkillBackups[I].BackupPath);
 end;
 
 procedure RecordPrivatePythonPath();

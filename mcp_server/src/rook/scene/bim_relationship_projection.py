@@ -822,9 +822,14 @@ async def project_bim_relationships_for_tool(
     hydrate_all_scene_when_scoped: bool = True,
 ) -> dict[str, Any]:
     if analytics is None:
+        from ..bridge import get_rhino_request_context, rhino_request_context
         from .scene_graph import get_scene_graph
 
-        analytics = get_scene_graph()
+        if port is not None and (get_rhino_request_context() or {}).get("port") != port:
+            with rhino_request_context(port=port):
+                analytics = get_scene_graph()
+        else:
+            analytics = get_scene_graph()
 
     await analytics.sync(port=port)
     sidecar, fingerprint = load_sidecar_path(

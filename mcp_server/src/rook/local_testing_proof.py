@@ -446,12 +446,24 @@ def verify_rook_dspy_cache(data_root: Path) -> dict[str, Any]:
 def _read_json(path: Path, missing_label: str = "mcp_config_missing") -> dict[str, Any]:
     if not path.exists():
         raise ProofFailure(missing_label, f"JSON file not found: {path}")
+    raw_text: str | None = None
+    last_exc: Exception | None = None
+    for encoding in ("utf-8-sig", "cp1252"):
+        try:
+            raw_text = path.read_text(encoding=encoding)
+            break
+        except (UnicodeDecodeError, OSError) as exc:
+            last_exc = exc
+    if raw_text is None:
+        raise ProofFailure("mcp_config_stale", f"JSON file cannot be read: {path}") from last_exc
     try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        data = json.loads(raw_text)
     except json.JSONDecodeError as exc:
         raise ProofFailure("mcp_config_stale", f"JSON file is malformed: {path}") from exc
     if not isinstance(data, dict):
         raise ProofFailure("mcp_config_stale", f"JSON file must contain an object: {path}")
+    if "mcpServers" in data and data["mcpServers"] is not None and not isinstance(data["mcpServers"], dict):
+        raise ProofFailure("mcp_config_stale", f"JSON file mcpServers must be an object: {path}")
     return data
 
 

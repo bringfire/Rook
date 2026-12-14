@@ -371,7 +371,8 @@ async def test_scene_graph_isolated_across_sessions_with_equal_sequence(monkeypa
     from rook.scene import scene_graph
 
     scene_graph.reset_scene_graphs_for_tests()
-    monkeypatch.setattr(targeting, "_TARGET_MODE", "shared_client")
+    targeting.reset_targeting_state_for_tests()
+    monkeypatch.setenv("ROOK_MCP_TARGET_MODE", "shared_client")
     monkeypatch.setattr(
         targeting,
         "discover_instances",
@@ -416,3 +417,169 @@ async def test_scene_graph_isolated_across_sessions_with_equal_sequence(monkeypa
     assert "obj-b" in ctx_b_own
     assert "LayerB" in ctx_b_own
     scene_graph.reset_scene_graphs_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_public_semantic_scene_queries_follow_pid_scoped_graph_and_port_dispatcher(monkeypatch):
+    from rook import bridge
+    from rook.agent.tool_dispatcher import ToolDispatcher, build_local_tools
+    from rook.scene import scene_graph
+    from rook.scene.relationship_fact_projection import project_relationship_facts_for_tool
+
+    scene_graph.reset_scene_graphs_for_tests()
+    targeting.reset_targeting_state_for_tests()
+    monkeypatch.setenv("ROOK_MCP_TARGET_MODE", "shared_client")
+
+    instances = [
+        {"port": 9960, "processId": 8101, "pluginType": "native", "documentName": "SoloA.3dm"},
+    ]
+    monkeypatch.setattr(targeting, "discover_instances", lambda: list(instances))
+
+    with bridge.rhino_request_context(port=9960, process_id=8101):
+        sg_a = scene_graph.get_scene_graph()
+        sg_a.graph.add_node("obj-a", name="BeamA", layer="StructA")
+        sg_a.graph.add_node("joint-a", name="JointA", layer="StructA")
+        sg_a.graph.add_edge(
+            "obj-a",
+            "joint-a",
+            key="relationship_fact:a",
+            relationship="connects",
+            projectionKind="relationship_fact_v1",
+            semanticRelationshipType="connects",
+            fromFeature="BeamA.start",
+            toFeature="JointA.point",
+            contactKind="point_to_point",
+            provenance="authored_assembly_graph",
+            confidence=1.0,
+            status="accepted",
+            graphSource="test",
+            graphRevision="g1",
+            pose="p1",
+        )
+        sg_a._sequence = 1
+
+    # Single-Rhino shared_client auto-targets rhino-8101 so public semantic queries read sg_a (and accept session=...).
+    sem_auto = json.loads((await server.call_tool("scene_semantic_relationships", {"object_ids": ["obj-a"]}))[0].text)
+    assert sem_auto["counts"]["relationshipFactCount"] == 1
+    assert sem_auto["objects"][0]["facts"][0]["toFeature"] == "JointA.point"
+    ctx_explicit = json.loads(
+        (await server.call_tool("scene_object_semantic_context", {"session": "rhino-8101", "object_ids": ["obj-a"]}))[0].text
+    )
+    assert ctx_explicit["counts"]["relationshipFactCount"] == 1
+    assert ctx_explicit["cards"][0]["groups"][0]["direction"] == "outgoing"
+    assert ctx_explicit["cards"][0]["groups"][0]["groupKey"] == "connects:outgoing:accepted:authored_assembly_graph"
+
+    # Two Rhinos: bare public semantic call refuses with multiple_rhino_instances, explicit session picks isolated graph.
+    instances.append({"port": 9961, "processId": 8102, "pluginType": "native", "documentName": "SoloB.3dm"})
+    with bridge.rhino_request_context(port=9961, process_id=8102):
+        sg_b = scene_graph.get_scene_graph()
+        sg_b.graph.add_node("obj-b", name="ColB", layer="StructB")
+        sg_b.graph.add_node("joint-b", name="JointB", layer="StructB")
+        sg_b.graph.add_edge(
+            "obj-b",
+            "joint-b",
+            key="relationship_fact:b",
+            relationship="connects",
+            projectionKind="relationship_fact_v1",
+            semanticRelationshipType="connects",
+            fromFeature="ColB.start",
+            toFeature="JointB.point",
+            contactKind="point_to_point",
+            provenance="authored_assembly_graph",
+            confidence=1.0,
+            status="accepted",
+            graphSource="test",
+            graphRevision="g1",
+            pose="p1",
+        )
+        sg_b._sequence = 2
+
+    ambiguous_text = (await server.call_tool("scene_semantic_relationships", {"object_ids": ["obj-a"]}))[0].text
+    assert "multiple_rhino_instances" in ambiguous_text
+
+    sem_b_for_a = json.loads(
+        (await server.call_tool("scene_semantic_relationships", {"session": "rhino-8102", "object_ids": ["obj-a"]}))[0].text
+    )
+    assert sem_b_for_a["counts"]["relationshipFactCount"] == 0
+
+    # Port-only ToolDispatcher & explicit-port fact projection isolate per port (never sharing default graph).
+    with bridge.rhino_request_context(port=9960):
+        sg_port_a = scene_graph.get_scene_graph()
+        sg_port_a.graph.add_node("disp-a", name="DispBeam", layer="DispLayer")
+        sg_port_a.graph.add_node("disp-joint", name="DispJoint", layer="DispLayer")
+        sg_port_a.graph.add_edge(
+            "disp-a",
+            "disp-joint",
+            key="relationship_fact:disp-a",
+            relationship="connects",
+            projectionKind="relationship_fact_v1",
+            semanticRelationshipType="connects",
+            fromFeature="DispBeam.start",
+            toFeature="DispJoint.point",
+            contactKind="point_to_point",
+            provenance="authored_assembly_graph",
+            confidence=1.0,
+            status="accepted",
+            graphSource="test",
+            graphRevision="g1",
+            pose="p1",
+        )
+        sg_port_a._sequence = 1
+
+    dispatcher_a = ToolDispatcher(port=9960, local_tools=build_local_tools())
+    disp_ctx = await dispatcher_a.dispatch("scene_object_semantic_context", {"object_ids": ["disp-a"]})
+    disp_payload = disp_ctx.get("data", disp_ctx) if isinstance(disp_ctx.get("data"), dict) and "counts" in disp_ctx["data"] else disp_ctx
+    assert disp_payload["counts"]["relationshipFactCount"] == 1
+    assert disp_payload["cards"][0]["groups"][0]["direction"] == "outgoing"
+
+    dispatcher_b = ToolDispatcher(port=9961, local_tools=build_local_tools())
+    disp_b_ctx = await dispatcher_b.dispatch("scene_object_semantic_context", {"object_ids": ["disp-a"]})
+    disp_b_payload = disp_b_ctx.get("data", disp_b_ctx) if isinstance(disp_b_ctx.get("data"), dict) and "counts" in disp_b_ctx["data"] else disp_b_ctx
+    assert disp_b_payload["counts"]["relationshipFactCount"] == 0
+    assert "disp-a" not in scene_graph.get_scene_graph().graph.nodes
+
+    observed_ports: list[int | None] = []
+    orig_get_sg = scene_graph.get_scene_graph
+
+    def spy_get_scene_graph():
+        observed_ports.append((bridge.get_rhino_request_context() or {}).get("port"))
+        return orig_get_sg()
+
+    monkeypatch.setattr(scene_graph, "get_scene_graph", spy_get_scene_graph)
+    await project_relationship_facts_for_tool(
+        poses=["p1"],
+        object_ids=["obj-b"],
+        port=9961,
+    )
+    assert observed_ports == [9961]
+
+    # Offline no-Rhino fallback still works cleanly for public semantic queries without session.
+    monkeypatch.setattr(scene_graph, "get_scene_graph", orig_get_sg)
+    instances.clear()
+    with bridge.rhino_request_context():
+        sg_default = scene_graph.get_scene_graph()
+        sg_default.graph.add_node("obj-default", name="DefaultObj", layer="DefaultLayer")
+        sg_default.graph.add_node("joint-default", name="DefaultJoint", layer="DefaultLayer")
+        sg_default.graph.add_edge(
+            "obj-default",
+            "joint-default",
+            key="relationship_fact:def",
+            relationship="connects",
+            projectionKind="relationship_fact_v1",
+            semanticRelationshipType="connects",
+            fromFeature="DefaultObj.start",
+            toFeature="DefaultJoint.point",
+            contactKind="point_to_point",
+            provenance="authored_assembly_graph",
+            confidence=1.0,
+            status="accepted",
+            graphSource="test",
+            graphRevision="g1",
+            pose="p1",
+        )
+    offline_ctx = json.loads((await server.call_tool("scene_object_semantic_context", {"object_ids": ["obj-default"]}))[0].text)
+    assert offline_ctx["counts"]["relationshipFactCount"] == 1
+    assert offline_ctx["cards"][0]["groups"][0]["direction"] == "outgoing"
+    scene_graph.reset_scene_graphs_for_tests()
+    targeting.reset_targeting_state_for_tests()
+

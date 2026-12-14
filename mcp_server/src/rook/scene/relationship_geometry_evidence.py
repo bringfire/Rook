@@ -446,9 +446,14 @@ async def query_relationship_evidence_for_tool(
         return _invalid_tolerance_result()
 
     if analytics is None:
+        from ..bridge import get_rhino_request_context, rhino_request_context
         from .scene_graph import get_scene_graph
 
-        analytics = get_scene_graph()
+        if port is not None and (get_rhino_request_context() or {}).get("port") != port:
+            with rhino_request_context(port=port):
+                analytics = get_scene_graph()
+        else:
+            analytics = get_scene_graph()
 
     diagnostics: dict[str, int] = {}
     projected_edges = _projected_edges(analytics.graph)

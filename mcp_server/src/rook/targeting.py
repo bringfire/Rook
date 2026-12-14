@@ -145,6 +145,12 @@ def shared_client_stateless_result(name: str) -> dict[str, Any]:
     }
 
 
+_SCENE_SESSION_READ_TOOLS = {
+    "scene_semantic_relationships",
+    "scene_object_semantic_context",
+}
+
+
 def augment_session_input_schema(
     name: str,
     schema: Mapping[str, Any],
@@ -153,7 +159,7 @@ def augment_session_input_schema(
 ) -> dict[str, Any]:
     """Project optional per-call ``session`` into Rhino-routed tool schemas."""
     projected = copy.deepcopy(dict(schema))
-    if panel_locked or policy_for_tool(name).requires_rhino is False:
+    if panel_locked or (policy_for_tool(name).requires_rhino is False and name not in _SCENE_SESSION_READ_TOOLS):
         return projected
     properties = dict(projected.get("properties") or {})
     if SESSION_ARGUMENT in properties:
@@ -1097,7 +1103,7 @@ def session_not_targetable_result(name: str) -> dict[str, Any]:
 
 def allows_non_routed_session_argument(name: str) -> bool:
     """Whether a non-routed tool legitimately owns its own `session` argument."""
-    return name in _NON_ROUTED_SESSION_ARGUMENT_TOOLS
+    return name in _NON_ROUTED_SESSION_ARGUMENT_TOOLS or name in _SCENE_SESSION_READ_TOOLS
 
 
 def get_active_target() -> InstanceRef | None:

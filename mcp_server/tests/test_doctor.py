@@ -647,3 +647,60 @@ def test_doctor_warns_on_duplicate_legacy_global_and_migrates_with_fix(tmp_path:
     assert null_checks["Antigravity MCP config"].value == "custom global rook preserved"
     assert not (partial_home / ".gemini" / "config" / "plugins" / "rook" / "mcp_config.json").exists()
 
+    # Round 3 P2 #2: Corrupted ownership ledger (codex_skills dict) is rejected and left untouched.
+    corrupt_home = tmp_path / "corrupt_ledger"
+    corrupt_home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: corrupt_home)
+    corrupt_rt = _runtime_paths(corrupt_home)
+    monkeypatch.setattr(doctor, "resolve_runtime_paths", lambda: corrupt_rt)
+    (corrupt_rt.mcp_server_dir).mkdir(parents=True, exist_ok=True)
+    (corrupt_rt.mcp_server_dir / "pyproject.toml").write_text('[project]\nname="rook"\nversion="1.9.0"\n', encoding="utf-8")
+    (corrupt_rt.data_root).mkdir(parents=True, exist_ok=True)
+    corrupt_ledger_path = corrupt_rt.data_root / "client-assets-ownership.json"
+    corrupt_payload = _json.dumps({"schema_version": 1, "codex_skills": {"project-setup": False}})
+    corrupt_ledger_path.write_text(corrupt_payload, encoding="utf-8")
+    doctor._record_doctor_ownership(corrupt_rt.data_root, codex_skills=["chirp"])
+    assert corrupt_ledger_path.read_text(encoding="utf-8") == corrupt_payload
+
+    # Round 3 P1 #5: Unowned curated skill dir with user extra files is not claimed as owned, and symlinked targets are skipped.
+    safe_home = tmp_path / "safe_skills"
+    safe_home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: safe_home)
+    safe_rt = _runtime_paths(safe_home)
+    monkeypatch.setattr(doctor, "resolve_runtime_paths", lambda: safe_rt)
+    safe_rt.mcp_server_dir.mkdir(parents=True, exist_ok=True)
+    (safe_rt.mcp_server_dir / "pyproject.toml").write_text('[project]\nname="rook"\nversion="1.9.0"\n', encoding="utf-8")
+    for sname in ("project-setup", "chirp"):
+        sdir = safe_rt.install_root / ".agents" / "skills" / sname
+        sdir.mkdir(parents=True, exist_ok=True)
+        (sdir / "SKILL.md").write_text(f"# {sname}\n", encoding="utf-8")
+
+    user_skill = safe_home / ".codex" / "skills" / "project-setup"
+    user_skill.mkdir(parents=True, exist_ok=True)
+    (user_skill / "user_notes.txt").write_text("do not delete", encoding="utf-8")
+
+    outside_target = tmp_path / "outside_checkout"
+    outside_target.mkdir()
+    (outside_target / "SKILL.md").write_text("outside-original", encoding="utf-8")
+    symlink_skill = safe_home / ".codex" / "skills" / "chirp"
+    try:
+        symlink_skill.symlink_to(outside_target, target_is_directory=True)
+        created_link = True
+    except OSError:
+        created_link = False
+
+    doctor.run_doctor(
+        fix=True,
+        check_codex=True,
+        explicit_client_selection=True,
+        skip_handshake=True,
+        expected_python_path=real_python,
+    )
+    assert (user_skill / "user_notes.txt").read_text(encoding="utf-8") == "do not delete"
+    safe_ownership = _json.loads((safe_rt.data_root / "client-assets-ownership.json").read_text(encoding="utf-8"))
+    assert "project-setup" not in safe_ownership["codex_skills"]
+    if created_link:
+        assert (outside_target / "SKILL.md").read_text(encoding="utf-8") == "outside-original"
+        assert "chirp" not in safe_ownership["codex_skills"]
+
+

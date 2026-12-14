@@ -3507,4 +3507,42 @@ def test_verify_effective_configs_antigravity_only_and_shared_client_desktop(
     )
     assert res_no_chirp["antigravity_plugin"]["target_mode"] == "shared_client"
 
+    # Round 3 P2 #5: cp1252-encoded or list-shaped mcpServers in Claude config raises ProofFailure cleanly,
+    # never unhandled UnicodeDecodeError/AttributeError.
+    claude_cfg = home / ".claude.json"
+    claude_cfg.write_bytes('{"mcpServers": {"rook": {"command": "caf\xe9"}}}'.encode("cp1252"))
+    with pytest.raises(proof.ProofFailure) as exc_cp1252:
+        proof.verify_json_mcp_config(
+            config_path=claude_cfg,
+            venv_python=venv_python,
+            install_root=install_root,
+            data_root=data_root,
+        )
+    assert exc_cp1252.value.failure_label == "mcp_config_stale"
+
+    claude_cfg.write_text('{"mcpServers": ["unexpected-list"]}', encoding="utf-8")
+    with pytest.raises(proof.ProofFailure) as exc_list:
+        proof.verify_json_mcp_config(
+            config_path=claude_cfg,
+            venv_python=venv_python,
+            install_root=install_root,
+            data_root=data_root,
+        )
+    assert exc_list.value.failure_label == "mcp_config_stale"
+
+    # Even when Claude Desktop config is cp1252 + malformed list, healthy Antigravity proof still completes cleanly.
+    claude_cfg.unlink()
+    desktop_cfg = appdata / "Claude" / "claude_desktop_config.json"
+    desktop_cfg.parent.mkdir(parents=True, exist_ok=True)
+    desktop_cfg.write_bytes(b'{"mcpServers": ["bad"]}')
+    res_with_bad_desktop = proof.verify_effective_configs(
+        paths=SimpleNamespace(install_root=install_root, data_root=data_root),
+        venv_python=venv_python,
+        chirp_home=None,
+        require_chat_manifests=False,
+    )
+    assert res_with_bad_desktop["antigravity_plugin"]["target_mode"] == "shared_client"
+    assert res_with_bad_desktop["mcp_config_warnings"]
+
+
 

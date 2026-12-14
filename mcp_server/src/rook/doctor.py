@@ -475,24 +475,79 @@ def _write_codex_config(runtime_paths: RuntimePaths, python_path: str, chirp_hom
     return target
 
 
+def _is_reparse_or_symlink(path: Path) -> bool:
+    try:
+        if path.is_symlink():
+            return True
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return bool(getattr(st, "st_file_attributes", 0) & 0x400)
+
+
+def _dir_has_extra_entries(src_dir: Path, dst_dir: Path) -> bool:
+    if not dst_dir.is_dir():
+        return False
+    src_names = {entry.name for entry in src_dir.iterdir()}
+    for entry in dst_dir.iterdir():
+        if entry.name not in src_names:
+            return True
+        src_child = src_dir / entry.name
+        if src_child.is_dir() and entry.is_dir() and not _is_reparse_or_symlink(entry):
+            if _dir_has_extra_entries(src_child, entry):
+                return True
+    return False
+
+
+def _copy_dir_no_reparse(src_dir: Path, dst_dir: Path) -> bool:
+    if _is_reparse_or_symlink(dst_dir):
+        return False
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    for src_item in src_dir.iterdir():
+        dst_item = dst_dir / src_item.name
+        if _is_reparse_or_symlink(dst_item):
+            return False
+        if src_item.is_dir():
+            if not _copy_dir_no_reparse(src_item, dst_item):
+                return False
+        else:
+            shutil.copy2(src_item, dst_item)
+    return True
+
+
 def _copy_skill_tree_with_names(
     source_root: Path,
     target_root: Path,
     *,
     allowed_names: tuple[str, ...] | set[str] | None = None,
+    already_owned_names: set[str] | None = None,
 ) -> tuple[bool, list[str]]:
     if not source_root.exists():
         return False, []
+    if _is_reparse_or_symlink(target_root):
+        return False, []
     target_root.mkdir(parents=True, exist_ok=True)
+    if _is_reparse_or_symlink(target_root):
+        return False, []
     allowed_set = set(allowed_names) if allowed_names is not None else None
+    owned_set = set(already_owned_names) if already_owned_names is not None else set()
     copied: list[str] = []
     for child in source_root.iterdir():
         if allowed_set is not None and child.name not in allowed_set:
             continue
         destination = target_root / child.name
+        if _is_reparse_or_symlink(destination):
+            continue
         if child.is_dir():
-            shutil.copytree(child, destination, dirs_exist_ok=True)
-            copied.append(child.name)
+            had_unowned_extras = (
+                destination.exists()
+                and child.name not in owned_set
+                and _dir_has_extra_entries(child, destination)
+            )
+            if not _copy_dir_no_reparse(child, destination):
+                continue
+            if not had_unowned_extras:
+                copied.append(child.name)
         else:
             shutil.copy2(child, destination)
     return True, sorted(copied)
@@ -1199,6 +1254,35 @@ def _rhino9_has_any_deployment() -> bool:
     return pkg_base.exists() or bool(n_fn) or bool(c_fn)
 
 
+def _validate_doctor_ownership_dict(parsed: dict[str, Any]) -> bool:
+    schema_version = parsed.get("schema_version")
+    if type(schema_version) is not int or schema_version != 1:
+        return False
+    for key in (
+        "claude_code_registered",
+        "claude_desktop_registered",
+        "codex_registered",
+        "antigravity_plugin",
+    ):
+        if key in parsed and not isinstance(parsed[key], bool):
+            return False
+    if "codex_skills" in parsed:
+        skills = parsed["codex_skills"]
+        if not isinstance(skills, list) or not all(isinstance(item, str) for item in skills):
+            return False
+    return True
+
+
+def _read_doctor_owned_codex_skills(data_root: Path) -> set[str]:
+    ownership_path = data_root / "client-assets-ownership.json"
+    if not ownership_path.exists():
+        return set()
+    parsed, status = _read_json_mcp_config(ownership_path)
+    if status != "ok" or parsed is None or not _validate_doctor_ownership_dict(parsed):
+        return set()
+    return set(parsed.get("codex_skills") or []) & set(CURATED_AGENT_SKILLS)
+
+
 def _record_doctor_ownership(
     data_root: Path,
     *,
@@ -1212,7 +1296,7 @@ def _record_doctor_ownership(
     current: dict[str, Any]
     if ownership_path.exists():
         parsed, status = _read_json_mcp_config(ownership_path)
-        if status == "unreadable" or parsed is None:
+        if status == "unreadable" or parsed is None or not _validate_doctor_ownership_dict(parsed):
             return
         current = dict(parsed)
     else:
@@ -1326,10 +1410,12 @@ def run_doctor(
                 fixed_path = _write_codex_config(runtime_paths, python_path, chirp_home=chirp_home)
                 result.fixes_applied.append(f"updated {fixed_path}")
                 _record_doctor_ownership(runtime_paths.data_root, codex_registered=True)
+                owned_codex_skills = _read_doctor_owned_codex_skills(runtime_paths.data_root)
                 copied_ok, copied_names = _copy_skill_tree_with_names(
                     codex_source_root,
                     targets["codex_skill_root"],
                     allowed_names=CURATED_AGENT_SKILLS,
+                    already_owned_names=owned_codex_skills,
                 )
                 if copied_ok:
                     result.fixes_applied.append(f"synced {targets['codex_skill_root']}")

@@ -416,3 +416,47 @@ def test_configure_antigravity_suppresses_mcp_and_sets_marker_before_skill_failu
     # Stale write-capable plugin mcp_config.json was removed BEFORE skill copy failed!
     assert not stale_mcp.exists()
     assert (plugin_dir / mod.ANTIGRAVITY_MANAGED_MARKER).is_file()
+    # Suppression sentinel flag persists on failure so Inno rollback keeps mcp_config.json suppressed.
+    assert (runtime_root / "logs" / "ag_mcp_suppressed.flag").is_file()
+
+
+def test_uninstall_with_ledger_preserves_legacy_claude_dot_mcp_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    mod = _load_post_install()
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: home)
+    runtime_root = tmp_path / "AppData" / "Local" / "Rook"
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "AppData" / "Local"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "AppData" / "Roaming"))
+    monkeypatch.setattr(mod.shutil, "which", lambda _cmd: None)
+
+    claude_canonical = home / ".claude.json"
+    claude_canonical.write_text(json.dumps({"mcpServers": {"rook": {"command": "rook"}}}), encoding="utf-8")
+    claude_legacy = home / ".claude" / ".mcp.json"
+    claude_legacy.parent.mkdir(parents=True, exist_ok=True)
+    claude_legacy.write_text(json.dumps({"mcpServers": {"rook": {"command": "user-custom"}}}), encoding="utf-8")
+
+    # Modern ledger-owned install: only ~/.claude.json is cleaned; ~/.claude/.mcp.json is left untouched.
+    mod._record_client_ownership(runtime_root, claude_code_registered=True)
+    mod.uninstall_cleanup()
+    assert "rook" not in json.loads(claude_canonical.read_text(encoding="utf-8"))["mcpServers"]
+    assert json.loads(claude_legacy.read_text(encoding="utf-8"))["mcpServers"]["rook"]["command"] == "user-custom"
+
+    # Legacy install (missing ownership ledger): ~/.claude/.mcp.json rook entry IS cleaned.
+    mod._client_ownership_path(runtime_root).unlink(missing_ok=True)
+    claude_canonical.write_text(json.dumps({"mcpServers": {"rook": {"command": "rook"}}}), encoding="utf-8")
+    mod.uninstall_cleanup()
+    assert "rook" not in json.loads(claude_legacy.read_text(encoding="utf-8"))["mcpServers"]
+
+
+def test_post_install_main_source_initializes_ownership_after_configure_antigravity():
+    src = Path(__file__).resolve().parents[2] / "installer" / "post_install.py"
+    text = src.read_text(encoding="utf-8")
+    idx_ag = text.index("configure_antigravity(")
+    idx_main = text.index("def main()")
+    main_body = text[idx_main:]
+    assert main_body.index("configure_antigravity(") < main_body.index("_ensure_client_ownership_initialized(runtime_root)")
+    assert "suppressed_flag" in text[idx_ag:idx_main]
+

@@ -831,6 +831,61 @@ try {
     Assert-True ($resQ.ExitCode -ne 0) 'Scenario Q expected non-zero exit on fail-postinstall'
     Assert-True ((Get-Content -LiteralPath $unselectedAg -Raw) -eq '{"mcpServers":{"user":"v2"}}') 'Scenario Q must not overwrite unselected client config'
 
+    # Scenario R: Antigravity-only rollback restores retired Codex skill removed during post-install
+    Write-Host '3R. Antigravity-only rollback restores retired Codex skill design-road...'
+    $sbR = New-Sandbox -BaseTemp $TempRoot -Name 'scR'
+    $retiredRoadSkill = Join-Path $sbR.UserProfile '.codex\skills\design-road\SKILL.md'
+    New-FileWithContent $retiredRoadSkill 'prior-retired-road-skill'
+    $resR = Invoke-HarnessRun -ExePath $HarnessExe -SetupArgs @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/COMPONENTS="mcp,antigravity"', "/DIR=`"$($sbR.AppDir)`"") -EnvVars (New-SandboxEnv $sbR @{
+        'ROOK_TEST_SIMULATE_STATE_MUTATION' = '1'
+        'ROOK_TEST_FAULT' = 'fail-postinstall'
+    })
+    Assert-True ($resR.ExitCode -ne 0) 'Scenario R expected non-zero exit on fail-postinstall rollback'
+    Assert-True ((Get-Content -LiteralPath $retiredRoadSkill -Raw) -eq 'prior-retired-road-skill') 'Scenario R rollback must restore retired Codex skill even when Codex was deselected'
+
+    # Scenario S: Retired Codex skill junction preserved on rollback + Claude Desktop .json.bak preserved
+    Write-Host '3S. NTFS junction skill rollback & Claude Desktop .json.bak restoration...'
+    $sbS = New-Sandbox -BaseTemp $TempRoot -Name 'scS'
+    $junctionTarget = Join-Path $TempRoot 'scS-junction-target'
+    New-FileWithContent (Join-Path $junctionTarget 'keep.txt') 'target-intact'
+    $codexRootS = Join-Path $sbS.UserProfile '.codex\skills'
+    New-Item -ItemType Directory -Path $codexRootS -Force | Out-Null
+    $roadJunction = Join-Path $codexRootS 'design-road'
+    cmd /c "mklink /J `"$roadJunction`" `"$junctionTarget`"" | Out-Null
+    Assert-True ((Get-Item -LiteralPath $roadJunction -Force).Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) 'Scenario S setup failed to create NTFS junction'
+    $desktopCfgS = Join-Path $sbS.AppData 'Claude\claude_desktop_config.json'
+    $desktopBakS = Join-Path $sbS.AppData 'Claude\claude_desktop_config.json.bak'
+    New-FileWithContent $desktopCfgS '{"mcpServers":{"rook":{"command":"prior-desktop"}}}'
+    New-FileWithContent $desktopBakS '{"mcpServers":{"rook":{"command":"prior-desktop-bak"}}}'
+    $resS = Invoke-HarnessRun -ExePath $HarnessExe -SetupArgs @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/COMPONENTS="mcp,claude"', "/DIR=`"$($sbS.AppDir)`"") -EnvVars (New-SandboxEnv $sbS @{
+        'ROOK_TEST_SIMULATE_STATE_MUTATION' = '1'
+        'ROOK_TEST_FAULT' = 'fail-postinstall'
+    })
+    Assert-True ($resS.ExitCode -ne 0) 'Scenario S expected non-zero exit on fail-postinstall rollback'
+    $restoredItem = Get-Item -LiteralPath $roadJunction -Force
+    Assert-True ($restoredItem.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) 'Scenario S rollback must restore design-road as an NTFS junction'
+    Assert-True ((Get-Content -LiteralPath (Join-Path $junctionTarget 'keep.txt') -Raw) -eq 'target-intact') 'Scenario S junction target contents must stay untouched'
+    Assert-True ((Get-Content -LiteralPath $desktopCfgS -Raw) -eq '{"mcpServers":{"rook":{"command":"prior-desktop"}}}') 'Scenario S rollback must restore claude_desktop_config.json'
+    Assert-True ((Get-Content -LiteralPath $desktopBakS -Raw) -eq '{"mcpServers":{"rook":{"command":"prior-desktop-bak"}}}') 'Scenario S rollback must restore pre-existing claude_desktop_config.json.bak'
+
+    # Scenario T: Rollback keeps suppressed Antigravity plugin mcp_config.json removed when suppression flag is set
+    Write-Host '3T. Rollback keeps suppressed Antigravity plugin mcp_config.json removed...'
+    $sbT = New-Sandbox -BaseTemp $TempRoot -Name 'scT'
+    $agPluginDirT = Join-Path $sbT.UserProfile '.gemini\config\plugins\rook'
+    New-FileWithContent (Join-Path $agPluginDirT '.rook-managed.json') '{"schema_version":1,"managed_by":"rook-installer"}'
+    New-FileWithContent (Join-Path $agPluginDirT 'plugin.json') '{"name":"rook","version":"prior-ag"}'
+    New-FileWithContent (Join-Path $agPluginDirT 'mcp_config.json') '{"mcpServers":{"rook":{"command":"stale-write"}}}'
+    New-FileWithContent (Join-Path $sbT.UserProfile '.gemini\config\mcp_config.json') '{"mcpServers":{"rook":{"command":"custom"}}}'
+    $resT = Invoke-HarnessRun -ExePath $HarnessExe -SetupArgs @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/COMPONENTS="mcp,antigravity"', "/DIR=`"$($sbT.AppDir)`"") -EnvVars (New-SandboxEnv $sbT @{
+        'ROOK_TEST_SIMULATE_STATE_MUTATION' = '1'
+        'ROOK_TEST_SIMULATE_AG_SUPPRESSION' = '1'
+        'ROOK_TEST_FAULT' = 'fail-postinstall'
+    })
+    Assert-True ($resT.ExitCode -ne 0) 'Scenario T expected non-zero exit on fail-postinstall rollback'
+    Assert-True ((Get-Content -LiteralPath (Join-Path $agPluginDirT 'plugin.json') -Raw) -eq '{"name":"rook","version":"prior-ag"}') 'Scenario T rollback must restore prior plugin.json'
+    Assert-True (-not (Test-Path (Join-Path $agPluginDirT 'mcp_config.json'))) 'Scenario T rollback must keep suppressed plugin mcp_config.json removed'
+    Assert-True (-not (Test-Path (Join-Path $sbT.LocalAppData 'Rook\logs\ag_mcp_suppressed.flag'))) 'Scenario T rollback must clean up ag_mcp_suppressed.flag'
+
     Write-Host 'All Step 5B installer transaction tests passed.'
 }
 finally {

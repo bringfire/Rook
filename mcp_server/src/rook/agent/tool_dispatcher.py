@@ -1317,7 +1317,7 @@ def build_local_tools() -> Dict[str, Any]:
         ) -> dict:
             if not object_ids:
                 return {"success": False, "data": "Missing object_ids parameter"}
-            sg = get_scene_graph(port=port)
+            sg = get_scene_graph()
             projector = get_exact_projector(sg)
             payload = await projector.project(
                 object_ids, candidate_scope=candidate_scope, port=port)
@@ -1337,7 +1337,7 @@ def build_local_tools() -> Dict[str, Any]:
         async def _scene_refine_containment(object_ids=None, port: int | None = None, **kwargs) -> dict:
             if not object_ids:
                 return {"success": False, "data": "Missing object_ids parameter"}
-            sg = get_scene_graph(port=port)
+            sg = get_scene_graph()
             refiner = get_containment_refiner(sg)
             payload = await refiner.refine(object_ids, port=port)
             if not payload.get("success", True):
@@ -2028,7 +2028,17 @@ class ToolDispatcher:
                 return admission
         port = params.pop("port", None) or self._port
 
-        result = await self._dispatch_inner(name, params, port)
+        if port is not None:
+            from ..bridge import get_rhino_request_context, rhino_request_context
+
+            ctx = get_rhino_request_context()
+            if ctx.get("port") != port:
+                with rhino_request_context(port=port):
+                    result = await self._dispatch_inner(name, params, port)
+            else:
+                result = await self._dispatch_inner(name, params, port)
+        else:
+            result = await self._dispatch_inner(name, params, port)
 
         # --- Post-dispatch verification (single enforcement point) ---
         # Covers CREATION_TOOLS (silent-failure detection via objectsCreated),

@@ -10151,7 +10151,7 @@ async def _call_tool_dispatch(name: str, arguments: dict[str, Any]) -> dict[str,
                 result = {"success": False, "data": "Missing object_ids parameter"}
             else:
                 from .scene.scene_graph import get_scene_graph
-                sg = get_scene_graph(port=port)
+                sg = get_scene_graph()
                 if arguments.get("sync", True):
                     await sg.sync(port=port)
                 context = sg.get_context(object_ids)
@@ -10163,7 +10163,7 @@ async def _call_tool_dispatch(name: str, arguments: dict[str, Any]) -> dict[str,
 
         case "scene_stats":
             from .scene.scene_graph import get_scene_graph
-            sg = get_scene_graph(port=port)
+            sg = get_scene_graph()
             await sg.sync(port=port)
             result = {"success": True, "data": sg.get_stats()}
 
@@ -10174,7 +10174,7 @@ async def _call_tool_dispatch(name: str, arguments: dict[str, Any]) -> dict[str,
             else:
                 from .scene.scene_graph import get_scene_graph
                 from .scene.exact_projection import get_exact_projector
-                sg = get_scene_graph(port=port)
+                sg = get_scene_graph()
                 projector = get_exact_projector(sg)
                 payload = await projector.project(
                     object_ids,
@@ -10193,7 +10193,7 @@ async def _call_tool_dispatch(name: str, arguments: dict[str, Any]) -> dict[str,
             else:
                 from .scene.scene_graph import get_scene_graph
                 from .scene.containment_refinement import get_containment_refiner
-                sg = get_scene_graph(port=port)
+                sg = get_scene_graph()
                 refiner = get_containment_refiner(sg)
                 payload = await refiner.refine(object_ids, port=port)
                 if not payload.get("success", True):
@@ -10256,7 +10256,7 @@ async def _call_tool_dispatch(name: str, arguments: dict[str, Any]) -> dict[str,
             from .scene.semantic_relationship_inspector import query_semantic_relationships
 
             payload = query_semantic_relationships(
-                get_scene_graph(port=port),
+                get_scene_graph(),
                 object_ids=arguments.get("object_ids"),
                 graph_source=arguments.get("graph_source"),
                 graph_revision=arguments.get("graph_revision"),
@@ -10303,7 +10303,7 @@ async def _call_tool_dispatch(name: str, arguments: dict[str, Any]) -> dict[str,
             from .scene.scene_graph import get_scene_graph
 
             payload = query_object_semantic_context(
-                get_scene_graph(port=port),
+                get_scene_graph(),
                 object_ids=arguments.get("object_ids"),
                 graph_source=arguments.get("graph_source"),
                 graph_revision=arguments.get("graph_revision"),
@@ -10325,7 +10325,7 @@ async def _call_tool_dispatch(name: str, arguments: dict[str, Any]) -> dict[str,
             from .scene.scene_graph import get_scene_graph
             from .scene.bim_facts_query import query_bim_facts
 
-            sg = get_scene_graph(port=port)
+            sg = get_scene_graph()
             payload = query_bim_facts(
                 sg,
                 mode=arguments.get("mode", ""),
@@ -11149,6 +11149,40 @@ async def call_tool(
         if has_explicit_session and not targeting.allows_non_routed_session_argument(name):
             return _project_tool_result(targeting.session_not_targetable_result(name),
                                         public_mcp=_public_mcp)
+        if name in targeting._SCENE_SESSION_READ_TOOLS:
+            scene_route = targeting.resolve_tool_route(
+                name,
+                explicit_port=explicit_port,
+                explicit_session=explicit_session,
+                has_explicit_session=has_explicit_session,
+                policy_override=targeting.RhinoToolPolicy(True, "read"),
+                refuse_ambiguous_read=eff_policy.refuse_ambiguous_read,
+            )
+            if scene_route.success and scene_route.target is not None:
+                dispatch_arguments = dict(arguments)
+                if explicit_port is not None:
+                    dispatch_arguments["port"] = scene_route.target.port
+                dispatch_arguments.pop("session", None)
+                with rhino_request_context(
+                    port=scene_route.target.port,
+                    process_id=scene_route.target.process_id,
+                    document_serial_number=scene_route.document_serial_number,
+                ):
+                    raw_result = await _call_tool_dispatch_with_gh_context(
+                        name,
+                        dispatch_arguments,
+                        context=gh_context,
+                        routed_port=scene_route.target.port,
+                        verified_instance=scene_route.instance,
+                        discovered_instances=scene_route.instances,
+                    )
+                return _project_tool_result(raw_result, public_mcp=_public_mcp)
+            if (
+                has_explicit_session
+                or explicit_port is not None
+                or scene_route.error in {"multiple_rhino_instances", "active_rhino_instance_unavailable"}
+            ):
+                return _project_tool_result(targeting.route_error_result(scene_route), public_mcp=_public_mcp)
         raw_result = await _call_tool_dispatch_with_gh_context(
             name,
             arguments,
