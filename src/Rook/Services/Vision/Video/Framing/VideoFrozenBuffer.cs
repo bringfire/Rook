@@ -32,7 +32,7 @@ namespace Rook.Services.Vision.Video.Framing
         internal static string Hash(byte[] bytes)
         { using var sha = SHA256.Create(); return BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant(); }
         public VideoFrozenBuffer Retain() { var data = Data; data.Retain(); return new(data); }
-        public Stream OpenRead() { var data = Data; data.Retain(); return new FrozenReadStream(data); }
+        public Stream OpenRead(Mp4HeaderPatch? patch = null) { var data = Data; data.Retain(); return new FrozenReadStream(data, patch); }
         internal T Read<T>(VideoBufferReader<T> reader)
         { var data = Data; data.Retain(); try { return reader(data.ReadOnlyBytes); } finally { data.Release(); } }
         internal void TransferToRetainedCache() => Data.ReleaseTransientCharge();
@@ -83,7 +83,8 @@ namespace Rook.Services.Vision.Video.Framing
         private sealed class FrozenReadStream : Stream
         {
             private Storage? _data; private long _position;
-            public FrozenReadStream(Storage data) { _data = data; }
+            private readonly Mp4HeaderPatch? _patch;
+            public FrozenReadStream(Storage data, Mp4HeaderPatch? patch) { _data = data; _patch = patch; }
             private Storage Data => _data ?? throw new ObjectDisposedException(nameof(FrozenReadStream));
             public override bool CanRead => _data != null;
             public override bool CanSeek => _data != null;
@@ -94,7 +95,9 @@ namespace Rook.Services.Vision.Video.Framing
             {
                 if (buffer == null) throw new ArgumentNullException(nameof(buffer));
                 if (offset < 0 || count < 0 || offset > buffer.Length - count) throw new ArgumentOutOfRangeException();
-                int n = Data.Read(_position, buffer, offset, count); _position += n; return n;
+                int n = Data.Read(_position, buffer, offset, count);
+                _patch?.Apply((int)_position, buffer, offset, n);
+                _position += n; return n;
             }
             public override long Seek(long offset, SeekOrigin origin)
             { Position = checked(offset + (origin == SeekOrigin.Begin ? 0 : origin == SeekOrigin.Current ? Position : Length)); return Position; }

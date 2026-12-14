@@ -4,6 +4,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using Rook.Services.Vision.Generation;
 using Rook.Services.Vision.Image.Fal;
+using Rook.Services.Vision.Image.Gemini;
+using Rook.Services.Vision.Fal.Models;
 
 namespace Rook.Services.Vision.Image
 {
@@ -12,8 +14,22 @@ namespace Rook.Services.Vision.Image
     public sealed class ImageSubmissionExecutor
     {
         private readonly IImageProviderRegistry _registry;
-        public ImageSubmissionExecutor(IImageProviderRegistry registry) =>
+        private readonly Func<bool>? _hasFalKey;
+        public ImageSubmissionExecutor(IImageProviderRegistry registry, Func<bool>? hasFalKey = null)
+        {
             _registry = registry ?? throw new ArgumentNullException(nameof(registry));
+            _hasFalKey = hasFalKey;
+        }
+
+        private bool CanOfferFalQuote(string target)
+        {
+            if (!_registry.TryResolve(target, out var model) || model.Provider is not IConfiguredGenerationProvider)
+                return false;
+            // A secondary account lookup must not hide the original Google error.
+            try { return _hasFalKey?.Invoke() == true; }
+            catch (Exception) { return false; }
+        }
+
         public static bool UsesExecutionDeadline(ResolvedImageModel model) =>
             model.Provider is IConfiguredGenerationProvider || ImageRoutingCodec.IsAffected(model.ProviderName, model.ModelId);
         public async Task<ImageSubmissionResult> SubmitAsync(ImageGenerationRequest request, ResolvedImageModel model,
@@ -35,10 +51,26 @@ namespace Rook.Services.Vision.Image
                 {
                     var primary = await AwaitAsync(model.Provider.SubmitAsync(request, media, ct), ct).ConfigureAwait(false);
                     ct.ThrowIfCancellationRequested();
+                    if (primary is not FailedSubmitOutcome { Disposition: SubmissionDisposition.NotAccepted })
+                        return Result(primary);
                     var error = Error(primary);
                     var credential = error == null ? null : ImageCredentialErrors.FromError(model.ProviderName, error);
                     var target = model.ProviderName == "gemini" ? ImageRoutingCodec.FalModel(model.ModelId) : null;
                     if (target == null || credential == null) return Result(primary);
+                    if (GeminiImageCapabilities.IsNanoBanana3(model.ModelId))
+                    {
+                        // A configured fal job needs its own pinned media, estimate and confirmed cap.
+                        // Keep the rejected Gemini request intact until the caller confirms the quote.
+                        context.SetCredentialFailure(credential);
+                        if (!CanOfferFalQuote(target))
+                            return Result(primary);
+                        var required = FalQuoteService.ConfirmationRequired() with
+                        {
+                            Message = $"Google API key {credential.Kind.ToString().ToLowerInvariant()}. " +
+                                $"Request a quote for {target} with the same settings and confirm the cost to use fal."
+                        };
+                        return Result(new FailedSubmitOutcome(required));
+                    }
                     var route = new ImageRouteReceipt("gemini", model.ModelId, "fal", target,
                         FalNanoBananaPayload.EndpointId(target, media.Count != 0),
                         credential.Kind == ImageCredentialFailureKind.Missing
@@ -50,7 +82,7 @@ namespace Rook.Services.Vision.Image
                     var decoded = fallback.OptionsCodec.Deserialize(new System.Text.Json.Nodes.JsonObject());
                     if (!decoded.Success) return Result(new FailedSubmitOutcome(decoded.Error!));
                     request = request.With(model: target, options: decoded.Options!,
-                        resolution: model.ModelId == "gemini-3.1-flash-image-preview" && request.Resolution == "512" ? "0.5K" : request.Resolution);
+                        resolution: model.ModelId == GeminiImageCapabilities.NanoBanana2 && request.Resolution == "512" ? "0.5K" : request.Resolution);
                     model = fallback;
                     context.SelectFallback(request, model, route);
                     validation = model.OptionsCodec.Validate(request, request.Options, model.Capability);

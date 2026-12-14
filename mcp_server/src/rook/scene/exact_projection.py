@@ -292,7 +292,9 @@ class ExactAdjacencyProjector:
             return {"success": False,
                     "error": f"unsupported candidate_scope {candidate_scope!r}; "
                              f"v1 supports only {DEFAULT_CANDIDATE_SCOPE!r}"}
-        await self._analytics.sync(port=port)
+        refresh = await self._analytics.sync(port=port)
+        if refresh.get("synced") is False:
+            return {"success": False, "error": refresh["error"]}
         graph_sequence = self._analytics.sequence
         self._prune_if_advanced(graph_sequence)
 
@@ -338,8 +340,6 @@ _projectors_by_analytics: weakref.WeakKeyDictionary[SceneGraphAnalytics, ExactAd
 def get_exact_projector(analytics: SceneGraphAnalytics | None = None) -> ExactAdjacencyProjector:
     """Return an ExactAdjacencyProjector bound to the given or active scene graph."""
     global _projector
-    if analytics is None and _projector is not None:
-        return _projector
     resolved = analytics or get_scene_graph()
     cached = _projectors_by_analytics.get(resolved)
     if cached is not None:

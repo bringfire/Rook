@@ -29,7 +29,8 @@ namespace Rook.Services.Vision.Video.Framing
         {
             var message = code switch
             {
-                "source_input_too_large" => "A video source must be at most 32 MiB; distinct sources together must be at most 64 MiB.",
+                "source_input_too_large" when field == "source_video" => "Rook accepts source MP4 clips up to 120 MiB.",
+                "source_input_too_large" => "A still image must be at most 32 MiB; distinct sources together must be at most 64 MiB.",
                 "source_changed" => "The source changed or could not be read consistently. Retry preparation with the current image.",
                 "source_animation_unsupported" => "Choose a still PNG, JPEG or WebP image for video framing. Animated sources are not supported.",
                 "framing_choice_required" => "Choose Fit or Fill so Rook can prepare this image automatically.",

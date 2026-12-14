@@ -8,6 +8,9 @@ const fixture = JSON.parse(fs.readFileSync(path.join(__dirname, 'Fixtures/video-
 const source = fs.readFileSync(path.resolve(__dirname, '../../../Rook/UI/Vision/Resources/app.js'), 'utf8').replace(/\r\n/g, '\n');
 class Element {
   constructor() { this.value=''; this.dataset={}; this.handlers={}; this.options=[]; this.attributes={}; this.style={setProperty(){}}; const classes=new Set(); this.classList={add:x=>classes.add(x),remove:x=>classes.delete(x),contains:x=>classes.has(x),toggle(x,on){on?classes.add(x):classes.delete(x)}}; }
+  replaceChildren(...options) { this.options=options; this.value=options[0]?.value || ''; }
+  add(option) { this.options.push(option); }
+  closest() { return this.group ??= new Element(); }
   addEventListener(name, fn) { this.handlers[name]=fn; }
   fire(name,event={}) { return this.handlers[name]?.({target:this,preventDefault(){},...event}); }
   appendChild(x){this.options.push(x);} focus(){this.focused=true;}
@@ -32,11 +35,12 @@ function preview(args) {
 function estimate(args){const selected=preview(args)[args.source_framing||'fit'];return {model:args.model,resolution:args.resolution,duration_seconds:args.duration_seconds,number_of_videos:1,dollars_usd:3.2,maximum_estimated_cost_usd:3.2,estimate_fingerprint:'v1:'+'a'.repeat(64),pricing:{pricing_source:'test'},source_preparation:args.source_framing?{mode:args.source_framing,slots:selected.slots.map(s=>({role:s.role,prepared_sha256:s.sha256,width:s.width,height:s.height}))}:null};}
 async function harness(responses={},storedRevision='0') {
   const nodes=new Map(), timers=new Map();let timerId=0; const get=id=>{if(!nodes.has(id))nodes.set(id,new Element());return nodes.get(id);};
-  const modes=['t2v','i2v','interp'].map((v,i)=>Object.assign(new Element(),{value:v,checked:i===0}));
+  const modes=['t2v','i2v','interp','edit','extend'].map((v,i)=>Object.assign(new Element(),{value:v,checked:i===0}));
   const calls=[];const cap={name:'Veo',status:'preview',resolutions:['720p','1080p'],durations:[4,6,8],aspect_ratios:['16:9','9:16'],modes:['t2v','i2v','interp'],supports_reference_images:true,max_reference_images:3,must_8s_with:['1080p','referenceImages']};
   const catalog=[{model_id:'veo-3.1-generate-preview',provider_name:'veo',pricing_kind:'per_second',pricing_source:'test',capability:cap,can_generate:true,credential_configured:true,new_submission_available:true}];
   const context=vm.createContext({console,URL,setTimeout:fn=>{timers.set(++timerId,fn);return timerId;},clearTimeout:id=>timers.delete(id),document:{createElement:()=>new Element(),addEventListener(){},getElementById:get,querySelectorAll:q=>q.includes('video-mode')?modes:[]},window:{confirm:()=>true,rookBridge:{async invoke(domain,args){calls.push(args);if(responses[args.op])return await responses[args.op](args);return {success:true,data:args.op==='list_video_models'?{models:catalog}:args.op==='list_video_jobs'?{jobs:[]}:args.op==='preview_video_framing'?(args.cancel_only?{}:preview(args)):args.op==='estimate_video_job'?estimate(args):{job_id:'job-1',state:'queued'}};}}}});
   const exports='        cacheEls, wireEvents, onEnter, refreshFramingPreview, selectFraming, runEstimate, ensureCurrentEstimate, onGenerateClicked, refreshAvailability, onLeave, buildSubmitArgs,\n        testFrames(a,b) { startFrame=a; endFrame=b||null; scheduleEstimate(); }, testState() { return {framing:framingState, estimate:estimateState, selected:selectedFraming}; },';
+  context.Option=class {constructor(text,value){this.text=text;this.value=value;}};
   context.window.sessionStorage={getItem:()=>storedRevision,setItem:(key,value)=>{storedRevision=value;}};
   vm.runInContext(source.replace('        cacheEls,\n        wireEvents,\n        onEnter,',exports),context);const run=code=>vm.runInContext(code,context);
   run('Video.cacheEls(); Video.wireEvents();'); get('video-prompt').value='A moving garden'; await run('Video.onEnter()');
@@ -44,6 +48,29 @@ async function harness(responses={},storedRevision='0') {
   const mode=async(value='i2v',frame=input,end)=>{modes.forEach(m=>m.checked=m.value===value);await modes.find(m=>m.checked).fire('change');context.frame=frame;context.end=end;run('Video.testFrames(frame,end)');await run('Video.refreshFramingPreview()');};
   return {run,get,calls,context,modes,catalog,mode};
 }
+test('Omni edits and extensions send the chosen clip without image framing or inherited fields',async()=>{
+  const clip = {artifact_id:input.artifact_id,kind:'imported_video'};
+  const h = await harness({list_artifacts:args=>({success:true,data:{artifacts:args.kind===clip.kind?[clip]:[]}})});
+  const model = h.catalog[0];
+  Object.assign(model,{model_id:'gemini-omni-1.2-flash',provider_name:'gemini',source_video_modes:['edit','extend']});
+  model.capability.modes.push('edit','extend');
+  await h.run('Video.refreshAvailability()');
+  await h.mode('i2v');
+  for (const mode of ['edit','extend']) {
+    await h.mode(mode,null);
+    await new Promise(resolve=>setImmediate(resolve));
+    const picker=h.get('video-source');
+    assert.equal(picker.options[1].value,clip.artifact_id);
+    picker.value=clip.artifact_id;
+    await picker.fire('change');
+    const args=JSON.parse(h.run('JSON.stringify(Video.buildSubmitArgs())'));
+    assert.equal(args.mode,mode);
+    assert.deepEqual(args.source_video,{kind:'artifact_id',artifact_id:clip.artifact_id,role:'video'});
+    assert.deepEqual(args.options,{});
+    assert.equal(args.duration_seconds,mode==='extend'?8:undefined);
+    for (const key of ['aspect_ratio','start_frame','end_frame','source_framing']) assert.ok(!(key in args));
+  }
+});
 test('both actual cards show sources and preserve deliberate Fill across edits',async()=>{
   const h=await harness();await h.mode();assert.match(h.get('video-framing-fit-preview').innerHTML,/\/blob\//);assert.match(h.get('video-framing-fill-preview').innerHTML,/\/blob\//);
   h.run('Video.selectFraming("fill")');h.get('video-aspect-select').value='9:16';h.get('video-aspect-select').fire('change');await h.run('Video.refreshFramingPreview()');

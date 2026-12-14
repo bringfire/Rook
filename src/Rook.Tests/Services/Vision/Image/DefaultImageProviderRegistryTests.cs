@@ -50,6 +50,8 @@ namespace Rook.Tests.Services.Vision.Image
             {
                 GeminiImageCapabilities.NanoBanana2,
                 GeminiImageCapabilities.NanoBananaPro,
+                GeminiImageCapabilities.NanoBanana3,
+                GeminiImageCapabilities.NanoBanana3Layers,
             }, ids);
         }
 

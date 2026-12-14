@@ -62,6 +62,21 @@ namespace Rook.Services.Vision.Fal
                         var mime = ImageMimeDetector.Detect(sniff.Bytes);
                         if (!ImageMimeDetector.IsPngJpegOrWebp(mime) || !string.Equals(mime, resolved.MimeType, StringComparison.Ordinal))
                         { error = Invalid("Configured fal source media must be PNG, JPEG or WebP with matching MIME.", field); break; }
+                        if (request.Binding.ModelId == "google/nano-banana-3/upsample"
+                            && request.EffectiveRequestFields["resolution"]?.GetValue<string>() == "8K")
+                        {
+                            var inspected = VideoStillImageInspector.Inspect(buffer, field);
+                            if (inspected.Info is not { } image)
+                            { error = Invalid("Could not verify the source dimensions for 8K upsampling.", field); break; }
+                            // https://ai.google.dev/gemini-api/docs/image-generation#direct-upsampling
+                            // Count partial 32px patches too so borderline crops are not rejected locally.
+                            long patches = ((image.Width + 31L) / 32) * ((image.Height + 31L) / 32);
+                            if (patches <= 2048 && Math.Max(image.Width, image.Height) < 4096)
+                            {
+                                error = Invalid($"This {image.Width} × {image.Height} source is too small for 8K. Choose 2K first or use a 2K-tier image.", field);
+                                break;
+                            }
+                        }
                         slots.Add(new FalMediaSnapshotSlot(instruction, buffer, mime));
                         total += buffer.Length; accounted.Add(instruction.Input.Source);
                         buffer = null; // ownership transferred to the slot

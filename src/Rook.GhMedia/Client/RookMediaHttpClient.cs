@@ -215,6 +215,8 @@ namespace Rook.GhMedia.Client
                 request.InputImage,
                 request.ReferenceImages,
                 request.Operation,
+                request.Transparent,
+                request.NumLayers,
                 quoteFingerprint: null,
                 maxCostUsd: null);
 
@@ -241,8 +243,10 @@ namespace Rook.GhMedia.Client
                     "unsupported_mask_channel");
             }
 
-            // When quoteFingerprint is present, send the configured Fal schema; otherwise send standard ImageJobOpHandler schema.
-            var useConfigured = !string.IsNullOrWhiteSpace(request.QuoteFingerprint);
+            // Nano Banana 3 accepts the same media and options schema on both routes.
+            var useConfigured = !string.IsNullOrWhiteSpace(request.QuoteFingerprint)
+                || IsNanoBanana3(request.Model) || IsLayerDecomposition(request.Model)
+                || request.Transparent || request.NumLayers.HasValue;
             var body = useConfigured
                 ? BuildConfiguredImageBody(
                     request.Model,
@@ -253,6 +257,8 @@ namespace Rook.GhMedia.Client
                     request.InputImage,
                     request.ReferenceImages,
                     request.Operation,
+                    request.Transparent,
+                    request.NumLayers,
                     request.QuoteFingerprint,
                     request.MaxEstimatedCostUsd)
                 : BuildStandardImageBody(request);
@@ -297,6 +303,7 @@ namespace Rook.GhMedia.Client
                 request.Seed,
                 request.Operation,
                 request.SourceFraming,
+                request.PersonGeneration,
                 quoteFingerprint: null,
                 estimateFingerprint: null,
                 maxCostUsd: null);
@@ -320,6 +327,7 @@ namespace Rook.GhMedia.Client
                 request.Seed,
                 request.Operation,
                 request.SourceFraming,
+                request.PersonGeneration,
                 request.QuoteFingerprint,
                 request.EstimateFingerprint,
                 request.MaxEstimatedCostUsd);
@@ -378,6 +386,8 @@ namespace Rook.GhMedia.Client
             ArtifactRefDto? inputImage,
             IReadOnlyList<ArtifactRefDto>? referenceImages,
             string? operation,
+            bool transparent,
+            int? numLayers,
             string? quoteFingerprint,
             decimal? maxCostUsd)
         {
@@ -389,6 +399,19 @@ namespace Rook.GhMedia.Client
             if (!string.IsNullOrWhiteSpace(operation)) body["operation"] = operation;
             if (!isPromptless && !string.IsNullOrWhiteSpace(prompt)) body["prompt"] = prompt;
             if (!isPromptless && seed.HasValue) body["seed"] = seed.Value;
+
+            if (transparent)
+            {
+                if (!IsNanoBanana3(model))
+                    throw new RookMediaClientException("Transparent output requires Nano Banana 3.");
+                body["options"] = new JsonObject { ["background"] = "transparent", ["output_format"] = "png" };
+            }
+            if (numLayers.HasValue)
+            {
+                if (!IsLayerDecomposition(model) || numLayers is < 3 or > 6)
+                    throw new RookMediaClientException("NumLayers requires Nano Banana 3 layer decomposition and a count from 3 to 6.");
+                body["options"] = new JsonObject { ["num_layers"] = numLayers.Value };
+            }
 
             if (string.Equals(model, "fal-ai/flux-2", StringComparison.Ordinal))
             {
@@ -437,6 +460,12 @@ namespace Rook.GhMedia.Client
         internal static bool IsPromptlessImageModel(string? modelId) =>
             string.Equals(modelId?.Trim(), "google/nano-banana-3/upsample", StringComparison.Ordinal);
 
+        internal static bool IsNanoBanana3(string model) =>
+            model is "nano-banana-3" or "gemini-nano-banana-3" or "google/nano-banana-3";
+
+        internal static bool IsLayerDecomposition(string model) =>
+            model is "nano-banana-3-layer-decomposition" or "gemini-nano-banana-3/layer-decomposition" or "google/nano-banana-3/layer-decomposition";
+
         internal static string? MapFlux2ImageSize(string? aspectRatio)
         {
             if (string.IsNullOrWhiteSpace(aspectRatio)) return null;
@@ -454,6 +483,13 @@ namespace Rook.GhMedia.Client
             };
         }
 
+        internal const string DefaultVertexPeople = "allow_adult";
+
+        internal static bool IsVertexVeo(string model) =>
+            string.Equals(model, "vertex_ai/veo-3.1-fast-generate-001", StringComparison.OrdinalIgnoreCase);
+
+        internal static bool IsVertexPeoplePolicy(string policy) => policy is "allow_adult" or "disallow";
+
         private static JsonObject BuildVideoBody(
             string model,
             string mode,
@@ -467,6 +503,7 @@ namespace Rook.GhMedia.Client
             int? seed,
             string? operation,
             string? sourceFraming,
+            string? personGeneration,
             string? quoteFingerprint,
             string? estimateFingerprint,
             decimal? maxCostUsd)
@@ -475,19 +512,35 @@ namespace Rook.GhMedia.Client
             {
                 ["model"] = model,
                 ["mode"] = mode,
-                ["duration_seconds"] = durationSeconds,
                 ["resolution"] = resolution,
-                ["aspect_ratio"] = aspectRatio,
                 ["options"] = new JsonObject(),
             };
-            var effectiveFraming = !string.IsNullOrWhiteSpace(sourceFraming)
-                ? sourceFraming!.Trim()
-                : (SupportsVeo31SourceFraming(model, mode, startFrame, endFrame, referenceFrames) ? "fill" : null);
-            if (!string.IsNullOrWhiteSpace(effectiveFraming)) body["source_framing"] = effectiveFraming;
+            if (mode != "edit") body["duration_seconds"] = durationSeconds;
+            if (mode is "edit" or "extend")
+            {
+                if (startFrame?.Role != "video" || endFrame != null || referenceFrames is { Count: > 0 })
+                    throw new RookMediaClientException("Omni edit and extend require one source video and no image frames.");
+                body["source_video"] = ToArtifactRefNode(startFrame);
+            }
+            else
+            {
+                body["aspect_ratio"] = aspectRatio;
+                if (startFrame is { } start) body["start_frame"] = ToArtifactRefNode(start);
+            }
+            if (IsVertexVeo(model))
+            {
+                var policy = personGeneration ?? DefaultVertexPeople;
+                if (!IsVertexPeoplePolicy(policy))
+                    throw new RookMediaClientException("VertexPeople must be allow_adult or disallow.");
+                body["options"]!["person_generation"] = policy;
+            }
+            else if (!string.IsNullOrWhiteSpace(sourceFraming))
+                body["source_framing"] = sourceFraming.Trim();
+            else if (SupportsVeo31SourceFraming(model, mode, startFrame, endFrame, referenceFrames))
+                body["source_framing"] = "fill";
             if (!string.IsNullOrWhiteSpace(operation)) body["operation"] = operation;
             if (!string.IsNullOrWhiteSpace(prompt)) body["prompt"] = prompt;
             if (seed.HasValue) body["seed"] = seed.Value;
-            if (startFrame is { } start) body["start_frame"] = ToArtifactRefNode(start);
             if (endFrame is { } end) body["end_frame"] = ToArtifactRefNode(end);
             if (referenceFrames is { Count: > 0 })
             {
@@ -511,8 +564,7 @@ namespace Rook.GhMedia.Client
             if (string.IsNullOrWhiteSpace(model)) return false;
             var m = model.Trim();
             bool isVeo31 = m.StartsWith("veo-3.1", StringComparison.OrdinalIgnoreCase)
-                || m.StartsWith("fal-ai/veo3.1", StringComparison.OrdinalIgnoreCase)
-                || m.StartsWith("vertex_ai/veo-3.1", StringComparison.OrdinalIgnoreCase);
+                || m.StartsWith("fal-ai/veo3.1", StringComparison.OrdinalIgnoreCase);
             if (!isVeo31 || startFrame == null || (referenceFrames?.Count ?? 0) != 0)
                 return false;
 
@@ -665,18 +717,42 @@ namespace Rook.GhMedia.Client
 
         private static MediaEstimateDto ParseEstimate(JsonElement data, string requestedModel)
         {
+            static string? ReadString(JsonElement obj, string name) =>
+                obj.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
             decimal? dollars = TryGetDecimal(data, "dollars_usd");
             // Configured Fal quotes emit `max_estimated_cost_usd`; routed Veo quotes emit `maximum_estimated_cost_usd`.
             decimal? maxDollars = TryGetDecimal(data, "max_estimated_cost_usd")
                 ?? TryGetDecimal(data, "maximum_estimated_cost_usd")
                 ?? dollars;
-            var quoteFp = data.TryGetProperty("quote_fingerprint", out var qEl) && qEl.ValueKind == JsonValueKind.String
-                ? qEl.GetString() : null;
-            var estFp = data.TryGetProperty("estimate_fingerprint", out var eEl) && eEl.ValueKind == JsonValueKind.String
-                ? eEl.GetString() : null;
-            var model = data.TryGetProperty("model", out var mEl) && mEl.ValueKind == JsonValueKind.String
-                ? mEl.GetString() : requestedModel;
-            return new MediaEstimateDto(true, dollars, maxDollars, quoteFp, estFp, model);
+            // Earlier companions returned zero alongside Vertex's external billing marker.
+            var model = ReadString(data, "model") ?? requestedModel;
+            if (IsVertexVeo(model) &&
+                (ReadString(data, "pricing_status") == "unavailable" ||
+                 (data.TryGetProperty("pricing", out var pricing) && pricing.ValueKind == JsonValueKind.Object &&
+                  ReadString(pricing, "pricing_source") == "vertex-project-billing-unpriced")))
+                dollars = maxDollars = null;
+            var primary = ReadString(data, "primary_provider");
+            string? routeNote = null;
+            if (primary != null && data.TryGetProperty("candidate_routes", out var routes) && routes.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var route in routes.EnumerateArray())
+                {
+                    if (route.ValueKind != JsonValueKind.Object || ReadString(route, "provider") is not { } provider ||
+                        provider == primary || !route.TryGetProperty("eligible", out var eligible) || eligible.ValueKind != JsonValueKind.False)
+                        continue;
+                    var reason = ReadString(route, "incompatible_reason") ?? ReadString(route, "incompatible_field") ?? "Incompatible settings";
+                    routeNote = $"{MediaEstimateDto.ProviderLabel(provider)} is unavailable. {reason}";
+                    break;
+                }
+            }
+            return new MediaEstimateDto(true, dollars, maxDollars,
+                ReadString(data, "quote_fingerprint"), ReadString(data, "estimate_fingerprint"), model)
+            {
+                ClipUploadNote = ReadString(data, "clip_upload_note"),
+                PrimaryProvider = primary,
+                RouteNote = routeNote
+            };
         }
 
         private static JobSubmitDto ParseJobSubmit(JsonElement data)

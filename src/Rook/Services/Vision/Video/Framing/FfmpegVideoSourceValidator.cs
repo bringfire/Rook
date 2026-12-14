@@ -25,9 +25,9 @@ namespace Rook.Services.Vision.Video.Framing
             var inspected = VideoStillImageInspector.Inspect(slot.Buffer, slot.Role, allowLegacyPngAnimation: true);
             if (inspected.Error != null) return inspected.Error;
             var info = inspected.Info!;
-            if (info.MimeType != slot.MimeType || slot.ByteLength > VideoPreparationLimits.UploadBytes) return Failed("invalid_source");
-            if (info.Width > VideoPreparationLimits.RasterEdge || info.Height > VideoPreparationLimits.RasterEdge ||
-                (long)info.Width * info.Height > VideoPreparationLimits.RasterPixels) return Failed("render_limits_exceeded");
+            // Validate original bytes here. The selected model enforces any tighter upload limit.
+            if (info.MimeType != slot.MimeType || slot.ByteLength > VideoPreparationLimits.OriginalBytes) return Failed("invalid_source");
+            if (info.ExceedsRasterLimits) return Failed("render_limits_exceeded");
             var verified = VerifiedFramingRenderer.Resolve(_bundledPath());
             if (verified.Renderer == null) return Failed(verified.FailureDetail!);
             using var executable = verified.Renderer;

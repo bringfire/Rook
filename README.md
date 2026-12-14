@@ -33,7 +33,7 @@ Rook connects any MCP-compatible AI client to Rhino 3D and Grasshopper, enabling
 1. Download the latest release installer, or clone the repo for a dev bootstrap
 2. Release install: run the Windows installer
 3. Source bootstrap: run install.ps1 from the repo root
-3. Open Rhino 8
+3. Open Rhino 8 or Rhino 9
 4. In your MCP client, say: "Ping Rhino" → should return "pong"
 5. Try: "Create a red sphere at the origin with radius 5"
 ```
@@ -140,6 +140,7 @@ Rook can both *see* and *generate* visual content:
 
 - **Viewport capture** — Render any named view or display mode to an image the AI can reason over
 - **RookVision artifacts** — Generated and captured images stored in an artifact store with roles, approval workflow, and a gallery
+- **Image and video generation** — Open `ShowRookVision` and enter your Google AI Studio or fal.ai key in Settings. One supported key is enough. With Automatic selected, choose Nano Banana 3 for images or Gemini Omni 1.2 Flash for video. Check the provider and estimate before submitting. If a reply is lost, check the job history and Gallery before requesting another generation.
 - **Prompt enhancement** — Generate and Studio use Gemini 2.5 Flash directly when a Gemini key is configured. A missing or definitively rejected Gemini key routes enhancement through fal.ai's `openrouter/router` using the existing fal key and `google/gemini-2.5-flash`. Both routes share the architecture instructions, enforced camera preservation, and one 30-second deadline. Errors leave the editable prompt intact; successful fallback is labeled “Prompt enhanced with fal.ai.” Quota, policy, server errors and timeouts do not trigger fallback.
 - **Video** — Render viewport/turntable video, manage generation jobs, and inspect status/estimate/cancel results
 - **Model-agnostic generation** — A provider framework routes image/video generation across backends rather than hard-coding a single model
@@ -206,7 +207,7 @@ Real-time spatial intelligence that gives AI agents a structured understanding o
 
 | Requirement | Version | Notes |
 |-------------|---------|-------|
-| **Rhino** | 8.x | Windows only (macOS planned) |
+| **Rhino** | 8.x or 9.x | Windows. GH2 requires Rhino 9. RookBIM uses Rhino 8 inside Revit. |
 | **An MCP client** | Latest | Claude Code, Claude Desktop, Codex CLI, Cursor, Windsurf, etc. |
 
 The Windows installer includes a sealed, bundled CPython 3.11.9 runtime for the MCP server
@@ -298,7 +299,7 @@ The C++ native plugin (`src/RookNative/`) requires Visual Studio 2022 with the C
 | Problem | Solution |
 |---------|----------|
 | `rook` not found in MCP client | Re-run the installer or bootstrap script to regenerate the canonical config for your mode, then restart your MCP client |
-| "Connection refused" errors | Ensure Rhino 8 is running with the plugin loaded; verify with `rhino_ping` |
+| "Connection refused" errors | Check that Rhino 8 or 9 is running with the plugin loaded. Verify with `rhino_ping`. |
 | Plugin not loading in Rhino | Check `%APPDATA%\McNeel\Rhinoceros\8.0\Plug-ins\RookNative\` |
 | RookChat reports missing authentication | Open Prime interactively and run `/login`; do not enter credentials in RookChat |
 | RookChat reports `session_recovery_required` | A previous owner did not observe its Prime child exit. The conversation remains fail-closed pending an explicit recovery workflow; do not delete its claim manually. |

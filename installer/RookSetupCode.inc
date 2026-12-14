@@ -1983,6 +1983,7 @@ begin
         WriteTextUtf8NoBomAtomic(GetRookUserAppData() + '\Claude\claude_desktop_config.json.bak', '{"mcpServers":{"rook":{"command":"new-bak"}}}');
       end;
       SafeRemoveDirOrReparse(GetRookUserProfile() + '\.codex\skills\design-road');
+      SafeDeleteFile(GetLocalRookRoot() + '\data\client-settings\claude_user.bin');
       if TxNeedCodex then
       begin
         ForceDirectories(GetRookUserProfile() + '\.codex\skills\design-grasshopper');
@@ -3238,18 +3239,21 @@ begin
     begin
       if (not TrySnapshotClientFile(GetRookUserProfile() + '\.claude.json', 'claude.json')) or
          (not TrySnapshotClientFile(GetRookUserAppData() + '\Claude\claude_desktop_config.json', 'claude_desktop_config.json')) or
-         (not TrySnapshotClientFile(GetRookUserAppData() + '\Claude\claude_desktop_config.json.bak', 'claude_desktop_config.json.bak')) then
+         (not TrySnapshotClientFile(GetRookUserAppData() + '\Claude\claude_desktop_config.json.bak', 'claude_desktop_config.json.bak')) or
+         (not TrySnapshotClientFile(TxLocalRookRoot + '\data\client-settings\claude_user.bin', 'claude_user.bin')) or
+         (not TrySnapshotClientFile(TxLocalRookRoot + '\data\client-settings\claude_desktop.bin', 'claude_desktop.bin')) then
       begin
         CleanupPreflightScratch();
-        RaiseException('Snapshot preflight failed for an existing Claude config file.');
+        RaiseException('Snapshot preflight failed for an existing Claude config or settings file.');
       end;
     end;
     if TxNeedCodex then
     begin
-      if not TrySnapshotClientFile(GetRookUserProfile() + '\.codex\config.toml', 'codex_config.toml') then
+      if (not TrySnapshotClientFile(GetRookUserProfile() + '\.codex\config.toml', 'codex_config.toml')) or
+         (not TrySnapshotClientFile(TxLocalRookRoot + '\data\client-settings\codex.bin', 'codex.bin')) then
       begin
         CleanupPreflightScratch();
-        RaiseException('Snapshot preflight failed for existing Codex config.toml.');
+        RaiseException('Snapshot preflight failed for existing Codex config.toml or settings file.');
       end;
     end;
     if TxNeedAntigravity then
@@ -3273,6 +3277,8 @@ begin
 
   // Snapshot installer-owned {app} files/subpaths on {app}'s own volume (never moving .env, traces, .venv, prime/runtimes)
   if (not TryAddAppEntryBackup('post_install.py', False)) or
+     (not TryAddAppEntryBackup('rook_client_config.py', False)) or
+     (not TryAddAppEntryBackup('rook_dpapi.py', False)) or
      (not TryAddAppEntryBackup('python_runtime_install.py', False)) or
      (not TryAddAppEntryBackup('process_rebuild_guard.py', False)) or
      (not TryAddAppEntryBackup('LICENSE', False)) or

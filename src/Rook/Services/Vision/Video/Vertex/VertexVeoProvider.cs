@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Rook.Services.Vision.Generation;
 using Rook.Services.Vision.Generation.Vertex;
+using Rook.Services.Vision.Image;
 using Rook.Services.Vision.Image.Vertex;
 
 namespace Rook.Services.Vision.Video.Vertex
@@ -13,6 +14,7 @@ namespace Rook.Services.Vision.Video.Vertex
     internal sealed class VertexVeoProvider : IModelAwareVideoProvider, IGenerationPublicationGuard, ILocalMonitoringProvider, ISubmissionDispatchAwareVideoProvider
     {
         internal const string ModelKey = "vertex_ai/veo-3.1-fast-generate-001";
+        internal const int MaxSourceFrameBytes = 20 * 1024 * 1024;
         internal const string Location = "us-central1";
         private readonly IVertexAccessTokenSource _tokens;
         private readonly VertexVeoClient _client;
@@ -41,7 +43,8 @@ namespace Rook.Services.Vision.Video.Vertex
                 || request.StartFrame is not null && !resolvedMedia.ContainsKey(request.StartFrame)
                 || request.EndFrame is not null && !resolvedMedia.ContainsKey(request.EndFrame)
                 || request.ReferenceFrames?.Any(r => !resolvedMedia.ContainsKey(r)) == true
-                || resolvedMedia.Values.Any(m => m.Bytes.Length > 20 * 1024 * 1024))
+                || resolvedMedia.Values.Any(m => m.Bytes.Length > MaxSourceFrameBytes || !ImageMimeDetector.IsPngJpegOrWebp(m.MimeType)
+                    || ImageMimeDetector.Detect(m.Bytes) != m.MimeType))
                 return new FailedSubmitOutcome(new GenerationError(GenerationErrorCode.InvalidRequest, "Invalid Vertex video request.", false));
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
             deadline.CancelAfter(VertexMediaTransport.OperationTimeout);

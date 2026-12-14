@@ -64,6 +64,35 @@ namespace Rook.Tests.Handlers
         }
 
         [Fact]
+        public void ViewportPreview_OnlyCurrentPreviewCanBeSavedAndReusesTheExactImage()
+        {
+            var handler = CreateHandler(out _);
+            var path = Path.Combine(_tempRoot, "viewport.png");
+            var png = CreateValidBitmapBytes(ImageFormat.Png);
+            File.WriteAllBytes(path, png);
+            string Preview()
+            {
+                var preview = handler.CreateViewportPreview(new Dictionary<string, object?>
+                {
+                    ["filePath"] = path, ["viewName"] = "Perspective"
+                });
+                var data = Assert.IsType<Dictionary<string, object?>>(preview.Data);
+                Assert.False(data.ContainsKey("artifact_id"));
+                return JsonSerializer.Serialize(new { op = "save_viewport_preview", preview_id = data["preview_id"] });
+            }
+
+            var old = Preview();
+            var current = Preview();
+            Assert.False(handler.DispatchOffUi(old).Success);
+            var saved = Assert.IsType<Dictionary<string, object?>>(handler.DispatchOffUi(current).Data);
+            Assert.Equal("captured_viewport", saved["kind"]);
+            Assert.Equal(png, File.ReadAllBytes(Assert.IsType<string>(saved["file_path"])));
+            Assert.True(File.Exists(path));
+            var again = Assert.IsType<Dictionary<string, object?>>(handler.DispatchOffUi(current).Data);
+            Assert.Equal(saved["artifact_id"], again["artifact_id"]);
+        }
+
+        [Fact]
         public void ImportImageArtifact_ValidPngMask_CreatesMaskArtifactAndEnvelope()
         {
             var handler = CreateHandler(out var store);

@@ -4,7 +4,7 @@ using Rook.Services.Vision.Generation;
 
 namespace Rook.Services.Vision.Image.Gemini
 {
-    public sealed class GeminiImageProviderRegistration : IImageProviderRegistration
+    public sealed class GeminiImageProviderRegistration : IImageProviderRegistration, IImageModelSubmissionModeRegistration
     {
         public GeminiImageProviderRegistration(IImageProvider provider)
         {
@@ -13,6 +13,8 @@ namespace Rook.Services.Vision.Image.Gemini
 
         public string ProviderName => GeminiImageCapabilities.ProviderName;
         public ImageSubmissionMode SubmissionMode => ImageSubmissionMode.Sync;
+        public ImageSubmissionMode GetSubmissionMode(string modelId) =>
+            GeminiImageCapabilities.IsNanoBanana3(modelId) ? ImageSubmissionMode.AsyncImageJob : SubmissionMode;
         public IImageProvider Provider { get; }
         public IProviderOptionsCodec<ImageGenerationRequest, ImageCapability> OptionsCodec { get; }
             = new GeminiImageOptionsCodec();
@@ -39,6 +41,12 @@ namespace Rook.Services.Vision.Image.Gemini
                     new GeminiImagePricingModel()),
                 [GeminiImageCapabilities.NanoBananaPro] = (
                     GeminiImageCapabilities.Models[GeminiImageCapabilities.NanoBananaPro],
+                    new GeminiImagePricingModel()),
+                [GeminiImageCapabilities.NanoBanana3] = (
+                    GeminiImageCapabilities.Models[GeminiImageCapabilities.NanoBanana3],
+                    new GeminiImagePricingModel()),
+                [GeminiImageCapabilities.NanoBanana3Layers] = (
+                    GeminiImageCapabilities.Models[GeminiImageCapabilities.NanoBanana3Layers],
                     new GeminiImagePricingModel()),
             };
     }

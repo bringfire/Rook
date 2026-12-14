@@ -38,8 +38,24 @@ namespace Rook.Tests.Handlers
         internal static JsonObject Json(ApiResponse response) => VisionWebSurface.ApiResponseToJsonNode(response).AsObject();
 
         [Theory]
-        [InlineData("nano-banana-2", "fal-ai/nano-banana-2")]
-        [InlineData("nano-banana-pro", "fal-ai/nano-banana-pro")]
+        [InlineData("nano-banana-2")]
+        [InlineData("nano-banana-pro")]
+        public async Task FalOnlyAliasUsesFalDirectlyAndKeepsParents(string alias)
+        {
+            using var f = new ImageFallbackFixture(geminiKey: null);
+            var result = await Handler(f).DispatchAsync(Body(f, alias));
+            Assert.True(result.Success);
+            var artifact = f.Store.List().Single(a => a.Kind == "generated_image");
+            Assert.Equal("fal-ai/" + alias, artifact.Metadata["model"]!.GetValue<string>());
+            Assert.False(artifact.Metadata.ContainsKey("requested_provider"));
+            Assert.Equal(f.ParentArtifactIds, artifact.ParentIds);
+            Assert.Empty(f.GoogleHttp.Requests);
+            Assert.Single(f.FalHttp.Requests);
+        }
+
+        [Theory]
+        [InlineData(GeminiImageCapabilities.NanoBanana2, "fal-ai/nano-banana-2")]
+        [InlineData(GeminiImageCapabilities.NanoBananaPro, "fal-ai/nano-banana-pro")]
         public async Task SynchronousFallbackUsesLocalRouteAndParents(string requested, string effective)
         {
             using var f = new ImageFallbackFixture(geminiKey: null);
@@ -81,7 +97,7 @@ namespace Rook.Tests.Handlers
         {
             using var f = new ImageFallbackFixture(geminiKey: null);
             f.FalHttp.OnSendAsync = (_, _) => Task.FromResult(ImageFallbackFixture.Json(status, "{}"));
-            var result = await Handler(f).DispatchAsync(Body(f, "nano-banana-2"));
+            var result = await Handler(f).DispatchAsync(Body(f, GeminiImageCapabilities.NanoBanana2));
             var data = Json(result)["data"]!;
             Assert.Equal("fal", data["image_route"]!["effective_provider"]!.GetValue<string>());
             Assert.Equal(kind, data["credential_failure"]?["kind"]?.GetValue<string>());
@@ -147,7 +163,7 @@ namespace Rook.Tests.Handlers
             // Establish an actual in-flight fal request before starting the short
             // bridge budget. Pool scheduling delay before dispatch is a different
             // behavior and must not turn this test into a pre-dispatch timeout.
-            var body = Body(f, "nano-banana-2");
+            var body = Body(f, GeminiImageCapabilities.NanoBanana2);
             var handlerTask = handler.DispatchAsync(body, execution.Token, context);
             try
             {
@@ -210,7 +226,7 @@ namespace Rook.Tests.Handlers
             using var f = new ImageFallbackFixture(geminiKey: null);
             if (failure == "malformed") f.FalHttp.OnSendAsync = (_, _) => Task.FromResult(ImageFallbackFixture.Json(200, "{}"));
             if (failure == "download") f.DownloadHttp.OnSendAsync = (_, _) => Task.FromResult(ImageFallbackFixture.Json(404, "{}"));
-            var response = await Handler(f).DispatchAsync(Body(f, "nano-banana-pro", aspect: failure == "aspect" ? "8:1" : ""));
+            var response = await Handler(f).DispatchAsync(Body(f, GeminiImageCapabilities.NanoBananaPro, aspect: failure == "aspect" ? "8:1" : ""));
             var data = Json(response)["data"]!;
             Assert.False(response.Success); Assert.Null(data["credential_failure"]);
             Assert.Equal("fal", data["provider"]!.GetValue<string>());
@@ -315,10 +331,10 @@ namespace Rook.Tests.Handlers
             {
                 var handler = Handler(f);
                 fixtures["catalog_fal_only"] = Json(handler.DispatchOffUi("{\"op\":\"list_image_models\"}"));
-                fixtures["fallback_success"] = Json(await handler.DispatchAsync(Body(f, "nano-banana-2")));
+                fixtures["fallback_success"] = Json(await handler.DispatchAsync(Body(f, GeminiImageCapabilities.NanoBanana2)));
                 f.FalKey = null;
                 fixtures["catalog_neither"] = Json(handler.DispatchOffUi("{\"op\":\"list_image_models\"}"));
-                fixtures["fallback_missing"] = Json(await handler.DispatchAsync(Body(f, "nano-banana-2")));
+                fixtures["fallback_missing"] = Json(await handler.DispatchAsync(Body(f, GeminiImageCapabilities.NanoBanana2)));
                 f.GeminiKey = "fake-gemini"; f.FalKey = "fake-fal";
                 fixtures["catalog_google"] = Json(handler.DispatchOffUi("{\"op\":\"list_image_models\"}"));
                 fixtures["primary_success"] = Json(await handler.DispatchAsync(Body(f, "nano-banana-2")));
@@ -329,7 +345,7 @@ namespace Rook.Tests.Handlers
                 using var f = new ImageFallbackFixture(geminiKey: direct ? "key" : null);
                 f.FalHttp.OnSendAsync = (_, _) => Task.FromResult(ImageFallbackFixture.Json(status, "{}"));
                 fixtures[(direct ? "direct_" : "fallback_") + status] =
-                    Json(await Handler(f).DispatchAsync(Body(f, direct ? "fal-ai/nano-banana-2" : "nano-banana-2")));
+                    Json(await Handler(f).DispatchAsync(Body(f, direct ? "fal-ai/nano-banana-2" : GeminiImageCapabilities.NanoBanana2)));
             }
             using (var f = new ImageFallbackFixture(falKey: null))
                 fixtures["direct_missing"] = Json(await Handler(f).DispatchAsync(Body(f, "fal-ai/nano-banana-2")));
@@ -349,9 +365,9 @@ namespace Rook.Tests.Handlers
             }
             using (var f = new ImageFallbackFixture(geminiKey: null))
             {
-                fixtures["incompatible"] = Json(await Handler(f).DispatchAsync(Body(f, "nano-banana-pro", aspect: "8:1")));
+                fixtures["incompatible"] = Json(await Handler(f).DispatchAsync(Body(f, GeminiImageCapabilities.NanoBananaPro, aspect: "8:1")));
                 f.DownloadHttp.OnSendAsync = (_, _) => Task.FromResult(ImageFallbackFixture.Json(404, "{}"));
-                fixtures["materialization_failed"] = Json(await Handler(f).DispatchAsync(Body(f, "nano-banana-2")));
+                fixtures["materialization_failed"] = Json(await Handler(f).DispatchAsync(Body(f, GeminiImageCapabilities.NanoBanana2)));
             }
             using (var f = new ImageFallbackFixture(geminiKey: null))
             {

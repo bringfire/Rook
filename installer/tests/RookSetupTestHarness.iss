@@ -27,6 +27,7 @@ Compression=none
 PrivilegesRequired=lowest
 CreateUninstallRegKey=no
 Uninstallable=yes
+UninstallLogMode=overwrite
 CloseApplications=no
 RestartApplications=no
 SetupLogging=yes

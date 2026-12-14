@@ -18,7 +18,8 @@ namespace Rook.Services.Vision.Video
         public bool PersonGenerationSupplied { get; }
         public static VideoRequestIntent Normalize(VideoGenerationRequest request, JsonObject suppliedOptions)
         {
-            if (VideoSubmissionCoordinator.IsGoogleModel(request.Model) && !suppliedOptions.ContainsKey("person_generation"))
+            if (VideoSubmissionCoordinator.IsGoogleModel(request.Model) && !VideoSubmissionCoordinator.IsOmniModel(request.Model)
+                && !suppliedOptions.ContainsKey("person_generation"))
                 request = request.With(options: new VeoOptions(request.Mode == VideoMode.T2V && (request.ReferenceFrames?.Count ?? 0) == 0 && request.StartFrame is null && request.EndFrame is null ? PersonGenerationPolicy.AllowAll : PersonGenerationPolicy.AllowAdult));
             return new VideoRequestIntent(request, suppliedOptions);
         }

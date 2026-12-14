@@ -377,13 +377,15 @@ async def test_scene_graph_isolated_across_sessions_with_equal_sequence(monkeypa
         targeting,
         "discover_instances",
         lambda: [
-            {"port": 9950, "processId": 7101, "pluginType": "native", "documentName": "A.3dm"},
-            {"port": 9951, "processId": 7102, "pluginType": "native", "documentName": "B.3dm"},
+            {"port": 9950, "processId": 7101, "pluginType": "native", "documentName": "A.3dm", "hostGenerationId": "gen-9950"},
+            {"port": 9951, "processId": 7102, "pluginType": "native", "documentName": "B.3dm", "hostGenerationId": "gen-9951"},
         ],
     )
 
     async def fake_call_rhino(route, method="GET", payload=None, port=None):
         eff_port = port if port is not None else (bridge.get_rhino_request_context() or {}).get("port")
+        if route == "/document":
+            return {"success": True, "data": {"hostGenerationId": f"gen-{eff_port}", "documentSerialNumber": 1}}
         if route == "/scene/graph":
             obj_id = "obj-a" if eff_port == 9950 else "obj-b"
             layer = "LayerA" if eff_port == 9950 else "LayerB"
@@ -431,12 +433,29 @@ async def test_public_semantic_scene_queries_follow_pid_scoped_graph_and_port_di
     monkeypatch.setenv("ROOK_MCP_TARGET_MODE", "shared_client")
 
     instances = [
-        {"port": 9960, "processId": 8101, "pluginType": "native", "documentName": "SoloA.3dm"},
+        {"port": 9960, "processId": 8101, "pluginType": "native", "documentName": "SoloA.3dm", "hostGenerationId": "gen-9960"},
     ]
     monkeypatch.setattr(targeting, "discover_instances", lambda: list(instances))
 
+    async def fake_doc_and_scene_call(route, method="GET", payload=None, port=None):
+        eff_port = port if port is not None else (bridge.get_rhino_request_context() or {}).get("port")
+        if route == "/document":
+            return {"success": True, "data": {"hostGenerationId": f"gen-{eff_port}", "documentSerialNumber": 1}}
+        if route == "/scene/graph":
+            return {"success": True, "data": {"sequence": 1 if eff_port == 9960 else 2, "nodes": [], "edges": []}}
+        if route == "/scene/graph/diff":
+            return {
+                "success": True,
+                "data": {"currentSequence": 1 if eff_port == 9960 else 2, "addedNodes": [], "removedNodeIds": [], "modifiedNodes": [], "addedEdges": [], "removedEdges": []},
+            }
+        raise AssertionError(f"Unexpected route: {route}")
+
+    monkeypatch.setattr(server, "call_rhino", fake_doc_and_scene_call)
+    monkeypatch.setattr(scene_graph, "call_rhino", fake_doc_and_scene_call)
+
     with bridge.rhino_request_context(port=9960, process_id=8101):
         sg_a = scene_graph.get_scene_graph()
+        sg_a.source = ("gen-9960", 1)
         sg_a.graph.add_node("obj-a", name="BeamA", layer="StructA")
         sg_a.graph.add_node("joint-a", name="JointA", layer="StructA")
         sg_a.graph.add_edge(
@@ -470,9 +489,10 @@ async def test_public_semantic_scene_queries_follow_pid_scoped_graph_and_port_di
     assert ctx_explicit["cards"][0]["groups"][0]["groupKey"] == "connects:outgoing:accepted:authored_assembly_graph"
 
     # Two Rhinos: bare public semantic call refuses with multiple_rhino_instances, explicit session picks isolated graph.
-    instances.append({"port": 9961, "processId": 8102, "pluginType": "native", "documentName": "SoloB.3dm"})
+    instances.append({"port": 9961, "processId": 8102, "pluginType": "native", "documentName": "SoloB.3dm", "hostGenerationId": "gen-9961"})
     with bridge.rhino_request_context(port=9961, process_id=8102):
         sg_b = scene_graph.get_scene_graph()
+        sg_b.source = ("gen-9961", 1)
         sg_b.graph.add_node("obj-b", name="ColB", layer="StructB")
         sg_b.graph.add_node("joint-b", name="JointB", layer="StructB")
         sg_b.graph.add_edge(

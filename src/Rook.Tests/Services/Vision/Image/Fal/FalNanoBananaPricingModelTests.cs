@@ -48,6 +48,44 @@ namespace Rook.Tests.Services.Vision.Image.Fal
             if (!valid) Assert.IsType<FailedSubmitOutcome>(outcome);
         }
 
+        [Theory]
+        [InlineData("fal-ai/nano-banana-2")]
+        [InlineData("fal-ai/nano-banana-pro")]
+        public async Task LargeImageUsesExpiringUploadBeforeGeneration(string model)
+        {
+            var bytes = new byte[10_914_608];
+            var source = MediaRef.ForPath("source", ImageMediaRoles.InputImage);
+            int uploads = 0;
+            bool dispatched = false;
+            var http = new Video.Fal.FalVeoQueueAdapterTests.Http { Send = async m =>
+            {
+                if (m.RequestUri!.Host == "rest.fal.ai")
+                {
+                    Assert.Contains("3600", m.Headers.GetValues("X-Fal-Object-Lifecycle").Single());
+                    return Response(200, "{\"upload_url\":\"https://v3.fal.media/upload/source\",\"file_url\":\"https://v3.fal.media/files/source.png\"}");
+                }
+                if (m.Method == HttpMethod.Put)
+                {
+                    Assert.False(dispatched);
+                    var uploaded = await m.Content!.ReadAsByteArrayAsync();
+                    Assert.True(bytes.SequenceEqual(uploaded));
+                    uploads++;
+                    return Response(200, "{}");
+                }
+                Assert.True(dispatched);
+                var body = JsonNode.Parse(await m.Content!.ReadAsStringAsync())!;
+                Assert.Equal("https://v3.fal.media/files/source.png", body["image_urls"]![0]!.GetValue<string>());
+                return Response(200, Success);
+            }};
+            var provider = new FalImageProvider(() => "test", new FalApiClient(new HttpClient(http)));
+            var outcome = await provider.SubmitAsync(Request(model), new Dictionary<MediaRef, ResolvedMedia>
+                { [source] = new(bytes, "image/png") }, _ => Task.FromResult<GenerationError?>(null),
+                () => dispatched = true, default);
+            Assert.Equal(1, uploads);
+            Assert.True(dispatched);
+            Assert.IsNotType<FailedSubmitOutcome>(outcome);
+        }
+
         [Fact]
         public void PayloadPreservesSourceOrderAndRepeatedReferences()
         {

@@ -12,6 +12,8 @@ using Rhino;
 using Rook.Services.Vision.Generation;
 using Rook.Services.Vision.Video;
 using Rook.Services.Vision.Video.Framing;
+using Rook.Services.Vision.Video.Fal;
+using Rook.Services.Vision.Video.Vertex;
 
 // Both Generation.JobPricing (modality-neutral; used by typed pricing
 // model outputs) and Video.JobPricing (durable ledger record type) exist
@@ -85,7 +87,7 @@ namespace Rook.Handlers
         /// </summary>
         public const int DefaultListJobsLimit = 50;
 
-        private readonly IMediaResolver? _configuredMediaResolver;
+        private readonly IMediaResolver? _mediaResolver;
         private readonly VideoPreparationResources _configuredResources;
         private readonly IVideoJobManager _manager;
         private readonly IVideoProviderRegistry _registry;
@@ -100,7 +102,7 @@ namespace Rook.Handlers
         internal VideoOpHandler(IVideoJobManager manager, IVideoProviderRegistry registry, IVideoCostEstimator estimator,
             VideoFramingPreparationService? framing, IMediaResolver? configuredMediaResolver = null, VideoPreparationResources? configuredResources = null)
         {
-            _configuredMediaResolver = configuredMediaResolver;
+            _mediaResolver = configuredMediaResolver;
             _configuredResources = configuredResources ?? VideoPreparationResources.Shared;
             _manager = manager ?? throw new ArgumentNullException(nameof(manager));
             _registry = registry ?? throw new ArgumentNullException(nameof(registry));
@@ -196,6 +198,7 @@ namespace Rook.Handlers
         private async Task<ApiResponse> SubmitAsync(
             Dictionary<string, JsonElement> args, CancellationToken ct)
         {
+            args = ResolveVideoAlias(args);
             JobSubmitResult result;
             if (IsConfigured(args)) return await SubmitConfiguredAsync(args, ct).ConfigureAwait(false);
             if (ConfirmedManager is { } confirmed && VideoSubmissionCoordinator.IsAffectedModel(GetStringArg(args, "model") ?? ""))
@@ -237,11 +240,11 @@ namespace Rook.Handlers
             if (!parsed.Success) return FalConfiguredRequestParser.Failure(parsed);
             FalSubmitConfirmation? confirmation = null;
             if (submit && FalSubmitConfirmation.TryParse(raw, out confirmation) is { } error) return FailWithError(error);
-            if (_configuredMediaResolver == null || submit && _manager is not IConfiguredVideoJobManager)
+            if (_mediaResolver == null || submit && _manager is not IConfiguredVideoJobManager)
                 return FailWithError(new GenerationError(GenerationErrorCode.DependencyUnavailable, "Configured video service is unavailable.", false));
             var request = parsed.Request!;
             FalMediaSnapshot snapshot;
-            using (var resolved = await _configuredMediaResolver.ResolveAllAsync(request.Media.Select(m => m.Input.Source).Distinct().ToArray(), ct).ConfigureAwait(false))
+            using (var resolved = await _mediaResolver.ResolveAllAsync(request.Media.Select(m => m.Input.Source).Distinct().ToArray(), ct).ConfigureAwait(false))
             {
                 if (!resolved.Success) return FailWithError(resolved.Error!);
                 snapshot = FalMediaSnapshot.Capture(request, resolved.Resolved!, _configuredResources);
@@ -368,8 +371,19 @@ namespace Rook.Handlers
             return Ok(new Dictionary<string, object?> { ["fit"] = Variant(result.Fit!), ["fill"] = Variant(result.Fill!) });
         }
 
+        private static Dictionary<string, JsonElement> ResolveVideoAlias(Dictionary<string, JsonElement> args)
+        {
+            var id = GetStringArg(args, "model");
+            if (id is not ("omni" or "gemini-omni-1.1-flash")) return args;
+            var preferFal = id == "omni" && Services.Vision.VisionSecretStore.ReadProviderPreference(new RookSettingsStore()) == "fal";
+            return new Dictionary<string, JsonElement>(args) {
+                ["model"] = JsonSerializer.SerializeToElement(preferFal ? FalOmniProviderRegistration.ModelId : OmniCapabilities.ModelId)
+            };
+        }
+
         private ApiResponse Estimate(Dictionary<string, JsonElement> args, CancellationToken ct)
         {
+            args = ResolveVideoAlias(args);
             if (IsConfigured(args)) return ConfiguredAsync(args, false, ct).GetAwaiter().GetResult();
             if (ConfirmedManager is { } confirmed && VideoSubmissionCoordinator.IsAffectedModel(GetStringArg(args, "model") ?? ""))
             {
@@ -381,16 +395,25 @@ namespace Rook.Handlers
                 if (quoted.Error != null) return FailWithError(quoted.Error);
                 var quote = quoted.Quote!;
                 var quotedEstimate = quote.PrimaryEstimate;
-                return Ok(new Dictionary<string, object?> {
+                // Explain local compatibility checks on the response copy only.
+                // The canonical quote and its confirmation fingerprint stay unchanged.
+                var snapshot = quote.CanonicalSnapshot;
+                var routes = snapshot["candidates"]!.AsArray();
+                for (int i = 0; i < routes.Count; i++)
+                    if (quote.Candidates[i].EligibilityError is { } error)
+                        routes[i]!["incompatible_reason"] = error.Message;
+                var response = new Dictionary<string, object?> {
                     ["dollars_usd"] = quotedEstimate.DollarsUsd, ["model"] = quotedEstimate.Model,
                     ["resolution"] = quotedEstimate.Resolution, ["duration_seconds"] = quotedEstimate.DurationSeconds,
                     ["number_of_videos"] = quotedEstimate.NumberOfVideos, ["pricing"] = PricingToObj(quotedEstimate.Pricing),
                     ["estimate_fingerprint"] = quote.EstimateFingerprint,
                     ["maximum_estimated_cost_usd"] = quote.MaximumEstimatedCostUsd,
-                    ["candidate_routes"] = quote.CanonicalSnapshot["candidates"],
+                    ["candidate_routes"] = routes,
                     ["primary_provider"] = quote.Candidates.First(c => c.Model.ModelId == quotedEstimate.Model).Model.ProviderName,
                     ["source_preparation"] = quote.SourcePreparation,
-                });
+                };
+                if (snapshot["clip_upload_note"] is JsonValue note) response["clip_upload_note"] = note.GetValue<string>();
+                return Ok(response);
             }
             var (request, parseErr) = ParseGenerationRequest(args);
             if (parseErr is not null) return FailWithError(parseErr);
@@ -408,6 +431,21 @@ namespace Rook.Handlers
             if (!result.Success)
                 return FailWithError(result.Error!);
 
+            long frameLimit = request.Model switch
+            {
+                FalVideoCapabilities.SeedanceI2v => FalVideoProvider.SeedanceMaxSourceFrameBytes,
+                FalVideoCapabilities.KlingV3StandardI2v => FalVideoProvider.KlingMaxSourceFrameBytes,
+                VertexVeoProvider.ModelKey => VertexVeoProvider.MaxSourceFrameBytes,
+                _ => 0
+            };
+            if (frameLimit > 0 && VideoPreparedMediaSnapshot.References(request).Any())
+            {
+                if (_mediaResolver is not ArtifactOnlyVideoMediaResolver artifacts)
+                    return FailWithError(new GenerationError(GenerationErrorCode.DependencyUnavailable,
+                        "Video source validation is unavailable.", false, "media"));
+                if (artifacts.CheckEstimateFrames(request, frameLimit, ct) is { } error) return FailWithError(error);
+            }
+
             var estimate = result.Estimate!;
             var breakdown = new List<Dictionary<string, object?>>(estimate.Breakdown.Count);
             foreach (var row in estimate.Breakdown)
@@ -419,7 +457,7 @@ namespace Rook.Handlers
                 });
             }
 
-            return Ok(new Dictionary<string, object?>
+            var data = new Dictionary<string, object?>
             {
                 ["dollars_usd"] = estimate.DollarsUsd,
                 ["model"] = estimate.Model,
@@ -428,7 +466,20 @@ namespace Rook.Handlers
                 ["number_of_videos"] = estimate.NumberOfVideos,
                 ["breakdown"] = breakdown,
                 ["pricing"] = PricingToObj(estimate.Pricing),
-            });
+            };
+            if (estimate.DollarsUsd is null)
+            {
+                data["pricing_status"] = "unavailable";
+                data["pricing_note"] = request.Model == VertexVeoProvider.ModelKey
+                    ? "Billed to your Google Cloud project. Price unavailable."
+                    : "Price unavailable.";
+            }
+            else if (request.Model == FalVideoCapabilities.SeedanceI2v)
+            {
+                data["pricing_status"] = "estimated";
+                data["pricing_note"] = "Based on expected output dimensions. Final token charges may vary.";
+            }
+            return Ok(data);
         }
 
         // ─── List ops (PR-V3) ────────────────────────────────────────────
@@ -472,6 +523,14 @@ namespace Rook.Handlers
                 var row = ModelDescriptorToObj(d);
                 if (d.Operations != null) row["operations"] = d.Operations.Select(o => o.ToJson()).ToArray();
                 if (ConfirmedManager is { } confirmed) foreach (var kv in confirmed.ModelAvailability(d.ModelId)) row[kv.Key] = kv.Value;
+                if (row.TryGetValue("availability_reason", out var reason) && reason?.ToString() == "retired")
+                    continue; // Still resolve saved identities and job history.
+                if (VideoSubmissionCoordinator.IsOmniModel(d.ModelId))
+                {
+                    row["model_alias"] = "omni";
+                    row["source_video_modes"] = new[] { "edit", "extend" };
+                    row["pricing_note"] = "Output seconds only. Additional token charges may apply.";
+                }
                 models.Add(row);
             }
 
@@ -660,18 +719,35 @@ namespace Rook.Handlers
                     $"Unknown model: '{model}'."));
             }
 
+            if (resolvedModel.ProviderName == "veo" && !VideoSubmissionCoordinator.IsGoogleModel(model!)
+                && ConfirmedManager != null && VideoSubmissionCoordinator.RetiredVeo(model!, DateTimeOffset.UtcNow))
+                return (null, BadField("model", "Google retired this Veo endpoint. Choose Gemini Omni 1.2 Flash for a new generation."));
+
             var modeStr = GetStringArg(args, "mode") ?? string.Empty;
             if (!TryParseMode(modeStr, out var mode))
-                return (null, BadField("mode", $"'mode' must be one of t2v|i2v|interp, got '{modeStr}'."));
+                return (null, BadField("mode", $"'mode' must be one of t2v|i2v|interp|edit|extend, got '{modeStr}'."));
 
-            if (!TryGetInt(args, "duration_seconds", out var duration))
+            bool videoInput = mode is VideoMode.Edit or VideoMode.Extend;
+            if (videoInput && (!VideoSubmissionCoordinator.IsOmniModel(model!) || args.ContainsKey("start_frame")
+                || args.ContainsKey("end_frame") || args.ContainsKey("reference_frames") || !args.ContainsKey("source_video")))
+                return (null, BadField("source_video", "Omni edit and extend need one source_video artifact and no image frames."));
+            if (!videoInput && args.ContainsKey("source_video"))
+                return (null, BadField("source_video", "Only Omni edit and extend accept a video source."));
+
+            if (videoInput && args.ContainsKey("aspect_ratio"))
+                return (null, BadField("aspect_ratio", "Omit aspect_ratio. The source video determines the output aspect ratio."));
+            if (mode == VideoMode.Edit && args.ContainsKey("duration_seconds"))
+                return (null, BadField("duration_seconds", "Omit duration_seconds. Edits preserve the source duration."));
+            if (!TryGetInt(args, "duration_seconds", out var duration) && mode != VideoMode.Edit)
                 return (null, BadField("duration_seconds", "Missing or invalid 'duration_seconds' (must be int)."));
 
             var resolution = GetStringArg(args, "resolution");
             if (string.IsNullOrEmpty(resolution))
                 return (null, BadField("resolution", "Missing required 'resolution' field."));
 
-            var aspect = GetStringArg(args, "aspect_ratio");
+            // Edits inherit the clip length. Quote the maximum supported input duration.
+            if (mode == VideoMode.Edit) duration = 15;
+            var aspect = videoInput ? "16:9" : GetStringArg(args, "aspect_ratio");
             if (string.IsNullOrEmpty(aspect))
                 return (null, BadField("aspect_ratio", "Missing required 'aspect_ratio' field."));
 
@@ -685,11 +761,12 @@ namespace Rook.Handlers
             }
 
             MediaRef? startFrame = null, endFrame = null;
-            var (startEl, startErr) = GetOptionalObject(args, "start_frame");
+            var startField = videoInput ? "source_video" : "start_frame";
+            var (startEl, startErr) = GetOptionalObject(args, startField);
             if (startErr is not null) return (null, startErr);
             if (startEl is JsonElement startE)
             {
-                var (mr, mrErr) = ParseMediaRef(startE, "start_frame");
+                var (mr, mrErr) = ParseMediaRef(startE, startField);
                 if (mrErr is not null) return (null, mrErr);
                 startFrame = mr;
             }
@@ -735,7 +812,7 @@ namespace Rook.Handlers
             if (optionsJson is null)
                 return (null, BadField("options", "'options' must be a JSON object."));
 
-            if (normalizeAffected && VideoSubmissionCoordinator.IsGoogleModel(model!) && !optionsJson.ContainsKey("person_generation"))
+            if (normalizeAffected && resolvedModel.ProviderName == "veo" && VideoSubmissionCoordinator.IsGoogleModel(model!) && !optionsJson.ContainsKey("person_generation"))
                 optionsJson["person_generation"] = mode == VideoMode.T2V && (referenceFrames?.Count ?? 0) == 0 && startFrame == null && endFrame == null ? "allow_all" : "allow_adult";
             var decodedOptions = resolvedModel.OptionsCodec.Deserialize(optionsJson);
             if (!decodedOptions.Success)
@@ -838,6 +915,11 @@ namespace Rook.Handlers
 
             try
             {
+                if (fieldPath == "source_video")
+                {
+                    if (role != null && role != "video") return (null, BadField("source_video.role", "Expected role 'video'."));
+                    return (MediaRef.ForArtifact(artifactId, "video"), null);
+                }
                 var resolvedRole = role ?? VideoMediaRoles.Image;
                 if (!IsVideoFrameRole(resolvedRole))
                 {
@@ -868,6 +950,8 @@ namespace Rook.Handlers
                 case "t2v": mode = VideoMode.T2V; return true;
                 case "i2v": mode = VideoMode.I2V; return true;
                 case "interp": mode = VideoMode.Interp; return true;
+                case "edit": mode = VideoMode.Edit; return true;
+                case "extend": mode = VideoMode.Extend; return true;
                 default: mode = default; return false;
             }
         }

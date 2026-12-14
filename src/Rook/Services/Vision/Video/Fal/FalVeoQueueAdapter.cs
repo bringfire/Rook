@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Text.Json.Nodes;
@@ -32,7 +33,7 @@ namespace Rook.Services.Vision.Video.Fal
             var resolution = _catalog.Resolve(request, DateTimeOffset.UtcNow);
             if (resolution.Error != null) return new FailedSubmitOutcome(resolution.Error);
             var binding = resolution.Binding!;
-            var validation = FalVeoCompatibility.ValidateMetadata(VideoRequestIntent.Normalize(request, new FalVeoOptionsCodec().Serialize(request.Options)), binding, preparedMedia);
+            var validation = FalVeoCompatibility.ValidateMetadata(FalVeoCompatibility.DispatchIntent(request), binding, preparedMedia);
             if (validation != null) return new FailedSubmitOutcome(validation);
             (FalVeoSourceUrls? Urls, GenerationError? Error) uploaded;
             try { uploaded = await _sources.ResolveAndUploadVeoAsync(binding, request, preparedMedia, key!, ct, phase).ConfigureAwait(false); }
@@ -47,41 +48,63 @@ namespace Rook.Services.Vision.Video.Fal
             try { serialized = phase.Buffers.Reserve((int)capacity); }
             catch (VideoPreparationBusyException) { return new FailedSubmitOutcome(VideoSourcePreparationErrors.Busy("source_framing")); }
             using var serializationOwner = serialized;
-            var body = new JsonObject { ["prompt"] = request.Prompt, ["duration"] = request.DurationSeconds + "s", ["resolution"] = request.Resolution, ["aspect_ratio"] = request.AspectRatio, ["generate_audio"] = true, ["auto_fix"] = false, ["safety_tolerance"] = "4" };
-            if (request.Seed.HasValue) body["seed"] = request.Seed.Value;
-            if (request.Mode == VideoMode.I2V) body["image_url"] = uploaded.Urls!.Start;
-            if (request.Mode == VideoMode.Interp) { body["first_frame_url"] = uploaded.Urls!.Start; body["last_frame_url"] = uploaded.Urls.End; }
-            if ((request.ReferenceFrames?.Count ?? 0) > 0) body["image_urls"] = new JsonArray(uploaded.Urls!.References.Select(s => (JsonNode?)JsonValue.Create(s)).ToArray());
+            bool omni = binding.ModelId == FalOmniProviderRegistration.ModelId;
+            var body = omni
+                ? FalOmniProviderRegistration.Payload(request, uploaded.Urls!)
+                : VeoPayload(request, uploaded.Urls!);
             string payload = body.ToJsonString();
             beforeDispatch();
             ct.ThrowIfCancellationRequested();
             if (_catalog.Resolve(request, DateTimeOffset.UtcNow).Error is { } expired) return new FailedSubmitOutcome(expired);
             FalHttpResponse response;
             try { response = await _client.PostJsonAsync(key!, new Uri("https://queue.fal.run/" + binding.SubmitEndpoint), payload, FalJsonPlatformHeaders.ForVeoSubmit(3600), ct).ConfigureAwait(false); }
-            catch (Exception ex) when (ex is HttpRequestException || ex is OperationCanceledException && !ct.IsCancellationRequested) { return new FailedSubmitOutcome(VideoCredentialErrors.Unknown()); }
+            catch (Exception ex) when (ex is HttpRequestException || ex is OperationCanceledException && !ct.IsCancellationRequested || omni && ex is IOException or InvalidDataException) { return new FailedSubmitOutcome(VideoCredentialErrors.Unknown()); }
+            if (omni && (response.StatusCode >= 500 || response.StatusCode == 408))
+                return new FailedSubmitOutcome(VideoCredentialErrors.Unknown());
             if (!response.IsSuccessStatusCode) return new FailedSubmitOutcome(VideoCredentialErrors.FromHttp("fal", response.StatusCode, response.Body));
             try
             {
                 var json = JsonNode.Parse(response.Body)!.AsObject();
                 var id = json["request_id"]!.GetValue<string>();
+                // Keep the existing ledger keys. A request ID suffices to recover
+                // omitted URLs without sending another billable POST.
+                if (!ValidId(id)) return new FailedSubmitOutcome(VideoCredentialErrors.Unknown());
+                var prefix = "https://queue.fal.run/" + binding.LifecycleRoot + "/requests/" + id;
                 var metadata = new Dictionary<string, JsonNode> { ["veo_lifecycle_root"] = JsonValue.Create(binding.LifecycleRoot)!, ["veo_endpoint"] = JsonValue.Create(binding.SubmitEndpoint)! };
-                var handle = new ProviderJobHandle(id, new Uri(json["status_url"]!.GetValue<string>()), new Uri(json["response_url"]!.GetValue<string>()), new Uri(json["cancel_url"]!.GetValue<string>()), "PUT", providerMetadata: metadata);
+                Uri QueueUrl(string field, string suffix) => new(json[field]?.GetValue<string>()
+                    ?? (omni ? prefix + suffix : throw new FormatException()));
+                var handle = new ProviderJobHandle(id, QueueUrl("status_url", "/status"), QueueUrl("response_url", ""),
+                    QueueUrl("cancel_url", "/cancel"), "PUT", providerMetadata: metadata);
                 return ValidHandle(handle) ? new QueuedSubmitOutcome(handle) : new FailedSubmitOutcome(VideoCredentialErrors.Unknown());
             }
             catch (Exception ex) when (ex is System.Text.Json.JsonException or InvalidOperationException or NullReferenceException or ArgumentException or FormatException) { return new FailedSubmitOutcome(VideoCredentialErrors.Unknown()); }
         }
+        private static JsonObject VeoPayload(VideoGenerationRequest request, FalVeoSourceUrls urls)
+        {
+            var body = new JsonObject { ["prompt"] = request.Prompt, ["duration"] = request.DurationSeconds + "s", ["resolution"] = request.Resolution, ["aspect_ratio"] = request.AspectRatio, ["generate_audio"] = true, ["auto_fix"] = false, ["safety_tolerance"] = "4" };
+            if (request.Seed.HasValue) body["seed"] = request.Seed.Value;
+            if (request.Mode == VideoMode.I2V) body["image_url"] = urls.Start;
+            if (request.Mode == VideoMode.Interp) { body["first_frame_url"] = urls.Start; body["last_frame_url"] = urls.End; }
+            if ((request.ReferenceFrames?.Count ?? 0) > 0) body["image_urls"] = new JsonArray(urls.References.Select(s => (JsonNode?)JsonValue.Create(s)).ToArray());
+            return body;
+        }
+        private static bool ValidId(string id) => Regex.IsMatch(id, @"^[A-Za-z0-9_-]{1,200}\z");
         private bool ValidHandle(ProviderJobHandle handle)
         {
-            if (!Regex.IsMatch(handle.ProviderJobId, "^[A-Za-z0-9_-]{1,200}$")) return false;
+            if (handle?.ProviderMetadata == null || !ValidId(handle.ProviderJobId)) return false;
             if (!handle.ProviderMetadata.TryGetValue("veo_lifecycle_root", out var rootNode) || rootNode is not JsonValue rootValue || !rootValue.TryGetValue<string>(out var root)) return false;
             if (!handle.ProviderMetadata.TryGetValue("veo_endpoint", out var endpointNode) || endpointNode is not JsonValue endpointValue || !endpointValue.TryGetValue<string>(out var endpoint)) return false;
-            if (!_catalog.All.Any(b => b.LifecycleRoot == root && b.SubmitEndpoint == endpoint)) return false;
+            if (root == FalOmniProviderRegistration.LifecycleRoot)
+            {
+                if (!endpoint.StartsWith(FalOmniProviderRegistration.ModelId + "/", StringComparison.Ordinal)) return false;
+            }
+            else if (!_catalog.All.Any(b => b.LifecycleRoot == root && b.SubmitEndpoint == endpoint)) return false;
             var prefix = "https://queue.fal.run/" + root + "/requests/" + handle.ProviderJobId;
             return handle.StatusUrl?.AbsoluteUri == prefix + "/status" && handle.ResponseUrl?.AbsoluteUri == prefix && handle.CancelUrl?.AbsoluteUri == prefix + "/cancel" && handle.CancelHttpMethod == "PUT";
         }
         public async Task<ProviderStatusOutcome> GetStatusAsync(ProviderJobHandle handle, CancellationToken ct)
         {
-            if (!ValidHandle(handle)) return new FailedStatusOutcome(Error("Invalid fal Veo lifecycle binding."));
+            if (!ValidHandle(handle)) return new FailedStatusOutcome(Error("Invalid fal video lifecycle binding."));
             var response = await CallAsync(handle.StatusUrl!, HttpMethod.Get, ct).ConfigureAwait(false);
             if (response.Error != null) return new FailedStatusOutcome(response.Error);
             var status = ParseStatus(response.Response!.Body);
@@ -89,7 +112,7 @@ namespace Rook.Services.Vision.Video.Fal
         }
         public async Task<ProviderCancelOutcome> CancelAsync(ProviderJobHandle handle, CancellationToken ct)
         {
-            if (!ValidHandle(handle)) return new FailedCancelOutcome(Error("Invalid fal Veo lifecycle binding."));
+            if (!ValidHandle(handle)) return new FailedCancelOutcome(Error("Invalid fal video lifecycle binding."));
             var response = await CallAsync(handle.CancelUrl!, HttpMethod.Put, ct, allowCancelFailure: true).ConfigureAwait(false);
             if (response.Error != null) return new FailedCancelOutcome(response.Error);
             var status = ParseStatus(response.Response!.Body);
@@ -101,7 +124,7 @@ namespace Rook.Services.Vision.Video.Fal
         public static string CleanupOutcome(ProviderCancelOutcome outcome) => outcome switch { CanceledOutcome => "accepted", AlreadyTerminalOutcome => "already_completed", FailedCancelOutcome fail when fail.Error.ProviderErrorCode == "fal_cleanup_not_found" => "not_found", FailedCancelOutcome fail when fail.Error.ProviderErrorCode == "fal_cleanup_unknown" => "unknown", LocalStopOnlyOutcome => "unknown", _ => "failed" };
         public async Task<ProviderResultOutcome> FetchResultAsync(ProviderJobHandle handle, CancellationToken ct)
         {
-            if (!ValidHandle(handle)) return new FailedResultOutcome(Error("Invalid fal Veo lifecycle binding."));
+            if (!ValidHandle(handle)) return new FailedResultOutcome(Error("Invalid fal video lifecycle binding."));
             var response = await CallAsync(handle.ResponseUrl!, HttpMethod.Get, ct).ConfigureAwait(false);
             if (response.Error != null) return new FailedResultOutcome(response.Error);
             try
@@ -119,12 +142,25 @@ namespace Rook.Services.Vision.Video.Fal
             string? key;
             try { key = _key(); } catch { return (null, VideoCredentialErrors.AccessFailed()); }
             if (string.IsNullOrWhiteSpace(key)) return (null, VideoCredentialErrors.Missing("fal"));
-            try
+            // Retry only a read of an accepted job. Never repeat a submit or cancellation.
+            for (int attempt = 0; ; attempt++)
             {
-                var result = await _client.SendAsync(key!, method, url, null, ct).ConfigureAwait(false);
-                return result.IsSuccessStatusCode || allowCancelFailure && result.StatusCode is 400 or 404 ? (result, null) : (null, VideoCredentialErrors.FromHttp("fal", result.StatusCode, result.Body));
+                bool canRetry = method == HttpMethod.Get && attempt == 0;
+                try
+                {
+                    var result = await _client.SendAsync(key!, method, url, null, ct).ConfigureAwait(false);
+                    if (result.IsSuccessStatusCode || allowCancelFailure && result.StatusCode is 400 or 404)
+                        return (result, null);
+                    if (!canRetry || result.StatusCode is not (408 or 429 or >= 500))
+                        return (null, VideoCredentialErrors.FromHttp("fal", result.StatusCode, result.Body));
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested &&
+                    ex is HttpRequestException or IOException or OperationCanceledException)
+                {
+                    if (!canRetry) return (null, Error("fal video lifecycle request failed."));
+                }
+                await Task.Delay(1000, ct).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is HttpRequestException || ex is OperationCanceledException && !ct.IsCancellationRequested) { return (null, Error("fal video lifecycle request failed.")); }
         }
         private static string? ParseStatus(string body) { try { return JsonNode.Parse(body)?["status"]?.GetValue<string>(); } catch { return null; } }
         private static GenerationError Error(string message) => new(GenerationErrorCode.ExecutionFailed, message, false);

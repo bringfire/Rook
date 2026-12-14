@@ -7,7 +7,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Grasshopper.Kernel;
 using Grasshopper.Kernel.Types;
-using Rhino;
 using Rook.GhMedia.Client;
 using Rook.GhMedia.Execution;
 using Rook.GhMedia.Tokens;
@@ -30,19 +29,25 @@ namespace Rook.GhMedia.Components
             MediaToken? StartFrame,
             MediaToken? EndFrame,
             IReadOnlyList<MediaToken> ReferenceFrames,
-            string? LegacyV1RecipeHash = null);
+            string? PersonGeneration,
+            string? LegacyV1RecipeHash = null,
+            MediaEstimateDto? PlannedEstimate = null);
 
         private readonly List<PendingVideoSpec> _pendingSpecs = new();
         private readonly List<MediaToken> _solvedTokens = new();
         private readonly List<MediaToken?> _positionalTokens = new();
-        private readonly ConcurrentDictionary<string, decimal?> _estimateCache = new(StringComparer.Ordinal);
+        private readonly ConcurrentDictionary<string, MediaEstimateDto?> _estimateCache = new(StringComparer.Ordinal);
         private int _frozenReplayIndex;
+        private volatile string? _vertexJobKey;
+
+        protected override string CancellationStatus => _vertexJobKey == null
+            ? base.CancellationStatus : "Stopped locally · Vertex may still bill";
 
         public VideoGenerateComponent()
             : base(
                 "Rook Video Generate",
                 "RookVideo",
-                "Generates video clips (T2V, I2V, or Start+End interpolation) and outputs display Poster + exact EndFrame for NLE chaining.",
+                "Generates clips from text or frames. Gemini Omni also edits or extends a video.",
                 "Generate")
         {
         }
@@ -59,9 +64,9 @@ namespace Rook.GhMedia.Components
                 bool any = false;
                 foreach (var spec in _pendingSpecs)
                 {
-                    if (_estimateCache.TryGetValue(spec.MaterializedCacheKey, out var est) && est.HasValue)
+                    if (_estimateCache.TryGetValue(spec.MaterializedCacheKey, out var est) && est?.EstimatedMaximum is decimal amount)
                     {
-                        sum += est.Value;
+                        sum += amount;
                         any = true;
                     }
                 }
@@ -76,7 +81,7 @@ namespace Rook.GhMedia.Components
                 int unknown = 0;
                 foreach (var spec in _pendingSpecs)
                 {
-                    if (!_estimateCache.TryGetValue(spec.MaterializedCacheKey, out var est) || !est.HasValue)
+                    if (!_estimateCache.TryGetValue(spec.MaterializedCacheKey, out var est) || est?.EstimatedMaximum == null)
                         unknown++;
                 }
                 return unknown;
@@ -86,18 +91,23 @@ namespace Rook.GhMedia.Components
         protected override void RegisterInputParams(GH_InputParamManager pManager)
         {
             pManager.AddTextParameter("Prompt", "P", "Video motion & scene prompt.", GH_ParamAccess.item, string.Empty);
-            pManager.AddTextParameter("Model", "M", "Rook video model id (defaults to fal-ai/veo3.1/fast supporting T2V, I2V, and Interp).", GH_ParamAccess.item, "fal-ai/veo3.1/fast");
+            pManager.AddTextParameter("Model", "M", "Use omni for the preferred provider, gemini-omni-1.2-flash for Google or google/gemini-omni-flash/v1.2 for fal.", GH_ParamAccess.item, "fal-ai/veo3.1/fast");
             pManager.AddParameter(new MediaTokenParam(), "StartFrame", "Start", "Optional start frame ImageToken (or EndFrame from previous shot).", GH_ParamAccess.item);
             pManager[2].Optional = true;
             pManager.AddParameter(new MediaTokenParam(), "EndFrame", "End", "Optional end frame ImageToken for interpolation.", GH_ParamAccess.item);
             pManager[3].Optional = true;
             pManager.AddParameter(new MediaTokenParam(), "Reference", "Ref", "Optional reference frame ImageTokens.", GH_ParamAccess.list);
             pManager[4].Optional = true;
-            pManager.AddIntegerParameter("Duration", "Dur", "Duration in seconds (4, 6, or 8 for Veo 3.1; 8 required with 1080p/4k or Reference).", GH_ParamAccess.item, 4);
-            pManager.AddTextParameter("AspectRatio", "AR", "Aspect ratio (e.g. 16:9, 9:16).", GH_ParamAccess.item, "16:9");
+            pManager.AddIntegerParameter("Duration", "Dur", "Seconds. Veo 3.1 accepts 4, 6 or 8. Omni accepts 3 to 15, up to 10 for interpolation or extension. Edits inherit clip length.", GH_ParamAccess.item, 4);
+            pManager.AddTextParameter("AspectRatio", "AR", "Aspect ratio (16:9 or 9:16). Edits and extensions inherit the source aspect ratio.", GH_ParamAccess.item, "16:9");
             pManager.AddTextParameter("Resolution", "Res", "Resolution (e.g. 720p, 1080p).", GH_ParamAccess.item, "720p");
             pManager.AddBooleanParameter("Run", "R", "Rising-edge trigger to execute video job.", GH_ParamAccess.item, false);
             pManager.AddBooleanParameter("Freeze", "F", "Lock cached video output.", GH_ParamAccess.item, false);
+            pManager.AddTextParameter("Mode", "Mode", "Auto selects t2v, i2v or interp from connected frames. Choose edit or extend for an Omni SourceVideo.", GH_ParamAccess.item, "auto");
+            pManager.AddParameter(new VideoTokenParam(), "SourceVideo", "Clip", "MP4 VideoToken or video artifact ID for Omni edit or extend.", GH_ParamAccess.item);
+            pManager[11].Optional = true;
+            pManager.AddTextParameter("VertexPeople", "People", "Vertex Veo only. Use allow_adult (default) or disallow to exclude people.", GH_ParamAccess.item, RookMediaHttpClient.DefaultVertexPeople);
+            pManager[12].Optional = true;
         }
 
         protected override void RegisterOutputParams(GH_OutputParamManager pManager)
@@ -133,6 +143,8 @@ namespace Rook.GhMedia.Components
             string resolution = "720p";
             bool run = false;
             bool freezeInput = false;
+            string mode = "auto";
+            VideoTokenGoo? sourceVideo = null;
 
             DA.GetData(0, ref prompt);
             DA.GetData(1, ref model);
@@ -144,6 +156,8 @@ namespace Rook.GhMedia.Components
             DA.GetData(7, ref resolution);
             DA.GetData(8, ref run);
             DA.GetData(9, ref freezeInput);
+            DA.GetData(10, ref mode);
+            DA.GetData(11, ref sourceVideo);
 
             SetFrozenFromPin(freezeInput);
             RecordRunPinInSolve(run);
@@ -218,8 +232,22 @@ namespace Rook.GhMedia.Components
                 return;
             }
 
-            var mode = (startTok != null && endTok != null) ? "interp"
+            var frameMode = (startTok != null && endTok != null) ? "interp"
                 : (startTok != null ? "i2v" : "t2v");
+            mode = string.IsNullOrWhiteSpace(mode) ? "auto" : mode.Trim().ToLowerInvariant();
+            if (mode == "auto") mode = frameMode;
+            bool usesVideo = mode is "edit" or "extend";
+            if (usesVideo
+                ? sourceVideo?.Value is not { Kind: MediaKind.Video, Role: "video" } || startTok != null || refs.Count > 0
+                : mode != frameMode || sourceVideo != null || Params.Input[11].SourceCount > 0)
+            {
+                const string err = "Match Mode to the connected frames or use auto. For Omni edit or extend, connect only SourceVideo.";
+                HasValidationError = true;
+                AddRuntimeMessage(GH_RuntimeMessageLevel.Error, err);
+                SetNodeError(null, "Invalid video inputs");
+                DA.SetData(4, err);
+                return;
+            }
 
             if (!VideoModelCapabilities.IsSupportedFrameRole(startTok?.Role)
                 || !VideoModelCapabilities.IsSupportedFrameRole(endTok?.Role)
@@ -233,6 +261,14 @@ namespace Rook.GhMedia.Components
                 return;
             }
 
+            if (usesVideo)
+            {
+                // The backend uses the start slot for a source clip. Keep inherited
+                // settings out of the recipe identity and the outgoing request.
+                startTok = sourceVideo!.Value;
+                aspectRatio = "16:9";
+                if (mode == "edit") duration = 15;
+            }
             if (!ValidateModelCapabilities(model, mode, duration, resolution, aspectRatio, refs.Count, prompt, out var capErr))
             {
                 HasValidationError = true;
@@ -247,6 +283,25 @@ namespace Rook.GhMedia.Components
             if (endTok != null) upstream.Add(endTok);
             upstream.AddRange(refs);
 
+            string? personGeneration = null;
+            if (RookMediaHttpClient.IsVertexVeo(model))
+            {
+                var policy = RookMediaHttpClient.DefaultVertexPeople;
+                if (!DA.GetData(12, ref policy) && Params.Input[12].SourceCount > 0)
+                    policy = string.Empty;
+                policy = policy.Trim().ToLowerInvariant();
+                if (!RookMediaHttpClient.IsVertexPeoplePolicy(policy))
+                {
+                    const string error = "VertexPeople must be allow_adult or disallow.";
+                    HasValidationError = true;
+                    AddRuntimeMessage(GH_RuntimeMessageLevel.Error, error);
+                    SetNodeError(null, error);
+                    DA.SetData(4, error);
+                    return;
+                }
+                personGeneration = policy;
+            }
+
             var recipeParams = new Dictionary<string, object?>
             {
                 ["prompt"] = prompt?.Trim() ?? string.Empty,
@@ -256,6 +311,7 @@ namespace Rook.GhMedia.Components
                 ["resolution"] = resolution,
                 ["aspect_ratio"] = aspectRatio,
             };
+            if (personGeneration != null) recipeParams["person_generation"] = personGeneration;
             var recipeHash = RecipeHasher.Compute("video_generate", recipeParams, upstream);
             var legacyV1Hash = upstream.Count == 0
                 ? RecipeHasher.ComputeLegacyV1("video_generate", recipeParams, upstream)
@@ -277,7 +333,7 @@ namespace Rook.GhMedia.Components
                 return;
             }
 
-            var spec = new PendingVideoSpec(recipeHash, materializedCacheKey, parentSig, prompt?.Trim() ?? string.Empty, model, mode, duration, resolution, aspectRatio, startTok, endTok, refs, legacyV1Hash);
+            var spec = new PendingVideoSpec(recipeHash, materializedCacheKey, parentSig, prompt?.Trim() ?? string.Empty, model, mode, duration, resolution, aspectRatio, startTok, endTok, refs, personGeneration, legacyV1Hash);
             _pendingSpecs.Add(spec);
             HasStaleOrUncachedWork = true;
             PendingUncachedItemCount = _pendingSpecs.Count;
@@ -290,7 +346,20 @@ namespace Rook.GhMedia.Components
             DA.SetData(1, new ImageTokenGoo(planned.WithRole("poster", MediaKind.Image)));
             DA.SetData(2, new ImageTokenGoo(planned.WithRole("end_frame", MediaKind.Image)));
             DA.SetData(3, string.Empty);
-            DA.SetData(4, IsFrozen ? "Frozen" : "Stale (click Run)");
+            var pendingStatus = "Stale (click Run)";
+            if (personGeneration != null)
+            {
+                RuntimeState.ModelBadge = "Vertex AI · price unknown";
+                if (_vertexJobKey == materializedCacheKey && RuntimeState.Phase == MediaNodePhase.Stale)
+                    pendingStatus = CancellationStatus;
+                pendingStatus += " · Vertex AI bills your Google Cloud project. Price unavailable. Cancel stops local monitoring only. Accepted jobs may continue to run and incur charges.";
+            }
+            else if (_estimateCache.TryGetValue(materializedCacheKey, out var quote) && quote?.QuotedProvider is { } provider)
+            {
+                pendingStatus += $" · Quoted via {provider}";
+                if (quote.RouteNote != null) pendingStatus += " · " + quote.RouteNote;
+            }
+            DA.SetData(4, IsFrozen ? "Frozen" : pendingStatus);
 
             ScheduleEstimateIfNeeded(spec);
         }
@@ -323,7 +392,7 @@ namespace Rook.GhMedia.Components
             }
 
             DA.SetData(3, videoTok.ArtifactId?.ToString("D") ?? string.Empty);
-            DA.SetData(4, status);
+            DA.SetData(4, videoTok.StatusWithProvider(status));
         }
 
         protected override void AfterSolveInstance()
@@ -353,14 +422,15 @@ namespace Rook.GhMedia.Components
                 return;
             }
 
-            RuntimeState.EstimatedCostUsd = EstimatedPendingCostUsd;
+            UpdatePendingEstimate();
 
             if (_pendingSpecs.Count > 0)
             {
                 if (RuntimeState.Phase is not (MediaNodePhase.Running or MediaNodePhase.Queued))
                 {
                     RuntimeState.Phase = MediaNodePhase.Stale;
-                    RuntimeState.StatusText = $"{_pendingSpecs.Count} stale";
+                    RuntimeState.StatusText = _vertexJobKey is { } key && _pendingSpecs.Any(s => s.MaterializedCacheKey == key)
+                        ? CancellationStatus : $"{_pendingSpecs.Count} stale";
                 }
             }
             else if (_solvedTokens.Count > 0)
@@ -407,10 +477,12 @@ namespace Rook.GhMedia.Components
 
             decimal cost = 0m;
             int unknown = 0;
-            foreach (var s in selected)
+            for (int i = 0; i < selected.Count; i++)
             {
-                if (_estimateCache.TryGetValue(s.MaterializedCacheKey, out var est) && est.HasValue)
-                    cost += est.Value;
+                _estimateCache.TryGetValue(selected[i].MaterializedCacheKey, out var est);
+                selected[i] = selected[i] with { PlannedEstimate = est };
+                if (est?.EstimatedMaximum is decimal amount)
+                    cost += amount;
                 else
                     unknown++;
             }
@@ -421,6 +493,34 @@ namespace Rook.GhMedia.Components
                 cost,
                 unknown,
                 string.Join("|", selected.Select(s => s.MaterializedCacheKey)));
+        }
+
+        private void UpdatePendingEstimate()
+        {
+            RuntimeState.EstimatedCostUsd = EstimatedPendingCostUsd;
+            if (_pendingSpecs.Count == 1)
+            {
+                if (_estimateCache.TryGetValue(_pendingSpecs[0].MaterializedCacheKey, out var quote) && quote?.QuotedProvider is { } name)
+                    RuntimeState.ModelBadge = $"Quoted via {name}";
+                return;
+            }
+
+            // Direct quotes can omit primary_provider. Account for every item in
+            // the total and keep mixed labels short enough for the card price.
+            var labels = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var spec in _pendingSpecs)
+            {
+                _estimateCache.TryGetValue(spec.MaterializedCacheKey, out var quote);
+                labels.Add(quote?.QuotedProvider switch
+                {
+                    "Google AI Studio" => "AI Studio",
+                    { } provider => provider,
+                    _ when RookMediaHttpClient.IsVertexVeo(spec.Model) => "Vertex n/a",
+                    _ when spec.Model.StartsWith("fal-ai/", StringComparison.Ordinal) => "fal.ai",
+                    _ => quote == null ? "pending" : "other"
+                });
+            }
+            if (labels.Count > 0) RuntimeState.ModelBadge = string.Join(" + ", labels);
         }
 
         private void ScheduleEstimateIfNeeded(PendingVideoSpec spec)
@@ -457,18 +557,16 @@ namespace Rook.GhMedia.Components
                         Prompt: spec.Prompt,
                         StartFrame: startRef,
                         EndFrame: endRef,
-                        ReferenceFrames: refDtos)).ConfigureAwait(false);
+                        ReferenceFrames: refDtos) { PersonGeneration = spec.PersonGeneration }).ConfigureAwait(false);
 
-                    if (est.Supported && (est.MaximumEstimatedCostUsd ?? est.DollarsUsd) is { } cost)
+                    // A late preview must not overwrite a fresh execution quote.
+                    if (est.Supported && _estimateCache.TryUpdate(spec.MaterializedCacheKey, est, null))
                     {
-                        _estimateCache[spec.MaterializedCacheKey] = cost;
-                        RhinoApp.InvokeOnUiThread(() =>
+                        UiDispatcher(() =>
                         {
-                            if (OnPingDocument() != null)
-                            {
-                                RuntimeState.EstimatedCostUsd = EstimatedPendingCostUsd ?? cost;
-                                OnDisplayExpired(false);
-                            }
+                            if (IsDisposed || RuntimeState.Phase != MediaNodePhase.Stale) return;
+                            UpdatePendingEstimate();
+                            if (OnPingDocument() != null) OnDisplayExpired(false);
                         });
                     }
                 }
@@ -479,10 +577,7 @@ namespace Rook.GhMedia.Components
         }
 
         public override Func<CancellationToken, Task> CaptureExecutionSnapshot()
-        {
-            var snapshot = _pendingSpecs.ToList();
-            return ct => ExecuteSnapshotAsync(snapshot, ct);
-        }
+            => CaptureScopedExecutionPlan(null).ExecuteSnapshotAsync;
 
         public override Task ExecuteNodeAsync(CancellationToken ct)
             => CaptureExecutionSnapshot()(ct);
@@ -490,12 +585,54 @@ namespace Rook.GhMedia.Components
         protected override Task CancelServerJobAsync(Guid jobId, CancellationToken ct)
             => MediaClient.CancelVideoJobAsync(jobId, ct);
 
+        internal Func<string, bool>? TestConfirmVideoOverride { get; set; }
+
+        private static string? ConfirmationNotice(PendingVideoSpec spec, MediaEstimateDto quote)
+        {
+            if (quote.QuotedProvider is not { } provider) return quote.ClipUploadNote;
+            // The Omni alias follows the preferred account. An explicit model may instead
+            // be quoted on a compatible provider when the requested route is unavailable.
+            bool confirmRoute = spec.Model switch
+            {
+                "omni" => spec.PlannedEstimate?.PrimaryProvider == null || quote.RouteNote != null,
+                "gemini-omni-1.1-flash" => quote.PrimaryProvider != "gemini",
+                _ => quote.Model != spec.Model
+            };
+            if (!confirmRoute && quote.ClipUploadNote == null) return null;
+
+            var notice = $"This video is quoted via {provider}.";
+            if (quote.RouteNote != null) notice += "\n" + quote.RouteNote;
+            if (quote.ClipUploadNote != null) notice += "\n" + quote.ClipUploadNote;
+            return notice;
+        }
+
+        private async Task ConfirmVideoAsync(string note, CancellationToken ct)
+        {
+            var answer = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            UiDispatcher(() =>
+            {
+                try
+                {
+                    answer.TrySetResult(!ct.IsCancellationRequested && !IsDisposed &&
+                        (TestConfirmVideoOverride?.Invoke(note) ?? Eto.Forms.MessageBox.Show(
+                            note + "\n\nContinue for all videos with this notice in this run?",
+                            "Rook Video Generate", Eto.Forms.MessageBoxButtons.YesNo,
+                            Eto.Forms.MessageBoxType.Question) == Eto.Forms.DialogResult.Yes));
+                }
+                catch (Exception ex) { answer.TrySetException(ex); }
+            });
+            if (!await answer.Task.WaitAsync(ct).ConfigureAwait(false))
+                throw new OperationCanceledException("Video generation cancelled.", ct);
+        }
+
         private async Task ExecuteSnapshotAsync(List<PendingVideoSpec> specs, CancellationToken ct)
         {
             if (IsFrozen || specs.Count == 0)
                 return;
 
+            _vertexJobKey = null;
             RuntimeState.Phase = MediaNodePhase.Running;
+            var confirmedNotices = new HashSet<string>(StringComparer.Ordinal);
 
             foreach (var spec in specs)
             {
@@ -558,14 +695,19 @@ namespace Rook.GhMedia.Components
                         Prompt: spec.Prompt,
                         StartFrame: startRef,
                         EndFrame: endRef,
-                        ReferenceFrames: refDtos), ct).ConfigureAwait(false);
+                        ReferenceFrames: refDtos) { PersonGeneration = spec.PersonGeneration }, ct).ConfigureAwait(false);
 
-                    decimal? quotedCost = estimate.MaximumEstimatedCostUsd ?? estimate.DollarsUsd;
-                    if (quotedCost.HasValue)
+                    decimal? quotedCost = estimate.EstimatedMaximum;
+                    _estimateCache[actualCacheKey] = estimate;
+                    _estimateCache[spec.MaterializedCacheKey] = estimate;
+                    RuntimeState.EstimatedCostUsd = quotedCost;
+                    if (spec.PlannedEstimate?.QuotedProvider is { } planned && spec.PlannedEstimate.PrimaryProvider != estimate.PrimaryProvider)
+                        throw new RookMediaClientException($"{planned} → {estimate.QuotedProvider ?? "unknown"}. Review and rerun.");
+                    estimate.EnsureWithinPlan(spec.PlannedEstimate?.EstimatedMaximum);
+                    if (ConfirmationNotice(spec, estimate) is { Length: > 0 } note && !confirmedNotices.Contains(note))
                     {
-                        _estimateCache[actualCacheKey] = quotedCost;
-                        _estimateCache[spec.MaterializedCacheKey] = quotedCost;
-                        RuntimeState.EstimatedCostUsd = quotedCost;
+                        await ConfirmVideoAsync(note, ct).ConfigureAwait(false);
+                        confirmedNotices.Add(note);
                     }
 
                     RuntimeState.StatusText = "Generating video...";
@@ -590,13 +732,16 @@ namespace Rook.GhMedia.Components
                             ReferenceFrames: refDtos,
                             QuoteFingerprint: estimate.QuoteFingerprint,
                             EstimateFingerprint: estimate.EstimateFingerprint,
-                            MaxEstimatedCostUsd: quotedCost), submitCts.Token).ConfigureAwait(false);
+                            MaxEstimatedCostUsd: quotedCost) { PersonGeneration = spec.PersonGeneration }, submitCts.Token).ConfigureAwait(false);
                     }
 
-                    SetActiveJobId(submit.JobId);
+                    // Keep the warning through the cancellation callbacks and the next solve.
+                    if (RookMediaHttpClient.IsVertexVeo(spec.Model)) _vertexJobKey = spec.MaterializedCacheKey;
                     try
                     {
+                        SetActiveJobId(submit.JobId);
                         var artifactId = await PollUntilCompleteAsync(submit.JobId, ct).ConfigureAwait(false);
+                        _vertexJobKey = null;
                         var envelope = await MediaClient.GetArtifactAsync(artifactId, ct).ConfigureAwait(false);
 
                         var token = MediaToken.FromArtifactEnvelope(
@@ -606,7 +751,7 @@ namespace Rook.GhMedia.Components
                             primaryRole: "video",
                             modelId: spec.Model,
                             estimatedCostUsd: quotedCost,
-                            summary: $"{spec.DurationSeconds}s {spec.Mode}");
+                            summary: spec.Mode == "edit" ? "Edited video" : $"{spec.DurationSeconds}s {spec.Mode}");
 
                         CacheStore.Put(actualCacheKey, token, actualParentSig);
                         if (!string.Equals(spec.MaterializedCacheKey, actualCacheKey, StringComparison.Ordinal))
@@ -615,6 +760,7 @@ namespace Rook.GhMedia.Components
                     }
                     finally
                     {
+                        if (!ct.IsCancellationRequested) _vertexJobKey = null;
                         SetActiveJobId(null);
                     }
                 }).ConfigureAwait(false);
@@ -712,6 +858,28 @@ namespace Rook.GhMedia.Components
             out string? error)
         {
             error = null;
+            if (model is "omni" or "gemini-omni-1.2-flash" or "gemini-omni-1.1-flash" or "google/gemini-omni-flash/v1.2")
+            {
+                int maxSeconds = mode is "interp" or "extend" ? 10 : 15;
+                if (string.IsNullOrWhiteSpace(prompt))
+                    error = "Gemini Omni requires a non-empty Prompt.";
+                else if (mode != "edit" && (duration < 3 || duration > maxSeconds))
+                    error = $"Gemini Omni {mode} requires 3 to {maxSeconds} seconds.";
+                else if (resolution is not ("360p" or "720p" or "1080p" or "4k"))
+                    error = "Gemini Omni requires 360p, 720p, 1080p or 4k.";
+                else if (mode is not ("edit" or "extend") && aspectRatio is not ("16:9" or "9:16"))
+                    error = "Gemini Omni requires an aspect ratio of 16:9 or 9:16.";
+                else if (referenceCount > 0 && mode != "t2v")
+                    error = "Gemini Omni accepts Reference images only in t2v mode.";
+                else if (referenceCount > 10)
+                    error = "Gemini Omni supports at most 10 reference images.";
+                return error == null;
+            }
+            if (mode is "edit" or "extend")
+            {
+                error = "Choose Gemini Omni (omni) to edit or extend a video.";
+                return false;
+            }
             bool isFalVeo31 = model.StartsWith("fal-ai/veo3.1", StringComparison.OrdinalIgnoreCase);
             if (mode == "t2v" && string.IsNullOrWhiteSpace(prompt))
             {
@@ -745,10 +913,11 @@ namespace Rook.GhMedia.Components
                 }
             }
 
+            bool isVertexVeo = RookMediaHttpClient.IsVertexVeo(model);
             bool isVeo31Lite = model.Contains("lite", StringComparison.OrdinalIgnoreCase);
             if (model.StartsWith("veo-3.1", StringComparison.OrdinalIgnoreCase)
                 || isFalVeo31
-                || model.StartsWith("vertex_ai/veo-3.1", StringComparison.OrdinalIgnoreCase))
+                || isVertexVeo)
             {
                 if (duration is not (4 or 6 or 8))
                 {
@@ -760,7 +929,7 @@ namespace Rook.GhMedia.Components
                     error = $"Model '{model}' supports aspect ratios 16:9 or 9:16 (got '{aspectRatio}').";
                     return false;
                 }
-                if (isVeo31Lite)
+                if (isVeo31Lite || isVertexVeo)
                 {
                     if (resolution is not ("720p" or "1080p"))
                     {

@@ -4,7 +4,7 @@ Get AI controlling Rhino 3D in 5 minutes.
 
 ## Prerequisites
 
-- **Rhino 8** (Windows)
+- **Rhino 8 or Rhino 9** (Windows)
 - A compatible MCP client, such as **[Claude Code](https://code.claude.com)** or **[Codex](https://developers.openai.com/codex/cli)**
 
 The Windows installer includes the MCP server's CPython 3.11.9 runtime and the
@@ -18,7 +18,8 @@ configured profile admits.
 
 1. Download the latest **Rook-Setup** installer from [GitHub Releases](https://github.com/bringfire/rook-release/releases).
 2. Run the installer. Select components:
-   - **Plugins** — Rhino 8 plugins (always installed)
+   - **Plugins** — Select the installed Rhino 8 or Rhino 9 hosts you use. Choose both for a side-by-side installation.
+   - **Grasshopper Generative Media Nodes** — Include this for GH Media definitions and previews.
    - **MCP Server** — Python MCP server + knowledge stores
    - **Chirp** — LLM-powered Grasshopper components (optional)
    - **Claude** — Auto-configure Claude Code & Claude Desktop
@@ -64,6 +65,12 @@ Test with:
 |--------|---------|-------------------|
 | **Chirp** | LLM-powered GH components | Included in installer if `../Chirp/` exists |
 
+## Generate an image or video
+
+Run `ShowRookVision`. In Settings, enter the Google AI Studio or fal.ai key you have and leave the provider on Automatic. You can use a fal-only account without setting up Google billing.
+
+Choose Nano Banana 3 for images or Gemini Omni 1.2 Flash for video. Check the provider and estimate before you submit. If a request times out, check the original job and Gallery. If acceptance is still unclear, check the provider's request history before resubmitting. Reopening a saved definition should reuse its existing results.
+
 ## Use Embedded RookChat
 
 Run `ShowRookChat` in Rhino. Prime owns authentication. If RookChat reports that
@@ -92,7 +99,7 @@ conversation state. Thought content is never persisted in the presentation cache
 - Restart the MCP client
 
 ### "Connection refused" or timeout errors
-- Make sure Rhino 8 is running
+- Make sure Rhino 8 or Rhino 9 is running
 - Check that the plugin loaded: run `ShowRookChat` in Rhino
 - Port is OS-assigned — the MCP server discovers native Rhino targets automatically via `%LOCALAPPDATA%\Rook\discovery\` files, and still reads legacy `%TEMP%\rook\` files
 

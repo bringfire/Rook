@@ -39,6 +39,7 @@ namespace Rook.Services.Vision.Video
                 PerSecondVideoPricingModel => PricingKind.PerSecond,
                 FalVeoPricingModel => PricingKind.PerSecond,
                 FalWanT2vPricingModel => PricingKind.PerSecond,
+                FalSeedanceI2vPricingModel => PricingKind.PerSecond,
                 _ => PricingKind.External,
             };
         }

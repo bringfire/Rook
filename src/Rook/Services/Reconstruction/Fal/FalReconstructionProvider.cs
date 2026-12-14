@@ -176,6 +176,8 @@ public sealed class FalReconstructionProvider : IReconstructionProvider
         if (request is null) throw new ArgumentNullException(nameof(request));
 
         var payload = BuildSubmitPayload(request);
+        // Cancellation before dispatch is safe. After dispatch the queue may have accepted the work.
+        cancellationToken.ThrowIfCancellationRequested();
         FalHttpResponse response;
         try
         {
@@ -184,38 +186,36 @@ public sealed class FalReconstructionProvider : IReconstructionProvider
                 payload.ToJsonString(),
                 cancellationToken).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (Exception ex) when (ex is OperationCanceledException or HttpRequestException or System.IO.IOException or System.IO.InvalidDataException)
         {
-            throw;
-        }
-        catch (TaskCanceledException)
-        {
-            return new FailedSubmitOutcome(TransportTimeout("submit"));
-        }
-        catch (HttpRequestException)
-        {
-            return new FailedSubmitOutcome(TransportError("submit"));
+            return UnknownSubmission();
         }
 
+        if (response.StatusCode == 408 || response.StatusCode >= 500)
+            return UnknownSubmission();
         if (!response.IsSuccessStatusCode)
             return new FailedSubmitOutcome(FalErrorMapper.MapHttpFailure(response));
 
         if (!TryParse(response.Body, out var body))
-            return new FailedSubmitOutcome(JsonError("fal submit body was not valid JSON."));
+            return UnknownSubmission();
 
         try
         {
             return new QueuedSubmitOutcome(
                 FalLifecycleMapper.ParseSubmitHandle(body, CancelHttpMethod));
         }
-        catch (ArgumentException ex)
+        catch (ArgumentException)
         {
-            return new FailedSubmitOutcome(new GenerationError(
-                GenerationErrorCode.ExecutionFailed,
-                ex.Message,
-                Retryable: false));
+            return UnknownSubmission();
         }
     }
+
+    private static FailedSubmitOutcome UnknownSubmission()
+        => new(new GenerationError(
+            GenerationErrorCode.DependencyUnavailable,
+            "fal may have accepted the reconstruction. Check fal request history before resubmitting to avoid a second charge.",
+            Retryable: false,
+            ProviderErrorCode: "fal_submission_unknown"), SubmissionDisposition.Unknown);
 
     public async Task<ProviderStatusOutcome> GetStatusAsync(
         ProviderJobHandle handle,
@@ -371,9 +371,7 @@ public sealed class FalReconstructionProvider : IReconstructionProvider
     private static GenerationError JsonError(string message)
         => new(GenerationErrorCode.ExecutionFailed, message, Retryable: false);
 
-    // Raw transport faults from the HttpClient (FalApiClient does not wrap the JSON path) become typed,
-    // retryable DependencyUnavailable failures here — parity with the RookVision fal providers — so they
-    // never escape to the manager as an opaque submit_failed/poll_failed.
+    // Lifecycle requests address an existing job. Retrying a queue POST could start another one.
     private static GenerationError TransportTimeout(string phase)
         => new(
             GenerationErrorCode.DependencyUnavailable,

@@ -80,7 +80,7 @@ namespace Rook.Tests.Services.Vision.Video
         }
 
         [Fact]
-        public void Build_RegistryEnumeratesExactVeoCapabilitiesModelIdSet()
+        public void Build_RegistryEnumeratesExactVideoModelIdSet()
         {
             // Tightened from a count check (Codex review): pin the
             // exact model-id set so a future drift where one model is
@@ -94,6 +94,8 @@ namespace Rook.Tests.Services.Vision.Video
                 var expected = VeoCapabilities.Models.Keys
                     .Concat(new[]
                     {
+                        "gemini-omni-1.2-flash",
+                        "google/gemini-omni-flash/v1.2",
                         FalVideoCapabilities.WanT2v,
                         FalVideoCapabilities.SeedanceI2v,
                         FalVideoCapabilities.KlingV3StandardI2v,

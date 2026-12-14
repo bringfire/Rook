@@ -4,7 +4,7 @@
     "data": {
       "models": [
         {
-          "model_id": "gemini-3.1-flash-image-preview",
+          "model_id": "gemini-3.1-flash-image",
           "provider_name": "gemini",
           "pricing_source": "gemini-per-token-by-modality-stub",
           "submission_mode": "sync",
@@ -12,9 +12,9 @@
           "credential_availability": "missing_required_secret",
           "credential_message": "Missing required credential: Gemini API key.",
           "capability": {
-            "id": "gemini-3.1-flash-image-preview",
+            "id": "gemini-3.1-flash-image",
             "name": "Nano Banana 2",
-            "status": "preview",
+            "status": "stable",
             "modality": "image",
             "sub_capabilities": [
               "text_to_image",
@@ -46,6 +46,7 @@
             "supports_image_to_image": true,
             "supports_text_to_image": true
           },
+          "model_alias": "nano-banana-2",
           "fallback_available": {
             "provider_name": "fal",
             "model_id": "fal-ai/nano-banana-2",
@@ -54,7 +55,7 @@
           }
         },
         {
-          "model_id": "gemini-3-pro-image-preview",
+          "model_id": "gemini-3-pro-image",
           "provider_name": "gemini",
           "pricing_source": "gemini-per-token-by-modality-stub",
           "submission_mode": "sync",
@@ -62,9 +63,9 @@
           "credential_availability": "missing_required_secret",
           "credential_message": "Missing required credential: Gemini API key.",
           "capability": {
-            "id": "gemini-3-pro-image-preview",
+            "id": "gemini-3-pro-image",
             "name": "Nano Banana Pro",
-            "status": "preview",
+            "status": "stable",
             "modality": "image",
             "sub_capabilities": [
               "text_to_image",
@@ -95,12 +96,110 @@
             "supports_image_to_image": true,
             "supports_text_to_image": true
           },
+          "model_alias": "nano-banana-pro",
           "fallback_available": {
             "provider_name": "fal",
             "model_id": "fal-ai/nano-banana-pro",
             "credential_availability": "available_but_unverified",
             "credential_message": null
           }
+        },
+        {
+          "model_id": "gemini-nano-banana-3",
+          "provider_name": "gemini",
+          "pricing_source": "gemini-per-token-by-modality-stub",
+          "submission_mode": "async_image_job",
+          "requires_quote_confirmation": false,
+          "credential_availability": "missing_required_secret",
+          "credential_message": "Missing required credential: Gemini API key.",
+          "capability": {
+            "id": "gemini-nano-banana-3",
+            "name": "Nano Banana 3",
+            "status": "stable",
+            "modality": "image",
+            "sub_capabilities": [
+              "text_to_image",
+              "image_to_image"
+            ],
+            "resolutions": [
+              "1K",
+              "2K",
+              "4K",
+              "8K"
+            ],
+            "aspect_ratios": [
+              "1:1",
+              "1:4",
+              "4:1",
+              "1:8",
+              "8:1",
+              "2:3",
+              "3:2",
+              "3:4",
+              "4:3",
+              "4:5",
+              "5:4",
+              "9:16",
+              "16:9",
+              "21:9"
+            ],
+            "max_reference_images": 8,
+            "supports_image_to_image": true,
+            "supports_text_to_image": true
+          },
+          "model_alias": "nano-banana-3",
+          "supported_options": [
+            "background",
+            "output_format",
+            "thinking_level"
+          ]
+        },
+        {
+          "model_id": "gemini-nano-banana-3/layer-decomposition",
+          "provider_name": "gemini",
+          "pricing_source": "gemini-per-token-by-modality-stub",
+          "submission_mode": "async_image_job",
+          "requires_quote_confirmation": false,
+          "credential_availability": "missing_required_secret",
+          "credential_message": "Missing required credential: Gemini API key.",
+          "capability": {
+            "id": "gemini-nano-banana-3/layer-decomposition",
+            "name": "Nano Banana 3 Layer Decomposition",
+            "status": "stable",
+            "modality": "image",
+            "sub_capabilities": [
+              "image_to_image"
+            ],
+            "resolutions": [
+              "1K",
+              "2K",
+              "4K"
+            ],
+            "aspect_ratios": [
+              "1:1",
+              "1:4",
+              "4:1",
+              "1:8",
+              "8:1",
+              "2:3",
+              "3:2",
+              "3:4",
+              "4:3",
+              "4:5",
+              "5:4",
+              "9:16",
+              "16:9",
+              "21:9"
+            ],
+            "max_reference_images": 0,
+            "supports_image_to_image": true,
+            "supports_text_to_image": false
+          },
+          "model_alias": "nano-banana-3-layer-decomposition",
+          "supported_options": [
+            "num_layers",
+            "thinking_level"
+          ]
         },
         {
           "model_id": "fal-ai/nano-banana-2",
@@ -275,12 +374,12 @@
         "reference_count": 1,
         "provider": "fal",
         "requested_provider": "gemini",
-        "requested_model": "gemini-3.1-flash-image-preview",
+        "requested_model": "gemini-3.1-flash-image",
         "provider_endpoint": "fal-ai/nano-banana-2/edit",
         "fallback_reason": "gemini_key_missing",
         "image_route": {
           "requested_provider": "gemini",
-          "requested_model": "gemini-3.1-flash-image-preview",
+          "requested_model": "gemini-3.1-flash-image",
           "effective_provider": "fal",
           "effective_model": "fal-ai/nano-banana-2",
           "provider_endpoint": "fal-ai/nano-banana-2/edit",
@@ -297,7 +396,7 @@
     "data": {
       "models": [
         {
-          "model_id": "gemini-3.1-flash-image-preview",
+          "model_id": "gemini-3.1-flash-image",
           "provider_name": "gemini",
           "pricing_source": "gemini-per-token-by-modality-stub",
           "submission_mode": "sync",
@@ -305,9 +404,9 @@
           "credential_availability": "missing_required_secret",
           "credential_message": "Missing required credential: Gemini API key.",
           "capability": {
-            "id": "gemini-3.1-flash-image-preview",
+            "id": "gemini-3.1-flash-image",
             "name": "Nano Banana 2",
-            "status": "preview",
+            "status": "stable",
             "modality": "image",
             "sub_capabilities": [
               "text_to_image",
@@ -339,6 +438,7 @@
             "supports_image_to_image": true,
             "supports_text_to_image": true
           },
+          "model_alias": "nano-banana-2",
           "fallback_available": {
             "provider_name": "fal",
             "model_id": "fal-ai/nano-banana-2",
@@ -347,7 +447,7 @@
           }
         },
         {
-          "model_id": "gemini-3-pro-image-preview",
+          "model_id": "gemini-3-pro-image",
           "provider_name": "gemini",
           "pricing_source": "gemini-per-token-by-modality-stub",
           "submission_mode": "sync",
@@ -355,9 +455,9 @@
           "credential_availability": "missing_required_secret",
           "credential_message": "Missing required credential: Gemini API key.",
           "capability": {
-            "id": "gemini-3-pro-image-preview",
+            "id": "gemini-3-pro-image",
             "name": "Nano Banana Pro",
-            "status": "preview",
+            "status": "stable",
             "modality": "image",
             "sub_capabilities": [
               "text_to_image",
@@ -388,12 +488,110 @@
             "supports_image_to_image": true,
             "supports_text_to_image": true
           },
+          "model_alias": "nano-banana-pro",
           "fallback_available": {
             "provider_name": "fal",
             "model_id": "fal-ai/nano-banana-pro",
             "credential_availability": "missing_required_secret",
             "credential_message": "Missing required credential: fal.ai API key."
           }
+        },
+        {
+          "model_id": "gemini-nano-banana-3",
+          "provider_name": "gemini",
+          "pricing_source": "gemini-per-token-by-modality-stub",
+          "submission_mode": "async_image_job",
+          "requires_quote_confirmation": false,
+          "credential_availability": "missing_required_secret",
+          "credential_message": "Missing required credential: Gemini API key.",
+          "capability": {
+            "id": "gemini-nano-banana-3",
+            "name": "Nano Banana 3",
+            "status": "stable",
+            "modality": "image",
+            "sub_capabilities": [
+              "text_to_image",
+              "image_to_image"
+            ],
+            "resolutions": [
+              "1K",
+              "2K",
+              "4K",
+              "8K"
+            ],
+            "aspect_ratios": [
+              "1:1",
+              "1:4",
+              "4:1",
+              "1:8",
+              "8:1",
+              "2:3",
+              "3:2",
+              "3:4",
+              "4:3",
+              "4:5",
+              "5:4",
+              "9:16",
+              "16:9",
+              "21:9"
+            ],
+            "max_reference_images": 8,
+            "supports_image_to_image": true,
+            "supports_text_to_image": true
+          },
+          "model_alias": "nano-banana-3",
+          "supported_options": [
+            "background",
+            "output_format",
+            "thinking_level"
+          ]
+        },
+        {
+          "model_id": "gemini-nano-banana-3/layer-decomposition",
+          "provider_name": "gemini",
+          "pricing_source": "gemini-per-token-by-modality-stub",
+          "submission_mode": "async_image_job",
+          "requires_quote_confirmation": false,
+          "credential_availability": "missing_required_secret",
+          "credential_message": "Missing required credential: Gemini API key.",
+          "capability": {
+            "id": "gemini-nano-banana-3/layer-decomposition",
+            "name": "Nano Banana 3 Layer Decomposition",
+            "status": "stable",
+            "modality": "image",
+            "sub_capabilities": [
+              "image_to_image"
+            ],
+            "resolutions": [
+              "1K",
+              "2K",
+              "4K"
+            ],
+            "aspect_ratios": [
+              "1:1",
+              "1:4",
+              "4:1",
+              "1:8",
+              "8:1",
+              "2:3",
+              "3:2",
+              "3:4",
+              "4:3",
+              "4:5",
+              "5:4",
+              "9:16",
+              "16:9",
+              "21:9"
+            ],
+            "max_reference_images": 0,
+            "supports_image_to_image": true,
+            "supports_text_to_image": false
+          },
+          "model_alias": "nano-banana-3-layer-decomposition",
+          "supported_options": [
+            "num_layers",
+            "thinking_level"
+          ]
         },
         {
           "model_id": "fal-ai/nano-banana-2",
@@ -551,7 +749,7 @@
       "model": "fal-ai/nano-banana-2",
       "image_route": {
         "requested_provider": "gemini",
-        "requested_model": "gemini-3.1-flash-image-preview",
+        "requested_model": "gemini-3.1-flash-image",
         "effective_provider": "fal",
         "effective_model": "fal-ai/nano-banana-2",
         "provider_endpoint": "fal-ai/nano-banana-2/edit",
@@ -571,7 +769,7 @@
     "data": {
       "models": [
         {
-          "model_id": "gemini-3.1-flash-image-preview",
+          "model_id": "gemini-3.1-flash-image",
           "provider_name": "gemini",
           "pricing_source": "gemini-per-token-by-modality-stub",
           "submission_mode": "sync",
@@ -579,9 +777,9 @@
           "credential_availability": "available_but_unverified",
           "credential_message": null,
           "capability": {
-            "id": "gemini-3.1-flash-image-preview",
+            "id": "gemini-3.1-flash-image",
             "name": "Nano Banana 2",
-            "status": "preview",
+            "status": "stable",
             "modality": "image",
             "sub_capabilities": [
               "text_to_image",
@@ -613,6 +811,7 @@
             "supports_image_to_image": true,
             "supports_text_to_image": true
           },
+          "model_alias": "nano-banana-2",
           "fallback_available": {
             "provider_name": "fal",
             "model_id": "fal-ai/nano-banana-2",
@@ -621,7 +820,7 @@
           }
         },
         {
-          "model_id": "gemini-3-pro-image-preview",
+          "model_id": "gemini-3-pro-image",
           "provider_name": "gemini",
           "pricing_source": "gemini-per-token-by-modality-stub",
           "submission_mode": "sync",
@@ -629,9 +828,9 @@
           "credential_availability": "available_but_unverified",
           "credential_message": null,
           "capability": {
-            "id": "gemini-3-pro-image-preview",
+            "id": "gemini-3-pro-image",
             "name": "Nano Banana Pro",
-            "status": "preview",
+            "status": "stable",
             "modality": "image",
             "sub_capabilities": [
               "text_to_image",
@@ -662,12 +861,110 @@
             "supports_image_to_image": true,
             "supports_text_to_image": true
           },
+          "model_alias": "nano-banana-pro",
           "fallback_available": {
             "provider_name": "fal",
             "model_id": "fal-ai/nano-banana-pro",
             "credential_availability": "available_but_unverified",
             "credential_message": null
           }
+        },
+        {
+          "model_id": "gemini-nano-banana-3",
+          "provider_name": "gemini",
+          "pricing_source": "gemini-per-token-by-modality-stub",
+          "submission_mode": "async_image_job",
+          "requires_quote_confirmation": false,
+          "credential_availability": "available_but_unverified",
+          "credential_message": null,
+          "capability": {
+            "id": "gemini-nano-banana-3",
+            "name": "Nano Banana 3",
+            "status": "stable",
+            "modality": "image",
+            "sub_capabilities": [
+              "text_to_image",
+              "image_to_image"
+            ],
+            "resolutions": [
+              "1K",
+              "2K",
+              "4K",
+              "8K"
+            ],
+            "aspect_ratios": [
+              "1:1",
+              "1:4",
+              "4:1",
+              "1:8",
+              "8:1",
+              "2:3",
+              "3:2",
+              "3:4",
+              "4:3",
+              "4:5",
+              "5:4",
+              "9:16",
+              "16:9",
+              "21:9"
+            ],
+            "max_reference_images": 8,
+            "supports_image_to_image": true,
+            "supports_text_to_image": true
+          },
+          "model_alias": "nano-banana-3",
+          "supported_options": [
+            "background",
+            "output_format",
+            "thinking_level"
+          ]
+        },
+        {
+          "model_id": "gemini-nano-banana-3/layer-decomposition",
+          "provider_name": "gemini",
+          "pricing_source": "gemini-per-token-by-modality-stub",
+          "submission_mode": "async_image_job",
+          "requires_quote_confirmation": false,
+          "credential_availability": "available_but_unverified",
+          "credential_message": null,
+          "capability": {
+            "id": "gemini-nano-banana-3/layer-decomposition",
+            "name": "Nano Banana 3 Layer Decomposition",
+            "status": "stable",
+            "modality": "image",
+            "sub_capabilities": [
+              "image_to_image"
+            ],
+            "resolutions": [
+              "1K",
+              "2K",
+              "4K"
+            ],
+            "aspect_ratios": [
+              "1:1",
+              "1:4",
+              "4:1",
+              "1:8",
+              "8:1",
+              "2:3",
+              "3:2",
+              "3:4",
+              "4:3",
+              "4:5",
+              "5:4",
+              "9:16",
+              "16:9",
+              "21:9"
+            ],
+            "max_reference_images": 0,
+            "supports_image_to_image": true,
+            "supports_text_to_image": false
+          },
+          "model_alias": "nano-banana-3-layer-decomposition",
+          "supported_options": [
+            "num_layers",
+            "thinking_level"
+          ]
         },
         {
           "model_id": "fal-ai/nano-banana-2",
@@ -834,7 +1131,7 @@
       ],
       "metadata": {
         "prompt": "private test prompt",
-        "model": "gemini-3.1-flash-image-preview",
+        "model": "gemini-3.1-flash-image",
         "resolution": "1K",
         "aspect_ratio": "auto",
         "mime_type": "image/png",
@@ -855,7 +1152,7 @@
       "model": "fal-ai/nano-banana-2",
       "image_route": {
         "requested_provider": "gemini",
-        "requested_model": "gemini-3.1-flash-image-preview",
+        "requested_model": "gemini-3.1-flash-image",
         "effective_provider": "fal",
         "effective_model": "fal-ai/nano-banana-2",
         "provider_endpoint": "fal-ai/nano-banana-2/edit",
@@ -881,7 +1178,7 @@
       "model": "fal-ai/nano-banana-2",
       "image_route": {
         "requested_provider": "gemini",
-        "requested_model": "gemini-3.1-flash-image-preview",
+        "requested_model": "gemini-3.1-flash-image",
         "effective_provider": "fal",
         "effective_model": "fal-ai/nano-banana-2",
         "provider_endpoint": "fal-ai/nano-banana-2/edit",
@@ -1026,7 +1323,7 @@
       "model": "fal-ai/nano-banana-pro",
       "image_route": {
         "requested_provider": "gemini",
-        "requested_model": "gemini-3-pro-image-preview",
+        "requested_model": "gemini-3-pro-image",
         "effective_provider": "fal",
         "effective_model": "fal-ai/nano-banana-pro",
         "provider_endpoint": "fal-ai/nano-banana-pro/edit",
@@ -1048,7 +1345,7 @@
       "model": "fal-ai/nano-banana-2",
       "image_route": {
         "requested_provider": "gemini",
-        "requested_model": "gemini-3.1-flash-image-preview",
+        "requested_model": "gemini-3.1-flash-image",
         "effective_provider": "fal",
         "effective_model": "fal-ai/nano-banana-2",
         "provider_endpoint": "fal-ai/nano-banana-2/edit",
@@ -1075,7 +1372,7 @@
         "model": "fal-ai/nano-banana-2",
         "image_route": {
           "requested_provider": "gemini",
-          "requested_model": "gemini-3.1-flash-image-preview",
+          "requested_model": "gemini-3.1-flash-image",
           "effective_provider": "fal",
           "effective_model": "fal-ai/nano-banana-2",
           "provider_endpoint": "fal-ai/nano-banana-2/edit",
@@ -1089,7 +1386,7 @@
       "model": "fal-ai/nano-banana-2",
       "image_route": {
         "requested_provider": "gemini",
-        "requested_model": "gemini-3.1-flash-image-preview",
+        "requested_model": "gemini-3.1-flash-image",
         "effective_provider": "fal",
         "effective_model": "fal-ai/nano-banana-2",
         "provider_endpoint": "fal-ai/nano-banana-2/edit",
@@ -1111,7 +1408,7 @@
       "model": "fal-ai/nano-banana-2",
       "image_route": {
         "requested_provider": "gemini",
-        "requested_model": "gemini-3.1-flash-image-preview",
+        "requested_model": "gemini-3.1-flash-image",
         "effective_provider": "fal",
         "effective_model": "fal-ai/nano-banana-2",
         "provider_endpoint": "fal-ai/nano-banana-2/edit",
@@ -1138,7 +1435,7 @@
       "model": "fal-ai/nano-banana-2",
       "image_route": {
         "requested_provider": "gemini",
-        "requested_model": "gemini-3.1-flash-image-preview",
+        "requested_model": "gemini-3.1-flash-image",
         "effective_provider": "fal",
         "effective_model": "fal-ai/nano-banana-2",
         "provider_endpoint": "fal-ai/nano-banana-2/edit",

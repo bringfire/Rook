@@ -111,14 +111,16 @@ function syncConfiguredImageForms() {
     for (const surface of ['generate','studio']) {
         const studio = surface === 'studio', prefix = studio ? 'studio-' : '';
         const model = selectedImageModel(studio ? el.studioModelSelect : el.modelSelect);
-        const descriptors = configuredOperations(model), signature = JSON.stringify(descriptors);
+        const operations = configuredOperations(model);
+        const edit = !studio && operations.find(d => d.operation_id === 'image_to_image');
+        const descriptors = edit ? [edit] : operations, signature = JSON.stringify(descriptors);
         const old = configuredImageForms[surface], container = document.getElementById(`${surface}-configured-controls`);
         if (!container) continue;
         if (old?.hasActiveJob?.()) continue;
         if (old?.signature !== signature) {
             old?.dispose(); delete configuredImageForms[surface];
             if (descriptors.length) {
-                const form = createConfiguredModelForm(container, model, () => {});
+                const form = createConfiguredModelForm(container, {...model, operations:descriptors}, () => {}, !!edit);
                 form.signature = signature; configuredImageForms[surface] = form;
             }
         }
@@ -201,7 +203,7 @@ const CONFIGURED_MAX_INPUT_BYTES = 30 * 1024 * 1024;
 const CONFIGURED_VIDEO_MAX_INPUT_BYTES = 8_000_000;
 const CONFIGURED_MAX_AGGREGATE_BYTES = 64 * 1024 * 1024;
 
-function createConfiguredModelForm(container, model, onChange) {
+function createConfiguredModelForm(container, model, onChange, useViewport = false) {
     let revision = 0, disposed = false, quote = null, controls, common, options, descriptor, mediaSlots = [], mediaRevision = 0;
     const listeners = [], mediaListeners = [], sizeBytesByChoice = new Map();
     const state = {get descriptor(){return descriptor;},get common(){return common;},get options(){return options;},readMedia};
@@ -224,7 +226,12 @@ function createConfiguredModelForm(container, model, onChange) {
     function listen(node,event,fn,list = listeners){node.addEventListener(event,fn);list.push(()=>node.removeEventListener(event,fn));}
     function identity(){return `${descriptor.model_id}/${descriptor.operation_id}/${descriptor.definition_hash}/${descriptor.revision}`;}
     function invalidate(){revision++;quote=null;price.textContent='Obtain a fresh estimate before generation.';}
-    function readMedia(){return mediaSlots.filter(s=>s.input.value).map(s=>({semantic_role:s.role,...JSON.parse(s.input.value)}));}
+    function readMedia(){
+        const inputs=mediaSlots.filter(s=>s.input.value).map(s=>({semantic_role:s.role,...JSON.parse(s.input.value)}));
+        if(useViewport && capturedViewport?.artifact_id)
+            inputs.unshift({semantic_role:'primary_image',artifact_id:capturedViewport.artifact_id,artifact_role:'image'});
+        return inputs;
+    }
     function validateMediaBudget(){
         let total=0, hasAnySize=false;
         for(const s of mediaSlots){
@@ -294,6 +301,10 @@ function createConfiguredModelForm(container, model, onChange) {
             ...(descriptor.options||[]).map(f=>({...f,scope:f.scope||'options'}))]},changed);
         common=controls.scope('request');options=controls.scope('options');
         for(const role of descriptor.media||[]) {
+            if(useViewport && role.role==='primary_image') {
+                media.appendChild(named('Base image is the Rhino viewport preview.'));
+                continue;
+            }
             const roleName=CONFIGURED_MEDIA_NAMES[role.role] || window.RookModelControls.displayName(role.role);
             const count=role.max_count>1 ? `up to ${role.max_count}${role.ordered ? ', in order' : ''}` : role.min_count>0 ? 'required' : 'optional';
             const group=document.createElement('fieldset'),legend=document.createElement('legend');legend.textContent=`${roleName} (${count})`;group.appendChild(legend);
@@ -313,9 +324,21 @@ function createConfiguredModelForm(container, model, onChange) {
         if(disposed)throw new Error('Form is no longer active.');
         if(descriptor.selectable===false || descriptor.status==='disabled' || descriptor.pricing_available===false)throw new Error('Operation or pricing unavailable.');
         if(!validateMediaBudget())throw new Error(errors.textContent);
-        invalidate();const args=buildConfiguredModelRequest(state),key=JSON.stringify(args),id=identity(),token=revision;
+        invalidate();const id=identity(),token=revision;
         price.textContent='Checking estimate…';
         try{
+            if(useViewport){
+                const capture=capturedViewport;
+                if(isCapturingViewport)throw new Error('Wait for the viewport capture to finish.');
+                if(!capture?.preview_id)throw new Error('Capture a viewport first.');
+                if(!capture.artifact_id){
+                    const saved=await bridgeCall('save_viewport_preview',{preview_id:capture.preview_id});
+                    if(disposed || token!==revision || capture!==capturedViewport)return null;
+                    if(!saved?.artifact_id)throw new Error('Capture the viewport again.');
+                    capture.artifact_id=saved.artifact_id;
+                }
+            }
+            const args=buildConfiguredModelRequest(state),key=JSON.stringify(args);
             const data=await bridgeCall(op,args);
             if(disposed || token!==revision || id!==identity() || key!==JSON.stringify(buildConfiguredModelRequest(state)))return null;
             if(typeof data.quote_fingerprint!=='string' || typeof data.max_estimated_cost_usd!=='number')throw new Error('Estimate did not include configured confirmation.');
@@ -342,6 +365,7 @@ function createConfiguredModelForm(container, model, onChange) {
     });
     render();
     return {request:()=>buildConfiguredModelRequest(state),estimate,confirmedRequest,setValidation,refreshMedia,invalidate,
+        viewportChanged(){if(useViewport)changed();},
         setJob(id,onDetach = null){jobId=id;detachHandler=onDetach;operation.disabled=!!id;cancelButton.hidden=!id;detachButton.hidden=!id || !onDetach;},
         hasActiveJob(){return !!jobId;},
         get descriptor(){return descriptor;},
@@ -373,10 +397,14 @@ const configuredImageForms = {};
 let modelCatalog = [];                 // [{ short_name, supported_resolutions, ... }]
 const sessionValidationBySecret = new Map();
 const providerSecretKeyByProvider = new Map();
+let mediaProviderPreference = "auto";
+function providerRank(name) {
+    if (name === mediaProviderPreference) return 0;
+    return ({gemini: 1, fal: 2, vertex_ai: 3})[name] || 4;
+}
 
-// Viewport capture output (artifact envelope, keyed by view so we can
-// re-feed its file_path into `generate` as `input_image_path`).
-let capturedViewport = null;          // { artifact_id, file_path, ... } | null
+// The preview stays temporary until a configured image estimate needs an artifact.
+let capturedViewport = null;          // { preview_id, file_path, artifact_id?, ... } | null
 let isCapturingViewport = false;
 let viewportOptionsByValue = new Map(); // select value -> { width, height }
 
@@ -470,7 +498,7 @@ async function loadViewports() {
 }
 
 async function captureViewport() {
-    if (isPromptOnlyAsyncImageModel(selectedImageModel(el.modelSelect))) {
+    if (isTextOnlyImageModel(selectedImageModel(el.modelSelect))) {
         return;
     }
     if (isCapturingViewport) {
@@ -479,6 +507,8 @@ async function captureViewport() {
 
     const selectedKey = el.viewportSelect.value || "";
     isCapturingViewport = true;
+    capturedViewport = null;
+    configuredImageForms.generate?.viewportChanged();
     showStatus("Capturing viewport...", "info");
     el.captureBtn.disabled = true;
     // Hide stale dims caption — the `load` handler re-shows it with
@@ -494,8 +524,8 @@ async function captureViewport() {
         }
         const capture = await bridgeCall("preview_viewport", args);
 
-        capturedViewport = capture;
         if (capture.preview_url) {
+            capturedViewport = capture;
             el.previewImage.src = `${capture.preview_url}?ts=${Date.now()}`;
             el.previewImage.style.display = "";
             el.previewPlaceholder.classList.add("hidden");
@@ -509,6 +539,10 @@ async function captureViewport() {
         showStatus(e.message, "error");
     } finally {
         isCapturingViewport = false;
+        if (!capturedViewport) {
+            el.previewImage.style.display = "none";
+            el.previewPlaceholder.classList.remove("hidden");
+        }
         updateGenerateInputMode();
     }
 }
@@ -661,16 +695,15 @@ function promptEnhancementLabel(artifact) {
 
 async function generateImage() {
     if (el.generateBtn.disabled) return;
-    if (configuredImageForms.generate) return generateConfiguredImage(configuredImageForms.generate, false);
-    const prompt = el.prompt.value.trim();
-    if (!prompt) { showStatus("Please enter a prompt.", "error"); return; }
-
-    const model = selectedImageModel(el.modelSelect);
     const modelError = validateGenerateModelForSubmit(el.modelSelect);
     if (modelError) {
         showStatus(modelError, "error");
         return;
     }
+    if (configuredImageForms.generate) return generateConfiguredImage(configuredImageForms.generate, false);
+    const prompt = el.prompt.value.trim();
+    const model = selectedImageModel(el.modelSelect);
+    if (!prompt && !isGeminiLayers(model)) { showStatus("Please enter a prompt.", "error"); return; }
 
     if (isAsyncImageJobModel(model)) {
         const sourcePath = capturedViewport && capturedViewport.file_path;
@@ -814,13 +847,13 @@ async function generateImageJob(prompt, model, sourcePath) {
             prompt,
             resolution: el.resolutionSelect.value,
         };
-        if (shouldSubmitPromptOnlyAsyncImageJob(model, sourcePath)) {
-            const aspectRatio = selectedAspectRatio(el.aspectSelect);
-            if (aspectRatio) args.aspect_ratio = aspectRatio;
-        }
         if (el.modelSelect.value) args.model = el.modelSelect.value;
-        if (sourcePath && isSourceImageAsyncImageModel(model)) args.input_image_path = sourcePath;
-        if (sourcePath && isSourceImageAsyncImageModel(model)) args.aspect_ratio = "match_input_image";
+        args.input_image_path = sourcePath;
+        if (isDirectBanana(model)) {
+            args.options = geminiOptions("generate");
+            const aspect = selectedAspectRatio(el.aspectSelect);
+            if (aspect) args.aspect_ratio = aspect;
+        } else args.aspect_ratio = "match_input_image";
         if (generateReferences.length > 0) {
             applyImageReferenceArgs(args, generateReferences);
         }
@@ -1173,20 +1206,8 @@ function isAsyncImageJobModel(model) {
     return !!model && model.submission_mode === "async_image_job";
 }
 
-function isPromptOnlyAsyncImageModel(model) {
-    return isAsyncImageJobModel(model)
-        && model.supports_text_to_image !== false
-        && model.supports_image_to_image === false;
-}
-
-function canRunPromptOnlyAsyncImageJob(model) {
-    return isAsyncImageJobModel(model)
-        && model.supports_text_to_image !== false;
-}
-
-function shouldSubmitPromptOnlyAsyncImageJob(model, sourcePath) {
-    return canRunPromptOnlyAsyncImageJob(model)
-        && (!sourcePath || model.supports_image_to_image === false);
+function isTextOnlyImageModel(model) {
+    return model?.supports_image_to_image === false && model.supports_text_to_image === true;
 }
 
 function isSourceImageAsyncImageModel(model) {
@@ -1227,6 +1248,8 @@ function primaryCredentialAvailability(model) {
 function hasImageFallback(model) {
     const fallback = model && model.fallback_available;
     const targets = {
+        "gemini-3.1-flash-image": "fal-ai/nano-banana-2",
+        "gemini-3-pro-image": "fal-ai/nano-banana-pro",
         "gemini-3.1-flash-image-preview": "fal-ai/nano-banana-2",
         "gemini-3-pro-image-preview": "fal-ai/nano-banana-pro",
         "nano-banana-2": "fal-ai/nano-banana-2",
@@ -1274,8 +1297,13 @@ function videoExecutionNotice(data) {
     if (typeof data.effective_estimated_cost_usd === "number") parts.push(`Estimated $${data.effective_estimated_cost_usd.toFixed(2)}`);
     if (data.video_route) {
         const reason = data.video_route.fallback_reason || data.video_route.reason;
-        const labels = { gemini_key_missing: "Google key missing", gemini_key_rejected: "Google key rejected", google_not_accepted: "Google request not accepted; connection unavailable" };
-        parts.push(`Fallback: ${labels[reason] || "Google route unavailable"}`);
+        const labels = {
+            gemini_key_missing: "Google key missing", gemini_key_rejected: "Google key rejected",
+            google_not_accepted: "Google request not accepted; connection unavailable",
+            fal_unavailable: "fal.ai unavailable for this request",
+            fal_key_missing: "fal.ai key missing", fal_key_rejected: "fal.ai key rejected"
+        };
+        parts.push(`Fallback: ${labels[reason] || "Requested route unavailable"}`);
     }
     if (data.credential_failure && data.credential_failure.kind === "missing") parts.push(`${providerDisplayName(data.credential_failure.provider)} key missing; configure it in Settings.`);
     if (data.execution_stopped && ["pending", "failed"].includes(data.stop_persistence)) parts.push(`Execution stopped · stop persistence ${data.stop_persistence}`);
@@ -1287,7 +1315,8 @@ function videoExecutionNotice(data) {
 
 function copyImageExecutionFields(target, source) {
     if (!source) return target;
-    for (const key of ["provider", "model", "image_route", "credential_failure", "fal_dispatch_state", "cancellation", "configured_fal_execution", "field_errors"]) {
+    for (const key of ["provider", "model", "image_route", "credential_failure", "fal_dispatch_state", "cancellation", "configured_fal_execution", "field_errors",
+        "fallback_model", "fallback_provider", "requires_quote_confirmation"]) {
         if (Object.prototype.hasOwnProperty.call(source, key)) target[key] = source[key];
     }
     return target;
@@ -1297,7 +1326,7 @@ function hasStructuredImageContext(error) {
     return !!error && ((error.provider === "fal"
         && ["fal-ai/nano-banana-2", "fal-ai/nano-banana-pro"].includes(error.model))
         || (error.provider === "gemini"
-        && ["gemini-3.1-flash-image-preview", "gemini-3-pro-image-preview"].includes(error.model)));
+        && ["gemini-3.1-flash-image", "gemini-3-pro-image", "gemini-3.1-flash-image-preview", "gemini-3-pro-image-preview"].includes(error.model)));
 }
 
 function applyImageCredentialWarning(error, model) {
@@ -1312,6 +1341,8 @@ function applyImageCredentialWarning(error, model) {
 }
 
 function imageErrorMessage(error) {
+    if (error?.requires_quote_confirmation && error.fallback_model)
+        return "Google didn't accept the job. Select " + error.fallback_model + " on fal.ai to review its quote.";
     const evidence = error && error.credential_failure;
     if (hasStructuredImageContext(error) && evidence && evidence.provider === error.provider && evidence.kind === "missing") {
         return providerDisplayName(evidence.provider) + " API key is not configured. Configure it in Settings.";
@@ -1330,6 +1361,8 @@ function imageErrorMessage(error) {
 function imageResultNotice(result) {
     const route = result && (result.image_route || (result.metadata && result.metadata.image_route));
     const target = route && ({
+        "gemini-3.1-flash-image": "fal-ai/nano-banana-2",
+        "gemini-3-pro-image": "fal-ai/nano-banana-pro",
         "gemini-3.1-flash-image-preview": "fal-ai/nano-banana-2",
         "gemini-3-pro-image-preview": "fal-ai/nano-banana-pro"
     })[route.requested_model];
@@ -1357,13 +1390,17 @@ function isCredentialFailureMessage(message) {
 
 function validateGenerateModelForSubmit(selectEl) {
     const model = selectedImageModel(selectEl);
-    if (!model) return null;
+    // Allow the embedded defaults only when no model catalog is available.
+    if (!model) return modelCatalog.length ? "Select a model that accepts a viewport image." : null;
+    if (model.supports_image_to_image === false) return "This model cannot use a viewport image.";
+    if (isCapturingViewport)
+        return "Wait for the viewport capture to finish.";
     const availability = effectiveCredentialAvailability(model);
     if (availability === "missing_required_secret") {
         return imageModelCredentialGuidance(model);
     }
-    if (!(capturedViewport && capturedViewport.file_path)
-        && !canRunPromptOnlyAsyncImageJob(model)) {
+    // Configured forms validate the captured preview before estimating.
+    if (!configuredImageForms.generate && !(capturedViewport && capturedViewport.file_path)) {
         return "Capture a viewport first.";
     }
     return null;
@@ -1371,12 +1408,12 @@ function validateGenerateModelForSubmit(selectEl) {
 
 function validateStudioModelForSubmit(selectEl) {
     const model = selectedImageModel(selectEl);
-    if (!model) return null;
+    if (!model) return modelCatalog.length ? "Select an image model." : null;
     const availability = effectiveCredentialAvailability(model);
     if (availability === "missing_required_secret") {
         return imageModelCredentialGuidance(model);
     }
-    if (model.supports_image_to_image === false) {
+    if (model.supports_image_to_image === false && !isTextOnlyImageModel(model)) {
         return "Selected model is incompatible with Studio source-image editing.";
     }
     return null;
@@ -1398,7 +1435,7 @@ function shouldDisableGenerateModel(model) {
 
 function shouldDisableStudioModel(model) {
     return shouldDisableGenerateModel(model)
-        || model.supports_image_to_image === false;
+        || (model.supports_image_to_image === false && !isTextOnlyImageModel(model));
 }
 
 function buildImageModelOption(model, disabled) {
@@ -1414,30 +1451,73 @@ function buildImageModelOption(model, disabled) {
     return `<option value="${escapeAttr(imageModelOptionValue(model))}"${disabled ? " disabled" : ""}>${escapeHtml(model.label || model.model_id)}${escapeHtml(provider + fallback + warning + blocker)}</option>`;
 }
 
-function applyStudioModelCompatibility() {
-    if (!el.studioModelSelect) return;
-    for (const option of el.studioModelSelect.options) {
-        const model = modelCatalog.find(m => imageModelOptionValue(m) === option.value);
-        if (model && model.supports_image_to_image === false) {
-            option.disabled = true;
-            if (!option.textContent.includes("incompatible with Studio")) {
-                option.textContent += " - incompatible with Studio";
-            }
-        }
+function isGeminiLayers(model) {
+    return model?.model_id === "gemini-nano-banana-3/layer-decomposition";
+}
+
+function isDirectBanana(model) {
+    return model?.model_id === "gemini-nano-banana-3" || isGeminiLayers(model);
+}
+
+function syncGeminiOptions(view, model) {
+    const panel = document.getElementById(view + "-gemini-controls");
+    if (!panel) return;
+    panel.classList.toggle("hidden", !isDirectBanana(model));
+    if (!isDirectBanana(model) || panel.dataset.model === model.model_id) return;
+    panel.dataset.model = model.model_id;
+    panel.replaceChildren();
+    function choice(key, label, values) {
+        const group = document.createElement("div");
+        group.className = "option-group";
+        const title = document.createElement("label");
+        title.className = "select-label";
+        title.textContent = label;
+        const select = document.createElement("select");
+        select.id = view + "-" + key;
+        title.htmlFor = select.id;
+        select.dataset.option = key;
+        for (const value of values) select.add(new Option(value, value));
+        const wrapper = document.createElement("div");
+        wrapper.className = "select-wrapper";
+        wrapper.append(select);
+        group.append(title, wrapper);
+        panel.append(group);
+        return select;
     }
+    if (isGeminiLayers(model)) {
+        choice("num_layers", "PNG layers", ["3", "4", "5", "6"]).value = "4";
+    } else {
+        const bg = choice("background", "Background", ["auto", "transparent", "opaque"]);
+        const fmt = choice("output_format", "Format", ["png", "jpeg"]);
+        bg.onchange = () => {
+            fmt.disabled = bg.value === "transparent";
+            if (fmt.disabled) fmt.value = "png";
+        };
+    }
+    choice("thinking_level", "Thinking", ["minimal", "medium", "high"]).value = "medium";
+}
+
+function geminiOptions(view) {
+    const options = {};
+    for (const select of document.querySelectorAll("#" + view + "-gemini-controls select")) {
+        const key = select.dataset.option;
+        options[key] = key === "num_layers" ? Number(select.value) : select.value;
+    }
+    return options;
 }
 
 function updateGenerateInputMode() {
     const model = selectedImageModel(el.modelSelect);
-    const promptOnlyAsync = isPromptOnlyAsyncImageModel(model);
+    syncGeminiOptions("generate", model);
+    const textOnly = isTextOnlyImageModel(model);
     const maxReferences = model ? Number(model.max_reference_images || 0) : 0;
-    const disableReferenceControls = promptOnlyAsync || maxReferences === 0;
+    const disableReferenceControls = textOnly || maxReferences === 0;
     const generateView = document.getElementById("generate-view");
     if (generateView) {
-        generateView.classList.toggle("generate-input-disabled", promptOnlyAsync);
+        generateView.classList.toggle("generate-input-disabled", textOnly);
     }
 
-    const disableCaptureControls = promptOnlyAsync || isCapturingViewport;
+    const disableCaptureControls = textOnly || isCapturingViewport;
     if (el.captureBtn) el.captureBtn.disabled = disableCaptureControls;
     if (el.viewportSelect) el.viewportSelect.disabled = disableCaptureControls;
     if (el.addReferenceBtn) el.addReferenceBtn.disabled = disableReferenceControls;
@@ -1451,6 +1531,8 @@ function updateGenerateInputMode() {
 
 function updateStudioInputMode() {
     const model = selectedImageModel(el.studioModelSelect);
+    syncGeminiOptions("studio", model);
+    document.getElementById("studio-text-only-hint")?.classList.toggle("hidden", !isTextOnlyImageModel(model));
     const maxReferences = model ? Number(model.max_reference_images || 0) : 0;
     const disableReferenceControls = maxReferences === 0;
     if (el.studioAddReferenceBtn) el.studioAddReferenceBtn.disabled = disableReferenceControls;
@@ -1465,11 +1547,16 @@ function updateStudioInputMode() {
 function populateImageModelDropdowns(models) {
     const generateModelValue = el.modelSelect && el.modelSelect.value;
     const studioModelValue = el.studioModelSelect && el.studioModelSelect.value;
-    const generateOptions = models.map(m => buildImageModelOption(m, shouldDisableGenerateModel(m))).join("");
+    // Put configured accounts first. Keep the user's current explicit selection.
+    const rank = m => (primaryCredentialAvailability(m) === "missing_required_secret" ? 20 : 0)
+        + providerRank(m.provider_name) + (/nano-banana-3$/.test(m.model_id) ? 0 : 5);
+    models = [...models].sort((a, b) => rank(a) - rank(b));
+    const generateOptions = models.filter(m => m.supports_image_to_image !== false)
+        .map(m => buildImageModelOption(m, shouldDisableGenerateModel(m))).join("")
+        || '<option value="" disabled selected>No models accept a viewport image</option>';
     const studioOptions = models.map(m => buildImageModelOption(m, shouldDisableStudioModel(m))).join("");
     if (el.modelSelect) el.modelSelect.innerHTML = generateOptions;
     if (el.studioModelSelect) el.studioModelSelect.innerHTML = studioOptions;
-    applyStudioModelCompatibility();
     restoreSelectValueIfSelectable(el.modelSelect, generateModelValue);
     restoreSelectValueIfSelectable(el.studioModelSelect, studioModelValue);
     syncResolutionOptions();
@@ -1771,7 +1858,7 @@ async function awaitStudioRemoveBackground(jobId) {
 
 async function studioEnhancePrompt() {
     const prompt = el.studioPrompt.value.trim();
-    if (!prompt) { showStudioStatus("Please enter a prompt.", "error"); return; }
+    if (!prompt && !isGeminiLayers(selectedImageModel(el.studioModelSelect))) { showStudioStatus("Please enter a prompt.", "error"); return; }
     setEnhancing(el.studioEnhanceBtn, el.studioEnhanceText, el.studioEnhanceSpinner, true);
     el.studioEnhanceHint.textContent = "Enhancing...";
     try {
@@ -1800,17 +1887,18 @@ async function studioGenerate() {
     if (configuredImageForms.studio) return generateConfiguredImage(configuredImageForms.studio, true);
     if (window.rookUnknownGoogleImageSubmission && !window.confirm("An earlier Google submission outcome is unknown; a new request may create another billed generation. Submit a deliberately new image?")) return;
     const prompt = el.studioPrompt.value.trim();
-    if (!prompt) { showStudioStatus("Please enter a prompt.", "error"); return; }
-    if (!hasStudioSourceImage()) {
-        showStudioStatus("Load a source image first.", "error");
-        return;
-    }
+    if (!prompt && !isGeminiLayers(selectedImageModel(el.studioModelSelect))) { showStudioStatus("Please enter a prompt.", "error"); return; }
     const modelError = validateStudioModelForSubmit(el.studioModelSelect);
     if (modelError) {
         showStudioStatus(modelError, "error");
         return;
     }
     const model = selectedImageModel(el.studioModelSelect);
+    const textOnly = isTextOnlyImageModel(model);
+    if (!textOnly && !hasStudioSourceImage()) {
+        showStudioStatus("Load a source image first.", "error");
+        return;
+    }
     setGenerating(el.studioGenerateBtn, el.studioGenerateText, el.studioGenerateSpinner, true);
     showStudioStatus("Generating image...", "info");
 
@@ -1819,15 +1907,17 @@ async function studioGenerate() {
             prompt,
             resolution: el.studioResolutionSelect.value,
         };
-        applyStudioSourceArgs(args);
+        if (!textOnly) applyStudioSourceArgs(args);
+        if (isDirectBanana(model)) args.options = geminiOptions("studio");
         const aspectRatio = selectedAspectRatio(el.studioAspectSelect);
         if (aspectRatio) args.aspect_ratio = aspectRatio;
         if (el.studioModelSelect.value) args.model = el.studioModelSelect.value;
-        if (modelMaxReferenceImages(model) > 0 && studioReferences.length > 0) {
+        if (!textOnly && modelMaxReferenceImages(model) > 0 && studioReferences.length > 0) {
             applyStudioReferenceArgs(args);
         }
 
-        if (isAsyncImageJobModel(model)) {
+        // Only the job endpoint accepts prompt-only requests, including sync providers.
+        if (textOnly || isAsyncImageJobModel(model)) {
             await studioGenerateImageJob(args, model);
             return;
         }
@@ -1863,7 +1953,7 @@ function showStudioImageJobStatus(status) {
 }
 
 async function studioGenerateImageJob(args, model) {
-    if (model && isSourceImageAsyncImageModel(model)) args.aspect_ratio = "match_input_image";
+    if (isSourceImageAsyncImageModel(model) && !isDirectBanana(model)) args.aspect_ratio = "match_input_image";
     const result = await awaitImageJobResult(args, showStudioImageJobStatus);
     if (result && result.result_artifact_id) {
         renderStudioGeneratedArtifact(result.result_artifact_id, result.files, "generate", imageResultNotice(result));
@@ -2346,6 +2436,9 @@ async function deleteCurrentArtifact(id) {
 async function loadSettingsOverview() {
     try {
         const data = await bridgeCall("get_settings_overview");
+        mediaProviderPreference = data.media_provider || "auto";
+        const preferred = document.getElementById("media-provider");
+        if (preferred) preferred.value = mediaProviderPreference;
         const formatCount = value =>
             (typeof value === "number") ? String(value) : "—";
         // Show the friendly label in the Settings overview, falling
@@ -2392,7 +2485,7 @@ async function loadSettingsOverview() {
                 modelCatalog = data.available_models.map(normalizeLegacyAvailableModel);
                 populateImageModelDropdowns(modelCatalog);
                 if (data.default_model) {
-                    if (el.modelSelect) el.modelSelect.value = data.default_model;
+                    restoreSelectValueIfSelectable(el.modelSelect, data.default_model);
                     if (el.studioModelSelect) el.studioModelSelect.value = data.default_model;
                     syncResolutionOptions();
                 }
@@ -2483,14 +2576,15 @@ function clearSecretOverlay(providerName, secretKey) {
 }
 
 function providerDisplayName(name) {
-    if (name === "gemini") return "Google AI";
+    if (name === "gemini" || name === "veo") return "Google AI Studio";
+    if (name === "vertex_ai") return "Vertex AI";
     if (name === "fal") return "fal.ai";
     return name || "Provider";
 }
 
 function providerHelpText(name) {
     if (name === "gemini") {
-        return "Get your key from Google AI Studio. Stored encrypted under your Windows profile. Nano Banana images and prompt enhancement can use your fal.ai account automatically when the Gemini key is missing or rejected. Configure a fal.ai key to enable fallback.";
+        return "Get your key from Google AI Studio. Stored encrypted under your Windows profile. Nano Banana 2, Pro and Omni can use fal.ai automatically if a Google key is missing or rejected. Nano Banana 3 requires a confirmed fal quote.";
     }
     if (name === "fal") {
         return "Get your key from fal.ai. Settings tests avoid generation work by default.";
@@ -2869,6 +2963,19 @@ function init() {
     // Aspect dropdown drives the RESULT panel's output shape at generate
     // time; it no longer reshapes the source preview. No change listener
     // needed on this view — the value is read in `generateImage`.
+    document.getElementById("media-provider")?.addEventListener("change", async e => {
+        const status = document.getElementById("media-provider-status");
+        const select = e.target;
+        select.disabled = true;
+        try {
+            await bridgeCall("set_media_provider", {provider: select.value});
+            status.textContent = "Preference saved. Existing selections are unchanged.";
+            await loadSettingsOverview();
+        } catch (err) {
+            select.value = mediaProviderPreference;
+            status.textContent = err.message;
+        } finally { select.disabled = false; }
+    });
     el.modelSelect.addEventListener("change", () => {
         syncConfiguredImageForms();
         syncResolutionOptions();
@@ -3071,6 +3178,8 @@ const Video = (() => {
 
     function cacheEls() {
         ve.configuredControls = $("video-configured-controls");
+        ve.sourceVideo = $("video-source");
+        ve.sourceVideo?.addEventListener("change", scheduleEstimate);
         ve.modelSelect = $("video-model-select");
         ve.modelHint = $("video-model-hint");
         ve.durationSelect = $("video-duration-select");
@@ -3210,7 +3319,7 @@ const Video = (() => {
             const label = cap.name || m.model_id;
             const status = cap.status ? ` (${cap.status})` : "";
             const unavailable = m.new_submission_available === false;
-            return `<option value="${escapeAttr(m.model_id)}"${unavailable ? " disabled" : ""}>${escapeHtml(label)}${escapeHtml(status)}${unavailable ? " · endpoint unavailable" : ""}</option>`;
+            return `<option value="${escapeAttr(m.model_id)}"${unavailable ? " disabled" : ""}>${escapeHtml(label)} · ${escapeHtml(providerDisplayName(m.provider_name))}${escapeHtml(status)}${unavailable ? " · endpoint unavailable" : ""}</option>`;
         }).join("");
     }
 
@@ -3222,6 +3331,7 @@ const Video = (() => {
     function onModelChange() {
         const m = currentModel();
         selectedCapability = m ? m.capability : null;
+        document.getElementById("video-source-group")?.classList.add("hidden");
         if (syncConfiguredForm(m)) { scheduleEstimate(); return; }
         ve.modelHint.textContent = m
             ? `${m.provider_name} · ${String(m.pricing_kind || "configured").replace("_", " ")} · ${m.pricing_source}${m.new_submission_available === false ? " · " + (m.availability_reason || "unavailable") : ""}`
@@ -3275,6 +3385,7 @@ const Video = (() => {
         const supported = new Set(selectedCapability.modes || ["t2v"]);
         ve.modeRadios.forEach(r => {
             const ok = supported.has(r.value);
+            if (r.value === "edit" || r.value === "extend") r.closest("label")?.classList.toggle("hidden", !ok);
             r.disabled = !ok;
             // Switch to a supported mode if the previously-selected one
             // isn't in the new model's set.
@@ -3287,7 +3398,8 @@ const Video = (() => {
     }
 
     function repopulateDurationSelect() {
-        const durations = selectedCapability.durations || [];
+        const durations = (selectedCapability.durations || []).filter(d =>
+            !currentModel()?.source_video_modes || !["extend", "interp"].includes(currentMode()) || d <= 10);
         const previous = parseInt(ve.durationSelect.value, 10);
         ve.durationSelect.innerHTML = durations
             .map(d => `<option value="${d}">${d}s</option>`).join("");
@@ -3318,9 +3430,33 @@ const Video = (() => {
 
     function onModeChange() {
         userPersonGenOverride = null; // Re-derive default for the new mode.
+        repopulateDurationSelect();
+        applyMust8sLock();
         applyModeGating();
         applyPersonGenDefault();
         updateGenerateEnablement();
+        scheduleEstimate();
+    }
+
+    async function loadVideoSources() {
+        const select = ve.sourceVideo;
+        const previous = select.value;
+        select.replaceChildren(new Option("Loading clips…", ""));
+        try {
+            const lists = await Promise.all(["generated_video", "imported_video"].map(kind =>
+                bridgeCall("list_artifacts", {kind, limit: 100})));
+            const clips = lists.flatMap(list => list.artifacts || [])
+                .sort((a, b) => (b.created_at || "").localeCompare(a.created_at || ""));
+            select.replaceChildren(new Option(clips.length ? "Choose a clip…" : "Import or generate a video first", ""));
+            for (const clip of clips) {
+                const summary = clip.metadata?.prompt || clip.metadata?.original_filename || clip.kind;
+                select.add(new Option(String(summary).slice(0, 48) + " · " + clip.artifact_id.slice(0, 8), clip.artifact_id));
+            }
+            if (clips.some(clip => clip.artifact_id === previous)) select.value = previous;
+        } catch (err) {
+            select.replaceChildren(new Option("Gallery unavailable", ""));
+            showVideoStatus(err.message, "error");
+        }
         scheduleEstimate();
     }
 
@@ -3329,7 +3465,15 @@ const Video = (() => {
         // T2V: no frame slots; I2V: start only; Interp: start + end.
         const allowStart = mode === "i2v" || mode === "interp";
         const allowEnd = mode === "interp";
-        const allowRefs = !!(selectedCapability && selectedCapability.supports_reference_images);
+        const omni = !!currentModel()?.source_video_modes;
+        const sourceMode = mode === "edit" || mode === "extend";
+        const allowRefs = !!selectedCapability?.supports_reference_images && (!omni || mode === "t2v");
+        document.getElementById("video-source-group")?.classList.toggle("hidden", !sourceMode);
+        ve.durationSelect.closest(".option-group")?.classList.toggle("hidden", mode === "edit");
+        ve.aspectSelect.closest(".option-group")?.classList.toggle("hidden", sourceMode);
+        ve.personGenSelect.closest(".option-group")?.classList.toggle("hidden", omni);
+        if (sourceMode) loadVideoSources();
+        if (!allowRefs && referenceFrames.length) { referenceFrames = []; renderReferenceFrames(); }
 
         // PR-V3 implementation review: slots use a .disabled class +
         // pointer-events:none rather than the [hidden] attribute. CSS
@@ -3366,7 +3510,7 @@ const Video = (() => {
         if (promptRequired && mode === "t2v") {
             ve.promptHint.textContent = "Required for T2V.";
         } else if (promptRequired) {
-            ve.promptHint.textContent = "Required for this fal model.";
+            ve.promptHint.textContent = currentModel()?.source_video_modes ? "Describe the motion or change." : "Required for this fal model.";
         } else {
             ve.promptHint.textContent = "Optional for I2V/Interp.";
         }
@@ -3672,7 +3816,7 @@ const Video = (() => {
     // ─── Estimate / submit ──────────────────────────────────────────
 
     function buildProviderOptions(m) {
-        if (m && m.provider_name === "fal") {
+        if (m && (m.provider_name === "fal" || m.source_video_modes)) {
             return {};
         }
         if (m && /^veo-3\.1-(generate|fast-generate|lite-generate)-preview$/.test(m.model_id) && userPersonGenOverride === null) return {};
@@ -3680,7 +3824,7 @@ const Video = (() => {
     }
 
     function isPromptRequiredForVideo(m, mode) {
-        return mode === "t2v" || !!(m && m.provider_name === "fal");
+        return mode === "t2v" || !!(m && m.provider_name === "fal") || !!m?.source_video_modes;
     }
 
     function buildSubmitArgs() {
@@ -3702,6 +3846,12 @@ const Video = (() => {
         const prompt = ve.prompt.value.trim();
         if (prompt) args.prompt = prompt;
         if (hasFramingFlow()) args.source_framing = selectedFraming;
+        if (mode === "edit" || mode === "extend") {
+            if (!ve.sourceVideo.value) return null;
+            args.source_video = {kind: "artifact_id", artifact_id: ve.sourceVideo.value, role: "video"};
+            delete args.aspect_ratio;
+            if (mode === "edit") delete args.duration_seconds;
+        }
         if (startFrame) args.start_frame = stripThumbUrl(startFrame);
         if (endFrame) args.end_frame = stripThumbUrl(endFrame);
         if (referenceFrames.length > 0) {
@@ -3723,6 +3873,7 @@ const Video = (() => {
         if (!ve.aspectSelect.value) return false;
         const mode = currentMode();
         if (isPromptRequiredForVideo(currentModel(), mode) && !ve.prompt.value.trim()) return false;
+        if ((mode === "edit" || mode === "extend") && !ve.sourceVideo.value) return false;
         if (mode === "i2v" && !startFrame) return false;
         if (mode === "interp" && (!startFrame || !endFrame)) return false;
         return true;
@@ -3769,7 +3920,9 @@ const Video = (() => {
                 if (estimatePending !== token || key !== JSON.stringify(buildSubmitArgs())) return null;
                 if (!previewMatchesQuote(data)) throw { code: "invalid_request", detail_code: "estimate_stale", message: "Preview and estimate changed. Retry preparation and estimate.", retryable: true };
                 estimateState = { status: "ready", key, result: data, error: null, promise: null };
-                ve.costAmount.textContent = videoPriceLabel(data); ve.costDetail.textContent = configuredForm ? `${data.currency} · ${data.pricing?.source || ""}` : `${data.resolution} · ${data.duration_seconds}s · ${data.number_of_videos}×`;
+                ve.costAmount.textContent = videoPriceLabel(data);
+                ve.costDetail.textContent = configuredForm ? `${data.currency} · ${data.pricing?.source || ""}`
+                    : `${quotedProviderLabel(data)}${data.resolution} · ${data.duration_seconds}s · ${data.number_of_videos}×`;
                 ve.costStrip.dataset.lastEstimate = JSON.stringify(data); ve.costStrip.dataset.lastEstimateArgs = key;
                 renderPreflightActions(null); ve.statusMessage.classList.add("hidden"); updateGenerateEnablement(); return data;
             } catch (error) {
@@ -3790,11 +3943,16 @@ const Video = (() => {
         return n.toFixed(2);
     }
 
+    function quotedProviderLabel(data) {
+        return data.primary_provider ? providerDisplayName(data.primary_provider) + " · " : "";
+    }
+
     function videoPriceLabel(data) {
         if (data.quote_fingerprint) return configuredPriceLabel(data);
-        return data.pricing && data.pricing.pricing_source === "vertex-project-billing-unpriced"
-            ? "Billed to your Google Cloud project — price unavailable"
-            : `$${formatDollars(data.dollars_usd)}`;
+        if (data.pricing?.pricing_source === "vertex-project-billing-unpriced")
+            return "Billed to your Google Cloud project — price unavailable";
+        if (typeof data.dollars_usd !== "number" || !Number.isFinite(data.dollars_usd)) return "Price unavailable";
+        return (data.pricing_status === "estimated" ? "Est. $" : "$") + formatDollars(data.dollars_usd);
     }
 
     async function onGenerateClicked() {
@@ -3820,7 +3978,7 @@ const Video = (() => {
         }
         const data = JSON.parse(raw);
         ve.costModalAmount.textContent = videoPriceLabel(data);
-        ve.costModalModel.textContent = data.model || configuredForm?.descriptor.model_id || "—";
+        ve.costModalModel.textContent = quotedProviderLabel(data) + (data.model || configuredForm?.descriptor.model_id || "—");
         ve.costModalResolution.textContent = data.resolution || "—";
         ve.costModalDuration.textContent =
             data.duration_seconds ? `${data.duration_seconds} s` : "—";
@@ -3828,13 +3986,21 @@ const Video = (() => {
             (data.pricing && (data.pricing.source || data.pricing.pricing_source)) || "—";
         confirmedEstimate = { data: JSON.parse(raw), args: cachedArgs };
         const routes = data.candidate_routes || [];
-        const routeRows = routes.map(route => `<tr><td>${escapeHtml(route.provider)} · ${escapeHtml(route.model)}${route.eligible ? "" : " · unavailable: " + escapeHtml(route.incompatible_field || "compatibility")}</td><td>${typeof route.total === "number" ? "$" + formatDollars(route.total) : "Unavailable"}</td></tr>`).join("");
+        const routeRows = routes.map(route => {
+            const reason = route.eligible ? "" : " · " + (route.incompatible_reason || route.incompatible_field || "Incompatible settings");
+            const price = route.eligible && typeof route.total === "number" ? "$" + formatDollars(route.total) : "Unavailable";
+            return `<tr><td>${escapeHtml(providerDisplayName(route.provider))} · ${escapeHtml(route.model)}${escapeHtml(reason)}</td><td>${price}</td></tr>`;
+        }).join("");
         ve.costBreakdownBody.innerHTML = routeRows || (data.pricing && data.pricing.pricing_source === "vertex-project-billing-unpriced" ? "" : (data.breakdown || []).map(row => `
             <tr>
                 <td>${escapeHtml(row.label || "")}</td>
                 <td class="video-cost-breakdown-amount">$${formatDollars(row.dollars_usd)}</td>
             </tr>`).join(""));
         if (typeof data.maximum_estimated_cost_usd === "number") ve.costModalAmount.textContent += ` · Maximum $${formatDollars(data.maximum_estimated_cost_usd)}`;
+        if (data.pricing_status === "estimated" && data.pricing_note)
+            ve.costBreakdownBody.innerHTML += '<tr><td colspan="2">' + escapeHtml(data.pricing_note) + '</td></tr>';
+        if (data.clip_upload_note) ve.costBreakdownBody.innerHTML += '<tr><td colspan="2">' + escapeHtml(data.clip_upload_note) + '</td></tr>';
+        if (currentModel()?.pricing_note) ve.costModalAmount.textContent += " · " + currentModel().pricing_note;
         ve.costModal.classList.remove("hidden");
     }
 
@@ -4047,9 +4213,13 @@ const Video = (() => {
             if (revision !== availabilityRevision) return null;
             const selected = ve.modelSelect.value;
             showCatalogDiagnostics("video",data.catalog_diagnostics);
-            catalog = data.models || []; const first = !catalogLoaded; catalogLoaded = true;
+            catalog = [...(data.models || [])].sort((a, b) => {
+                const rank = m => m.model_alias === "omni" && m.credential_configured ? providerRank(m.provider_name) : 10;
+                return rank(a) - rank(b);
+            });
+            const first = !catalogLoaded; catalogLoaded = true;
             populateModelDropdown();
-            ve.modelSelect.value = catalog.some(m => m.model_id === selected) ? selected : (catalog.find(m => m.new_submission_available !== false) || catalog[0])?.model_id || "";
+            ve.modelSelect.value = catalog.some(m => m.model_id === selected) ? selected : (catalog.find(m => m.new_submission_available !== false && m.can_generate !== false) || catalog[0])?.model_id || "";
             selectedCapability = currentModel()?.capability || null;
             if (first) onModelChange();
             else {

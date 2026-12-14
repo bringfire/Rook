@@ -5,6 +5,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Net.Http;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -21,6 +22,7 @@ using Rook.Services.Vision.Image;
 using Rook.Services.Vision.Image.Fal;
 using Rook.Services.Vision.Image.Gemini;
 using Rook.Services.Vision.Image.Replicate;
+using Rook.Services.Vision.Image.Vertex;
 using Rook.Services.Vision.Video;
 
 namespace Rook.Handlers
@@ -117,10 +119,10 @@ namespace Rook.Handlers
             if (artifact is null) return false;
             if (artifactDir != null)
             {
-                if (!ArtifactStore.HasAllBlobFilesInDirectory(artifact, artifactDir))
+                if (!ArtifactStore.HasRequiredBlobFilesInDirectory(artifact, artifactDir))
                     return false;
             }
-            else if (_artifactStore.HasDeletingMarker(artifact.Id) || !_artifactStore.HasAllBlobFiles(artifact))
+            else if (_artifactStore.HasDeletingMarker(artifact.Id) || !_artifactStore.HasRequiredBlobFiles(artifact))
             {
                 return false;
             }
@@ -176,6 +178,8 @@ namespace Rook.Handlers
         //   preview_viewport        (UI)      — transient source preview for
         //                                        Vision; does not create an
         //                                        artifact.
+        //   save_viewport_preview (off-UI)    — persist the displayed capture for
+        //                                        configured image jobs.
         //   list_views              (UI)      — view enumeration for the UI's
         //                                        viewport selector.
         //   open_image_picker       (UI)      — opens an OS file dialog; no
@@ -186,12 +190,7 @@ namespace Rook.Handlers
         internal const long MaxInputImageBytes = 10L * 1024 * 1024; // 10 MB per file (legacy routes)
         internal const long MaxConfiguredInputImageBytes = 30L * 1024 * 1024; // 30 MiB per file (configured fal media limit)
         internal const int MaxReferenceImages = 8;
-        // Aggregate raw-byte cap for primary + all reference images
-        // combined, BEFORE base64 expansion. Gemini's inline-payload
-        // guidance sits around 20 MB per request; 15 MB raw becomes
-        // ~20 MB after base64, leaving safety margin for JSON envelope
-        // overhead. Protects against 1 × 10 MB + 8 × 10 MB = 90 MB raw
-        // requests that per-file limits alone would allow.
+        // Rook's aggregate memory guard for inline inputs before Base64 and JSON expansion.
         internal const long MaxAggregateImageBytes = 15L * 1024 * 1024;
         internal const long MaxConfiguredAggregateImageBytes = 64L * 1024 * 1024; // 64 MiB bundle ceiling (configured fal routes)
         internal const int MaxDepthMaxEdge = 4096;
@@ -225,6 +224,8 @@ namespace Rook.Handlers
         private readonly IGenerationSecretStore? _generationSecrets;
         private readonly PromptEnhancer _enhancer;
         private readonly ViewportHandler _viewportHandler;
+        private sealed record ViewportPreview(string Id, Lazy<ApiResponse> Saved);
+        private volatile ViewportPreview? _viewportPreview;
         private readonly IImageProviderRegistry _imageProviderRegistry;
         private readonly ImageArtifactMaterializer _imageArtifactMaterializer;
         private readonly ImageSubmissionExecutor _imageSubmissionExecutor;
@@ -316,7 +317,8 @@ namespace Rook.Handlers
                         GetGeminiApiKey,
                         GetFalApiKey,
                         GetReplicateApiToken));
-            _imageSubmissionExecutor = imageSubmissionExecutor ?? new ImageSubmissionExecutor(_imageProviderRegistry);
+            _imageSubmissionExecutor = imageSubmissionExecutor ?? new ImageSubmissionExecutor(_imageProviderRegistry,
+                () => CredentialStatusSecretStore.HasSecret(GenerationSecretKeys.FalApiKey));
         }
 
         private string? GetGeminiApiKey()
@@ -389,7 +391,7 @@ namespace Rook.Handlers
                         $"op '{op}' must be routed through the async dispatcher, not the sync dispatcher."),
                     "list_artifacts" or "get_artifact" or "approve_artifact"
                         or "delete_artifact" or "consume_approved"
-                        or "import_image"
+                        or "save_viewport_preview" or "import_image"
                         or "import_image_artifact"
                         or "publish_director_video"
                         or "set_api_key" or "get_settings_overview"
@@ -457,10 +459,12 @@ namespace Rook.Handlers
                     "approve_artifact" => ApproveArtifact(args),
                     "delete_artifact" => DeleteArtifact(args),
                     "consume_approved" => ConsumeApproved(args),
+                    "save_viewport_preview" => SaveViewportPreview(args),
                     "import_image" => ImportImage(args),
                     "import_image_artifact" => ImportImageArtifact(args),
                     "publish_director_video" => PublishDirectorVideo(args),
                     "set_api_key" => SetApiKey(args),
+                    "set_media_provider" => SetMediaProvider(args),
                     "set_provider_secret" => SetProviderSecret(args),
                     "clear_provider_secret" => ClearProviderSecret(args),
                     "get_settings_overview" => GetSettingsOverview(args),
@@ -548,7 +552,7 @@ namespace Rook.Handlers
                         $"op '{op}' must be routed through the sync dispatcher, not the async dispatcher."),
                     "list_artifacts" or "get_artifact" or "approve_artifact"
                         or "delete_artifact" or "consume_approved"
-                        or "import_image"
+                        or "save_viewport_preview" or "import_image"
                         or "import_image_artifact"
                         or "publish_director_video"
                         or "set_api_key" or "get_settings_overview"
@@ -738,6 +742,7 @@ namespace Rook.Handlers
         {
             if (options is null) throw new ArgumentNullException(nameof(options));
 
+            args = ResolveImageAlias(args);
             var modelInput = GetStringArg(args, "model");
             var model = string.IsNullOrWhiteSpace(modelInput)
                 ? GeminiImageCapabilities.ResolveShortName(modelInput)
@@ -756,13 +761,15 @@ namespace Rook.Handlers
                         Data = new Dictionary<string, object?> { ["code"] = "model_unavailable", ["field"] = "model", ["message"] = $"Unknown or unavailable image model '{model}'." }
                     });
             }
-            if (resolvedModel.Provider is IConfiguredGenerationProvider)
+            if (resolvedModel.Provider is IConfiguredGenerationProvider ||
+                (GeminiImageCapabilities.IsNanoBanana3(resolvedModel.ModelId) && !options.AllowPromptOnlyAsyncTextToImage))
                 return ImageGenerationWorkItemResult.Fail(new ApiResponse
                 {
                     Success = false, HttpStatus = 400,
                     Data = new Dictionary<string, object?> { ["code"] = "image_job_required", ["field"] = "model", ["message"] = "Use image_estimate and confirmed image_generate_start for this model." }
                 });
-            var prompt = RequireString(args, "prompt", MaxPromptLength);
+            var prompt = resolvedModel.ModelId == GeminiImageCapabilities.NanoBanana3Layers &&
+                string.IsNullOrWhiteSpace(GetStringArg(args, "prompt")) ? "" : RequireString(args, "prompt", MaxPromptLength);
             if (args.TryGetValue("seed", out var seedEl)
                 && seedEl.ValueKind != JsonValueKind.Null
                 && seedEl.ValueKind != JsonValueKind.Undefined)
@@ -1122,7 +1129,95 @@ namespace Rook.Handlers
                     safety.MaxAggregateReadBytes);
             }
 
+            // The inline models may use the full existing bundle budget for a single
+            // image. The fal routes can send larger originals by expiring CDN URL.
+            if (resolvedModel.ProviderName == "fal" && (ImageRoutingCodec.IsFalModel(resolvedModel.ModelId)
+                || resolvedModel.ModelId == FalImageCapabilities.GptImage2Edit))
+                return (MaxConfiguredInputImageBytes, MaxConfiguredAggregateImageBytes);
+            if (resolvedModel.ModelId == VertexImageProvider.ModelKey ||
+                resolvedModel.ProviderName == "gemini" && ImageRoutingCodec.FalModel(resolvedModel.ModelId) != null)
+                return (MaxAggregateImageBytes, MaxAggregateImageBytes);
+
             return (MaxInputImageBytes, MaxAggregateImageBytes);
+        }
+
+        // Full model ids represent explicit provider choices. Only short names
+        // follow the saved preference, then the configured provider order.
+        internal Dictionary<string, JsonElement> ResolveImageAlias(Dictionary<string, JsonElement> args)
+        {
+            var alias = GetStringArg(args, "model")?.Trim() ?? "";
+            if (!GeminiImageCapabilities.ShortNameToId.TryGetValue(alias, out var direct) ||
+                _imageProviderRegistry.TryResolve(alias, out _))
+                return args;
+
+            var preference = _secrets.ProviderPreference;
+            bool Available(string provider) => BuildCredentialStatusForProvider(provider).Availability
+                is not (ProviderCredentialAvailability.MissingRequiredSecret or ProviderCredentialAvailability.InvalidCredential);
+
+            bool google = Available("gemini"), fal = Available("fal");
+            if (!GeminiImageCapabilities.IsNanoBanana3(direct))
+            {
+                // Select the configured transport before applying its media size limits.
+                if (direct == GeminiImageCapabilities.NanoBanana2 && (preference == "vertex_ai" || !google && !fal)
+                    && _imageProviderRegistry.TryResolve(VertexImageProvider.ModelKey, out var vertex)
+                    && vertex.Provider is VertexImageProvider provider && provider.HasConfiguredAccount())
+                    return WithModel(VertexImageProvider.ModelKey);
+                if (!fal || (google && preference != "fal")) return WithModel(direct);
+                var legacy = WithModel(ImageRoutingCodec.FalModel(direct)!);
+                if (direct == GeminiImageCapabilities.NanoBanana2 && GetStringArg(args, "resolution") == "512")
+                    legacy["resolution"] = JsonSerializer.SerializeToElement("0.5K");
+                return legacy;
+            }
+
+            var falId = ImageRoutingCodec.FalModel(direct)!;
+            if (fal && _imageProviderRegistry is DefaultImageProviderRegistry { Catalog: { } catalog }
+                && _imageProviderRegistry.TryResolve(falId, out var configured)
+                && configured.Provider is IConfiguredGenerationProvider)
+            {
+                var routed = WithModel(falId);
+                if (!routed.ContainsKey("operation"))
+                {
+                    var hasMedia = routed.TryGetValue("media", out var media) && media.ValueKind == JsonValueKind.Array && media.GetArrayLength() > 0;
+                    routed["operation"] = JsonSerializer.SerializeToElement(hasMedia ? "image_to_image" : "text_to_image");
+                }
+                // Validate options against the same contracts as estimation, before
+                // resolving any blobs. A single available route reports its own errors.
+                if (!google) return routed;
+                var falValid = FalConfiguredRequestParser.Parse(FalConfiguredRequestParser.ToJson(routed), catalog, "image").Success;
+                if (falValid && (preference == "fal" || !GoogleSupportsImageSettings(args, direct)))
+                    return routed;
+            }
+            if (args.ContainsKey("quote_fingerprint"))
+                throw new ArgumentException("The selected provider changed. Request a new image estimate before submitting.");
+            return WithModel(direct);
+
+            Dictionary<string, JsonElement> WithModel(string id) =>
+                new(args) { ["model"] = JsonSerializer.SerializeToElement(id) };
+        }
+
+        private bool GoogleSupportsImageSettings(Dictionary<string, JsonElement> args, string id)
+        {
+            if (!_imageProviderRegistry.TryResolve(id, out var google) ||
+                args.TryGetValue("seed", out var seed) && seed.ValueKind != JsonValueKind.Null)
+                return false;
+            var options = new JsonObject();
+            if (args.TryGetValue("options", out var value) && value.ValueKind != JsonValueKind.Null)
+            {
+                if (value.ValueKind != JsonValueKind.Object) return false;
+                options = JsonNode.Parse(value.GetRawText())!.AsObject();
+            }
+            var decoded = google.OptionsCodec.Deserialize(options);
+            if (!decoded.Success || decoded.Options == null) return false;
+            List<MediaRef>? references = null;
+            if (args.TryGetValue("media", out var media))
+            {
+                try { references = ParseLegacyMediaEntries(media).ReferenceRefs; }
+                catch (ArgumentException) { return false; }
+            }
+            var request = new ImageGenerationRequest(id, GetStringArg(args, "prompt") ?? "",
+                GetStringArg(args, "resolution") ?? "", NormalizeAspectRatioForProvider(GetStringArg(args, "aspect_ratio")) ?? "",
+                1, references, decoded.Options);
+            return google.OptionsCodec.Validate(request, request.Options, google.Capability).Success;
         }
 
         internal IImageProviderRegistry ImageRegistry => _imageProviderRegistry;
@@ -1365,20 +1460,8 @@ namespace Rook.Handlers
         // ─── op: test_api_key (async) ───────────────────────────────────
 
         /// <summary>
-        /// Probe an API key by running a cheap, short prompt through the
-        /// enhancer. Accepts either an inline <c>api_key</c> arg (to test
-        /// a key BEFORE saving — common UX for "validate then save") or
-        /// falls back to the already-stored key.
-        ///
-        /// UI-only op: not registered on the native trampoline. The probe
-        /// costs a few tokens on the user's Gemini account; exposing it
-        /// as an agent-reachable HTTP route would let any caller (CORS
-        /// permitting) burn quota.
-        ///
-        /// Success envelope: <c>{ ok: true }</c>. Failure envelope:
-        /// <c>Fail("<generic provider error>")</c>. The inline key is
-        /// never logged or stored — it only flows into the enhancer call
-        /// and is dropped when the method returns.
+        /// UI-only check against Google's model directory. A candidate key is
+        /// used only for this check and never updates the saved key's catalog.
         /// </summary>
         internal async Task<ApiResponse> TestApiKeyAsync(
             Dictionary<string, JsonElement> args, CancellationToken cancellationToken)
@@ -1446,7 +1529,7 @@ namespace Rook.Handlers
                 && string.Equals(requirement!.Key, GenerationSecretKeys.GeminiApiKey, StringComparison.Ordinal))
             {
                 var result = await TestGeminiProviderSecretAsync(
-                    value!, cancellationToken).ConfigureAwait(false);
+                    value!, cancellationToken, remember: !hasCandidate).ConfigureAwait(false);
                 return Ok(ProviderSecretTestEnvelope(
                     "gemini",
                     GenerationSecretKeys.GeminiApiKey,
@@ -1467,17 +1550,50 @@ namespace Rook.Handlers
                 "No provider-specific validation probe is available."));
         }
 
-        private async Task<ProviderSecretValidationResult> TestGeminiProviderSecretAsync(
-            string apiKey,
-            CancellationToken cancellationToken)
+        private static readonly HttpClient ModelDirectory = new(new HttpClientHandler { AllowAutoRedirect = false })
         {
-            var probe = await _enhancer.EnhancePromptAsync(
-                apiKey, "ping", null, cancellationToken).ConfigureAwait(false);
+            Timeout = TimeSpan.FromSeconds(12),
+            MaxResponseContentBufferSize = 4 * 1024 * 1024,
+        };
+        internal HttpClient GeminiDirectoryClient { get; set; } = ModelDirectory;
+        private volatile string? _lastGoogleCatalog;
 
-            if (probe.Success)
-                return ProviderSecretValidationResult.Valid();
-
-            return ProviderSecretValidationResult.Invalid(GenericizeProviderError(probe.Error));
+        // Listing a model is advisory. It does not establish a project's paid tier or quota.
+        private async Task<ProviderSecretValidationResult> TestGeminiProviderSecretAsync(
+            string apiKey, CancellationToken cancellationToken, bool remember = false)
+        {
+            try
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get,
+                    "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000");
+                request.Headers.Add("x-goog-api-key", apiKey);
+                using var response = await GeminiDirectoryClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
+                var root = JsonNode.Parse(await response.Content.ReadAsStringAsync().ConfigureAwait(false)) as JsonObject;
+                if (!response.IsSuccessStatusCode && GoogleCredentialErrors.IsRejectedKey(response.StatusCode, root?["error"] as JsonObject))
+                    return ProviderSecretValidationResult.Invalid("Google rejected the API key.");
+                if (response.IsSuccessStatusCode && root?["models"] is JsonArray models && models.Count > 0
+                    && root["nextPageToken"] == null)
+                {
+                    var ids = new HashSet<string>(models.OfType<JsonObject>()
+                        .Select(m => m["name"]?.GetValue<string>() ?? ""), StringComparer.Ordinal);
+                    var supported = new[] { GeminiImageCapabilities.NanoBanana2, GeminiImageCapabilities.NanoBananaPro,
+                        GeminiImageCapabilities.NanoBanana3, OmniCapabilities.ModelId };
+                    var listed = supported.Where(id => ids.Contains("models/" + id)).Select(id =>
+                        id == OmniCapabilities.ModelId ? "Omni 1.2 Flash" : GeminiImageCapabilities.Models[id].Name);
+                    var summary = string.Join(", ", listed);
+                    if (summary.Length == 0) summary = "No supported Rook media models listed";
+                    if (remember) _lastGoogleCatalog = summary;
+                    return ProviderSecretValidationResult.Valid("Google accepted the key. " + summary + ". Generation access depends on the project.");
+                }
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested &&
+                ex is HttpRequestException or JsonException or OperationCanceledException or InvalidOperationException or FormatException)
+            {
+                // Never return a raw response or request header to the panel.
+            }
+            var cached = remember ? _lastGoogleCatalog : null;
+            return ProviderSecretValidationResult.Inconclusive("Could not verify the Google model list." +
+                (cached == null ? "" : " Last successful check: " + cached + "."));
         }
 
         private async Task<ApiResponse> TestFalProviderSecretAsync(
@@ -1952,7 +2068,11 @@ namespace Rook.Handlers
         {
             var captureResp = CaptureViewportToTemp(args);
             if (!captureResp.Success) return captureResp;
-            var data = (Dictionary<string, object?>)captureResp.Data!;
+            return StoreViewport((Dictionary<string, object?>)captureResp.Data!, DateTimeOffset.UtcNow, keepPreview: false);
+        }
+
+        private ApiResponse StoreViewport(Dictionary<string, object?> data, DateTimeOffset capturedAt, bool keepPreview)
+        {
             var filePath = (string)data["filePath"]!;
 
             byte[] pngBytes;
@@ -1988,8 +2108,7 @@ namespace Rook.Handlers
                 metadata["capture_backend"] = JsonValue.Create(cbStr);
             if (data.TryGetValue("raytracedSamples", out var rs) && rs is int rsInt)
                 metadata["raytraced_samples"] = JsonValue.Create(rsInt);
-            metadata["captured_at"] = JsonValue.Create(
-                DateTimeOffset.UtcNow.ToString("o"));
+            metadata["captured_at"] = JsonValue.Create(capturedAt.ToString("o"));
 
             var blob = new BlobInput("image", pngBytes, "png");
             var artifact = _artifactStore.Create(
@@ -1997,10 +2116,12 @@ namespace Rook.Handlers
                 blobs: new[] { blob },
                 metadata: metadata);
 
-            // Best-effort cleanup of the Tier 3 temp file. The artifact store
-            // has its own copy; the temp file is no longer needed.
-            try { File.Delete(filePath); }
-            catch { /* non-fatal — %TEMP%\rook\viewports accumulates otherwise */ }
+            // A displayed preview must remain available to the panel and path-based models.
+            if (!keepPreview)
+            {
+                try { File.Delete(filePath); }
+                catch { /* Best-effort cleanup of the Tier 3 temp file. */ }
+            }
 
             return Ok(ArtifactEnvelope(RefreshIfProvisionalImage(artifact)));
         }
@@ -2017,12 +2138,23 @@ namespace Rook.Handlers
         {
             var captureResp = CaptureViewportToTemp(args);
             if (!captureResp.Success) return captureResp;
-            var data = (Dictionary<string, object?>)captureResp.Data!;
+            return CreateViewportPreview((Dictionary<string, object?>)captureResp.Data!);
+        }
+
+        internal ApiResponse CreateViewportPreview(Dictionary<string, object?> data)
+        {
             var filePath = (string)data["filePath"]!;
             var fileName = Path.GetFileName(filePath);
+            var capturedAt = DateTimeOffset.UtcNow;
+            // Configured models need an artifact. Save only on demand, once per
+            // preview, using the original capture rather than a path from the UI.
+            var preview = new ViewportPreview(Guid.NewGuid().ToString("N"),
+                new Lazy<ApiResponse>(() => StoreViewport(data, capturedAt, keepPreview: true)));
+            _viewportPreview = preview;
 
             return Ok(new Dictionary<string, object?>
             {
+                ["preview_id"] = preview.Id,
                 ["file_path"] = filePath,
                 ["preview_url"] = $"/viewport-preview/{fileName}",
                 ["width"] = data.TryGetValue("width", out var w) ? w : null,
@@ -2031,8 +2163,16 @@ namespace Rook.Handlers
                 ["view_name"] = data.TryGetValue("viewName", out var vn) ? vn : null,
                 ["display_mode"] = data.TryGetValue("displayMode", out var dm) ? dm : null,
                 ["capture_backend"] = data.TryGetValue("captureBackend", out var cb) ? cb : null,
-                ["captured_at"] = DateTimeOffset.UtcNow.ToString("o"),
+                ["captured_at"] = capturedAt.ToString("o"),
             });
+        }
+
+        private ApiResponse SaveViewportPreview(Dictionary<string, JsonElement> args)
+        {
+            var preview = _viewportPreview;
+            if (preview == null || preview.Id != GetStringArg(args, "preview_id"))
+                return Fail("The viewport preview has changed. Capture the viewport again.");
+            return preview.Saved.Value;
         }
 
         private ApiResponse CaptureViewportToTemp(Dictionary<string, JsonElement> args)
@@ -3200,6 +3340,7 @@ namespace Rook.Handlers
             try
             {
                 _secrets.SetGeminiApiKey(apiKey);
+                _lastGoogleCatalog = null;
             }
             catch (ArgumentException ex)
             {
@@ -3232,6 +3373,7 @@ namespace Rook.Handlers
             try
             {
                 secretStore!.SetSecret(requirement!.Key, value);
+                if (requirement.Key == GenerationSecretKeys.GeminiApiKey) _lastGoogleCatalog = null;
             }
             catch (ArgumentException ex)
             {
@@ -3252,6 +3394,7 @@ namespace Rook.Handlers
                 return Fail(storeError);
 
             secretStore!.RemoveSecret(requirement!.Key);
+            if (requirement.Key == GenerationSecretKeys.GeminiApiKey) _lastGoogleCatalog = null;
             return Ok(ProviderSecretMutationEnvelope(
                 secretStore,
                 metadata!.ProviderName,
@@ -3317,10 +3460,17 @@ namespace Rook.Handlers
         /// UI-only op: not registered on the native trampoline. Agents
         /// have no use for a UI-composed overview.
         /// </summary>
+        internal ApiResponse SetMediaProvider(Dictionary<string, JsonElement> args)
+        {
+            _secrets.ProviderPreference = RequireString(args, "provider", 24);
+            return Ok(new Dictionary<string, object?> { ["media_provider"] = _secrets.ProviderPreference });
+        }
+
         internal ApiResponse GetSettingsOverview(Dictionary<string, JsonElement> args)
         {
             var overview = new Dictionary<string, object?>
             {
+                ["media_provider"] = _secrets.ProviderPreference,
                 ["has_api_key"] = _secrets.HasGeminiApiKey(),
                 // api_key_preview is the first-4…last-4 obscured form
                 // of the stored key, read directly from the settings
@@ -3523,6 +3673,14 @@ namespace Rook.Handlers
                 ["credential_message"] = credentialStatus.Message,
                 ["capability"] = ImageCapabilityToObj(descriptor.Capability),
             };
+            if (descriptor.ProviderName == "gemini")
+            {
+                result["model_alias"] = GeminiImageCapabilities.ShortNameForMessage(descriptor.ModelId);
+                if (GeminiImageCapabilities.IsNanoBanana3(descriptor.ModelId))
+                    result["supported_options"] = descriptor.ModelId == GeminiImageCapabilities.NanoBanana3Layers
+                        ? new[] { "num_layers", "thinking_level" }
+                        : new[] { "background", "output_format", "thinking_level" };
+            }
             if (descriptor.Operations != null) result["operations"] = descriptor.Operations.Select(o => o.ToJson()).ToArray();
             var mapped = descriptor.ProviderName == "gemini" ? ImageRoutingCodec.FalModel(descriptor.ModelId) : null;
             if (mapped != null && _imageProviderRegistry.TryResolve(mapped, out var fallback) && fallback.ProviderName == "fal")
@@ -3820,6 +3978,9 @@ namespace Rook.Handlers
 
         internal static string[] SupportedResolutionsForModel(string model)
         {
+            model = GeminiImageCapabilities.ResolveRetiredId(model);
+            if (model is GeminiImageCapabilities.NanoBanana3 or "nano-banana-3")
+                return GeminiImageCapabilities.Models[GeminiImageCapabilities.NanoBanana3].Resolutions.ToArray();
             if (string.Equals(model, GeminiImageCapabilities.NanoBanana2,
                     StringComparison.Ordinal)
                 || string.Equals(model, GeminiImageCapabilities.DefaultShortName,
@@ -3837,6 +3998,8 @@ namespace Rook.Handlers
             {
                 ["nano-banana-2"] =
                     SupportedResolutionsForModel(GeminiImageCapabilities.NanoBanana2),
+                ["nano-banana-3"] = SupportedResolutionsForModel(GeminiImageCapabilities.NanoBanana3),
+                ["nano-banana-3-layer-decomposition"] = SupportedResolutionsForModel(GeminiImageCapabilities.NanoBanana3Layers),
                 ["nano-banana-pro"] =
                     SupportedResolutionsForModel(GeminiImageCapabilities.NanoBananaPro),
             };
@@ -4079,6 +4242,8 @@ namespace Rook.Handlers
                 try
                 {
                     var absPath = dir == null ? null : ArtifactStore.TryResolveBlobPath(dir, f);
+                    if (absPath == null && ArtifactStore.IsOptionalVideoPoster(artifact, f))
+                        continue;
                     if (absPath != null)
                         sizeBytes = new FileInfo(absPath).Length;
                 }

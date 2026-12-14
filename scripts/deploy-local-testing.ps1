@@ -1209,6 +1209,8 @@ function Sync-AppPayload {
     Get-ChildItem (Join-Path $RepoRoot 'installer') -Filter '*.py' -File | ForEach-Object {
         Copy-RequiredFile $_.FullName (Join-Path $InstallRoot $_.Name)
     }
+    Copy-RequiredFile (Join-Path $RepoRoot 'mcp_server\src\rook\rook_client_config.py') (Join-Path $InstallRoot 'rook_client_config.py')
+    Copy-RequiredFile (Join-Path $RepoRoot 'mcp_server\src\rook\rook_dpapi.py') (Join-Path $InstallRoot 'rook_dpapi.py')
     Copy-OptionalFile (Join-Path $RepoRoot 'installer\rook-icon.ico') (Join-Path $InstallRoot 'rook-icon.ico')
     Copy-OptionalFile (Join-Path $RepoRoot 'installer\CLAUDE.md') (Join-Path $InstallRoot 'CLAUDE.md')
     Copy-OptionalFile (Join-Path $RepoRoot 'installer\AGENTS.md') (Join-Path $InstallRoot 'AGENTS.md')

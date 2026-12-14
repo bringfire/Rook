@@ -8,6 +8,23 @@ namespace Rook.Tests.Services.Reconstruction;
 public sealed class ReconstructionJobLedgerTests
 {
     [Fact]
+    public void Append_after_interrupted_write_preserves_the_next_result()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"rook-ledger-{Guid.NewGuid():N}.jsonl");
+        try
+        {
+            var ledger = new JsonlReconstructionJobLedger(path);
+            var artifactId = Guid.NewGuid();
+            File.WriteAllText(path, "{\"job_id\":");
+            ledger.Append(ReconstructionJobLedgerRecord.Complete(Guid.NewGuid(), artifactId));
+            var read = ledger.List(10);
+            Assert.Equal(artifactId, Assert.Single(read.Jobs).ResultArtifactId);
+            Assert.NotEmpty(read.Warnings);
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
+    }
+
+    [Fact]
     public void AppendAndList_PreservesResultAvailabilityAndWarnings()
     {
         var path = Path.Combine(

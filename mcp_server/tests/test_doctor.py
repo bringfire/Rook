@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 import rook.doctor as doctor
 from rook.doctor import (
     _build_probe_server_parameters,
@@ -8,7 +10,6 @@ from rook.doctor import (
     _probe_stderr_buffer,
     _should_check_claude,
     _should_check_codex,
-    _upsert_toml_section,
     _validate_codex_config,
     _validate_mcp_entry,
 )
@@ -268,9 +269,8 @@ def test_upsert_toml_section_replaces_only_target_section():
         ]
     )
 
-    updated = _upsert_toml_section(
+    updated = doctor.client_config.edit_codex(
         original,
-        "[mcp_servers.rook]",
         "\n".join(
             [
                 "[mcp_servers.rook]",
@@ -284,6 +284,28 @@ def test_upsert_toml_section_replaces_only_target_section():
     assert '[mcp_servers.rook]\ncommand = "new"\nargs = ["-m", "rook"]' in updated
     assert '[beta]\nvalue = "b"' in updated
     assert 'command = "old"' not in updated
+
+
+@pytest.mark.parametrize("table", ["{}", '{ other = { command = "peer" } }'])
+def test_codex_root_inline_table_survives_setup_repair_and_removal(table):
+    original = f'mcp_servers = {table} # team\nmodel = "example"\n'
+    expected = doctor._load_codex_toml(original)
+    installed = doctor.client_config.edit_codex(original, '[mcp_servers.rook]\ncommand="old"')
+    repaired = doctor.client_config.edit_codex(installed, '[mcp_servers.rook]\ncommand="new"')
+    assert doctor._load_codex_toml(repaired)["mcp_servers"]["rook"] == {"command": "new"}
+    removed = doctor.client_config.edit_codex(repaired, None)
+    assert doctor._load_codex_toml(removed) == expected
+    assert "# team" in removed
+
+
+def test_codex_repair_preserves_peer_with_header_comment():
+    peer = '# these options belong to my team\n  [mcp_servers.other] # workplace server\n  command = "other"\n'
+    updated = doctor.client_config.edit_codex(
+        '[mcp_servers.rook]\ncommand = "old"\n' + peer,
+        '[mcp_servers.rook]\ncommand = "new"',
+    )
+    assert peer in updated
+    assert peer in doctor.client_config.edit_codex(updated, None)
 
 
 def test_validate_mcp_entry_fails_for_wrong_args(tmp_path: Path):
@@ -325,9 +347,8 @@ def test_validate_codex_config_fails_for_invalid_toml(tmp_path: Path):
 def test_upsert_toml_section_appends_when_missing():
     original = '[alpha]\nvalue = "a"\n'
 
-    updated = _upsert_toml_section(
+    updated = doctor.client_config.edit_codex(
         original,
-        "[mcp_servers.rook]",
         "\n".join(
             [
                 "[mcp_servers.rook]",
@@ -355,9 +376,8 @@ def test_upsert_toml_section_replaces_child_sections_with_parent():
         ]
     )
 
-    updated = _upsert_toml_section(
+    updated = doctor.client_config.edit_codex(
         original,
-        "[mcp_servers.rook]",
         "\n".join(
             [
                 "[mcp_servers.rook]",
@@ -406,6 +426,40 @@ def test_read_json_for_update_missing_file_and_cp1252_fallback(tmp_path: Path):
     legacy.write_bytes(_json.dumps({"projects": {"Café": {}}}, ensure_ascii=False).encode("cp1252"))
     parsed = doctor._read_json_for_update(legacy)
     assert "Café" in parsed["projects"]
+
+
+@pytest.mark.parametrize("original", [
+    'mcp_servers.rook.command="old"\nmcp_servers.rook.enabled=false\n',
+    '[mcp_servers]\nrook = {command="old", enabled=false}\n',
+])
+def test_codex_inline_and_dotted_registration(original):
+    updated = doctor.client_config.edit_codex(original, '[mcp_servers.rook]\ncommand="new"\n')
+    assert doctor._load_codex_toml(updated)["mcp_servers"]["rook"] == {"command": "new", "enabled": False}
+    removed = doctor.client_config.edit_codex(original, None)
+    assert "rook" not in doctor._load_codex_toml(removed).get("mcp_servers", {})
+
+
+@pytest.mark.parametrize("broken", [
+    b'{"mcpServers":null}',
+    b'{"mcpServers":{"rook":{"type":"stdio","command":["python"]}}}',
+    b'{"mcpServers":{"rook":{"type":"stdio","command":"python","args":null}}}',
+])
+def test_malformed_server_map_is_nonfatal_during_repair_and_verification(tmp_path, monkeypatch, broken):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    runtime_paths = _runtime_paths(tmp_path)
+    monkeypatch.setattr(doctor, "resolve_runtime_paths", lambda: runtime_paths)
+    targets = _config_targets()
+    for target in (targets["claude_user"], targets["claude_desktop"]):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(broken)
+    assert not _should_check_claude(False)
+    for fix in (True, False):
+        result = doctor.run_doctor(fix=fix, check_claude=True, skip_handshake=True)
+        for name in ("Claude Code config", "Claude Desktop config"):
+            check = next(c for c in result.checks if c.name == name)
+            assert not check.ok and check.severity == "warning"
+        assert targets["claude_user"].read_bytes() == targets["claude_desktop"].read_bytes() == broken
 
 
 def test_run_doctor_fix_survives_invalid_utf8_claude_config(tmp_path: Path, monkeypatch):

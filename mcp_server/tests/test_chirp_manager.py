@@ -665,6 +665,28 @@ async def test_required_vertex_never_adopts_unmanaged_child(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_shared_chirp_reload_can_move_to_a_new_port(monkeypatch):
+    discovery = {"host": "127.0.0.1", "port": 9123, "pid": 4101}
+
+    async def reload_during_wait(_seconds):
+        nonlocal discovery
+        discovery = {"host": "127.0.0.1", "port": 9124, "pid": 4102}
+
+    async def fake_health(_host, port):
+        return {"status": "ok"} if port == 9124 else None
+
+    monkeypatch.setattr(chirp_manager, "_find_live_discovery", lambda: discovery)
+    monkeypatch.setattr(chirp_manager, "_read_health", fake_health)
+    monkeypatch.setattr(chirp_manager.asyncio, "sleep", reload_during_wait)
+    monkeypatch.setattr(chirp_manager, "STARTUP_MAX_WAIT", 1.0)
+
+    result = await chirp_manager.ensure_chirp_running("anthropic/claude-sonnet-5")
+
+    assert result["running"] is True
+    assert result["port"] == 9124
+
+
+@pytest.mark.asyncio
 async def test_explicit_non_vertex_uses_managed_child_disabled_only_for_vertex(
     monkeypatch,
 ):

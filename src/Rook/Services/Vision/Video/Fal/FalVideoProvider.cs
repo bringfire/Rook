@@ -25,8 +25,8 @@ namespace Rook.Services.Vision.Video.Fal
             new("https://queue.fal.run/fal-ai/kling-video/v3/standard/image-to-video");
         private static readonly Uri KlingLifecycleEndpoint =
             new("https://queue.fal.run/fal-ai/kling-video");
-        private const long SeedanceMaxSourceFrameBytes = 30L * 1024L * 1024L;
-        private const long KlingMaxSourceFrameBytes = 30L * 1024L * 1024L;
+        internal const long SeedanceMaxSourceFrameBytes = 30L * 1024L * 1024L;
+        internal const long KlingMaxSourceFrameBytes = 30L * 1024L * 1024L;
         private static readonly FalSourceFramePolicy SeedanceSourceFramePolicy = new(
             ModelLabel: "Seedance",
             FileNamePrefix: "rook-seedance-source",
@@ -83,6 +83,20 @@ namespace Rook.Services.Vision.Video.Fal
                     GenerationErrorCode.InvalidRequest,
                     "Request is null.",
                     nameof(request));
+
+            if (request.Model == FalOmniProviderRegistration.ModelId)
+            {
+                try
+                {
+                    using var phase = await VideoPreparationResources.Shared.AcquireAsync(ct).ConfigureAwait(false);
+                    VideoPreparedMediaSnapshot snapshot;
+                    try { snapshot = VideoPreparedMediaSnapshot.Capture(request, resolvedMedia, phase); }
+                    catch (ArgumentException) { return FailedSubmit(GenerationErrorCode.InvalidRequest, "Missing or oversized Omni source media.", "media"); }
+                    using (snapshot)
+                        return await _veo.SubmitPreparedAsync(request, snapshot, () => { }, ct, phase).ConfigureAwait(false);
+                }
+                catch (VideoPreparationBusyException) { return new FailedSubmitOutcome(VideoSourcePreparationErrors.Busy("media")); }
+            }
 
             if (string.Equals(request.Model, FalVideoCapabilities.WanT2v, StringComparison.Ordinal))
                 return await SubmitWanAsync(request, ct).ConfigureAwait(false);

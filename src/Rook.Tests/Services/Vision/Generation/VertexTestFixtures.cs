@@ -6,8 +6,9 @@ using Rook.Services.Vision.Image.Vertex;
 
 namespace Rook.Tests.Services.Vision.Generation
 {
-    internal sealed class VertexTestTokenSource : IVertexAccessTokenSource
+    internal sealed class VertexTestTokenSource : IVertexAccessTokenSource, IVertexConfigurationProbe
     {
+        public Task<bool> IsConfiguredAsync(CancellationToken ct) => Task.FromResult(Failure == null);
         public string Generation = "0123456789abcdef0123456789abcdef";
         public string Project = "company-project";
         public bool Workforce;

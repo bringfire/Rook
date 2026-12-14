@@ -6,6 +6,26 @@ from rook.scene import bim_relationship_projection as bim
 from rook.scene.scene_graph import SceneGraphAnalytics
 
 
+@pytest.fixture
+def routed_document(monkeypatch):
+    """Exercise MCP routing without discovering or reading a real Rhino window."""
+    from rook import server, targeting
+    from rook.scene import scene_graph
+
+    instance = {"port": 9950, "processId": 7101, "pluginType": "native",
+                "hostGenerationId": "11111111-1111-1111-1111-111111111111"}
+
+    async def read_document(path, method, *, port):
+        assert (path, method, port) == ("/document", "GET", instance["port"])
+        return {"success": True, "data": {
+            "hostGenerationId": instance["hostGenerationId"], "documentSerialNumber": 1,
+        }}
+
+    monkeypatch.setattr(targeting, "discover_instances", lambda: [instance])
+    monkeypatch.setattr(server, "call_rhino", read_document)
+    monkeypatch.setattr(scene_graph, "_instance", None)
+
+
 def _sidecar_payload() -> dict:
     return {
         "schemaVersion": 1,
@@ -189,7 +209,7 @@ async def test_local_scene_bim_facts_dispatch_uses_current_mirror_without_sync(m
 
 
 @pytest.mark.asyncio
-async def test_server_scene_bim_facts_dispatch_does_not_sync(monkeypatch):
+async def test_server_scene_bim_facts_dispatch_does_not_sync(monkeypatch, routed_document):
     sg = _scene_graph()
     called = {"sync": 0}
 
@@ -313,7 +333,7 @@ async def test_tool_returns_zero_join_failure_with_per_object_hydration_diagnost
 
 
 @pytest.mark.asyncio
-async def test_server_boundary_returns_invalid_sidecar_error_response(tmp_path, monkeypatch):
+async def test_server_boundary_returns_invalid_sidecar_error_response(tmp_path, monkeypatch, routed_document):
     bad_sidecar = tmp_path / "bad.sidecar.json"
     bad_sidecar.write_text("{not json", encoding="utf-8")
     sg = _scene_graph()
@@ -339,7 +359,7 @@ async def test_server_boundary_returns_invalid_sidecar_error_response(tmp_path, 
 
 
 @pytest.mark.asyncio
-async def test_server_boundary_returns_zero_join_as_error_response(tmp_path, monkeypatch):
+async def test_server_boundary_returns_zero_join_as_error_response(tmp_path, monkeypatch, routed_document):
     sidecar_path = _write_sidecar(tmp_path)
     sg = _scene_graph()
 
@@ -368,7 +388,7 @@ async def test_server_boundary_returns_zero_join_as_error_response(tmp_path, mon
 
 
 @pytest.mark.asyncio
-async def test_direct_call_tool_marks_missing_sidecar_path_as_error_textcontent():
+async def test_direct_call_tool_marks_missing_sidecar_path_as_error_textcontent(routed_document):
     from rook.server import call_tool
 
     result = await call_tool("scene_project_bim_relationships", {})

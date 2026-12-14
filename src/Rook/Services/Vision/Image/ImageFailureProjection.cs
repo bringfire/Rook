@@ -19,6 +19,13 @@ namespace Rook.Services.Vision.Image
                 ["provider"] = provider, ["model"] = model
             };
             AddRouting(data, provider, model, routing, falDispatchState);
+            if (safe.ProviderErrorCode == "quote_confirmation_required" &&
+                routing?.CredentialFailure?.Provider == "gemini" && Gemini.GeminiImageCapabilities.IsNanoBanana3(model))
+            {
+                data["fallback_provider"] = "fal";
+                data["fallback_model"] = ImageRoutingCodec.FalModel(model);
+                data["requires_quote_confirmation"] = true;
+            }
             return data;
         }
         internal static void AddRouting(Dictionary<string, object?> data, string? provider, string? model,
@@ -33,7 +40,7 @@ namespace Rook.Services.Vision.Image
             var s = context.Snapshot();
             var provider = s.Routing?.Route?.EffectiveProvider ?? s.EffectiveModel?.ProviderName;
             var model = s.Routing?.Route?.EffectiveModel ?? s.EffectiveModel?.ModelId;
-            if (provider == null || model == null || s.Routing?.Route == null &&
+            if (provider == null || model == null || s.Routing?.Route == null && s.Routing?.CredentialFailure == null &&
                 !(provider == "fal" && ImageRoutingCodec.IsFalModel(model)) &&
                 !(error.Code == GenerationErrorCode.Interrupted && ImageRoutingCodec.IsAffected(provider, model))) return null;
             return new ApiResponse { Success = false,

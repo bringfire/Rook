@@ -11,7 +11,7 @@ namespace Rook.Services.Vision.Video.Framing
     {
         public static Task<VideoSourceReadResult> ReadAsync(Stream opened, long initialLength, string field,
             VideoPreparationLease lease, CancellationToken ct)
-            => ReadCoreAsync(opened, initialLength, field, lease, true, VideoPreparationLimits.OriginalBytes, ct);
+            => ReadCoreAsync(opened, initialLength, field, lease, true, VideoPreparationLimits.SourceLimit(field), ct);
 
         internal static Task<VideoSourceReadResult> ReadOutputAsync(Stream opened, long initialLength, string field,
             VideoPreparationLease lease, CancellationToken ct)
@@ -25,7 +25,7 @@ namespace Rook.Services.Vision.Video.Framing
             {
                 ct.ThrowIfCancellationRequested();
                 if (initialLength <= 0) return Changed(field);
-                if (initialLength > maxBytes || original && !lease.AdmitOriginal(initialLength))
+                if (initialLength > maxBytes || original && !lease.AdmitOriginal(initialLength, field))
                     return new(null, VideoSourcePreparationErrors.Create("source_input_too_large", field));
                 if (opened.Length != initialLength) return Changed(field);
                 payloadReservation = lease.Buffers.Reserve(checked((int)initialLength));

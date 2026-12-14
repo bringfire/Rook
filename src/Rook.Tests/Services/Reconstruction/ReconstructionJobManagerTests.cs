@@ -749,16 +749,18 @@ public sealed class ReconstructionJobManagerTests : IDisposable
         Assert.Equal(new[] { source.Id }, artifact.ParentIds.ToArray());
     }
 
-    [Fact]
-    public async Task ProviderTransportFailure_DuringSubmit_SurfacesProviderUnavailable_NotSubmitFailed()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ProviderTransportFailure_DuringSubmit_PreservesUncertainJob(bool cancelDuringPost)
     {
-        // Real provider over a transport whose submit POST throws a raw HttpRequestException (the fault
-        // FalApiClient's JSON path does not wrap). The convergence goal is that this is a typed
-        // provider_unavailable, never the opaque submit_failed catch-all.
+        using var deadline = new CancellationTokenSource();
         var root = NewTempRoot();
         var store = new ArtifactStore(Path.Combine(root, "artifacts"));
         var ledger = new JsonlReconstructionJobLedger(Path.Combine(root, "ledger.jsonl"));
-        var transport = new FakeFalTransport { PostException = new HttpRequestException("connection reset") };
+        var transport = cancelDuringPost
+            ? new FakeFalTransport { OnPost = deadline.Cancel }
+            : new FakeFalTransport { PostException = new HttpRequestException("connection reset") };
         var manager = new ReconstructionJobManager(
             store,
             ReconstructionModelCatalog.FromJson(CatalogJson),
@@ -773,13 +775,16 @@ public sealed class ReconstructionJobManagerTests : IDisposable
             "generated_image",
             new[] { new BlobInput("image", new byte[] { 1, 2, 3 }, "png") });
 
-        var submit = await manager.SubmitAsync(Request(source.Id), CancellationToken.None);
+        var submit = await manager.SubmitAsync(Request(source.Id), deadline.Token);
 
         Assert.False(submit.Success);
         Assert.Equal("provider_unavailable", submit.Failure!.Code);
-        Assert.True(submit.Failure.Retryable);
+        Assert.False(submit.Failure.Retryable);
         var terminal = manager.List(10).Jobs.Single();
-        Assert.Equal(ReconstructionJobState.Error, terminal.State);
+        Assert.Equal(ReconstructionJobState.Interrupted, terminal.State);
+        Assert.Equal(terminal.JobId.ToString("D"), submit.Failure.Details["job_id"]);
+        Assert.False(terminal.Error!.Retryable);
+        Assert.Equal("fal_submission_unknown", terminal.Error.Details["provider_error_code"]);
         Assert.Equal("provider_unavailable", terminal.Error!.Code);
     }
 
@@ -949,6 +954,31 @@ public sealed class ReconstructionJobManagerTests : IDisposable
     }
 
     [Fact]
+    public async Task Reconcile_skips_live_reconstruction_until_owner_exits()
+    {
+        var owner = CreateFixture();
+        owner.Provider.BlockStatusUntilCancelled = true;
+        var source = owner.Store.Create("generated_image",
+            new[] { new BlobInput("image", new byte[] { 1, 2, 3 }, "png") });
+        var submitted = await owner.Manager.SubmitAsync(Request(source.Id), CancellationToken.None);
+        var id = submitted.Job!.JobId;
+        await WaitUntil(() => owner.Provider.StatusCallStarted, 5000);
+
+        var other = CreateFixture(sharedLedger: owner.Ledger.FilePath);
+        other.Provider.FixedStatusComplete = true;
+        other.Manager.ReconcileInterruptedJobs();
+        var status = await other.Manager.StatusAsync(id, CancellationToken.None);
+        Assert.Equal(ReconstructionJobState.Running, status.Job!.State);
+        Assert.Equal(0, other.Provider.ResultCallCount);
+        Assert.NotNull((await other.Manager.CancelAsync(id, CancellationToken.None)).Failure);
+        Assert.Empty(other.Provider.CancelCalls);
+
+        owner.Manager.Dispose();
+        other.Manager.ReconcileInterruptedJobs();
+        Assert.Equal(ReconstructionJobState.Interrupted, other.Manager.Status(id).Job!.State);
+    }
+
+    [Fact]
     public void ReconcileInterruptedJobs_NonTerminalBecomeInterrupted_PreserveProviderFields_TerminalUntouched()
     {
         var fixture = CreateFixture();
@@ -979,7 +1009,7 @@ public sealed class ReconstructionJobManagerTests : IDisposable
         Assert.Equal("https://queue.fal.run/cancel/req-9", running.ProviderCancelUrl);
         Assert.Equal("PUT", running.ProviderCancelHttpMethod);
         Assert.Equal("interrupted", running.Error!.Code);
-        Assert.True(running.Error.Retryable);
+        Assert.False(running.Error.Retryable);
 
         var complete = fixture.Manager.Status(completeId).Job!;
         Assert.Equal(ReconstructionJobState.Complete, complete.State);                 // terminal left untouched
@@ -1483,11 +1513,11 @@ public sealed class ReconstructionJobManagerTests : IDisposable
     }
     """)!;
 
-    private Fixture CreateFixture(TimeSpan? pollInterval = null)
+    private Fixture CreateFixture(TimeSpan? pollInterval = null, string? sharedLedger = null)
     {
         var root = NewTempRoot();
         var store = new ArtifactStore(Path.Combine(root, "artifacts"));
-        var ledger = new JsonlReconstructionJobLedger(Path.Combine(root, "ledger.jsonl"));
+        var ledger = new JsonlReconstructionJobLedger(sharedLedger ?? Path.Combine(root, "ledger.jsonl"));
         var provider = new FakeReconstructionProvider();
         var downloader = new FakeDownloader();
         var publisher = new FakeSourceImagePublisher();
@@ -1680,8 +1710,13 @@ public sealed class ReconstructionJobManagerTests : IDisposable
         public Exception? GetException { get; set; }
         public Exception? SendException { get; set; }
 
+        public Action? OnPost { get; set; }
         public Task<FalHttpResponse> PostJsonAsync(Uri url, string bodyJson, CancellationToken ct)
-            => PostException is not null ? throw PostException : Task.FromResult(Posts.Dequeue());
+        {
+            OnPost?.Invoke();
+            ct.ThrowIfCancellationRequested();
+            return PostException is not null ? throw PostException : Task.FromResult(Posts.Dequeue());
+        }
 
         public Task<FalHttpResponse> GetAsync(Uri url, CancellationToken ct)
             => GetException is not null ? throw GetException : Task.FromResult(Gets.Dequeue());

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
@@ -38,12 +39,28 @@ namespace Rook.Services.Vision.Image.Gemini
             if (request is null)
                 return Failed(GenerationErrorCode.InvalidRequest, "Request is null.", "request");
 
-            if (request.Options is not GeminiImageOptions)
+            if (request.Options is not GeminiImageOptions options)
                 return Failed(
                     GenerationErrorCode.InvalidRequest,
                     $"Gemini image provider requires {nameof(GeminiImageOptions)}; got " +
                     $"{request.Options?.GetType().Name ?? "null"}.",
                     "options");
+
+            var model = GeminiImageCapabilities.ResolveRetiredId(request.Model);
+            if (!GeminiImageCapabilities.Models.TryGetValue(model, out var capability))
+                return Failed(GenerationErrorCode.InvalidRequest, "Unknown Gemini image model.", "model");
+            var validation = new GeminiImageOptionsCodec().Validate(request, options, capability);
+            if (!validation.Success)
+                return Failed(GenerationErrorCode.InvalidRequest, validation.Message!, validation.Field);
+
+            bool interaction = GeminiImageCapabilities.IsNanoBanana3(model);
+            bool layers = model == GeminiImageCapabilities.NanoBanana3Layers;
+            if (layers && resolvedMedia.Count != 1)
+                return Failed(GenerationErrorCode.InvalidRequest, "Layer decomposition requires one input image.", "media");
+            if (interaction && !layers && string.IsNullOrWhiteSpace(request.Prompt))
+                return Failed(GenerationErrorCode.InvalidRequest, "Enter an image prompt.", "prompt");
+            if (interaction && request.ReferenceImages?.Any(r => !resolvedMedia.ContainsKey(r)) == true)
+                return Failed(GenerationErrorCode.InvalidRequest, "A reference image is missing.", "reference_images");
 
             var apiKey = _apiKeyProvider();
             if (string.IsNullOrWhiteSpace(apiKey))
@@ -57,27 +74,39 @@ namespace Rook.Services.Vision.Image.Gemini
 
             try
             {
-                var url = $"{BaseUrl}/{request.Model}:generateContent";
-                var bodyJson = BuildRequestJson(request, resolvedMedia);
+                var url = interaction ? "https://generativelanguage.googleapis.com/v1beta/interactions"
+                    : $"{BaseUrl}/{model}:generateContent";
+                var bodyJson = interaction ? BuildInteraction(request, options, resolvedMedia, layers)
+                    : BuildRequestJson(request, resolvedMedia);
 
                 using var httpRequest = new HttpRequestMessage(HttpMethod.Post, url)
                 {
                     Content = new StringContent(bodyJson, Encoding.UTF8, "application/json"),
                 };
                 httpRequest.Headers.Add(ApiKeyHeader, apiKey);
+                if (interaction) httpRequest.Headers.Add("Api-Revision", "2026-05-20");
 
-                var response = await _httpClient.SendAsync(httpRequest, ct)
+                using var response = await _httpClient.SendAsync(httpRequest,
+                    interaction ? HttpCompletionOption.ResponseHeadersRead : HttpCompletionOption.ResponseContentRead, ct)
                     .ConfigureAwait(false);
+                if (response.StatusCode == HttpStatusCode.RequestTimeout || (int)response.StatusCode >= 500)
+                    return UnknownSubmission($"Gemini returned HTTP {(int)response.StatusCode}.");
+                if (interaction && response.IsSuccessStatusCode)
+                {
+                    using var stream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
+                    // Allow for base64 expansion and response metadata without a second UTF-16 copy.
+                    const long responseLimit = Jobs.ImageJobManager.MaxConfiguredOutputAggregateBytes * 4 / 3 + 1024 * 1024;
+                    var bytes = await CappedStreamReader.ReadCappedAsync(stream, responseLimit, ct).ConfigureAwait(false);
+                    if (bytes == null) return SyncFailed(GenerationErrorCode.ExecutionFailed, "Gemini image response exceeded the size limit.");
+                    return ParseInteraction(bytes, options, layers);
+                }
                 var responseJson = await response.Content.ReadAsStringAsync()
                     .ConfigureAwait(false);
 
                 if (!response.IsSuccessStatusCode)
                     return new FailedSubmitOutcome(MapProviderError(response.StatusCode, responseJson));
 
-                var result = ParseSuccess(responseJson);
-                if (result is FailedSubmitOutcome failed) return failed;
-
-                return result;
+                return ParseSuccess(responseJson);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -85,21 +114,16 @@ namespace Rook.Services.Vision.Image.Gemini
                     GenerationErrorCode.Interrupted,
                     "Request cancelled (bridge timeout).");
             }
-            catch (TaskCanceledException)
+            catch (Exception ex) when (ex is OperationCanceledException or HttpRequestException or IOException)
             {
-                return Failed(
-                    GenerationErrorCode.DependencyUnavailable,
-                    "Request timed out. Try a simpler prompt or smaller resolution.",
-                    retryable: true);
-            }
-            catch (HttpRequestException ex)
-            {
-                return Failed(
-                    GenerationErrorCode.DependencyUnavailable,
-                    $"Gemini image request failed: {ex.Message}",
-                    retryable: true);
+                return UnknownSubmission("The connection to Gemini ended before a result arrived.");
             }
         }
+
+        private static FailedSubmitOutcome UnknownSubmission(string reason) =>
+            new(new GenerationError(GenerationErrorCode.DependencyUnavailable,
+                reason + " The request may have been billed. No job ID was returned for recovery and Rook did not resubmit.",
+                false, ProviderErrorCode: "gemini_submission_unknown"), SubmissionDisposition.Unknown);
 
         public Task<ProviderStatusOutcome> GetStatusAsync(
             ProviderJobHandle handle, CancellationToken ct) =>
@@ -178,10 +202,78 @@ namespace Rook.Services.Vision.Image.Gemini
                     : resolution.ToUpperInvariant(),
             };
 
-            if (!string.IsNullOrWhiteSpace(aspectRatio))
+            if (!string.IsNullOrWhiteSpace(aspectRatio) && aspectRatio != "auto")
                 imageConfig["aspectRatio"] = aspectRatio;
 
             return imageConfig;
+        }
+
+        // The Interactions API can force PNG for every layer, including the opaque base.
+        // https://ai.google.dev/gemini-api/docs/image-generation#layer-decomposition
+        private static string BuildInteraction(ImageGenerationRequest request, GeminiImageOptions options,
+            IReadOnlyDictionary<MediaRef, ResolvedMedia> media, bool layers)
+        {
+            var input = new List<object>();
+            var references = request.ReferenceImages ?? Array.Empty<MediaRef>();
+            foreach (var key in media.Keys.Except(references).Concat(references))
+            {
+                var source = media[key];
+                input.Add(new { type = "image", mime_type = source.MimeType, data = Convert.ToBase64String(source.Bytes) });
+            }
+            var prompt = layers
+                ? $"Decompose this image into exactly {options.LayerCount} separate full-canvas PNG layers in back-to-front order. " +
+                  "Return an opaque inpainted background first, then isolated transparent foreground layers. " +
+                  "Preserve pixel positions and scale so the layers align when stacked. " + request.Prompt
+                : request.Prompt;
+            input.Add(new { type = "text", text = prompt });
+            var format = new Dictionary<string, object>
+            {
+                ["type"] = "image",
+                ["mime_type"] = options.MimeType,
+                ["image_size"] = string.IsNullOrWhiteSpace(request.Resolution) ? "1K" : request.Resolution.ToUpperInvariant()
+            };
+            if (!layers) format["background"] = options.Background ?? "auto";
+            if (!string.IsNullOrWhiteSpace(request.AspectRatio) && request.AspectRatio != "auto")
+                format["aspect_ratio"] = request.AspectRatio;
+            return JsonSerializer.Serialize(new
+            {
+                model = GeminiImageCapabilities.NanoBanana3, store = false, input,
+                generation_config = new { thinking_level = options.ThinkingLevel ?? (layers ? "high" : "medium") },
+                response_format = format
+            });
+        }
+
+        private static ProviderSubmitOutcome ParseInteraction(byte[] response, GeminiImageOptions options, bool layers)
+        {
+            var artifacts = new List<ResultArtifact>();
+            int expected = layers ? options.LayerCount : 1;
+            try
+            {
+                using var document = JsonDocument.Parse(response);
+                foreach (var step in document.RootElement.GetProperty("steps").EnumerateArray())
+                {
+                    if (step.GetProperty("type").GetString() != "model_output") continue;
+                    foreach (var block in step.GetProperty("content").EnumerateArray())
+                    {
+                        if (block.GetProperty("type").GetString() != "image") continue;
+                        if (!block.GetProperty("data").TryGetBytesFromBase64(out var data) ||
+                            data == null || ImageMimeDetector.Detect(data) != options.MimeType)
+                            return SyncFailed(GenerationErrorCode.ExecutionFailed, $"Gemini did not return a valid {options.MimeType} image.");
+                        var role = artifacts.Count == 0 ? ImageMediaRoles.Image : $"layer_{artifacts.Count}";
+                        artifacts.Add(new ResultArtifact(role, new InlineArtifactBody(data), options.MimeType,
+                            new Dictionary<string, JsonNode>()));
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)
+            {
+                return SyncFailed(GenerationErrorCode.ExecutionFailed, "Gemini returned an incomplete image response.");
+            }
+            if (artifacts.Count != expected)
+                return SyncFailed(GenerationErrorCode.ExecutionFailed,
+                    $"Requested {expected} image output(s) but Gemini returned {artifacts.Count}.");
+            return new SyncSubmitOutcome(new SuccessResultOutcome(
+                new ProviderResultEnvelope(artifacts, new Dictionary<string, JsonNode>())));
         }
 
         private static ProviderSubmitOutcome ParseSuccess(string responseJson)
@@ -322,7 +414,6 @@ namespace Rook.Services.Vision.Image.Gemini
                 HttpStatusCode.Unauthorized => GenerationErrorCode.DependencyUnavailable,
                 HttpStatusCode.Forbidden => GenerationErrorCode.DependencyUnavailable,
                 (HttpStatusCode)429 => GenerationErrorCode.QuotaExceeded,
-                _ when (int)status >= 500 => GenerationErrorCode.DependencyUnavailable,
                 _ => GenerationErrorCode.ExecutionFailed,
             };
 
@@ -353,7 +444,7 @@ namespace Rook.Services.Vision.Image.Gemini
             return new GenerationError(
                 Code: code,
                 Message: message!,
-                Retryable: (int)status >= 500,
+                Retryable: false,
                 ProviderErrorCode: providerCode,
                 ProviderDetail: detail.Count == 0 ? null : detail);
         }

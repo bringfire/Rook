@@ -19,6 +19,7 @@ namespace Rook.Services.Vision.Video.Fal
         public (FalVeoBinding? Binding, GenerationError? Error) GetCandidate(VideoGenerationRequest request)
         {
             var model = VideoSubmissionCoordinator.FalModelFor(request.Model) ?? request.Model;
+            if (model == FalOmniProviderRegistration.ModelId) return FalOmniProviderRegistration.Resolve(request);
             var suffix = request.Mode == VideoMode.Interp ? "/first-last-frame-to-video" : request.Mode == VideoMode.I2V ? "/image-to-video" : (request.ReferenceFrames?.Count ?? 0) > 0 ? "/reference-to-video" : "";
             var binding = All.SingleOrDefault(b => b.SubmitEndpoint == model + suffix);
             return binding is null ? (null, Error("Unsupported fal Veo tier or mode.", "mode")) : (binding, null);

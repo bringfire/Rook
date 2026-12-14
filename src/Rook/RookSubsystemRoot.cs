@@ -246,7 +246,8 @@ namespace Rook
                     var selector = new ReplicateImageArtifactRequestFactorySelector(
                         () => SharedGenerationSecretStore.GetSecret(
                             GenerationSecretKeys.ReplicateApiToken));
-                    var executor = new ImageSubmissionExecutor(registry);
+                    var executor = new ImageSubmissionExecutor(registry,
+                        () => SharedGenerationSecretStore.HasSecret(GenerationSecretKeys.FalApiKey));
                     var manager = new ImageJobManager(
                         registry,
                         SharedArtifactStore,

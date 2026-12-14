@@ -131,6 +131,41 @@ namespace Rook.GhMedia.Tests
             Assert.True(reloaded.TryGet("hash-b", out _));
         }
 
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void RecipeCacheStore_ReopensVideoWithoutItsPoster(bool hasStartFrame)
+        {
+            var cachePath = Path.Combine(_tempDir, "cache.json");
+            var video = Path.Combine(_tempDir, "clip.mp4");
+            var poster = Path.Combine(_tempDir, "poster.png");
+            var start = Path.Combine(_tempDir, "start.png");
+            File.WriteAllText(video, "video");
+            File.WriteAllText(poster, "preview");
+            if (hasStartFrame)
+                File.WriteAllText(start, "start");
+
+            var token = new MediaToken(MediaKind.Video, "clip", Guid.NewGuid(), Role: "video",
+                FilePath: video, PreviewImagePath: poster, ParentArtifactIds: new[] { Guid.NewGuid() },
+                RolePaths: new Dictionary<string, string> { ["poster"] = poster, ["start_frame"] = start });
+            new RecipeCacheStore(cachePath).Put("clip", token, "parents");
+            File.Delete(poster);
+
+            var reopened = new RecipeCacheStore(cachePath);
+            Assert.True(reopened.TryGet("clip", out var hit));
+            Assert.Equal(token.ArtifactId, hit!.Token.ArtifactId);
+            Assert.Equal(token.EffectiveParentIds, hit.Token.EffectiveParentIds);
+            Assert.Equal("parents", hit.ParentSignature);
+            Assert.Equal(hasStartFrame ? start : null, hit.Token.PreviewImagePath);
+            Assert.False(hit.Token.HasRole("poster"));
+            Assert.Null(hit.Token.WithRole("poster", MediaKind.Image).FilePath);
+            Assert.Equal(hasStartFrame, hit.Token.HasRole("start_frame"));
+            Assert.True(new RecipeCacheStore(cachePath).TryGetForExecution("clip", out _));
+
+            File.Delete(video);
+            Assert.False(reopened.TryGet("clip", out _));
+        }
+
         [Fact]
         public async Task RunCoalescedAsync_ExecutesBarrierSynchronizedConcurrentSameKeyWorkOnlyOnce()
         {

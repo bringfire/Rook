@@ -8,6 +8,11 @@ namespace Rook.Services.Vision.Video.Framing
     {
         public const long OriginalBytes = 33_554_432, BundleOriginalBytes = 67_108_864;
         public const long TransientBytes = 134_217_728, RetainedBytes = 268_435_456;
+        // A single MP4 streams from the frozen source. Leave room for I/O within the existing phase budget.
+        public const long ClipBytes = 120L * 1024 * 1024;
+        public static long SourceLimit(string role) => role == "source_video" ? ClipBytes : OriginalBytes;
+        public static bool Fits(long length, long admitted, string role) =>
+            length <= SourceLimit(role) && (role == "source_video" ? admitted == 0 : length <= BundleOriginalBytes - admitted);
         public const long RendererCommitBytes = 536_870_912;
         public const int ChunkBytes = 65_536, UploadBytes = 8_000_000, RasterEdge = 16_384;
         public const long RasterPixels = 32_000_000;
@@ -63,13 +68,12 @@ namespace Rook.Services.Vision.Video.Framing
         public long AdmittedOriginalBytes => Interlocked.Read(ref _originalBytes);
         internal VideoPreparationLease(long limit, Action release)
         { _release = release; Buffers = new VideoBufferBudget(limit, TryRelease); }
-        internal bool AdmitOriginal(long length)
+        internal bool AdmitOriginal(long length, string role = "")
         {
-            if (length > VideoPreparationLimits.OriginalBytes) return false;
             // A lease is serial by contract; keep admission atomic for cancellation/diagnostics.
             lock (this)
             {
-                if (length > VideoPreparationLimits.BundleOriginalBytes - _originalBytes) return false;
+                if (!VideoPreparationLimits.Fits(length, _originalBytes, role)) return false;
                 _originalBytes += length; return true;
             }
         }

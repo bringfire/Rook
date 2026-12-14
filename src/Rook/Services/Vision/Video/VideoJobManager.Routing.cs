@@ -19,14 +19,18 @@ namespace Rook.Services.Vision.Video
         public bool ConfirmedRoutingAvailable => _routeCoordinator != null && _routeQuotes != null;
         public JsonObject ModelAvailability(string model)
         {
-            if (_routeCoordinator == null || !VideoSubmissionCoordinator.IsAffectedModel(model)) return new JsonObject();
+            if (_routeCoordinator == null) return new JsonObject();
+            if (VideoSubmissionCoordinator.RetiredVeo(model, _clock.UtcNow()))
+                return new JsonObject { ["can_generate"] = false, ["new_submission_available"] = false,
+                    ["availability_reason"] = "retired", ["generation_unavailable_reason"] = "Google retired this Veo endpoint. Select Omni for new work." };
+            if (!VideoSubmissionCoordinator.IsAffectedModel(model)) return new JsonObject();
             bool googleModel = VideoSubmissionCoordinator.IsGoogleModel(model), configured = false, falConfigured = false, secretFailed = false;
             try {
                 configured = _routeCoordinator.Secrets.HasSecret(googleModel ? GenerationSecretKeys.GeminiApiKey : GenerationSecretKeys.FalApiKey);
                 if (!configured && googleModel) falConfigured = _routeCoordinator.Secrets.HasSecret(GenerationSecretKeys.FalApiKey);
             } catch { secretFailed = true; }
             string falModel = VideoSubmissionCoordinator.FalModelFor(model) ?? model;
-            bool falAvailable = _routeCoordinator.Bindings.All.Any(b => b.ModelId == falModel && b.SubmissionVerified && (b.NewSubmissionCutoffUtc == null || b.NewSubmissionCutoffUtc > _clock.UtcNow()));
+            bool falAvailable = VideoSubmissionCoordinator.IsOmniModel(model) || _routeCoordinator.Bindings.All.Any(b => b.ModelId == falModel && b.SubmissionVerified && (b.NewSubmissionCutoffUtc == null || b.NewSubmissionCutoffUtc > _clock.UtcNow()));
             bool available = googleModel || falAvailable;
             bool canGenerate = !secretFailed && (configured && available || googleModel && falConfigured && falAvailable);
             string? reason = canGenerate ? null : secretFailed ? "Generation credential store could not be read." : googleModel && !falAvailable
@@ -55,6 +59,7 @@ namespace Rook.Services.Vision.Video
             internal VideoRouteCandidate Candidate;
             internal volatile ProviderJobHandle? KnownHandle;
             internal VideoPreparedBundleLease? Bundle;
+            internal JobProcessLease? Lease;
             internal volatile VideoStopPersistence StopPersistence;
             internal volatile bool PersistenceFailed;
             internal int CleanupRunning;
@@ -90,13 +95,14 @@ namespace Rook.Services.Vision.Video
                 if (_routeQuotes.ValidateConfirmation(quote, confirmation, candidate) is { } confirmationError) return JobSubmitResult.Fail(confirmationError);
                 var now = _clock.UtcNow();
                 var record = VideoJobRecordFactory.From(_idGenerator.NewJobId(), candidate.Request, candidate.Model, candidate.Estimate!, VideoJobState.Queued, now);
-                var data = new JsonObject { ["requested_provider"] = VideoSubmissionCoordinator.IsGoogleModel(intent.Request.Model) ? "veo" : "fal", ["requested_model"] = intent.Request.Model, ["supplied_options"] = intent.SuppliedOptions, ["normalized_google_options"] = intent.Request.Options is VeoOptions veo ? new VeoOptionsCodec().Serialize(veo) : null, ["accepted_quote"] = quote.CanonicalSnapshot, ["estimate_fingerprint"] = confirmation.EstimateFingerprint, ["max_estimated_cost_usd"] = confirmation.MaxEstimatedCostUsd, ["deadline_utc"] = now.AddMinutes(20).ToString("O"), ["phase"] = "queued", ["attempts"] = new JsonArray() };
+                var data = new JsonObject { ["requested_provider"] = VideoSubmissionCoordinator.RequestedProvider(intent.Request.Model), ["requested_model"] = intent.Request.Model, ["supplied_options"] = intent.SuppliedOptions, ["normalized_google_options"] = intent.Request.Options is VeoOptions veo ? new VeoOptionsCodec().Serialize(veo) : null, ["accepted_quote"] = quote.CanonicalSnapshot, ["estimate_fingerprint"] = confirmation.EstimateFingerprint, ["max_estimated_cost_usd"] = confirmation.MaxEstimatedCostUsd, ["deadline_utc"] = now.AddMinutes(20).ToString("O"), ["phase"] = "queued", ["attempts"] = new JsonArray() };
                 if (bundle.SourcePreparation != null) data["source_preparation"] = bundle.SourcePreparation;
                 record = VideoExecutionSnapshot.Write(record, new VideoExecutionSnapshot(1, data));
                 ct.ThrowIfCancellationRequested();
-                try { _ledger.Append(record); _routeRecordCache[record.JobId] = record; }
+                JobProcessLease? lease;
+                try { lease = AppendInitialSnapshot(record); }
                 catch { return JobSubmitResult.Fail(PersistenceError()) with { Execution = new VideoExecutionProjection(new JsonObject { ["execution_stopped"] = true, ["stop_persistence"] = "failed", ["durability_unknown"] = true, ["job_id"] = record.JobId.ToString("D") }) }; }
-                var job = new RoutedJob(record, intent, quote, confirmation, new VideoExecutionBudget(now.AddMinutes(20), _clock, _routeTimer), candidate) { Bundle = bundle };
+                var job = new RoutedJob(record, intent, quote, confirmation, new VideoExecutionBudget(now.AddMinutes(20), _clock, _routeTimer), candidate) { Bundle = bundle, Lease = lease };
                 _routedJobs[record.JobId] = job; transferred = true;
                 job.Budget.Token.Register(() => {
                     if (job.Budget.FirstStopReason is null) return;
@@ -219,7 +225,9 @@ namespace Rook.Services.Vision.Video
                         if (credential != null) data["credential_failure"] = VideoCredentialErrors.Project(credential);
                     }));
                     if (uncertain) throw new RouteFailure(failure.Error);
-                    var fallback = job.Candidate.Model.ProviderName == "veo" ? _routeCoordinator!.SelectFallback(job.Quote, failure.Error) : null;
+                    var fallback = VideoSubmissionCoordinator.IsOmniModel(job.Candidate.Model.ModelId)
+                        ? _routeCoordinator!.OmniFallback(job.Quote, job.Candidate, failure.Error)
+                        : job.Candidate.Model.ProviderName == "veo" ? _routeCoordinator!.SelectFallback(job.Quote, failure.Error) : null;
                     if (fallback is null) throw new RouteFailure(VideoSubmissionCoordinator.FallbackReason(failure.Error) != null && job.Candidate.Model.ProviderName == "veo" ? job.Quote.Candidates.FirstOrDefault(c => c.Model.ProviderName == "fal")?.EligibilityError ?? failure.Error : failure.Error);
                     PrepareRoutedBinding(job, fallback, VideoSubmissionCoordinator.FallbackReason(failure.Error));
                 }
@@ -260,6 +268,7 @@ namespace Rook.Services.Vision.Video
                 job.Finished.TrySetResult(true);
                 job.Budget.Dispose();
                 if (acquired) try { _concurrency.Release(); } catch (ObjectDisposedException) { }
+                job.Lease?.Dispose();
                 AfterRunForTests?.Invoke(job.Durable.JobId);
             }
         }
@@ -294,10 +303,12 @@ namespace Rook.Services.Vision.Video
                 CheckRouted(job);
                 job.Candidate = candidate;
                 var next = record with { Provider = candidate.Model.ProviderName, Model = candidate.Model.ModelId, ProviderOptions = candidate.Model.OptionsCodec.Serialize(candidate.Request.Options), Pricing = candidate.Estimate!.Pricing };
-                if (fallbackReason != null || candidate.Model.ProviderName == "fal" && VideoSubmissionCoordinator.IsGoogleModel(job.Intent.Request.Model))
+                var requestedProvider = VideoSubmissionCoordinator.RequestedProvider(job.Intent.Request.Model);
+                if (fallbackReason != null || candidate.Model.ProviderName != requestedProvider)
                 {
                     var extensions = (JsonObject?)next.Extensions?.DeepClone() ?? new JsonObject();
-                    extensions["video_route"] = new JsonObject { ["version"] = 1, ["requested_provider"] = "veo", ["requested_model"] = job.Intent.Request.Model, ["effective_provider"] = "fal", ["effective_model"] = candidate.Model.ModelId, ["provider_endpoint"] = candidate.Binding?.SubmitEndpoint, ["fallback_reason"] = fallbackReason ?? "gemini_key_missing" };
+                    extensions["video_route"] = new JsonObject { ["version"] = 1, ["requested_provider"] = requestedProvider, ["requested_model"] = job.Intent.Request.Model, ["effective_provider"] = candidate.Model.ProviderName, ["effective_model"] = candidate.Model.ModelId, ["provider_endpoint"] = candidate.Binding?.SubmitEndpoint, ["fallback_reason"] = fallbackReason ?? (VideoSubmissionCoordinator.RetiredVeo(job.Intent.Request.Model, _clock.UtcNow()) ? "google_retired" :
+                        requestedProvider == "fal" ? "fal_unavailable" : job.Quote.Candidates.Any(c => c.Model.ProviderName == requestedProvider) ? "settings_unsupported" : "gemini_key_missing") };
                     next = next with { Extensions = extensions };
                 }
                 return UpdateRouted(next, data => { data["phase"] = "preparation"; data["effective_binding"] = candidate.Binding?.SubmitEndpoint; data["profile_revision"] = candidate.Binding?.ProfileRevision; data["effective_provider"] = candidate.Model.ProviderName; data["effective_model"] = candidate.Model.ModelId; data["effective_options"] = candidate.Model.OptionsCodec.Serialize(candidate.Request.Options); data["effective_pricing"] = new JsonObject { ["estimated_cost_usd"] = candidate.Estimate!.DollarsUsd, ["currency"] = candidate.Estimate.Pricing.Currency, ["source"] = candidate.Estimate.Pricing.PricingSource }; data["route_receipt"] = next.Extensions?["video_route"]?.DeepClone(); }, VideoJobState.Submitting);
@@ -439,9 +450,31 @@ namespace Rook.Services.Vision.Video
                 throw;
             }
         }
+        // Listing discovers jobs submitted by other sessions since startup.
+        // Status and Gallery only need to refresh known, unsettled jobs.
+        private void RefreshObservedJobs(Guid? requestedId = null)
+        {
+            if (requestedId.HasValue && !_observedJobs.ContainsKey(requestedId.Value)) return;
+            var read = _ledger.ReadAll();
+            _routeReadErrors = read.Errors;
+            foreach (var latest in read.Records)
+            {
+                if (!_observedJobs.ContainsKey(latest.JobId))
+                {
+                    if (requestedId.HasValue || _routedJobs.ContainsKey(latest.JobId) ||
+                        _runningJobs.ContainsKey(latest.JobId) || !_routeRecordCache.TryAdd(latest.JobId, latest)) continue;
+                    if (!IsTerminal(latest.State)) _observedJobs.TryAdd(latest.JobId, 0);
+                    continue;
+                }
+                _routeRecordCache.AddOrUpdate(latest.JobId, latest,
+                    (_, current) => IsTerminal(current.State) ? current : latest);
+                if (IsTerminal(latest.State)) _observedJobs.TryRemove(latest.JobId, out _);
+            }
+        }
         private bool TryGetRoutedRecord(Guid id, out VideoJobRecord? record)
         {
             if (_routedJobs.TryGetValue(id, out var job)) { record = job.Durable; return true; }
+            RefreshObservedJobs(id);
             if (_routeRecordCache.TryGetValue(id, out record) && record.Extensions?.ContainsKey("video_execution") == true) return true;
             record = null; return false;
         }
@@ -469,7 +502,18 @@ namespace Rook.Services.Vision.Video
         {
             if (!VideoPublicationService.IsAffectedArtifact(artifact)) return true;
             if (!artifact.Metadata.TryGetValue("video_job_id", out var owner) || owner is not JsonValue value || !value.TryGetValue<string>(out var text) || !Guid.TryParse(text, out var jobId)) return false;
-            return _publication.IsVisible(artifact, _routeRecordCache.TryGetValue(jobId, out var record) ? record : null);
+            // Gallery can be the first view opened after another session publishes a video.
+            RefreshObservedJobs(jobId);
+            if (!_routeRecordCache.TryGetValue(jobId, out var record) && _ledger is JsonlVideoJobLedger)
+            {
+                record = FindLedgerRecord(jobId);
+                if (record != null)
+                {
+                    _routeRecordCache.TryAdd(jobId, record);
+                    if (!IsTerminal(record.State)) _observedJobs.TryAdd(jobId, 0);
+                }
+            }
+            return _publication.IsVisible(artifact, record);
         }
         private void RepairRoutedArtifacts()
         {
@@ -491,7 +535,12 @@ namespace Rook.Services.Vision.Video
             if (artifact == null || !IsArtifactVisible(artifact)) return JobFetchResult.Failed(VideoJobState.Error, VideoProviderOutcomeAdapters.ToVideoJobError(RoutingError("Completed video artifact is unavailable."))) with { Execution = projection };
             return JobFetchResult.Complete(id, artifact.Files.Select(f => new JobResultFile(f.Role, f.Path)).ToArray()) with { Execution = projection };
         }
-        private VideoJobLedgerReadResult ReadConsumerLedger() => _routeCoordinator is null ? _ledger.ReadAll() : new VideoJobLedgerReadResult(_routeRecordCache.Values.ToArray(), _routeReadErrors);
+        private VideoJobLedgerReadResult ReadConsumerLedger()
+        {
+            if (_routeCoordinator is null) return _ledger.ReadAll();
+            RefreshObservedJobs();
+            return new VideoJobLedgerReadResult(_routeRecordCache.Values.ToArray(), _routeReadErrors);
+        }
         private void AppendCommittedSnapshot(VideoJobRecord record) { _ledger.Append(record); _routeRecordCache[record.JobId] = record; }
         private void ReconcileRoutedRecord(VideoJobRecord record)
         {

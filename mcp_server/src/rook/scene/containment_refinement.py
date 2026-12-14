@@ -398,7 +398,9 @@ class ContainmentRefiner:
                 "refined": refined, "bySource": by_source}
 
     async def refine(self, object_ids, *, port=None) -> dict:
-        await self._analytics.sync(port=port)
+        refresh = await self._analytics.sync(port=port)
+        if refresh.get("synced") is False:
+            return {"success": False, "error": refresh["error"]}
         graph_sequence = self._analytics.sequence
         self._prune_if_advanced(graph_sequence)
 
@@ -428,8 +430,6 @@ _refiners_by_analytics: weakref.WeakKeyDictionary[SceneGraphAnalytics, Containme
 def get_containment_refiner(analytics: SceneGraphAnalytics | None = None) -> ContainmentRefiner:
     """Return a ContainmentRefiner bound to the given or active scene graph."""
     global _refiner
-    if analytics is None and _refiner is not None:
-        return _refiner
     resolved = analytics or get_scene_graph()
     cached = _refiners_by_analytics.get(resolved)
     if cached is not None:

@@ -14,7 +14,7 @@
 
 #define MyAppName "Rook"
 #ifndef MyAppVersion
-#define MyAppVersion "1.9.0"
+#define MyAppVersion "1.9.1"
 #endif
 #define MyAppPublisher "Bringfire"
 #define MyAppURL "https://github.com/bringfire/rook-release"
@@ -84,6 +84,9 @@
 [Setup]
 ; v2 AppId prevents appending into legacy 1.8.0 unins000.dat; 1.8.0 is retired post-commit.
 AppId={{D4F7B8E2-9C1A-4E6B-8D3F-2A5C7E9B1D4F}
+; Older logs include recursive deletion of Temp\rook. Keep the same AppId, but
+; retire those instructions on upgrade. Plugin cleanup follows install-ownership.json.
+UninstallLogMode=overwrite
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
@@ -322,6 +325,8 @@ Source: "{#RepoRoot}\installer\agent-assets\ROOK_CODEX_POST_INSTALL.md"; DestDir
 Source: "{#RepoRoot}\installer\agent-assets\ROOK_ANTIGRAVITY_POST_INSTALL.md"; DestDir: "{localappdata}\Rook"; Flags: ignoreversion
 
 ; --- Post-install setup script (always included, launched from Pascal script) ---
+Source: "{#McpServerDir}\src\rook\rook_client_config.py"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#McpServerDir}\src\rook\rook_dpapi.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "post_install.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PrimeRuntimePayload}\*"; DestDir: "{code:GetPrimeIncomingDir}"; Components: mcp; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "python_runtime_install.py"; DestDir: "{app}"; Flags: ignoreversion
@@ -358,16 +363,31 @@ Source: "AGENTS.md"; DestDir: "{localappdata}\Rook"; Components: codex antigravi
 ;   {userappdata}\Rook\artifacts
 ;   {localappdata}\Rook\rookvision_director
 ;   {localappdata}\Rook\data
-Type: filesandordirs; Name: "{app}\mcp_server"
-Type: filesandordirs; Name: "{app}\chirp"
+; Keep user .env files in place, including when Python cleanup cannot run.
+; Inno removes its own [Files] entries. Also clean generated or carried-over payloads.
+Type: filesandordirs; Name: "{app}\mcp_server\src\rook"
+Type: filesandordirs; Name: "{app}\chirp\src\chirp"
+Type: filesandordirs; Name: "{app}\chirp\.venv"
+Type: filesandordirs; Name: "{app}\prime"
+Type: filesandordirs; Name: "{app}\python-wheelhouse"
+Type: filesandordirs; Name: "{app}\kernel-wheelhouse"
+Type: filesandordirs; Name: "{app}\__pycache__"
 Type: filesandordirs; Name: "{app}\knowledge"
-Type: filesandordirs; Name: "{localappdata}\Rook\app"
+Type: files; Name: "{app}\mcp_server\.env.example"
+Type: files; Name: "{app}\chirp\.env.example"
+Type: dirifempty; Name: "{app}\mcp_server\src"
+Type: dirifempty; Name: "{app}\chirp\src"
+Type: dirifempty; Name: "{app}\mcp_server"
+Type: dirifempty; Name: "{app}\chirp"
 Type: filesandordirs; Name: "{localappdata}\Rook\python"
 Type: filesandordirs; Name: "{localappdata}\Rook\venv"
 Type: filesandordirs; Name: "{localappdata}\Rook\installer-cache"
 Type: filesandordirs; Name: "{localappdata}\Rook\logs"
 Type: filesandordirs; Name: "{localappdata}\Rook\discovery"
-Type: filesandordirs; Name: "{localappdata}\Temp\rook"
+; Legacy TEMP storage can also hold registry databases, GH Media recipes and captures.
+Type: files; Name: "{localappdata}\Temp\rook\chat_service.log"
+Type: files; Name: "{localappdata}\Temp\rook\webview-focus.log"
+Type: dirifempty; Name: "{localappdata}\Temp\rook"
 Type: files; Name: "{localappdata}\Rook\CLAUDE.md"
 Type: files; Name: "{localappdata}\Rook\ROOK_CLAUDE_POST_INSTALL.md"
 Type: files; Name: "{localappdata}\Rook\ROOK_CODEX_POST_INSTALL.md"

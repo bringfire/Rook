@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using Rook.GhMedia.Client;
 
 namespace Rook.GhMedia.Tokens
@@ -32,6 +33,11 @@ namespace Rook.GhMedia.Tokens
         string? Summary = null,
         string? ExpectedCacheKey = null)
     {
+        public string? Provider { get; init; }
+
+        internal string StatusWithProvider(string status) =>
+            string.IsNullOrWhiteSpace(Provider) ? status : $"{status} · {Provider}";
+
         public bool IsMaterialized => ArtifactId.HasValue && ArtifactId.Value != Guid.Empty;
 
         public string GetPlannedCacheLookupKey()
@@ -86,6 +92,16 @@ namespace Rook.GhMedia.Tokens
                     ? (path ?? PreviewImagePath)
                     : PreviewImagePath,
             };
+        }
+
+        // The component emits image outputs by role, independently of the thumbnail.
+        internal MediaToken WithoutMissingPreview()
+        {
+            var roles = new Dictionary<string, string>(EffectiveRolePaths, StringComparer.Ordinal);
+            if (!File.Exists(GetPathForRole("poster"))) roles.Remove("poster");
+            if (!File.Exists(GetPathForRole("start_frame"))) roles.Remove("start_frame");
+            roles.TryGetValue("start_frame", out var start);
+            return this with { PreviewImagePath = start, RolePaths = roles };
         }
 
         public MediaToken WithStrippedLocalPaths()
@@ -150,7 +166,11 @@ namespace Rook.GhMedia.Tokens
                 ParentArtifactIds: envelope.ParentIds,
                 ModelId: modelId,
                 EstimatedCostUsd: estimatedCostUsd,
-                Summary: summary);
+                Summary: summary)
+            {
+                Provider = envelope.Metadata.GetValueOrDefault("effective_provider")
+                    ?? envelope.Metadata.GetValueOrDefault("provider"),
+            };
         }
     }
 }

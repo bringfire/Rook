@@ -77,6 +77,12 @@ namespace Rook.Services.Vision.Image.Vertex
         VertexAccessTokenLease? Lease,
         VertexAccessTokenFailure? Failure);
 
+    // Read the existing account status without minting a token during an estimate.
+    internal interface IVertexConfigurationProbe
+    {
+        Task<bool> IsConfiguredAsync(CancellationToken ct);
+    }
+
     internal interface IVertexAccessTokenSource
     {
         Task<VertexAccessTokenResult> AcquireAsync(

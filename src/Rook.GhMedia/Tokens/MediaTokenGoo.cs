@@ -126,10 +126,11 @@ namespace Rook.GhMedia.Tokens
             var trimmed = text!.Trim();
             if (Guid.TryParseExact(trimmed, "D", out var id) && id != Guid.Empty)
             {
-                Value = new MediaToken(MediaKind.Image, RecipeHasher.Compute("external_artifact",
+                var isVideo = this is VideoTokenGoo;
+                Value = new MediaToken(isVideo ? MediaKind.Video : MediaKind.Image, RecipeHasher.Compute("external_artifact",
                     new Dictionary<string, object?> { ["artifact_id"] = id.ToString("D") }),
                     ArtifactId: id,
-                    Role: "image");
+                    Role: isVideo ? "video" : "image");
                 return true;
             }
             return false;

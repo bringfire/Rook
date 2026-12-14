@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
+using Rook.Artifacts;
 using Rook.Services.Vision.Generation;
 using Rook.Services.Vision.Image.Jobs;
 using Xunit;
@@ -33,6 +34,21 @@ namespace Rook.Tests.Services.Vision.Image.Jobs
         }
 
         [Fact]
+        public void Append_after_interrupted_write_keeps_the_next_provider_receipt()
+        {
+            var ledger = Ledger();
+            var first = Initial(Guid.NewGuid(), ImageJobState.Queued);
+            ledger.Append(first);
+            File.AppendAllText(ledger.FilePath, "{\"job_id\":");
+            ledger.Append(ImageJobLedgerRecordFactory.WithState(first, ImageJobState.Polling,
+                first.UpdatedAt.AddSeconds(1), providerJobId: "prediction-123"));
+
+            var read = ledger.ReadAll();
+            Assert.Equal("prediction-123", Assert.Single(read.Records).ProviderJobId);
+            Assert.Single(read.Errors);
+        }
+
+        [Fact]
         public void Append_and_read_compacts_last_record_per_job()
         {
             var ledger = Ledger();
@@ -53,6 +69,26 @@ namespace Rook.Tests.Services.Vision.Image.Jobs
             var record = Assert.Single(read.Records);
             Assert.Equal(ImageJobState.Polling, record.State);
             Assert.Equal("prediction-123", record.ProviderJobId);
+        }
+
+        [Fact]
+        public void Reopened_job_resolves_the_saved_image_and_parent()
+        {
+            var root = Path.Combine(_root, "artifacts");
+            var store = new ArtifactStore(root);
+            var blobs = new[] { new BlobInput("image", new byte[] { 1, 2, 3 }, "png") };
+            var parent = store.Create("image_capture", blobs);
+            var edited = store.Create("generated_image", blobs, parentIds: new[] { parent.Id });
+            var job = Initial(Guid.NewGuid(), ImageJobState.Queued);
+            Ledger().Append(ImageJobLedgerRecordFactory.WithState(
+                job, ImageJobState.Complete, job.UpdatedAt.AddSeconds(1), resultArtifactId: edited.Id));
+
+            var record = Assert.Single(Ledger().ReadAll().Records);
+            var reopened = new ArtifactStore(root);
+            var saved = reopened.Get(record.ResultArtifactId!.Value)!;
+            Assert.Equal(edited.Id, saved.Id);
+            Assert.Equal(parent.Id, Assert.Single(saved.ParentIds));
+            Assert.Equal(new byte[] { 1, 2, 3 }, File.ReadAllBytes(reopened.GetBlobAbsolutePath(saved.Id, "image")));
         }
 
         [Fact]

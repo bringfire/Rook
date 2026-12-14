@@ -121,6 +121,32 @@ namespace Rook.Tests.UI.Vision
         // ─── Async op timeout — behavioral coverage ───────────────────
 
         [Fact]
+        public async Task DispatchWithTimeout_MediaPreparationLeavesTheUiContextBeforeFirstAwait()
+        {
+            var previous = SynchronizationContext.Current;
+            var ui = new SynchronizationContext();
+            SynchronizationContext? preparationContext = null;
+            Task<ApiResponse> pending;
+            try
+            {
+                SynchronizationContext.SetSynchronizationContext(ui);
+                pending = VisionWebSurface.DispatchWithTimeoutAsync(
+                    "generate", TimeSpan.FromSeconds(5), _ =>
+                    {
+                        // The real handler resolves reference files before its first await.
+                        preparationContext = SynchronizationContext.Current;
+                        return Task.FromResult(new ApiResponse { Success = true });
+                    });
+            }
+            finally
+            {
+                SynchronizationContext.SetSynchronizationContext(previous);
+            }
+            Assert.True((await pending).Success);
+            Assert.NotSame(ui, preparationContext);
+        }
+
+        [Fact]
         public async Task DispatchWithTimeout_HappyPath_PassesResponseThrough()
         {
             var expected = new ApiResponse
@@ -234,12 +260,12 @@ namespace Rook.Tests.UI.Vision
             {
                 // Image (PR-5a/5b)
                 "generate", "enhance_prompt", "test_api_key",
-                "capture_depth", "capture_viewport", "preview_viewport",
+                "capture_depth", "capture_viewport", "preview_viewport", "save_viewport_preview",
                 "list_views",
                 "list_artifacts", "get_artifact", "approve_artifact",
                 "delete_artifact", "consume_approved",
                 "set_api_key", "get_settings_overview",
-                "set_provider_secret", "test_provider_secret",
+                "set_provider_secret", "test_provider_secret", "set_media_provider",
                 "clear_provider_secret", "list_image_models",
                 "open_artifacts_folder", "reveal_artifact_file",
                 // Hidden image job ops — bridge-only, not native HTTP.
@@ -279,6 +305,7 @@ namespace Rook.Tests.UI.Vision
         [InlineData("capture_depth", "Ui")]
         [InlineData("capture_viewport", "Ui")]
         [InlineData("preview_viewport", "Ui")]
+        [InlineData("save_viewport_preview", "OffUi")]
         [InlineData("list_views", "Ui")]
         [InlineData("list_artifacts", "OffUi")]
         [InlineData("get_artifact", "OffUi")]
@@ -767,38 +794,31 @@ namespace Rook.Tests.UI.Vision
             var js = ReadVisionResource("app.js");
 
             Assert.Contains("function isSourceImageAsyncImageModel", js);
-            Assert.Contains("function shouldSubmitPromptOnlyAsyncImageJob", js);
             Assert.Contains("const sourcePath = capturedViewport && capturedViewport.file_path;", js);
             Assert.Contains("await generateImageJob(prompt, model, sourcePath);", js);
-            Assert.Contains("if (sourcePath && isSourceImageAsyncImageModel(model)) args.input_image_path = sourcePath;", js);
-            Assert.Contains("if (sourcePath && isSourceImageAsyncImageModel(model)) args.aspect_ratio = \"match_input_image\";", js);
-            Assert.Contains("if (shouldSubmitPromptOnlyAsyncImageJob(model, sourcePath))", js);
 
             var jobStart = js.IndexOf("async function generateImageJob", StringComparison.Ordinal);
             var jobEnd = js.IndexOf("function showImageJobStatus", StringComparison.Ordinal);
             Assert.True(jobStart >= 0);
             Assert.True(jobEnd > jobStart);
             var jobBody = js.Substring(jobStart, jobEnd - jobStart);
+            Assert.Contains("args.input_image_path = sourcePath;", jobBody);
+            Assert.Contains("args.aspect_ratio = \"match_input_image\";", jobBody);
             Assert.DoesNotContain("reference_image_paths", jobBody);
         }
 
         [Fact]
-        public void AppJs_GenerateAllowsPromptOnlyForDualCapabilityAsyncModelsWithoutSource()
+        public void AppJs_GenerateRequiresViewportForDualCapabilityAsyncModels()
         {
             var js = ReadVisionResource("app.js");
-
-            Assert.Contains("function canRunPromptOnlyAsyncImageJob", js);
-            Assert.Contains("model.supports_text_to_image !== false", js);
-            Assert.Contains("function shouldSubmitPromptOnlyAsyncImageJob", js);
-            Assert.Contains("&& (!sourcePath || model.supports_image_to_image === false);", js);
 
             var validateStart = js.IndexOf("function validateGenerateModelForSubmit", StringComparison.Ordinal);
             var validateEnd = js.IndexOf("function validateStudioModelForSubmit", validateStart, StringComparison.Ordinal);
             Assert.True(validateStart >= 0, "Generate validation helper must exist.");
             Assert.True(validateEnd > validateStart, "Generate validation helper body must be bounded.");
             var validateBody = js.Substring(validateStart, validateEnd - validateStart);
-            Assert.Contains("!canRunPromptOnlyAsyncImageJob(model)", validateBody);
-            Assert.DoesNotContain("!isPromptOnlyAsyncImageModel(model)", validateBody);
+            Assert.Contains("!(capturedViewport && capturedViewport.file_path)", validateBody);
+            Assert.Contains("Capture a viewport first.", validateBody);
         }
 
         [Fact]
@@ -836,7 +856,7 @@ namespace Rook.Tests.UI.Vision
             Assert.Contains("function updateGenerateInputMode", js);
             Assert.Contains("generate-input-disabled", js);
             Assert.Contains("let isCapturingViewport = false;", js);
-            Assert.Contains("promptOnlyAsync || isCapturingViewport", js);
+            Assert.Contains("textOnly || isCapturingViewport", js);
             Assert.Contains("el.captureBtn.disabled = disableCaptureControls", js);
             Assert.Contains("el.addReferenceBtn.disabled = disableReferenceControls", js);
             Assert.Contains("generateReferences = [];", js);
@@ -859,7 +879,7 @@ namespace Rook.Tests.UI.Vision
             var js = ReadVisionResource("app.js");
 
             Assert.Contains("const maxReferences = model ? Number(model.max_reference_images || 0) : 0;", js);
-            Assert.Contains("const disableReferenceControls = promptOnlyAsync || maxReferences === 0;", js);
+            Assert.Contains("const disableReferenceControls = textOnly || maxReferences === 0;", js);
             Assert.Contains("el.addReferenceBtn.disabled = disableReferenceControls", js);
             Assert.Contains("el.clearReferencesBtn.disabled = disableReferenceControls", js);
             Assert.Contains("if (disableReferenceControls && generateReferences.length > 0) {", js);
@@ -889,7 +909,7 @@ namespace Rook.Tests.UI.Vision
             var js = ReadVisionResource("app.js");
 
             Assert.Contains("const model = selectedImageModel(el.studioModelSelect);", js);
-            Assert.Contains("if (modelMaxReferenceImages(model) > 0 && studioReferences.length > 0) {", js);
+            Assert.Contains("if (!textOnly && modelMaxReferenceImages(model) > 0 && studioReferences.length > 0) {", js);
             Assert.Contains("if (artifactRefs.length > 0 && pathRefs.length > 0) {", js);
             Assert.Contains("Reference images must come from the same source type", js);
             Assert.Contains("args.reference_images = artifactRefs;", js);
@@ -1039,12 +1059,13 @@ namespace Rook.Tests.UI.Vision
         }
 
         [Fact]
-        public void AppJs_StudioKeepsTextToImageOnlyModelsIncompatible()
+        public void AppJs_StudioAllowsTextOnlyJobsWithoutSource()
         {
             var js = ReadVisionResource("app.js");
 
             Assert.Contains("function validateStudioModelForSubmit", js);
-            Assert.Contains("Selected model is incompatible with Studio", js);
+            Assert.Contains("if (!textOnly) applyStudioSourceArgs(args);", js);
+            Assert.Contains("if (textOnly || isAsyncImageJobModel(model))", js);
         }
 
         [Fact]

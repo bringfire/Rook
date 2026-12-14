@@ -22,6 +22,8 @@ namespace Rook.Services.Vision.Video
         public byte[] CopyBytes()
         { using var copy = Buffer.CopyOwned(new VideoBufferBudget()); return copy.Bytes; }
         public Stream OpenRead() => Buffer.OpenRead();
+        internal Mp4HeaderPatch? EditPatch(VideoMode mode) => mode == VideoMode.Edit && Role == "source_video"
+            ? Buffer.Read(Mp4VideoValidation.EditAudioTail) : null;
     }
 
     internal sealed record VideoResolvedSource(VideoFrozenBuffer Buffer, string MimeType);
@@ -34,7 +36,8 @@ namespace Rook.Services.Vision.Video
         public int UniqueStorageCount => Slots.Select(s => s.Buffer.StorageIdentity).Distinct().Count();
         internal static IEnumerable<(string Role, MediaRef Ref)> References(VideoGenerationRequest request)
         {
-            if (request.StartFrame != null) yield return ("start_frame", request.StartFrame);
+            if (request.StartFrame != null)
+                yield return (request.Mode is VideoMode.Edit or VideoMode.Extend ? "source_video" : "start_frame", request.StartFrame);
             if (request.EndFrame != null) yield return ("end_frame", request.EndFrame);
             for (int i = 0; i < (request.ReferenceFrames?.Count ?? 0); i++)
                 yield return ("reference_frames[" + i + "]", request.ReferenceFrames![i]);
@@ -63,10 +66,10 @@ namespace Rook.Services.Vision.Video
             var sources = new Dictionary<MediaRef, VideoResolvedSource>();
             try
             {
-                foreach (var (_, reference) in References(request))
+                foreach (var (role, reference) in References(request))
                 {
                     if (sources.ContainsKey(reference)) continue;
-                    if (!resolved.TryGetValue(reference, out var media) || !lease.AdmitOriginal(media.Bytes.LongLength)) throw new ArgumentException("Source byte limits exceeded.");
+                    if (!resolved.TryGetValue(reference, out var media) || !lease.AdmitOriginal(media.Bytes.LongLength, role)) throw new ArgumentException("Source byte limits exceeded.");
                     sources.Add(reference, new(VideoFrozenBuffer.CopyOf(media.Bytes, lease.Buffers), media.MimeType));
                 }
                 return FromOwned(request, sources);
@@ -80,13 +83,13 @@ namespace Rook.Services.Vision.Video
             long originalLength = 0;
             try
             {
-                foreach (var (_, reference) in References(request))
+                foreach (var (role, reference) in References(request))
                 {
                     if (sources.ContainsKey(reference)) continue;
                     if (!resolved.TryGetValue(reference, out var media)) throw new ArgumentException("Resolved input missing.", nameof(resolved));
-                    if (media.Bytes.LongLength > VideoPreparationLimits.OriginalBytes ||
-                        (originalLength += media.Bytes.LongLength) > VideoPreparationLimits.BundleOriginalBytes)
+                    if (!VideoPreparationLimits.Fits(media.Bytes.LongLength, originalLength, role))
                         throw new ArgumentException("Source byte limits exceeded.", nameof(resolved));
+                    originalLength += media.Bytes.LongLength;
                     sources.Add(reference, new(VideoFrozenBuffer.CopyOf(media.Bytes, budget), media.MimeType));
                 }
                 return FromOwned(request, sources);

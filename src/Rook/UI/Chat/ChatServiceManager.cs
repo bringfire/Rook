@@ -289,11 +289,13 @@ namespace Rook.UI.Chat
                 // the old nonce, so every non-health request would 403.  Stop
                 // it and let the normal start path generate a fresh nonce.
                 RhinoApp.WriteLine("Rook: restarting chat service — session nonce lost after companion reload");
-                StopOwnedProcess();
-                StopDiscoveredOwnedService();
+                await Task.Run(StopServicesBestEffort, ct);
             }
 
-            var manifest = LoadManifest();
+            // Opening the panel with no service can get here without ever
+            // yielding. Manifest discovery may wait for a Python subprocess.
+            var manifest = await Task.Run(LoadManifest, ct);
+            ct.ThrowIfCancellationRequested();
             if (manifest == null)
             {
                 return new ChatServiceHealth
@@ -376,17 +378,16 @@ namespace Rook.UI.Chat
 
         public async Task<ChatServiceHealth> RestartAsync(CancellationToken ct = default)
         {
-            await _gate.WaitAsync(ct);
+            await _gate.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                StopOwnedProcess();
-                StopDiscoveredOwnedService();
+                await Task.Run(StopServicesBestEffort, ct).ConfigureAwait(false);
             }
             finally
             {
                 _gate.Release();
             }
-            return await EnsureStartedAsync(ct);
+            return await EnsureStartedAsync(ct).ConfigureAwait(false);
         }
 
         public void Shutdown()

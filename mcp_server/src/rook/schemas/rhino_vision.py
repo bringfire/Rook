@@ -16,17 +16,17 @@ VISION_CAPTURE_AND_3D_TOOLS: tuple[Tool, ...] = (
             "FLUX 2, GPT Image 2 Edit, etc.) and batch local-file workflows use "
             "rhino_vision_import_image + rhino_image_models + "
             "rhino_image_estimate + rhino_generate_image. "
-            "Prompt limit 16 KB, per-image limit 10 MB, aggregate limit 15 MB raw."
+            "Prompt limit 16 KB. Inline Nano Banana accepts 15 MiB total. Explicit fal Nano Banana 2 and Pro accept 30 MiB per image and 64 MiB total."
         ),
         inputSchema={
             "type": "object",
             "properties": {
                 "prompt": {"type": "string", "description": "Generation prompt (max 16 KB)."},
-                "input_image_path": {"type": "string", "description": "Absolute path to the primary input image (PNG/JPEG/WebP, <= 10 MB)."},
+                "input_image_path": {"type": "string", "description": "Absolute path to the primary input image (PNG/JPEG/WebP, size limit depends on model)."},
                 "reference_image_paths": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Optional reference images (max 8, each <= 10 MB, aggregate with primary <= 15 MB).",
+                    "description": "Optional reference images (max 8, combined size includes the primary image).",
                 },
                 "model": {"type": "string", "description": "Sync image model id or short alias (e.g. 'nano-banana-2', 'nano-banana-pro', 'fal-ai/nano-banana-2'). Call rhino_image_models to inspect all models."},
                 "resolution": {"type": "string", "description": "Output resolution: '1K', '2K', or '4K' (default '1K')."},
@@ -421,14 +421,14 @@ VISION_GENERATION_TOOLS: tuple[Tool, ...] = (
         inputSchema={
             "type": "object",
             "properties": {
-                "model": {"type": "string", "description": "Registered model id from rhino_image_models."},
+                "model": {"type": "string", "description": "Model ID from rhino_image_models, or nano-banana-3 / nano-banana-3-layer-decomposition to follow the configured provider preference. Direct Google uses gemini-nano-banana-3. For fal use google/nano-banana-3. Estimate before submission and honor quote requirements."},
                 "operation": {"type": "string", "description": "Operation id from the model descriptor; omit only if unambiguous."},
                 "prompt": {"type": "string", "description": "Prompt when declared by the selected operation."},
                 "resolution": {"type": "string", "description": "Resolution declared by the operation."},
                 "aspect_ratio": {"type": "string", "description": "Aspect ratio declared by the operation."},
                 "duration_seconds": {"type": "number", "minimum": -1000000000, "maximum": 1000000000, "description": "Duration only when declared by the operation."},
                 "seed": {"type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991, "description": "Seed when declared by the operation."},
-                "options": {"type": "object", "description": "Typed scalar options from the operation descriptor. Defaults and requiredness are validated by managed code."},
+                "options": {"type": "object", "description": "Use the operation descriptor. Direct Nano Banana 3 accepts background (auto, transparent, opaque), output_format (png, jpeg) and thinking_level (minimal, medium, high). Transparency requires PNG. Direct layer decomposition accepts num_layers (3–6) and thinking_level with one primary image."},
                 "media": {"type": "array", "items": {"type": "object"}, "description": "Ordered artifact references: {semantic_role, artifact_id, artifact_role}. Use semantic_role='primary_image' (and optional 'reference_image') with artifact_role='image' from rhino_vision_import_image or captures. No paths, URLs or inline bytes."},
                 "quote_fingerprint": {"type": "string", "description": "Configured quote fingerprint from rhino_image_estimate; required for configured submission."},
                 "max_estimated_cost_usd": {"type": "number", "minimum": 0, "maximum": 1000000000, "description": "Confirmed USD estimate amount from the quote; managed validates exact precision (for variable token-billed experimental models with pricing_basis='variable_estimate', actual provider charges may exceed this confirmation amount)."},
@@ -452,14 +452,14 @@ VISION_GENERATION_TOOLS: tuple[Tool, ...] = (
         inputSchema={
             "type": "object",
             "properties": {
-                "model": {"type": "string", "description": "Registered model id from rhino_image_models."},
+                "model": {"type": "string", "description": "Model ID from rhino_image_models, or nano-banana-3 / nano-banana-3-layer-decomposition to follow the configured provider preference. Direct Google uses gemini-nano-banana-3. For fal use google/nano-banana-3. Estimate before submission and honor quote requirements."},
                 "operation": {"type": "string", "description": "Operation id from the model descriptor; omit only if unambiguous."},
                 "prompt": {"type": "string", "description": "Prompt when declared by the selected operation."},
                 "resolution": {"type": "string", "description": "Resolution declared by the operation."},
                 "aspect_ratio": {"type": "string", "description": "Aspect ratio declared by the operation."},
                 "duration_seconds": {"type": "number", "minimum": -1000000000, "maximum": 1000000000, "description": "Duration only when declared by the operation."},
                 "seed": {"type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991, "description": "Seed when declared by the operation."},
-                "options": {"type": "object", "description": "Typed scalar options from the operation descriptor. Defaults and requiredness are validated by managed code."},
+                "options": {"type": "object", "description": "Use the operation descriptor. Direct Nano Banana 3 accepts background (auto, transparent, opaque), output_format (png, jpeg) and thinking_level (minimal, medium, high). Transparency requires PNG. Direct layer decomposition accepts num_layers (3–6) and thinking_level with one primary image."},
                 "media": {"type": "array", "items": {"type": "object"}, "description": "Ordered artifact references: {semantic_role, artifact_id, artifact_role}. Use semantic_role='primary_image' (and optional 'reference_image') with artifact_role='image'. No paths, URLs or inline bytes."},
                 "quote_fingerprint": {"type": "string", "description": "Configured quote fingerprint from rhino_image_estimate; required when requires_quote_confirmation=true."},
                 "max_estimated_cost_usd": {"type": "number", "minimum": 0, "maximum": 1000000000, "description": "Confirmed USD estimate amount from the quote; managed validates exact precision (for variable token-billed experimental models with pricing_basis='variable_estimate', actual provider charges may exceed this confirmation amount)."},
@@ -521,7 +521,7 @@ VISION_GENERATION_TOOLS: tuple[Tool, ...] = (
         description=(
             "Submit a video generation job to a registered video provider. "
             "Takes a model id (see rhino_video_models for the catalog), "
-            "mode (t2v/i2v/interp), duration, resolution, aspect ratio, "
+            "mode (t2v/i2v/interp/edit/extend), duration, resolution, aspect ratio, "
             "prompt, and descriptor-driven options. Configured defaults and required fields come from operation descriptors. Optional start_frame / "
             "end_frame / reference_frames reference uploaded media by "
             "artifact_id only — inline base64 and local paths are rejected "
@@ -534,24 +534,25 @@ VISION_GENERATION_TOOLS: tuple[Tool, ...] = (
         inputSchema={
             "type": "object",
             "properties": {
-                "model": {"type": "string", "description": "Model id from rhino_video_models (e.g. 'veo-3.0-fast-generate-001'). Use rhino_video_models to enumerate valid ids — short forms like 'veo-3.0-fast' are NOT registered."},
+                "model": {"type": "string", "description": "Use omni for Gemini Omni 1.2 Flash with provider preference, gemini-omni-1.2-flash for Google AI Studio, google/gemini-omni-flash/v1.2 for fal or a full ID from rhino_video_models. Obtain a fresh estimate before submission. A retired model requires an intentional replacement."},
                 "operation": {"type": "string", "description": "Operation id from the configured model descriptor; optional if unambiguous."},
                 "media": {"type": "array", "items": {"type": "object"}, "description": "Ordered artifact references: {semantic_role, artifact_id, artifact_role}. Cannot combine with legacy frame fields."},
-                "mode": {"type": "string", "description": "Generation mode: 't2v' (text-to-video), 'i2v' (image-to-video), or 'interp' (frame interpolation between start_frame and end_frame)."},
+                "mode": {"type": "string", "description": "Use t2v, i2v, interp or Omni edit/extend. Omni requires a prompt and options {}. Omit aspect_ratio for edit/extend and duration_seconds for edit."},
                 "duration_seconds": {"type": "number", "minimum": -1000000000, "maximum": 1000000000, "description": "Clip length in seconds (model-dependent — see capability.durations)."},
                 "resolution": {"type": "string", "description": "Output resolution (model-dependent — see capability.resolutions)."},
                 "aspect_ratio": {"type": "string", "description": "Output aspect ratio (model-dependent — see capability.aspect_ratios)."},
                 "source_framing": {"type": "string", "enum": ["fit", "fill"], "description": "Optional automatic source preparation for Veo 3.1 i2v/interp. fit preserves the whole image with black padding; fill center-crops to the output shape. Explicit framing requires the estimate fingerprint and numeric cost cap at submit; originals stay unchanged."},
-                "options": {"type": "object", "description": "Provider-specific options. Configured models use typed operation options. Google 3.1 options {} uses mode defaults; explicit person_generation preserves that policy and can prevent fal fallback. Other Google models require person_generation. Direct fal Veo options {} uses its fixed profile."},
+                "options": {"type": "object", "description": "Provider-specific options. Configured models use typed operation options. Omni takes {} without seed or person_generation. Direct fal Veo options {} uses its fixed profile."},
                 "prompt": {"type": "string", "description": "Optional generation prompt."},
+                "source_video": {"type": "object", "description": "Required only for Omni edit and extend. Pass a generated or imported MP4 as {kind: 'artifact_id', artifact_id: '<uuid>', role: 'video'}. Do not include image frames."},
                 "start_frame": {"type": "object", "description": "Optional input frame for i2v / interp. Shape: {kind: 'artifact_id', artifact_id: '<uuid>', role?: '<role>'}."},
                 "end_frame": {"type": "object", "description": "Optional terminal frame for interp mode. Same shape as start_frame."},
                 "reference_frames": {"type": "array", "items": {"type": "object"}, "description": "Optional style/identity reference frames. Each entry shares the start_frame shape."},
                 "seed": {"type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991, "description": "Optional deterministic seed."},
                 "number_of_videos": {"type": "integer", "description": "Omit or set to 1; v1 policy rejects any other value (CapabilityValidator). Multi-variant generation is not yet supported."},
                 "quote_fingerprint": {"type": "string", "description": "Configured fal quote fingerprint from rhino_video_estimate; requires max_estimated_cost_usd."},
-                "estimate_fingerprint": {"type": "string", "description": "Optional versioned fingerprint from rhino_video_estimate; requires max_estimated_cost_usd. A stale quote requires fresh human confirmation."},
-                "max_estimated_cost_usd": {"type": "number", "minimum": 0, "maximum": 1000000000, "description": "Maximum authorized estimate in USD for a single route. Cap-only legacy clients authorize any compatible route within the cap."},
+                "estimate_fingerprint": {"type": "string", "description": "Fingerprint from rhino_video_estimate. Required with max_estimated_cost_usd when the estimate includes clip_upload_note. Show the notice to the user and obtain confirmation first. A stale quote requires fresh human confirmation."},
+                "max_estimated_cost_usd": {"type": "number", "minimum": 0, "maximum": 1000000000, "description": "Maximum authorized estimate in USD for a single route. A cap alone cannot confirm a clip upload notice."},
                 "port": {"type": "integer", "description": "Specific Rhino port to target."},
             },
             "required": ["model"],
@@ -618,22 +619,25 @@ VISION_GENERATION_TOOLS: tuple[Tool, ...] = (
             "rhino_render_video (model, mode, duration, resolution, "
             "aspect_ratio, options, optional number_of_videos). Returns "
             "{dollars_usd, model, resolution, duration_seconds, "
-            "number_of_videos, breakdown[], pricing}. Configured quotes return quote_fingerprint and max_estimated_cost_usd; confirmed configured submission requires both. No provider submission, "
-            "no job created. Google 3.1 estimates inspect local source media and return conditional route prices, maximum_estimated_cost_usd, and estimate_fingerprint. Confirm that fingerprint and bound at submission; prices are estimates, not final billing."
+            "number_of_videos, breakdown[], pricing}. A null dollars_usd means price unavailable. "
+            "Vertex bills the Google Cloud project. Seedance estimates vary with output size and final token usage. "
+            "Read pricing_status and pricing_note when present. Configured quotes return quote_fingerprint and max_estimated_cost_usd; confirmed configured submission requires both. No provider submission, "
+            "no job created. If clip_upload_note is present, show it to the user and obtain confirmation before submitting with estimate_fingerprint and maximum_estimated_cost_usd as max_estimated_cost_usd. Google 3.1 estimates inspect local source media and return conditional route prices, maximum_estimated_cost_usd, and estimate_fingerprint. Confirm that fingerprint and bound at submission; prices are estimates, not final billing."
         ),
         inputSchema={
             "type": "object",
             "properties": {
-                "model": {"type": "string", "description": "Model id from rhino_video_models (use the full registered id, e.g. 'veo-3.0-fast-generate-001')."},
+                "model": {"type": "string", "description": "Full ID from rhino_video_models, or omni to follow the configured provider preference. Use the same request for submission. Omni estimates cover output seconds only and additional token charges may apply."},
                 "operation": {"type": "string", "description": "Operation id from the configured model descriptor; optional if unambiguous."},
                 "media": {"type": "array", "items": {"type": "object"}, "description": "Ordered artifact references: {semantic_role, artifact_id, artifact_role}. Cannot combine with legacy frame fields."},
-                "mode": {"type": "string", "description": "Generation mode: 't2v', 'i2v', or 'interp'."},
+                "mode": {"type": "string", "description": "Use t2v, i2v, interp or Omni edit/extend. Omit aspect_ratio for edit/extend and duration_seconds for edit."},
                 "duration_seconds": {"type": "number", "minimum": -1000000000, "maximum": 1000000000, "description": "Clip length in seconds."},
                 "resolution": {"type": "string", "description": "Output resolution."},
                 "aspect_ratio": {"type": "string", "description": "Output aspect ratio."},
                 "source_framing": {"type": "string", "enum": ["fit", "fill"], "description": "Optional automatic source preparation for Veo 3.1 i2v/interp. fit adds black padding; fill center-crops. Estimate returns source_preparation evidence bound into the confirmation fingerprint. Omit for legacy requests."},
                 "options": {"type": "object", "description": "Provider-specific typed options (same shape as rhino_render_video)."},
                 "prompt": {"type": "string", "description": "Optional prompt; included in the confirmed request fingerprint."},
+                "source_video": {"type": "object", "description": "Required only for Omni edit and extend. Pass a generated or imported MP4 as {kind: 'artifact_id', artifact_id: '<uuid>', role: 'video'}. Do not include image frames."},
                 "start_frame": {"type": "object", "description": "Optional media ref (same shape as rhino_render_video)."},
                 "end_frame": {"type": "object", "description": "Optional media ref."},
                 "reference_frames": {"type": "array", "items": {"type": "object"}, "description": "Optional reference media refs."},

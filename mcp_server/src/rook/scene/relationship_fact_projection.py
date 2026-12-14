@@ -693,7 +693,9 @@ async def project_relationship_facts_for_tool(
         else:
             analytics = get_scene_graph()
 
-    await analytics.sync(port=port)
+    refresh = await analytics.sync(port=port)
+    if refresh.get("synced") is False:
+        return {"success": False, "error": refresh["error"]}
     candidate_object_ids = _scene_candidate_object_ids(analytics)
     records, hydration_diagnostics = await hydrate_runtime_object_records(candidate_object_ids, port=port)
 

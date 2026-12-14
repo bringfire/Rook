@@ -77,13 +77,19 @@ namespace Rook.Services.Vision.Video
             if (availability.Error != null) return Task.FromResult(new VideoRouteQuoteResult(null, availability.Error));
             bool googleConfigured = availability.Google, falConfigured = availability.Fal;
             var candidates = _coordinator.ResolveCandidates(intent, preparedMedia, _clock.UtcNow());
-            var primary = candidates.FirstOrDefault(c => c.Model.ProviderName == (googleConfigured ? "veo" : "fal"));
+            bool omni = VideoSubmissionCoordinator.IsOmniModel(intent.Request.Model);
+            if (omni)
+                candidates = candidates.Where(c => c.Model.ProviderName == "fal" ? falConfigured : googleConfigured).ToArray();
+            var primary = omni
+                ? candidates.OrderByDescending(c => c.Model.ModelId == intent.Request.Model)
+                    .FirstOrDefault(c => c.EligibilityError == null && c.Estimate?.Pricing.TotalUsd != null) ?? candidates.FirstOrDefault()
+                : candidates.FirstOrDefault(c => c.Model.ProviderName == (googleConfigured ? "veo" : "fal"));
             if (primary is null) return Task.FromResult(new VideoRouteQuoteResult(null, Error("No compatible video binding is registered.", "model")));
             if (primary.EligibilityError != null || primary.Estimate?.Pricing.TotalUsd is null) return Task.FromResult(new VideoRouteQuoteResult(null, primary.EligibilityError ?? Error("Pricing is unavailable.", "pricing")));
             // Configuration presence is metadata, not credential validation. Missing fal can still be quoted,
             // but cannot be submitted. This preserves a price-only quote without decrypting unused secrets.
             var eligible = candidates.Where(c => c.EligibilityError is null && c.Estimate?.Pricing.TotalUsd != null && (googleConfigured || c.Model.ProviderName == "fal")).ToArray();
-            var maximum = eligible.Max(c => c.Estimate!.DollarsUsd);
+            var maximum = eligible.Max(c => c.Estimate!.Pricing.TotalUsd!.Value);
             var request = intent.Request;
             var normalizedOptions = _coordinator.Registry.TryResolve(request.Model, out var requested) ? requested.OptionsCodec.Serialize(request.Options) : new JsonObject();
             var candidateJson = new JsonArray();
@@ -104,11 +110,20 @@ namespace Rook.Services.Vision.Video
                 });
             }
             var canonical = new JsonObject {
-                ["version"] = 1, ["policy"] = "google-first-veo-v2",
+                ["version"] = 1, ["policy"] = omni ? "omni-v1" : "google-first-veo-v2",
                 ["request"] = new JsonObject { ["model"] = request.Model, ["mode"] = request.Mode.ToString(), ["prompt"] = request.Prompt, ["duration"] = request.DurationSeconds, ["resolution"] = request.Resolution, ["aspect"] = request.AspectRatio, ["seed"] = request.Seed, ["outputs"] = request.NumberOfVideos, ["supplied_options"] = intent.SuppliedOptions, ["normalized_options"] = normalizedOptions, ["person_generation_supplied"] = intent.PersonGenerationSupplied },
                 ["media"] = ProjectMedia(preparedMedia), ["google_configured"] = googleConfigured, ["fal_configured"] = falConfigured,
                 ["candidates"] = candidateJson, ["maximum_estimated_cost_usd"] = maximum
             };
+            if (omni && preparedMedia.Slots.FirstOrDefault(s => s.Role == "source_video") is { } clip)
+            {
+                var note = clip.EditPatch(request.Mode) is { } patch
+                    ? $"The upload will stop audio {patch.AudioTailMs} ms earlier at 15 s. All video frames and the saved original are preserved."
+                    : "";
+                if (eligible.Any(c => c.Model.ProviderName == "gemini") && OmniProvider.UsesFiles(clip, request.Mode))
+                    note += " If routed to Google AI Studio, Google Files keeps the upload for up to 48 hours.";
+                if (note.Length > 0) canonical["clip_upload_note"] = note.Trim();
+            }
             if (request.SourceFraming != null)
             {
                 if (sourcePreparation == null) return Task.FromResult(new VideoRouteQuoteResult(null, Error("Prepared framing evidence is required.", "source_framing", "estimate_stale")));
@@ -130,6 +145,8 @@ namespace Rook.Services.Vision.Video
         public GenerationError? ValidatePreparedMedia(VideoPreparedMediaSnapshot preparedMedia, VideoRouteQuote quote) => JsonNode.DeepEquals(ProjectMedia(preparedMedia), quote.CanonicalSnapshot["media"]) ? null : Error("Source media changed; obtain a fresh estimate and confirm a new job.", "media", "estimate_stale");
         public GenerationError? ValidateConfirmation(VideoRouteQuote current, VideoSubmitConfirmation confirmation, VideoRouteCandidate? selected)
         {
+            if (current.ClipUploadNote is { } note && confirmation.EstimateFingerprint == null)
+                return Error($"{note} Review the video estimate and confirm with estimate_fingerprint and max_estimated_cost_usd before uploading.", "estimate_fingerprint");
             if (confirmation.EstimateFingerprint != null && (!confirmation.MaxEstimatedCostUsd.HasValue || confirmation.EstimateFingerprint.Length != 67 || !confirmation.EstimateFingerprint.StartsWith("v1:", StringComparison.Ordinal) || confirmation.EstimateFingerprint.Skip(3).Any(c => !Uri.IsHexDigit(c)))) return Error("A valid estimate fingerprint requires a numeric cost cap.", "estimate_fingerprint");
             if (confirmation.MaxEstimatedCostUsd < 0) return Error("Cost cap cannot be negative.", "max_estimated_cost_usd");
             if (confirmation.EstimateFingerprint != null && confirmation.EstimateFingerprint != current.EstimateFingerprint) return Error("Estimate changed; obtain a fresh estimate and confirm a new job.", "estimate_fingerprint", "estimate_stale");
