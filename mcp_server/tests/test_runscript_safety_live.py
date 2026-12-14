@@ -356,6 +356,27 @@ def test_native_command_allows_harmless_complete_command() -> None:
     assert data.get("command") == "_SelNone"
 
 
+def test_rook_panel_commands_verify_ui_state_without_quarantining_next_command() -> None:
+    def run_panel(command: str) -> dict[str, Any]:
+        response = _native_post("/command", {"command": command, "echo": True})
+        assert response.get("success") is True, response
+        data = response["data"]
+        assert data["executed"] is True and data["verified"] is True
+        assert data["objectsCreated"] == 0
+        return data
+
+    # Chat toggles. Two calls restore its starting state, even on a saved layout.
+    first = run_panel("_ShowRookChat")
+    second = run_panel("_ShowRookChat")
+    assert {first["panelAction"], second["panelAction"]} == {"opened", "closed"}
+    assert first["panelOpen"] is not second["panelOpen"]
+
+    # Vision opens or focuses. Repeating the command must keep it open.
+    assert run_panel("_ShowRookVision")["panelOpen"] is True
+    assert run_panel("_ShowRookVision")["panelAction"] == "already_open"
+    assert _native_post("/command", {"command": "_SelNone"}).get("success") is True
+
+
 def test_active_prompt_quarantines_command_until_cancel(prompt_recovery_guard: None) -> None:
     first = _native_post("/command", {"command": "_-Line", "echo": False})
     _assert_command_uncertain_failure(first)

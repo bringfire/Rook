@@ -78,6 +78,34 @@
       "observations_count": 1,
       "last_updated": "2026-05-24T00:00:00+00:00"
     },
+    "-ShowRookChat": {
+      "command": "-ShowRookChat",
+      "description": "Toggle the Rook Chat panel. If already open, this command closes it.",
+      "modes": {
+        "default": {
+          "syntax": "_ShowRookChat",
+          "example": "_ShowRookChat"
+        }
+      },
+      "preconditions": {
+        "requires_selection": false,
+        "safe_non_interactive": true
+      }
+    },
+    "-ShowRookVision": {
+      "command": "-ShowRookVision",
+      "description": "Open or focus the Rook Vision panel.",
+      "modes": {
+        "default": {
+          "syntax": "_ShowRookVision",
+          "example": "_ShowRookVision"
+        }
+      },
+      "preconditions": {
+        "requires_selection": false,
+        "safe_non_interactive": true
+      }
+    },
     "-Sphere": {
       "command": "-Sphere",
       "description": "Creates a spherical surface using various geometric construction methods including center-radius, diameter, or point-fitting approaches.",
