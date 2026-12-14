@@ -1618,7 +1618,7 @@ async def bind_active_instance(
 
     if port is not None:
         matched = [instance for instance in instances if instance.get("port") == port]
-        error = "rhino_target_unavailable"
+        error = "requested_port_not_discovered"
     elif process_id is not None:
         matched = [instance for instance in instances if instance.get("processId") == process_id]
         error = "rhino_target_unavailable"
@@ -1630,16 +1630,9 @@ async def bind_active_instance(
         return _error_result("rhino_target_required", instances=instances)
 
     if not matched:
-        if port is not None:
-            return route_error_result(
-                ToolRoute(
-                    success=False,
-                    error="requested_port_not_discovered",
-                    requested_port=port,
-                    instances=instances,
-                )
-            )
-        return _error_result(error, instances=instances)
+        return route_error_result(
+            ToolRoute(success=False, error=error, requested_port=port, instances=instances)
+        )
 
     if lock is not None:
         locked_matches = [
@@ -1850,6 +1843,7 @@ def route_error_result(route: ToolRoute) -> dict[str, Any]:
         and route.error in {
             "no_rhino_instance", "requested_port_not_discovered",
             "rhino_session_not_found", "active_rhino_instance_unavailable",
+            "rhino_target_unavailable", "rhino_target_not_found",
         }
     ):
         current = _rook_install_time()
