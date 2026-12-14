@@ -22,11 +22,15 @@ from __future__ import annotations
 import logging
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import networkx as nx
 
 from ..bridge import call_rhino, get_rhino_request_context
+
+if TYPE_CHECKING:
+    from .containment_refinement import ContainmentRefiner
+    from .exact_projection import ExactAdjacencyProjector
 
 logger = logging.getLogger(__name__)
 
@@ -103,6 +107,9 @@ class SceneGraphAnalytics:
 
     def __init__(self) -> None:
         self.source: tuple[str, int] | None = None
+        # Helpers reference this mirror. Keep their lifetime tied to the document.
+        self._exact_projector: ExactAdjacencyProjector | None = None
+        self._containment_refiner: ContainmentRefiner | None = None
         # MultiDiGraph (not DiGraph) so parallel edges with different
         # relationships are preserved. The C++ ComputePairRelationships
         # function (SceneGraph.cpp) can emit multiple SceneEdges for the

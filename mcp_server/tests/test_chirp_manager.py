@@ -17,6 +17,7 @@ def isolated_launch_store(monkeypatch, tmp_path):
     store = VertexStore(tmp_path / 'auth' / 'vertex.json', mutex_name='Local\\Rook.Chirp.Test.' + uuid.uuid4().hex)
     monkeypatch.setattr(VertexStore, 'production', lambda: store)
     # These tests fake Popen; real process tracking is covered by the integration tests.
+    monkeypatch.setattr(chirp_manager, "_chirp_process", None)
     from rook import chirp_launch_tracking
     monkeypatch.setattr(chirp_launch_tracking, 'process_identity', lambda pid: {'pid':pid, 'created':1})
     monkeypatch.setattr(chirp_launch_tracking, 'ProcessJob', lambda _: SimpleNamespace(assign=lambda _: None, close=lambda: None))

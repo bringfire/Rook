@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import copy
 import logging
-import weakref
 from dataclasses import dataclass, field
 
 from .scene_graph import SceneGraphAnalytics, get_scene_graph
@@ -423,19 +422,9 @@ class ContainmentRefiner:
         return payload
 
 
-_refiner: ContainmentRefiner | None = None
-_refiners_by_analytics: weakref.WeakKeyDictionary[SceneGraphAnalytics, ContainmentRefiner] = weakref.WeakKeyDictionary()
-
-
 def get_containment_refiner(analytics: SceneGraphAnalytics | None = None) -> ContainmentRefiner:
     """Return a ContainmentRefiner bound to the given or active scene graph."""
-    global _refiner
-    resolved = analytics or get_scene_graph()
-    cached = _refiners_by_analytics.get(resolved)
-    if cached is not None:
-        return cached
-    created = ContainmentRefiner(resolved)
-    _refiners_by_analytics[resolved] = created
-    if analytics is None:
-        _refiner = created
-    return created
+    resolved = analytics if analytics is not None else get_scene_graph()
+    if resolved._containment_refiner is None:
+        resolved._containment_refiner = ContainmentRefiner(resolved)
+    return resolved._containment_refiner

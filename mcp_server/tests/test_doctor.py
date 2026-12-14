@@ -646,7 +646,9 @@ def test_doctor_warns_on_duplicate_legacy_global_and_migrates_with_fix(tmp_path:
     assert warn_checks["Antigravity global MCP config"].severity == "warning"
     assert "duplicate exact-legacy" in (warn_checks["Antigravity global MCP config"].detail or "")
 
-    # Now --fix migrates the duplicate legacy global rook entry and leaves .json.bak.
+    # Migrate the duplicate without overwriting a user's backup with live credentials.
+    backup = global_mcp.with_suffix(".json.bak")
+    backup.write_bytes(b"prior backup")
     res_fix = doctor.run_doctor(
         fix=True,
         check_antigravity=True,
@@ -655,7 +657,7 @@ def test_doctor_warns_on_duplicate_legacy_global_and_migrates_with_fix(tmp_path:
         expected_python_path=real_python,
     )
     assert res_fix.ok is True
-    assert global_mcp.with_suffix(".json.bak").is_file()
+    assert backup.read_bytes() == b"prior backup"
     updated_global = _json.loads(global_mcp.read_text(encoding="utf-8"))
     assert "rook" not in updated_global["mcpServers"]
 
@@ -777,6 +779,3 @@ def test_doctor_warns_on_duplicate_legacy_global_and_migrates_with_fix(tmp_path:
     assert res_empty_ag.ok is True
     assert (empty_ag_home / ".gemini" / "config" / "plugins" / "rook" / "mcp_config.json").is_file()
     assert empty_global.read_bytes() == b""
-
-
-

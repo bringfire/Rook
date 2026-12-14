@@ -427,91 +427,13 @@ def _write_codex_config(runtime_paths: RuntimePaths, python_path: str, chirp_hom
     return target
 
 
-def _is_reparse_or_symlink(path: Path) -> bool:
-    try:
-        if path.is_symlink():
-            return True
-        st = os.lstat(path)
-    except OSError:
-        return False
-    return bool(getattr(st, "st_file_attributes", 0) & 0x400)
-
-
-def _dir_has_extra_entries(src_dir: Path, dst_dir: Path) -> bool:
-    if not dst_dir.is_dir():
-        return False
-    src_names = {entry.name for entry in src_dir.iterdir()}
-    for entry in dst_dir.iterdir():
-        if entry.name not in src_names:
-            return True
-        src_child = src_dir / entry.name
-        if src_child.is_dir() and entry.is_dir() and not _is_reparse_or_symlink(entry):
-            if _dir_has_extra_entries(src_child, entry):
-                return True
-    return False
-
-
-def _copy_dir_no_reparse(src_dir: Path, dst_dir: Path) -> bool:
-    if _is_reparse_or_symlink(dst_dir):
-        return False
-    dst_dir.mkdir(parents=True, exist_ok=True)
-    for src_item in src_dir.iterdir():
-        dst_item = dst_dir / src_item.name
-        if _is_reparse_or_symlink(dst_item):
-            return False
-        if src_item.is_dir():
-            if not _copy_dir_no_reparse(src_item, dst_item):
-                return False
-        else:
-            shutil.copy2(src_item, dst_item)
-    return True
-
-
-def _copy_skill_tree_with_names(
-    source_root: Path,
-    target_root: Path,
-    *,
-    allowed_names: tuple[str, ...] | set[str] | None = None,
-    already_owned_names: set[str] | None = None,
-) -> tuple[bool, list[str]]:
-    if not source_root.exists():
-        return False, []
-    if _is_reparse_or_symlink(target_root):
-        return False, []
-    target_root.mkdir(parents=True, exist_ok=True)
-    if _is_reparse_or_symlink(target_root):
-        return False, []
-    allowed_set = set(allowed_names) if allowed_names is not None else None
-    owned_set = set(already_owned_names) if already_owned_names is not None else set()
-    copied: list[str] = []
-    for child in source_root.iterdir():
-        if allowed_set is not None and child.name not in allowed_set:
-            continue
-        destination = target_root / child.name
-        if _is_reparse_or_symlink(destination):
-            continue
-        if child.is_dir():
-            had_unowned_extras = (
-                destination.exists()
-                and child.name not in owned_set
-                and _dir_has_extra_entries(child, destination)
-            )
-            if not _copy_dir_no_reparse(child, destination):
-                continue
-            if not had_unowned_extras:
-                copied.append(child.name)
-        else:
-            shutil.copy2(child, destination)
-    return True, sorted(copied)
-
-
 def _copy_skill_tree(
     source_root: Path,
     target_root: Path,
     *,
     allowed_names: tuple[str, ...] | set[str] | None = None,
 ) -> bool:
-    ok, _ = _copy_skill_tree_with_names(source_root, target_root, allowed_names=allowed_names)
+    ok, _ = client_config.copy_skill_tree_with_names(source_root, target_root, allowed_names=allowed_names)
     return ok
 
 
@@ -687,9 +609,6 @@ def _write_antigravity_plugin(
             and targets["antigravity_mcp"].is_file()
             and all((targets["antigravity_skills"] / name / "SKILL.md").is_file() for name in CURATED_AGENT_SKILLS)
         ):
-            backup_path = global_mcp_path.with_suffix(".json.bak")
-            backup_path.unlink(missing_ok=True)
-            shutil.copy2(global_mcp_path, backup_path)
             updated_global = dict(global_data)
             updated_servers = dict(updated_global.get("mcpServers") or {})
             updated_servers.pop("rook", None)
@@ -1363,7 +1282,7 @@ def run_doctor(
                 result.fixes_applied.append(f"updated {fixed_path}")
                 _record_doctor_ownership(runtime_paths.data_root, codex_registered=True)
                 owned_codex_skills = _read_doctor_owned_codex_skills(runtime_paths.data_root)
-                copied_ok, copied_names = _copy_skill_tree_with_names(
+                copied_ok, copied_names = client_config.copy_skill_tree_with_names(
                     codex_source_root,
                     targets["codex_skill_root"],
                     allowed_names=CURATED_AGENT_SKILLS,

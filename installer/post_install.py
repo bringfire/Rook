@@ -1183,12 +1183,7 @@ def _record_client_ownership(
     if codex_registered is not None:
         current["codex_registered"] = bool(current.get("codex_registered")) or codex_registered
     if codex_skills is not None:
-        existing_skills = [
-            str(s) for s in (current.get("codex_skills") or [])
-            if isinstance(s, str) and s in CURATED_AGENT_SKILLS
-        ]
-        allowed_new = {s for s in codex_skills if s in CURATED_AGENT_SKILLS}
-        current["codex_skills"] = sorted(set(existing_skills) | allowed_new)
+        current["codex_skills"] = sorted(set(codex_skills) & set(CURATED_AGENT_SKILLS))
     if antigravity_plugin is not None:
         current["antigravity_plugin"] = bool(antigravity_plugin)
     _write_text_utf8_atomic(path, json.dumps(current, indent=2) + "\n")
@@ -1665,15 +1660,12 @@ def configure_antigravity(
             and paths["mcp_config"].is_file()
             and all((paths["skills"] / name / "SKILL.md").is_file() for name in CURATED_AGENT_SKILLS)
         ):
-            backup_path = global_mcp_path.with_suffix(".json.bak")
-            backup_path.unlink(missing_ok=True)
-            shutil.copy2(global_mcp_path, backup_path)
             updated_global = dict(global_data)
             updated_servers = dict(updated_global.get("mcpServers") or {})
             updated_servers.pop("rook", None)
             updated_global["mcpServers"] = updated_servers
             _write_text_utf8_atomic(global_mcp_path, json.dumps(updated_global, indent=2) + "\n")
-            print(f"Migrated legacy Rook entry from {global_mcp_path} (backup at {backup_path})")
+            print(f"Migrated legacy Rook entry from {global_mcp_path}")
 
     print(f"Installed Antigravity plugin to {plugin_dir}")
     return True
@@ -1859,18 +1851,13 @@ def install_user_assets(
         return True
 
     source_root = install_dir / ".agents" / "skills"
-    ok = _copy_children(
+    # A mixed skill directory must never be claimed for whole-directory uninstall.
+    ok, copied = client_config.copy_skill_tree_with_names(
         source_root,
         Path.home() / ".codex" / "skills",
-        "Codex skills",
         allowed_names=CURATED_AGENT_SKILLS,
     )
-    if ok and runtime_root is not None and source_root.exists():
-        copied = [
-            child.name
-            for child in source_root.iterdir()
-            if child.name in CURATED_AGENT_SKILLS
-        ]
+    if ok and runtime_root is not None:
         _record_client_ownership(runtime_root, codex_skills=copied)
     return ok
 

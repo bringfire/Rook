@@ -3554,7 +3554,3 @@ def test_verify_effective_configs_antigravity_only_and_shared_client_desktop(
     )
     assert res_zero_global["antigravity_plugin"]["target_mode"] == "shared_client"
     assert not res_zero_global["antigravity_plugin"].get("global_unreadable")
-
-
-
-

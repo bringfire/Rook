@@ -3258,8 +3258,7 @@ begin
     end;
     if TxNeedAntigravity then
     begin
-      if (not TrySnapshotClientFile(GeminiRoot + '\config\mcp_config.json', 'gemini_mcp_config.json')) or
-         (not TrySnapshotClientFile(GeminiRoot + '\config\mcp_config.json.bak', 'gemini_mcp_config.json.bak')) then
+      if not TrySnapshotClientFile(GeminiRoot + '\config\mcp_config.json', 'gemini_mcp_config.json') then
       begin
         CleanupPreflightScratch();
         RaiseException('Snapshot preflight failed for existing Antigravity mcp_config.json.');

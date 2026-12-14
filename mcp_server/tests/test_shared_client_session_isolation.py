@@ -5,9 +5,11 @@ MCP 1.30.0 wire precedence, and PID-scoped GH session recording.
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
 import os
 import sys
+import weakref
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -20,6 +22,24 @@ from rook import bridge, server, targeting
 from rook.learning.gh_session_history import GHSessionRecorder, GHToolResult
 
 HOST_GEN = "11111111-1111-1111-1111-111111111111"
+
+
+def test_projection_caches_are_released_on_document_change():
+    from rook.scene import scene_graph
+    from rook.scene.containment_refinement import get_containment_refiner
+    from rook.scene.exact_projection import get_exact_projector
+
+    scene_graph.reset_scene_graphs_for_tests()
+    try:
+        with scene_graph.scene_document_scope(HOST_GEN, 1):
+            old = weakref.ref(scene_graph.get_scene_graph())
+            assert get_exact_projector() is get_exact_projector(old())
+            assert get_containment_refiner() is get_containment_refiner(old())
+        with scene_graph.scene_document_scope(HOST_GEN, 2):
+            gc.collect()
+            assert old() is None
+    finally:
+        scene_graph.reset_scene_graphs_for_tests()
 
 
 @pytest.fixture(autouse=True)
@@ -602,4 +622,3 @@ async def test_public_semantic_scene_queries_follow_pid_scoped_graph_and_port_di
     assert offline_ctx["cards"][0]["groups"][0]["direction"] == "outgoing"
     scene_graph.reset_scene_graphs_for_tests()
     targeting.reset_targeting_state_for_tests()
-

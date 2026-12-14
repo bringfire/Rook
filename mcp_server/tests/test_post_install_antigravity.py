@@ -145,8 +145,9 @@ def test_configure_antigravity_preserves_unmanaged_plugin_and_custom_global(
     assert (plugin_dir / mod.ANTIGRAVITY_MANAGED_MARKER).is_file()
 
 
+@pytest.mark.parametrize("prior_backup", [False, True])
 def test_configure_antigravity_migrates_exact_legacy_global_after_validation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prior_backup: bool
 ):
     mod = _load_post_install()
     home = tmp_path / "home"
@@ -157,6 +158,9 @@ def test_configure_antigravity_migrates_exact_legacy_global_after_validation(
     global_mcp = home / ".gemini" / "config" / "mcp_config.json"
     global_mcp.parent.mkdir(parents=True, exist_ok=True)
     legacy_env = mod._build_mcp_env(install_dir, data_dir, "release", None)
+    backup = global_mcp.with_suffix(".json.bak")
+    if prior_backup:
+        backup.write_bytes(b"prior backup")
     global_mcp.write_text(
         json.dumps(
             {
@@ -183,12 +187,34 @@ def test_configure_antigravity_migrates_exact_legacy_global_after_validation(
         runtime_root=runtime_root,
     ) is True
 
-    backup = global_mcp.with_suffix(".json.bak")
-    assert backup.is_file()
+    if prior_backup:
+        assert backup.read_bytes() == b"prior backup"
+    else:
+        assert not backup.exists()
     updated = json.loads(global_mcp.read_text(encoding="utf-8"))
     assert "rook" not in updated["mcpServers"]
     assert "other" in updated["mcpServers"]
     assert (home / ".gemini" / "config" / "plugins" / "rook" / "mcp_config.json").is_file()
+
+
+def test_codex_install_and_uninstall_leave_user_skill_files_alone(tmp_path, monkeypatch):
+    mod = _load_post_install()
+    home = tmp_path / "home"
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "AppData" / "Roaming"))
+    install_dir, _, runtime_root, _ = _seed_curated_install_tree(tmp_path, mod)
+    skills = home / ".codex" / "skills"
+    note = skills / "project-setup" / "notes" / "personal.txt"
+    note.parent.mkdir(parents=True)
+    note.write_bytes(b"keep me")
+    assert mod.install_user_assets(install_dir, False, True, runtime_root)
+    assert note.read_bytes() == b"keep me"
+    assert "project-setup" not in mod._read_client_ownership(runtime_root)["codex_skills"]
+    assert (skills / "chirp" / "SKILL.md").exists()
+    monkeypatch.setattr(mod, "_UNINSTALL_RUNTIME_ROOT", runtime_root)
+    mod.uninstall_cleanup()
+    assert note.read_bytes() == b"keep me"
+    assert not (skills / "chirp").exists()
 
 
 def test_uninstall_ownership_isolation_between_antigravity_and_codex(
@@ -486,5 +512,3 @@ def test_configure_antigravity_treats_zero_byte_global_mcp_config_as_empty(
     assert plugin_mcp.is_file()
     payload = json.loads(plugin_mcp.read_text(encoding="utf-8"))
     assert payload["mcpServers"]["rook"]["env"][mod.TARGET_MODE_ENV_VAR] == mod.SHARED_CLIENT_TARGET_MODE
-
-
