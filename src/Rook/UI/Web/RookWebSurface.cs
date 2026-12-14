@@ -1046,7 +1046,7 @@ namespace Rook.UI.Web
                 {
                     try
                     {
-                        await _reconciler.RunActivationIdleConfirmAsync();
+                        await RunActivationIdleConfirmAsync();
                     }
                     catch (Exception ex)
                     {
@@ -1060,6 +1060,15 @@ namespace Rook.UI.Web
                 Log($"Rook: activation idle confirm scheduling failed for " +
                     $"surface '{SurfaceId}': {ex.Message}");
             }
+        }
+
+        internal Task<ReconcileDisposition> RunActivationIdleConfirmAsync()
+        {
+            // Record what the reconciler sees at idle, even if no repair follows.
+            if (RetainPresentationHistory)
+                RecordReconcilerDiagnostic("activation-idle",
+                    $"active={_reconciler.AppActive};desiredVisible={_reconciler.DesiredVisible};generation={_reconciler.Generation}");
+            return _reconciler.RunActivationIdleConfirmAsync();
         }
 
         private void ClearActivationIdleConfirm()

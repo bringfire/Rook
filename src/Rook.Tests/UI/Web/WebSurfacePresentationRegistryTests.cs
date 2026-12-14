@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
+using System.Threading.Tasks;
 using Rook.UI.Web;
 using Xunit;
 
@@ -89,6 +90,26 @@ namespace Rook.Tests.UI.Web
         private sealed class UnavailableController
         {
             public bool IsVisible => throw new ObjectDisposedException("controller");
+        }
+
+        [Fact]
+        public async Task VisionActivationIdle_RetainsReconcilerStateWhenRepairIsSkipped()
+        {
+            using var vision = new FakeSurface { RetainPresentationHistory = true };
+            vision.SetPresentationDesiredVisible(true, "PanelShown");
+            Assert.Equal(ReconcileDisposition.SkippedInactive, await vision.RunActivationIdleConfirmAsync());
+            for (var i = 0; i < 100; i++)
+                vision.RecordPresentationAnnotation("probe", "Healthy");
+
+            using var dump = JsonDocument.Parse(JsonSerializer.Serialize(vision.SnapshotPresentationDiagnostics()));
+            var idle = dump.RootElement.GetProperty("transitions").EnumerateArray()
+                .Single(e => e.GetProperty("Reason").GetString() == "activation-idle");
+            Assert.Equal("active=False;desiredVisible=True;generation=1", idle.GetProperty("ActionResult").GetString());
+
+            using var other = new FakeSurface();
+            other.SetPresentationDesiredVisible(true, "PanelShown");
+            Assert.Equal(ReconcileDisposition.SkippedInactive, await other.RunActivationIdleConfirmAsync());
+            Assert.DoesNotContain(other.GetHostPresentationDiagnosticEntries(), e => e.Reason == "activation-idle");
         }
 
         [Fact]
