@@ -36,7 +36,7 @@ namespace Rook.Tests.Services.Vision.Fal
         private static string CuratedModelsRoot =>
             Path.Combine(RepoRoot, "src", "Rook", "Services", "Vision", "Fal", "Models");
 
-        private static byte[] MakePngWithHeaderDimensions(int width, int height)
+        internal static byte[] MakePngWithHeaderDimensions(int width, int height)
         {
             var bytes = (byte[])FalMediaPreparationTests.ValidPng.Clone();
             bytes[16] = (byte)((width >> 24) & 0xff);
@@ -136,7 +136,8 @@ namespace Rook.Tests.Services.Vision.Fal
                     {
                         var mr = MediaRef.ForArtifact(Guid.NewGuid(), "image");
                         mediaInputs.Add(new FalMediaInput(mediaSpec.Role, 0, mr));
-                        sources[mr] = new ResolvedMedia(FalMediaPreparationTests.ValidPng, "image/png");
+                        sources[mr] = new ResolvedMedia(id == "google/nano-banana-3/upsample"
+                            ? MakePngWithHeaderDimensions(2048, 2048) : FalMediaPreparationTests.ValidPng, "image/png");
                     }
 
                     foreach (var res in resField.Values)
@@ -286,6 +287,26 @@ namespace Rook.Tests.Services.Vision.Fal
                 Assert.IsType<FailedResultOutcome>(adapter.MapResult(binding, JsonNode.Parse("""{"images":[{"url":"https://fal.media/a.avif","content_type":"image/avif"}]}""")!.AsObject()));
                 Assert.IsType<FailedResultOutcome>(adapter.MapResult(binding, JsonNode.Parse("""{"images":[{"url":"https://evil.example.com/a.png","content_type":"image/png"}]}""")!.AsObject()));
             }
+        }
+
+        [Theory]
+        [InlineData(818, 647, "8K", false)]
+        [InlineData(818, 647, "4K", true)]
+        [InlineData(2048, 1024, "8K", false)]
+        [InlineData(4096, 512, "8K", true)]
+        [InlineData(2720, 1530, "8K", true)]
+        public void Upsample_checks_source_tier_before_quote(int width, int height, string target, bool allowed)
+        {
+            var catalog = new FalCatalogCompiler().Compile(CuratedModelsRoot, Array.Empty<string>()).Catalog!;
+            var op = catalog.Definitions.Single(d => d.ModelId == "google/nano-banana-3/upsample").Operations.Single();
+            var source = MediaRef.ForArtifact(Guid.NewGuid(), "image");
+            var request = new FalModelNormalizer().Normalize(op, new FalModelInput(
+                new JsonObject { ["resolution"] = target }, media: new[] { new FalMediaInput("primary_image", 0, source) })).Request!;
+            using var snapshot = FalMediaSnapshot.Capture(request, new Dictionary<MediaRef, ResolvedMedia>
+                { [source] = new(MakePngWithHeaderDimensions(width, height), "image/png") }, new VideoPreparationResources());
+            var result = new FalQuoteService().Estimate(request, snapshot);
+            Assert.Equal(allowed, result.Success);
+            if (!allowed) Assert.Contains("2K first", result.Error!.Message);
         }
 
         [Fact]

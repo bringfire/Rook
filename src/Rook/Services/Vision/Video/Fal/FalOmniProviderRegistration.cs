@@ -74,6 +74,8 @@ namespace Rook.Services.Vision.Video.Fal
                 if (image.Error != null) return image.Error;
                 if (image.Info?.MimeType != slot.MimeType)
                     return FalVeoBindingCatalog.Error("The image format does not match its content.", slot.Role);
+                if (image.Info.ExceedsRasterLimits)
+                    return FalVeoBindingCatalog.Error("Choose a frame with at most 32 million pixels and no side above 16,384 pixels.", slot.Role);
             }
             return null;
         }

@@ -77,6 +77,21 @@ namespace Rook.Tests.Services.Vision.Video.Fal
         }
 
         [Theory]
+        [InlineData(16385, 512)]
+        [InlineData(8000, 4001)]
+        public void OmniRejectsOversizedRasterBeforeUpload(int width, int height)
+        {
+            var input = MediaRef.ForArtifact(Guid.NewGuid(), "image");
+            var request = Request(VideoMode.I2V, input);
+            var png = Rook.Tests.Services.Vision.Fal.NanoBanana3SupportTests.MakePngWithHeaderDimensions(width, height);
+            using var media = VideoPreparedMediaSnapshot.Capture(request, new Dictionary<MediaRef, ResolvedMedia>
+                { [input] = new(png, "image/png") });
+            var error = FalOmniProviderRegistration.Validate(FalVeoCompatibility.DispatchIntent(request), media);
+            Assert.Equal("start_frame", error?.Field);
+            Assert.Contains("32 million", error!.Message);
+        }
+
+        [Theory]
         [InlineData(false)]
         [InlineData(true)]
         public async Task LargeOmniFrameStaysOnFalAndUploadsOriginalBytes(bool googleConfigured)

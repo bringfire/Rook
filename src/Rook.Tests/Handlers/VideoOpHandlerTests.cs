@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
@@ -612,32 +613,49 @@ namespace Rook.Tests.Handlers
             Assert.Equal(0, stub.SubmitCallCount);
         }
 
-        [Fact]
-        public void Estimate_seedance_with_artifact_start_frame_accepts_empty_fal_options()
+        [Theory]
+        [InlineData(FalVideoCapabilities.SeedanceI2v, "720p", "16:9", 30)]
+        [InlineData(FalVideoCapabilities.KlingV3StandardI2v, "auto", "auto", 30)]
+        [InlineData("vertex_ai/veo-3.1-fast-generate-001", "720p", "16:9", 20)]
+        public void Estimate_checks_published_frames_before_quoting(string model, string resolution, string aspect, int limit)
         {
-            var handler = NewHandler(registry: RegistryWithVeoAndFal());
-
-            var resp = handler.DispatchOffUi($$"""
+            var root = Path.Combine(Path.GetTempPath(), $"rook-frame-estimate-{Guid.NewGuid():N}");
+            try
+            {
+                var store = new ArtifactStore(root);
+                var registry = new DefaultVideoProviderRegistry(VisionProviderRegistrations.CreateVideoRegistrations(
+                    () => throw new Exception(), () => throw new Exception()));
+                var handler = new VideoOpHandler(new StubManager(), registry, new VideoCostEstimator(),
+                    null, new ArtifactOnlyVideoMediaResolver(store));
+                ApiResponse Estimate(Guid id, string role = "image", Guid? end = null)
                 {
-                  "op": "estimate_video_job",
-                  "model": "bytedance/seedance-2.0/image-to-video",
-                  "mode": "i2v",
-                  "duration_seconds": 6,
-                  "resolution": "720p",
-                  "aspect_ratio": "16:9",
-                  "prompt": "a camera glide through a courtyard",
-                  "start_frame": {
-                    "kind": "artifact_id",
-                    "artifact_id": "{{SampleArtifactId:D}}",
-                    "role": "image"
-                  },
-                  "options": {},
-                  "number_of_videos": 1
+                    var body = new JsonObject
+                    {
+                        ["op"] = "estimate_video_job", ["model"] = model, ["mode"] = end == null ? "i2v" : "interp",
+                        ["duration_seconds"] = 8, ["resolution"] = resolution, ["aspect_ratio"] = aspect,
+                        ["prompt"] = "a camera glide through a courtyard",
+                        ["start_frame"] = new JsonObject { ["kind"] = "artifact_id", ["artifact_id"] = id.ToString(), ["role"] = role },
+                        ["options"] = model.StartsWith("vertex_ai/", StringComparison.Ordinal)
+                            ? new JsonObject { ["person_generation"] = "allow_adult" } : new JsonObject()
+                    };
+                    if (end != null) body["end_frame"] = new JsonObject { ["kind"] = "artifact_id", ["artifact_id"] = end.ToString(), ["role"] = "image" };
+                    return handler.DispatchOffUi(body.ToJsonString());
                 }
-                """);
-
-            AssertOk(resp, expectedHttp: 200);
-            AssertNoFalSourceTransportMarkers(JsonSerializer.Serialize(resp.Data));
+                AssertFail(Estimate(Guid.NewGuid()), GenerationErrorCode.InvalidRequest, 400);
+                var image = store.Create("captured_viewport", new[] { new BlobInput("image",
+                    Rook.Tests.Services.Vision.Fal.FalMediaPreparationTests.ValidPng, "png") });
+                var response = Estimate(image.Id);
+                AssertOk(response, 200);
+                AssertNoFalSourceTransportMarkers(JsonSerializer.Serialize(response.Data));
+                AssertFail(Estimate(image.Id, "video"), GenerationErrorCode.InvalidRequest, 400);
+                Assert.Equal("end_frame", AssertDataDict(Estimate(image.Id, end: Guid.NewGuid()))["field"]);
+                var path = store.GetBlobAbsolutePath(image.Id, "image");
+                using (var file = File.OpenWrite(path)) file.SetLength(limit * 1024L * 1024 + 1);
+                Assert.Contains($"{limit} MiB", JsonSerializer.Serialize(Estimate(image.Id).Data));
+                File.WriteAllBytes(path, new byte[12]);
+                AssertFail(Estimate(image.Id), GenerationErrorCode.InvalidRequest, 400);
+            }
+            finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
         }
 
         [Fact]

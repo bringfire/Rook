@@ -5,6 +5,8 @@ namespace Rook.Services.Vision.Video.Framing
 {
     internal sealed record VideoStillImageInfo(string MimeType, int Width, int Height, int Orientation = 1, int BitDepth = 8, int Planes = 4)
     {
+        public bool ExceedsRasterLimits => Width > VideoPreparationLimits.RasterEdge || Height > VideoPreparationLimits.RasterEdge
+            || (long)Width * Height > VideoPreparationLimits.RasterPixels;
         public int OrientedWidth => Orientation >= 5 ? Height : Width;
         public int OrientedHeight => Orientation >= 5 ? Width : Height;
     }

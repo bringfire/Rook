@@ -13,6 +13,7 @@ using Rook.Services.Vision.Generation;
 using Rook.Services.Vision.Video;
 using Rook.Services.Vision.Video.Framing;
 using Rook.Services.Vision.Video.Fal;
+using Rook.Services.Vision.Video.Vertex;
 
 // Both Generation.JobPricing (modality-neutral; used by typed pricing
 // model outputs) and Video.JobPricing (durable ledger record type) exist
@@ -86,7 +87,7 @@ namespace Rook.Handlers
         /// </summary>
         public const int DefaultListJobsLimit = 50;
 
-        private readonly IMediaResolver? _configuredMediaResolver;
+        private readonly IMediaResolver? _mediaResolver;
         private readonly VideoPreparationResources _configuredResources;
         private readonly IVideoJobManager _manager;
         private readonly IVideoProviderRegistry _registry;
@@ -101,7 +102,7 @@ namespace Rook.Handlers
         internal VideoOpHandler(IVideoJobManager manager, IVideoProviderRegistry registry, IVideoCostEstimator estimator,
             VideoFramingPreparationService? framing, IMediaResolver? configuredMediaResolver = null, VideoPreparationResources? configuredResources = null)
         {
-            _configuredMediaResolver = configuredMediaResolver;
+            _mediaResolver = configuredMediaResolver;
             _configuredResources = configuredResources ?? VideoPreparationResources.Shared;
             _manager = manager ?? throw new ArgumentNullException(nameof(manager));
             _registry = registry ?? throw new ArgumentNullException(nameof(registry));
@@ -239,11 +240,11 @@ namespace Rook.Handlers
             if (!parsed.Success) return FalConfiguredRequestParser.Failure(parsed);
             FalSubmitConfirmation? confirmation = null;
             if (submit && FalSubmitConfirmation.TryParse(raw, out confirmation) is { } error) return FailWithError(error);
-            if (_configuredMediaResolver == null || submit && _manager is not IConfiguredVideoJobManager)
+            if (_mediaResolver == null || submit && _manager is not IConfiguredVideoJobManager)
                 return FailWithError(new GenerationError(GenerationErrorCode.DependencyUnavailable, "Configured video service is unavailable.", false));
             var request = parsed.Request!;
             FalMediaSnapshot snapshot;
-            using (var resolved = await _configuredMediaResolver.ResolveAllAsync(request.Media.Select(m => m.Input.Source).Distinct().ToArray(), ct).ConfigureAwait(false))
+            using (var resolved = await _mediaResolver.ResolveAllAsync(request.Media.Select(m => m.Input.Source).Distinct().ToArray(), ct).ConfigureAwait(false))
             {
                 if (!resolved.Success) return FailWithError(resolved.Error!);
                 snapshot = FalMediaSnapshot.Capture(request, resolved.Resolved!, _configuredResources);
@@ -429,6 +430,21 @@ namespace Rook.Handlers
             var result = _estimator.Estimate(model, request);
             if (!result.Success)
                 return FailWithError(result.Error!);
+
+            long frameLimit = request.Model switch
+            {
+                FalVideoCapabilities.SeedanceI2v => FalVideoProvider.SeedanceMaxSourceFrameBytes,
+                FalVideoCapabilities.KlingV3StandardI2v => FalVideoProvider.KlingMaxSourceFrameBytes,
+                VertexVeoProvider.ModelKey => VertexVeoProvider.MaxSourceFrameBytes,
+                _ => 0
+            };
+            if (frameLimit > 0 && VideoPreparedMediaSnapshot.References(request).Any())
+            {
+                if (_mediaResolver is not ArtifactOnlyVideoMediaResolver artifacts)
+                    return FailWithError(new GenerationError(GenerationErrorCode.DependencyUnavailable,
+                        "Video source validation is unavailable.", false, "media"));
+                if (artifacts.CheckEstimateFrames(request, frameLimit, ct) is { } error) return FailWithError(error);
+            }
 
             var estimate = result.Estimate!;
             var breakdown = new List<Dictionary<string, object?>>(estimate.Breakdown.Count);
