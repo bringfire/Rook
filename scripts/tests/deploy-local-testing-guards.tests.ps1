@@ -730,4 +730,14 @@ Test-DeploySkillPointsToAuthoritativeScriptAndChirpChecks
 Test-AgentSetupDocumentsDevDeployConvention
 Test-DeployScriptReleaseSitePackagesCoherence
 
+function Test-DeployScriptConfiguresAndVerifiesAntigravityAndSharedClient {
+    $content = Get-Content -Path $DeployScript -Raw
+    Assert-Contains -Text $content -Expected "'--antigravity'" -Message 'Local deploy must configure Antigravity via post_install.py.'
+    Assert-Contains -Text $content -Expected 'ROOK_ANTIGRAVITY_POST_INSTALL.md' -Message 'Local deploy must copy ROOK_ANTIGRAVITY_POST_INSTALL.md.'
+    Assert-Contains -Text $content -Expected 'installer\agent-assets\codex-skills' -Message 'Local deploy must stage curated agent skills into .agents\skills.'
+    Assert-Contains -Text $content -Expected "ROOK_MCP_TARGET_MODE must be 'shared_client'" -Message 'Local deploy verification must assert shared_client on Claude Desktop and Antigravity.'
+}
+
+Test-DeployScriptConfiguresAndVerifiesAntigravityAndSharedClient
+
 Write-Host 'Local testing deploy guard tests passed.'

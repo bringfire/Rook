@@ -126,6 +126,7 @@ Name: "chirp"; Description: "Chirp — LLM-powered Grasshopper components (bundl
 Name: "knowledge"; Description: "Knowledge Stores (commands + Grasshopper + Grasshopper 2)"; Types: full custom
 Name: "claude"; Description: "Claude Code / Claude Desktop MCP configuration (requires MCP)"; Types: full custom
 Name: "codex"; Description: "OpenAI Codex CLI MCP configuration + curated skills (requires MCP)"; Types: full custom
+Name: "antigravity"; Description: "Antigravity plugin + MCP configuration + curated skills (requires MCP)"; Types: full custom
 
 ; ---------------------------------------------------------------------------
 ; Upgrade cleanup — clean stale stage dirs and non-plugin agent assets only.
@@ -139,7 +140,7 @@ Type: filesandordirs; Name: "{app}\.claude-plugin"
 Type: filesandordirs; Name: "{app}\.claude"
 Type: filesandordirs; Name: "{app}\hooks"
 Type: files; Name: "{app}\scripts\session-start.sh"
-Type: filesandordirs; Name: "{app}\.agents\skills"; Components: codex
+Type: filesandordirs; Name: "{app}\.agents\skills"; Components: codex antigravity
 Type: filesandordirs; Name: "{app}\Skills"
 Type: filesandordirs; Name: "{app}\.codex"
 Type: files; Name: "{app}\.mcp.json"
@@ -315,9 +316,10 @@ Source: "{#KnowledgeDir}\gh2\*"; DestDir: "{app}\knowledge\gh2"; Components: kno
 Source: "{#ScriptsDir}\rook-library\*"; DestDir: "{app}\scripts\rook-library"; Components: mcp; Flags: ignoreversion recursesubdirs createallsubdirs
 
 ; --- Curated Codex skill payload + post-install prompts ---
-Source: "{#CodexCuratedSkillsDir}\*"; DestDir: "{app}\.agents\skills"; Components: codex; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#CodexCuratedSkillsDir}\*"; DestDir: "{app}\.agents\skills"; Components: codex antigravity; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#RepoRoot}\installer\agent-assets\ROOK_CLAUDE_POST_INSTALL.md"; DestDir: "{localappdata}\Rook"; Flags: ignoreversion
 Source: "{#RepoRoot}\installer\agent-assets\ROOK_CODEX_POST_INSTALL.md"; DestDir: "{localappdata}\Rook"; Flags: ignoreversion
+Source: "{#RepoRoot}\installer\agent-assets\ROOK_ANTIGRAVITY_POST_INSTALL.md"; DestDir: "{localappdata}\Rook"; Flags: ignoreversion
 
 ; --- Post-install setup script (always included, launched from Pascal script) ---
 Source: "post_install.py"; DestDir: "{app}"; Flags: ignoreversion
@@ -339,7 +341,7 @@ Source: "{#RepoRoot}\docs\TROUBLESHOOTING.md"; DestDir: "{localappdata}\Rook\doc
 
 ; --- Agent instruction files ---
 Source: "CLAUDE.md"; DestDir: "{localappdata}\Rook"; Flags: ignoreversion
-Source: "AGENTS.md"; DestDir: "{localappdata}\Rook"; Components: codex; Flags: ignoreversion
+Source: "AGENTS.md"; DestDir: "{localappdata}\Rook"; Components: codex antigravity; Flags: ignoreversion
 
 ; ---------------------------------------------------------------------------
 ; Zero [Registry] plugin rows — HKCU plugin registration is committed atomically
@@ -370,6 +372,7 @@ Type: files; Name: "{localappdata}\Rook\CLAUDE.md"
 Type: files; Name: "{localappdata}\Rook\AGENTS.md"
 Type: files; Name: "{localappdata}\Rook\ROOK_CLAUDE_POST_INSTALL.md"
 Type: files; Name: "{localappdata}\Rook\ROOK_CODEX_POST_INSTALL.md"
+Type: files; Name: "{localappdata}\Rook\ROOK_ANTIGRAVITY_POST_INSTALL.md"
 Type: filesandordirs; Name: "{localappdata}\Rook\docs"
 
 ; ---------------------------------------------------------------------------

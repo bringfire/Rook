@@ -192,6 +192,7 @@ function New-Step5BFixtureTree {
     New-FileWithContent (Join-Path $Root 'local_docs\CLAUDE.md') 'new-claude'
     New-FileWithContent (Join-Path $Root 'local_docs\ROOK_CLAUDE_POST_INSTALL.md') 'new'
     New-FileWithContent (Join-Path $Root 'local_docs\ROOK_CODEX_POST_INSTALL.md') 'new'
+    New-FileWithContent (Join-Path $Root 'local_docs\ROOK_ANTIGRAVITY_POST_INSTALL.md') 'new'
     New-FileWithContent (Join-Path $Root 'local_docs\AGENTS.md') 'new-agents'
     New-FileWithContent (Join-Path $Root 'local_docs\docs\ONBOARDING_NEW_CLAUDE.md') 'doc'
 }
@@ -743,13 +744,59 @@ try {
     Assert-True ($probeLines.Count -eq 2) "Scenario L expected 2 Exec invocations (pre-swap + verify-only), got $($probeLines.Count)"
     $preSwapLine = $probeLines[0]
     $verifyLine = $probeLines[1]
-    foreach ($tok in @('post_install.py', '--tx-backup-id', '--skip-validation', '--prime-incoming-dir', '--rhino8-candidate-dir', '--rhino9-candidate-dir', '--rhino9-candidate-version', '1.9.0', '--ghmedia-candidate-dir', '--rhino8', '--rhino9', '--ghmedia', '--knowledge', '--claude', '--codex')) {
+    foreach ($tok in @('post_install.py', '--tx-backup-id', '--skip-validation', '--prime-incoming-dir', '--rhino8-candidate-dir', '--rhino9-candidate-dir', '--rhino9-candidate-version', '1.9.0', '--ghmedia-candidate-dir', '--rhino8', '--rhino9', '--ghmedia', '--knowledge', '--claude', '--codex', '--antigravity')) {
         Assert-True ($preSwapLine.Contains($tok)) "Scenario L pre-swap args missing $tok"
     }
-    foreach ($tok in @('post_install.py', '--verify-only', '--rhino8', '--rhino9', '--ghmedia', '--knowledge', '--check-chat-manifests', '--claude', '--codex')) {
+    foreach ($tok in @('post_install.py', '--verify-only', '--rhino8', '--rhino9', '--ghmedia', '--knowledge', '--check-chat-manifests', '--claude', '--codex', '--antigravity')) {
         Assert-True ($verifyLine.Contains($tok)) "Scenario L verify-only args missing $tok"
     }
     Assert-True (-not $verifyLine.Contains('.rook-stage')) 'Scenario L verify-only args must not reference .rook-stage'
+
+    # Scenario M: Antigravity-only install + rollback (codex deselected)
+    Write-Host '3M. Antigravity-only install + rollback leaves Codex untouched...'
+    $sbM = New-Sandbox -BaseTemp $TempRoot -Name 'scM'
+    $codexSkillSentinel = Join-Path $sbM.UserProfile '.codex\skills\design-grasshopper\SKILL.md'
+    New-FileWithContent $codexSkillSentinel 'user-codex-skill'
+    $resM = Invoke-HarnessRun -ExePath $HarnessExe -SetupArgs @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/COMPONENTS="mcp,antigravity"', "/DIR=`"$($sbM.AppDir)`"") -EnvVars (New-SandboxEnv $sbM @{
+        'ROOK_TEST_SIMULATE_STATE_MUTATION' = '1'
+        'ROOK_TEST_FAULT' = 'fail-postinstall'
+    })
+    Assert-True ($resM.ExitCode -ne 0) 'Scenario M expected non-zero exit on fail-postinstall rollback'
+    Assert-True (-not (Test-Path (Join-Path $sbM.UserProfile '.gemini'))) 'Scenario M rollback must remove newly created .gemini directories'
+    Assert-True (-not (Test-Path (Join-Path $sbM.AppDir '.agents\skills'))) 'Scenario M rollback must remove .agents\skills'
+    Assert-True (-not (Test-Path (Join-Path $sbM.LocalAppData 'Rook\AGENTS.md'))) 'Scenario M rollback must remove AGENTS.md when absent prior'
+    Assert-True ((Get-Content -LiteralPath $codexSkillSentinel -Raw) -eq 'user-codex-skill') 'Scenario M must not touch Codex skills when codex is deselected'
+
+    # Scenario N: Unmanaged plugins\rook (missing .rook-managed.json) preserved across install and rollback
+    Write-Host '3N. Unmanaged Antigravity plugin preserved untouched...'
+    $sbN = New-Sandbox -BaseTemp $TempRoot -Name 'scN'
+    $unmanagedManifest = Join-Path $sbN.UserProfile '.gemini\config\plugins\rook\plugin.json'
+    New-FileWithContent $unmanagedManifest '{"name":"rook","version":"0.0.1-user"}'
+    $resN = Invoke-HarnessRun -ExePath $HarnessExe -SetupArgs @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/COMPONENTS="mcp,antigravity"', "/DIR=`"$($sbN.AppDir)`"") -EnvVars (New-SandboxEnv $sbN @{
+        'ROOK_TEST_SIMULATE_STATE_MUTATION' = '1'
+        'ROOK_TEST_FAULT' = 'fail-postinstall'
+    })
+    Assert-True ($resN.ExitCode -ne 0) 'Scenario N expected non-zero exit on fail-postinstall rollback'
+    Assert-True (Test-Path -LiteralPath $unmanagedManifest) 'Scenario N must preserve unmanaged plugin.json across rollback'
+    Assert-True ((Get-Content -LiteralPath $unmanagedManifest -Raw) -eq '{"name":"rook","version":"0.0.1-user"}') 'Scenario N unmanaged plugin.json content altered'
+
+    # Scenario O: Checked snapshot preflight failure aborts before InstallStarted without wiping venv
+    Write-Host '3O. Checked preflight snapshot failure aborts cleanly before InstallStarted...'
+    $sbO = New-Sandbox -BaseTemp $TempRoot -Name 'scO'
+    $priorVenvPy = Join-Path $sbO.LocalAppData 'Rook\venv\Scripts\python.exe'
+    $priorClaude = Join-Path $sbO.UserProfile '.claude.json'
+    $priorCodex = Join-Path $sbO.UserProfile '.codex\config.toml'
+    New-FileWithContent $priorVenvPy 'prior-venv'
+    New-FileWithContent $priorClaude '{"mcpServers":{"rook":{"command":"prior"}}}'
+    New-FileWithContent $priorCodex '[mcp_servers.rook]'
+    $resO = Invoke-HarnessRun -ExePath $HarnessExe -SetupArgs @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/COMPONENTS="mcp,claude,codex"', "/DIR=`"$($sbO.AppDir)`"") -EnvVars (New-SandboxEnv $sbO @{
+        'ROOK_TEST_FAULT' = 'fail-snapshot'
+    })
+    Assert-True ($resO.ExitCode -ne 0) 'Scenario O expected non-zero exit on fail-snapshot preflight'
+    Assert-True ((Get-Content -LiteralPath $priorVenvPy -Raw) -eq 'prior-venv') 'Scenario O preflight abort must preserve existing venv'
+    Assert-True ((Get-Content -LiteralPath $priorClaude -Raw) -eq '{"mcpServers":{"rook":{"command":"prior"}}}') 'Scenario O preflight abort must preserve .claude.json'
+    $leftoverScratch = @(Get-ChildItem -LiteralPath $sbO.UserProfile -Filter '.rook-tx-backup-*' -Force -ErrorAction SilentlyContinue)
+    Assert-True ($leftoverScratch.Count -eq 0) 'Scenario O preflight abort must clean up scratch snapshot files'
 
     Write-Host 'All Step 5B installer transaction tests passed.'
 }

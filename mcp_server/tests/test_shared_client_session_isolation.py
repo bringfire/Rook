@@ -1,0 +1,285 @@
+"""Tests for universal per-call `session` projection, `shared_client` guardrails,
+MCP 1.30.0 wire precedence, and PID-scoped GH session recording.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sys
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from mcp import types as mcp_types
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+
+from rook import bridge, server, targeting
+from rook.learning.gh_session_history import GHSessionRecorder, GHToolResult
+
+HOST_GEN = "11111111-1111-1111-1111-111111111111"
+
+
+@pytest.fixture(autouse=True)
+def _reset_state(monkeypatch):
+    targeting.reset_targeting_state_for_tests()
+    server._reset_capability_index_cache()
+    monkeypatch.delenv("ROOK_MCP_TARGET_MODE", raising=False)
+    monkeypatch.delenv("ROOK_MCP_TOOL_PROFILE", raising=False)
+    monkeypatch.delenv("ROOK_MCP_TARGET_HOST_GENERATION_ID", raising=False)
+    monkeypatch.delenv("ROOK_MCP_TARGET_PROCESS_ID", raising=False)
+    monkeypatch.delenv("ROOK_MCP_TARGET_DOCUMENT_SERIAL_NUMBER", raising=False)
+    yield
+    targeting.reset_targeting_state_for_tests()
+    server._reset_capability_index_cache()
+
+
+def _inst(port: int, pid: int, name: str = "Doc.3dm", plugin_type: str = "native") -> dict:
+    return {
+        "host": "127.0.0.1",
+        "port": port,
+        "processId": pid,
+        "pluginType": plugin_type,
+        "documentName": name,
+        "hostGenerationId": HOST_GEN,
+    }
+
+
+async def _wire_call(name: str, arguments: dict | None = None):
+    handler = server.mcp.request_handlers[mcp_types.CallToolRequest]
+    req = mcp_types.CallToolRequest(
+        params=mcp_types.CallToolRequestParams(name=name, arguments=arguments)
+    )
+    return (await handler(req)).root
+
+
+@pytest.mark.asyncio
+async def test_session_schema_projected_only_onto_rhino_routed_tools(monkeypatch):
+    tools = {tool.name: tool for tool in await server.list_tools()}
+
+    # Rhino-routed tools receive optional `session`
+    for routed in ("rhino_layers", "rhino_execute", "gh_snapshot", "gh_canvas_zoom", "gh_session_note", "gh_session_end"):
+        schema = tools[routed].inputSchema
+        assert "session" in schema["properties"], routed
+        assert schema["properties"]["session"]["type"] == "string"
+        assert "session" not in (schema.get("required") or [])
+
+    # Non-routed tools do NOT gain `session`
+    for non_routed in ("knowledge_query", "rhino_sessions", "rhino_instances"):
+        assert "session" not in (tools[non_routed].inputSchema.get("properties") or {})
+
+    # Bespoke `session` tools keep their original constraints (required or minLength)
+    assert "session" in (tools["rhino_session_capabilities"].inputSchema.get("required") or [])
+    assert tools["speckle_publish"].inputSchema["properties"]["session"] == {"type": "string", "minLength": 1}
+    assert "session" in tools["gh2_provenance"].inputSchema["properties"]
+
+    # Panel-locked suppresses newly projected `session`
+    targeting.reset_targeting_state_for_tests()
+    targeting.initialize_from_environment({
+        "ROOK_MCP_TARGET_MODE": "panel_locked",
+        "ROOK_MCP_TARGET_HOST_GENERATION_ID": HOST_GEN,
+        "ROOK_MCP_TARGET_PROCESS_ID": "7101",
+        "ROOK_MCP_TARGET_DOCUMENT_SERIAL_NUMBER": "42",
+    })
+    locked_tools = {tool.name: tool for tool in await server.list_tools()}
+    assert "session" not in locked_tools["rhino_layers"].inputSchema["properties"]
+
+
+@pytest.mark.asyncio
+async def test_gh_canvas_zoom_rejects_session_only_without_zoom_or_center():
+    direct = await server.call_tool("gh_canvas_zoom", {"session": "rhino-7101"})
+    assert "invalid_arguments" in direct[0].text
+    assert "zoom" in direct[0].text
+
+    wire = await _wire_call("gh_canvas_zoom", {"session": "rhino-7101"})
+    assert wire.isError is True
+    assert wire.structuredContent["data"]["error"] == "invalid_arguments"
+
+
+@pytest.mark.asyncio
+async def test_wire_call_precedence_and_capability_index_cache_across_mode_switches(monkeypatch):
+    # Start in default mode, warm SDK tool cache & capability index
+    await server.mcp._get_cached_tool_definition("rook_tools_call")
+    await server.call_tool("rook_tools_read", {"name": "rhino_layers"})
+
+    # Switch to shared_client + lean
+    targeting.reset_targeting_state_for_tests()
+    monkeypatch.setenv("ROOK_MCP_TARGET_MODE", "shared_client")
+    monkeypatch.setenv("ROOK_MCP_TOOL_PROFILE", "lean")
+
+    # Hidden binding tool called directly on the wire -> reaches call_tool() -> shared_client_stateless_mode
+    wire_hidden = await _wire_call("rhino_set_active_instance", {"match": "Foo"})
+    assert wire_hidden.isError is True
+    assert wire_hidden.structuredContent["data"]["error"] == "shared_client_stateless_mode"
+
+    # Gateway read & call reflect `session` and hidden tool
+    rec = await server.call_tool("rook_tools_read", {"name": "rhino_layers"})
+    assert '"session"' in rec[0].text
+
+    # Outer `session` rejected on both wire and direct call_tool with nested guidance
+    wire_outer = await _wire_call("rook_tools_call", {"name": "rhino_layers", "session": "rhino-7101"})
+    assert wire_outer.isError is True
+    assert wire_outer.structuredContent["data"]["error"] == "invalid_arguments"
+    assert "arguments" in wire_outer.structuredContent["data"]["fields"][0]
+
+    # Explicit `"arguments": null` rejected identically on wire and direct call_tool (omitted `{}` still works)
+    wire_null = await _wire_call("rook_tools_call", {"name": "rhino_instances", "arguments": None})
+    direct_null = await server.call_tool("rook_tools_call", {"name": "rhino_instances", "arguments": None})
+    assert wire_null.isError is True
+    assert wire_null.structuredContent["data"]["error"] == "invalid_arguments"
+    assert "invalid_arguments" in direct_null[0].text
+
+    # Under readonly wall: containment -> readonly takes precedence over outer `session` AND hidden tool
+    monkeypatch.setenv("ROOK_MCP_TOOL_PROFILE", "readonly")
+    wire_ro_outer = await _wire_call("rook_tools_call", {"name": "rhino_create", "session": "rhino-7101"})
+    assert wire_ro_outer.isError is True
+    assert wire_ro_outer.structuredContent["data"]["code"] == "tool_profile_blocked"
+
+    wire_ro_hidden = await _wire_call("rhino_set_active_instance", {"match": "Foo"})
+    assert wire_ro_hidden.isError is True
+    assert wire_ro_hidden.structuredContent["data"]["code"] == "tool_profile_blocked"
+
+    wire_ro_meta_hidden = await _wire_call("rook_tools_call", {"name": "rhino_set_active_instance", "arguments": {"match": "Foo"}})
+    assert wire_ro_meta_hidden.isError is True
+    assert wire_ro_meta_hidden.structuredContent["data"]["code"] == "tool_profile_blocked"
+
+
+@pytest.mark.asyncio
+async def test_gateway_union_types_and_minlength_for_gh2_and_speckle(monkeypatch):
+    monkeypatch.setenv("ROOK_MCP_TOOL_PROFILE", "lean")
+    # gh2_inspect_output param_name_or_index accepts int 0 without TypeError
+    with patch.object(server, "call_tool", new_callable=AsyncMock) as mock_call:
+        mock_call.return_value = [mcp_types.TextContent(type="text", text='{"ok": true}')]
+        # Re-enter _handle_meta_tool directly so mock_call captures after validate_arguments
+        res_int = await server._handle_meta_tool(
+            "rook_tools_call",
+            {"name": "gh2_inspect_output", "arguments": {"object_id": "abc", "param_name_or_index": 0}},
+            server.Profile.LEAN,
+        )
+        assert not res_int[0].text.startswith("Error: ")
+        mock_call.assert_awaited_once()
+
+    # speckle_publish empty session fails minLength via gateway validation
+    res_empty = await server.call_tool(
+        "rook_tools_call",
+        {
+            "name": "speckle_publish",
+            "arguments": {"project_id": "p", "model_id": "m", "session": ""},
+        },
+    )
+    assert "invalid_arguments" in res_empty[0].text
+    assert "minLength" in res_empty[0].text
+
+
+@pytest.mark.asyncio
+async def test_shared_client_routing_instances_and_async_concurrency(monkeypatch):
+    monkeypatch.setenv("ROOK_MCP_TARGET_MODE", "shared_client")
+    monkeypatch.setattr(targeting, "discover_instances", lambda: [
+        _inst(9950, 7101, "Hallway.3dm"),
+        _inst(9951, 7102, "Culver.3dm"),
+        _inst(9960, 7103, "RoadOnly.3dm", plugin_type="roadcreator"),
+    ])
+
+    # rhino_instances advertises `session` ONLY for native PIDs, never RoadCreator-only PIDs
+    with patch.object(targeting, "fetch_document_metadata", new_callable=AsyncMock, return_value={}):
+        res = await server.call_tool("rhino_instances", {})
+    payload = json.loads(res[0].text)
+    assert payload["targetMode"] == "shared_client"
+    assert payload["active"] is None
+    by_pid = {item["processId"]: item for item in payload["instances"]}
+    assert by_pid[7101]["session"] == "rhino-7101"
+    assert by_pid[7102]["session"] == "rhino-7102"
+    assert "session" not in by_pid[7103]
+
+    # 2+ live Rhinos refuse BOTH unbound reads and unbound mutations
+    read_err = await server.call_tool("rhino_layers", {})
+    assert "multiple_rhino_instances" in read_err[0].text
+    assert "shared_client" in read_err[0].text
+    assert '"session": "rhino-7101"' in read_err[0].text
+
+    mut_err = await server.call_tool("rhino_execute", {"code": "print(1)"})
+    assert "multiple_rhino_instances" in mut_err[0].text
+
+    # Single Rhino auto-routes cleanly with no session required
+    monkeypatch.setattr(targeting, "discover_instances", lambda: [_inst(9950, 7101, "Hallway.3dm")])
+    with patch.object(server, "call_rhino", new_callable=AsyncMock, return_value={"success": True, "data": []}):
+        single_ok = await server.call_tool("rhino_layers", {})
+    assert single_ok[0].text == "[]"
+
+    # Concurrent chats targeting two live Rhinos stay isolated via ContextVar
+    monkeypatch.setattr(targeting, "discover_instances", lambda: [
+        _inst(9950, 7101, "Hallway.3dm"),
+        _inst(9951, 7102, "Culver.3dm"),
+    ])
+    observed: list[tuple[str, int | None, int | None]] = []
+
+    async def fake_call_rhino(*_args, **_kwargs):
+        ctx = bridge.get_rhino_request_context()
+        await asyncio.sleep(0.01)
+        ctx_after = bridge.get_rhino_request_context()
+        observed.append(("before_after_match", ctx["port"], ctx_after["process_id"]))
+        assert ctx == ctx_after
+        return {"success": True, "data": {"port": ctx["port"]}}
+
+    with patch.object(server, "call_rhino", side_effect=fake_call_rhino):
+        res_a, res_b = await asyncio.gather(
+            server.call_tool("rhino_layers", {"session": "rhino-7101"}),
+            server.call_tool("rhino_layers", {"session": "rhino-7102"}),
+        )
+    assert json.loads(res_a[0].text)["port"] == 9950
+    assert json.loads(res_b[0].text)["port"] == 9951
+    assert set(observed) == {("before_after_match", 9950, 7101), ("before_after_match", 9951, 7102)}
+
+
+@pytest.mark.asyncio
+async def test_gh_session_recorder_isolates_windows_paths_and_same_second_end(tmp_path: Path):
+    recorder = GHSessionRecorder(storage_dir=tmp_path)
+
+    # 1. Alternating unsaved identically named canvases in two Rhino PIDs
+    with bridge.rhino_request_context(port=9950, process_id=7101):
+        id_a = await recorder.record("gh_edit", {"x": 1}, GHToolResult(success=True, outcome="success"), "unnamed.gh", "")
+    with bridge.rhino_request_context(port=9951, process_id=7102):
+        id_b = await recorder.record("gh_edit", {"x": 2}, GHToolResult(success=True, outcome="success"), "unnamed.gh", "")
+        note_b = await recorder.add_note("note-B", id_b)
+    with bridge.rhino_request_context(port=9950, process_id=7101):
+        cur_a = await recorder.get_current()
+        hist_a = await recorder.get_history()
+    with bridge.rhino_request_context(port=9951, process_id=7102):
+        cur_b = await recorder.get_current()
+        hist_b = await recorder.get_history()
+
+    assert note_b["success"] is True
+    assert cur_a["session_id"] != cur_b["session_id"]
+    assert hist_a["entries"][0]["params"] == {"x": 1}
+    assert hist_a["entries"][0].get("notes") is None
+    assert hist_b["entries"][0]["params"] == {"x": 2}
+    assert hist_b["entries"][0].get("notes") == "note-B"
+
+    # 2. Short path collision within one PID (C:\A_B\Model.gh vs C:\A\B_Model.gh)
+    with bridge.rhino_request_context(port=9950, process_id=7101):
+        await recorder.record("gh_edit", {"p": "one"}, GHToolResult(success=True, outcome="success"), "Model.gh", r"C:\A_B\Model.gh")
+        await recorder.record("gh_edit", {"p": "two"}, GHToolResult(success=True, outcome="success"), "Model.gh", r"C:\A\B_Model.gh")
+        # Reload fresh recorder from disk
+        reloaded = GHSessionRecorder(storage_dir=tmp_path)
+        h1 = await reloaded.get_history(document="Model.gh", document_path=r"C:\A_B\Model.gh")
+        h2 = await reloaded.get_history(document="Model.gh", document_path=r"C:\A\B_Model.gh")
+        assert [e["params"]["p"] for e in h1["entries"]] == ["one"]
+        assert [e["params"]["p"] for e in h2["entries"]] == ["two"]
+
+    # 3. Long identical saved path in two PIDs + same-second end + name-only end_session scoped to PID
+    long_path = "C:/projects/" + ("very_long_folder_segment/" * 6) + "Model.gh"
+    with bridge.rhino_request_context(port=9950, process_id=8101):
+        await recorder.record("gh_edit", {"w": 1}, GHToolResult(success=True, outcome="success"), "Model.gh", long_path)
+    with bridge.rhino_request_context(port=9951, process_id=8102):
+        await recorder.record("gh_edit", {"w": 2}, GHToolResult(success=True, outcome="success"), "Model.gh", long_path)
+        end_8102 = await recorder.end_session(document="Model.gh")
+    with bridge.rhino_request_context(port=9950, process_id=8101):
+        cur_8101 = await recorder.get_current()
+        end_8101 = await recorder.end_session(document="Model.gh")
+
+    assert cur_8101 is not None and cur_8101["status"] == "active"
+    assert end_8102["file_path"] != end_8101["file_path"]
+    assert Path(end_8102["file_path"]).is_file()
+    assert Path(end_8101["file_path"]).is_file()

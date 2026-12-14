@@ -102,6 +102,13 @@ var
   TxNeedChirp: Boolean;
   TxNeedKnowledge: Boolean;
   TxNeedCodex: Boolean;
+  TxNeedAntigravity: Boolean;
+  TxAgPluginLiveDir: String;
+  TxAgPluginBackupDir: String;
+  TxAgPluginManagedPrior: Boolean;
+  TxAgCreatedGeminiDir: Boolean;
+  TxAgCreatedGeminiConfigDir: Boolean;
+  TxAgCreatedGeminiPluginsDir: Boolean;
   TxAppDir: String;
   TxLocalRookRoot: String;
   TxAppBackupDir: String;
@@ -1623,6 +1630,14 @@ begin
     Result := '';
 end;
 
+function GetAntigravityArgs(Param: String): String;
+begin
+  if WizardIsComponentSelected('antigravity') then
+    Result := '--antigravity'
+  else
+    Result := '';
+end;
+
 function GetClaudeArgs(Param: String): String;
 begin
   if WizardIsComponentSelected('claude') then
@@ -1645,7 +1660,8 @@ begin
     WizardIsComponentSelected('mcp') or
     WizardIsComponentSelected('chirp') or
     WizardIsComponentSelected('claude') or
-    WizardIsComponentSelected('codex');
+    WizardIsComponentSelected('codex') or
+    WizardIsComponentSelected('antigravity');
 end;
 
 function RunRookPreflightHelper(const Mode, ExtraArgs: String; var ResultCode: Integer): Boolean;
@@ -1855,6 +1871,8 @@ begin
     Result := Result + ' ' + GetClaudeArgs('');
   if WizardIsComponentSelected('codex') then
     Result := Result + ' ' + GetCodexArgs('');
+  if WizardIsComponentSelected('antigravity') then
+    Result := Result + ' ' + GetAntigravityArgs('');
   if WizardIsComponentSelected('knowledge') then
     Result := Result + ' --knowledge';
 end;
@@ -1910,6 +1928,19 @@ begin
         WriteTextUtf8NoBomAtomic(GetRookUserProfile() + '\.codex\skills\design-grasshopper\SKILL.md', 'new-skill');
         ForceDirectories(GetRookUserProfile() + '\.codex\skills\new-step5b-skill');
         WriteTextUtf8NoBomAtomic(GetRookUserProfile() + '\.codex\skills\new-step5b-skill\SKILL.md', 'new-added-skill');
+      end;
+      if TxNeedAntigravity then
+      begin
+        ForceDirectories(GetRookUserProfile() + '\.gemini\config');
+        WriteTextUtf8NoBomAtomic(GetRookUserProfile() + '\.gemini\config\mcp_config.json', '{"mcpServers":{"other":{"command":"node"}}}');
+        if (not DirExists(TxAgPluginLiveDir)) or FileExists(TxAgPluginLiveDir + '\.rook-managed.json') then
+        begin
+          ForceDirectories(TxAgPluginLiveDir + '\skills\design-grasshopper');
+          WriteTextUtf8NoBomAtomic(TxAgPluginLiveDir + '\plugin.json', '{"name":"rook","version":"9.9.9-sim"}');
+          WriteTextUtf8NoBomAtomic(TxAgPluginLiveDir + '\mcp_config.json', '{"mcpServers":{"rook":{"command":"new"}}}');
+          WriteTextUtf8NoBomAtomic(TxAgPluginLiveDir + '\skills\design-grasshopper\SKILL.md', 'new-ag-skill');
+          WriteTextUtf8NoBomAtomic(TxAgPluginLiveDir + '\.rook-managed.json', '{"schema_version":1,"managed_by":"rook-installer"}');
+        end;
       end;
     end;
     if GetRookTestFault() = 'fail-postinstall' then
@@ -2765,12 +2796,13 @@ end;
 // Transaction Snapshots, Atomic Swap, Rollback & Legacy 1.8.0 Retirement
 // ---------------------------------------------------------------------------
 
-procedure AddAppEntryBackup(const RelPath: String; IsDir: Boolean);
+function TryAddAppEntryBackup(const RelPath: String; IsDir: Boolean): Boolean;
 var
   Src, Dst: String;
   Idx: Integer;
   Entry: TAppEntryBackup;
 begin
+  Result := True;
   Src := TxAppDir + '\' + RelPath;
   Dst := TxAppBackupDir + '\' + RelPath;
   Entry.RelPath := RelPath;
@@ -2781,16 +2813,26 @@ begin
   begin
     if DirExists(Src) then
     begin
-      if MoveSameVolumeWithRetry(Src, Dst) then
-        Entry.HadPrior := True;
+      if not MoveSameVolumeWithRetry(Src, Dst) then
+      begin
+        Log('ERROR: failed to move app directory ' + Src + ' -> ' + Dst);
+        Result := False;
+        Exit;
+      end;
+      Entry.HadPrior := True;
     end;
   end
   else
   begin
     if FileExists(Src) then
     begin
-      if MoveSameVolumeWithRetry(Src, Dst) then
-        Entry.HadPrior := True;
+      if not MoveSameVolumeWithRetry(Src, Dst) then
+      begin
+        Log('ERROR: failed to move app file ' + Src + ' -> ' + Dst);
+        Result := False;
+        Exit;
+      end;
+      Entry.HadPrior := True;
     end;
   end;
 
@@ -2799,12 +2841,13 @@ begin
   AppEntryBackups[Idx] := Entry;
 end;
 
-procedure AddLocalEntryBackup(const RelPath: String; IsDir: Boolean);
+function TryAddLocalEntryBackup(const RelPath: String; IsDir: Boolean): Boolean;
 var
   Src, Dst: String;
   Idx: Integer;
   Entry: TAppEntryBackup;
 begin
+  Result := True;
   Src := TxLocalRookRoot + '\' + RelPath;
   Dst := TxLocalBackupDir + '\' + RelPath;
   Entry.RelPath := RelPath;
@@ -2815,16 +2858,26 @@ begin
   begin
     if DirExists(Src) then
     begin
-      if MoveSameVolumeWithRetry(Src, Dst) then
-        Entry.HadPrior := True;
+      if not MoveSameVolumeWithRetry(Src, Dst) then
+      begin
+        Log('ERROR: failed to move local directory ' + Src + ' -> ' + Dst);
+        Result := False;
+        Exit;
+      end;
+      Entry.HadPrior := True;
     end;
   end
   else
   begin
     if FileExists(Src) then
     begin
-      if MoveSameVolumeWithRetry(Src, Dst) then
-        Entry.HadPrior := True;
+      if not MoveSameVolumeWithRetry(Src, Dst) then
+      begin
+        Log('ERROR: failed to move local file ' + Src + ' -> ' + Dst);
+        Result := False;
+        Exit;
+      end;
+      Entry.HadPrior := True;
     end;
   end;
 
@@ -2833,22 +2886,47 @@ begin
   LocalEntryBackups[Idx] := Entry;
 end;
 
-procedure SnapshotClientFile(const LivePath, BackupName: String);
+function TrySnapshotClientFile(const LivePath, BackupName: String): Boolean;
 var
   Idx: Integer;
   Rec: TClientFileBackup;
 begin
+  Result := True;
   Rec.LivePath := LivePath;
   Rec.BackupPath := ExtractFileDir(LivePath) + '\.rook-tx-backup-' + TxGuid + '-' + BackupName;
   Rec.HadPrior := FileExists(LivePath);
   if Rec.HadPrior then
   begin
+#ifdef ROOK_TEST_HARNESS
+    if (GetRookTestFault() = 'fail-snapshot') and (GetArrayLength(ClientFileBackups) >= 1) then
+    begin
+      Log('ROOK_TEST_HARNESS: forced TrySnapshotClientFile failure on ' + LivePath);
+      Result := False;
+      Exit;
+    end;
+#endif
     if not CopyFile(LivePath, Rec.BackupPath, False) then
-      Log('WARNING: failed to snapshot client config ' + LivePath + ' -> ' + Rec.BackupPath);
+    begin
+      Log('ERROR: failed to snapshot client config ' + LivePath + ' -> ' + Rec.BackupPath);
+      Result := False;
+      Exit;
+    end;
   end;
   Idx := GetArrayLength(ClientFileBackups);
   SetArrayLength(ClientFileBackups, Idx + 1);
   ClientFileBackups[Idx] := Rec;
+end;
+
+procedure CleanupPreflightScratch();
+var
+  I: Integer;
+begin
+  for I := 0 to GetArrayLength(ClientFileBackups) - 1 do
+    SafeDeleteFile(ClientFileBackups[I].BackupPath);
+  if R9ManifestBackupPath <> '' then
+    SafeDeleteFile(R9ManifestBackupPath);
+  SafeDelTree(TxAppBackupDir);
+  SafeDelTree(TxLocalBackupDir);
 end;
 
 procedure SnapshotSkillChild(const SkillsRoot, SkillName: String; var List: array of TClientFileBackup);
@@ -2878,12 +2956,12 @@ procedure BeginTransactionSnapshot();
 var
   FindRec: TFindRec;
   UninsIdx: Integer;
-  V2Key, V2UninsStr, V2Exe, Stem, RetiredNames, CodexSkillsDir: String;
+  V2Key, V2UninsStr, V2Exe, Stem, RetiredNames, CodexSkillsDir, GeminiRoot: String;
   I: Integer;
   SkillList: TArrayOfString;
 begin
   TxGuid := NewGuidNoBraces();
-  InstallStarted := True;
+  InstallStarted := False;
   Committed := False;
   PostInstallFatalError := False;
 
@@ -2894,6 +2972,7 @@ begin
   TxNeedChirp := WizardIsComponentSelected('chirp');
   TxNeedKnowledge := WizardIsComponentSelected('knowledge');
   TxNeedCodex := WizardIsComponentSelected('codex');
+  TxNeedAntigravity := WizardIsComponentSelected('antigravity');
   TxNeedPost := PostInstallSelected();
 
   TxAppDir := RemoveBackslashUnlessRoot(ExpandFileName(ExpandConstant('{app}')));
@@ -2909,7 +2988,21 @@ begin
   R8HadPriorLive := False; R9HadPriorLive := False; GhMHadPriorLive := False;
   HadPriorR9Manifest := False;
   R9ManifestBackupPath := '';
+  TxAgPluginManagedPrior := False;
+  GeminiRoot := GetRookUserProfile() + '\.gemini';
+  TxAgPluginLiveDir := GeminiRoot + '\config\plugins\rook';
+  TxAgPluginBackupDir := GeminiRoot + '\config\plugins\.rook-tx-backup-' + TxGuid + '-rook';
+  TxAgCreatedGeminiDir := not DirExists(GeminiRoot);
+  TxAgCreatedGeminiConfigDir := not DirExists(GeminiRoot + '\config');
+  TxAgCreatedGeminiPluginsDir := not DirExists(GeminiRoot + '\config\plugins');
 
+  SetArrayLength(AppEntryBackups, 0);
+  SetArrayLength(LocalEntryBackups, 0);
+  SetArrayLength(ClientFileBackups, 0);
+  SetArrayLength(RetiredSkillBackups, 0);
+  SetArrayLength(CuratedSkillBackups, 0);
+
+  // Checked read-only snapshot preflight BEFORE setting InstallStarted := True or moving any live paths
   if TxNeedR8 then
   begin
     CaptureRegKeySnapshot(HKCU, GetRookHkcuRhinoRoot() + '\8.0\Plug-Ins\' + ROOK_NATIVE_GUID, R8NativeSnap);
@@ -2925,15 +3018,12 @@ begin
     begin
       ForceDirectories(GetR9PkgBase());
       if not CopyFile(GetR9PkgBase() + '\manifest.txt', R9ManifestBackupPath, False) then
-        Log('WARNING: failed to snapshot Rhino 9 manifest.txt');
+      begin
+        CleanupPreflightScratch();
+        RaiseException('Snapshot preflight failed for Rhino 9 manifest.txt.');
+      end;
     end;
   end;
-
-  SetArrayLength(AppEntryBackups, 0);
-  SetArrayLength(LocalEntryBackups, 0);
-  SetArrayLength(ClientFileBackups, 0);
-  SetArrayLength(RetiredSkillBackups, 0);
-  SetArrayLength(CuratedSkillBackups, 0);
 
   HadPriorRookVenv := DirExists(TxLocalRookRoot + '\venv');
   HadPriorChirpVenv := DirExists(TxAppDir + '\chirp\.venv');
@@ -2966,21 +3056,43 @@ begin
       PriorV2UninsStem := Stem;
       ForceDirectories(TxAppBackupDir + '\unins');
       if FileExists(TxAppDir + '\' + Stem + '.exe') then
-        CopyFile(TxAppDir + '\' + Stem + '.exe', TxAppBackupDir + '\unins\' + Stem + '.exe', False);
+      begin
+        if not CopyFile(TxAppDir + '\' + Stem + '.exe', TxAppBackupDir + '\unins\' + Stem + '.exe', False) then
+        begin
+          CleanupPreflightScratch();
+          RaiseException('Snapshot preflight failed for uninstaller executable.');
+        end;
+      end;
       if FileExists(TxAppDir + '\' + Stem + '.dat') then
-        CopyFile(TxAppDir + '\' + Stem + '.dat', TxAppBackupDir + '\unins\' + Stem + '.dat', False);
+      begin
+        if not CopyFile(TxAppDir + '\' + Stem + '.dat', TxAppBackupDir + '\unins\' + Stem + '.dat', False) then
+        begin
+          CleanupPreflightScratch();
+          RaiseException('Snapshot preflight failed for uninstaller dat file.');
+        end;
+      end;
       if FileExists(TxAppDir + '\' + Stem + '.msg') then
-        CopyFile(TxAppDir + '\' + Stem + '.msg', TxAppBackupDir + '\unins\' + Stem + '.msg', False);
+      begin
+        if not CopyFile(TxAppDir + '\' + Stem + '.msg', TxAppBackupDir + '\unins\' + Stem + '.msg', False) then
+        begin
+          CleanupPreflightScratch();
+          RaiseException('Snapshot preflight failed for uninstaller msg file.');
+        end;
+      end;
     end;
   end;
 
-  // Snapshot ownership & prime pointer via CopyFile so live files remain readable until swap
+  // Snapshot ownership & prime pointer via checked CopyFile so live files remain readable until swap
   OwnershipBackupPath := TxAppBackupDir + '\install-ownership.json.bak';
   HadPriorOwnership := FileExists(TxAppDir + '\install-ownership.json');
   if HadPriorOwnership then
   begin
     ForceDirectories(TxAppBackupDir);
-    CopyFile(TxAppDir + '\install-ownership.json', OwnershipBackupPath, False);
+    if not CopyFile(TxAppDir + '\install-ownership.json', OwnershipBackupPath, False) then
+    begin
+      CleanupPreflightScratch();
+      RaiseException('Snapshot preflight failed for install-ownership.json.');
+    end;
   end;
 
   PrimePointerBackupPath := TxAppBackupDir + '\prime_current.json.bak';
@@ -2988,95 +3100,139 @@ begin
   if HadPriorPrimePointer then
   begin
     ForceDirectories(TxAppBackupDir);
-    CopyFile(TxAppDir + '\prime\current.json', PrimePointerBackupPath, False);
-  end;
-
-  // Snapshot installer-owned {app} files/subpaths on {app}'s own volume (never moving .env, traces, .venv, prime/runtimes)
-  AddAppEntryBackup('post_install.py', False);
-  AddAppEntryBackup('python_runtime_install.py', False);
-  AddAppEntryBackup('process_rebuild_guard.py', False);
-  AddAppEntryBackup('LICENSE', False);
-  AddAppEntryBackup('THIRD_PARTY_NOTICES.txt', False);
-  AddAppEntryBackup('QUICK_START.md', False);
-  AddAppEntryBackup('AGENT_SETUP.md', False);
-  AddAppEntryBackup('rook-icon.ico', False);
-  if TxNeedPost then
-    AddAppEntryBackup('python_path.txt', False);
-
-  if TxNeedMcp then
-  begin
-    AddAppEntryBackup('mcp_server\pyproject.toml', False);
-    AddAppEntryBackup('mcp_server\README.md', False);
-    AddAppEntryBackup('mcp_server\src\rook', True);
-    AddAppEntryBackup('scripts\rook-library', True);
-    AddAppEntryBackup('python-wheelhouse', True);
-    AddAppEntryBackup('kernel-wheelhouse', True);
-    AddAppEntryBackup('requirements-bootstrap-lock.txt', False);
-    AddAppEntryBackup('requirements-installer-tools-lock.txt', False);
-    AddAppEntryBackup('requirements-rook-lock.txt', False);
-    AddAppEntryBackup('requirements-prime-kernel-lock.txt', False);
-    AddAppEntryBackup('python-runtime-manifest.json', False);
-  end;
-
-  if TxNeedChirp then
-  begin
-    AddAppEntryBackup('chirp\pyproject.toml', False);
-    AddAppEntryBackup('chirp\src\chirp', True);
-    AddAppEntryBackup('requirements-chirp-lock.txt', False);
-    if not TxNeedMcp then
+    if not CopyFile(TxAppDir + '\prime\current.json', PrimePointerBackupPath, False) then
     begin
-      AddAppEntryBackup('python-wheelhouse', True);
-      AddAppEntryBackup('requirements-bootstrap-lock.txt', False);
-      AddAppEntryBackup('requirements-installer-tools-lock.txt', False);
+      CleanupPreflightScratch();
+      RaiseException('Snapshot preflight failed for prime/current.json.');
     end;
   end;
 
-  if TxNeedKnowledge then
-  begin
-    AddAppEntryBackup('knowledge\commands', True);
-    AddAppEntryBackup('knowledge\gh', True);
-    AddAppEntryBackup('knowledge\gh2', True);
-  end;
-
-  if TxNeedCodex then
-    AddAppEntryBackup('.agents\skills', True);
-
-  // Snapshot {localappdata}\Rook docs & instruction files
-  AddLocalEntryBackup('CLAUDE.md', False);
-  AddLocalEntryBackup('ROOK_CLAUDE_POST_INSTALL.md', False);
-  AddLocalEntryBackup('ROOK_CODEX_POST_INSTALL.md', False);
-  AddLocalEntryBackup('docs', True);
-  if TxNeedCodex then
-    AddLocalEntryBackup('AGENTS.md', False);
-
-  // Snapshot private Python runtime if mcp selected
-  PythonDirBackupPath := TxLocalBackupDir + '\python\cpython-3.11.9';
-  HadPriorPythonDir := False;
-  if TxNeedMcp and DirExists(TxLocalRookRoot + '\python\cpython-3.11.9') then
-  begin
-    if MoveSameVolumeWithRetry(TxLocalRookRoot + '\python\cpython-3.11.9', PythonDirBackupPath) then
-      HadPriorPythonDir := True;
-  end;
-
-  // Snapshot data\install-state.json, logs\post_install_summary.json, and client configs
+  HadPriorInstallState := False;
+  HadPriorSummary := False;
   if TxNeedPost then
   begin
     HadPriorInstallState := FileExists(TxLocalRookRoot + '\data\install-state.json');
     if HadPriorInstallState then
     begin
       ForceDirectories(TxLocalBackupDir);
-      CopyFile(TxLocalRookRoot + '\data\install-state.json', TxLocalBackupDir + '\install-state.json.bak', False);
+      if not CopyFile(TxLocalRookRoot + '\data\install-state.json', TxLocalBackupDir + '\install-state.json.bak', False) then
+      begin
+        CleanupPreflightScratch();
+        RaiseException('Snapshot preflight failed for install-state.json.');
+      end;
     end;
     HadPriorSummary := FileExists(TxLocalRookRoot + '\logs\post_install_summary.json');
     if HadPriorSummary then
     begin
       ForceDirectories(TxLocalBackupDir);
-      CopyFile(TxLocalRookRoot + '\logs\post_install_summary.json', TxLocalBackupDir + '\post_install_summary.json.bak', False);
+      if not CopyFile(TxLocalRookRoot + '\logs\post_install_summary.json', TxLocalBackupDir + '\post_install_summary.json.bak', False) then
+      begin
+        CleanupPreflightScratch();
+        RaiseException('Snapshot preflight failed for post_install_summary.json.');
+      end;
     end;
-    SnapshotClientFile(GetRookUserProfile() + '\.claude.json', 'claude.json');
-    SnapshotClientFile(GetRookUserAppData() + '\Claude\claude_desktop_config.json', 'claude_desktop_config.json');
-    SnapshotClientFile(GetRookUserProfile() + '\.codex\config.toml', 'codex_config.toml');
 
+    if (not TrySnapshotClientFile(GetRookUserProfile() + '\.claude.json', 'claude.json')) or
+       (not TrySnapshotClientFile(GetRookUserAppData() + '\Claude\claude_desktop_config.json', 'claude_desktop_config.json')) or
+       (not TrySnapshotClientFile(GetRookUserProfile() + '\.codex\config.toml', 'codex_config.toml')) or
+       (not TrySnapshotClientFile(GeminiRoot + '\config\mcp_config.json', 'gemini_mcp_config.json')) or
+       (not TrySnapshotClientFile(GeminiRoot + '\config\mcp_config.json.bak', 'gemini_mcp_config.json.bak')) or
+       (not TrySnapshotClientFile(TxLocalRookRoot + '\data\client-assets-ownership.json', 'client_assets_ownership.json')) then
+    begin
+      CleanupPreflightScratch();
+      RaiseException('Snapshot preflight failed for an existing client or ownership config file.');
+    end;
+  end;
+
+  // Preflight snapshots succeeded; transaction custody begins now
+  InstallStarted := True;
+
+  // Snapshot installer-owned {app} files/subpaths on {app}'s own volume (never moving .env, traces, .venv, prime/runtimes)
+  if (not TryAddAppEntryBackup('post_install.py', False)) or
+     (not TryAddAppEntryBackup('python_runtime_install.py', False)) or
+     (not TryAddAppEntryBackup('process_rebuild_guard.py', False)) or
+     (not TryAddAppEntryBackup('LICENSE', False)) or
+     (not TryAddAppEntryBackup('THIRD_PARTY_NOTICES.txt', False)) or
+     (not TryAddAppEntryBackup('QUICK_START.md', False)) or
+     (not TryAddAppEntryBackup('AGENT_SETUP.md', False)) or
+     (not TryAddAppEntryBackup('rook-icon.ico', False)) then
+    RaiseException('Failed to snapshot installer-owned application files.');
+  if TxNeedPost then
+  begin
+    if not TryAddAppEntryBackup('python_path.txt', False) then
+      RaiseException('Failed to snapshot python_path.txt.');
+  end;
+
+  if TxNeedMcp then
+  begin
+    if (not TryAddAppEntryBackup('mcp_server\pyproject.toml', False)) or
+       (not TryAddAppEntryBackup('mcp_server\README.md', False)) or
+       (not TryAddAppEntryBackup('mcp_server\src\rook', True)) or
+       (not TryAddAppEntryBackup('scripts\rook-library', True)) or
+       (not TryAddAppEntryBackup('python-wheelhouse', True)) or
+       (not TryAddAppEntryBackup('kernel-wheelhouse', True)) or
+       (not TryAddAppEntryBackup('requirements-bootstrap-lock.txt', False)) or
+       (not TryAddAppEntryBackup('requirements-installer-tools-lock.txt', False)) or
+       (not TryAddAppEntryBackup('requirements-rook-lock.txt', False)) or
+       (not TryAddAppEntryBackup('requirements-prime-kernel-lock.txt', False)) or
+       (not TryAddAppEntryBackup('python-runtime-manifest.json', False)) then
+      RaiseException('Failed to snapshot existing Python MCP server files.');
+  end;
+
+  if TxNeedChirp then
+  begin
+    if (not TryAddAppEntryBackup('chirp\pyproject.toml', False)) or
+       (not TryAddAppEntryBackup('chirp\src\chirp', True)) or
+       (not TryAddAppEntryBackup('requirements-chirp-lock.txt', False)) then
+      RaiseException('Failed to snapshot existing Chirp files.');
+    if not TxNeedMcp then
+    begin
+      if (not TryAddAppEntryBackup('python-wheelhouse', True)) or
+         (not TryAddAppEntryBackup('requirements-bootstrap-lock.txt', False)) or
+         (not TryAddAppEntryBackup('requirements-installer-tools-lock.txt', False)) then
+        RaiseException('Failed to snapshot shared Chirp wheelhouse/lock files.');
+    end;
+  end;
+
+  if TxNeedKnowledge then
+  begin
+    if (not TryAddAppEntryBackup('knowledge\commands', True)) or
+       (not TryAddAppEntryBackup('knowledge\gh', True)) or
+       (not TryAddAppEntryBackup('knowledge\gh2', True)) then
+      RaiseException('Failed to snapshot knowledge stores.');
+  end;
+
+  if TxNeedCodex or TxNeedAntigravity then
+  begin
+    if not TryAddAppEntryBackup('.agents\skills', True) then
+      RaiseException('Failed to snapshot .agents/skills.');
+  end;
+
+  // Snapshot {localappdata}\Rook docs & instruction files
+  if (not TryAddLocalEntryBackup('CLAUDE.md', False)) or
+     (not TryAddLocalEntryBackup('ROOK_CLAUDE_POST_INSTALL.md', False)) or
+     (not TryAddLocalEntryBackup('ROOK_CODEX_POST_INSTALL.md', False)) or
+     (not TryAddLocalEntryBackup('ROOK_ANTIGRAVITY_POST_INSTALL.md', False)) or
+     (not TryAddLocalEntryBackup('docs', True)) then
+    RaiseException('Failed to snapshot local Rook documentation files.');
+  if TxNeedCodex or TxNeedAntigravity then
+  begin
+    if not TryAddLocalEntryBackup('AGENTS.md', False) then
+      RaiseException('Failed to snapshot local AGENTS.md.');
+  end;
+
+  // Snapshot private Python runtime if mcp selected
+  PythonDirBackupPath := TxLocalBackupDir + '\python\cpython-3.11.9';
+  HadPriorPythonDir := False;
+  if TxNeedMcp and DirExists(TxLocalRookRoot + '\python\cpython-3.11.9') then
+  begin
+    if not MoveSameVolumeWithRetry(TxLocalRookRoot + '\python\cpython-3.11.9', PythonDirBackupPath) then
+      RaiseException('Failed to snapshot private Python runtime directory.');
+    HadPriorPythonDir := True;
+  end;
+
+  if TxNeedPost then
+  begin
     CodexSkillsDir := GetRookUserProfile() + '\.codex\skills';
     if DirExists(CodexSkillsDir) then
     begin
@@ -3085,6 +3241,22 @@ begin
       SnapshotSkillChild(CodexSkillsDir, 'consolidate', RetiredSkillBackups);
     end;
   end;
+
+  // Unified ownership & checked swap for Antigravity plugin (~/.gemini/config/plugins/rook)
+  if TxNeedAntigravity and DirExists(TxAgPluginLiveDir) then
+  begin
+    if FileExists(TxAgPluginLiveDir + '\.rook-managed.json') then
+    begin
+      if not MoveSameVolumeWithRetry(TxAgPluginLiveDir, TxAgPluginBackupDir) then
+        RaiseException('Failed to move existing Rook-managed Antigravity plugin to rollback backup.');
+      TxAgPluginManagedPrior := True;
+    end
+    else
+    begin
+      Log('Preserving existing unmanaged Antigravity plugin (missing .rook-managed.json): ' + TxAgPluginLiveDir);
+    end;
+  end;
+
   // unused reference suppression
   RetiredNames := '';
   SetArrayLength(SkillList, 0);
@@ -3151,10 +3323,12 @@ end;
 procedure RollbackTransaction();
 var
   I: Integer;
-  Src, Dst, Stem, FindName, V2Key: String;
+  Src, Dst, Stem, FindName, V2Key, GeminiRoot: String;
   FindRec: TFindRec;
+  RestoreAllOk: Boolean;
 begin
   Log('Rolling back Step 5B installer transaction TxGuid=' + TxGuid);
+  RestoreAllOk := True;
 
   // 1. Restore Rhino 9 manifest.txt if touched
   if TxNeedR9 then
@@ -3235,13 +3409,19 @@ begin
   else if not HadPriorChirpVenv then
     SafeDelTree(TxAppDir + '\chirp\.venv');
 
-  // 7. Restore install-state.json, summary, client configs & skills
+  // 7. Restore install-state.json, summary, client configs, Antigravity plugin & skills
   if TxNeedPost then
   begin
     if HadPriorInstallState then
     begin
       if FileExists(TxLocalBackupDir + '\install-state.json.bak') then
-        MoveFileReplaceAtomic(TxLocalBackupDir + '\install-state.json.bak', TxLocalRookRoot + '\data\install-state.json');
+      begin
+        if not MoveFileReplaceAtomic(TxLocalBackupDir + '\install-state.json.bak', TxLocalRookRoot + '\data\install-state.json') then
+        begin
+          Log('ERROR: failed to restore install-state.json from ' + TxLocalBackupDir + '\install-state.json.bak');
+          RestoreAllOk := False;
+        end;
+      end;
     end
     else
       SafeDeleteFile(TxLocalRookRoot + '\data\install-state.json');
@@ -3249,7 +3429,13 @@ begin
     if HadPriorSummary then
     begin
       if FileExists(TxLocalBackupDir + '\post_install_summary.json.bak') then
-        MoveFileReplaceAtomic(TxLocalBackupDir + '\post_install_summary.json.bak', TxLocalRookRoot + '\logs\post_install_summary.json');
+      begin
+        if not MoveFileReplaceAtomic(TxLocalBackupDir + '\post_install_summary.json.bak', TxLocalRookRoot + '\logs\post_install_summary.json') then
+        begin
+          Log('ERROR: failed to restore post_install_summary.json from ' + TxLocalBackupDir + '\post_install_summary.json.bak');
+          RestoreAllOk := False;
+        end;
+      end;
     end
     else
       SafeDeleteFile(TxLocalRookRoot + '\logs\post_install_summary.json');
@@ -3259,7 +3445,13 @@ begin
       if ClientFileBackups[I].HadPrior then
       begin
         if FileExists(ClientFileBackups[I].BackupPath) then
-          MoveFileReplaceAtomic(ClientFileBackups[I].BackupPath, ClientFileBackups[I].LivePath);
+        begin
+          if not MoveFileReplaceAtomic(ClientFileBackups[I].BackupPath, ClientFileBackups[I].LivePath) then
+          begin
+            Log('ERROR: failed to restore client config backup (retained): ' + ClientFileBackups[I].BackupPath);
+            RestoreAllOk := False;
+          end;
+        end;
       end
       else
       begin
@@ -3271,30 +3463,86 @@ begin
     RestoreSkillList(RetiredSkillBackups);
   end;
 
+  if TxNeedAntigravity then
+  begin
+    if TxAgPluginManagedPrior then
+    begin
+      if DirExists(TxAgPluginLiveDir) then
+        SafeDelTree(TxAgPluginLiveDir);
+      if DirExists(TxAgPluginBackupDir) then
+      begin
+        if not MoveSameVolumeWithRetry(TxAgPluginBackupDir, TxAgPluginLiveDir) then
+        begin
+          Log('ERROR: failed to restore Antigravity plugin backup (retained): ' + TxAgPluginBackupDir);
+          RestoreAllOk := False;
+        end;
+      end;
+    end
+    else
+    begin
+      // Only remove plugins\rook if Rook created it (.rook-managed.json present); never delete unmanaged user plugins.
+      if FileExists(TxAgPluginLiveDir + '\.rook-managed.json') then
+        SafeDelTree(TxAgPluginLiveDir);
+    end;
+    GeminiRoot := GetRookUserProfile() + '\.gemini';
+    if TxAgCreatedGeminiPluginsDir then
+      RemoveDir(GeminiRoot + '\config\plugins');
+    if TxAgCreatedGeminiConfigDir then
+      RemoveDir(GeminiRoot + '\config');
+    if TxAgCreatedGeminiDir then
+      RemoveDir(GeminiRoot);
+  end;
+
   // 8. Restore private Python & {localappdata}\Rook docs & {app} owned subpaths
   if TxNeedMcp then
   begin
     SafeDelTree(TxLocalRookRoot + '\python\cpython-3.11.9');
     if HadPriorPythonDir and DirExists(PythonDirBackupPath) then
-      MoveSameVolumeWithRetry(PythonDirBackupPath, TxLocalRookRoot + '\python\cpython-3.11.9');
+    begin
+      if not MoveSameVolumeWithRetry(PythonDirBackupPath, TxLocalRookRoot + '\python\cpython-3.11.9') then
+      begin
+        Log('ERROR: failed to restore private Python runtime backup (retained): ' + PythonDirBackupPath);
+        RestoreAllOk := False;
+      end;
+    end;
   end;
 
   for I := 0 to GetArrayLength(LocalEntryBackups) - 1 do
   begin
     Dst := TxLocalRookRoot + '\' + LocalEntryBackups[I].RelPath;
     Src := TxLocalBackupDir + '\' + LocalEntryBackups[I].RelPath;
-    if LocalEntryBackups[I].IsDir then SafeDelTree(Dst) else SafeDeleteFile(Dst);
     if LocalEntryBackups[I].HadPrior then
-      MoveSameVolumeWithRetry(Src, Dst);
+    begin
+      if LocalEntryBackups[I].IsDir then SafeDelTree(Dst) else SafeDeleteFile(Dst);
+      if not MoveSameVolumeWithRetry(Src, Dst) then
+      begin
+        Log('ERROR: failed to restore local entry backup (retained): ' + Src);
+        RestoreAllOk := False;
+      end;
+    end
+    else
+    begin
+      if LocalEntryBackups[I].IsDir then SafeDelTree(Dst) else SafeDeleteFile(Dst);
+    end;
   end;
 
   for I := 0 to GetArrayLength(AppEntryBackups) - 1 do
   begin
     Dst := TxAppDir + '\' + AppEntryBackups[I].RelPath;
     Src := TxAppBackupDir + '\' + AppEntryBackups[I].RelPath;
-    if AppEntryBackups[I].IsDir then SafeDelTree(Dst) else SafeDeleteFile(Dst);
     if AppEntryBackups[I].HadPrior then
-      MoveSameVolumeWithRetry(Src, Dst);
+    begin
+      if AppEntryBackups[I].IsDir then SafeDelTree(Dst) else SafeDeleteFile(Dst);
+      if not MoveSameVolumeWithRetry(Src, Dst) then
+      begin
+        Log('ERROR: failed to restore app entry backup (retained): ' + Src);
+        RestoreAllOk := False;
+      end;
+    end
+    else
+    begin
+      if AppEntryBackups[I].IsDir then SafeDelTree(Dst) else SafeDeleteFile(Dst);
+    end;
   end;
   RemoveDir(TxAppDir + '\mcp_server\src');
   RemoveDir(TxAppDir + '\mcp_server');
@@ -3350,8 +3598,15 @@ begin
   SafeDelTree(GetR8StageRoot());
   SafeDelTree(GetR9StageRoot());
   SafeDelTree(GetGhMStageRoot());
-  SafeDelTree(TxAppBackupDir);
-  SafeDelTree(TxLocalBackupDir);
+  if RestoreAllOk then
+  begin
+    SafeDelTree(TxAppBackupDir);
+    SafeDelTree(TxLocalBackupDir);
+  end
+  else
+  begin
+    Log('WARNING: retaining rollback backup directory because one or more restores failed: ' + TxAppBackupDir + ' ; ' + TxLocalBackupDir);
+  end;
 end;
 
 function WriteOwnershipFileAtomic(): Boolean;
@@ -3602,6 +3857,8 @@ begin
     SafeDeleteFile(R9ManifestBackupPath);
   SafeDelTree(TxAppBackupDir);
   SafeDelTree(TxLocalBackupDir);
+  if TxNeedAntigravity and DirExists(TxAgPluginBackupDir) then
+    SafeDelTree(TxAgPluginBackupDir);
   for I := 0 to GetArrayLength(ClientFileBackups) - 1 do
     SafeDeleteFile(ClientFileBackups[I].BackupPath);
   for I := 0 to GetArrayLength(RetiredSkillBackups) - 1 do
@@ -4016,9 +4273,9 @@ begin
     Exit;
   end;
 
-  if (WizardIsComponentSelected('chirp') or WizardIsComponentSelected('claude') or WizardIsComponentSelected('codex')) and (not WizardIsComponentSelected('mcp')) then
+  if (WizardIsComponentSelected('chirp') or WizardIsComponentSelected('claude') or WizardIsComponentSelected('codex') or WizardIsComponentSelected('antigravity')) and (not WizardIsComponentSelected('mcp')) then
   begin
-    Result := 'The Claude, Codex, and Chirp options require the "Python MCP Server" component.' + #13#10 + #13#10 + 'Go back and enable "Python MCP Server", or uncheck the dependent options.';
+    Result := 'The Claude, Codex, Antigravity, and Chirp options require the "Python MCP Server" component.' + #13#10 + #13#10 + 'Go back and enable "Python MCP Server", or uncheck the dependent options.';
     Exit;
   end;
 
@@ -4032,7 +4289,8 @@ begin
     WizardIsComponentSelected('chirp') or
     WizardIsComponentSelected('knowledge') or
     WizardIsComponentSelected('claude') or
-    WizardIsComponentSelected('codex');
+    WizardIsComponentSelected('codex') or
+    WizardIsComponentSelected('antigravity');
   if not AnySelected then
   begin
     Result := 'Select at least one Rook component to install.';

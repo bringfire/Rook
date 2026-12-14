@@ -502,6 +502,7 @@ async def test_legacy_render_view_schema_and_response_remain_compatible():
     assert {key: value["type"] for key, value in tool.inputSchema["properties"].items()} == {
         "prompt": "string", "input_image_path": "string", "reference_image_paths": "array",
         "model": "string", "resolution": "string", "aspect_ratio": "string", "port": "integer",
+        "session": "string",
     }
     baseline = {"artifact_id": "12345678-1234-1234-1234-123456789abc", "file_path": "C:/renders/result.png"}
     with patch.object(server, "call_rhino", new_callable=AsyncMock) as call:

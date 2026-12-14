@@ -1,0 +1,308 @@
+"""Tests for Antigravity plugin installation, shared_client hardening, and ownership."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from pathlib import Path
+from unittest import mock
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+INSTALLER_DIR = REPO_ROOT / "installer"
+POST_INSTALL_PATH = INSTALLER_DIR / "post_install.py"
+
+
+def _load_post_install():
+    if str(INSTALLER_DIR) not in sys.path:
+        sys.path.insert(0, str(INSTALLER_DIR))
+    spec = importlib.util.spec_from_file_location("post_install_antigravity_test", POST_INSTALL_PATH)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _seed_curated_install_tree(root: Path, mod, *, version: str = "1.9.99") -> tuple[Path, Path, Path, Path]:
+    install_dir = root / "app"
+    data_dir = root / "data"
+    runtime_root = root / "runtime"
+    mcp_dir = install_dir / "mcp_server"
+    (mcp_dir / "src" / "rook").mkdir(parents=True, exist_ok=True)
+    (mcp_dir / "src" / "rook" / "__init__.py").write_text("", encoding="utf-8")
+    (mcp_dir / "pyproject.toml").write_text(f'[project]\nname = "rook"\nversion = "{version}"\n', encoding="utf-8")
+    skills_src = install_dir / ".agents" / "skills"
+    for name in mod.CURATED_AGENT_SKILLS:
+        sdir = skills_src / name
+        sdir.mkdir(parents=True, exist_ok=True)
+        (sdir / "SKILL.md").write_text(f"# {name}\n", encoding="utf-8")
+    # Also seed an extra non-curated skill and a retired skill to prove filtering + cleanup.
+    extra = skills_src / "unlisted-extra-skill"
+    extra.mkdir(parents=True, exist_ok=True)
+    (extra / "SKILL.md").write_text("# extra\n", encoding="utf-8")
+    data_dir.mkdir(parents=True, exist_ok=True)
+    runtime_root.mkdir(parents=True, exist_ok=True)
+    python_exe = root / "venv" / "Scripts" / "python.exe"
+    python_exe.parent.mkdir(parents=True, exist_ok=True)
+    python_exe.write_bytes(b"MZ")
+    return install_dir, data_dir, runtime_root, python_exe
+
+
+def test_configure_antigravity_fresh_install_and_skills_curated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    mod = _load_post_install()
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: home)
+    install_dir, data_dir, runtime_root, python_exe = _seed_curated_install_tree(tmp_path, mod, version="2.4.1")
+
+    ok = mod.configure_antigravity(
+        install_dir,
+        data_dir,
+        str(python_exe),
+        install_dir / "mcp_server",
+        runtime_root=runtime_root,
+    )
+    assert ok is True
+
+    plugin_dir = home / ".gemini" / "config" / "plugins" / "rook"
+    manifest = json.loads((plugin_dir / "plugin.json").read_text(encoding="utf-8"))
+    assert manifest["name"] == "rook"
+    assert manifest["version"] == "2.4.1"
+    assert "displayName" in manifest and "description" in manifest
+
+    mcp_cfg = json.loads((plugin_dir / "mcp_config.json").read_text(encoding="utf-8"))
+    rook_entry = mcp_cfg["mcpServers"]["rook"]
+    assert "type" not in rook_entry
+    assert rook_entry["args"] == ["-m", "rook"]
+    assert rook_entry["env"]["ROOK_MCP_TOOL_PROFILE"] == "lean"
+    assert rook_entry["env"]["ROOK_MCP_TARGET_MODE"] == "shared_client"
+
+    skills_dst = plugin_dir / "skills"
+    installed_skill_names = sorted(p.name for p in skills_dst.iterdir() if p.is_dir())
+    assert installed_skill_names == sorted(mod.CURATED_AGENT_SKILLS)
+    assert not (skills_dst / "unlisted-extra-skill").exists()
+    assert (plugin_dir / mod.ANTIGRAVITY_MANAGED_MARKER).is_file()
+
+
+def test_configure_antigravity_preserves_unmanaged_plugin_and_custom_global(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    mod = _load_post_install()
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: home)
+    install_dir, data_dir, runtime_root, python_exe = _seed_curated_install_tree(tmp_path, mod)
+
+    # Case 1: Pre-existing unmanaged user plugin (no .rook-managed.json marker).
+    plugin_dir = home / ".gemini" / "config" / "plugins" / "rook"
+    plugin_dir.mkdir(parents=True)
+    user_manifest = plugin_dir / "plugin.json"
+    user_manifest.write_text('{"name":"rook","version":"0.0.1-custom"}', encoding="utf-8")
+
+    assert mod.configure_antigravity(
+        install_dir,
+        data_dir,
+        str(python_exe),
+        install_dir / "mcp_server",
+        runtime_root=runtime_root,
+    ) is True
+    assert json.loads(user_manifest.read_text(encoding="utf-8"))["version"] == "0.0.1-custom"
+    assert not (plugin_dir / mod.ANTIGRAVITY_MANAGED_MARKER).exists()
+
+    # Case 2: Fresh managed plugin when custom (readonly) global `rook` entry exists.
+    import shutil
+
+    shutil.rmtree(plugin_dir)
+    global_mcp = home / ".gemini" / "config" / "mcp_config.json"
+    global_mcp.parent.mkdir(parents=True, exist_ok=True)
+    custom_global = {
+        "mcpServers": {
+            "rook": {
+                "command": str(python_exe),
+                "args": ["-m", "rook"],
+                "cwd": str(install_dir / "mcp_server"),
+                "env": {
+                    "ROOK_MCP_TOOL_PROFILE": "readonly",
+                },
+            }
+        }
+    }
+    global_mcp.write_text(json.dumps(custom_global), encoding="utf-8")
+
+    assert mod.configure_antigravity(
+        install_dir,
+        data_dir,
+        str(python_exe),
+        install_dir / "mcp_server",
+        runtime_root=runtime_root,
+    ) is True
+    # Custom global entry must be preserved untouched, and plugin mcp_config.json must be omitted.
+    assert json.loads(global_mcp.read_text(encoding="utf-8")) == custom_global
+    assert not (plugin_dir / "mcp_config.json").exists()
+    assert (plugin_dir / "plugin.json").is_file()
+    assert (plugin_dir / mod.ANTIGRAVITY_MANAGED_MARKER).is_file()
+
+
+def test_configure_antigravity_migrates_exact_legacy_global_after_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    mod = _load_post_install()
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: home)
+    install_dir, data_dir, runtime_root, python_exe = _seed_curated_install_tree(tmp_path, mod)
+
+    global_mcp = home / ".gemini" / "config" / "mcp_config.json"
+    global_mcp.parent.mkdir(parents=True, exist_ok=True)
+    legacy_env = mod._build_mcp_env(install_dir, data_dir, "release", None)
+    global_mcp.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "rook": {
+                        "type": "stdio",
+                        "command": str(python_exe),
+                        "args": ["-m", "rook"],
+                        "cwd": str(install_dir / "mcp_server"),
+                        "env": legacy_env,
+                    },
+                    "other": {"command": "node", "args": ["srv.js"]},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert mod.configure_antigravity(
+        install_dir,
+        data_dir,
+        str(python_exe),
+        install_dir / "mcp_server",
+        runtime_root=runtime_root,
+    ) is True
+
+    backup = global_mcp.with_suffix(".json.bak")
+    assert backup.is_file()
+    updated = json.loads(global_mcp.read_text(encoding="utf-8"))
+    assert "rook" not in updated["mcpServers"]
+    assert "other" in updated["mcpServers"]
+    assert (home / ".gemini" / "config" / "plugins" / "rook" / "mcp_config.json").is_file()
+
+
+def test_uninstall_ownership_isolation_between_antigravity_and_codex(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    mod = _load_post_install()
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "AppData" / "Roaming"))
+    install_dir, data_dir, runtime_root, python_exe = _seed_curated_install_tree(tmp_path, mod)
+
+    # Pre-existing user Codex skill (Rook did NOT write it).
+    codex_user_skill = home / ".codex" / "skills" / "design-grasshopper"
+    codex_user_skill.mkdir(parents=True)
+    (codex_user_skill / "SKILL.md").write_text("# user override\n", encoding="utf-8")
+
+    # Install only Antigravity.
+    assert mod.configure_antigravity(
+        install_dir,
+        data_dir,
+        str(python_exe),
+        install_dir / "mcp_server",
+        runtime_root=runtime_root,
+    ) is True
+
+    monkeypatch.setattr(mod, "_UNINSTALL_RUNTIME_ROOT", runtime_root)
+    mod.uninstall_cleanup()
+
+    # Antigravity managed plugin removed; pre-existing Codex skill preserved!
+    assert not (home / ".gemini" / "config" / "plugins" / "rook").exists()
+    assert (codex_user_skill / "SKILL.md").is_file()
+
+
+def test_shape_aware_json_and_claude_desktop_shared_client_without_leaking_to_claude_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    mod = _load_post_install()
+    home = tmp_path / "home"
+    appdata = tmp_path / "AppData" / "Roaming"
+    home.mkdir()
+    (appdata / "Claude").mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setenv("APPDATA", str(appdata))
+    install_dir, data_dir, runtime_root, python_exe = _seed_curated_install_tree(tmp_path, mod)
+
+    # Non-dict / null mcpServers / invalid JSON left untouched without crashing.
+    claude_json = home / ".claude.json"
+    claude_json.write_text('{"mcpServers": null}', encoding="utf-8")
+    mod.configure_claude_code(
+        install_dir,
+        data_dir,
+        str(python_exe),
+        install_dir / "mcp_server",
+        runtime_root=runtime_root,
+    )
+    assert claude_json.read_text(encoding="utf-8") == '{"mcpServers": null}'
+
+    # Valid Claude Code + Claude Desktop configs get distinct target modes.
+    claude_json.write_text('{"mcpServers": {}}', encoding="utf-8")
+    mod.configure_claude_code(
+        install_dir,
+        data_dir,
+        str(python_exe),
+        install_dir / "mcp_server",
+        runtime_root=runtime_root,
+    )
+    claude_data = json.loads(claude_json.read_text(encoding="utf-8"))
+    assert "ROOK_MCP_TARGET_MODE" not in claude_data["mcpServers"]["rook"]["env"]
+
+    desktop_json = appdata / "Claude" / "claude_desktop_config.json"
+    desktop_json.write_text('{"mcpServers": {}}', encoding="utf-8")
+    mod.configure_claude_desktop(
+        install_dir,
+        data_dir,
+        str(python_exe),
+        install_dir / "mcp_server",
+        runtime_root=runtime_root,
+    )
+    desktop_data = json.loads(desktop_json.read_text(encoding="utf-8"))
+    assert desktop_data["mcpServers"]["rook"]["env"]["ROOK_MCP_TARGET_MODE"] == "shared_client"
+
+
+def test_doctor_client_filter_honors_explicit_clients():
+    mod = _load_post_install()
+    checks = [
+        ("Claude Code config", False),
+        ("Codex config", False),
+        ("Antigravity plugin manifest", False),
+        ("Antigravity global MCP config", False),
+        ("Rhino 8 plugins", True),
+    ]
+    filtered_none, warnings_none = mod._filter_doctor_client_checks(
+        checks,
+        [],
+        install_claude=False,
+        install_codex=False,
+        install_antigravity=False,
+        fix_clients=True,
+    )
+    assert filtered_none == [("Rhino 8 plugins", True)]
+    assert len(warnings_none) == 4
+
+    filtered_ag, warnings_ag = mod._filter_doctor_client_checks(
+        checks,
+        [],
+        install_claude=False,
+        install_codex=False,
+        install_antigravity=True,
+        fix_clients=True,
+    )
+    assert filtered_ag == [
+        ("Antigravity plugin manifest", False),
+        ("Antigravity global MCP config", False),
+        ("Rhino 8 plugins", True),
+    ]
+    assert len(warnings_ag) == 2

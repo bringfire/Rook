@@ -1,4 +1,4 @@
-param(
+﻿param(
     [switch]$SkipBuiltPayloadCheck,
     [ValidateSet('1', '2')]
     [string]$PrimeRuntimeSchemaVersion = '2'
@@ -1008,7 +1008,7 @@ function Test-InstallerDeletesStaleChildChatManifests {
         'Type: filesandordirs; Name: "{app}\.claude"',
         'Type: filesandordirs; Name: "{app}\hooks"',
         'Type: files; Name: "{app}\scripts\session-start.sh"',
-        'Type: filesandordirs; Name: "{app}\.agents\skills"; Components: codex',
+        'Type: filesandordirs; Name: "{app}\.agents\skills"; Components: codex antigravity',
         'Type: filesandordirs; Name: "{app}\Skills"',
         'Type: filesandordirs; Name: "{app}\.codex"',
         'Type: files; Name: "{app}\.mcp.json"',
@@ -1274,5 +1274,19 @@ Test-InstallerUsesRookProcessPreflight
 Test-InstallerDeletesStaleChildChatManifests
 Test-InstallerExactRefreshesPythonWheelhouse
 Test-InstallerExactRefreshesPrimeKernelWheelhouse
+
+function Test-InstallerWiresAntigravityComponentAndSharedAssets {
+    $iss = Get-Content -LiteralPath $InstallerScript -Raw
+    $codeInc = Get-Content -LiteralPath (Join-Path $RepoRoot 'installer\RookSetupCode.inc') -Raw
+
+    Assert-Contains -Text $iss -Expected 'Name: "antigravity"; Description: "Antigravity plugin + MCP configuration + curated skills (requires MCP)"; Types: full custom' -Message 'Installer must define the antigravity component.'
+    Assert-Contains -Text $iss -Expected 'Source: "AGENTS.md"; DestDir: "{localappdata}\Rook"; Components: codex antigravity; Flags: ignoreversion' -Message 'Installer must ship AGENTS.md for both codex and antigravity.'
+    Assert-Contains -Text $iss -Expected 'ROOK_ANTIGRAVITY_POST_INSTALL.md"; DestDir: "{localappdata}\Rook"; Flags: ignoreversion' -Message 'Installer must deploy ROOK_ANTIGRAVITY_POST_INSTALL.md.'
+    Assert-Contains -Text $iss -Expected 'Type: files; Name: "{localappdata}\Rook\ROOK_ANTIGRAVITY_POST_INSTALL.md"' -Message 'Uninstaller must clean ROOK_ANTIGRAVITY_POST_INSTALL.md.'
+    Assert-Contains -Text $codeInc -Expected "WizardIsComponentSelected('antigravity')" -Message 'RookSetupCode.inc must handle the antigravity component.'
+    Assert-Contains -Text $codeInc -Expected "TrySnapshotClientFile" -Message 'RookSetupCode.inc must perform checked preflight client snapshots.'
+}
+
+Test-InstallerWiresAntigravityComponentAndSharedAssets
 
 Write-Host 'Release installer guard tests passed.'

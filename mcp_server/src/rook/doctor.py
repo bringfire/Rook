@@ -42,6 +42,21 @@ REQUIRED_MCP_ENV_KEYS = (
 )
 PATH_LIKE_ENV_KEYS = {"ROOK_INSTALL_ROOT", "ROOK_DATA_DIR", "CHIRP_HOME"}
 MANAGED_COMPANION_RUNTIMES = ("net8.0", "net7.0", "net48")
+TARGET_MODE_ENV_VAR = "ROOK_MCP_TARGET_MODE"
+SHARED_CLIENT_TARGET_MODE = "shared_client"
+ANTIGRAVITY_MANAGED_MARKER = ".rook-managed.json"
+CURATED_AGENT_SKILLS = (
+    "capture-convention",
+    "chirp",
+    "chirp-cascade",
+    "clean-layers",
+    "design-grasshopper",
+    "execute-grasshopper",
+    "grasshopper2",
+    "plan-grasshopper",
+    "project-setup",
+    "twisted-column",
+)
 
 
 def _managed_companion_payloads(plugin_dir: Path) -> list[tuple[str, Path]]:
@@ -68,14 +83,26 @@ def _build_expected_env(runtime_paths: RuntimePaths, chirp_home: str | None = No
     return env
 
 
-def _build_expected_mcp_entry(runtime_paths: RuntimePaths, python_path: str, chirp_home: str | None = None) -> dict[str, Any]:
-    return {
-        "type": "stdio",
+def _build_expected_mcp_entry(
+    runtime_paths: RuntimePaths,
+    python_path: str,
+    chirp_home: str | None = None,
+    *,
+    include_type: bool = True,
+    extra_env: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    env = _build_expected_env(runtime_paths, chirp_home=chirp_home)
+    if extra_env:
+        env.update(extra_env)
+    entry: dict[str, Any] = {
         "command": _normalize_path_string(python_path),
         "args": ["-m", "rook"],
         "cwd": _normalize_path_string(runtime_paths.mcp_server_dir),
-        "env": _build_expected_env(runtime_paths, chirp_home=chirp_home),
+        "env": env,
     }
+    if include_type:
+        return {"type": "stdio", **entry}
+    return entry
 
 
 def _format_toml_value(value: str) -> str:
@@ -109,6 +136,8 @@ def _generate_codex_toml(runtime_paths: RuntimePaths, python_path: str, chirp_ho
 
 
 def _config_targets() -> dict[str, Path]:
+    gemini_config = Path.home() / ".gemini" / "config"
+    antigravity_plugin_dir = gemini_config / "plugins" / "rook"
     return {
         "claude_user": Path.home() / ".claude.json",
         "claude_desktop": Path(os.environ.get("APPDATA", "")) / "Claude" / "claude_desktop_config.json",
@@ -116,6 +145,12 @@ def _config_targets() -> dict[str, Path]:
         "claude_skill_root": Path.home() / ".claude" / "skills",
         "codex_skill_root": Path.home() / ".codex" / "skills",
         "legacy_claude": Path.home() / ".claude" / ".mcp.json",
+        "antigravity_global_mcp": gemini_config / "mcp_config.json",
+        "antigravity_plugin_dir": antigravity_plugin_dir,
+        "antigravity_manifest": antigravity_plugin_dir / "plugin.json",
+        "antigravity_mcp": antigravity_plugin_dir / "mcp_config.json",
+        "antigravity_skills": antigravity_plugin_dir / "skills",
+        "antigravity_marker": antigravity_plugin_dir / ANTIGRAVITY_MANAGED_MARKER,
     }
 
 
@@ -127,12 +162,16 @@ def _should_check_claude(force: bool) -> bool:
     targets = _config_targets()
     if force:
         return True
-    user_data = _read_json(targets["claude_user"]) or {}
-    if "rook" in user_data.get("mcpServers", {}):
-        return True
-    desktop_data = _read_json(targets["claude_desktop"]) or {}
-    if "rook" in desktop_data.get("mcpServers", {}):
-        return True
+    user_data, user_status = _read_json_mcp_config(targets["claude_user"])
+    if user_status == "ok" and isinstance(user_data, dict):
+        servers = user_data.get("mcpServers")
+        if isinstance(servers, dict) and "rook" in servers:
+            return True
+    desktop_data, desktop_status = _read_json_mcp_config(targets["claude_desktop"])
+    if desktop_status == "ok" and isinstance(desktop_data, dict):
+        servers = desktop_data.get("mcpServers")
+        if isinstance(servers, dict) and "rook" in servers:
+            return True
     return False
 
 
@@ -143,15 +182,68 @@ def _should_check_codex(force: bool) -> bool:
     return _codex_has_rook_section(targets["codex"]) or targets["codex_skill_root"].exists()
 
 
-def _read_json(path: Path) -> dict[str, Any] | None:
+def _should_check_antigravity(force: bool) -> bool:
+    targets = _config_targets()
+    if force:
+        return True
+    if targets["antigravity_plugin_dir"].exists():
+        return True
+    global_data, global_status = _read_json_mcp_config(targets["antigravity_global_mcp"])
+    if global_status == "ok" and isinstance(global_data, dict):
+        servers = global_data.get("mcpServers")
+        if isinstance(servers, dict) and "rook" in servers:
+            return True
+    return False
+
+
+def _read_json_mcp_config(path: Path) -> tuple[dict[str, Any] | None, str]:
+    """Read and validate a JSON MCP config file shape without throwing.
+
+    Returns ``(parsed_dict, "ok")``, ``(None, "missing")``, or ``(None, "unreadable")``.
+    Ensures the root is a JSON object and ``mcpServers``, if present, is a dict.
+    """
+    if not path.exists():
+        return None, "missing"
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
-        return None
+        raw = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        try:
+            raw = path.read_text(encoding="cp1252")
+        except (UnicodeDecodeError, OSError):
+            return None, "unreadable"
+    except OSError:
+        return None, "unreadable"
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        return None, "unreadable"
+    if not isinstance(parsed, dict):
+        return None, "unreadable"
+    if "mcpServers" in parsed and not isinstance(parsed["mcpServers"], dict):
+        return None, "unreadable"
+    return parsed, "ok"
+
+
+def _read_json(path: Path) -> dict[str, Any] | None:
+    parsed, status = _read_json_mcp_config(path)
+    return parsed if status == "ok" else None
+
+
+def _write_text_utf8_atomic(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+        os.replace(tmp_path, path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 class _UnreadableConfigError(Exception):
-    """An EXISTING config file could not be decoded/parsed as a JSON object.
+    """An EXISTING config file could not be decoded/parsed as a JSON MCP object.
 
     Raised by read-modify-write paths so callers skip the write: a config we
     could not read must never be overwritten (that destroys the user's
@@ -162,26 +254,15 @@ def _read_json_for_update(path: Path) -> dict[str, Any]:
     """Read an existing config for read-modify-write. Missing file -> {}.
 
     UTF-8 first; cp1252 fallback for legacy locale-written configs. An
-    existing file that still cannot be decoded, parsed, or is not a JSON
-    object raises _UnreadableConfigError — callers must leave it untouched.
+    existing file that still cannot be decoded, parsed, is not a JSON
+    object, or has a non-object ``mcpServers`` value raises
+    _UnreadableConfigError — callers must leave it untouched.
     """
-    if not path.exists():
+    parsed, status = _read_json_mcp_config(path)
+    if status == "missing":
         return {}
-    try:
-        raw = path.read_text(encoding="utf-8")
-    except UnicodeDecodeError:
-        try:
-            raw = path.read_text(encoding="cp1252")
-        except (UnicodeDecodeError, OSError) as exc:
-            raise _UnreadableConfigError(f"{path}: {exc}") from exc
-    except OSError as exc:
-        raise _UnreadableConfigError(f"{path}: {exc}") from exc
-    try:
-        parsed = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise _UnreadableConfigError(f"{path}: {exc}") from exc
-    if not isinstance(parsed, dict):
-        raise _UnreadableConfigError(f"{path}: config root is not a JSON object")
+    if status == "unreadable" or parsed is None:
+        raise _UnreadableConfigError(f"{path}: config is unreadable or malformed")
     return parsed
 
 
@@ -189,10 +270,15 @@ def _validate_mcp_entry(
     actual: dict[str, Any] | None,
     runtime_paths: RuntimePaths,
     expected_python_path: str | None = None,
+    *,
+    expected_extra_env: dict[str, str] | None = None,
+    require_type: bool = True,
 ) -> tuple[bool, str | None]:
     if not isinstance(actual, dict):
         return False, "missing rook entry"
-    if actual.get("type") != "stdio":
+    if require_type and actual.get("type") != "stdio":
+        return False, "entry type is not stdio"
+    if not require_type and "type" in actual and actual.get("type") != "stdio":
         return False, "entry type is not stdio"
     command = actual.get("command", "")
     if not command:
@@ -219,6 +305,9 @@ def _validate_mcp_entry(
             actual_value = _normalize_path_string(actual_value or "")
         if actual_value != expected_value:
             return False, f"env {key} does not match expected value"
+    for key, expected_value in (expected_extra_env or {}).items():
+        if actual_env.get(key) != expected_value:
+            return False, f"env {key} must be {expected_value!r}"
     return True, None
 
 
@@ -354,7 +443,7 @@ def _write_claude_user_config(runtime_paths: RuntimePaths, python_path: str, chi
     existing = _read_json_for_update(target)  # raises _UnreadableConfigError: never clobber
     existing.setdefault("mcpServers", {})
     existing["mcpServers"]["rook"] = _build_expected_mcp_entry(runtime_paths, python_path, chirp_home=chirp_home)
-    target.write_text(json.dumps(existing, indent=2), encoding="utf-8")
+    _write_text_utf8_atomic(target, json.dumps(existing, indent=2) + "\n")
     return target
 
 
@@ -364,8 +453,13 @@ def _write_claude_desktop_config(runtime_paths: RuntimePaths, python_path: str, 
         return None
     existing = _read_json_for_update(target)  # raises _UnreadableConfigError: never clobber
     existing.setdefault("mcpServers", {})
-    existing["mcpServers"]["rook"] = _build_expected_mcp_entry(runtime_paths, python_path, chirp_home=chirp_home)
-    target.write_text(json.dumps(existing, indent=2), encoding="utf-8")
+    existing["mcpServers"]["rook"] = _build_expected_mcp_entry(
+        runtime_paths,
+        python_path,
+        chirp_home=chirp_home,
+        extra_env={TARGET_MODE_ENV_VAR: SHARED_CLIENT_TARGET_MODE},
+    )
+    _write_text_utf8_atomic(target, json.dumps(existing, indent=2) + "\n")
     return target
 
 
@@ -375,23 +469,204 @@ def _write_codex_config(runtime_paths: RuntimePaths, python_path: str, chirp_hom
     rook_block = _generate_codex_toml(runtime_paths, python_path, chirp_home=chirp_home).strip()
     if target.exists():
         existing = target.read_text(encoding="utf-8")
-        target.write_text(_upsert_toml_section(existing, "[mcp_servers.rook]", rook_block), encoding="utf-8")
+        _write_text_utf8_atomic(target, _upsert_toml_section(existing, "[mcp_servers.rook]", rook_block))
     else:
-        target.write_text(rook_block + "\n", encoding="utf-8")
+        _write_text_utf8_atomic(target, rook_block + "\n")
     return target
 
 
-def _copy_skill_tree(source_root: Path, target_root: Path) -> bool:
+def _copy_skill_tree(
+    source_root: Path,
+    target_root: Path,
+    *,
+    allowed_names: tuple[str, ...] | set[str] | None = None,
+) -> bool:
     if not source_root.exists():
         return False
     target_root.mkdir(parents=True, exist_ok=True)
+    allowed_set = set(allowed_names) if allowed_names is not None else None
     for child in source_root.iterdir():
+        if allowed_set is not None and child.name not in allowed_set:
+            continue
         destination = target_root / child.name
         if child.is_dir():
             shutil.copytree(child, destination, dirs_exist_ok=True)
         else:
             shutil.copy2(child, destination)
     return True
+
+
+def _resolve_rook_version(mcp_server_dir: Path) -> str:
+    pyproject = mcp_server_dir / "pyproject.toml"
+    if not pyproject.is_file():
+        return "0.0.0"
+    try:
+        raw_text = pyproject.read_text(encoding="utf-8")
+    except OSError:
+        return "0.0.0"
+    if tomllib is not None:
+        try:
+            data = tomllib.loads(raw_text)
+            ver = data.get("project", {}).get("version")
+            if isinstance(ver, str) and ver.strip():
+                return ver.strip()
+        except Exception:
+            pass
+    match = re.search(r'(?m)^version\s*=\s*"([^"]+)"', raw_text)
+    return match.group(1).strip() if match else "0.0.0"
+
+
+def _normalize_cmp_path(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    return os.path.normcase(_normalize_path_string(value).rstrip("/"))
+
+
+def _is_exact_legacy_rook_global_entry(
+    entry: Any,
+    runtime_paths: RuntimePaths,
+    python_path: str,
+    *,
+    chirp_home: str | None = None,
+) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    if not set(entry.keys()).issubset({"command", "args", "cwd", "env", "type"}):
+        return False
+    if "type" in entry and entry["type"] != "stdio":
+        return False
+    if entry.get("args") != ["-m", "rook"]:
+        return False
+    if _normalize_cmp_path(entry.get("command")) != _normalize_cmp_path(python_path):
+        return False
+    if _normalize_cmp_path(entry.get("cwd")) != _normalize_cmp_path(str(runtime_paths.mcp_server_dir)):
+        return False
+    actual_env = entry.get("env")
+    if not isinstance(actual_env, dict):
+        return False
+    expected_env = _build_expected_env(runtime_paths, chirp_home=chirp_home)
+    path_keys = {"ROOK_INSTALL_ROOT", "ROOK_DATA_DIR", "DSPY_CACHEDIR", "CHIRP_HOME"}
+    allowed_extra = {PROFILE_ENV_VAR, TARGET_MODE_ENV_VAR}
+    if not set(actual_env.keys()).issubset(set(expected_env.keys()) | allowed_extra):
+        return False
+    for key, exp_val in expected_env.items():
+        act_val = actual_env.get(key)
+        if key in path_keys:
+            if _normalize_cmp_path(act_val) != _normalize_cmp_path(exp_val):
+                return False
+        elif act_val != exp_val:
+            return False
+    if PROFILE_ENV_VAR in actual_env and actual_env[PROFILE_ENV_VAR] not in ("", "full"):
+        return False
+    if TARGET_MODE_ENV_VAR in actual_env and actual_env[TARGET_MODE_ENV_VAR] not in ("", "default"):
+        return False
+    return True
+
+
+def _write_antigravity_plugin(
+    runtime_paths: RuntimePaths,
+    python_path: str,
+    *,
+    chirp_home: str | None = None,
+) -> tuple[str, Path | None]:
+    """Repair or write the managed Antigravity plugin.
+
+    Returns ``(outcome, path)`` where ``outcome`` is one of:
+    ``"updated"``, ``"preserved_custom"``, ``"migrated_legacy"``,
+    ``"unmanaged"``, or ``"unreadable_global"``.
+    """
+    targets = _config_targets()
+    plugin_dir = targets["antigravity_plugin_dir"]
+    marker_path = targets["antigravity_marker"]
+    global_mcp_path = targets["antigravity_global_mcp"]
+
+    if plugin_dir.exists() and not marker_path.is_file():
+        return "unmanaged", plugin_dir
+
+    global_data, global_status = _read_json_mcp_config(global_mcp_path)
+    global_state = "none"
+    if global_status == "unreadable":
+        global_state = "unreadable"
+    elif global_status == "ok" and isinstance(global_data, dict):
+        servers = global_data.get("mcpServers")
+        if isinstance(servers, dict) and "rook" in servers:
+            if _is_exact_legacy_rook_global_entry(
+                servers["rook"],
+                runtime_paths,
+                python_path,
+                chirp_home=chirp_home,
+            ):
+                global_state = "exact_legacy"
+            else:
+                global_state = "custom"
+
+    plugin_dir.mkdir(parents=True, exist_ok=True)
+    version = _resolve_rook_version(runtime_paths.mcp_server_dir)
+    manifest_payload = {
+        "name": "rook",
+        "displayName": "Rook for Rhino & Grasshopper",
+        "description": (
+            "Connects Antigravity to Rhino 3D and Grasshopper for geometry modeling, "
+            "parametric scripting, Grasshopper 2, and multi-session Rhino workflows."
+        ),
+        "version": version,
+        "suggestedPrompts": [
+            "Check my open Rhino sessions and inspect the active document",
+            "Inspect my open Grasshopper canvas and report any component errors",
+            "Help me set up this workspace for Rook Rhino and Grasshopper workflows",
+        ],
+    }
+    _write_text_utf8_atomic(targets["antigravity_manifest"], json.dumps(manifest_payload, indent=2) + "\n")
+
+    skill_src = _codex_skill_source_root(runtime_paths)
+    if not _copy_skill_tree(skill_src, targets["antigravity_skills"], allowed_names=CURATED_AGENT_SKILLS):
+        raise RuntimeError(f"Curated skills directory missing: {skill_src}")
+
+    if global_state in ("none", "exact_legacy"):
+        mcp_payload = {
+            "mcpServers": {
+                "rook": _build_expected_mcp_entry(
+                    runtime_paths,
+                    python_path,
+                    chirp_home=chirp_home,
+                    include_type=False,
+                    extra_env={
+                        PROFILE_ENV_VAR: "lean",
+                        TARGET_MODE_ENV_VAR: SHARED_CLIENT_TARGET_MODE,
+                    },
+                )
+            }
+        }
+        _write_text_utf8_atomic(targets["antigravity_mcp"], json.dumps(mcp_payload, indent=2) + "\n")
+    else:
+        targets["antigravity_mcp"].unlink(missing_ok=True)
+
+    _write_text_utf8_atomic(
+        marker_path,
+        json.dumps({"schema_version": 1, "managed_by": "rook-doctor"}, indent=2) + "\n",
+    )
+
+    if global_state == "exact_legacy" and isinstance(global_data, dict):
+        if (
+            targets["antigravity_manifest"].is_file()
+            and targets["antigravity_mcp"].is_file()
+            and all((targets["antigravity_skills"] / name / "SKILL.md").is_file() for name in CURATED_AGENT_SKILLS)
+        ):
+            backup_path = global_mcp_path.with_suffix(".json.bak")
+            backup_path.unlink(missing_ok=True)
+            shutil.copy2(global_mcp_path, backup_path)
+            updated_global = dict(global_data)
+            updated_servers = dict(updated_global.get("mcpServers") or {})
+            updated_servers.pop("rook", None)
+            updated_global["mcpServers"] = updated_servers
+            _write_text_utf8_atomic(global_mcp_path, json.dumps(updated_global, indent=2) + "\n")
+            return "migrated_legacy", plugin_dir
+
+    if global_state == "unreadable":
+        return "unreadable_global", plugin_dir
+    if global_state == "custom":
+        return "preserved_custom", plugin_dir
+    return "updated", plugin_dir
 
 
 def _skill_sentinel(root: Path) -> Path:
@@ -901,6 +1176,8 @@ def run_doctor(
     fix: bool = False,
     check_claude: bool = False,
     check_codex: bool = False,
+    check_antigravity: bool = False,
+    explicit_client_selection: bool = False,
     check_plugins: bool = False,
     check_rhino8: bool = False,
     check_rhino9: bool = False,
@@ -915,9 +1192,11 @@ def run_doctor(
     python_path = expected_python_path or sys.executable
     targets = _config_targets()
 
-    if runtime_paths.mode != "dev":
+    any_explicit_client = check_claude or check_codex or check_antigravity
+    if runtime_paths.mode != "dev" and not explicit_client_selection and not any_explicit_client:
         check_claude = _should_check_claude(check_claude)
         check_codex = _should_check_codex(check_codex)
+        check_antigravity = _should_check_antigravity(check_antigravity)
 
     result = DoctorResult(
         ok=True,
@@ -932,6 +1211,7 @@ def run_doctor(
     )
 
     skipped_unreadable: set[str] = set()
+    antigravity_fix_outcome: str | None = None
     if fix:
         codex_source_root = _codex_skill_source_root(runtime_paths)
         chirp_home = os.environ.get("CHIRP_HOME")
@@ -975,11 +1255,36 @@ def run_doctor(
             try:
                 fixed_path = _write_codex_config(runtime_paths, python_path, chirp_home=chirp_home)
                 result.fixes_applied.append(f"updated {fixed_path}")
-                if _copy_skill_tree(codex_source_root, targets["codex_skill_root"]):
+                if _copy_skill_tree(codex_source_root, targets["codex_skill_root"], allowed_names=CURATED_AGENT_SKILLS):
                     result.fixes_applied.append(f"synced {targets['codex_skill_root']}")
             except Exception as exc:
                 result.checks.append(
                     DoctorCheck(name="--fix Codex integration", ok=False, detail=str(exc), severity="warning")
+                )
+        if check_antigravity:
+            try:
+                antigravity_fix_outcome, ag_dir = _write_antigravity_plugin(
+                    runtime_paths,
+                    python_path,
+                    chirp_home=chirp_home,
+                )
+                if antigravity_fix_outcome == "unmanaged":
+                    result.checks.append(
+                        DoctorCheck(
+                            name="--fix Antigravity integration",
+                            ok=False,
+                            detail=f"existing unmanaged Antigravity plugin left untouched (missing {ANTIGRAVITY_MANAGED_MARKER})",
+                            severity="warning",
+                            value=str(ag_dir),
+                        )
+                    )
+                elif antigravity_fix_outcome in ("preserved_custom", "unreadable_global"):
+                    result.fixes_applied.append(f"updated {ag_dir} (preserved global rook MCP config)")
+                else:
+                    result.fixes_applied.append(f"updated {ag_dir}")
+            except Exception as exc:
+                result.checks.append(
+                    DoctorCheck(name="--fix Antigravity integration", ok=False, detail=str(exc), severity="warning")
                 )
 
     result.checks.append(
@@ -1051,20 +1356,32 @@ def run_doctor(
                 )
             )
         else:
-            user_data = _read_json(targets["claude_user"])
-            user_entry = (user_data or {}).get("mcpServers", {}).get("rook")
-            user_ok, user_detail = _validate_mcp_entry(user_entry, runtime_paths, expected_python_path=expected_python_path)
-            result.checks.append(
-                DoctorCheck(
-                    name="Claude Code config",
-                    ok=user_ok,
-                    detail=user_detail,
-                    value=str(targets["claude_user"]),
+            user_data, user_status = _read_json_mcp_config(targets["claude_user"])
+            if user_status == "unreadable":
+                result.checks.append(
+                    DoctorCheck(
+                        name="Claude Code config",
+                        ok=False,
+                        detail="config file is unreadable or malformed",
+                        value=str(targets["claude_user"]),
+                    )
                 )
-            )
+            else:
+                user_entry = (user_data or {}).get("mcpServers", {}).get("rook")
+                user_ok, user_detail = _validate_mcp_entry(
+                    user_entry,
+                    runtime_paths,
+                    expected_python_path=expected_python_path,
+                )
+                result.checks.append(
+                    DoctorCheck(
+                        name="Claude Code config",
+                        ok=user_ok,
+                        detail=user_detail,
+                        value=str(targets["claude_user"]),
+                    )
+                )
 
-        desktop_data = _read_json(targets["claude_desktop"])
-        desktop_entry = (desktop_data or {}).get("mcpServers", {}).get("rook")
         if "claude_desktop" in skipped_unreadable:
             result.checks.append(
                 DoctorCheck(
@@ -1075,20 +1392,34 @@ def run_doctor(
                     severity="warning",
                 )
             )
-        elif desktop_entry is not None or targets["claude_desktop"].exists() or targets["claude_desktop"].parent.exists():
-            desktop_ok, desktop_detail = _validate_mcp_entry(
-                desktop_entry,
-                runtime_paths,
-                expected_python_path=expected_python_path,
-            )
-            result.checks.append(
-                DoctorCheck(
-                    name="Claude Desktop config",
-                    ok=desktop_ok,
-                    detail=desktop_detail,
-                    value=str(targets["claude_desktop"]),
+        else:
+            desktop_data, desktop_status = _read_json_mcp_config(targets["claude_desktop"])
+            if desktop_status == "unreadable":
+                result.checks.append(
+                    DoctorCheck(
+                        name="Claude Desktop config",
+                        ok=False,
+                        detail="config file is unreadable or malformed",
+                        value=str(targets["claude_desktop"]),
+                    )
                 )
-            )
+            else:
+                desktop_entry = (desktop_data or {}).get("mcpServers", {}).get("rook")
+                if desktop_entry is not None or targets["claude_desktop"].exists() or targets["claude_desktop"].parent.exists():
+                    desktop_ok, desktop_detail = _validate_mcp_entry(
+                        desktop_entry,
+                        runtime_paths,
+                        expected_python_path=expected_python_path,
+                        expected_extra_env={TARGET_MODE_ENV_VAR: SHARED_CLIENT_TARGET_MODE},
+                    )
+                    result.checks.append(
+                        DoctorCheck(
+                            name="Claude Desktop config",
+                            ok=desktop_ok,
+                            detail=desktop_detail,
+                            value=str(targets["claude_desktop"]),
+                        )
+                    )
 
     if check_codex:
         codex_ok, codex_detail = _validate_codex_config(
@@ -1111,6 +1442,194 @@ def run_doctor(
                 value=str(targets["codex_skill_root"]),
             )
         )
+
+    if check_antigravity:
+        ag_plugin_dir = targets["antigravity_plugin_dir"]
+        ag_marker = targets["antigravity_marker"]
+        ag_manifest = targets["antigravity_manifest"]
+        ag_skills = targets["antigravity_skills"]
+        ag_mcp = targets["antigravity_mcp"]
+        ag_global = targets["antigravity_global_mcp"]
+        if ag_plugin_dir.exists() and not ag_marker.is_file():
+            result.checks.append(
+                DoctorCheck(
+                    name="Antigravity plugin",
+                    ok=False,
+                    detail=f"unmanaged Antigravity plugin left untouched (missing {ANTIGRAVITY_MANAGED_MARKER})",
+                    value=str(ag_plugin_dir),
+                    severity="warning",
+                )
+            )
+        else:
+            expected_ver = _resolve_rook_version(runtime_paths.mcp_server_dir)
+            manifest_data, manifest_status = _read_json_mcp_config(ag_manifest)
+            manifest_ok = (
+                manifest_status == "ok"
+                and isinstance(manifest_data, dict)
+                and manifest_data.get("name") == "rook"
+                and manifest_data.get("version") == expected_ver
+            )
+            manifest_detail = None
+            if not manifest_ok:
+                if manifest_status != "ok":
+                    manifest_detail = "plugin.json is missing or unreadable"
+                else:
+                    manifest_detail = f"expected name='rook' version={expected_ver!r}"
+            result.checks.append(
+                DoctorCheck(
+                    name="Antigravity plugin manifest",
+                    ok=manifest_ok,
+                    detail=manifest_detail,
+                    value=str(ag_manifest),
+                )
+            )
+
+            missing_skills = [name for name in CURATED_AGENT_SKILLS if not (ag_skills / name / "SKILL.md").is_file()]
+            result.checks.append(
+                DoctorCheck(
+                    name="Antigravity plugin skills",
+                    ok=not missing_skills,
+                    detail=f"missing curated skills: {', '.join(missing_skills)}" if missing_skills else None,
+                    value=str(ag_skills),
+                )
+            )
+
+            global_data, global_status = _read_json_mcp_config(ag_global)
+            global_rook = None
+            if global_status == "ok" and isinstance(global_data, dict):
+                servers = global_data.get("mcpServers")
+                if isinstance(servers, dict):
+                    global_rook = servers.get("rook")
+
+            if global_status == "unreadable":
+                result.checks.append(
+                    DoctorCheck(
+                        name="Antigravity global MCP config",
+                        ok=False,
+                        detail="existing global mcp_config.json is unreadable; left untouched",
+                        value=str(ag_global),
+                        severity="warning",
+                    )
+                )
+                result.checks.append(
+                    DoctorCheck(
+                        name="Antigravity MCP config",
+                        ok=not ag_mcp.exists(),
+                        detail="plugin mcp_config.json must not exist while global mcp_config.json is unreadable"
+                        if ag_mcp.exists()
+                        else None,
+                        value="omitted (unreadable global config preserved)" if not ag_mcp.exists() else str(ag_mcp),
+                    )
+                )
+            elif global_rook is not None:
+                is_legacy = _is_exact_legacy_rook_global_entry(
+                    global_rook,
+                    runtime_paths,
+                    python_path,
+                    chirp_home=os.environ.get("CHIRP_HOME"),
+                )
+                if is_legacy:
+                    if ag_mcp.exists():
+                        plugin_data, plugin_status = _read_json_mcp_config(ag_mcp)
+                        if plugin_status != "ok":
+                            result.checks.append(
+                                DoctorCheck(
+                                    name="Antigravity MCP config",
+                                    ok=False,
+                                    detail="plugin mcp_config.json is missing or unreadable",
+                                    value=str(ag_mcp),
+                                )
+                            )
+                        else:
+                            plugin_entry = (plugin_data or {}).get("mcpServers", {}).get("rook")
+                            ag_ok, ag_detail = _validate_mcp_entry(
+                                plugin_entry,
+                                runtime_paths,
+                                expected_python_path=expected_python_path,
+                                expected_extra_env={
+                                    PROFILE_ENV_VAR: "lean",
+                                    TARGET_MODE_ENV_VAR: SHARED_CLIENT_TARGET_MODE,
+                                },
+                                require_type=False,
+                            )
+                            result.checks.append(
+                                DoctorCheck(
+                                    name="Antigravity MCP config",
+                                    ok=ag_ok,
+                                    detail=ag_detail,
+                                    value=str(ag_mcp),
+                                )
+                            )
+                        result.checks.append(
+                            DoctorCheck(
+                                name="Antigravity global MCP config",
+                                ok=False,
+                                detail=(
+                                    "duplicate exact-legacy rook entry in global mcp_config.json; "
+                                    "run doctor --antigravity --fix to migrate"
+                                ),
+                                value=str(ag_global),
+                                severity="warning",
+                            )
+                        )
+                    else:
+                        result.checks.append(
+                            DoctorCheck(
+                                name="Antigravity MCP config",
+                                ok=False,
+                                detail="plugin mcp_config.json missing while legacy global rook entry was not migrated",
+                                value=str(ag_global),
+                            )
+                        )
+                else:
+                    if ag_mcp.exists():
+                        result.checks.append(
+                            DoctorCheck(
+                                name="Antigravity MCP config",
+                                ok=False,
+                                detail="plugin mcp_config.json must not coexist with customized global rook entry",
+                                value=str(ag_mcp),
+                            )
+                        )
+                    else:
+                        result.checks.append(
+                            DoctorCheck(
+                                name="Antigravity MCP config",
+                                ok=True,
+                                value="custom global rook preserved",
+                            )
+                        )
+            else:
+                plugin_data, plugin_status = _read_json_mcp_config(ag_mcp)
+                if plugin_status != "ok":
+                    result.checks.append(
+                        DoctorCheck(
+                            name="Antigravity MCP config",
+                            ok=False,
+                            detail="plugin mcp_config.json is missing or unreadable",
+                            value=str(ag_mcp),
+                        )
+                    )
+                else:
+                    plugin_entry = (plugin_data or {}).get("mcpServers", {}).get("rook")
+                    ag_ok, ag_detail = _validate_mcp_entry(
+                        plugin_entry,
+                        runtime_paths,
+                        expected_python_path=expected_python_path,
+                        expected_extra_env={
+                            PROFILE_ENV_VAR: "lean",
+                            TARGET_MODE_ENV_VAR: SHARED_CLIENT_TARGET_MODE,
+                        },
+                        require_type=False,
+                    )
+                    result.checks.append(
+                        DoctorCheck(
+                            name="Antigravity MCP config",
+                            ok=ag_ok,
+                            detail=ag_detail,
+                            value=str(ag_mcp),
+                        )
+                    )
 
     if rhino9_candidate_dir is not None:
         cand_path = Path(rhino9_candidate_dir)
@@ -1207,6 +1726,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--fix", action="store_true", help="Rewrite config entries and resync skills where possible.")
     parser.add_argument("--claude", action="store_true", help="Force Claude config and skill checks.")
     parser.add_argument("--codex", action="store_true", help="Force Codex config and skill checks.")
+    parser.add_argument("--antigravity", action="store_true", help="Force Antigravity plugin and MCP checks.")
+    parser.add_argument(
+        "--explicit-clients",
+        action="store_true",
+        help="Only check or fix the explicitly selected client flags without auto-detecting others.",
+    )
     parser.add_argument("--plugins", action="store_true", help="Check Rhino plugin deployment.")
     parser.add_argument("--rhino8", action="store_true", help="Require verified Rhino 8 plugin deployment.")
     parser.add_argument("--rhino9", action="store_true", help="Require verified Rhino 9 plugin + GH2 deployment.")
@@ -1222,6 +1747,8 @@ def main(argv: list[str] | None = None) -> int:
         fix=args.fix,
         check_claude=args.claude,
         check_codex=args.codex,
+        check_antigravity=args.antigravity,
+        explicit_client_selection=args.explicit_clients,
         check_plugins=args.plugins,
         check_rhino8=args.rhino8,
         check_rhino9=args.rhino9,

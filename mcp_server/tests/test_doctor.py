@@ -431,3 +431,177 @@ def test_run_doctor_fix_survives_invalid_utf8_claude_config(tmp_path: Path, monk
     config_checks = [c for c in result.checks if c.name == "Claude Code config"]
     assert config_checks and config_checks[0].severity == "warning"
     assert "left untouched" in (config_checks[0].detail or "")
+
+
+def _seed_curated_skill_sources(runtime_paths, version: str = "2.1.0") -> None:
+    mcp_dir = runtime_paths.mcp_server_dir
+    mcp_dir.mkdir(parents=True, exist_ok=True)
+    (mcp_dir / "pyproject.toml").write_text(
+        f'[project]\nname = "rook"\nversion = "{version}"\n',
+        encoding="utf-8",
+    )
+    skills_src = runtime_paths.install_root / ".agents" / "skills"
+    for name in doctor.CURATED_AGENT_SKILLS:
+        sdir = skills_src / name
+        sdir.mkdir(parents=True, exist_ok=True)
+        (sdir / "SKILL.md").write_text(f"# {name}\n", encoding="utf-8")
+
+
+def test_doctor_fix_antigravity_and_claude_desktop_target_mode(tmp_path: Path, monkeypatch):
+    import json as _json
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    appdata = tmp_path / "appdata"
+    (appdata / "Claude").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("APPDATA", str(appdata))
+    runtime_paths = _runtime_paths(tmp_path)
+    _seed_curated_skill_sources(runtime_paths, version="2.3.4")
+    monkeypatch.setattr(doctor, "resolve_runtime_paths", lambda: runtime_paths)
+
+    fake_python = tmp_path / "python.exe"
+    fake_python.write_bytes(b"MZ")
+
+    result = doctor.run_doctor(
+        fix=True,
+        check_claude=True,
+        check_antigravity=True,
+        explicit_client_selection=True,
+        skip_handshake=True,
+        expected_python_path=str(fake_python),
+    )
+
+    ag_plugin = tmp_path / ".gemini" / "config" / "plugins" / "rook"
+    manifest = _json.loads((ag_plugin / "plugin.json").read_text(encoding="utf-8"))
+    assert manifest["version"] == "2.3.4"
+    ag_mcp = _json.loads((ag_plugin / "mcp_config.json").read_text(encoding="utf-8"))
+    assert ag_mcp["mcpServers"]["rook"]["env"]["ROOK_MCP_TOOL_PROFILE"] == "lean"
+    assert ag_mcp["mcpServers"]["rook"]["env"]["ROOK_MCP_TARGET_MODE"] == "shared_client"
+    assert "type" not in ag_mcp["mcpServers"]["rook"]
+
+    claude_user = _json.loads((tmp_path / ".claude.json").read_text(encoding="utf-8"))
+    assert "ROOK_MCP_TARGET_MODE" not in claude_user["mcpServers"]["rook"]["env"]
+
+    claude_desktop = _json.loads((appdata / "Claude" / "claude_desktop_config.json").read_text(encoding="utf-8"))
+    assert claude_desktop["mcpServers"]["rook"]["env"]["ROOK_MCP_TARGET_MODE"] == "shared_client"
+
+    check_map = {c.name: c for c in result.checks}
+    assert check_map["Antigravity plugin manifest"].ok is True
+    assert check_map["Antigravity plugin skills"].ok is True
+    assert check_map["Antigravity MCP config"].ok is True
+    assert check_map["Claude Desktop config"].ok is True
+
+
+def test_doctor_preserves_custom_global_antigravity_and_unmanaged_plugin(tmp_path: Path, monkeypatch):
+    import json as _json
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    runtime_paths = _runtime_paths(tmp_path)
+    _seed_curated_skill_sources(runtime_paths, version="2.3.4")
+    monkeypatch.setattr(doctor, "resolve_runtime_paths", lambda: runtime_paths)
+
+    fake_python = tmp_path / "python.exe"
+    fake_python.write_bytes(b"MZ")
+
+    global_mcp = tmp_path / ".gemini" / "config" / "mcp_config.json"
+    global_mcp.parent.mkdir(parents=True, exist_ok=True)
+    global_mcp.write_text(
+        _json.dumps(
+            {
+                "mcpServers": {
+                    "rook": {
+                        "command": str(fake_python),
+                        "args": ["-m", "rook"],
+                        "cwd": str(runtime_paths.mcp_server_dir),
+                        "env": {"ROOK_MCP_TOOL_PROFILE": "readonly"},
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    res = doctor.run_doctor(
+        fix=True,
+        check_antigravity=True,
+        explicit_client_selection=True,
+        skip_handshake=True,
+        expected_python_path=str(fake_python),
+    )
+    ag_plugin = tmp_path / ".gemini" / "config" / "plugins" / "rook"
+    assert not (ag_plugin / "mcp_config.json").exists()
+    check_map = {c.name: c for c in res.checks}
+    assert check_map["Antigravity MCP config"].ok is True
+    assert check_map["Antigravity MCP config"].value == "custom global rook preserved"
+
+    # Shape-aware _should_check_claude does not crash on null mcpServers.
+    (tmp_path / ".claude.json").write_text('{"mcpServers": null}', encoding="utf-8")
+    assert doctor._should_check_claude(False) is False
+
+
+def test_doctor_warns_on_duplicate_legacy_global_and_migrates_with_fix(tmp_path: Path, monkeypatch):
+    import json as _json
+    import sys as _sys
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    runtime_paths = _runtime_paths(tmp_path)
+    _seed_curated_skill_sources(runtime_paths, version="2.3.4")
+    monkeypatch.setattr(doctor, "resolve_runtime_paths", lambda: runtime_paths)
+
+    real_python = _sys.executable
+
+    # Seed managed plugin FIRST, then add an exact-legacy global rook entry alongside it.
+    doctor.run_doctor(
+        fix=True,
+        check_antigravity=True,
+        explicit_client_selection=True,
+        skip_handshake=True,
+        expected_python_path=real_python,
+    )
+    global_mcp = tmp_path / ".gemini" / "config" / "mcp_config.json"
+    global_mcp.parent.mkdir(parents=True, exist_ok=True)
+    legacy_env = doctor._build_expected_env(runtime_paths)
+    global_mcp.write_text(
+        _json.dumps(
+            {
+                "mcpServers": {
+                    "rook": {
+                        "type": "stdio",
+                        "command": real_python,
+                        "args": ["-m", "rook"],
+                        "cwd": str(runtime_paths.mcp_server_dir),
+                        "env": legacy_env,
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    res_warn = doctor.run_doctor(
+        fix=False,
+        check_antigravity=True,
+        explicit_client_selection=True,
+        skip_handshake=True,
+        expected_python_path=real_python,
+    )
+    assert res_warn.ok is True
+    warn_checks = {c.name: c for c in res_warn.checks}
+    assert warn_checks["Antigravity MCP config"].ok is True
+    assert warn_checks["Antigravity global MCP config"].severity == "warning"
+    assert "duplicate exact-legacy" in (warn_checks["Antigravity global MCP config"].detail or "")
+
+    # Now --fix migrates the duplicate legacy global rook entry and leaves .json.bak.
+    res_fix = doctor.run_doctor(
+        fix=True,
+        check_antigravity=True,
+        explicit_client_selection=True,
+        skip_handshake=True,
+        expected_python_path=real_python,
+    )
+    assert res_fix.ok is True
+    assert global_mcp.with_suffix(".json.bak").is_file()
+    updated_global = _json.loads(global_mcp.read_text(encoding="utf-8"))
+    assert "rook" not in updated_global["mcpServers"]
+

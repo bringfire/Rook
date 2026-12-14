@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import copy
 import os
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -11,6 +13,7 @@ from .bridge import (
     call_rhino,
     discover_instances,
     discovery_diagnostics,
+    session_id_for_instance,
     _process_id_from_session_id,
 )
 
@@ -79,18 +82,85 @@ class PanelTargetLock:
 
 UNKNOWN_TOOL_POLICY = RhinoToolPolicy(requires_rhino=True, risk="mutate")
 
+SESSION_ARGUMENT = "session"
+_SESSION_ARGUMENT_SCHEMA: dict[str, Any] = {
+    "type": "string",
+    "description": (
+        "Optional Rhino session id (e.g. 'rhino-12345') from rhino_instances or "
+        "rhino_sessions. Required when multiple Rhino windows are open so concurrent "
+        "chats stay isolated."
+    ),
+}
+SHARED_CLIENT_HIDDEN_TOOLS = frozenset({
+    "rhino_set_active_instance",
+    "rhino_get_active_instance",
+    "rhino_clear_active_instance",
+})
+
 _ACTIVE_TARGET: InstanceRef | None = None
+_TARGET_MODE: Literal["default", "panel_locked", "shared_client"] = "default"
 _PANEL_TARGET_LOCK: PanelTargetLock | None = None
 _PANEL_TARGET_CONFIG_ERROR: dict[str, Any] | None = None
 _ENV_INITIALIZED = False
 
 
 def reset_targeting_state_for_tests() -> None:
-    global _ACTIVE_TARGET, _PANEL_TARGET_LOCK, _PANEL_TARGET_CONFIG_ERROR, _ENV_INITIALIZED
+    global _ACTIVE_TARGET, _TARGET_MODE, _PANEL_TARGET_LOCK, _PANEL_TARGET_CONFIG_ERROR, _ENV_INITIALIZED
     _ACTIVE_TARGET = None
+    _TARGET_MODE = "default"
     _PANEL_TARGET_LOCK = None
     _PANEL_TARGET_CONFIG_ERROR = None
     _ENV_INITIALIZED = False
+
+
+def effective_target_mode() -> Literal["default", "panel_locked", "shared_client"]:
+    if not _ENV_INITIALIZED:
+        initialize_from_environment()
+    return _TARGET_MODE
+
+
+def is_shared_client_mode() -> bool:
+    return effective_target_mode() == "shared_client"
+
+
+def is_panel_schema_suppressed() -> bool:
+    if not _ENV_INITIALIZED:
+        initialize_from_environment()
+    return _PANEL_TARGET_LOCK is not None or _PANEL_TARGET_CONFIG_ERROR is not None
+
+
+def shared_client_stateless_result(name: str) -> dict[str, Any]:
+    return {
+        "success": False,
+        "data": {
+            "error": "shared_client_stateless_mode",
+            "tool": name,
+            "message": (
+                f"{name} is disabled because this Rook MCP server is running in "
+                "ROOK_MCP_TARGET_MODE=shared_client (shared across chats). Call "
+                "rhino_instances or rhino_sessions and pass session='rhino-<pid>' "
+                "on each Rhino/Grasshopper tool call."
+            ),
+        },
+    }
+
+
+def augment_session_input_schema(
+    name: str,
+    schema: Mapping[str, Any],
+    *,
+    panel_locked: bool = False,
+) -> dict[str, Any]:
+    """Project optional per-call ``session`` into Rhino-routed tool schemas."""
+    projected = copy.deepcopy(dict(schema))
+    if panel_locked or policy_for_tool(name).requires_rhino is False:
+        return projected
+    properties = dict(projected.get("properties") or {})
+    if SESSION_ARGUMENT in properties:
+        return projected
+    properties[SESSION_ARGUMENT] = dict(_SESSION_ARGUMENT_SCHEMA)
+    projected["properties"] = properties
+    return projected
 
 
 def get_panel_target_lock() -> PanelTargetLock | None:
@@ -142,16 +212,23 @@ def _set_panel_config_error(message: str, *, mode: str | None = None) -> None:
 
 
 def initialize_from_environment(env: dict[str, str] | None = None) -> None:
-    global _ENV_INITIALIZED, _PANEL_TARGET_LOCK, _PANEL_TARGET_CONFIG_ERROR
+    global _ENV_INITIALIZED, _TARGET_MODE, _PANEL_TARGET_LOCK, _PANEL_TARGET_CONFIG_ERROR
     if _ENV_INITIALIZED:
         return
     _ENV_INITIALIZED = True
     source = env if env is not None else os.environ
     mode = (source.get("ROOK_MCP_TARGET_MODE") or "").strip()
     if not mode:
+        _TARGET_MODE = "default"
         _PANEL_TARGET_LOCK = None
         _PANEL_TARGET_CONFIG_ERROR = None
         return
+    if mode == "shared_client":
+        _TARGET_MODE = "shared_client"
+        _PANEL_TARGET_LOCK = None
+        _PANEL_TARGET_CONFIG_ERROR = None
+        return
+    _TARGET_MODE = "default"
     if mode != "panel_locked":
         _set_panel_config_error(
             f"Unknown ROOK_MCP_TARGET_MODE '{mode}'.",
@@ -180,6 +257,7 @@ def initialize_from_environment(env: dict[str, str] | None = None) -> None:
             "This Rook MCP server was started in panel-locked mode without a valid Rhino document serial number."
         )
         return
+    _TARGET_MODE = "panel_locked"
     _PANEL_TARGET_LOCK = PanelTargetLock(
         mode="panel_locked",
         host_generation_id=host_generation_id,
@@ -720,8 +798,6 @@ _RHINO_INDEPENDENT_MUTATE_TOOLS = {
     "gh_record_pattern_use",
     "gh_save_pattern",
     "gh_save_recipe",
-    "gh_session_end",
-    "gh_session_note",
     "gh_start_exploration",
     "gh2_graphroots_push",
     "gh2_knowledge_index",
@@ -1414,22 +1490,23 @@ def resolve_tool_route(
             instances=instances,
         )
 
-    active = resolve_active_target()
-    if active.stale_target is not None:
-        return ToolRoute(
-            success=False,
-            error=active.error,
-            stale_target=active.stale_target,
-            instances=active.instances,
-        )
-    if active.target is not None:
-        return ToolRoute(
-            success=True,
-            target=active.target,
-            instance=active.instance,
-            selection="active",
-            instances=instances,
-        )
+    if not is_shared_client_mode():
+        active = resolve_active_target()
+        if active.stale_target is not None:
+            return ToolRoute(
+                success=False,
+                error=active.error,
+                stale_target=active.stale_target,
+                instances=active.instances,
+            )
+        if active.target is not None:
+            return ToolRoute(
+                success=True,
+                target=active.target,
+                instance=active.instance,
+                selection="active",
+                instances=instances,
+            )
 
     if not targets:
         return ToolRoute(success=False, error="no_rhino_instance", instances=instances)
@@ -1445,7 +1522,8 @@ def resolve_tool_route(
         )
 
     target_instances = [candidate for _, candidate in targets]
-    if policy.risk == "read" and not refuse_ambiguous_read:
+    effective_refuse_ambiguous = refuse_ambiguous_read or is_shared_client_mode()
+    if policy.risk == "read" and not effective_refuse_ambiguous:
         return ToolRoute(
             success=True,
             target=target,
@@ -1500,6 +1578,8 @@ async def bind_active_instance(
     process_id: int | None = None,
     match: str | None = None,
 ) -> dict[str, Any]:
+    if is_shared_client_mode():
+        return shared_client_stateless_result("rhino_set_active_instance")
     if _PANEL_TARGET_CONFIG_ERROR is not None:
         return {"success": False, "data": get_panel_target_config_error()}
 
@@ -1572,6 +1652,8 @@ async def bind_active_instance(
 
 
 async def get_active_instance_result() -> dict[str, Any]:
+    if is_shared_client_mode():
+        return shared_client_stateless_result("rhino_get_active_instance")
     active = resolve_active_target()
     if active.stale_target is not None:
         data: dict[str, Any] = {
@@ -1599,6 +1681,8 @@ async def get_active_instance_result() -> dict[str, Any]:
 
 
 def clear_active_instance_result() -> dict[str, Any]:
+    if is_shared_client_mode():
+        return shared_client_stateless_result("rhino_clear_active_instance")
     if _PANEL_TARGET_LOCK is not None:
         return _panel_error(
             "panel_target_locked",
@@ -1614,10 +1698,52 @@ def clear_active_instance_result() -> dict[str, Any]:
     return {"success": True, "data": {"cleared": payload}}
 
 
+def _attach_native_sessions(
+    instances: list[dict[str, Any]],
+    *,
+    native_pids: set[int] | None = None,
+) -> list[dict[str, Any]]:
+    pids = native_pids if native_pids is not None else {
+        inst.get("processId")
+        for inst in instances
+        if inst.get("pluginType") == "native"
+        and isinstance(inst.get("processId"), int)
+        and not isinstance(inst.get("processId"), bool)
+        and inst.get("processId") > 0
+    }
+    attached: list[dict[str, Any]] = []
+    for inst in instances:
+        item = dict(inst)
+        pid = item.get("processId")
+        if (
+            isinstance(pid, int)
+            and not isinstance(pid, bool)
+            and pid > 0
+            and pid in pids
+        ):
+            item["session"] = session_id_for_instance(item)
+        attached.append(item)
+    return attached
+
+
 async def instances_result() -> dict[str, Any]:
-    instances = [await _enrich_instance(instance) for instance in discover_instances()]
-    active = await get_active_instance_result()
+    raw_instances = discover_instances()
+    native_pids = {
+        inst.get("processId")
+        for inst in raw_instances
+        if inst.get("pluginType") == "native"
+        and isinstance(inst.get("processId"), int)
+        and not isinstance(inst.get("processId"), bool)
+        and inst.get("processId") > 0
+    }
+    enriched = [await _enrich_instance(instance) for instance in raw_instances]
+    instances = _attach_native_sessions(enriched, native_pids=native_pids)
     data: dict[str, Any] = {"count": len(instances), "instances": instances}
+    if is_shared_client_mode():
+        data["active"] = None
+        data["targetMode"] = "shared_client"
+        return {"success": True, "data": data}
+    active = await get_active_instance_result()
     if active.get("success"):
         data["active"] = active.get("data", {}).get("active")
         if "lock" in active.get("data", {}):
@@ -1714,10 +1840,23 @@ def route_error_result(route: ToolRoute) -> dict[str, Any]:
             instances=_canonical_process_instances(route.instances),
         )
     if route.error == "multiple_rhino_instances":
+        route_instances = _attach_native_sessions(route.instances or [])
+        if is_shared_client_mode():
+            message = (
+                "Multiple Rhino instances are available in shared_client mode. "
+                "Pass session (e.g. 'rhino-<pid>' from rhino_instances or rhino_sessions) "
+                "on each tool call."
+            )
+        else:
+            message = (
+                "Multiple Rhino instances are available. Pass session (e.g. 'rhino-<pid>' "
+                "from rhino_instances or rhino_sessions) on each call — preferred for "
+                "multi-chat safety — or bind this process with rhino_set_active_instance."
+            )
         return _error_result(
             "multiple_rhino_instances",
-            message="Multiple Rhino instances are available. Bind one with rhino_set_active_instance or pass port.",
-            instances=route.instances or [],
+            message=message,
+            instances=route_instances,
         )
     if route.error == "requested_port_not_discovered":
         diagnostics = discovery_diagnostics()
@@ -1788,7 +1927,11 @@ def route_error_result(route: ToolRoute) -> dict[str, Any]:
 
 
 def should_auto_bind_launched_instance() -> bool:
-    if _PANEL_TARGET_LOCK is not None or _PANEL_TARGET_CONFIG_ERROR is not None:
+    if (
+        is_shared_client_mode()
+        or _PANEL_TARGET_LOCK is not None
+        or _PANEL_TARGET_CONFIG_ERROR is not None
+    ):
         return False
     active = resolve_active_target()
     return active.target is None

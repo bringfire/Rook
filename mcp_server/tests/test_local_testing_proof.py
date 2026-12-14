@@ -3332,3 +3332,121 @@ def test_verify_effective_configs_rejects_invalid_r9_manifest_and_missing_r9_chi
         )
     assert exc_net8.value.failure_label == "chat_manifest_missing"
 
+
+def test_verify_effective_configs_antigravity_only_and_shared_client_desktop(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    import json as _json
+    from types import SimpleNamespace
+
+    home = tmp_path / "home"
+    appdata = tmp_path / "AppData" / "Roaming"
+    rook_root = tmp_path / "AppData" / "Local" / "Rook"
+    install_root = rook_root / "app"
+    data_root = rook_root / "data"
+    chirp_home = install_root / "chirp"
+    venv_python = rook_root / "venv" / "Scripts" / "python.exe"
+
+    home.mkdir(parents=True)
+    appdata.mkdir(parents=True)
+    install_root.mkdir(parents=True)
+    data_root.mkdir(parents=True)
+    chirp_home.mkdir(parents=True)
+    venv_python.parent.mkdir(parents=True)
+    venv_python.write_bytes(b"MZ")
+
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setenv("APPDATA", str(appdata))
+
+    ag_plugin = home / ".gemini" / "config" / "plugins" / "rook"
+    ag_plugin.mkdir(parents=True)
+    (ag_plugin / ".rook-managed.json").write_text('{"schema_version": 1}', encoding="utf-8")
+    (ag_plugin / "plugin.json").write_text('{"name":"rook","version":"2.0.0"}', encoding="utf-8")
+    for name in proof._CURATED_ANTIGRAVITY_SKILLS:
+        sdir = ag_plugin / "skills" / name
+        sdir.mkdir(parents=True)
+        (sdir / "SKILL.md").write_text(f"# {name}\n", encoding="utf-8")
+    (ag_plugin / "mcp_config.json").write_text(
+        _json.dumps(
+            {
+                "mcpServers": {
+                    "rook": {
+                        "command": str(venv_python),
+                        "args": ["-m", "rook"],
+                        "cwd": str(install_root / "mcp_server"),
+                        "env": {
+                            "ROOK_INSTALL_ROOT": str(install_root),
+                            "ROOK_DATA_DIR": str(data_root),
+                            "CHIRP_HOME": str(chirp_home),
+                            "ROOK_MODE": "release",
+                            "PYTHONPATH": "",
+                            "PYTHONHOME": "",
+                            "ROOK_DSPY_RESTRICT_PICKLE": "1",
+                            "DSPY_CACHEDIR": str(data_root / "dspy-cache"),
+                            "ROOK_MCP_TOOL_PROFILE": "lean",
+                            "ROOK_MCP_TARGET_MODE": "shared_client",
+                        },
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(proof.ProofFailure) as exc_chat:
+        proof.verify_effective_configs(
+            paths=SimpleNamespace(install_root=install_root, data_root=data_root),
+            venv_python=venv_python,
+            chirp_home=chirp_home,
+            require_chat_manifests=True,
+        )
+    assert exc_chat.value.failure_label == "chat_manifest_missing"
+
+    result = proof.verify_effective_configs(
+        paths=SimpleNamespace(install_root=install_root, data_root=data_root),
+        venv_python=venv_python,
+        chirp_home=chirp_home,
+        require_chat_manifests=False,
+    )
+    assert result["antigravity_plugin"]["target_mode"] == "shared_client"
+    assert result["antigravity_plugin"]["skill_count"] == 10
+    assert str(ag_plugin) in result["mcp_configs"]
+
+    # Claude Desktop missing ROOK_MCP_TARGET_MODE=shared_client emits a warning instead of passing.
+    (appdata / "Claude").mkdir(parents=True)
+    desktop_cfg = appdata / "Claude" / "claude_desktop_config.json"
+    desktop_cfg.write_text(
+        _json.dumps(
+            {
+                "mcpServers": {
+                    "rook": {
+                        "type": "stdio",
+                        "command": str(venv_python),
+                        "args": ["-m", "rook"],
+                        "cwd": str(install_root / "mcp_server"),
+                        "env": {
+                            "ROOK_INSTALL_ROOT": str(install_root),
+                            "ROOK_DATA_DIR": str(data_root),
+                            "CHIRP_HOME": str(chirp_home),
+                            "ROOK_MODE": "release",
+                            "PYTHONPATH": "",
+                            "PYTHONHOME": "",
+                            "ROOK_DSPY_RESTRICT_PICKLE": "1",
+                            "DSPY_CACHEDIR": str(data_root / "dspy-cache"),
+                        },
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    res_desktop = proof.verify_effective_configs(
+        paths=SimpleNamespace(install_root=install_root, data_root=data_root),
+        venv_python=venv_python,
+        chirp_home=chirp_home,
+        require_chat_manifests=False,
+    )
+    assert str(desktop_cfg) not in res_desktop["mcp_configs"]
+    assert any(w["path"] == str(desktop_cfg) for w in res_desktop["mcp_config_warnings"])
+
+

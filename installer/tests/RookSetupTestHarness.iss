@@ -50,9 +50,10 @@ Name: "chirp"; Description: "Chirp"; Types: full custom
 Name: "knowledge"; Description: "Knowledge Stores"; Types: full custom
 Name: "claude"; Description: "Claude Config"; Types: full custom
 Name: "codex"; Description: "Codex Config"; Types: full custom
+Name: "antigravity"; Description: "Antigravity plugin + MCP configuration + curated skills (requires MCP)"; Types: full custom
 
 [InstallDelete]
-Type: filesandordirs; Name: "{app}\.agents\skills"; Components: codex
+Type: filesandordirs; Name: "{app}\.agents\skills"; Components: codex antigravity
 Type: filesandordirs; Name: "{app}\python-wheelhouse"; Components: mcp chirp
 Type: filesandordirs; Name: "{app}\kernel-wheelhouse"; Components: mcp
 
@@ -83,7 +84,7 @@ Source: "{#FixtureRoot}\kernel-wheelhouse\*"; DestDir: "{app}\kernel-wheelhouse"
 Source: "{#FixtureRoot}\chirp\*"; DestDir: "{app}\chirp"; Components: chirp; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#FixtureRoot}\prime\*"; DestDir: "{code:GetPrimeIncomingDir}"; Components: mcp; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#FixtureRoot}\python\*"; DestDir: "{code:GetLocalRookRootParam}\python\cpython-3.11.9"; Components: mcp; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "{#FixtureRoot}\codex-skills\*"; DestDir: "{app}\.agents\skills"; Components: codex; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#FixtureRoot}\codex-skills\*"; DestDir: "{app}\.agents\skills"; Components: codex antigravity; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#FixtureRoot}\local_docs\*"; DestDir: "{code:GetLocalRookRootParam}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Code]
