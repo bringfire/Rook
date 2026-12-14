@@ -703,4 +703,26 @@ def test_doctor_warns_on_duplicate_legacy_global_and_migrates_with_fix(tmp_path:
         assert (outside_target / "SKILL.md").read_text(encoding="utf-8") == "outside-original"
         assert "chirp" not in safe_ownership["codex_skills"]
 
+    # 0-byte ~/.gemini/config/mcp_config.json (fresh Antigravity 2.0 default) is treated as empty, not unreadable.
+    empty_ag_home = tmp_path / "empty_ag_global"
+    empty_ag_home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: empty_ag_home)
+    empty_ag_rt = _runtime_paths(empty_ag_home)
+    _seed_curated_skill_sources(empty_ag_rt, version="1.9.0")
+    monkeypatch.setattr(doctor, "resolve_runtime_paths", lambda: empty_ag_rt)
+    empty_global = empty_ag_home / ".gemini" / "config" / "mcp_config.json"
+    empty_global.parent.mkdir(parents=True, exist_ok=True)
+    empty_global.write_bytes(b"")
+    res_empty_ag = doctor.run_doctor(
+        fix=True,
+        check_antigravity=True,
+        explicit_client_selection=True,
+        skip_handshake=True,
+        expected_python_path=real_python,
+    )
+    assert res_empty_ag.ok is True
+    assert (empty_ag_home / ".gemini" / "config" / "plugins" / "rook" / "mcp_config.json").is_file()
+    assert empty_global.read_bytes() == b""
+
+
 

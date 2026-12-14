@@ -797,7 +797,7 @@ _CURATED_ANTIGRAVITY_SKILLS = (
 )
 
 
-def _read_json_mcp_config_relaxed(path: Path) -> tuple[dict[str, Any] | None, str]:
+def _read_json_mcp_config_relaxed(path: Path, *, allow_empty: bool = False) -> tuple[dict[str, Any] | None, str]:
     if not path.exists():
         return None, "missing"
     try:
@@ -809,6 +809,8 @@ def _read_json_mcp_config_relaxed(path: Path) -> tuple[dict[str, Any] | None, st
             return None, "unreadable"
     except OSError:
         return None, "unreadable"
+    if allow_empty and not raw.strip():
+        return {}, "ok"
     try:
         parsed = json.loads(raw)
     except json.JSONDecodeError:
@@ -855,7 +857,7 @@ def _verify_antigravity_plugin(
 
     global_mcp_path = gemini_config / "mcp_config.json"
     plugin_mcp_path = plugin_dir / "mcp_config.json"
-    global_data, global_status = _read_json_mcp_config_relaxed(global_mcp_path)
+    global_data, global_status = _read_json_mcp_config_relaxed(global_mcp_path, allow_empty=True)
     has_global_rook = False
     if global_status == "ok" and isinstance(global_data, dict):
         servers = global_data.get("mcpServers")

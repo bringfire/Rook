@@ -188,7 +188,7 @@ def _should_check_antigravity(force: bool) -> bool:
         return True
     if targets["antigravity_plugin_dir"].exists():
         return True
-    global_data, global_status = _read_json_mcp_config(targets["antigravity_global_mcp"])
+    global_data, global_status = _read_json_mcp_config(targets["antigravity_global_mcp"], allow_empty=True)
     if global_status == "ok" and isinstance(global_data, dict):
         servers = global_data.get("mcpServers")
         if isinstance(servers, dict) and "rook" in servers:
@@ -196,7 +196,7 @@ def _should_check_antigravity(force: bool) -> bool:
     return False
 
 
-def _read_json_mcp_config(path: Path) -> tuple[dict[str, Any] | None, str]:
+def _read_json_mcp_config(path: Path, *, allow_empty: bool = False) -> tuple[dict[str, Any] | None, str]:
     """Read and validate a JSON MCP config file shape without throwing.
 
     Returns ``(parsed_dict, "ok")``, ``(None, "missing")``, or ``(None, "unreadable")``.
@@ -213,6 +213,8 @@ def _read_json_mcp_config(path: Path) -> tuple[dict[str, Any] | None, str]:
             return None, "unreadable"
     except OSError:
         return None, "unreadable"
+    if allow_empty and not raw.strip():
+        return {}, "ok"
     try:
         parsed = json.loads(raw)
     except json.JSONDecodeError:
@@ -650,7 +652,7 @@ def _write_antigravity_plugin(
     if plugin_dir.exists() and not marker_path.is_file():
         return "unmanaged", plugin_dir
 
-    global_data, global_status = _read_json_mcp_config(global_mcp_path)
+    global_data, global_status = _read_json_mcp_config(global_mcp_path, allow_empty=True)
     global_state = "none"
     if global_status == "unreadable":
         global_state = "unreadable"
@@ -1660,7 +1662,7 @@ def run_doctor(
                 )
             )
 
-            global_data, global_status = _read_json_mcp_config(ag_global)
+            global_data, global_status = _read_json_mcp_config(ag_global, allow_empty=True)
             has_global_rook = False
             global_rook: Any = None
             if global_status == "ok" and isinstance(global_data, dict):

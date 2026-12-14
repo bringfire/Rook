@@ -3544,5 +3544,17 @@ def test_verify_effective_configs_antigravity_only_and_shared_client_desktop(
     assert res_with_bad_desktop["antigravity_plugin"]["target_mode"] == "shared_client"
     assert res_with_bad_desktop["mcp_config_warnings"]
 
+    # 0-byte ~/.gemini/config/mcp_config.json is valid empty state alongside active plugin mcp_config.json.
+    (home / ".gemini" / "config" / "mcp_config.json").write_bytes(b"")
+    res_zero_global = proof.verify_effective_configs(
+        paths=SimpleNamespace(install_root=install_root, data_root=data_root),
+        venv_python=venv_python,
+        chirp_home=None,
+        require_chat_manifests=False,
+    )
+    assert res_zero_global["antigravity_plugin"]["target_mode"] == "shared_client"
+    assert not res_zero_global["antigravity_plugin"].get("global_unreadable")
+
+
 
 

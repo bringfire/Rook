@@ -1073,7 +1073,7 @@ def _write_text_utf8_atomic(path: Path, content: str) -> None:
         tmp_path.unlink(missing_ok=True)
 
 
-def _read_json_mcp_config(path: Path) -> tuple[dict[str, Any] | None, str]:
+def _read_json_mcp_config(path: Path, *, allow_empty: bool = False) -> tuple[dict[str, Any] | None, str]:
     """Shape-aware JSON config reader returning (data, status) in ('missing', 'ok', 'unreadable')."""
     if not path.exists():
         return None, "missing"
@@ -1087,6 +1087,8 @@ def _read_json_mcp_config(path: Path) -> tuple[dict[str, Any] | None, str]:
             return None, "unreadable"
     except OSError:
         return None, "unreadable"
+    if allow_empty and not raw.strip():
+        return {}, "ok"
     try:
         parsed = json.loads(raw)
     except json.JSONDecodeError:
@@ -1567,7 +1569,7 @@ def configure_antigravity(
         _INSTALL_LOGGER.warning("Preserved unmanaged Antigravity plugin at %s", plugin_dir)
         return True
 
-    global_data, global_status = _read_json_mcp_config(global_mcp_path)
+    global_data, global_status = _read_json_mcp_config(global_mcp_path, allow_empty=True)
     global_state = "none"
     if global_status == "unreadable":
         global_state = "unreadable"
@@ -1904,9 +1906,9 @@ def managed_companion_payloads(plugin_dir: Path) -> list[tuple[str, Path]]:
     return [(runtime, plugin_dir / runtime / "Rook.rhp") for runtime in MANAGED_COMPANION_RUNTIMES]
 
 
-def _is_unreadable_json_config(path: Path) -> bool:
+def _is_unreadable_json_config(path: Path, *, allow_empty: bool = False) -> bool:
     """Return True if an existing config file cannot be decoded as a valid MCP JSON object."""
-    _, status = _read_json_mcp_config(path)
+    _, status = _read_json_mcp_config(path, allow_empty=allow_empty)
     return status == "unreadable"
 
 
@@ -2017,7 +2019,7 @@ def _filter_doctor_client_checks(
                     continue
             if install_antigravity and not fix_clients and name == "Antigravity global MCP config":
                 ag_paths = _antigravity_plugin_paths()
-                if _is_unreadable_json_config(ag_paths["global_mcp"]):
+                if _is_unreadable_json_config(ag_paths["global_mcp"], allow_empty=True):
                     warnings.append(f"{name}: existing config unreadable; left untouched")
                     continue
             if install_codex and not fix_clients and name == "Codex config":

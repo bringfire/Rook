@@ -2359,6 +2359,9 @@ for enc in ("utf-8-sig", "cp1252"):
 if raw is None:
     print("unreadable")
     raise SystemExit(0)
+if not raw.strip():
+    print("no_rook")
+    raise SystemExit(0)
 try:
     data = json.loads(raw)
 except json.JSONDecodeError:

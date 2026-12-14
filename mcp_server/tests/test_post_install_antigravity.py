@@ -460,3 +460,31 @@ def test_post_install_main_source_initializes_ownership_after_configure_antigrav
     assert main_body.index("configure_antigravity(") < main_body.index("_ensure_client_ownership_initialized(runtime_root)")
     assert "suppressed_flag" in text[idx_ag:idx_main]
 
+
+def test_configure_antigravity_treats_zero_byte_global_mcp_config_as_empty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    mod = _load_post_install()
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: home)
+    install_dir, data_dir, runtime_root, python_exe = _seed_curated_install_tree(tmp_path, mod)
+
+    global_mcp = home / ".gemini" / "config" / "mcp_config.json"
+    global_mcp.parent.mkdir(parents=True, exist_ok=True)
+    global_mcp.write_bytes(b"")
+
+    assert mod.configure_antigravity(
+        install_dir,
+        data_dir,
+        str(python_exe),
+        install_dir / "mcp_server",
+        runtime_root=runtime_root,
+    ) is True
+    assert global_mcp.read_bytes() == b""
+    plugin_mcp = home / ".gemini" / "config" / "plugins" / "rook" / "mcp_config.json"
+    assert plugin_mcp.is_file()
+    payload = json.loads(plugin_mcp.read_text(encoding="utf-8"))
+    assert payload["mcpServers"]["rook"]["env"][mod.TARGET_MODE_ENV_VAR] == mod.SHARED_CLIENT_TARGET_MODE
+
+
