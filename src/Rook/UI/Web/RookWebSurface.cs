@@ -80,6 +80,7 @@ namespace Rook.UI.Web
 
         // Opted into by the dedicated Vision panel only, not embedded tabs.
         internal bool RetainPresentationHistory { get; init; }
+        internal bool ProbeBeforeActivationRepair { get; init; }
         private string? _rhinoVersion;
 
         // ─── Presentation reconciler (spec 2026-06-10) ────────────────
@@ -979,14 +980,9 @@ namespace Rook.UI.Web
             }
             TraceWebViewFocus("app-active-changed", active ? "active" : "inactive");
 
-            // Suspect-cycle mark (spec addendum 2026-06-10 evening): a
-            // repair run during activation churn can renderer-succeed and
-            // compositor-fail, so deactivation marks the surface suspect;
-            // the activation idle confirm runs one forced gapped toggle.
-            // No WebView mutation here (no-present-side-effects-while-
-            // inactive invariant) — just the flag + ring entry.
+            // Choose the activation policy without touching the inactive WebView.
             if (!active)
-                _reconciler.MarkSuspect("AppDeactivated");
+                _reconciler.OnAppDeactivated(ProbeBeforeActivationRepair);
 
             try
             {

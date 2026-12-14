@@ -266,10 +266,31 @@ namespace Rook.Tests.UI.Web
         }
 
         [Fact]
+        public async Task ProbeFirstActivation_HealthySkipsToggle_HiddenStillRepairs()
+        {
+            var (r, h) = Make();
+            r.OnAppDeactivated(probeBeforeRepair: true);
+            await r.SetAppActiveAsync(false);
+            await r.SetAppActiveAsync(true);
+            Assert.Equal(ReconcileDisposition.NoOpHealthy, await r.RunActivationIdleConfirmAsync());
+            Assert.Equal(new[] { "probe" }, h.Actions);
+            Assert.Contains("activation-policy;probe-first", h.Records);
+
+            h.Actions.Clear();
+            r.OnAppDeactivated(probeBeforeRepair: true);
+            await r.SetAppActiveAsync(false);
+            await r.SetAppActiveAsync(true);
+            h.ProbeAnswers.Enqueue(Hidden());
+            Assert.Equal(ReconcileDisposition.Repaired, await r.RunActivationIdleConfirmAsync());
+            Assert.Equal(new[] { "probe", "visible=False", "delay=200", "visible=True",
+                "bounds", "notify", "delay=500", "probe" }, h.Actions);
+        }
+
+        [Fact]
         public async Task SuspectCycle_ActivationIdle_RunsForcedToggleOnceDespiteHealthyProbe()
         {
             var (r, h) = Make();
-            r.MarkSuspect("AppDeactivated");
+            r.OnAppDeactivated(probeBeforeRepair: false);
             h.ProbeAnswers.Enqueue(Healthy()); // forced confirm probe
             var d = await r.RunActivationIdleConfirmAsync();
             Assert.Equal(ReconcileDisposition.Repaired, d);

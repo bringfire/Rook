@@ -46,7 +46,13 @@ namespace Rook.UI.Vision
         public RookVisionPanel(uint documentSerialNumber)
         {
             _documentSerialNumber = documentSerialNumber;
-            _surface = new VisionWebSurface { RetainPresentationHistory = true };
+            _surface = new VisionWebSurface
+            {
+                RetainPresentationHistory = true,
+                // Rhino 9 can restore visibility during Rook's forced toggle.
+                // Limit the probe-first experiment to this panel on that host.
+                ProbeBeforeActivationRepair = Rhino.RhinoApp.ExeVersion == 9
+            };
             _surfaceId = documentSerialNumber.ToString() +
                 ":vision-panel:" +
                 Interlocked.Increment(ref s_nextPanelInstanceId).ToString();

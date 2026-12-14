@@ -132,6 +132,15 @@ namespace Rook.UI.Web
             return RunSerializedAsync(reason, forced: true);
         }
 
+        public void OnAppDeactivated(bool probeBeforeRepair)
+        {
+            // With no suspect mark, activation idle follows the normal probe path.
+            if (probeBeforeRepair)
+                _host.Record("activation-policy", "probe-first");
+            else
+                MarkSuspect("AppDeactivated");
+        }
+
         /// <summary>
         /// Marks the surface suspect after an app deactivation: a repair
         /// executed during host churn can renderer-succeed and
