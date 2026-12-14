@@ -193,6 +193,35 @@ namespace Rook.Tests.Handlers
         }
 
         [Fact]
+        public async Task DispatchAsync_Start_AllowsPromptOnlyForFalSchnellThroughJobEndpoint()
+        {
+            ImageJobStartRequest? captured = null;
+            var manager = new StubImageJobManager
+            {
+                SubmitImpl = (request, _) =>
+                {
+                    captured = request;
+                    return ImageJobSubmitResult.Ok(SampleJobId, ImageJobState.Queued);
+                },
+            };
+            var handler = new ImageJobOpHandler(manager, NewVisionHandler());
+            var response = await handler.DispatchAsync("""
+                {
+                  "op": "image_generate_start",
+                  "model": "fal-ai/flux/schnell",
+                  "prompt": "sunlit courtyard",
+                  "resolution": "1K",
+                  "aspect_ratio": "16:9"
+                }
+                """);
+
+            AssertOk(response);
+            Assert.Equal("fal-ai/flux/schnell", captured!.Request.Model);
+            Assert.Empty(captured.ResolvedMedia);
+            Assert.Equal(ImageSubmissionMode.Sync, captured.ResolvedModel!.SubmissionMode);
+        }
+
+        [Fact]
         public async Task DispatchAsync_Start_AllowsSourceImageForAsyncImageToImageModel()
         {
             using var temp = TempDir.Create();

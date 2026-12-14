@@ -203,9 +203,48 @@ test("Generate lists viewport models only and keeps a supported selection across
     assert.ok(h.nodes.modelSelect.options.some(o => o.value === "openai/gpt-image-2/edit"));
     for (const id of ["fal-ai/flux/schnell", "black-forest-labs/flux-schnell"]) {
         assert.ok(!h.nodes.modelSelect.options.some(o => o.value === id));
-        assert.ok(h.nodes.studioModelSelect.options.find(o => o.value === id)?.disabled);
+        assert.equal(h.nodes.studioModelSelect.options.find(o => o.value === id)?.disabled, false);
     }
     assert.equal(h.nodes.captureBtn.disabled, false);
+});
+
+test("Generate cannot fall back to a prompt after a failed viewport recapture", async () => {
+    const h = harness("catalog_google", "gemini-nano-banana-3", {
+        preview_viewport: { success: false, message: "Capture failed" }
+    });
+    await h.run("captureViewport()");
+    await h.run("generateImage()");
+    assert.match(h.nodes.statusMessage.textContent, /capture a viewport/i);
+    assert.deepEqual(h.calls.map(c => c.op), ["preview_viewport"]);
+});
+
+for (const [id, submission_mode] of [["fal-ai/flux/schnell", "sync"], ["black-forest-labs/flux-schnell", "async_image_job"]]) {
+    test("Studio sends only the prompt and options for " + id, async () => {
+        const h = harness("catalog_fal_only", id, {
+            image_generate_start: { success: true, data: { job_id: "test-job" } },
+            image_job_status: { success: true, data: { state: "complete" } },
+            image_job_result: { success: true, data: { result_artifact_id: "image", files: [] } }
+        });
+        h.context.model = { model_id: id, submission_mode, capability: { supports_image_to_image: false, supports_text_to_image: true } };
+        h.run("modelCatalog = [normalizeImageModelDescriptor(model)]; populateImageModelDropdowns(modelCatalog)");
+        h.nodes.studioAspectSelect.value = "16:9";
+        for (const source of [null, { path: "unrelated.png" }]) {
+            h.context.src = source;
+            h.run("studioSource = src; studioReferences = [{ path: 'unrelated-reference.png' }]");
+            await h.run("studioGenerate()");
+            assert.deepEqual(h.calls.map(c => c.op), ["image_generate_start", "image_job_status", "image_job_result"]);
+            assert.deepEqual({ ...h.calls[0] }, { op: "image_generate_start", model: id, prompt: "test prompt", resolution: "1K", aspect_ratio: "16:9" });
+            h.calls.length = 0;
+        }
+    });
+}
+
+test("Studio edit still requires a source even when the model also accepts prompts", async () => {
+    const h = harness("catalog_google", "gemini-nano-banana-3");
+    h.run("studioSource = null");
+    await h.run("studioGenerate()");
+    assert.match(h.nodes.studioStatusMessage.textContent, /source image/i);
+    assert.equal(h.calls.length, 0);
 });
 
 test("Generate never submits a stale text-only selection or an empty viewport catalog", async () => {

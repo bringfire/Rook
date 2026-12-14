@@ -498,7 +498,7 @@ async function loadViewports() {
 }
 
 async function captureViewport() {
-    if (isPromptOnlyAsyncImageModel(selectedImageModel(el.modelSelect))) {
+    if (isTextOnlyImageModel(selectedImageModel(el.modelSelect))) {
         return;
     }
     if (isCapturingViewport) {
@@ -847,17 +847,13 @@ async function generateImageJob(prompt, model, sourcePath) {
             prompt,
             resolution: el.resolutionSelect.value,
         };
-        if (shouldSubmitPromptOnlyAsyncImageJob(model, sourcePath)) {
-            const aspectRatio = selectedAspectRatio(el.aspectSelect);
-            if (aspectRatio) args.aspect_ratio = aspectRatio;
-        }
         if (el.modelSelect.value) args.model = el.modelSelect.value;
-        if (sourcePath && isSourceImageAsyncImageModel(model)) args.input_image_path = sourcePath;
+        args.input_image_path = sourcePath;
         if (isDirectBanana(model)) {
             args.options = geminiOptions("generate");
             const aspect = selectedAspectRatio(el.aspectSelect);
             if (aspect) args.aspect_ratio = aspect;
-        } else if (sourcePath && isSourceImageAsyncImageModel(model)) args.aspect_ratio = "match_input_image";
+        } else args.aspect_ratio = "match_input_image";
         if (generateReferences.length > 0) {
             applyImageReferenceArgs(args, generateReferences);
         }
@@ -1210,20 +1206,8 @@ function isAsyncImageJobModel(model) {
     return !!model && model.submission_mode === "async_image_job";
 }
 
-function isPromptOnlyAsyncImageModel(model) {
-    return isAsyncImageJobModel(model)
-        && model.supports_text_to_image !== false
-        && model.supports_image_to_image === false;
-}
-
-function canRunPromptOnlyAsyncImageJob(model) {
-    return isAsyncImageJobModel(model)
-        && model.supports_text_to_image !== false;
-}
-
-function shouldSubmitPromptOnlyAsyncImageJob(model, sourcePath) {
-    return canRunPromptOnlyAsyncImageJob(model)
-        && (!sourcePath || model.supports_image_to_image === false);
+function isTextOnlyImageModel(model) {
+    return model?.supports_image_to_image === false && model.supports_text_to_image === true;
 }
 
 function isSourceImageAsyncImageModel(model) {
@@ -1416,8 +1400,7 @@ function validateGenerateModelForSubmit(selectEl) {
         return imageModelCredentialGuidance(model);
     }
     // Configured forms validate the captured preview before estimating.
-    if (!configuredImageForms.generate && !(capturedViewport && capturedViewport.file_path)
-        && !canRunPromptOnlyAsyncImageJob(model)) {
+    if (!configuredImageForms.generate && !(capturedViewport && capturedViewport.file_path)) {
         return "Capture a viewport first.";
     }
     return null;
@@ -1425,12 +1408,12 @@ function validateGenerateModelForSubmit(selectEl) {
 
 function validateStudioModelForSubmit(selectEl) {
     const model = selectedImageModel(selectEl);
-    if (!model) return null;
+    if (!model) return modelCatalog.length ? "Select an image model." : null;
     const availability = effectiveCredentialAvailability(model);
     if (availability === "missing_required_secret") {
         return imageModelCredentialGuidance(model);
     }
-    if (model.supports_image_to_image === false) {
+    if (model.supports_image_to_image === false && !isTextOnlyImageModel(model)) {
         return "Selected model is incompatible with Studio source-image editing.";
     }
     return null;
@@ -1452,7 +1435,7 @@ function shouldDisableGenerateModel(model) {
 
 function shouldDisableStudioModel(model) {
     return shouldDisableGenerateModel(model)
-        || model.supports_image_to_image === false;
+        || (model.supports_image_to_image === false && !isTextOnlyImageModel(model));
 }
 
 function buildImageModelOption(model, disabled) {
@@ -1466,19 +1449,6 @@ function buildImageModelOption(model, disabled) {
     const blocker = availability === "missing_required_secret"
         ? hasImageFallback(model) ? " · configure Gemini or fal.ai key" : " · configure key" : "";
     return `<option value="${escapeAttr(imageModelOptionValue(model))}"${disabled ? " disabled" : ""}>${escapeHtml(model.label || model.model_id)}${escapeHtml(provider + fallback + warning + blocker)}</option>`;
-}
-
-function applyStudioModelCompatibility() {
-    if (!el.studioModelSelect) return;
-    for (const option of el.studioModelSelect.options) {
-        const model = modelCatalog.find(m => imageModelOptionValue(m) === option.value);
-        if (model && model.supports_image_to_image === false) {
-            option.disabled = true;
-            if (!option.textContent.includes("incompatible with Studio")) {
-                option.textContent += " - incompatible with Studio";
-            }
-        }
-    }
 }
 
 function isGeminiLayers(model) {
@@ -1539,15 +1509,15 @@ function geminiOptions(view) {
 function updateGenerateInputMode() {
     const model = selectedImageModel(el.modelSelect);
     syncGeminiOptions("generate", model);
-    const promptOnlyAsync = isPromptOnlyAsyncImageModel(model);
+    const textOnly = isTextOnlyImageModel(model);
     const maxReferences = model ? Number(model.max_reference_images || 0) : 0;
-    const disableReferenceControls = promptOnlyAsync || maxReferences === 0;
+    const disableReferenceControls = textOnly || maxReferences === 0;
     const generateView = document.getElementById("generate-view");
     if (generateView) {
-        generateView.classList.toggle("generate-input-disabled", promptOnlyAsync);
+        generateView.classList.toggle("generate-input-disabled", textOnly);
     }
 
-    const disableCaptureControls = promptOnlyAsync || isCapturingViewport;
+    const disableCaptureControls = textOnly || isCapturingViewport;
     if (el.captureBtn) el.captureBtn.disabled = disableCaptureControls;
     if (el.viewportSelect) el.viewportSelect.disabled = disableCaptureControls;
     if (el.addReferenceBtn) el.addReferenceBtn.disabled = disableReferenceControls;
@@ -1562,6 +1532,7 @@ function updateGenerateInputMode() {
 function updateStudioInputMode() {
     const model = selectedImageModel(el.studioModelSelect);
     syncGeminiOptions("studio", model);
+    document.getElementById("studio-text-only-hint")?.classList.toggle("hidden", !isTextOnlyImageModel(model));
     const maxReferences = model ? Number(model.max_reference_images || 0) : 0;
     const disableReferenceControls = maxReferences === 0;
     if (el.studioAddReferenceBtn) el.studioAddReferenceBtn.disabled = disableReferenceControls;
@@ -1586,7 +1557,6 @@ function populateImageModelDropdowns(models) {
     const studioOptions = models.map(m => buildImageModelOption(m, shouldDisableStudioModel(m))).join("");
     if (el.modelSelect) el.modelSelect.innerHTML = generateOptions;
     if (el.studioModelSelect) el.studioModelSelect.innerHTML = studioOptions;
-    applyStudioModelCompatibility();
     restoreSelectValueIfSelectable(el.modelSelect, generateModelValue);
     restoreSelectValueIfSelectable(el.studioModelSelect, studioModelValue);
     syncResolutionOptions();
@@ -1918,16 +1888,17 @@ async function studioGenerate() {
     if (window.rookUnknownGoogleImageSubmission && !window.confirm("An earlier Google submission outcome is unknown; a new request may create another billed generation. Submit a deliberately new image?")) return;
     const prompt = el.studioPrompt.value.trim();
     if (!prompt && !isGeminiLayers(selectedImageModel(el.studioModelSelect))) { showStudioStatus("Please enter a prompt.", "error"); return; }
-    if (!hasStudioSourceImage()) {
-        showStudioStatus("Load a source image first.", "error");
-        return;
-    }
     const modelError = validateStudioModelForSubmit(el.studioModelSelect);
     if (modelError) {
         showStudioStatus(modelError, "error");
         return;
     }
     const model = selectedImageModel(el.studioModelSelect);
+    const textOnly = isTextOnlyImageModel(model);
+    if (!textOnly && !hasStudioSourceImage()) {
+        showStudioStatus("Load a source image first.", "error");
+        return;
+    }
     setGenerating(el.studioGenerateBtn, el.studioGenerateText, el.studioGenerateSpinner, true);
     showStudioStatus("Generating image...", "info");
 
@@ -1936,16 +1907,17 @@ async function studioGenerate() {
             prompt,
             resolution: el.studioResolutionSelect.value,
         };
-        applyStudioSourceArgs(args);
+        if (!textOnly) applyStudioSourceArgs(args);
         if (isDirectBanana(model)) args.options = geminiOptions("studio");
         const aspectRatio = selectedAspectRatio(el.studioAspectSelect);
         if (aspectRatio) args.aspect_ratio = aspectRatio;
         if (el.studioModelSelect.value) args.model = el.studioModelSelect.value;
-        if (modelMaxReferenceImages(model) > 0 && studioReferences.length > 0) {
+        if (!textOnly && modelMaxReferenceImages(model) > 0 && studioReferences.length > 0) {
             applyStudioReferenceArgs(args);
         }
 
-        if (isAsyncImageJobModel(model)) {
+        // Only the job endpoint accepts prompt-only requests, including sync providers.
+        if (textOnly || isAsyncImageJobModel(model)) {
             await studioGenerateImageJob(args, model);
             return;
         }
