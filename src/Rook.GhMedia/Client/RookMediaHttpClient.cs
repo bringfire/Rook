@@ -303,6 +303,7 @@ namespace Rook.GhMedia.Client
                 request.Seed,
                 request.Operation,
                 request.SourceFraming,
+                request.PersonGeneration,
                 quoteFingerprint: null,
                 estimateFingerprint: null,
                 maxCostUsd: null);
@@ -326,6 +327,7 @@ namespace Rook.GhMedia.Client
                 request.Seed,
                 request.Operation,
                 request.SourceFraming,
+                request.PersonGeneration,
                 request.QuoteFingerprint,
                 request.EstimateFingerprint,
                 request.MaxEstimatedCostUsd);
@@ -481,6 +483,13 @@ namespace Rook.GhMedia.Client
             };
         }
 
+        internal const string DefaultVertexPeople = "allow_adult";
+
+        internal static bool IsVertexVeo(string model) =>
+            string.Equals(model, "vertex_ai/veo-3.1-fast-generate-001", StringComparison.OrdinalIgnoreCase);
+
+        internal static bool IsVertexPeoplePolicy(string policy) => policy is "allow_adult" or "disallow";
+
         private static JsonObject BuildVideoBody(
             string model,
             string mode,
@@ -494,6 +503,7 @@ namespace Rook.GhMedia.Client
             int? seed,
             string? operation,
             string? sourceFraming,
+            string? personGeneration,
             string? quoteFingerprint,
             string? estimateFingerprint,
             decimal? maxCostUsd)
@@ -517,10 +527,17 @@ namespace Rook.GhMedia.Client
                 body["aspect_ratio"] = aspectRatio;
                 if (startFrame is { } start) body["start_frame"] = ToArtifactRefNode(start);
             }
-            var effectiveFraming = !string.IsNullOrWhiteSpace(sourceFraming)
-                ? sourceFraming!.Trim()
-                : (SupportsVeo31SourceFraming(model, mode, startFrame, endFrame, referenceFrames) ? "fill" : null);
-            if (!string.IsNullOrWhiteSpace(effectiveFraming)) body["source_framing"] = effectiveFraming;
+            if (IsVertexVeo(model))
+            {
+                var policy = personGeneration ?? DefaultVertexPeople;
+                if (!IsVertexPeoplePolicy(policy))
+                    throw new RookMediaClientException("VertexPeople must be allow_adult or disallow.");
+                body["options"]!["person_generation"] = policy;
+            }
+            else if (!string.IsNullOrWhiteSpace(sourceFraming))
+                body["source_framing"] = sourceFraming.Trim();
+            else if (SupportsVeo31SourceFraming(model, mode, startFrame, endFrame, referenceFrames))
+                body["source_framing"] = "fill";
             if (!string.IsNullOrWhiteSpace(operation)) body["operation"] = operation;
             if (!string.IsNullOrWhiteSpace(prompt)) body["prompt"] = prompt;
             if (seed.HasValue) body["seed"] = seed.Value;
@@ -547,8 +564,7 @@ namespace Rook.GhMedia.Client
             if (string.IsNullOrWhiteSpace(model)) return false;
             var m = model.Trim();
             bool isVeo31 = m.StartsWith("veo-3.1", StringComparison.OrdinalIgnoreCase)
-                || m.StartsWith("fal-ai/veo3.1", StringComparison.OrdinalIgnoreCase)
-                || m.StartsWith("vertex_ai/veo-3.1", StringComparison.OrdinalIgnoreCase);
+                || m.StartsWith("fal-ai/veo3.1", StringComparison.OrdinalIgnoreCase);
             if (!isVeo31 || startFrame == null || (referenceFrames?.Count ?? 0) != 0)
                 return false;
 
@@ -701,21 +717,25 @@ namespace Rook.GhMedia.Client
 
         private static MediaEstimateDto ParseEstimate(JsonElement data, string requestedModel)
         {
+            static string? ReadString(JsonElement obj, string name) =>
+                obj.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
             decimal? dollars = TryGetDecimal(data, "dollars_usd");
             // Configured Fal quotes emit `max_estimated_cost_usd`; routed Veo quotes emit `maximum_estimated_cost_usd`.
             decimal? maxDollars = TryGetDecimal(data, "max_estimated_cost_usd")
                 ?? TryGetDecimal(data, "maximum_estimated_cost_usd")
                 ?? dollars;
-            var quoteFp = data.TryGetProperty("quote_fingerprint", out var qEl) && qEl.ValueKind == JsonValueKind.String
-                ? qEl.GetString() : null;
-            var estFp = data.TryGetProperty("estimate_fingerprint", out var eEl) && eEl.ValueKind == JsonValueKind.String
-                ? eEl.GetString() : null;
-            var model = data.TryGetProperty("model", out var mEl) && mEl.ValueKind == JsonValueKind.String
-                ? mEl.GetString() : requestedModel;
-            return new MediaEstimateDto(true, dollars, maxDollars, quoteFp, estFp, model)
+            // Earlier companions returned zero alongside Vertex's external billing marker.
+            var model = ReadString(data, "model") ?? requestedModel;
+            if (IsVertexVeo(model) &&
+                (ReadString(data, "pricing_status") == "unavailable" ||
+                 (data.TryGetProperty("pricing", out var pricing) && pricing.ValueKind == JsonValueKind.Object &&
+                  ReadString(pricing, "pricing_source") == "vertex-project-billing-unpriced")))
+                dollars = maxDollars = null;
+            return new MediaEstimateDto(true, dollars, maxDollars,
+                ReadString(data, "quote_fingerprint"), ReadString(data, "estimate_fingerprint"), model)
             {
-                ClipUploadNote = data.TryGetProperty("clip_upload_note", out var note) && note.ValueKind == JsonValueKind.String
-                    ? note.GetString() : null
+                ClipUploadNote = ReadString(data, "clip_upload_note")
             };
         }
 

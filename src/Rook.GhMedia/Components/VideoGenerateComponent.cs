@@ -30,6 +30,7 @@ namespace Rook.GhMedia.Components
             MediaToken? StartFrame,
             MediaToken? EndFrame,
             IReadOnlyList<MediaToken> ReferenceFrames,
+            string? PersonGeneration,
             string? LegacyV1RecipeHash = null,
             decimal? PlannedMaximumUsd = null);
 
@@ -102,6 +103,8 @@ namespace Rook.GhMedia.Components
             pManager.AddTextParameter("Mode", "Mode", "Auto selects t2v, i2v or interp from connected frames. Choose edit or extend for an Omni SourceVideo.", GH_ParamAccess.item, "auto");
             pManager.AddParameter(new VideoTokenParam(), "SourceVideo", "Clip", "MP4 VideoToken or video artifact ID for Omni edit or extend.", GH_ParamAccess.item);
             pManager[11].Optional = true;
+            pManager.AddTextParameter("VertexPeople", "People", "Vertex Veo only. Use allow_adult (default) or disallow to exclude people.", GH_ParamAccess.item, RookMediaHttpClient.DefaultVertexPeople);
+            pManager[12].Optional = true;
         }
 
         protected override void RegisterOutputParams(GH_OutputParamManager pManager)
@@ -277,6 +280,25 @@ namespace Rook.GhMedia.Components
             if (endTok != null) upstream.Add(endTok);
             upstream.AddRange(refs);
 
+            string? personGeneration = null;
+            if (RookMediaHttpClient.IsVertexVeo(model))
+            {
+                var policy = RookMediaHttpClient.DefaultVertexPeople;
+                if (!DA.GetData(12, ref policy) && Params.Input[12].SourceCount > 0)
+                    policy = string.Empty;
+                policy = policy.Trim().ToLowerInvariant();
+                if (!RookMediaHttpClient.IsVertexPeoplePolicy(policy))
+                {
+                    const string error = "VertexPeople must be allow_adult or disallow.";
+                    HasValidationError = true;
+                    AddRuntimeMessage(GH_RuntimeMessageLevel.Error, error);
+                    SetNodeError(null, error);
+                    DA.SetData(4, error);
+                    return;
+                }
+                personGeneration = policy;
+            }
+
             var recipeParams = new Dictionary<string, object?>
             {
                 ["prompt"] = prompt?.Trim() ?? string.Empty,
@@ -286,6 +308,7 @@ namespace Rook.GhMedia.Components
                 ["resolution"] = resolution,
                 ["aspect_ratio"] = aspectRatio,
             };
+            if (personGeneration != null) recipeParams["person_generation"] = personGeneration;
             var recipeHash = RecipeHasher.Compute("video_generate", recipeParams, upstream);
             var legacyV1Hash = upstream.Count == 0
                 ? RecipeHasher.ComputeLegacyV1("video_generate", recipeParams, upstream)
@@ -307,7 +330,7 @@ namespace Rook.GhMedia.Components
                 return;
             }
 
-            var spec = new PendingVideoSpec(recipeHash, materializedCacheKey, parentSig, prompt?.Trim() ?? string.Empty, model, mode, duration, resolution, aspectRatio, startTok, endTok, refs, legacyV1Hash);
+            var spec = new PendingVideoSpec(recipeHash, materializedCacheKey, parentSig, prompt?.Trim() ?? string.Empty, model, mode, duration, resolution, aspectRatio, startTok, endTok, refs, personGeneration, legacyV1Hash);
             _pendingSpecs.Add(spec);
             HasStaleOrUncachedWork = true;
             PendingUncachedItemCount = _pendingSpecs.Count;
@@ -320,7 +343,13 @@ namespace Rook.GhMedia.Components
             DA.SetData(1, new ImageTokenGoo(planned.WithRole("poster", MediaKind.Image)));
             DA.SetData(2, new ImageTokenGoo(planned.WithRole("end_frame", MediaKind.Image)));
             DA.SetData(3, string.Empty);
-            DA.SetData(4, IsFrozen ? "Frozen" : "Stale (click Run)");
+            var pendingStatus = "Stale (click Run)";
+            if (personGeneration != null)
+            {
+                RuntimeState.ModelBadge = "Vertex AI · price unknown";
+                pendingStatus += " · Vertex AI bills your Google Cloud project. Price unavailable.";
+            }
+            DA.SetData(4, IsFrozen ? "Frozen" : pendingStatus);
 
             ScheduleEstimateIfNeeded(spec);
         }
@@ -490,7 +519,7 @@ namespace Rook.GhMedia.Components
                         Prompt: spec.Prompt,
                         StartFrame: startRef,
                         EndFrame: endRef,
-                        ReferenceFrames: refDtos)).ConfigureAwait(false);
+                        ReferenceFrames: refDtos) { PersonGeneration = spec.PersonGeneration }).ConfigureAwait(false);
 
                     if (est.Supported && (est.MaximumEstimatedCostUsd ?? est.DollarsUsd) is { } cost)
                     {
@@ -610,7 +639,7 @@ namespace Rook.GhMedia.Components
                         Prompt: spec.Prompt,
                         StartFrame: startRef,
                         EndFrame: endRef,
-                        ReferenceFrames: refDtos), ct).ConfigureAwait(false);
+                        ReferenceFrames: refDtos) { PersonGeneration = spec.PersonGeneration }, ct).ConfigureAwait(false);
 
                     decimal? quotedCost = estimate.MaximumEstimatedCostUsd ?? estimate.DollarsUsd;
                     if (quotedCost.HasValue)
@@ -648,7 +677,7 @@ namespace Rook.GhMedia.Components
                             ReferenceFrames: refDtos,
                             QuoteFingerprint: estimate.QuoteFingerprint,
                             EstimateFingerprint: estimate.EstimateFingerprint,
-                            MaxEstimatedCostUsd: quotedCost), submitCts.Token).ConfigureAwait(false);
+                            MaxEstimatedCostUsd: quotedCost) { PersonGeneration = spec.PersonGeneration }, submitCts.Token).ConfigureAwait(false);
                     }
 
                     SetActiveJobId(submit.JobId);
@@ -825,10 +854,11 @@ namespace Rook.GhMedia.Components
                 }
             }
 
+            bool isVertexVeo = RookMediaHttpClient.IsVertexVeo(model);
             bool isVeo31Lite = model.Contains("lite", StringComparison.OrdinalIgnoreCase);
             if (model.StartsWith("veo-3.1", StringComparison.OrdinalIgnoreCase)
                 || isFalVeo31
-                || model.StartsWith("vertex_ai/veo-3.1", StringComparison.OrdinalIgnoreCase))
+                || isVertexVeo)
             {
                 if (duration is not (4 or 6 or 8))
                 {
@@ -840,7 +870,7 @@ namespace Rook.GhMedia.Components
                     error = $"Model '{model}' supports aspect ratios 16:9 or 9:16 (got '{aspectRatio}').";
                     return false;
                 }
-                if (isVeo31Lite)
+                if (isVeo31Lite || isVertexVeo)
                 {
                     if (resolution is not ("720p" or "1080p"))
                     {

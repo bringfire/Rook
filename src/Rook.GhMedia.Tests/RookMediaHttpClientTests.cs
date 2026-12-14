@@ -272,6 +272,51 @@ namespace Rook.GhMedia.Tests
             Assert.Null(stripped.PreviewImagePath);
         }
 
+        [Theory]
+        [InlineData("t2v", null)]
+        [InlineData("i2v", "allow_adult")]
+        [InlineData("interp", "disallow")]
+        public async Task VertexVeo_EstimateAndSubmitUseTheSamePeoplePolicyWithoutFraming(string mode, string? people)
+        {
+            const string model = "vertex_ai/veo-3.1-fast-generate-001";
+            var handler = new FakeHttpMessageHandler((req, _) => (HttpStatusCode.OK,
+                req.RequestUri!.AbsolutePath.EndsWith("/estimate")
+                    ? """{"success":true,"data":{"pricing_status":"unavailable","dollars_usd":null}}"""
+                    : JsonSerializer.Serialize(new { success = true, data = new { job_id = Guid.NewGuid() } })));
+            using var client = new RookMediaHttpClient(new Uri("http://127.0.0.1:50000/"), handler);
+            var start = mode == "t2v" ? null : new ArtifactRefDto(Guid.NewGuid(), "image");
+            var end = mode == "interp" ? new ArtifactRefDto(Guid.NewGuid(), "end_frame") : null;
+            var quote = await client.EstimateVideoAsync(new VideoEstimateRequestDto(
+                model, mode, 8, "1080p", "16:9", "Camera glide", start, end) { PersonGeneration = people });
+            Assert.Null(quote.DollarsUsd);
+            Assert.Null(quote.MaximumEstimatedCostUsd);
+            await client.StartVideoJobAsync(new VideoJobStartRequestDto(
+                model, mode, 8, "1080p", "16:9", "Camera glide", start, end,
+                MaxEstimatedCostUsd: quote.MaximumEstimatedCostUsd, SourceFraming: "fill") { PersonGeneration = people });
+
+            Assert.Equal(handler.Requests[0].Body, handler.Requests[1].Body);
+            using var json = JsonDocument.Parse(handler.Requests[0].Body!);
+            var body = json.RootElement;
+            Assert.Equal(people ?? "allow_adult", body.GetProperty("options").GetProperty("person_generation").GetString());
+            Assert.False(body.TryGetProperty("source_framing", out _));
+            Assert.False(body.TryGetProperty("max_estimated_cost_usd", out _));
+            Assert.Equal(start != null, body.TryGetProperty("start_frame", out _));
+            Assert.Equal(end != null, body.TryGetProperty("end_frame", out _));
+        }
+
+        [Fact]
+        public async Task VertexVeo_LegacyExternalZeroIsUnknownButPricedZeroRemainsNumeric()
+        {
+            var handler = new FakeHttpMessageHandler((_, body) => (HttpStatusCode.OK,
+                body!.Contains("vertex_ai/")
+                    ? """{"success":true,"data":{"dollars_usd":0,"pricing":{"pricing_source":"vertex-project-billing-unpriced"}}}"""
+                    : """{"success":true,"data":{"dollars_usd":0}}"""));
+            using var client = new RookMediaHttpClient(new Uri("http://127.0.0.1:50000/"), handler);
+            var request = new VideoEstimateRequestDto("vertex_ai/veo-3.1-fast-generate-001", "t2v", 4, "720p", "16:9", "Orbit");
+            Assert.Null((await client.EstimateVideoAsync(request)).MaximumEstimatedCostUsd);
+            Assert.Equal(0m, (await client.EstimateVideoAsync(request with { Model = "fal-ai/veo3.1/fast" })).MaximumEstimatedCostUsd);
+        }
+
         [Fact]
         public async Task VideoClient_IncludesSourceFramingFill_OnlyForVeo31I2vAndInterp()
         {

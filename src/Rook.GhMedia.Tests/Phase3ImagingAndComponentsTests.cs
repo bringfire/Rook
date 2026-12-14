@@ -891,6 +891,7 @@ namespace Rook.GhMedia.Tests
         [Theory]
         [InlineData(true, 9, 4)]
         [InlineData(false, 10, 5)]
+        [InlineData(false, 12, 5)]
         public void GenerationComponents_ReopenExistingPinsAndFrozenArtifacts(bool image, int inputs, int outputs)
         {
             MediaComponentBase Create() => image ? new ImageGenerateComponent() : new VideoGenerateComponent();
@@ -906,7 +907,8 @@ namespace Rook.GhMedia.Tests
             Assert.True(reopened.Read(archive));
             Assert.Equal(legacy.Params.Input.Select(p => p.InstanceGuid), reopened.Params.Input.Take(inputs).Select(p => p.InstanceGuid));
             Assert.Equal(legacy.Params.Output.Select(p => p.InstanceGuid), reopened.Params.Output.Take(outputs).Select(p => p.InstanceGuid));
-            Assert.Equal(inputs + 2, reopened.Params.Input.Count);
+            Assert.Equal(image ? 11 : 13, reopened.Params.Input.Count);
+            if (!image) Assert.Equal("VertexPeople", reopened.Params.Input[12].Name);
             Assert.True(reopened.IsFrozen);
             Assert.Equal(frozen.ArtifactId, Assert.Single(reopened.CaptureBaseUpgradeState().FrozenTokensSnapshot)!.ArtifactId);
         }
@@ -953,6 +955,44 @@ namespace Rook.GhMedia.Tests
             Assert.NotEqual(Solve("Chair", seed: 1, model: "google/nano-banana-3"),
                 Solve("Chair", seed: 2, model: "google/nano-banana-3"));
             Assert.Empty(client.StartedImagePrompts);
+        }
+
+        [Fact]
+        public async Task VertexVeo_KeepsPolicyInRecipeAndExecutionAndCountsUnpricedWork()
+        {
+            var client = new RecordingGenerativeClient(_tempDir, new()) { VideoEstimate = null };
+            var component = new VideoGenerateComponent
+            {
+                TestCacheStoreOverride = new RecipeCacheStore(Path.Combine(_tempDir, "cache.json")),
+                TestMediaClientOverride = client,
+                TestUiDispatcherOverride = a => a(),
+            };
+            component.CreateAttributes();
+            ListDataAccess Solve(string? people, string resolution = "720p")
+            {
+                var da = new ListDataAccess(new Dictionary<int, object?>
+                {
+                    [0] = "Camera glide", [1] = "vertex_ai/veo-3.1-fast-generate-001",
+                    [5] = 8, [7] = resolution, [12] = people
+                });
+                component.RunTestSolvePass(new[] { da });
+                return da;
+            }
+
+            Assert.Contains("VertexPeople", Assert.IsType<string>(Solve("allow_all").Outputs[4]));
+            Assert.Contains("720p or 1080p", Assert.IsType<string>(Solve("disallow", "4k").Outputs[4]));
+            var standard = Assert.IsType<VideoTokenGoo>(Solve(null).Outputs[0]).Value!.RecipeHash;
+            Assert.Equal(standard, Assert.IsType<VideoTokenGoo>(Solve("allow_adult").Outputs[0]).Value!.RecipeHash);
+            var restricted = Solve("disallow");
+            Assert.NotEqual(standard, Assert.IsType<VideoTokenGoo>(restricted.Outputs[0]).Value!.RecipeHash);
+            Assert.Contains("Google Cloud project", Assert.IsType<string>(restricted.Outputs[4]));
+            Assert.Null(component.EstimatedPendingCostUsd);
+            var plan = component.CaptureScopedExecutionPlan(null);
+            Assert.Equal(1, plan.UnknownCostItems);
+            Assert.Empty(client.StartedVideoPrompts);
+            await plan.ExecuteSnapshotAsync(CancellationToken.None);
+            Assert.Equal("disallow", client.LastVideoRequest!.PersonGeneration);
+            Assert.Null(client.LastVideoRequest.MaxEstimatedCostUsd);
         }
 
         [Fact]
@@ -1288,7 +1328,8 @@ namespace Rook.GhMedia.Tests
             private readonly Dictionary<Guid, string> _generatedPaths = new();
             public Guid? LastImageInputId { get; private set; }
             public Guid? LastVideoStartId { get; private set; }
-            public decimal VideoEstimate { get; set; } = .10m;
+            public decimal? VideoEstimate { get; set; } = .10m;
+            public VideoJobStartRequestDto? LastVideoRequest { get; private set; }
             public string? ClipUploadNote { get; set; }
             public List<string> StartedImagePrompts { get; } = new();
             public List<string> StartedVideoPrompts { get; } = new();
@@ -1354,6 +1395,7 @@ namespace Rook.GhMedia.Tests
 
             public Task<JobSubmitDto> StartVideoJobAsync(VideoJobStartRequestDto request, CancellationToken ct = default)
             {
+                LastVideoRequest = request;
                 StartedVideoPrompts.Add(request.Prompt ?? string.Empty);
                 LastVideoStartId = request.StartFrame?.ArtifactId;
                 var artId = Guid.NewGuid();

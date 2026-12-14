@@ -85,7 +85,10 @@ namespace Rook.GhMedia.Client
         IReadOnlyList<ArtifactRefDto>? ReferenceFrames = null,
         int? Seed = null,
         string? Operation = null,
-        string? SourceFraming = null);
+        string? SourceFraming = null)
+    {
+        public string? PersonGeneration { get; init; }
+    }
 
     public sealed record VideoJobStartRequestDto(
         string Model,
@@ -102,7 +105,10 @@ namespace Rook.GhMedia.Client
         string? QuoteFingerprint = null,
         string? EstimateFingerprint = null,
         decimal? MaxEstimatedCostUsd = null,
-        string? SourceFraming = null);
+        string? SourceFraming = null)
+    {
+        public string? PersonGeneration { get; init; }
+    }
 
     public sealed record MediaEstimateDto(
         bool Supported,
