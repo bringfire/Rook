@@ -36,6 +36,7 @@ static std::atomic<bool> s_testHookPromptUnknown{false};
 static std::atomic<bool> s_testHookCommandTimeout{false};
 static std::atomic<bool> s_testHookCancelPromptActive{false};
 static std::atomic<bool> s_testHookPromptPollDelay{false};
+static std::atomic<bool> s_testHookPanelCheckFailure{false};
 static const bool s_runScriptSafetyTestHooksEnabled = []() {
     const char* env = std::getenv("ROOK_ENABLE_RUNSCRIPT_SAFETY_TEST_HOOKS");
     return env != nullptr && std::string(env) == "1";
@@ -236,6 +237,8 @@ namespace
             return &s_testHookCancelPromptActive;
         if (hookName == "prompt_poll_delay")
             return &s_testHookPromptPollDelay;
+        if (hookName == "panel_check_failure")
+            return &s_testHookPanelCheckFailure;
         return nullptr;
     }
 
@@ -381,13 +384,23 @@ namespace
         // RunScript may return before the tab changes. Observe again after
         // prompt polling, on the original document, without replaying a toggle.
         const bool expectedOpen = panel == RookPanel::Vision || !result.panelWasOpen;
-        auto check = CMainThreadDispatcher::Instance().Dispatch(
-            [panel, expectedOpen, serial = result.docSerial]() {
-                const auto* doc = CRhinoDoc::FromRuntimeSerialNumber(serial);
-                return doc && IsRookPanelOpen(*doc, panel) == expectedOpen;
-            });
-        if (check.wait_for(kCommandPromptDispatchTimeout) != std::future_status::ready || !check.get())
+        try
+        {
+            auto check = CMainThreadDispatcher::Instance().Dispatch(
+                [panel, expectedOpen, serial = result.docSerial]() {
+                    if (ConsumeRunScriptSafetyTestHook("panel_check_failure"))
+                        throw std::runtime_error("Simulated panel verification failure");
+                    const auto* doc = CRhinoDoc::FromRuntimeSerialNumber(serial);
+                    return doc && IsRookPanelOpen(*doc, panel) == expectedOpen;
+                });
+            if (check.wait_for(kCommandPromptDispatchTimeout) != std::future_status::ready || !check.get())
+                return false;
+        }
+        catch (...)
+        {
+            // RunScript already ran. A cancelled dispatch leaves the toggle uncertain.
             return false;
+        }
 
         result.data["panelOpen"] = expectedOpen;
         result.data["panelAction"] = !expectedOpen ? "closed" :
@@ -543,6 +556,7 @@ void HandleRunScriptSafetyTestHook(const httplib::Request& req, httplib::Respons
         s_testHookCommandTimeout.store(false, std::memory_order_release);
         s_testHookCancelPromptActive.store(false, std::memory_order_release);
         s_testHookPromptPollDelay.store(false, std::memory_order_release);
+        s_testHookPanelCheckFailure.store(false, std::memory_order_release);
 
         nlohmann::json data;
         data["reset"] = true;
@@ -579,7 +593,6 @@ void HandleCommand(const httplib::Request& req, httplib::Response& res)
 {
     // Parse body on worker thread
     nlohmann::json body;
-    unsigned int docSn = 0;
 
     if (!req.body.empty())
     {
@@ -611,8 +624,12 @@ void HandleCommand(const httplib::Request& req, httplib::Response& res)
     }
 
     bool echo = body.value("echo", false);
-    if (body.contains("documentSerialNumber"))
-        docSn = body.value("documentSerialNumber", 0u);
+    const auto panel = PanelForCommand(command);
+    StrictDocRequest target;
+    if (panel != RookPanel::None)
+        target = ParseStrictDocRequest(req, &body);
+    else
+        target.docSn = body.value("documentSerialNumber", 0u);
 
     // Serialize /command lifecycles through the delayed prompt-verification
     // window. Without this, request A could read request B's prompt
@@ -629,11 +646,13 @@ void HandleCommand(const httplib::Request& req, httplib::Response& res)
     // No UndoScope here: RunScript creates its own undo records per command.
     // Wrapping in another UndoScope would create unnecessary double-nesting,
     // unlike /execute which runs a script via a command wrapper.
-    const auto panel = PanelForCommand(command);
     auto future = CMainThreadDispatcher::Instance().Dispatch(
-        [docSn, command, echo, panel]() -> CommandResult
+        [target, command, echo, panel]() -> CommandResult
     {
-        CRhinoDoc* pDoc = ResolveDoc(docSn);
+        // Never redirect a panel toggle to another document if its target closed.
+        CRhinoDoc* pDoc = panel == RookPanel::None
+            ? ResolveDoc(target.docSn)
+            : ResolveDocStrict(target, CRookServer::Instance().HostGenerationId(), true);
         unsigned int docRuntimeSn = pDoc->RuntimeSerialNumber();
         CommandResult wr;
         wr.docSerial = docRuntimeSn;
@@ -719,6 +738,13 @@ void HandleCommand(const httplib::Request& req, httplib::Response& res)
             CRookServer::SendSuccess(res, result.data);
         else
             CRookServer::SendErrorData(res, result.data);
+    }
+    catch (const StrictDocError& ex)
+    {
+        CRookServer::SendErrorData(res, {
+            {"errorCode", ex.code}, {"error", ex.what()}, {"command", command},
+            {"executed", false}, {"execution_may_have_occurred", false}, {"state_uncertain", false},
+        });
     }
     catch (const std::exception& ex)
     {
