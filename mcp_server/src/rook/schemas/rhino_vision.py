@@ -16,17 +16,17 @@ VISION_CAPTURE_AND_3D_TOOLS: tuple[Tool, ...] = (
             "FLUX 2, GPT Image 2 Edit, etc.) and batch local-file workflows use "
             "rhino_vision_import_image + rhino_image_models + "
             "rhino_image_estimate + rhino_generate_image. "
-            "Prompt limit 16 KB, per-image limit 10 MB, aggregate limit 15 MB raw."
+            "Prompt limit 16 KB. Inline Nano Banana accepts 15 MiB total. Explicit fal Nano Banana 2 and Pro accept 30 MiB per image and 64 MiB total."
         ),
         inputSchema={
             "type": "object",
             "properties": {
                 "prompt": {"type": "string", "description": "Generation prompt (max 16 KB)."},
-                "input_image_path": {"type": "string", "description": "Absolute path to the primary input image (PNG/JPEG/WebP, <= 10 MB)."},
+                "input_image_path": {"type": "string", "description": "Absolute path to the primary input image (PNG/JPEG/WebP, size limit depends on model)."},
                 "reference_image_paths": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Optional reference images (max 8, each <= 10 MB, aggregate with primary <= 15 MB).",
+                    "description": "Optional reference images (max 8, combined size includes the primary image).",
                 },
                 "model": {"type": "string", "description": "Sync image model id or short alias (e.g. 'nano-banana-2', 'nano-banana-pro', 'fal-ai/nano-banana-2'). Call rhino_image_models to inspect all models."},
                 "resolution": {"type": "string", "description": "Output resolution: '1K', '2K', or '4K' (default '1K')."},

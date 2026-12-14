@@ -190,12 +190,7 @@ namespace Rook.Handlers
         internal const long MaxInputImageBytes = 10L * 1024 * 1024; // 10 MB per file (legacy routes)
         internal const long MaxConfiguredInputImageBytes = 30L * 1024 * 1024; // 30 MiB per file (configured fal media limit)
         internal const int MaxReferenceImages = 8;
-        // Aggregate raw-byte cap for primary + all reference images
-        // combined, BEFORE base64 expansion. Gemini's inline-payload
-        // guidance sits around 20 MB per request; 15 MB raw becomes
-        // ~20 MB after base64, leaving safety margin for JSON envelope
-        // overhead. Protects against 1 × 10 MB + 8 × 10 MB = 90 MB raw
-        // requests that per-file limits alone would allow.
+        // Rook's aggregate memory guard for inline inputs before Base64 and JSON expansion.
         internal const long MaxAggregateImageBytes = 15L * 1024 * 1024;
         internal const long MaxConfiguredAggregateImageBytes = 64L * 1024 * 1024; // 64 MiB bundle ceiling (configured fal routes)
         internal const int MaxDepthMaxEdge = 4096;
@@ -1133,6 +1128,15 @@ namespace Rook.Handlers
                     safety.MaxSingleReadBytes,
                     safety.MaxAggregateReadBytes);
             }
+
+            // The inline models may use the full existing bundle budget for a single
+            // image. The fal routes can send larger originals by expiring CDN URL.
+            if (resolvedModel.ProviderName == "fal" && (ImageRoutingCodec.IsFalModel(resolvedModel.ModelId)
+                || resolvedModel.ModelId == FalImageCapabilities.GptImage2Edit))
+                return (MaxConfiguredInputImageBytes, MaxConfiguredAggregateImageBytes);
+            if (resolvedModel.ModelId == VertexImageProvider.ModelKey ||
+                resolvedModel.ProviderName == "gemini" && ImageRoutingCodec.FalModel(resolvedModel.ModelId) != null)
+                return (MaxAggregateImageBytes, MaxAggregateImageBytes);
 
             return (MaxInputImageBytes, MaxAggregateImageBytes);
         }

@@ -828,6 +828,33 @@ namespace Rook.Tests.Handlers
         }
 
         [Fact]
+        public void ReuseLargeGeneratedPngAcrossImageTransports()
+        {
+            using var temp = TempDir.Create();
+            var bytes = new byte[10_914_608];
+            new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }.CopyTo(bytes, 0);
+            var store = new ArtifactStore(Path.Combine(temp.Path, "artifacts"));
+            var image = store.Create(Rook.Services.Vision.MediaImport.MediaImportConstants.ImportedImageKind,
+                new[] { new BlobInput(ImageMediaRoles.Image, bytes, "png") });
+            var secrets = new InMemoryGenerationSecretStore();
+            secrets.SetSecret(GenerationSecretKeys.FalApiKey, "test");
+            var vision = WithBundledImageModels(temp.Path, secrets);
+            foreach (var model in new[] { "gemini-3.1-flash-image", "gemini-3-pro-image", "gemini-nano-banana-3",
+                "gemini-nano-banana-3/layer-decomposition", "fal-ai/nano-banana-2", "fal-ai/nano-banana-pro",
+                "openai/gpt-image-2/edit", "vertex_ai/gemini-3.1-flash-image" })
+            {
+                var args = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(JsonSerializer.Serialize(new {
+                    model, prompt = "Revisit the facade", operation = "image_to_image",
+                    input_image = new { kind = "artifact_id", artifact_id = image.Id, role = "image" }
+                }))!;
+                var result = vision.BuildImageGenerationWorkItem(args, VisionHandler.ImageGenerationWorkItemOptions.AsyncImageJob);
+                Assert.True(result.Success, model + " " + JsonSerializer.Serialize(result.Failure?.Data));
+                Assert.Equal(model, result.WorkItem!.Request.Model);
+                Assert.True(bytes.SequenceEqual(Assert.Single(result.WorkItem.ResolvedMedia).Value.Bytes));
+            }
+        }
+
+        [Fact]
         public void FalOnly_NanoBanana3Alias_QuotesTransparentImageWithoutGoogleKey()
         {
             using var temp = TempDir.Create();

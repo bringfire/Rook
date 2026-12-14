@@ -819,7 +819,7 @@ namespace Rook.Tests.Handlers
             try
             {
                 var inputPath = Path.Combine(root, "source.png");
-                File.WriteAllBytes(inputPath, CreatePngBytes(12 * 1024 * 1024, 1024, 768));
+                File.WriteAllBytes(inputPath, CreatePngBytes(16 * 1024 * 1024, 1024, 768));
                 var handler = new VisionHandler(
                     new ArtifactStore(Path.Combine(root, "artifacts")),
                     new InMemoryGenerationSecretStore(),
@@ -856,7 +856,7 @@ namespace Rook.Tests.Handlers
             try
             {
                 var artifactStore = new ArtifactStore(Path.Combine(root, "artifacts"));
-                var oversizedBytes = new byte[(int)VisionHandler.MaxInputImageBytes + 1];
+                var oversizedBytes = new byte[(int)VisionHandler.MaxAggregateImageBytes + 1];
                 var input = artifactStore.Create(
                     MediaImportConstants.ImportedImageKind,
                     new[] { new BlobInput(ImageMediaRoles.Image, oversizedBytes, "png") });
@@ -2718,16 +2718,10 @@ namespace Rook.Tests.Handlers
         }
 
         [Fact]
-        public void AggregateCap_IsBelowGeminiInlinePayloadLimit()
+        public void InlineBudget_BoundsBase64BeforeJsonEncoding()
         {
-            // Gemini's inline-payload guidance is ~20 MB per request;
-            // after base64 expansion (~1.33x) and JSON envelope overhead,
-            // the raw aggregate must stay under 20 MB. 15 MB raw = ~20 MB
-            // base64 leaves safety margin.
-            const long GeminiInlineLimit = 20L * 1024 * 1024;
-            Assert.True(
-                VisionHandler.MaxAggregateImageBytes < GeminiInlineLimit,
-                "Aggregate cap must leave headroom under Gemini's inline limit.");
+            long encoded = ((VisionHandler.MaxAggregateImageBytes + 2) / 3) * 4;
+            Assert.True(encoded <= 20L * 1024 * 1024);
         }
 
         [Fact]

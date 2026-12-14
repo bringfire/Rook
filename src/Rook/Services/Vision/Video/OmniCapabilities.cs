@@ -31,7 +31,7 @@ namespace Rook.Services.Vision.Video
                 {
                     if (slot.MimeType != "video/mp4" || slot.Buffer.Read(Mp4VideoValidation.SourceDurationSeconds) is not double seconds)
                         return Invalid("Choose a valid MP4 video with a known duration.", slot.Role);
-                    if (request.Mode == VideoMode.Edit && seconds > 15)
+                    if (request.Mode == VideoMode.Edit && seconds > 15 && slot.EditPatch(request.Mode) == null)
                         return Invalid("Editing requires a source clip of 15 seconds or less.", slot.Role);
                     if (request.Model == ModelId && request.Mode == VideoMode.Extend && seconds + request.DurationSeconds > 30)
                         return Invalid("The source clip plus the requested extension must fit within 30 seconds.", slot.Role);

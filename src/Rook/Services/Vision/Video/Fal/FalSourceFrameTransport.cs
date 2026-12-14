@@ -34,8 +34,8 @@ namespace Rook.Services.Vision.Video.Fal
                 {
                     var extension = slot.MimeType == "video/mp4" ? "mp4" : ExtensionForMime(slot.MimeType);
                     var prefix = binding.ModelId == FalOmniProviderRegistration.ModelId ? "rook-omni-source." : "rook-veo-source.";
-                    using var bytes = slot.Buffer.CopyOwned(phase.Buffers);
-                    url = await _client.UploadFileToCdnAsync(apiKey, prefix + extension, bytes.Bytes, slot.MimeType, FalUploadPlatformHeaders.ForSourceUpload(SourceMediaExpirationSeconds), ct).ConfigureAwait(false);
+                    using var stream = slot.Buffer.OpenRead(slot.EditPatch(request.Mode));
+                    url = await _client.UploadStreamToCdnAsync(apiKey, prefix + extension, stream, slot.MimeType, FalUploadPlatformHeaders.ForSourceUpload(SourceMediaExpirationSeconds), ct).ConfigureAwait(false);
                     uploaded.Add(contentKey, url);
                 }
                 if (slot.Role is "start_frame" or "source_video") start = url;

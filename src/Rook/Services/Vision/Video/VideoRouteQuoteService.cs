@@ -115,6 +115,15 @@ namespace Rook.Services.Vision.Video
                 ["media"] = ProjectMedia(preparedMedia), ["google_configured"] = googleConfigured, ["fal_configured"] = falConfigured,
                 ["candidates"] = candidateJson, ["maximum_estimated_cost_usd"] = maximum
             };
+            if (omni && preparedMedia.Slots.FirstOrDefault(s => s.Role == "source_video") is { } clip)
+            {
+                var note = clip.EditPatch(request.Mode) is { } patch
+                    ? $"The upload will stop audio {patch.AudioTailMs} ms earlier at 15 s. All video frames and the saved original are preserved."
+                    : "";
+                if (eligible.Any(c => c.Model.ProviderName == "gemini") && OmniProvider.UsesFiles(clip, request.Mode))
+                    note += " If routed to Google AI Studio, Google Files keeps the upload for up to 48 hours.";
+                if (note.Length > 0) canonical["clip_upload_note"] = note.Trim();
+            }
             if (request.SourceFraming != null)
             {
                 if (sourcePreparation == null) return Task.FromResult(new VideoRouteQuoteResult(null, Error("Prepared framing evidence is required.", "source_framing", "estimate_stale")));

@@ -14,24 +14,35 @@ namespace Rook.Services.Vision.Image.Fal
             return model + (hasMedia ? "/edit" : "");
         }
         public static string Encode(ImageGenerationRequest request, IReadOnlyDictionary<MediaRef, ResolvedMedia> media)
+            => Encode(request, OrderedInputs(request, media).Select(key =>
+                "data:" + media[key].MimeType + ";base64," + Convert.ToBase64String(media[key].Bytes)));
+
+        internal static List<MediaRef> OrderedInputs(ImageGenerationRequest request, IReadOnlyDictionary<MediaRef, ResolvedMedia> media)
         {
             var sources = media.Keys.Where(k => k.Role == ImageMediaRoles.InputImage).ToArray();
             if (sources.Length > 1) throw new ArgumentException("Only one primary source is supported.", "input_image_path");
             var accounted = new HashSet<MediaRef>();
-            var urls = new JsonArray();
+            var ordered = new List<MediaRef>();
             void Add(MediaRef reference)
             {
                 if (!media.TryGetValue(reference, out var bytes))
                     throw new ArgumentException("Referenced image bytes are missing.", "reference_image_paths");
                 if (bytes.MimeType is not ("image/png" or "image/jpeg" or "image/webp"))
                     throw new ArgumentException("Unsupported image MIME type.", "input_image_path");
-                urls.Add("data:" + bytes.MimeType + ";base64," + Convert.ToBase64String(bytes.Bytes));
+                ordered.Add(reference);
                 accounted.Add(reference);
             }
             foreach (var source in sources) Add(source);
             foreach (var reference in request.ReferenceImages ?? Array.Empty<MediaRef>()) Add(reference);
             if (accounted.Count != media.Count)
                 throw new ArgumentException("Unaccounted image input.", "reference_image_paths");
+            return ordered;
+        }
+
+        internal static string Encode(ImageGenerationRequest request, IEnumerable<string> inputs)
+        {
+            var urls = new JsonArray();
+            foreach (var input in inputs) urls.Add(input);
             var body = new JsonObject
             {
                 ["prompt"] = request.Prompt,

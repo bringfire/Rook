@@ -72,8 +72,17 @@ namespace Rook.Services.Vision.Video
             try
             {
                 using var owned = phase == null ? await VideoPreparationResources.Shared.AcquireAsync(ct).ConfigureAwait(false) : null;
+                string? sourceUri = null;
+                var clip = preparedMedia.Slots.FirstOrDefault(s => s.Role == "source_video");
+                if (clip != null && UsesFiles(clip, request.Mode))
+                {
+                    var upload = await UploadClipAsync(clip, request.Mode, key, ct).ConfigureAwait(false);
+                    if (upload.Error != null) return new FailedSubmitOutcome(upload.Error);
+                    sourceUri = upload.Uri;
+                }
+                ct.ThrowIfCancellationRequested();
                 using var post = Request(HttpMethod.Post, Interactions, key);
-                post.Content = new OmniPreparedContent(request, preparedMedia, phase ?? owned!, ct);
+                post.Content = new OmniPreparedContent(request, preparedMedia, phase ?? owned!, ct, sourceUri);
                 beforeDispatch();
                 ct.ThrowIfCancellationRequested();
                 // Only a failed initial connection is proof of non-acceptance.
@@ -104,6 +113,68 @@ namespace Rook.Services.Vision.Video
             catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return new FailedSubmitOutcome(VideoCredentialErrors.Unknown()); }
             catch (Exception ex) when (ex is HttpRequestException or IOException or JsonException or ObjectDisposedException)
             { return new FailedSubmitOutcome(VideoCredentialErrors.Unknown()); }
+        }
+
+        internal static bool UsesFiles(VideoPreparedMediaSlot clip, VideoMode mode) =>
+            clip.ByteLength > VideoPreparationLimits.OriginalBytes || clip.EditPatch(mode) != null;
+
+        // The background interaction can still be reading its input after acceptance.
+        // Use Google's 48-hour Files expiry. Never persist the upload URL or file URI.
+        private async Task<(string? Uri, GenerationError? Error)> UploadClipAsync(
+            VideoPreparedMediaSlot clip, VideoMode mode, string key, CancellationToken ct)
+        {
+            const string origin = "https://generativelanguage.googleapis.com";
+            const string endpoint = origin + "/upload/v1beta/files";
+            var failure = Failed("Google could not prepare the source MP4. No generation was submitted.");
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            deadline.CancelAfter(TimeSpan.FromMinutes(3));
+            var token = deadline.Token;
+            try
+            {
+                using var start = Request(HttpMethod.Post, endpoint, key);
+                start.Headers.Add("X-Goog-Upload-Protocol", "resumable");
+                start.Headers.Add("X-Goog-Upload-Command", "start");
+                start.Headers.Add("X-Goog-Upload-Header-Content-Length", clip.ByteLength.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                start.Headers.Add("X-Goog-Upload-Header-Content-Type", "video/mp4");
+                start.Content = new StringContent("{\"file\":{\"display_name\":\"rook-source.mp4\"}}", System.Text.Encoding.UTF8, "application/json");
+                using var opened = await _http.SendAsync(start, token).ConfigureAwait(false);
+                if ((int)opened.StatusCode is 400 or 401 or 403)
+                    return (null, await HttpErrorAsync(opened).ConfigureAwait(false));
+                if (!opened.IsSuccessStatusCode || !opened.Headers.TryGetValues("X-Goog-Upload-URL", out var urls)
+                    || !Uri.TryCreate(urls.FirstOrDefault(), UriKind.Absolute, out var target)
+                    || target.GetLeftPart(UriPartial.Path) != endpoint || target.UserInfo.Length != 0)
+                    return (null, failure);
+
+                using var upload = new HttpRequestMessage(HttpMethod.Post, target);
+                upload.Headers.Add("X-Goog-Upload-Command", "upload, finalize");
+                upload.Headers.Add("X-Goog-Upload-Offset", "0");
+                upload.Content = new StreamContent(clip.Buffer.OpenRead(clip.EditPatch(mode)));
+                upload.Content.Headers.ContentLength = clip.ByteLength;
+                upload.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("video/mp4");
+                using var sent = await _http.SendAsync(upload, token).ConfigureAwait(false);
+                if (!sent.IsSuccessStatusCode) return (null, failure);
+                using var json = JsonDocument.Parse(await sent.Content.ReadAsByteArrayAsync().ConfigureAwait(false));
+                if (json.RootElement.ValueKind != JsonValueKind.Object || !json.RootElement.TryGetProperty("file", out var file)
+                    || StringField(file, "name") is not string name || !name.StartsWith("files/", StringComparison.Ordinal)
+                    || !ValidId(name.Substring(6))) return (null, failure);
+
+                string uri = origin + "/v1beta/" + name;
+                string? state = StringField(file, "state");
+                while (state == "PROCESSING")
+                {
+                    await Task.Delay(1000, token).ConfigureAwait(false);
+                    using var get = Request(HttpMethod.Get, uri, key);
+                    using var poll = await _http.SendAsync(get, token).ConfigureAwait(false);
+                    if (!poll.IsSuccessStatusCode) return (null, failure);
+                    using var status = JsonDocument.Parse(await poll.Content.ReadAsByteArrayAsync().ConfigureAwait(false));
+                    if (StringField(status.RootElement, "name") != name) return (null, failure);
+                    state = StringField(status.RootElement, "state");
+                }
+                return state == "ACTIVE" ? (uri, null) : (null, failure);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested &&
+                ex is HttpRequestException or IOException or OperationCanceledException or JsonException)
+            { return (null, failure); }
         }
 
         public async Task<ProviderStatusOutcome> GetStatusAsync(ProviderJobHandle handle, CancellationToken ct)

@@ -396,11 +396,12 @@ namespace Rook.Handlers
                 var quotedEstimate = quote.PrimaryEstimate;
                 // Explain local compatibility checks on the response copy only.
                 // The canonical quote and its confirmation fingerprint stay unchanged.
-                var routes = quote.CanonicalSnapshot["candidates"]!.AsArray();
+                var snapshot = quote.CanonicalSnapshot;
+                var routes = snapshot["candidates"]!.AsArray();
                 for (int i = 0; i < routes.Count; i++)
                     if (quote.Candidates[i].EligibilityError is { } error)
                         routes[i]!["incompatible_reason"] = error.Message;
-                return Ok(new Dictionary<string, object?> {
+                var response = new Dictionary<string, object?> {
                     ["dollars_usd"] = quotedEstimate.DollarsUsd, ["model"] = quotedEstimate.Model,
                     ["resolution"] = quotedEstimate.Resolution, ["duration_seconds"] = quotedEstimate.DurationSeconds,
                     ["number_of_videos"] = quotedEstimate.NumberOfVideos, ["pricing"] = PricingToObj(quotedEstimate.Pricing),
@@ -409,7 +410,9 @@ namespace Rook.Handlers
                     ["candidate_routes"] = routes,
                     ["primary_provider"] = quote.Candidates.First(c => c.Model.ModelId == quotedEstimate.Model).Model.ProviderName,
                     ["source_preparation"] = quote.SourcePreparation,
-                });
+                };
+                if (snapshot["clip_upload_note"] is JsonValue note) response["clip_upload_note"] = note.GetValue<string>();
+                return Ok(response);
             }
             var (request, parseErr) = ParseGenerationRequest(args);
             if (parseErr is not null) return FailWithError(parseErr);

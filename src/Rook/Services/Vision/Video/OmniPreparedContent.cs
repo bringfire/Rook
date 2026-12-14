@@ -10,7 +10,7 @@ namespace Rook.Services.Vision.Video
     internal sealed class OmniPreparedContent : GooglePreparedContent
     {
         public OmniPreparedContent(VideoGenerationRequest request, VideoPreparedMediaSnapshot media,
-            VideoPreparationLease phase, CancellationToken ct)
+            VideoPreparationLease phase, CancellationToken ct, string? sourceUri = null)
             : base(request, media, phase, ct)
         {
             try
@@ -40,6 +40,11 @@ namespace Rook.Services.Vision.Video
                     + ",\"generation_config\":{\"video_config\":{\"task\":" + JsonSerializer.Serialize(task) + "}},\"input\":[");
                 foreach (var slot in media.Slots)
                 {
+                    if (slot.Role == "source_video" && sourceUri != null)
+                    {
+                        Text("{\"type\":\"video\",\"uri\":" + JsonSerializer.Serialize(sourceUri) + "},");
+                        continue;
+                    }
                     var type = slot.Role == "source_video" ? "video" : "image";
                     Text("{\"type\":\"" + type + "\",\"mime_type\":" + JsonSerializer.Serialize(slot.MimeType) + ",\"data\":\"");
                     Base64(slot);

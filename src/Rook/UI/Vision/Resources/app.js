@@ -4019,6 +4019,7 @@ const Video = (() => {
                 <td class="video-cost-breakdown-amount">$${formatDollars(row.dollars_usd)}</td>
             </tr>`).join(""));
         if (typeof data.maximum_estimated_cost_usd === "number") ve.costModalAmount.textContent += ` · Maximum $${formatDollars(data.maximum_estimated_cost_usd)}`;
+        if (data.clip_upload_note) ve.costBreakdownBody.innerHTML += '<tr><td colspan="2">' + escapeHtml(data.clip_upload_note) + '</td></tr>';
         if (currentModel()?.pricing_note) ve.costModalAmount.textContent += " · " + currentModel().pricing_note;
         ve.costModal.classList.remove("hidden");
     }

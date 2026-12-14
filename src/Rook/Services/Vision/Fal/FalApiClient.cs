@@ -296,9 +296,28 @@ namespace Rook.Services.Vision.Fal
         }
 
         public async Task<string> UploadFileToCdnAsync(
+            string apiKey, string fileName, byte[] bytes, string contentType,
+            FalUploadPlatformHeaders platformHeaders, CancellationToken ct)
+        {
+            if (bytes is null) throw new ArgumentNullException(nameof(bytes));
+            if (bytes.Length == 0) throw new ArgumentException("fal upload bytes must be non-empty.", nameof(bytes));
+            using var content = new ByteArrayContent(bytes);
+            return await UploadContentAsync(apiKey, fileName, content, contentType, platformHeaders, ct).ConfigureAwait(false);
+        }
+
+        internal async Task<string> UploadStreamToCdnAsync(
+            string apiKey, string fileName, Stream stream, string contentType,
+            FalUploadPlatformHeaders platformHeaders, CancellationToken ct)
+        {
+            using var content = new StreamContent(stream);
+            content.Headers.ContentLength = stream.Length;
+            return await UploadContentAsync(apiKey, fileName, content, contentType, platformHeaders, ct).ConfigureAwait(false);
+        }
+
+        private async Task<string> UploadContentAsync(
             string apiKey,
             string fileName,
-            byte[] bytes,
+            HttpContent content,
             string contentType,
             FalUploadPlatformHeaders platformHeaders,
             CancellationToken ct)
@@ -307,9 +326,7 @@ namespace Rook.Services.Vision.Fal
                 throw new ArgumentException("fal API key must be non-empty.", nameof(apiKey));
             if (!IsSafeFileName(fileName))
                 throw new ArgumentException("fal upload file name must be a safe file name.", nameof(fileName));
-            if (bytes is null) throw new ArgumentNullException(nameof(bytes));
-            if (bytes.Length == 0)
-                throw new ArgumentException("fal upload bytes must be non-empty.", nameof(bytes));
+
             if (string.IsNullOrWhiteSpace(contentType))
                 throw new ArgumentException("fal upload content type must be non-empty.", nameof(contentType));
             if (!MediaTypeHeaderValue.TryParse(contentType, out var parsedContentType))
@@ -345,7 +362,7 @@ namespace Rook.Services.Vision.Fal
             var uploadInfo = ParseUploadInitiateResponse(initiateResponseBody);
 
             using var uploadRequest = new HttpRequestMessage(HttpMethod.Put, uploadInfo.UploadUrl);
-            uploadRequest.Content = new ByteArrayContent(bytes);
+            uploadRequest.Content = content;
             uploadRequest.Content.Headers.ContentType = parsedContentType;
 
             using var uploadResponse = await SendUploadRequestAsync(

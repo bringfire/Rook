@@ -164,7 +164,7 @@ async def test_generate_nonexistent_input_image_rejected():
 async def test_generate_aggregate_payload_cap_rejected(tmp_path):
     """Aggregate raw-byte cap (primary + all references) rejects requests
     that would exceed Gemini's inline-payload envelope after base64
-    expansion. Per-file limit is 10 MB; aggregate cap is 15 MB — two
+    expansion. The inline aggregate cap is 15 MiB — two
     ~8 MB images combined must be rejected.
     """
     import struct
