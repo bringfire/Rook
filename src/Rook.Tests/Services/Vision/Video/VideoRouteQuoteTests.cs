@@ -45,7 +45,18 @@ namespace Rook.Tests.Services.Vision.Video
             public string? Fal = "fal";
             public int FalReads;
             public bool ThrowFal;
-            public string? GetSecret(string key) { if (key == GenerationSecretKeys.FalApiKey) { FalReads++; if (ThrowFal) throw new Exception("secret raw"); return Fal; } return Google; }
+            public bool ThrowGoogle;
+            public string? GetSecret(string key)
+            {
+                if (key == GenerationSecretKeys.FalApiKey)
+                {
+                    FalReads++;
+                    if (ThrowFal) throw new Exception("secret raw");
+                    return Fal;
+                }
+                if (ThrowGoogle) throw new Exception("secret raw");
+                return Google;
+            }
             public bool HasSecret(string key) => key == GenerationSecretKeys.FalApiKey ? !string.IsNullOrWhiteSpace(Fal) : !string.IsNullOrWhiteSpace(Google);
             public string? GetPreview(string key) => null;
             public void SetSecret(string key, string value) => throw new NotSupportedException();
@@ -64,15 +75,28 @@ namespace Rook.Tests.Services.Vision.Video
         }
         internal static VideoRequestIntent Intent() => VideoRequestIntent.Normalize(TestVideoFixtures.DefaultT2vRequest(model: "veo-3.1-generate-preview", resolution: "1080p"), new JsonObject());
 
-        [Theory]
-        [InlineData(true, false, false, "gemini")]
-        [InlineData(false, true, false, "fal")]
-        [InlineData(true, true, false, "gemini")]
-        [InlineData(true, true, true, "fal")]
-        public async Task Omni_routes_only_to_configured_accounts_and_never_reposts_an_uncertain_job(
-            bool google, bool fal, bool requestFal, string expected)
+        [Fact]
+        public async Task Omni_reports_unreadable_credential_when_no_other_key_is_available()
         {
-            var secrets = new Secrets { Google = google ? "test" : null, Fal = fal ? "test" : null };
+            var request = new VideoGenerationRequest(OmniCapabilities.ModelId, VideoMode.T2V, 6, "720p", "16:9",
+                "Pan across the atrium", null, null, null, null, new OmniOptions(), 1);
+            var result = await Service(new Secrets { ThrowGoogle = true, Fal = null })
+                .QuoteAsync(VideoRequestIntent.Normalize(request, new JsonObject()), default);
+            Assert.Equal("secret_access_failed", result.Error?.ProviderErrorCode);
+            Assert.Null(result.Quote);
+        }
+
+        [Theory]
+        [InlineData(true, false, false, "gemini", false)]
+        [InlineData(false, true, false, "fal", false)]
+        [InlineData(true, true, false, "gemini", false)]
+        [InlineData(true, true, true, "fal", false)]
+        [InlineData(false, true, true, "fal", true)]
+        [InlineData(false, true, false, "fal", true)]
+        public async Task Omni_routes_only_to_configured_accounts_and_never_reposts_an_uncertain_job(
+            bool google, bool fal, bool requestFal, string expected, bool unreadableGoogle)
+        {
+            var secrets = new Secrets { Google = google ? "test" : null, Fal = fal ? "test" : null, ThrowGoogle = unreadableGoogle };
             var registry = new DefaultVideoProviderRegistry(new IVideoProviderRegistration[] {
                 new OmniProviderRegistration(new FakeVideoProvider()),
                 new FalOmniProviderRegistration(new FalVideoProvider(() => null))

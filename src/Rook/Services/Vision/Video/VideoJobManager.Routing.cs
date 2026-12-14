@@ -450,15 +450,22 @@ namespace Rook.Services.Vision.Video
                 throw;
             }
         }
-        // The local worker updates its cache on every transition. Jobs owned
-        // by a different session need a fresh ledger read until they settle.
+        // Listing discovers jobs submitted by other sessions since startup.
+        // Status and Gallery only need to refresh known, unsettled jobs.
         private void RefreshObservedJobs(Guid? requestedId = null)
         {
-            if (_observedJobs.IsEmpty || (requestedId.HasValue && !_observedJobs.ContainsKey(requestedId.Value))) return;
+            if (requestedId.HasValue && !_observedJobs.ContainsKey(requestedId.Value)) return;
             var read = _ledger.ReadAll();
+            _routeReadErrors = read.Errors;
             foreach (var latest in read.Records)
             {
-                if (!_observedJobs.ContainsKey(latest.JobId)) continue;
+                if (!_observedJobs.ContainsKey(latest.JobId))
+                {
+                    if (requestedId.HasValue || _routedJobs.ContainsKey(latest.JobId) ||
+                        _runningJobs.ContainsKey(latest.JobId) || !_routeRecordCache.TryAdd(latest.JobId, latest)) continue;
+                    if (!IsTerminal(latest.State)) _observedJobs.TryAdd(latest.JobId, 0);
+                    continue;
+                }
                 _routeRecordCache.AddOrUpdate(latest.JobId, latest,
                     (_, current) => IsTerminal(current.State) ? current : latest);
                 if (IsTerminal(latest.State)) _observedJobs.TryRemove(latest.JobId, out _);

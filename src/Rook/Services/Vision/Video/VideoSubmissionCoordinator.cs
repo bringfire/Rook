@@ -31,11 +31,16 @@ namespace Rook.Services.Vision.Video
         public static bool IsAffectedModel(string model) => IsGoogleModel(model) || model is FalOmniProviderRegistration.ModelId or "fal-ai/veo3.1" or "fal-ai/veo3.1/fast" or "fal-ai/veo3.1/lite";
         internal (bool Google, bool Fal, GenerationError? Error) Availability(VideoRequestIntent intent, DateTimeOffset now)
         {
-            bool google = false, fal = false;
+            bool google = false, fal = false, googleReadFailed = false;
             try { google = (IsGoogleModel(intent.Request.Model) || IsOmniModel(intent.Request.Model)) && !RetiredVeo(intent.Request.Model, now) && !string.IsNullOrWhiteSpace(Secrets.GetSecret(GenerationSecretKeys.GeminiApiKey)); }
-            catch { return (false, false, VideoCredentialErrors.AccessFailed()); }
+            catch
+            {
+                if (!IsOmniModel(intent.Request.Model)) return (false, false, VideoCredentialErrors.AccessFailed());
+                googleReadFailed = true;
+            }
             try { fal = Secrets.HasSecret(GenerationSecretKeys.FalApiKey); }
             catch { if (!google) return (false, false, VideoCredentialErrors.AccessFailed()); }
+            if (googleReadFailed && !fal) return (false, false, VideoCredentialErrors.AccessFailed());
             if (IsOmniModel(intent.Request.Model))
                 return (google, fal, google || fal ? null : Unavailable("Omni needs a Google AI Studio or fal key in Vision settings.", true));
             if (!fal && RetiredVeo(intent.Request.Model, now))

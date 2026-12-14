@@ -26,6 +26,8 @@ namespace Rook.Tests.Services.Vision.Video
             using var observer = Open();
             using var earlier = Open();
             earlier.ReconcileInterruptedJobs();
+            using var afterCompletion = Open();
+            afterCompletion.ReconcileInterruptedJobs();
             var polling = Signal<bool>();
             var resume = Signal<bool>();
             rig.Google.Poll = async (handle, ct) =>
@@ -39,6 +41,7 @@ namespace Rook.Tests.Services.Vision.Video
                 VideoRouteQuoteTests.Intent(), new(null, null), default);
             var id = submitted.JobId!.Value;
             await Limit(polling.Task);
+            var duringPoll = await earlier.ListJobsAsync(10, default);
             observer.ReconcileInterruptedJobs();
             var observed = rig.Record(id).State;
             var cancel = await observer.CancelAsync(id, default);
@@ -46,6 +49,10 @@ namespace Rook.Tests.Services.Vision.Video
             await Limit(rig.Done.Task);
             Assert.Equal(VideoJobState.Polling, observed);
             Assert.NotNull(cancel.Error);
+            Assert.Equal(VideoJobState.Polling, Assert.Single(duringPoll.Jobs).State);
+            Assert.Equal(VideoJobState.Complete, (await earlier.GetStatusAsync(id, default)).State);
+            Assert.Equal(VideoJobState.Complete, Assert.Single((await earlier.ListJobsAsync(10, default)).Jobs).State);
+            Assert.Equal(VideoJobState.Complete, Assert.Single((await afterCompletion.ListJobsAsync(10, default)).Jobs).State);
             // Gallery checks visibility before the video queue is opened.
             var artifact = rig.Store.Get(rig.Record(id).ResultArtifactId!.Value)!;
             Assert.True(observer.IsArtifactVisible(artifact));
