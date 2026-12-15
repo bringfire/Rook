@@ -50,6 +50,12 @@ namespace Rook.GhMedia.UI
         public static Bitmap ContactSheet() => GetOrRender24("contact_sheet", DrawContactSheet);
         public static Bitmap MediaPreview() => GetOrRender24("media_preview", DrawMediaPreview);
 
+        // Presets panel
+        public static Bitmap ImageModelPicker() => GetOrRender24("picker_image_model", DrawImageModelPicker);
+        public static Bitmap VideoModelPicker() => GetOrRender24("picker_video_model", DrawVideoModelPicker);
+        public static Bitmap DisplayModePicker() => GetOrRender24("picker_display_mode", DrawDisplayModePicker);
+        public static Bitmap FormatPicker() => GetOrRender24("picker_format", DrawFormatPicker);
+
         // Hidden parameter icons
         public static Bitmap MediaParam() => GetOrRender24("param_media", DrawMediaParam);
         public static Bitmap ImageParam() => GetOrRender24("param_image", DrawImageParam);
@@ -527,6 +533,80 @@ namespace Rook.GhMedia.UI
             using var pupil = new SolidBrush(Color.White);
             g.FillEllipse(iris, 35f, 35f, 26f, 26f);
             g.FillEllipse(pupil, 43f, 43f, 10f, 10f);
+        }
+
+        private static void DrawImageModelPicker(Graphics g)
+        {
+            DrawTile96(g, GenerateViolet);
+            using var pill = RoundedRect(new RectangleF(14f, 16f, 68f, 22f), 5f);
+            using var pillFill = new SolidBrush(Color.FromArgb(60, 168, 85, 247));
+            using var pillPen = new Pen(GenerateViolet, 3.5f);
+            g.FillPath(pillFill, pill);
+            g.DrawPath(pillPen, pill);
+
+            using var drop = RoundedRect(new RectangleF(14f, 44f, 68f, 36f), 5f);
+            using var dropPen = new Pen(Color.White, 3.5f);
+            g.DrawPath(dropPen, drop);
+            using var chev = new Pen(Color.White, 4f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            g.DrawLines(chev, new[] { new PointF(63f, 24f), new PointF(69f, 30f), new PointF(75f, 24f) });
+            DrawSparkle(g, new PointF(37f, 62f), 11f, GenerateViolet, Color.White);
+        }
+
+        private static void DrawVideoModelPicker(Graphics g)
+        {
+            DrawTile96(g, EditCoral);
+            using var pill = RoundedRect(new RectangleF(14f, 16f, 68f, 22f), 5f);
+            using var pillFill = new SolidBrush(Color.FromArgb(60, 244, 63, 94));
+            using var pillPen = new Pen(EditCoral, 3.5f);
+            g.FillPath(pillFill, pill);
+            g.DrawPath(pillPen, pill);
+
+            using var drop = RoundedRect(new RectangleF(14f, 44f, 68f, 36f), 5f);
+            using var dropPen = new Pen(Color.White, 3.5f);
+            g.DrawPath(dropPen, drop);
+            using var chev = new Pen(Color.White, 4f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            g.DrawLines(chev, new[] { new PointF(63f, 24f), new PointF(69f, 30f), new PointF(75f, 24f) });
+            using var play = new SolidBrush(EditCoral);
+            g.FillPolygon(play, new[] { new PointF(34f, 52f), new PointF(56f, 62f), new PointF(34f, 72f) });
+        }
+
+        private static void DrawDisplayModePicker(Graphics g)
+        {
+            DrawTile96(g, CaptureEmerald);
+            using var box1 = RoundedRect(new RectangleF(16f, 18f, 64f, 26f), 5f);
+            using var box2 = RoundedRect(new RectangleF(16f, 50f, 64f, 26f), 5f);
+            using var fill1 = new SolidBrush(Color.FromArgb(65, 16, 185, 129));
+            using var pen1 = new Pen(CaptureEmerald, 3.8f);
+            using var pen2 = new Pen(Color.White, 3.8f);
+            g.FillPath(fill1, box1);
+            g.DrawPath(pen1, box1);
+            g.DrawPath(pen2, box2);
+
+            using var white = new SolidBrush(Color.White);
+            g.FillEllipse(white, 24f, 25f, 12f, 12f);
+            g.FillEllipse(white, 24f, 57f, 12f, 12f);
+            using var linePen = new Pen(Color.White, 4f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            g.DrawLine(linePen, 44f, 31f, 70f, 31f);
+            g.DrawLine(linePen, 44f, 63f, 66f, 63f);
+        }
+
+        private static void DrawFormatPicker(Graphics g)
+        {
+            DrawTile96(g, CameraSky);
+            using var wide = RoundedRect(new RectangleF(14f, 24f, 68f, 40f), 5f);
+            using var wideFill = new SolidBrush(Color.FromArgb(45, 56, 189, 248));
+            using var widePen = new Pen(CameraSky, 4.2f);
+            g.FillPath(wideFill, wide);
+            g.DrawPath(widePen, wide);
+
+            using var inner = RoundedRect(new RectangleF(24f, 32f, 28f, 24f), 3f);
+            using var whitePen = new Pen(Color.White, 3.8f);
+            g.DrawPath(whitePen, inner);
+
+            using var tickPen = new Pen(Color.White, 4f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            g.DrawLine(tickPen, 16f, 74f, 80f, 74f);
+            g.DrawLine(tickPen, 38f, 69f, 38f, 79f);
+            g.DrawLine(tickPen, 58f, 69f, 58f, 79f);
         }
 
         private static void DrawMediaParam(Graphics g)

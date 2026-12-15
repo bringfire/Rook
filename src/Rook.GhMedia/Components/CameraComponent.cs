@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
 using System.Linq;
+using System.Windows.Forms;
 using Grasshopper.Kernel;
 using Grasshopper.Kernel.Types;
 using Rhino;
@@ -43,6 +44,15 @@ namespace Rook.GhMedia.Components
             m_attributes = new RookNodeAttributes(this);
             OnAttributesChanged();
             OnPingDocument()?.DestroyAttributeCache();
+        }
+
+        protected override void AppendAdditionalComponentMenuItems(ToolStripDropDown menu)
+        {
+            base.AppendAdditionalComponentMenuItems(menu);
+            RookComponentPickerMenu.AppendSimpleStringChoiceMenus(
+                menu,
+                this,
+                (Params.Input[6], "Projection", new[] { "Perspective", "TwoPoint", "Parallel" }));
         }
 
         protected override void RegisterInputParams(GH_InputParamManager pManager)

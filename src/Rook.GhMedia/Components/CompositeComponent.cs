@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Windows.Forms;
 using Grasshopper.Kernel;
 using Grasshopper.Kernel.Types;
 using Rook.GhMedia.Client;
@@ -88,6 +89,16 @@ namespace Rook.GhMedia.Components
         }
 
         public override string UnmaterializedPlaceholderText => "Ready\nClick Run to composite";
+
+        protected override void AppendAdditionalComponentMenuItems(ToolStripDropDown menu)
+        {
+            base.AppendAdditionalComponentMenuItems(menu);
+            RookComponentPickerMenu.AppendSimpleStringChoiceMenus(
+                menu,
+                this,
+                (Params.Input[3], "BlendMode", new[] { "Normal", "Multiply", "Screen", "Overlay", "SplitAB" }),
+                (Params.Input[5], "FitMode", new[] { "Cover", "Stretch", "Contain" }));
+        }
 
         protected override void RegisterInputParams(GH_InputParamManager pManager)
         {

@@ -176,4 +176,44 @@ namespace Rook.GhMedia.Client
             ErrorCode = errorCode;
         }
     }
+
+    public enum ModelAvailabilityState
+    {
+        Ready = 0,
+        MissingCredentials = 1,
+        CredentialStoreError = 2,
+        EndpointUnavailable = 3,
+        Unknown = 4,
+    }
+
+    public sealed record ImageModelInfoDto(
+        string ModelId,
+        string ProviderName,
+        string? ModelAlias,
+        string? DisplayName,
+        ModelAvailabilityState Availability,
+        string? AvailabilityDetail,
+        IReadOnlyList<string> Resolutions,
+        IReadOnlyList<string> AspectRatios,
+        IReadOnlyList<string> SupportedOptions,
+        int MaxReferenceImages,
+        bool IsPreferredAlias = false);
+
+    public sealed record VideoModelInfoDto(
+        string ModelId,
+        string ProviderName,
+        string? ModelAlias,
+        string? DisplayName,
+        string? PricingKind,
+        ModelAvailabilityState Availability,
+        string? AvailabilityDetail,
+        IReadOnlyList<string> Resolutions,
+        IReadOnlyList<int> Durations,
+        IReadOnlyList<string> AspectRatios,
+        IReadOnlyList<string> Modes,
+        IReadOnlyList<string> SourceVideoModes,
+        IReadOnlyList<string> Must8sWith,
+        bool SupportsReferenceImages,
+        int MaxReferenceImages,
+        bool IsPreferredAlias = false);
 }

@@ -28,6 +28,10 @@ namespace Rook.GhMedia.UI
         internal static readonly Guid FrameExtractGuid = new("3E7C8F92-45C4-4A84-9F1A-200000000019");
         internal static readonly Guid CompositeGuid = new("3E7C8F92-45C4-4A84-9F1A-200000000016");
         internal static readonly Guid ContactSheetGuid = new("3E7C8F92-45C4-4A84-9F1A-200000000017");
+        internal static readonly Guid ImageModelPickerGuid = new("3E7C8F92-45C4-4A84-9F1A-200000000020");
+        internal static readonly Guid VideoModelPickerGuid = new("3E7C8F92-45C4-4A84-9F1A-200000000021");
+        internal static readonly Guid DisplayModePickerGuid = new("3E7C8F92-45C4-4A84-9F1A-200000000022");
+        internal static readonly Guid FormatPickerGuid = new("3E7C8F92-45C4-4A84-9F1A-200000000023");
 
         internal static readonly Color ImageViolet = Color.FromArgb(167, 139, 250);
         internal static readonly Color VideoCoral = Color.FromArgb(251, 113, 133);

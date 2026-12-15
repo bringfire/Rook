@@ -5,6 +5,7 @@ using System.Drawing;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Windows.Forms;
 using Grasshopper.Kernel;
 using Grasshopper.Kernel.Types;
 using Rhino;
@@ -37,7 +38,20 @@ namespace Rook.GhMedia.Components
         private readonly List<MediaToken> _solvedTokens = new();
         private readonly List<MediaToken?> _positionalTokens = new();
         private readonly ConcurrentDictionary<string, decimal?> _estimateCache = new(StringComparer.Ordinal);
+        private readonly HashSet<ImageSolveContext> _solvedContexts = new();
         private int _frozenReplayIndex;
+
+        internal RookPickerCatalogService? TestPickerCatalogServiceOverride { get; set; }
+
+        internal static string ResolveEffectiveModel(string? rawModel, bool hasReference)
+        {
+            var normalized = string.IsNullOrWhiteSpace(rawModel) ? "auto" : rawModel!.Trim();
+            return string.Equals(normalized, "auto", StringComparison.OrdinalIgnoreCase)
+                ? (hasReference ? "fal-ai/nano-banana-2" : "fal-ai/flux-2")
+                : normalized;
+        }
+
+        internal IReadOnlyList<ImageSolveContext> GetSolvedContextsForMenu() => _solvedContexts.ToList();
 
         public ImageGenerateComponent()
             : base(
@@ -121,11 +135,18 @@ namespace Rook.GhMedia.Components
             _pendingSpecs.Clear();
             _solvedTokens.Clear();
             _positionalTokens.Clear();
+            _solvedContexts.Clear();
             _frozenReplayIndex = 0;
             HasValidationError = false;
             HasStaleOrUncachedWork = false;
             PendingUncachedItemCount = 0;
             ResetRunPinCollection();
+        }
+
+        protected override void AppendAdditionalComponentMenuItems(ToolStripDropDown menu)
+        {
+            base.AppendAdditionalComponentMenuItems(menu);
+            RookComponentPickerMenu.AppendImageMenus(menu, this, _solvedContexts.ToList(), TestPickerCatalogServiceOverride);
         }
 
         protected override void SolveInstance(IGH_DataAccess DA)
@@ -216,9 +237,13 @@ namespace Rook.GhMedia.Components
             }
 
             var rawModel = string.IsNullOrWhiteSpace(model) ? "auto" : model.Trim();
-            string resolvedModel = string.Equals(rawModel, "auto", StringComparison.OrdinalIgnoreCase)
-                ? (refs.Count == 0 ? "fal-ai/flux-2" : "fal-ai/nano-banana-2")
-                : rawModel;
+            string resolvedModel = ResolveEffectiveModel(model, refs.Count > 0);
+            _solvedContexts.Add(new ImageSolveContext(
+                resolvedModel,
+                refs.Count > 0,
+                rawModel,
+                string.IsNullOrWhiteSpace(aspectRatio) ? null : aspectRatio!.Trim(),
+                string.IsNullOrWhiteSpace(resolution) ? null : resolution!.Trim()));
             bool isPromptless = RookMediaHttpClient.IsPromptlessImageModel(resolvedModel);
             bool isLayers = RookMediaHttpClient.IsLayerDecomposition(resolvedModel);
             string? optionError = transparent && !RookMediaHttpClient.IsNanoBanana3(resolvedModel)

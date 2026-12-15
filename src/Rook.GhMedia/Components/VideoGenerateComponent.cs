@@ -5,6 +5,7 @@ using System.Drawing;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Windows.Forms;
 using Grasshopper.Kernel;
 using Grasshopper.Kernel.Types;
 using Rook.GhMedia.Client;
@@ -37,8 +38,13 @@ namespace Rook.GhMedia.Components
         private readonly List<MediaToken> _solvedTokens = new();
         private readonly List<MediaToken?> _positionalTokens = new();
         private readonly ConcurrentDictionary<string, MediaEstimateDto?> _estimateCache = new(StringComparer.Ordinal);
+        private readonly HashSet<VideoSolveContext> _solvedContexts = new();
         private int _frozenReplayIndex;
         private volatile string? _vertexJobKey;
+
+        internal RookPickerCatalogService? TestPickerCatalogServiceOverride { get; set; }
+
+        internal IReadOnlyList<VideoSolveContext> GetSolvedContextsForMenu() => _solvedContexts.ToList();
 
         protected override string CancellationStatus => _vertexJobKey == null
             ? base.CancellationStatus : "Stopped locally · Vertex may still bill";
@@ -125,11 +131,18 @@ namespace Rook.GhMedia.Components
             _pendingSpecs.Clear();
             _solvedTokens.Clear();
             _positionalTokens.Clear();
+            _solvedContexts.Clear();
             _frozenReplayIndex = 0;
             HasValidationError = false;
             HasStaleOrUncachedWork = false;
             PendingUncachedItemCount = 0;
             ResetRunPinCollection();
+        }
+
+        protected override void AppendAdditionalComponentMenuItems(ToolStripDropDown menu)
+        {
+            base.AppendAdditionalComponentMenuItems(menu);
+            RookComponentPickerMenu.AppendVideoMenus(menu, this, _solvedContexts.ToList(), TestPickerCatalogServiceOverride);
         }
 
         protected override void SolveInstance(IGH_DataAccess DA)
@@ -238,6 +251,21 @@ namespace Rook.GhMedia.Components
             mode = string.IsNullOrWhiteSpace(mode) ? "auto" : mode.Trim().ToLowerInvariant();
             if (mode == "auto") mode = frameMode;
             bool usesVideo = mode is "edit" or "extend";
+            bool hasSourceVideoInput = sourceVideo != null || Params.Input[11].SourceCount > 0;
+
+            // Record resolved input context before mode/capability validation so wired pickers
+            // (e.g. RookVideoModel -> omni with SourceVideo & Mode=auto) still inform right-click menus
+            // even when SolveInstance returns a validation error on the current branch.
+            _solvedContexts.Add(new VideoSolveContext(
+                model,
+                frameMode,
+                hasSourceVideoInput,
+                refs.Count,
+                mode,
+                (usesVideo && mode == "edit") ? 15 : duration,
+                resolution,
+                usesVideo ? "16:9" : aspectRatio));
+
             if (usesVideo
                 ? sourceVideo?.Value is not { Kind: MediaKind.Video, Role: "video" } || startTok != null || refs.Count > 0
                 : mode != frameMode || sourceVideo != null || Params.Input[11].SourceCount > 0)

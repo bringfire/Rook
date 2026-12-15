@@ -45,6 +45,7 @@ namespace Rook.GhMedia.Components
         private Guid? _activeJobId;
         private bool _previousRunInput;
         private bool _runPinHighThisSolve;
+        private bool _sawSolveIterationThisPass;
         private bool _hasCompletedInitialSolve;
         private volatile bool _disposed;
         private volatile bool _isLocked;
@@ -73,6 +74,7 @@ namespace Rook.GhMedia.Components
         internal Action<MediaToken?, bool>? TestOnThumbnailLoadFinished { get; set; }
         internal RecipeCacheStore? TestCacheStoreOverride { get; set; }
         internal IRookMediaClient? TestMediaClientOverride { get; set; }
+        internal Task? TestLastExecutionTask { get; private set; }
         protected virtual IRookMediaClient MediaClient => TestMediaClientOverride ?? SharedMediaServices.Client;
         protected virtual RecipeCacheStore CacheStore => TestCacheStoreOverride ?? RecipeCacheStore.Shared;
         protected Action<Action> UiDispatcher => TestUiDispatcherOverride ?? DispatchOnUiThreadOrInline;
@@ -374,10 +376,12 @@ namespace Rook.GhMedia.Components
         protected void ResetRunPinCollection()
         {
             _runPinHighThisSolve = false;
+            _sawSolveIterationThisPass = false;
         }
 
         protected void RecordRunPinInSolve(bool runInput)
         {
+            _sawSolveIterationThisPass = true;
             _runPinHighThisSolve |= runInput;
         }
 
@@ -385,6 +389,12 @@ namespace Rook.GhMedia.Components
         {
             _isLocked = base.Locked;
             NotifyStatusStripStateChanged();
+            if (!_sawSolveIterationThisPass)
+            {
+                _runPinHighThisSolve = false;
+                return;
+            }
+
             bool risingEdge = _hasCompletedInitialSolve && _runPinHighThisSolve && !_previousRunInput;
             _previousRunInput = _runPinHighThisSolve;
             _runPinHighThisSolve = false;
@@ -704,7 +714,7 @@ namespace Rook.GhMedia.Components
             NotifyStatusStripStateChanged();
 
             // Schedule with CancellationToken.None so immediate cancellation before start still runs finally cleanup.
-            _ = Task.Run(async () =>
+            TestLastExecutionTask = Task.Run(async () =>
             {
                 try
                 {

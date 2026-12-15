@@ -6,6 +6,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Windows.Forms;
 using GH_IO.Serialization;
 using Grasshopper.Kernel;
 using Grasshopper.Kernel.Data;
@@ -999,6 +1000,14 @@ namespace Rook.GhMedia.Components
             if (viewRuntimeSerialNumber > 0)
                 return viewRuntimeSerialNumber.ToString(CultureInfo.InvariantCulture);
             return null;
+        }
+
+        internal RookPickerCatalogService? TestPickerCatalogServiceOverride { get; set; }
+
+        protected override void AppendAdditionalComponentMenuItems(ToolStripDropDown menu)
+        {
+            base.AppendAdditionalComponentMenuItems(menu);
+            RookComponentPickerMenu.AppendViewportMenus(menu, this, TestPickerCatalogServiceOverride);
         }
 
         private (string DocKey, uint? DocSerial, string? ViewId, string? HostDisplayMode) GetActiveDocAndViewSnapshot()

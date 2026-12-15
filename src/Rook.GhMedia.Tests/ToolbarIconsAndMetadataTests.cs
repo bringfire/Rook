@@ -6,6 +6,8 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using Grasshopper.Kernel;
+using Grasshopper.Kernel.Parameters;
+using Rook.GhMedia.Components;
 using Rook.GhMedia.UI;
 using Xunit;
 
@@ -103,10 +105,62 @@ namespace Rook.GhMedia.Tests
                 }
             }
 
-            Assert.Equal(12, visibleCount);
+            Assert.Equal(16, visibleCount);
             Assert.Equal(
-                new HashSet<string>(StringComparer.Ordinal) { "Camera", "Capture", "Generate", "Edit", "Compose" },
+                new HashSet<string>(StringComparer.Ordinal) { "Camera", "Capture", "Generate", "Edit", "Compose", "Presets" },
                 visibleSubCategories);
+        }
+
+        [Fact]
+        public void PresetPickerComponents_HaveZeroInputs_AndExactOutputContracts()
+        {
+            var expected = new (GH_Component Comp, (string Name, string NickName, Type ParamType, GH_ParamAccess Access)[] Outputs)[]
+            {
+                (
+                    new ImageModelPickerComponent(),
+                    new[] { ("Model", "Model", typeof(Param_String), GH_ParamAccess.item) }
+                ),
+                (
+                    new VideoModelPickerComponent(),
+                    new[] { ("Model", "Model", typeof(Param_String), GH_ParamAccess.item) }
+                ),
+                (
+                    new DisplayModePickerComponent(),
+                    new[] { ("Modes", "Modes", typeof(Param_String), GH_ParamAccess.list) }
+                ),
+                (
+                    new FormatPickerComponent(),
+                    new[]
+                    {
+                        ("AspectRatio", "Aspect", typeof(Param_String), GH_ParamAccess.item),
+                        ("ImageRes", "ImgRes", typeof(Param_String), GH_ParamAccess.item),
+                        ("VideoRes", "VidRes", typeof(Param_String), GH_ParamAccess.item),
+                        ("Width", "Width", typeof(Param_Integer), GH_ParamAccess.item),
+                        ("Height", "Height", typeof(Param_Integer), GH_ParamAccess.item),
+                    }
+                ),
+            };
+
+            int totalOutputs = 0;
+            foreach (var (comp, outputs) in expected)
+            {
+                Assert.Empty(comp.Params.Input);
+                Assert.Equal("Rook", comp.Category);
+                Assert.Equal("Presets", comp.SubCategory);
+                Assert.Equal(outputs.Length, comp.Params.Output.Count);
+
+                for (int i = 0; i < outputs.Length; i++)
+                {
+                    var p = comp.Params.Output[i];
+                    Assert.Equal(outputs[i].Name, p.Name);
+                    Assert.Equal(outputs[i].NickName, p.NickName);
+                    Assert.IsType(outputs[i].ParamType, p);
+                    Assert.Equal(outputs[i].Access, p.Access);
+                    totalOutputs++;
+                }
+            }
+
+            Assert.Equal(8, totalOutputs);
         }
 
         [Fact]

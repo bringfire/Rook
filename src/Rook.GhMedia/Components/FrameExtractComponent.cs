@@ -9,6 +9,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Windows.Forms;
 using GH_IO.Serialization;
 using Grasshopper.Kernel;
 using Grasshopper.Kernel.Undo;
@@ -112,6 +113,15 @@ namespace Rook.GhMedia.Components
         protected override (int MaxBytes, int MaxEdge)? StrictPreviewHeaderLimits => (FfmpegVideoService.MaxPreviewPngBytes, FfmpegVideoService.MaxPreviewEdgePx);
 
         public override string UnmaterializedPlaceholderText => "Ready\nClick Run to extract";
+
+        protected override void AppendAdditionalComponentMenuItems(ToolStripDropDown menu)
+        {
+            base.AppendAdditionalComponentMenuItems(menu);
+            RookComponentPickerMenu.AppendSimpleStringChoiceMenus(
+                menu,
+                this,
+                (Params.Input[2], "Mode", new[] { "Normalized", "Seconds", "Frame" }));
+        }
 
         public override void CreateAttributes()
         {
