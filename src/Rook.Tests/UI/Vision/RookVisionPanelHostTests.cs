@@ -18,6 +18,15 @@ namespace Rook.Tests.UI.Vision
         }
 
         [Fact]
+        public void ProbeFirstActivation_IsLimitedToDedicatedRhino9VisionPanel()
+        {
+            var panel = ReadSourceFile("src", "Rook", "UI", "Vision", "RookVisionPanel.cs");
+            var tab = ReadSourceFile("src", "Rook", "UI", "Vision", "VisionTab.cs");
+            Assert.Contains("ProbeBeforeActivationRepair = Rhino.RhinoApp.ExeVersion == 9", panel);
+            Assert.DoesNotContain("ProbeBeforeActivationRepair", tab);
+        }
+
+        [Fact]
         public void ShowRookVisionCommand_TargetsDedicatedVisionPanel()
         {
             Assert.Equal(RookVisionPanel.PanelId, ShowRookVisionCommand.TargetPanelId);

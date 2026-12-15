@@ -272,14 +272,30 @@ def test_allows_known_command_with_mode_safe_metadata():
     assert result is None
 
 
-def test_shipped_command_knowledge_allows_grasshopper_startup_command():
+def shipped_command_store():
     repo_root = Path(__file__).resolve().parents[2]
-    store = CommandKnowledgeStore(
+    return CommandKnowledgeStore(
         path=repo_root / "knowledge" / "commands" / "command_knowledge.json",
         structure_path=repo_root / "knowledge" / "commands" / "command_structure.json",
         condensed_path=repo_root / "knowledge" / "commands" / "condensed_command_knowledge.json",
     )
 
-    result = preflight_rhino_command("_Grasshopper", store)
 
-    assert result is None
+def test_shipped_command_knowledge_allows_grasshopper_startup_command():
+    assert preflight_rhino_command("_Grasshopper", shipped_command_store()) is None
+
+
+def test_shipped_rook_panel_commands_require_exact_standalone_syntax():
+    store = shipped_command_store()
+    for command in ("_ShowRookChat", "_ShowRookVision"):
+        assert preflight_rhino_command(command, store) is None
+        assert preflight_rhino_command(command, None) is not None
+        for invalid in (
+            "_" + command,
+            "_-" + command[1:],
+            command + " extra",
+            command + " _SelNone",
+            command + "\n_SelNone",
+            command + "Other",
+        ):
+            assert preflight_rhino_command(invalid, store) is not None, invalid

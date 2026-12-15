@@ -201,7 +201,7 @@ function New-PreflightMessage([int]$ServerCount, [object[]]$Owners) {
         return 'Rook Setup found no running Rook agent server(s).'
     }
 
-    $reconnectText = 'Setup will close them now so Rook can be updated. Your AI tools will reconnect automatically or on your next request.'
+    $reconnectText = 'Setup will close these servers to update Rook. After setup, fully quit and restart your AI apps to reconnect to Rook.'
     $resolvedOwners = @($Owners | Where-Object {
         $owner = [string]$_
         (-not [string]::IsNullOrWhiteSpace($owner)) -and ($owner -ne 'Unknown')

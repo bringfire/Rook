@@ -1815,7 +1815,8 @@ begin
   end;
 
   if not TryGetPreflightSummaryValue(Lines, 'message', MessageText) then
-    MessageText := 'Rook Setup found running Rook agent server(s).' + #13#10 + #13#10 + 'Setup will close them now so Rook can be updated.';
+    MessageText := 'Rook Setup found running Rook agent server(s).' + #13#10 + #13#10 +
+      'Setup will close these servers to update Rook. After setup, fully quit and restart your AI apps to reconnect to Rook.';
   StringChangeEx(MessageText, '\r\n', #13#10, True);
 
   if not WizardSilent then

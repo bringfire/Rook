@@ -238,12 +238,11 @@ def _validate_mcp_entry(
     *,
     expected_extra_env: dict[str, str] | None = None,
     require_type: bool = True,
+    require_cwd: bool = True,
 ) -> tuple[bool, str | None]:
     if not isinstance(actual, dict):
         return False, "missing rook entry"
-    if require_type and actual.get("type") != "stdio":
-        return False, "entry type is not stdio"
-    if not require_type and "type" in actual and actual.get("type") != "stdio":
+    if (require_type or "type" in actual) and actual.get("type") != "stdio":
         return False, "entry type is not stdio"
     command = actual.get("command", "")
     if not isinstance(command, str) or not command:
@@ -255,7 +254,7 @@ def _validate_mcp_entry(
     if actual.get("args") != ["-m", "rook"]:
         return False, "entry args do not match ['-m', 'rook']"
     expected_cwd = _normalize_path_string(runtime_paths.mcp_server_dir)
-    if _normalize_path_string(actual.get("cwd", "")) != expected_cwd:
+    if (require_cwd or "cwd" in actual) and _normalize_path_string(actual.get("cwd", "")) != expected_cwd:
         return False, f"entry cwd does not match {expected_cwd}"
 
     actual_env = actual.get("env", {})
@@ -378,6 +377,19 @@ def _validate_codex_config(
     return True, None
 
 
+def _desktop_comparison_entry(entry: dict[str, Any]) -> dict[str, Any]:
+    """Compare Desktop paths without rewriting the user's Windows separators."""
+    normalized = {**entry, "env": dict(entry.get("env", {}))}
+    for fields, keys in (
+        (normalized, ("command", "cwd")),
+        (normalized["env"], PATH_LIKE_ENV_KEYS | {"DSPY_CACHEDIR"}),
+    ):
+        for key in keys:
+            if isinstance(fields.get(key), str):
+                fields[key] = _normalize_path_string(fields[key])
+    return normalized
+
+
 def _write_claude_config(
     key: str,
     runtime_paths: RuntimePaths,
@@ -385,7 +397,7 @@ def _write_claude_config(
     chirp_home: str | None,
     *,
     extra_env: dict[str, str] | None = None,
-) -> Path:
+) -> Path | None:
     target = _config_targets()[key]
     existing = _read_json_for_update(target)
     servers = existing.setdefault("mcpServers", {})
@@ -395,13 +407,22 @@ def _write_claude_config(
         chirp_home=chirp_home,
         extra_env=extra_env,
     )
-    servers["rook"] = client_config.merge_registration(servers.get("rook"), generated, key)
+    previous = servers.get("rook")
+    updated = client_config.merge_registration(previous, generated, key)
+    if key == "claude_desktop" and previous is not None:
+        # Desktop can drop these fields when saving its own settings.
+        for field in ("type", "cwd"):
+            if field not in previous:
+                updated.pop(field)
+        if _desktop_comparison_entry(updated) == _desktop_comparison_entry(previous):
+            return None
+    servers["rook"] = updated
     data_dir = runtime_paths.data_root if runtime_paths.mode == "release" else None
     client_config.write_config(target, json.dumps(existing, indent=2), data_dir=data_dir, client=key)
     return target
 
 
-def _write_claude_user_config(runtime_paths: RuntimePaths, python_path: str, chirp_home: str | None = None) -> Path:
+def _write_claude_user_config(runtime_paths: RuntimePaths, python_path: str, chirp_home: str | None = None) -> Path | None:
     return _write_claude_config("claude_user", runtime_paths, python_path, chirp_home)
 
 
@@ -1230,8 +1251,9 @@ def run_doctor(
         if check_claude:
             try:
                 fixed_path = _write_claude_user_config(runtime_paths, python_path, chirp_home=chirp_home)
-                result.fixes_applied.append(f"updated {fixed_path}")
-                _record_doctor_ownership(runtime_paths.data_root, claude_code_registered=True)
+                if fixed_path is not None:
+                    result.fixes_applied.append(f"updated {fixed_path}")
+                    _record_doctor_ownership(runtime_paths.data_root, claude_code_registered=True)
             except _UnreadableConfigError as exc:
                 skipped_unreadable.add("claude_user")
                 result.checks.append(
@@ -1397,12 +1419,19 @@ def run_doctor(
                 )
                 continue
             entry = (data or {}).get("mcpServers", {}).get("rook")
+            if key == "claude_desktop" and entry is not None:
+                entry = _desktop_comparison_entry(entry)
             if key == "claude_user" or entry is not None or path.exists() or path.parent.exists():
                 ok, detail = _validate_mcp_entry(
                     entry,
                     runtime_paths,
-                    expected_python_path=expected_python_path,
+                    expected_python_path=(
+                        python_path if key == "claude_desktop" and runtime_paths.mode == "release"
+                        else expected_python_path
+                    ),
                     expected_extra_env=extra_env,
+                    require_type=key != "claude_desktop",
+                    require_cwd=key != "claude_desktop",
                 )
                 result.checks.append(DoctorCheck(name=name, ok=ok, detail=detail, value=str(path)))
 

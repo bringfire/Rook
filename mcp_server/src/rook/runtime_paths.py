@@ -117,7 +117,11 @@ def _installed_runtime_from_package_root(
 
     runtime_root = Path(local_appdata).expanduser().resolve() / "Rook"
     install_root = runtime_root / "app"
-    if not _same_path(repo_root, install_root):
+    # The installed wheel lives in the venv beside the app payload.
+    if _same_path(Path(__file__).parent, runtime_root / "venv" / "Lib" / "site-packages" / "rook"):
+        repo_root = install_root
+        mcp_server_dir = install_root / "mcp_server"
+    elif not _same_path(repo_root, install_root):
         return None
 
     return RuntimePaths(

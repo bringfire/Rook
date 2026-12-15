@@ -36,6 +36,7 @@ static std::atomic<bool> s_testHookPromptUnknown{false};
 static std::atomic<bool> s_testHookCommandTimeout{false};
 static std::atomic<bool> s_testHookCancelPromptActive{false};
 static std::atomic<bool> s_testHookPromptPollDelay{false};
+static std::atomic<bool> s_testHookPanelCheckFailure{false};
 static const bool s_runScriptSafetyTestHooksEnabled = []() {
     const char* env = std::getenv("ROOK_ENABLE_RUNSCRIPT_SAFETY_TEST_HOOKS");
     return env != nullptr && std::string(env) == "1";
@@ -236,6 +237,8 @@ namespace
             return &s_testHookCancelPromptActive;
         if (hookName == "prompt_poll_delay")
             return &s_testHookPromptPollDelay;
+        if (hookName == "panel_check_failure")
+            return &s_testHookPanelCheckFailure;
         return nullptr;
     }
 
@@ -340,6 +343,70 @@ namespace
     bool IsKnownSafeBareNoEffectCommand(const std::string& token)
     {
         return token == "selnone";
+    }
+
+    enum class RookPanel { None, Chat, Vision };
+
+    RookPanel PanelForCommand(const std::string& command)
+    {
+        // Match the whole command. Never exempt macros or other bare commands.
+        const auto trimmed = TrimAscii(command);
+        if (_stricmp(trimmed.c_str(), "_ShowRookChat") == 0)
+            return RookPanel::Chat;
+        if (_stricmp(trimmed.c_str(), "_ShowRookVision") == 0)
+            return RookPanel::Vision;
+        return RookPanel::None;
+    }
+
+    // UI thread only. Match the managed panel GUIDs and ShowRookChat's open-tab
+    // check: a closed panel can still have a live managed instance.
+    bool IsRookPanelOpen(const CRhinoDoc& doc, RookPanel panel)
+    {
+        const auto id = ON_UuidFromString(panel == RookPanel::Chat
+            ? "A1B2C3D4-E5F6-7890-ABCD-EF1234567890"
+            : "C3D4E5F6-A7B8-9012-CDEF-123456789012");
+        ON_SimpleArray<ON_UUID> openTabs;
+        CRhinoTabbedDockBarDialog::GetOpenTabIds(openTabs);
+        for (int i = 0; i < openTabs.Count(); ++i)
+            if (openTabs[i] == id)
+                return true;
+        return CRhinoTabbedDockBarDialog::IsTabVisible(doc, id, false);
+    }
+
+    struct CommandResult : WriteResult
+    {
+        unsigned int docSerial = 0;
+        bool panelWasOpen = false;
+    };
+
+    bool VerifyPanelCommand(RookPanel panel, CommandResult& result)
+    {
+        // RunScript may return before the tab changes. Observe again after
+        // prompt polling, on the original document, without replaying a toggle.
+        const bool expectedOpen = panel == RookPanel::Vision || !result.panelWasOpen;
+        try
+        {
+            auto check = CMainThreadDispatcher::Instance().Dispatch(
+                [panel, expectedOpen, serial = result.docSerial]() {
+                    if (ConsumeRunScriptSafetyTestHook("panel_check_failure"))
+                        throw std::runtime_error("Simulated panel verification failure");
+                    const auto* doc = CRhinoDoc::FromRuntimeSerialNumber(serial);
+                    return doc && IsRookPanelOpen(*doc, panel) == expectedOpen;
+                });
+            if (check.wait_for(kCommandPromptDispatchTimeout) != std::future_status::ready || !check.get())
+                return false;
+        }
+        catch (...)
+        {
+            // RunScript already ran. A cancelled dispatch leaves the toggle uncertain.
+            return false;
+        }
+
+        result.data["panelOpen"] = expectedOpen;
+        result.data["panelAction"] = !expectedOpen ? "closed" :
+            (result.panelWasOpen ? "already_open" : "opened");
+        result.data["verified"] = true;
+        return true;
     }
 
     bool IsUnsafeBareNoEffectCommand(const std::string& command, int objectsCreated)
@@ -489,6 +556,7 @@ void HandleRunScriptSafetyTestHook(const httplib::Request& req, httplib::Respons
         s_testHookCommandTimeout.store(false, std::memory_order_release);
         s_testHookCancelPromptActive.store(false, std::memory_order_release);
         s_testHookPromptPollDelay.store(false, std::memory_order_release);
+        s_testHookPanelCheckFailure.store(false, std::memory_order_release);
 
         nlohmann::json data;
         data["reset"] = true;
@@ -525,7 +593,6 @@ void HandleCommand(const httplib::Request& req, httplib::Response& res)
 {
     // Parse body on worker thread
     nlohmann::json body;
-    unsigned int docSn = 0;
 
     if (!req.body.empty())
     {
@@ -557,8 +624,12 @@ void HandleCommand(const httplib::Request& req, httplib::Response& res)
     }
 
     bool echo = body.value("echo", false);
-    if (body.contains("documentSerialNumber"))
-        docSn = body.value("documentSerialNumber", 0u);
+    const auto panel = PanelForCommand(command);
+    StrictDocRequest target;
+    if (panel != RookPanel::None)
+        target = ParseStrictDocRequest(req, &body);
+    else
+        target.docSn = body.value("documentSerialNumber", 0u);
 
     // Serialize /command lifecycles through the delayed prompt-verification
     // window. Without this, request A could read request B's prompt
@@ -576,10 +647,17 @@ void HandleCommand(const httplib::Request& req, httplib::Response& res)
     // Wrapping in another UndoScope would create unnecessary double-nesting,
     // unlike /execute which runs a script via a command wrapper.
     auto future = CMainThreadDispatcher::Instance().Dispatch(
-        [docSn, command, echo]() -> WriteResult
+        [target, command, echo, panel]() -> CommandResult
     {
-        CRhinoDoc* pDoc = ResolveDoc(docSn);
+        // Never redirect a panel toggle to another document if its target closed.
+        CRhinoDoc* pDoc = panel == RookPanel::None
+            ? ResolveDoc(target.docSn)
+            : ResolveDocStrict(target, CRookServer::Instance().HostGenerationId(), true);
         unsigned int docRuntimeSn = pDoc->RuntimeSerialNumber();
+        CommandResult wr;
+        wr.docSerial = docRuntimeSn;
+        if (panel != RookPanel::None)
+            wr.panelWasOpen = IsRookPanelOpen(*pDoc, panel);
 
         ON_wString wCommand = Utf8ToWide(command);
 
@@ -595,7 +673,6 @@ void HandleCommand(const httplib::Request& req, httplib::Response& res)
             static_cast<const wchar_t*>(wCommand),
             echo ? 1 : 0);
 
-        WriteResult wr;
         auto newObjects = tracker.GetNewObjects();
 
         nlohmann::json objectIds = nlohmann::json::array();
@@ -647,7 +724,10 @@ void HandleCommand(const httplib::Request& req, httplib::Response& res)
             objectsCreated = result.data["objectsCreated"].get<int>();
         }
 
-        if (result.success && IsUnsafeBareNoEffectCommand(command, objectsCreated))
+        // An object diff cannot establish whether a panel opened or closed.
+        if (result.success && (panel != RookPanel::None
+            ? !VerifyPanelCommand(panel, result)
+            : IsUnsafeBareNoEffectCommand(command, objectsCreated)))
         {
             s_commandStateUncertain.store(true, std::memory_order_release);
             CRookServer::SendErrorData(res, BuildCommandBareNoEffectUnverifiedError(command));
@@ -658,6 +738,13 @@ void HandleCommand(const httplib::Request& req, httplib::Response& res)
             CRookServer::SendSuccess(res, result.data);
         else
             CRookServer::SendErrorData(res, result.data);
+    }
+    catch (const StrictDocError& ex)
+    {
+        CRookServer::SendErrorData(res, {
+            {"errorCode", ex.code}, {"error", ex.what()}, {"command", command},
+            {"executed", false}, {"execution_may_have_occurred", false}, {"state_uncertain", false},
+        });
     }
     catch (const std::exception& ex)
     {

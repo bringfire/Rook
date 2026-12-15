@@ -1,5 +1,6 @@
 import os
 import sys
+from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -728,6 +729,38 @@ async def test_set_active_instance_works_when_multiple_instances_exist(monkeypat
     assert '"port": 9951' in payload
     assert targeting.get_active_target() == targeting.InstanceRef(9951, 7102)
     targeting.clear_active_target()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("selector", "cause"), [
+    ({"port": 9951}, "requested_port_not_discovered"),
+    ({"process_id": 7102}, "rhino_target_unavailable"),
+    ({"match": "B.3dm"}, "rhino_target_not_found"),
+])
+async def test_set_active_instance_reports_repair_only_with_empty_discovery(monkeypatch, selector, cause):
+    installed = datetime(2026, 12, 10)
+    monkeypatch.setattr(targeting, "_rook_install_time", lambda: installed)
+    targeting.initialize_from_environment({})
+    from rook import server
+
+    monkeypatch.setattr(targeting, "discover_instances", lambda: [])
+
+    async def bind():
+        result = await server._mcp_call_tool("rhino_set_active_instance", selector)
+        assert result.isError
+        assert targeting.get_active_target() is None
+        return result.structuredContent["data"]
+
+    assert (await bind())["error"] == cause
+    installed += timedelta(days=1)
+    stale = await bind()
+    assert stale["error"] == "mcp_session_stale_after_install"
+    assert stale["cause"] == cause
+    assert "restart" in stale["message"].lower()
+
+    monkeypatch.setattr(targeting, "discover_instances", lambda: [_inst(9950, 7101, "A.3dm")])
+    monkeypatch.setattr(targeting, "fetch_document_metadata", AsyncMock(return_value={}))
+    assert (await bind())["error"] == cause
 
 
 @pytest.mark.asyncio

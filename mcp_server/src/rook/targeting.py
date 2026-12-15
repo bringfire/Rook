@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import copy
+import json
 import os
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Literal
 
 from .bridge import (
@@ -16,6 +18,7 @@ from .bridge import (
     session_id_for_instance,
     _process_id_from_session_id,
 )
+from .runtime_paths import resolve_runtime_paths
 
 
 @dataclass(frozen=True)
@@ -102,10 +105,28 @@ _TARGET_MODE: Literal["default", "panel_locked", "shared_client"] = "default"
 _PANEL_TARGET_LOCK: PanelTargetLock | None = None
 _PANEL_TARGET_CONFIG_ERROR: dict[str, Any] | None = None
 _ENV_INITIALIZED = False
+_ROOK_INSTALL_AT_START: datetime | None = None
+
+
+def _rook_install_time() -> datetime | None:
+    """Only Rook's own entry identifies a reinstall. Chirp shares this file."""
+    paths = resolve_runtime_paths()
+    if paths.mode != "release":
+        return None
+    try:
+        state = json.loads((paths.data_root / "install-state.json").read_text(encoding="utf-8"))
+        stamp = state["rook"]["installed_utc"]
+        if isinstance(stamp, str):
+            return datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    except (OSError, ValueError, KeyError, TypeError):
+        pass  # Missing or partially written state is not evidence of a repair.
+    return None
 
 
 def reset_targeting_state_for_tests() -> None:
     global _ACTIVE_TARGET, _TARGET_MODE, _PANEL_TARGET_LOCK, _PANEL_TARGET_CONFIG_ERROR, _ENV_INITIALIZED
+    global _ROOK_INSTALL_AT_START
+    _ROOK_INSTALL_AT_START = None
     _ACTIVE_TARGET = None
     _TARGET_MODE = "default"
     _PANEL_TARGET_LOCK = None
@@ -219,8 +240,10 @@ def _set_panel_config_error(message: str, *, mode: str | None = None) -> None:
 
 def initialize_from_environment(env: dict[str, str] | None = None) -> None:
     global _ENV_INITIALIZED, _TARGET_MODE, _PANEL_TARGET_LOCK, _PANEL_TARGET_CONFIG_ERROR
+    global _ROOK_INSTALL_AT_START
     if _ENV_INITIALIZED:
         return
+    _ROOK_INSTALL_AT_START = _rook_install_time()
     _ENV_INITIALIZED = True
     source = env if env is not None else os.environ
     mode = (source.get("ROOK_MCP_TARGET_MODE") or "").strip()
@@ -1595,7 +1618,7 @@ async def bind_active_instance(
 
     if port is not None:
         matched = [instance for instance in instances if instance.get("port") == port]
-        error = "rhino_target_unavailable"
+        error = "requested_port_not_discovered"
     elif process_id is not None:
         matched = [instance for instance in instances if instance.get("processId") == process_id]
         error = "rhino_target_unavailable"
@@ -1607,16 +1630,9 @@ async def bind_active_instance(
         return _error_result("rhino_target_required", instances=instances)
 
     if not matched:
-        if port is not None:
-            return route_error_result(
-                ToolRoute(
-                    success=False,
-                    error="requested_port_not_discovered",
-                    requested_port=port,
-                    instances=instances,
-                )
-            )
-        return _error_result(error, instances=instances)
+        return route_error_result(
+            ToolRoute(success=False, error=error, requested_port=port, instances=instances)
+        )
 
     if lock is not None:
         locked_matches = [
@@ -1821,6 +1837,26 @@ def attach_route_metadata(result: dict[str, Any], route: ToolRoute) -> dict[str,
 
 
 def route_error_result(route: ToolRoute) -> dict[str, Any]:
+    if (
+        _ROOK_INSTALL_AT_START is not None
+        and not route.instances
+        and route.error in {
+            "no_rhino_instance", "requested_port_not_discovered",
+            "rhino_session_not_found", "active_rhino_instance_unavailable",
+            "rhino_target_unavailable", "rhino_target_not_found",
+        }
+    ):
+        current = _rook_install_time()
+        if current is not None and current != _ROOK_INSTALL_AT_START:
+            return _error_result(
+                "mcp_session_stale_after_install",
+                message=(
+                    "Rook was updated or repaired after this MCP server started. "
+                    "Fully quit and restart your AI client, then call rhino_sessions to select a live host."
+                ),
+                cause=route.error,
+                instances=[],
+            )
     if route.error == "panel_target_config_error":
         return {"success": False, "data": get_panel_target_config_error()}
     if route.error == "target_unavailable":

@@ -9,7 +9,9 @@ namespace Rook.Tests.UI.Web
     {
         private sealed class FakeHost : IPresentationHost
         {
+            public bool ProbeBeforeActivationRepair { get; set; }
             public Queue<PresentationProbeReport> ProbeAnswers { get; } = new();
+            public TaskCompletionSource<PresentationProbeReport>? DeferredProbe;
             public List<string> Actions { get; } = new();
             public WebViewPresentationReconciler? Reconciler; // for mid-gap mutation
             public System.Action? OnDelay;
@@ -17,6 +19,8 @@ namespace Rook.Tests.UI.Web
             public Task<PresentationProbeReport> ProbeAsync()
             {
                 Actions.Add("probe");
+                if (ProbeAnswers.Count == 0 && DeferredProbe != null)
+                    return DeferredProbe.Task;
                 var answer = ProbeAnswers.Count > 0
                     ? ProbeAnswers.Dequeue()
                     : new PresentationProbeReport(ProbeOutcome.Healthy, "{}");
@@ -266,10 +270,58 @@ namespace Rook.Tests.UI.Web
         }
 
         [Fact]
+        public async Task ProbeFirstActivation_HealthySkipsToggle_HiddenStillRepairs()
+        {
+            var (r, h) = Make();
+            h.ProbeBeforeActivationRepair = true;
+            r.OnAppDeactivated();
+            await r.SetAppActiveAsync(false);
+            await r.SetAppActiveAsync(true);
+            Assert.Equal(ReconcileDisposition.NoOpHealthy, await r.RunActivationIdleConfirmAsync());
+            Assert.Equal(new[] { "probe" }, h.Actions);
+            Assert.Contains("activation-policy;probe-first", h.Records);
+
+            h.Actions.Clear();
+            r.OnAppDeactivated();
+            await r.SetAppActiveAsync(false);
+            await r.SetAppActiveAsync(true);
+            h.ProbeAnswers.Enqueue(Hidden());
+            Assert.Equal(ReconcileDisposition.Repaired, await r.RunActivationIdleConfirmAsync());
+            Assert.Equal(new[] { "probe", "visible=False", "delay=200", "visible=True",
+                "bounds", "notify", "delay=500", "probe" }, h.Actions);
+        }
+
+        [Theory]
+        [InlineData(false, false)]
+        [InlineData(false, true)]
+        [InlineData(true, false)]
+        [InlineData(true, true)]
+        public async Task ProbeFirstActivation_FocusLostDuringProbe_DiscardsLateResult(
+            bool duringConfirmation, bool timeout)
+        {
+            var (r, h) = Make();
+            h.ProbeBeforeActivationRepair = true;
+            h.DeferredProbe = new TaskCompletionSource<PresentationProbeReport>();
+            if (duringConfirmation)
+                h.ProbeAnswers.Enqueue(Hidden());
+
+            var work = r.RunActivationIdleConfirmAsync();
+            Assert.False(work.IsCompleted);
+            Assert.Equal("probe", h.Actions[h.Actions.Count - 1]);
+            var actionsBeforeDeactivation = h.Actions.ToArray();
+            r.OnAppDeactivated();
+            Assert.False(r.AppActive); // The queued Eto update hasn't run yet.
+            h.DeferredProbe.SetResult(timeout ? Unresponsive() : Hidden());
+
+            Assert.Equal(ReconcileDisposition.AbortedStale, await work);
+            Assert.Equal(actionsBeforeDeactivation, h.Actions);
+        }
+
+        [Fact]
         public async Task SuspectCycle_ActivationIdle_RunsForcedToggleOnceDespiteHealthyProbe()
         {
             var (r, h) = Make();
-            r.MarkSuspect("AppDeactivated");
+            r.OnAppDeactivated();
             h.ProbeAnswers.Enqueue(Healthy()); // forced confirm probe
             var d = await r.RunActivationIdleConfirmAsync();
             Assert.Equal(ReconcileDisposition.Repaired, d);

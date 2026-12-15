@@ -46,7 +46,13 @@ namespace Rook.UI.Vision
         public RookVisionPanel(uint documentSerialNumber)
         {
             _documentSerialNumber = documentSerialNumber;
-            _surface = new VisionWebSurface();
+            _surface = new VisionWebSurface
+            {
+                RetainPresentationHistory = true,
+                // Rhino 9 can restore visibility during Rook's forced toggle.
+                // Limit the probe-first experiment to this panel on that host.
+                ProbeBeforeActivationRepair = Rhino.RhinoApp.ExeVersion == 9
+            };
             _surfaceId = documentSerialNumber.ToString() +
                 ":vision-panel:" +
                 Interlocked.Increment(ref s_nextPanelInstanceId).ToString();
@@ -128,6 +134,7 @@ namespace Rook.UI.Vision
         {
             _documentSerialNumber = documentSerialNumber;
             _lifecycle.PanelShown(documentSerialNumber, reason);
+            _surface.RecordPresentationAnnotation("panel-shown", reason.ToString());
             if (PanelDesiredVisibilityPolicy.OnPanelShown(reason) ==
                 DesiredVisibilityChange.Visible)
             {
@@ -141,6 +148,7 @@ namespace Rook.UI.Vision
         {
             _documentSerialNumber = documentSerialNumber;
             _lifecycle.PanelHidden(documentSerialNumber, reason);
+            _surface.RecordPresentationAnnotation("panel-hidden", reason.ToString());
 
             // Probe failure degrades to NoChange inside the policy —
             // a registry read that throws must never durably hide.
@@ -164,6 +172,7 @@ namespace Rook.UI.Vision
         {
             _documentSerialNumber = documentSerialNumber;
             _lifecycle.PanelClosing(documentSerialNumber, onCloseDocument);
+            _surface.RecordPresentationAnnotation("panel-closing", onCloseDocument.ToString());
             _surface.SetPresentationDesiredVisible(false, "PanelClosing");
             ReconcileSurface("PanelClosing");
         }

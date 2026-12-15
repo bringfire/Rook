@@ -356,6 +356,59 @@ def test_native_command_allows_harmless_complete_command() -> None:
     assert data.get("command") == "_SelNone"
 
 
+def test_rook_panel_commands_verify_ui_state_without_quarantining_next_command() -> None:
+    def run_panel(command: str) -> dict[str, Any]:
+        response = _native_post("/command", {"command": command, "echo": True})
+        assert response.get("success") is True, response
+        data = response["data"]
+        assert data["executed"] is True and data["verified"] is True
+        assert data["objectsCreated"] == 0
+        return data
+
+    # Chat toggles. Two calls restore its starting state, even on a saved layout.
+    first = run_panel("_ShowRookChat")
+    second = run_panel("_ShowRookChat")
+    assert {first["panelAction"], second["panelAction"]} == {"opened", "closed"}
+    assert first["panelOpen"] is not second["panelOpen"]
+
+    # Vision opens or focuses. Repeating the command must keep it open.
+    assert run_panel("_ShowRookVision")["panelOpen"] is True
+    assert run_panel("_ShowRookVision")["panelAction"] == "already_open"
+    assert _native_post("/command", {"command": "_SelNone"}).get("success") is True
+
+
+@pytest.mark.parametrize("command", ["_ShowRookChat", "_ShowRookVision"])
+def test_panel_command_rejects_closed_document_before_execution(command: str) -> None:
+    active = _native_get("/document")["data"]["documentSerialNumber"]
+    stale = 2147483647
+    assert active != stale
+    response = _native_post("/command", {"command": command, "documentSerialNumber": stale})
+    assert response.get("success") is False, response
+    data = response["data"]
+    assert data["errorCode"] == "stale_document_serial"
+    assert data["executed"] is False
+    assert data["execution_may_have_occurred"] is False
+    assert data["state_uncertain"] is False
+    assert _native_post("/command", {"command": "_SelNone"}).get("success") is True
+
+
+@pytest.mark.runscript_safety_hooks
+def test_interrupted_panel_verification_quarantines_until_cancel() -> None:
+    active = _native_get("/document")["data"]["documentSerialNumber"]
+    assert _set_hook("panel_check_failure").get("success") is True
+    response = _native_post("/command", {
+        "command": "_ShowRookVision", "documentSerialNumber": active,
+    })
+    _assert_command_uncertain_failure(response)
+    assert response["data"]["execution_may_have_occurred"] is True
+
+    blocked = _native_post("/command", {"command": "_SelNone"})
+    assert blocked.get("success") is False
+    assert blocked["data"]["code"] == "native_command_state_uncertain"
+    assert _is_verified_cancel_response(_native_post("/command/cancel"))
+    assert _native_post("/command", {"command": "_SelNone"}).get("success") is True
+
+
 def test_active_prompt_quarantines_command_until_cancel(prompt_recovery_guard: None) -> None:
     first = _native_post("/command", {"command": "_-Line", "echo": False})
     _assert_command_uncertain_failure(first)

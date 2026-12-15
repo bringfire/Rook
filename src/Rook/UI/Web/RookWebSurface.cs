@@ -74,8 +74,14 @@ namespace Rook.UI.Web
         private bool _activationIdleConfirmPending;
         private const int MaxHostPresentationDiagnosticEntries = 64;
         private readonly Queue<WebViewHostPresentationDiagnosticEntry> _hostPresentationDiagnostics = new();
+        private Queue<WebViewHostPresentationDiagnosticEntry>? _presentationTransitions;
         private int _hostPresentationDiagnosticSequence;
 #endif
+
+        // Opted into by the dedicated Vision panel only, not embedded tabs.
+        internal bool RetainPresentationHistory { get; init; }
+        internal bool ProbeBeforeActivationRepair { get; init; }
+        private string? _rhinoVersion;
 
         // ─── Presentation reconciler (spec 2026-06-10) ────────────────
         private static int s_surfaceIdCounter;
@@ -277,6 +283,23 @@ namespace Rook.UI.Web
 #endif
         }
 
+        // Copy data only. A disposed panel's dump must never root the WebView or the panel.
+        internal object SnapshotPresentationDiagnostics()
+        {
+            var entries = GetHostPresentationDiagnosticEntries();
+#if ROOK_WEBVIEW2
+            if (RetainPresentationHistory)
+                return new
+                {
+                    surfaceId = SurfaceId, disposed = IsDisposed, entries,
+                    rhinoVersion = _rhinoVersion,
+                    transitions = _presentationTransitions?.ToArray()
+                        ?? Array.Empty<WebViewHostPresentationDiagnosticEntry>()
+                };
+#endif
+            return new { surfaceId = SurfaceId, disposed = IsDisposed, entries };
+        }
+
         /// <summary>
         /// Operator-forced repair: accepted-and-scheduled. Returns
         /// immediately; the async gapped toggle runs fire-and-forget on
@@ -372,17 +395,27 @@ namespace Rook.UI.Web
         private void RecordReconcilerDiagnostic(string evt, string detail)
         {
 #if ROOK_WEBVIEW2
-            _hostPresentationDiagnostics.Enqueue(new WebViewHostPresentationDiagnosticEntry
+            var entry = new WebViewHostPresentationDiagnosticEntry
             {
                 Sequence = ++_hostPresentationDiagnosticSequence,
                 TimestampUtc = DateTimeOffset.UtcNow,
                 Surface = ResourceRoot,
                 Reason = evt,
                 ActionResult = detail
-            });
+            };
 
+            _hostPresentationDiagnostics.Enqueue(entry);
             while (_hostPresentationDiagnostics.Count > MaxHostPresentationDiagnosticEntries)
                 _hostPresentationDiagnostics.Dequeue();
+
+            // Reuse sequence numbers so this history can be correlated with the probe ring.
+            if (RetainPresentationHistory && evt is not ("probe" or "skip-inactive" or "durable-hide"))
+            {
+                _presentationTransitions ??= new();
+                _presentationTransitions.Enqueue(entry);
+                while (_presentationTransitions.Count > MaxHostPresentationDiagnosticEntries)
+                    _presentationTransitions.Dequeue();
+            }
 #else
             _ = evt;
             _ = detail;
@@ -417,6 +450,8 @@ namespace Rook.UI.Web
             {
                 _surface = surface;
             }
+
+            public bool ProbeBeforeActivationRepair => _surface.ProbeBeforeActivationRepair;
 
             public Task<PresentationProbeReport> ProbeAsync()
             {
@@ -457,10 +492,15 @@ namespace Rook.UI.Web
             {
 #if ROOK_WEBVIEW2
                 var controller = _surface.TryGetCoreWebView2Controller();
-                if (controller == null)
-                    return false;
-                return _surface.SetControllerVisible(
+                // DesiredVisible remains true across both writes of a repair.
+                var observe = _surface.RetainPresentationHistory && _surface._reconciler.DesiredVisible;
+                if (observe)
+                    _surface.RecordControllerState(controller, "before", visible);
+                var written = controller != null && _surface.SetControllerVisible(
                     controller, visible, "presentation-reconciler");
+                if (observe)
+                    _surface.RecordControllerState(controller, written ? "after" : "write-failed", visible);
+                return written;
 #else
                 _ = visible;
                 return false;
@@ -538,6 +578,11 @@ namespace Rook.UI.Web
             try
             {
                 _webView = new WebView();
+                if (RetainPresentationHistory)
+                {
+                    try { _rhinoVersion = RhinoApp.Version.ToString(); }
+                    catch { /* Version unavailable outside a live host. */ }
+                }
                 _webView.DocumentLoaded += OnDocumentLoaded;
                 _disposeWebView = DisposeWebView;
                 WebSurfacePresentationRegistry.Register(this);
@@ -587,7 +632,9 @@ namespace Rook.UI.Web
 
             try
             {
-                visible = prop.GetValue(controller) is bool b && b;
+                if (prop.GetValue(controller) is not bool b)
+                    return false;
+                visible = b;
                 return true;
             }
             catch
@@ -693,6 +740,44 @@ namespace Rook.UI.Web
 
         [DllImport("user32.dll")]
         private static extern IntPtr GetParent(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetAncestor(IntPtr hWnd, uint flags);
+
+        // Window ancestry is a hint during reparenting, never a visibility decision.
+        internal static string DescribeControllerState(object? controller)
+        {
+            const uint GA_ROOT = 2, GA_ROOTOWNER = 3;
+            var placement = "unknown";
+            bool? controllerVisible = null, parentVisible = null;
+            try
+            {
+                if (controller != null && TryGetControllerVisible(controller, out var visible))
+                    controllerVisible = visible;
+                if (controller != null && TryGetControllerParentWindow(controller, out var parent)
+                    && parent != IntPtr.Zero)
+                {
+                    var root = GetAncestor(parent, GA_ROOT);
+                    var main = RhinoApp.MainWindowHandle();
+                    if (root != IntPtr.Zero)
+                    {
+                        parentVisible = IsWindowVisible(parent);
+                        if (root == main) placement = "docked";
+                        else if (main != IntPtr.Zero && GetAncestor(parent, GA_ROOTOWNER) == main)
+                            placement = "floating";
+                    }
+                }
+            }
+            catch { /* A detaching host may no longer answer. Leave missing facts unknown. */ }
+
+            return $"visible={controllerVisible?.ToString() ?? "unknown"};" +
+                $"parentVisible={parentVisible?.ToString() ?? "unknown"};placementHint={placement}";
+        }
+
+        private void RecordControllerState(object? controller, string phase, bool target)
+            => RecordReconcilerDiagnostic("controller-" + phase,
+                $"target={target};{DescribeControllerState(controller)};" +
+                $"active={_reconciler.AppActive};generation={_reconciler.Generation}");
 
         [DllImport("user32.dll")]
         private static extern bool IsWindowVisible(IntPtr hWnd);
@@ -884,16 +969,22 @@ namespace Rook.UI.Web
         private void OnApplicationIsActiveChanged(object? sender, EventArgs e)
         {
             var active = Application.Instance.IsActive;
+            if (RetainPresentationHistory)
+            {
+                object? controller = null;
+                try
+                {
+                    if (_webView?.ControlObject is { } native)
+                        controller = ReadControllerForDiagnostics(GetWebView2NativeControl(native));
+                }
+                catch { /* A reparenting WebView may be temporarily unavailable. */ }
+                RecordReconcilerDiagnostic("app-active", $"{active};{DescribeControllerState(controller)}");
+            }
             TraceWebViewFocus("app-active-changed", active ? "active" : "inactive");
 
-            // Suspect-cycle mark (spec addendum 2026-06-10 evening): a
-            // repair run during activation churn can renderer-succeed and
-            // compositor-fail, so deactivation marks the surface suspect;
-            // the activation idle confirm runs one forced gapped toggle.
-            // No WebView mutation here (no-present-side-effects-while-
-            // inactive invariant) — just the flag + ring entry.
+            // Choose the activation policy without touching the inactive WebView.
             if (!active)
-                _reconciler.MarkSuspect("AppDeactivated");
+                _reconciler.OnAppDeactivated();
 
             try
             {
@@ -953,7 +1044,7 @@ namespace Rook.UI.Web
                 {
                     try
                     {
-                        await _reconciler.RunActivationIdleConfirmAsync();
+                        await RunActivationIdleConfirmAsync();
                     }
                     catch (Exception ex)
                     {
@@ -967,6 +1058,15 @@ namespace Rook.UI.Web
                 Log($"Rook: activation idle confirm scheduling failed for " +
                     $"surface '{SurfaceId}': {ex.Message}");
             }
+        }
+
+        internal Task<ReconcileDisposition> RunActivationIdleConfirmAsync()
+        {
+            // Record what the reconciler sees at idle, even if no repair follows.
+            if (RetainPresentationHistory)
+                RecordReconcilerDiagnostic("activation-idle",
+                    $"active={_reconciler.AppActive};desiredVisible={_reconciler.DesiredVisible};generation={_reconciler.Generation}");
+            return _reconciler.RunActivationIdleConfirmAsync();
         }
 
         private void ClearActivationIdleConfirm()
@@ -1049,6 +1149,10 @@ namespace Rook.UI.Web
             catch { /* best-effort — property may not exist on all platforms */ }
         }
 
+        private static object? ReadControllerForDiagnostics(object? control)
+            => control == null ? null :
+                GetInstanceProperty(control.GetType(), "CoreWebView2Controller")?.GetValue(control);
+
         private void TraceWebViewFocus(string evt, string? detail = null)
         {
             if (!IsWebViewFocusDiagnosticsEnabled())
@@ -1066,10 +1170,7 @@ namespace Rook.UI.Web
                 string controllerState = "controller=null";
                 if (webView2Control != null)
                 {
-                    var controller = GetInstanceProperty(
-                            webView2Control.GetType(),
-                            "CoreWebView2Controller")
-                        ?.GetValue(webView2Control);
+                    var controller = ReadControllerForDiagnostics(webView2Control);
                     if (controller != null)
                     {
                         var isVisible = GetInstanceProperty(controller.GetType(), "IsVisible")
@@ -2022,6 +2123,8 @@ namespace Rook.UI.Web
             if (_disposed) return;
             _disposed = true;
 
+            if (RetainPresentationHistory)
+                RecordReconcilerDiagnostic("disposed", disposing.ToString());
             WebSurfacePresentationRegistry.Deregister(this);
 
             if (!disposing) return;

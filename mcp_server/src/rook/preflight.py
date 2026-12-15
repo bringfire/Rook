@@ -184,6 +184,16 @@ def preflight_rhino_command(
             mode=mode,
         )
 
+    # The store normalizes both __Name and _-Name to -Name. Only the two
+    # standalone spellings below have a native panel-state verification path.
+    if cmd_name in {"-ShowRookChat", "-ShowRookVision"} and command.strip(" ") != "_" + cmd_name[1:]:
+        return _runscript_safety_refusal(
+            "unmatched_command_tokens",
+            command=cmd_name,
+            mode=mode,
+            expected_syntax="_" + cmd_name[1:],
+        )
+
     cmd_knowledge = knowledge_store.get_command(cmd_name)
     if cmd_knowledge is None:
         return _runscript_safety_refusal(
