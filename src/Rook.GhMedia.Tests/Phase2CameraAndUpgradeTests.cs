@@ -277,6 +277,8 @@ namespace Rook.GhMedia.Tests
             legacyWidth.DataMapping = GH_DataMapping.Flatten;
             legacyWidth.Reverse = true;
             legacyWidth.Simplify = true;
+            legacyWidth.WireDisplay = GH_ParamWireDisplay.faint;
+            legacyView.IsPreviewCollapsed = true;
             ((IGH_ExpressionParameter)legacyWidth).Expression = "x*2";
             legacyWidth.PersistentData.Clear();
             legacyWidth.PersistentData.EnsurePath(sparsePath);
@@ -308,6 +310,9 @@ namespace Rook.GhMedia.Tests
             Assert.Equal(GH_DataMapping.Flatten, v2Width.DataMapping);
             Assert.True(v2Width.Reverse);
             Assert.True(v2Width.Simplify);
+            Assert.Equal(GH_ParamWireDisplay.faint, v2Width.WireDisplay);
+            Assert.True(v2View.IsPreviewCollapsed);
+            Assert.Empty(v2View.Params.Output[4].Recipients);
             Assert.Contains(sourceHeight, v2View.Params.Input[3].Sources);
             Assert.Contains(v2View.Params.Output[0], recipientOut.Sources);
 
@@ -328,6 +333,7 @@ namespace Rook.GhMedia.Tests
             var reopenedWidth = Assert.IsType<Param_Integer>(reopenedView.Params.Input[2]);
             Assert.Equal("x*2", ((IGH_ExpressionParameter)reopenedWidth).Expression);
             Assert.Equal(2, reopenedView.PrincipalParameterIndex);
+            Assert.True(reopenedView.IsPreviewCollapsed);
             Assert.Single(reopenedWidth.PersistentData.Paths);
             Assert.Null(reopenedWidth.PersistentData.get_Branch(sparsePath)[1]);
 
@@ -336,6 +342,8 @@ namespace Rook.GhMedia.Tests
             legacyMask.CreateAttributes();
             legacyMask.PrincipalParameterIndex = 5; // Height
             var legacyMaskHeight = (Param_Integer)legacyMask.Params.Input[5];
+            legacyMaskHeight.WireDisplay = GH_ParamWireDisplay.hidden;
+            legacyMask.IsPreviewCollapsed = true;
             ((IGH_ExpressionParameter)legacyMaskHeight).Expression = "x+64";
             legacyMaskHeight.PersistentData.Clear();
             legacyMaskHeight.PersistentData.Append(new GH_Integer(512), sparsePath);
@@ -413,6 +421,8 @@ namespace Rook.GhMedia.Tests
             var reMask = new GeometricMaskComponentV2();
             reMask.CreateAttributes();
             Assert.True(reMask.Read(rRoot.FindChunk("UpgradedMask")));
+            Assert.Equal(GH_ParamWireDisplay.hidden, reMask.Params.Input[5].WireDisplay);
+            Assert.True(reMask.IsPreviewCollapsed);
 
             var rRecChunk = rRoot.FindChunk("RecipientOut");
             Assert.NotNull(rRecChunk);
@@ -1282,23 +1292,145 @@ namespace Rook.GhMedia.Tests
             }
         }
 
+        [Fact]
+        public void ViewportCaptureV2_ExtraModes_PassesTreePreservesBranchOrderAndFrozenNullHoles()
+        {
+            var tempCacheFile = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"rook-v2-passes-{Guid.NewGuid():N}.json");
+            try
+            {
+                var isolatedCache = new RecipeCacheStore(tempCacheFile);
+                var comp = new ViewportCaptureComponentV2
+                {
+                    TestCacheStoreOverride = isolatedCache,
+                    TestUiDispatcherOverride = a => a(),
+                    TestActiveDocAndViewSnapshotOverride = () => ("doc-1", 1U, "vp-1", "Shaded"),
+                    TestDisplayModeResolverOverride = name => name.ToLowerInvariant() switch
+                    {
+                        "shaded" => (true, "Shaded"),
+                        "rendered" => (true, "Rendered"),
+                        "arctic" => (true, "Arctic"),
+                        "pen" => (true, "Pen"),
+                        _ => (false, null),
+                    },
+                    TestAppliedCameraHashResolverOverride = (cam, w, h) => $"cam_{cam.Name}_{w}x{h}",
+                };
+                comp.CreateAttributes();
+
+                var camA = CameraMath.AuthorCamera(new Vec3(0, -10, 5), new Vec3(0, 0, 0), CameraProjection.Perspective, 35.0, name: "CamA");
+                var camB = CameraMath.AuthorCamera(new Vec3(10, -10, 5), new Vec3(0, 0, 0), CameraProjection.Perspective, 50.0, name: "CamB");
+                var path0 = new GH_Path(0);
+                var path1 = new GH_Path(1, 2);
+
+                string ScopeFor(CameraToken c) => ViewportCaptureComponentV2.BuildViewScopeKey(c, $"cam_{c.Name}_512x512", null, "vp-1");
+                string PutCached(string op, CameraToken c, string mode, out Guid id)
+                {
+                    id = Guid.NewGuid();
+                    var h = comp.ComputeCaptureRecipeHash(op, "doc-1", ScopeFor(c), mode, 512, 512, 1L);
+                    isolatedCache.Put(h, new MediaToken(MediaKind.Image, h, id, Role: "image"));
+                    return h;
+                }
+
+                // Cache slot 0 {0} cam0 (Shaded, Rendered, Arctic) and slot 2 {1;2} cam0, leaving slot 1 {0} validation hole uncached.
+                PutCached("capture_viewport", camA, "Shaded", out _);
+                PutCached("capture_viewport", camA, "Rendered", out var r0);
+                PutCached("capture_viewport", camA, "Arctic", out var a0);
+
+                PutCached("capture_viewport", camB, "Shaded", out _);
+                PutCached("capture_viewport", camB, "Rendered", out var r2);
+                PutCached("capture_viewport", camB, "Pen", out var p2);
+
+                var da0 = new FakeDataAccess(0, new Dictionary<int, object?>
+                {
+                    [1] = "Shaded",
+                    [2] = 512,
+                    [3] = 512,
+                    [4] = false,
+                    [5] = false,
+                    [6] = false,
+                    [7] = new CameraTokenGoo(camA),
+                    [8] = new[] { "Rendered", "Arctic" },
+                }, targetPath: path0);
+
+                var da1ValidationHole = new FakeDataAccess(1, new Dictionary<int, object?>
+                {
+                    [1] = "MissingMode",
+                    [2] = 512,
+                    [3] = 512,
+                    [4] = false,
+                    [5] = false,
+                    [6] = false,
+                    [7] = new CameraTokenGoo(camA),
+                    [8] = new[] { "Rendered" },
+                }, targetPath: path0);
+
+                var da2 = new FakeDataAccess(0, new Dictionary<int, object?>
+                {
+                    [1] = "Shaded",
+                    [2] = 512,
+                    [3] = 512,
+                    [4] = false,
+                    [5] = false,
+                    [6] = false,
+                    [7] = new CameraTokenGoo(camB),
+                    [8] = new[] { "Rendered", "Pen" },
+                }, targetPath: path1);
+
+                comp.RunTestSolvePass(new[] { da0, da1ValidationHole, da2 });
+
+                var passes0 = Assert.IsType<GH_Structure<ImageTokenGoo>>(da0.Outputs[4]);
+                var b0 = passes0.get_Branch(new GH_Path(0, 0));
+                Assert.NotNull(b0);
+                Assert.Equal(2, b0.Count);
+                Assert.Equal(r0, Assert.IsType<ImageTokenGoo>(b0[0]).Value!.ArtifactId);
+                Assert.Equal(a0, Assert.IsType<ImageTokenGoo>(b0[1]).Value!.ArtifactId);
+
+                var passes2 = Assert.IsType<GH_Structure<ImageTokenGoo>>(da2.Outputs[4]);
+                var b2 = passes2.get_Branch(new GH_Path(1, 2, 0));
+                Assert.NotNull(b2);
+                Assert.Equal(2, b2.Count);
+                Assert.Equal(r2, Assert.IsType<ImageTokenGoo>(b2[0]).Value!.ArtifactId);
+                Assert.Equal(p2, Assert.IsType<ImageTokenGoo>(b2[1]).Value!.ArtifactId);
+
+                // Replay frozen: slot 1 null hole does NOT shift slot 2 indices!
+                var daF0 = new FakeDataAccess(0, new Dictionary<int, object?> { [6] = true }, targetPath: path0);
+                var daF1 = new FakeDataAccess(1, new Dictionary<int, object?> { [6] = true }, targetPath: path0);
+                var daF2 = new FakeDataAccess(0, new Dictionary<int, object?> { [6] = true }, targetPath: path1);
+                comp.RunTestSolvePass(new[] { daF0, daF1, daF2 });
+
+                Assert.Null(daF1.Outputs[0]);
+                var frozenPasses1 = Assert.IsType<GH_Structure<ImageTokenGoo>>(daF1.Outputs[4]);
+                Assert.True(frozenPasses1.IsEmpty);
+                var frozenPasses2 = Assert.IsType<GH_Structure<ImageTokenGoo>>(daF2.Outputs[4]);
+                var fb2 = frozenPasses2.get_Branch(new GH_Path(1, 2, 0));
+                Assert.Equal(2, fb2.Count);
+                Assert.Equal(r2, Assert.IsType<ImageTokenGoo>(fb2[0]).Value!.ArtifactId);
+                Assert.Equal(p2, Assert.IsType<ImageTokenGoo>(fb2[1]).Value!.ArtifactId);
+            }
+            finally
+            {
+                try { if (System.IO.File.Exists(tempCacheFile)) System.IO.File.Delete(tempCacheFile); } catch { }
+            }
+        }
+
         private sealed class FakeDataAccess : IGH_DataAccess
         {
             private readonly Dictionary<int, object?> _inputs;
+            private readonly GH_Path _targetPath;
             public Dictionary<int, object?> Outputs { get; } = new();
             public int Iteration { get; }
 
-            public FakeDataAccess(int iteration, Dictionary<int, object?> inputs)
+            public FakeDataAccess(int iteration, Dictionary<int, object?> inputs, GH_Path? targetPath = null)
             {
                 Iteration = iteration;
                 _inputs = inputs;
+                _targetPath = targetPath ?? new GH_Path(0);
             }
 
             public void IncrementIteration() { }
             public void DisableGapLogic() { }
             public void DisableGapLogic(int paramIndex) { }
             public void AbortComponentSolution() { }
-            public GH_Path ParameterTargetPath(int paramIndex) => new(0);
+            public GH_Path ParameterTargetPath(int paramIndex) => _targetPath;
             public int ParameterTargetIndex(int paramIndex) => Iteration;
 
             public bool GetData<T>(int index, ref T destination)
@@ -1312,7 +1444,35 @@ namespace Rook.GhMedia.Tests
             }
 
             public bool GetData<T>(string name, ref T destination) => false;
-            public bool GetDataList<T>(int index, List<T> list) => false;
+
+            public bool GetDataList<T>(int index, List<T> list)
+            {
+                if (!_inputs.TryGetValue(index, out var val) || val == null)
+                    return false;
+
+                if (val is IEnumerable<T> typedSeq)
+                {
+                    list.AddRange(typedSeq);
+                    return list.Count > 0;
+                }
+
+                if (val is System.Collections.IEnumerable rawSeq)
+                {
+                    int added = 0;
+                    foreach (var item in rawSeq)
+                    {
+                        if (item is T tItem)
+                        {
+                            list.Add(tItem);
+                            added++;
+                        }
+                    }
+                    return added > 0;
+                }
+
+                return false;
+            }
+
             public bool GetDataList<T>(string name, List<T> list) => false;
 
             public bool GetDataTree<T>(int index, out GH_Structure<T> tree) where T : IGH_Goo

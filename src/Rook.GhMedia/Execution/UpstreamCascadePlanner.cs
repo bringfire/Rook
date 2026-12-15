@@ -17,6 +17,7 @@ namespace Rook.GhMedia.Execution
         Guid NodeId { get; }
         string DisplayName { get; }
         bool IsFrozen { get; }
+        bool IsLocked => false;
         bool SupportsRunAndFreeze => true;
         bool IsDisposed => false;
         bool HasValidationError => false;
@@ -51,6 +52,8 @@ namespace Rook.GhMedia.Execution
             ct.ThrowIfCancellationRequested();
             if (IsDisposed)
                 throw new OperationCanceledException($"Node '{DisplayName}' was removed from the document.");
+            if (IsLocked)
+                throw new OperationCanceledException($"Node '{DisplayName}' is locked.");
 
             cascadeHandle?.SetActiveStep(this);
             try
@@ -93,11 +96,28 @@ namespace Rook.GhMedia.Execution
         private readonly object _lock = new();
         private readonly CancellationTokenSource _cts = new();
         private IRookExecutableNode? _currentStepNode;
+        private IRookExecutableNode? _targetNode;
         private Guid? _currentJobId;
         private bool _cancelled;
 
         public CancellationToken Token => _cts.Token;
         public bool IsCancellationRequested => _cts.IsCancellationRequested;
+
+        public void SetTargetNode(IRookExecutableNode? target)
+        {
+            lock (_lock)
+            {
+                _targetNode = target;
+            }
+        }
+
+        public bool IsTargetLockedOrDisposed()
+        {
+            lock (_lock)
+            {
+                return _targetNode is { IsDisposed: true } || _targetNode is { IsLocked: true };
+            }
+        }
 
         public void SetActiveStep(IRookExecutableNode? node)
         {
@@ -171,7 +191,8 @@ namespace Rook.GhMedia.Execution
         int TotalUncachedItems,
         decimal TotalEstimatedCostUsd,
         int TotalUnknownCostItems,
-        int TotalPaidUncachedItems = 0)
+        int TotalPaidUncachedItems = 0,
+        IRookExecutableNode? Target = null)
     {
         public bool RequiresBatchConfirmation(
             int threshold = UpstreamCascadePlanner.DefaultBatchGuardThreshold,
@@ -193,7 +214,7 @@ namespace Rook.GhMedia.Execution
         {
             if (target == null) throw new ArgumentNullException(nameof(target));
 
-            if (target.IsFrozen || target.HasValidationError || !target.HasStaleOrUncachedWork)
+            if (target.IsFrozen || target.IsLocked || target.HasValidationError || !target.HasStaleOrUncachedWork)
             {
                 return new CascadePlan(
                     Array.Empty<IRookExecutableNode>(),
@@ -322,6 +343,8 @@ namespace Rook.GhMedia.Execution
                 var scopedPlan = node.CaptureScopedExecutionPlan(requiredOutputs);
                 if (scopedPlan.UncachedItems <= 0)
                     continue;
+                if (node.IsLocked)
+                    throw new InvalidOperationException($"Upstream node '{node.DisplayName}' is locked and has uncached work.");
 
                 ordered.Add(node);
                 steps.Add(new CascadeStep(
@@ -346,7 +369,7 @@ namespace Rook.GhMedia.Execution
                     totalPaidItems += step.UncachedItems;
             }
 
-            return new CascadePlan(ordered, steps, totalItems, totalCost, totalUnknown, totalPaidItems);
+            return new CascadePlan(ordered, steps, totalItems, totalCost, totalUnknown, totalPaidItems, target);
         }
 
         internal static IReadOnlyList<IRookExecutableNode> FilterDependenciesByConsumedHashes(
@@ -387,6 +410,9 @@ namespace Rook.GhMedia.Execution
             if (plan.Steps.Count == 0)
                 return;
 
+            if (plan.Target is { IsDisposed: true } || plan.Target is { IsLocked: true })
+                throw new OperationCanceledException($"Cascade target '{plan.Target.DisplayName}' is locked or removed.");
+
             if (plan.RequiresBatchConfirmation(batchGuardThreshold, localBatchGuardThreshold))
             {
                 var approved = confirmBatch?.Invoke(plan) ?? false;
@@ -397,37 +423,59 @@ namespace Rook.GhMedia.Execution
                 }
             }
 
-            // Attach upfront across all planned nodes so deleting or closing a queued node cancels before submission.
-            if (cascadeHandle != null)
+            if (plan.Target is { IsDisposed: true } || plan.Target is { IsLocked: true })
+                throw new OperationCanceledException($"Cascade target '{plan.Target.DisplayName}' is locked or removed.");
+
+            CascadeCancellationHandle? ownedHandle = null;
+            var activeHandle = cascadeHandle;
+            if (activeHandle == null && plan.Target != null)
+            {
+                ownedHandle = new CascadeCancellationHandle();
+                activeHandle = ownedHandle;
+            }
+            activeHandle?.SetTargetNode(plan.Target);
+
+            // Attach upfront across all planned nodes so deleting or locking a target/queued node cancels before submission.
+            if (activeHandle != null)
             {
                 foreach (var step in plan.Steps)
-                    step.Node.AttachCascadeHandle(cascadeHandle);
+                    step.Node.AttachCascadeHandle(activeHandle);
             }
 
+            using var linkedCts = activeHandle != null
+                ? CancellationTokenSource.CreateLinkedTokenSource(ct, activeHandle.Token)
+                : null;
+            var execCt = linkedCts?.Token ?? ct;
             using var aliasScope = RecipeCacheStore.BeginTransientAliasScope();
             try
             {
                 foreach (var step in plan.Steps)
                 {
-                    ct.ThrowIfCancellationRequested();
+                    execCt.ThrowIfCancellationRequested();
+                    if (plan.Target is { IsDisposed: true } || plan.Target is { IsLocked: true })
+                        throw new OperationCanceledException($"Cascade target '{plan.Target.DisplayName}' is locked or removed.");
                     if (step.Node.IsDisposed)
                         throw new OperationCanceledException($"Node '{step.Node.DisplayName}' was removed from the document.");
+                    if (step.Node.IsLocked)
+                        throw new OperationCanceledException($"Node '{step.Node.DisplayName}' is locked.");
 
                     await step.Node.ExecuteStepAsync(
-                        cascadeHandle,
+                        activeHandle,
                         step.ExecuteSnapshotAsync,
                         step.FailureSignature,
-                        ct).ConfigureAwait(false);
+                        execCt).ConfigureAwait(false);
                 }
             }
             finally
             {
-                if (cascadeHandle != null)
+                if (activeHandle != null)
                 {
                     foreach (var step in plan.Steps)
-                        step.Node.DetachCascadeHandle(cascadeHandle);
+                        step.Node.DetachCascadeHandle(activeHandle);
                 }
-                cascadeHandle?.SetActiveStep(null);
+                activeHandle?.SetTargetNode(null);
+                activeHandle?.SetActiveStep(null);
+                ownedHandle?.Dispose();
             }
         }
     }

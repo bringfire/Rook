@@ -98,23 +98,25 @@ namespace Rook.GhMedia.Components
             }
         }
 
+        public override string UnmaterializedPlaceholderText => "Ready\nClick Run to load";
+
         protected override void RegisterInputParams(GH_InputParamManager pManager)
         {
             pManager.AddTextParameter(
                 "Source",
-                "Src",
+                "Source",
                 "Local drive image path (.png, .jpg, .jpeg, .webp; .gif excluded) or Vision Gallery GUID. Falls back to menu-browsed path when omitted.",
                 GH_ParamAccess.item);
             pManager[0].Optional = true;
-            pManager.AddBooleanParameter("Run", "R", "Rising-edge trigger to import image into Rook ArtifactStore.", GH_ParamAccess.item, false);
-            pManager.AddBooleanParameter("Freeze", "F", "Lock cached artifact and replay even if source disappears.", GH_ParamAccess.item, false);
+            pManager.AddBooleanParameter("Run", "Run", "Rising-edge trigger to import image into Rook ArtifactStore.", GH_ParamAccess.item, false);
+            pManager.AddBooleanParameter("Freeze", "Freeze", "Lock cached artifact and replay even if source disappears.", GH_ParamAccess.item, false);
         }
 
         protected override void RegisterOutputParams(GH_OutputParamManager pManager)
         {
             pManager.AddParameter(new ImageTokenParam(), "Image", "Img", "Loaded or imported Rook ImageToken.", GH_ParamAccess.item);
             pManager.AddTextParameter("ArtifactId", "Id", "Rook ArtifactStore GUID once imported.", GH_ParamAccess.item);
-            pManager.AddTextParameter("Status", "S", "Load / import status.", GH_ParamAccess.item);
+            pManager.AddTextParameter("Status", "Status", "Load / import status.", GH_ParamAccess.item);
         }
 
         protected override void BeforeSolveInstance()
@@ -345,8 +347,7 @@ namespace Rook.GhMedia.Components
         {
             if (IsFrozen || specs.Count == 0) return;
 
-            RuntimeState.Phase = MediaNodePhase.Running;
-            RuntimeState.StatusText = "Importing...";
+            PublishRuntimeStatus(MediaNodePhase.Running, "Importing...");
 
             foreach (var spec in specs)
             {
@@ -419,8 +420,7 @@ namespace Rook.GhMedia.Components
                 }).ConfigureAwait(false);
             }
 
-            RuntimeState.Phase = MediaNodePhase.Cached;
-            RuntimeState.StatusText = "Ready";
+            PublishRuntimeStatus(MediaNodePhase.Cached, "Ready");
         }
     }
 }

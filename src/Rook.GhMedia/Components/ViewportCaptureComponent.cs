@@ -52,7 +52,7 @@ namespace Rook.GhMedia.Components
         public override GH_Exposure Exposure => GH_Exposure.hidden;
         protected override Bitmap Icon => RookMediaIcons.ViewportCapture();
 
-        internal (bool IsFrozenButton, long CaptureRevision, IReadOnlyList<(MediaToken? Image, MediaToken? Depth)?> FrozenPairs, float? CardW, float? CardH) GetUpgradeSnapshot()
+        internal (bool IsFrozenButton, long CaptureRevision, IReadOnlyList<(MediaToken? Image, MediaToken? Depth)?> FrozenPairs, float? CardW, float? CardH, bool IsPreviewCollapsed) GetUpgradeSnapshot()
         {
             var baseState = CaptureBaseUpgradeState();
             IReadOnlyList<(MediaToken? Image, MediaToken? Depth)?> pairs;
@@ -72,7 +72,7 @@ namespace Rook.GhMedia.Components
                         : (t, (MediaToken?)null))
                     .ToList();
             }
-            return (baseState.IsFrozenButton, _captureRevision, pairs, baseState.CardW, baseState.CardH);
+            return (baseState.IsFrozenButton, _captureRevision, pairs, baseState.CardW, baseState.CardH, baseState.IsPreviewCollapsed);
         }
 
         public override bool Write(GH_IWriter writer)
@@ -409,8 +409,7 @@ namespace Rook.GhMedia.Components
         {
             if (IsFrozen || specs.Count == 0) return;
 
-            RuntimeState.Phase = MediaNodePhase.Running;
-            RuntimeState.StatusText = "Capturing...";
+            PublishRuntimeStatus(MediaNodePhase.Running, "Capturing...");
 
             foreach (var spec in specs)
             {
@@ -487,8 +486,7 @@ namespace Rook.GhMedia.Components
                 }
             }
 
-            RuntimeState.Phase = MediaNodePhase.Cached;
-            RuntimeState.StatusText = "Captured";
+            PublishRuntimeStatus(MediaNodePhase.Cached, "Captured");
         }
 
         private static uint? GetActiveDocSerial()

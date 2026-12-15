@@ -137,6 +137,9 @@ namespace Rook.GhMedia.Components
         private int _frozenReplayIndex;
 
         internal Func<(string DocKey, uint? DocSerial, string? ViewId, string? HostDisplayMode)>? TestActiveDocAndViewSnapshotOverride { get; set; }
+        internal Func<string, (bool Found, string? EnglishName)>? TestDisplayModeResolverOverride { get; set; }
+        internal Func<CameraToken, int, int, string?>? TestAppliedCameraHashResolverOverride { get; set; }
+        public override string UnmaterializedPlaceholderText => "Ready\nClick Run to capture";
 
         internal void TriggerDirectRunRefreshForTest() => OnDirectRunRequested();
 
@@ -158,7 +161,8 @@ namespace Rook.GhMedia.Components
             bool isFrozenButton,
             IReadOnlyList<(MediaToken? Image, MediaToken? Depth)?> legacyFrozenPairs,
             float? cardW,
-            float? cardH)
+            float? cardH,
+            bool isPreviewCollapsed = false)
         {
             _captureRevision = Math.Max(1L, captureRevision);
             _frozenSlots.Clear();
@@ -186,7 +190,7 @@ namespace Rook.GhMedia.Components
                 }
             }
 
-            RestoreUpgradeBaseState(isFrozenButton, baseFrozenTokens, cardW, cardH);
+            RestoreUpgradeBaseState(isFrozenButton, baseFrozenTokens, cardW, cardH, isPreviewCollapsed);
         }
 
         public override bool Write(GH_IWriter writer)
@@ -239,27 +243,27 @@ namespace Rook.GhMedia.Components
 
         protected override void RegisterInputParams(GH_InputParamManager pManager)
         {
-            pManager.AddTextParameter("View", "V", "Optional Rhino view name (ignored when Camera override is connected).", GH_ParamAccess.item);
+            pManager.AddTextParameter("View", "View", "Optional Rhino view name (ignored when Camera override is connected).", GH_ParamAccess.item);
             pManager[0].Optional = true;
-            pManager.AddTextParameter("DisplayMode", "DM", "Optional primary display mode name (e.g. Shaded, Rendered, Arctic).", GH_ParamAccess.item);
+            pManager.AddTextParameter("DisplayMode", "Mode", "Optional primary display mode name (e.g. Shaded, Rendered, Arctic).", GH_ParamAccess.item);
             pManager[1].Optional = true;
-            pManager.AddIntegerParameter("Width", "W", "Capture width in pixels (100..4000).", GH_ParamAccess.item, 1024);
-            pManager.AddIntegerParameter("Height", "H", "Capture height in pixels (100..4000).", GH_ParamAccess.item, 1024);
-            pManager.AddBooleanParameter("IncludeDepth", "D", "Also capture a metric Z-buffer depth pass.", GH_ParamAccess.item, false);
-            pManager.AddBooleanParameter("Run", "R", "Rising-edge trigger to capture.", GH_ParamAccess.item, false);
-            pManager.AddBooleanParameter("Freeze", "F", "Lock cached capture and block re-capture.", GH_ParamAccess.item, false);
+            pManager.AddIntegerParameter("Width", "Width", "Capture width in pixels (100..4000).", GH_ParamAccess.item, 1024);
+            pManager.AddIntegerParameter("Height", "Height", "Capture height in pixels (100..4000).", GH_ParamAccess.item, 1024);
+            pManager.AddBooleanParameter("IncludeDepth", "Depth", "Also capture a metric Z-buffer depth pass.", GH_ParamAccess.item, false);
+            pManager.AddBooleanParameter("Run", "Run", "Rising-edge trigger to capture.", GH_ParamAccess.item, false);
+            pManager.AddBooleanParameter("Freeze", "Freeze", "Lock cached capture and block re-capture.", GH_ParamAccess.item, false);
             pManager.AddParameter(new CameraTokenParam(), "Camera", "Cam", "Optional Rook CameraToken overriding viewport optics deterministically.", GH_ParamAccess.item);
             pManager[7].Optional = true;
-            pManager.AddTextParameter("ExtraModes", "EM", "Optional additional display mode names captured with identical camera & clips into Passes.", GH_ParamAccess.list);
+            pManager.AddTextParameter("ExtraModes", "Extra", "Optional additional display mode names captured with identical camera & clips into Passes.", GH_ParamAccess.list);
             pManager[8].Optional = true;
         }
 
         protected override void RegisterOutputParams(GH_OutputParamManager pManager)
         {
             pManager.AddParameter(new ImageTokenParam(), "Image", "Img", "Primary captured viewport ImageToken.", GH_ParamAccess.item);
-            pManager.AddParameter(new ImageTokenParam(), "Depth", "D", "Optional depth map ImageToken.", GH_ParamAccess.item);
+            pManager.AddParameter(new ImageTokenParam(), "Depth", "Depth", "Optional depth map ImageToken.", GH_ParamAccess.item);
             pManager.AddTextParameter("ArtifactId", "Id", "Rook ArtifactStore GUID.", GH_ParamAccess.item);
-            pManager.AddTextParameter("Status", "S", "Capture status.", GH_ParamAccess.item);
+            pManager.AddTextParameter("Status", "Status", "Capture status.", GH_ParamAccess.item);
             pManager.AddParameter(new ImageTokenParam(), "Passes", "Pass", "Ordered ExtraModes pass ImageTokens branched at {sourcePath; cameraIndex}.", GH_ParamAccess.tree);
         }
 
@@ -409,19 +413,26 @@ namespace Rook.GhMedia.Components
             string? expectedAppliedCameraHash = null;
             if (camera != null)
             {
-                var doc = RhinoDoc.ActiveDoc;
-                if (doc == null)
+                if (TestAppliedCameraHashResolverOverride != null)
                 {
-                    HasValidationError = true;
-                    AddRuntimeMessage(GH_RuntimeMessageLevel.Error, "No active Rhino document for Camera override.");
-                    DA.SetData(0, null);
-                    DA.SetData(1, null);
-                    DA.SetData(2, string.Empty);
-                    DA.SetData(3, "No active doc");
-                    DA.SetDataTree(4, iterPasses);
-                    return;
+                    expectedAppliedCameraHash = TestAppliedCameraHashResolverOverride(camera, width, height);
                 }
-                expectedAppliedCameraHash = RhinoCameraProjector.ComputeExpectedAppliedCameraHash(doc, camera, width, height);
+                else
+                {
+                    var doc = RhinoDoc.ActiveDoc;
+                    if (doc == null)
+                    {
+                        HasValidationError = true;
+                        AddRuntimeMessage(GH_RuntimeMessageLevel.Error, "No active Rhino document for Camera override.");
+                        DA.SetData(0, null);
+                        DA.SetData(1, null);
+                        DA.SetData(2, string.Empty);
+                        DA.SetData(3, "No active doc");
+                        DA.SetDataTree(4, iterPasses);
+                        return;
+                    }
+                    expectedAppliedCameraHash = RhinoCameraProjector.ComputeExpectedAppliedCameraHash(doc, camera, width, height);
+                }
             }
 
             if (!TryResolveDisplayMode(displayMode, _capturedHostDisplayMode, out var resolvedPrimaryMode, out var modeErr))
@@ -740,8 +751,7 @@ namespace Rook.GhMedia.Components
         {
             if (IsFrozen || specs.Count == 0) return;
 
-            RuntimeState.Phase = MediaNodePhase.Running;
-            RuntimeState.StatusText = "Capturing...";
+            PublishRuntimeStatus(MediaNodePhase.Running, "Capturing...");
 
             using (CameraPreviewSuppressor.Enter())
             {
@@ -876,8 +886,7 @@ namespace Rook.GhMedia.Components
                 }
             }
 
-            RuntimeState.Phase = MediaNodePhase.Cached;
-            RuntimeState.StatusText = "Captured";
+            PublishRuntimeStatus(MediaNodePhase.Cached, "Captured");
         }
 
         internal string ComputeCaptureRecipeHash(
@@ -905,7 +914,7 @@ namespace Rook.GhMedia.Components
             return RecipeHasher.Compute(op, dict);
         }
 
-        private static bool TryResolveDisplayMode(
+        private bool TryResolveDisplayMode(
             string? modeName,
             string? fallbackHostMode,
             out string? resolvedEnglish,
@@ -930,6 +939,19 @@ namespace Rook.GhMedia.Components
             }
 
             var trimmed = modeName!.Trim();
+            if (TestDisplayModeResolverOverride != null)
+            {
+                var (found, englishName) = TestDisplayModeResolverOverride(trimmed);
+                if (!found || string.IsNullOrWhiteSpace(englishName))
+                {
+                    error = $"Unknown Rhino display mode '{trimmed}'.";
+                    return false;
+                }
+
+                resolvedEnglish = englishName;
+                return true;
+            }
+
             var mode = DisplayModeDescription.FindByName(trimmed);
             if (mode == null)
             {

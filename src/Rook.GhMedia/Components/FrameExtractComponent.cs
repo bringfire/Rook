@@ -111,9 +111,15 @@ namespace Rook.GhMedia.Components
         protected override Bitmap Icon => RookMediaIcons.FrameExtract();
         protected override (int MaxBytes, int MaxEdge)? StrictPreviewHeaderLimits => (FfmpegVideoService.MaxPreviewPngBytes, FfmpegVideoService.MaxPreviewEdgePx);
 
+        public override string UnmaterializedPlaceholderText => "Ready\nClick Run to extract";
+
         public override void CreateAttributes()
         {
+            if (m_attributes is MediaComponentAttributes prevMediaAttrs)
+                prevMediaAttrs.CancelActiveInteraction(null);
             m_attributes = new FrameExtractAttributes(this);
+            OnAttributesChanged();
+            OnPingDocument()?.DestroyAttributeCache();
         }
 
         public bool IsParametricControlled => Params.Input.Count > 1 && Params.Input[1].SourceCount > 0;
@@ -225,19 +231,19 @@ namespace Rook.GhMedia.Components
             pManager.AddParameter(new VideoTokenParam(), "Video", "Vid", "Input VideoToken from RookLoadVideo or RookVideo.", GH_ParamAccess.item);
             pManager.AddNumberParameter("Position", "Pos", "Optional parametric frame address. Overrides interactive canvas scrubber when wired.", GH_ParamAccess.item);
             pManager[1].Optional = true;
-            pManager.AddTextParameter("Mode", "M", "Addressing mode: Normalized [0..1], Seconds, or Frame.", GH_ParamAccess.item, "Normalized");
-            pManager.AddBooleanParameter("Run", "R", "Rising-edge trigger to import extracted PNG into ArtifactStore and run downstream.", GH_ParamAccess.item, false);
-            pManager.AddBooleanParameter("Freeze", "F", "Lock extracted ImageToken & scalar outputs cleanly across reloads.", GH_ParamAccess.item, false);
+            pManager.AddTextParameter("Mode", "Mode", "Addressing mode: Normalized [0..1], Seconds, or Frame.", GH_ParamAccess.item, "Normalized");
+            pManager.AddBooleanParameter("Run", "Run", "Rising-edge trigger to import extracted PNG into ArtifactStore and run downstream.", GH_ParamAccess.item, false);
+            pManager.AddBooleanParameter("Freeze", "Freeze", "Lock extracted ImageToken & scalar outputs cleanly across reloads.", GH_ParamAccess.item, false);
         }
 
         protected override void RegisterOutputParams(GH_OutputParamManager pManager)
         {
             pManager.AddParameter(new ImageTokenParam(), "Image", "Img", "Extracted full-resolution PNG ImageToken.", GH_ParamAccess.item);
-            pManager.AddNumberParameter("TimeSec", "T", "Exact extracted frame timestamp delta from clip start (seconds), or -1 before execution.", GH_ParamAccess.item);
-            pManager.AddIntegerParameter("FrameIndex", "Idx", "Exact frame index in Frame mode / frame 0, or -1 otherwise.", GH_ParamAccess.item);
+            pManager.AddNumberParameter("TimeSec", "Time", "Exact extracted frame timestamp delta from clip start (seconds), or -1 before execution.", GH_ParamAccess.item);
+            pManager.AddIntegerParameter("FrameIndex", "Frame", "Exact frame index in Frame mode / frame 0, or -1 otherwise.", GH_ParamAccess.item);
             pManager.AddNumberParameter("DurationSec", "Dur", "Source video duration in seconds (0 when pending upstream).", GH_ParamAccess.item);
             pManager.AddTextParameter("ArtifactId", "Id", "Rook ArtifactStore GUID once imported.", GH_ParamAccess.item);
-            pManager.AddTextParameter("Status", "S", "Extraction / scrubber status.", GH_ParamAccess.item);
+            pManager.AddTextParameter("Status", "Status", "Extraction / scrubber status.", GH_ParamAccess.item);
         }
 
         protected override void BeforeSolveInstance()
@@ -510,6 +516,29 @@ namespace Rook.GhMedia.Components
         public override void OnPageChanged(int clampedPage)
             => OnSelectedPageChanged(clampedPage);
 
+        protected override bool ShouldAutoFetchArtifactThumbnail(MediaToken selected)
+        {
+            var desc = GetSelectedSlotDescriptor();
+            if (IsFrozen || desc == null || desc.VideoToken.Kind != MediaKind.Video)
+                return true;
+
+            if (desc.IsWarmCacheHit)
+            {
+                // Let FrameExtractComponent exclusively own warm local fallback & full-res regeneration
+                // so MediaComponentBase.GetArtifactAsync never races behind it under the same selection generation.
+                var localFallback = TryFindLocalPreviewFramePath(desc.VideoToken, desc.Mode, desc.Position);
+                if (!string.IsNullOrWhiteSpace(localFallback))
+                    return false;
+                if (!string.IsNullOrWhiteSpace(selected.FilePath) && File.Exists(selected.FilePath))
+                    return false;
+                return true;
+            }
+
+            bool ownedByFilmstrip = (desc.VideoToken.ArtifactId is { } aid && aid != Guid.Empty)
+                || !string.IsNullOrWhiteSpace(desc.VideoToken.ContentSha256);
+            return !ownedByFilmstrip;
+        }
+
         private SlotDescriptor? GetSelectedSlotDescriptor()
         {
             if (_displayedPageToSlotIndex.Count == 0 || _slotDescriptors.Count == 0)
@@ -547,6 +576,7 @@ namespace Rook.GhMedia.Components
             _previewCoordinator.PruneTrailingSlots(Math.Max(1, _slotDescriptors.Count));
             var selectedToken = RuntimeState.SelectedToken;
             UpdatePreviewFromTokens(_solvedTokens);
+            long selectionGen = RuntimeState.CurrentSelectionGeneration;
 
             var descriptor = GetSelectedSlotDescriptor();
             if (IsDisposed || selectedToken == null || descriptor == null)
@@ -583,15 +613,16 @@ namespace Rook.GhMedia.Components
                     && !string.IsNullOrWhiteSpace(selectedToken.FilePath)
                     && File.Exists(selectedToken.FilePath);
 
-                if (needFallbackPreview)
+                if (needFallbackPreview && selectionGen == RuntimeState.CurrentSelectionGeneration)
                 {
                     RuntimeState.EnsureThumbnailLoadedAsync(
                         localPreviewFallback,
                         UiDispatcher,
-                        () => { if (!IsDisposed) OnDisplayExpired(false); },
-                        contentIdentity: $"{selectedToken.RecipeHash}|{selectedToken.ArtifactId:D}|scaled",
+                        () => { if (!IsDisposed && selectionGen == RuntimeState.CurrentSelectionGeneration) OnDisplayExpired(false); },
+                        contentIdentity: $"{MediaNodeRuntimeState.BuildPreviewContentIdentity(selectedToken)}|scaled",
                         strictMaxBytes: FfmpegVideoService.MaxPreviewPngBytes,
-                        strictMaxHeaderEdge: FfmpegVideoService.MaxPreviewEdgePx);
+                        strictMaxHeaderEdge: FfmpegVideoService.MaxPreviewEdgePx,
+                        expectedSelectionGeneration: selectionGen);
                 }
 
                 bool needThumbs = !string.Equals(_loadedFilmstripVideoKey, targetVideoKey, StringComparison.Ordinal)
@@ -609,19 +640,24 @@ namespace Rook.GhMedia.Components
                         selectedToken,
                         targetVideoKey,
                         needRegenFromFullRes,
-                        thumbsToLoad);
+                        thumbsToLoad,
+                        selectionGen);
                 }
                 return;
             }
 
-            bool canPreview = (descriptor.VideoToken.ArtifactId is { } aid && aid != Guid.Empty)
-                || ((!string.IsNullOrWhiteSpace(descriptor.VideoToken.FilePath) || !string.IsNullOrWhiteSpace(descriptor.VideoToken.ContentSha256))
-                    && !string.IsNullOrWhiteSpace(descriptor.VideoToken.ContentSha256));
+            bool canPreview = !IsFrozen && CanResolvePreviewVideoSource(descriptor.VideoToken);
             if (canPreview)
             {
-                ScheduleFilmstripAndPreviewForDescriptor(descriptor, skipPreviewDecode);
+                ScheduleFilmstripAndPreviewForDescriptor(descriptor, skipPreviewDecode, selectionGen);
             }
         }
+
+        private static bool CanResolvePreviewVideoSource(MediaToken? videoToken)
+            => videoToken != null
+               && videoToken.Kind == MediaKind.Video
+               && ((videoToken.ArtifactId is { } aid && aid != Guid.Empty)
+                   || !string.IsNullOrWhiteSpace(videoToken.ContentSha256));
 
         private static bool HeaderExceedsPreviewLimits(string imagePath)
         {
@@ -650,7 +686,8 @@ namespace Rook.GhMedia.Components
             MediaToken selectedToken,
             string videoKey,
             bool regeneratePreview,
-            string[]? thumbPaths)
+            string[]? thumbPaths,
+            long selectionGen)
         {
             int version = Volatile.Read(ref _filmstripVersion);
             TestLastPreviewOrFilmstripTask = _previewCoordinator.ScheduleAsync(descriptor.SlotIndex, (ct, isStillCurrent) =>
@@ -704,15 +741,18 @@ namespace Rook.GhMedia.Components
                         return;
                     }
 
-                    if (!string.IsNullOrWhiteSpace(regeneratedPreview) && File.Exists(regeneratedPreview))
+                    if (!string.IsNullOrWhiteSpace(regeneratedPreview)
+                        && File.Exists(regeneratedPreview)
+                        && selectionGen == RuntimeState.CurrentSelectionGeneration)
                     {
                         RuntimeState.EnsureThumbnailLoadedAsync(
                             regeneratedPreview,
                             UiDispatcher,
-                            () => { if (!IsDisposed) OnDisplayExpired(false); },
-                            contentIdentity: $"{selectedToken.RecipeHash}|{selectedToken.ArtifactId:D}|regen",
+                            () => { if (!IsDisposed && selectionGen == RuntimeState.CurrentSelectionGeneration) OnDisplayExpired(false); },
+                            contentIdentity: $"{MediaNodeRuntimeState.BuildPreviewContentIdentity(selectedToken)}|regen",
                             strictMaxBytes: FfmpegVideoService.MaxPreviewPngBytes,
-                            strictMaxHeaderEdge: FfmpegVideoService.MaxPreviewEdgePx);
+                            strictMaxHeaderEdge: FfmpegVideoService.MaxPreviewEdgePx,
+                            expectedSelectionGeneration: selectionGen);
                     }
 
                     if (decodedThumbs != null)
@@ -785,7 +825,7 @@ namespace Rook.GhMedia.Components
             }
         }
 
-        private void ScheduleFilmstripAndPreviewForDescriptor(SlotDescriptor desc, bool skipPreviewDecode)
+        private void ScheduleFilmstripAndPreviewForDescriptor(SlotDescriptor desc, bool skipPreviewDecode, long selectionGen)
         {
             var shaKey = ComputeVideoIdentityKey(desc.VideoToken);
             int version = Volatile.Read(ref _filmstripVersion);
@@ -866,15 +906,18 @@ namespace Rook.GhMedia.Components
                             }
                         }
 
-                        if (!string.IsNullOrWhiteSpace(previewPng) && File.Exists(previewPng))
+                        if (!string.IsNullOrWhiteSpace(previewPng)
+                            && File.Exists(previewPng)
+                            && selectionGen == RuntimeState.CurrentSelectionGeneration)
                         {
                             RuntimeState.EnsureThumbnailLoadedAsync(
                                 previewPng,
                                 UiDispatcher,
-                                () => { if (!IsDisposed) OnDisplayExpired(false); },
+                                () => { if (!IsDisposed && selectionGen == RuntimeState.CurrentSelectionGeneration) OnDisplayExpired(false); },
                                 contentIdentity: $"{shaKey}|{desc.Mode}|{desc.Position:R}",
                                 strictMaxBytes: FfmpegVideoService.MaxPreviewPngBytes,
-                                strictMaxHeaderEdge: FfmpegVideoService.MaxPreviewEdgePx);
+                                strictMaxHeaderEdge: FfmpegVideoService.MaxPreviewEdgePx,
+                                expectedSelectionGeneration: selectionGen);
                         }
 
                         OnDisplayExpired(false);
@@ -889,6 +932,76 @@ namespace Rook.GhMedia.Components
 
         // --- Interactive Canvas Scrubber State Machine ---
 
+        internal (Bitmap? Clone, string? Identity) CaptureCurrentThumbnailSnapshotForScrub()
+        {
+            var currentBmp = RuntimeState.GetThumbnailForUiThread();
+            return (currentBmp != null ? new Bitmap(currentBmp) : null, RuntimeState.DisplayedBitmapIdentity);
+        }
+
+        internal void CancelScrubRestore(
+            double restorePlayheadT,
+            Bitmap? preDragBitmap = null,
+            string? preDragIdentity = null)
+        {
+            if (IsDisposed)
+            {
+                preDragBitmap?.Dispose();
+                return;
+            }
+
+            _scrubDebounceCts?.Cancel();
+            _scrubDebounceCts?.Dispose();
+            _scrubDebounceCts = null;
+
+            double clamped = Math.Clamp(restorePlayheadT, 0.0, 1.0);
+            _interactivePlayheadT = clamped;
+
+            long restoreGen = RuntimeState.BeginSelectionGeneration();
+            if (preDragBitmap != null)
+            {
+                RuntimeState.SetImmediatePreviewBitmapForUiThread(
+                    preDragBitmap,
+                    preDragIdentity,
+                    expectedSelectionGeneration: restoreGen);
+                OnDisplayExpired(false);
+                return;
+            }
+
+            // Fallback when pre-drag bitmap was null (e.g. direct test helper): prefer exact cached preview frame first.
+            var desc = GetSelectedSlotDescriptor();
+            if (desc != null)
+            {
+                var exactCachedPath = TryFindLocalPreviewFramePath(desc.VideoToken, desc.Mode, clamped);
+                if (!string.IsNullOrWhiteSpace(exactCachedPath) && File.Exists(exactCachedPath))
+                {
+                    var selected = RuntimeState.SelectedToken;
+                    var id = selected != null
+                        ? MediaNodeRuntimeState.BuildPreviewContentIdentity(selected)
+                        : $"restore_{clamped:R}";
+                    RuntimeState.EnsureThumbnailLoadedAsync(
+                        exactCachedPath,
+                        UiDispatcher,
+                        () => { if (!IsDisposed && restoreGen == RuntimeState.CurrentSelectionGeneration) OnDisplayExpired(false); },
+                        contentIdentity: id,
+                        strictMaxBytes: FfmpegVideoService.MaxPreviewPngBytes,
+                        strictMaxHeaderEdge: FfmpegVideoService.MaxPreviewEdgePx,
+                        expectedSelectionGeneration: restoreGen);
+                    OnDisplayExpired(false);
+                    return;
+                }
+            }
+
+            RefreshSelectedThumbnailForUi();
+            if (!IsFrozen
+                && !IsParametricControlled
+                && desc != null
+                && CanResolvePreviewVideoSource(desc.VideoToken))
+            {
+                ScheduleDebouncedPreviewDecode(clamped, immediateForRestore: true);
+            }
+            OnDisplayExpired(false);
+        }
+
         internal void OnScrubPreviewMove(double normT)
         {
             if (IsParametricControlled || IsDisposed)
@@ -897,12 +1010,16 @@ namespace Rook.GhMedia.Components
             double clamped = Math.Clamp(normT, 0.0, 1.0);
             _interactivePlayheadT = clamped;
 
+            long scrubGen = RuntimeState.BeginSelectionGeneration();
             int thumbIdx = Math.Clamp((int)Math.Round(clamped * 7.0), 0, 7);
             var thumb = _filmstripBitmaps[thumbIdx];
             if (thumb != null)
             {
                 var copy = new Bitmap(thumb);
-                RuntimeState.SetImmediatePreviewBitmapForUiThread(copy, $"scrub_thumb_{_loadedFilmstripVideoKey}_{thumbIdx}");
+                RuntimeState.SetImmediatePreviewBitmapForUiThread(
+                    copy,
+                    $"scrub_thumb_{_loadedFilmstripVideoKey}_{thumbIdx}",
+                    expectedSelectionGeneration: scrubGen);
             }
             // Zero FFmpeg invocations, zero ExpireSolution, zero uploads, zero paid downstream triggers during drag!
         }
@@ -947,7 +1064,7 @@ namespace Rook.GhMedia.Components
             OnScrubCommit(next, _interactivePlayheadT);
         }
 
-        private void ScheduleDebouncedPreviewDecode(double normT)
+        private void ScheduleDebouncedPreviewDecode(double normT, bool immediateForRestore = false)
         {
             _scrubDebounceCts?.Cancel();
             _scrubDebounceCts?.Dispose();
@@ -956,14 +1073,16 @@ namespace Rook.GhMedia.Components
 
             var desc = GetSelectedSlotDescriptor();
             if (desc == null
-                || (desc.VideoToken.ArtifactId == null && string.IsNullOrWhiteSpace(desc.VideoToken.FilePath)))
+                || IsFrozen
+                || !CanResolvePreviewVideoSource(desc.VideoToken))
             {
                 return;
             }
 
             var shaKey = ComputeVideoIdentityKey(desc.VideoToken);
             int expectedVersion = Volatile.Read(ref _filmstripVersion);
-            int delayMs = Math.Max(0, TestPreviewDebounceDelayMs);
+            long debounceGen = RuntimeState.BeginSelectionGeneration();
+            int delayMs = immediateForRestore ? 0 : Math.Max(0, TestPreviewDebounceDelayMs);
 
             TestLastDebouncePreviewTask = Task.Run(async () =>
             {
@@ -997,6 +1116,7 @@ namespace Rook.GhMedia.Components
                     {
                         var active = GetSelectedSlotDescriptor();
                         if (IsDisposed
+                            || debounceGen != RuntimeState.CurrentSelectionGeneration
                             || expectedVersion != Volatile.Read(ref _filmstripVersion)
                             || active == null
                             || !string.Equals(ComputeVideoIdentityKey(active.VideoToken), shaKey, StringComparison.Ordinal))
@@ -1007,10 +1127,11 @@ namespace Rook.GhMedia.Components
                         RuntimeState.EnsureThumbnailLoadedAsync(
                             previewRes.CachedPreviewPngPath,
                             UiDispatcher,
-                            () => { if (!IsDisposed) OnDisplayExpired(false); },
+                            () => { if (!IsDisposed && debounceGen == RuntimeState.CurrentSelectionGeneration) OnDisplayExpired(false); },
                             contentIdentity: $"preview_{shaKey}_{normT:R}",
                             strictMaxBytes: FfmpegVideoService.MaxPreviewPngBytes,
-                            strictMaxHeaderEdge: FfmpegVideoService.MaxPreviewEdgePx);
+                            strictMaxHeaderEdge: FfmpegVideoService.MaxPreviewEdgePx,
+                            expectedSelectionGeneration: debounceGen);
                     });
                 }
                 catch (OperationCanceledException)
@@ -1070,8 +1191,7 @@ namespace Rook.GhMedia.Components
         {
             if (IsFrozen || specs.Count == 0) return;
 
-            RuntimeState.Phase = MediaNodePhase.Running;
-            RuntimeState.StatusText = "Extracting frame...";
+            PublishRuntimeStatus(MediaNodePhase.Running, "Extracting frame...");
 
             foreach (var spec in specs)
             {
@@ -1195,6 +1315,8 @@ namespace Rook.GhMedia.Components
                         CacheStore.PutTransientAlias(spec.PlannedRecipeHash, canonical.Token, canonical.ParentSignature, canonical.Metadata);
                 }
             }
+
+            PublishRuntimeStatus(MediaNodePhase.Cached, "Frame Ready");
         }
 
         private void SyncFrozenExtractSlots()

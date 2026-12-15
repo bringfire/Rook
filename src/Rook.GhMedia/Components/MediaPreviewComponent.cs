@@ -27,25 +27,18 @@ namespace Rook.GhMedia.Components
         public override Guid ComponentGuid => new("3E7C8F92-45C4-4A84-9F1A-200000000005");
         public override bool SupportsRunAndFreeze => false;
         protected override Bitmap Icon => RookMediaIcons.MediaPreview();
-
-        public override void CreateAttributes()
-        {
-            m_attributes = new MediaComponentAttributes(this)
-            {
-                CardWidth = 280f,
-                CardHeight = 240f,
-            };
-        }
+        protected override float DefaultExpandedCardWidth => 280f;
+        protected override float DefaultExpandedCardHeight => 240f;
 
         protected override void RegisterInputParams(GH_InputParamManager pManager)
         {
-            pManager.AddParameter(new MediaTokenParam(), "Media", "M", "MediaToken(s) to preview on canvas.", GH_ParamAccess.list);
+            pManager.AddParameter(new MediaTokenParam(), "Media", "Media", "MediaToken(s) to preview on canvas.", GH_ParamAccess.list);
             pManager[0].Optional = true;
         }
 
         protected override void RegisterOutputParams(GH_OutputParamManager pManager)
         {
-            pManager.AddParameter(new MediaTokenParam(), "Media", "M", "Pass-through MediaToken.", GH_ParamAccess.list);
+            pManager.AddParameter(new MediaTokenParam(), "Media", "Media", "Pass-through MediaToken.", GH_ParamAccess.list);
             pManager.AddTextParameter("Path", "Path", "Resolved local file paths.", GH_ParamAccess.list);
             pManager.AddTextParameter("Info", "Info", "Metadata summary per item.", GH_ParamAccess.list);
         }
@@ -84,7 +77,14 @@ namespace Rook.GhMedia.Components
                 outGoos.Add(MediaTokenGoo.Wrap(tok));
                 paths.Add(tok.FilePath ?? tok.ArtifactId?.ToString("D") ?? string.Empty);
 
-                var idText = tok.IsMaterialized ? tok.ArtifactId!.Value.ToString("D")[..8] : "planned";
+                var readiness = RookTokenReadinessClassifier.Classify(tok);
+                var idText = readiness switch
+                {
+                    RookTokenReadiness.Materialized => tok.ArtifactId!.Value.ToString("D")[..8],
+                    RookTokenReadiness.VerifiedLocal => "verified local",
+                    RookTokenReadiness.VerifyingLocal => "verifying local",
+                    _ => "pending",
+                };
                 var costText = tok.EstimatedCostUsd is > 0m ? $" ~${tok.EstimatedCostUsd:0.000}" : string.Empty;
                 infos.Add($"{tok.Kind} ({tok.Role}) [{idText}]{costText}");
             }
@@ -99,13 +99,8 @@ namespace Rook.GhMedia.Components
             if (_accumulatedTokens.Count > 0)
             {
                 var idx = Math.Clamp(RuntimeState.CurrentPageIndex, 0, _accumulatedTokens.Count - 1);
-                var selected = _accumulatedTokens[idx];
-                RuntimeState.Phase = selected.IsMaterialized ? MediaNodePhase.Cached : MediaNodePhase.Stale;
-                RuntimeState.StatusText = _accumulatedTokens.Count > 1
-                    ? $"{_accumulatedTokens.Count} items"
-                    : (selected.IsMaterialized ? selected.Kind.ToString() : "Planned");
-                RuntimeState.ModelBadge = selected.ModelId ?? selected.ArtifactKind;
-                RuntimeState.EstimatedCostUsd = selected.EstimatedCostUsd;
+                RuntimeState.SetOutputTokens(_accumulatedTokens, idx);
+                ApplySelectionStatus(idx, _accumulatedTokens.Count);
             }
             else
             {
@@ -116,6 +111,46 @@ namespace Rook.GhMedia.Components
             }
 
             UpdatePreviewFromTokens(_accumulatedTokens);
+        }
+
+        public override void OnPageChanged(int clampedPage)
+        {
+            if (_accumulatedTokens.Count > 0)
+            {
+                int idx = Math.Clamp(clampedPage, 0, _accumulatedTokens.Count - 1);
+                ApplySelectionStatus(idx, _accumulatedTokens.Count);
+            }
+
+            base.OnPageChanged(clampedPage);
+        }
+
+        private void ApplySelectionStatus(int idx, int totalCount)
+        {
+            var selected = _accumulatedTokens[idx];
+            var readiness = RookTokenReadinessClassifier.Classify(selected);
+
+            RuntimeState.Phase = readiness switch
+            {
+                RookTokenReadiness.Materialized or RookTokenReadiness.VerifiedLocal => MediaNodePhase.Cached,
+                _ => MediaNodePhase.Stale,
+            };
+
+            string singleStatus = readiness switch
+            {
+                RookTokenReadiness.Materialized => selected.Kind.ToString(),
+                RookTokenReadiness.VerifiedLocal => "Verified",
+                RookTokenReadiness.VerifyingLocal => "Verifying...",
+                _ => "Pending upstream",
+            };
+
+            RuntimeState.StatusText = totalCount > 1
+                ? $"{totalCount} items · {singleStatus}"
+                : singleStatus;
+
+            RuntimeState.ModelBadge = readiness is RookTokenReadiness.Pending or RookTokenReadiness.VerifyingLocal
+                ? selected.ModelId
+                : (selected.ModelId ?? selected.ArtifactKind);
+            RuntimeState.EstimatedCostUsd = selected.EstimatedCostUsd;
         }
 
         public override Task ExecuteNodeAsync(CancellationToken ct) => Task.CompletedTask;

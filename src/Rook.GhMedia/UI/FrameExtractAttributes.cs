@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
-using System.Globalization;
 using System.Windows.Forms;
 using Grasshopper.GUI;
 using Grasshopper.GUI.Canvas;
@@ -27,6 +26,8 @@ namespace Rook.GhMedia.UI
         private RectangleF _stepNextRect;
         private bool _isScrubbing;
         private double _dragStartPlayheadT;
+        private Bitmap? _dragStartBitmapClone;
+        private string? _dragStartBitmapIdentity;
 
         public FrameExtractAttributes(IGH_Component owner) : base(owner)
         {
@@ -52,15 +53,52 @@ namespace Rook.GhMedia.UI
             _scrubTrackRect = new RectangleF(trackLeft, rowY, trackWidth, trackH);
         }
 
+        protected override void ClearExtraContentLayout()
+        {
+            _stepPrevRect = RectangleF.Empty;
+            _scrubTrackRect = RectangleF.Empty;
+            _stepNextRect = RectangleF.Empty;
+        }
+
+        public override void CancelActiveInteraction(GH_Canvas? canvas)
+        {
+            if (_isScrubbing)
+            {
+                _isScrubbing = false;
+                var restoreBmp = _dragStartBitmapClone;
+                var restoreIdentity = _dragStartBitmapIdentity;
+                _dragStartBitmapClone = null;
+                _dragStartBitmapIdentity = null;
+
+                if (Owner is FrameExtractComponent fe)
+                    fe.CancelScrubRestore(_dragStartPlayheadT, restoreBmp, restoreIdentity);
+                else
+                    restoreBmp?.Dispose();
+            }
+            else
+            {
+                DisposePreDragSnapshot();
+            }
+
+            base.CancelActiveInteraction(canvas);
+        }
+
+        private void DisposePreDragSnapshot()
+        {
+            _dragStartBitmapClone?.Dispose();
+            _dragStartBitmapClone = null;
+            _dragStartBitmapIdentity = null;
+        }
+
         protected override void RenderExtraContent(Graphics g, IMediaCanvasNode node, MediaNodeRuntimeState state)
         {
-            if (Owner is not FrameExtractComponent fe)
+            if (Owner is not FrameExtractComponent fe || _scrubTrackRect.IsEmpty)
                 return;
 
             using var font = new Font("Segoe UI", 6.8f, FontStyle.Bold);
             using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
 
-            bool disabled = fe.IsParametricControlled;
+            bool disabled = fe.IsParametricControlled || Owner.Locked;
             var btnBg = disabled ? Color.FromArgb(140, 42, 46, 58) : Color.FromArgb(220, 58, 66, 84);
             var btnFg = disabled ? Color.FromArgb(150, 170, 180, 198) : Color.White;
 
@@ -75,22 +113,28 @@ namespace Rook.GhMedia.UI
                 g.FillPath(trackBg, trackPath);
                 var thumbs = fe.GetFilmstripThumbsForUiThread();
                 float cellW = _scrubTrackRect.Width / 8f;
-                var oldClip = g.Clip;
-                g.SetClip(trackPath);
-                for (int i = 0; i < 8; i++)
+                var gs = g.Save();
+                try
                 {
-                    var cell = new RectangleF(_scrubTrackRect.X + i * cellW, _scrubTrackRect.Y, cellW, _scrubTrackRect.Height);
-                    if (i < thumbs.Count && thumbs[i] != null)
+                    g.SetClip(trackPath, CombineMode.Intersect);
+                    for (int i = 0; i < 8; i++)
                     {
-                        g.DrawImage(thumbs[i]!, cell);
-                    }
-                    else
-                    {
-                        using var cellBorder = new Pen(Color.FromArgb(50, 120, 130, 150), 1f);
-                        g.DrawRectangle(cellBorder, cell.X, cell.Y, cell.Width, cell.Height);
+                        var cell = new RectangleF(_scrubTrackRect.X + i * cellW, _scrubTrackRect.Y, cellW, _scrubTrackRect.Height);
+                        if (i < thumbs.Count && thumbs[i] != null)
+                        {
+                            g.DrawImage(thumbs[i]!, cell);
+                        }
+                        else
+                        {
+                            using var cellBorder = new Pen(Color.FromArgb(50, 120, 130, 150), 1f);
+                            g.DrawRectangle(cellBorder, cell.X, cell.Y, cell.Width, cell.Height);
+                        }
                     }
                 }
-                g.Clip = oldClip;
+                finally
+                {
+                    g.Restore(gs);
+                }
                 g.DrawPath(trackBorder, trackPath);
             }
 
@@ -115,27 +159,34 @@ namespace Rook.GhMedia.UI
             if (e.Button != MouseButtons.Left || Owner is not FrameExtractComponent fe)
                 return GH_ObjectResponse.Ignore;
 
-            if (fe.IsParametricControlled)
+            float zoom = sender?.Viewport?.Zoom ?? LastRenderedZoom;
+            if (node.IsPreviewCollapsed || !CanInteractWithCardControls(zoom))
                 return GH_ObjectResponse.Ignore;
 
-            if (_scrubTrackRect.Contains(e.CanvasLocation))
+            if (fe.IsParametricControlled || Owner.Locked)
+                return GH_ObjectResponse.Ignore;
+
+            if (!_scrubTrackRect.IsEmpty && _scrubTrackRect.Contains(e.CanvasLocation))
             {
                 _isScrubbing = true;
                 _dragStartPlayheadT = fe.InteractivePlayheadT;
+                DisposePreDragSnapshot();
+                (_dragStartBitmapClone, _dragStartBitmapIdentity) = fe.CaptureCurrentThumbnailSnapshotForScrub();
+                RecordCapturingCanvas(sender);
                 double t = ComputeNormalizedFromX(e.CanvasLocation.X);
                 fe.OnScrubPreviewMove(t);
                 sender?.Refresh();
                 return GH_ObjectResponse.Capture;
             }
 
-            if (_stepPrevRect.Contains(e.CanvasLocation))
+            if (!_stepPrevRect.IsEmpty && _stepPrevRect.Contains(e.CanvasLocation))
             {
                 fe.OnScrubStep(-1);
                 sender?.Refresh();
                 return GH_ObjectResponse.Handled;
             }
 
-            if (_stepNextRect.Contains(e.CanvasLocation))
+            if (!_stepNextRect.IsEmpty && _stepNextRect.Contains(e.CanvasLocation))
             {
                 fe.OnScrubStep(1);
                 sender?.Refresh();
@@ -150,6 +201,13 @@ namespace Rook.GhMedia.UI
             if (!_isScrubbing || Owner is not FrameExtractComponent fe)
                 return GH_ObjectResponse.Ignore;
 
+            float zoom = sender?.Viewport?.Zoom ?? LastRenderedZoom;
+            if (node.IsPreviewCollapsed || Owner.Locked || !CanInteractWithCardControls(zoom))
+            {
+                CancelActiveInteraction(sender);
+                return GH_ObjectResponse.Release;
+            }
+
             double t = ComputeNormalizedFromX(e.CanvasLocation.X);
             fe.OnScrubPreviewMove(t);
             sender?.Refresh();
@@ -161,16 +219,38 @@ namespace Rook.GhMedia.UI
             if (!_isScrubbing || Owner is not FrameExtractComponent fe)
                 return GH_ObjectResponse.Ignore;
 
+            float zoom = sender?.Viewport?.Zoom ?? LastRenderedZoom;
+            if (node.IsPreviewCollapsed || Owner.Locked || !CanInteractWithCardControls(zoom))
+            {
+                CancelActiveInteraction(sender);
+                return GH_ObjectResponse.Release;
+            }
+
             _isScrubbing = false;
+            DisposePreDragSnapshot();
             double t = ComputeNormalizedFromX(e.CanvasLocation.X);
             fe.OnScrubCommit(t, _dragStartPlayheadT);
+            ClearCapturingCanvas();
             sender?.Refresh();
             return GH_ObjectResponse.Release;
         }
 
+        internal void StartScrubForTest(double initialNorm, GH_Canvas? canvas = null)
+        {
+            if (Owner is not FrameExtractComponent fe || fe.IsParametricControlled || Owner.Locked)
+                return;
+
+            _isScrubbing = true;
+            _dragStartPlayheadT = fe.InteractivePlayheadT;
+            DisposePreDragSnapshot();
+            (_dragStartBitmapClone, _dragStartBitmapIdentity) = fe.CaptureCurrentThumbnailSnapshotForScrub();
+            RecordCapturingCanvas(canvas);
+            fe.OnScrubPreviewMove(initialNorm);
+        }
+
         internal void SimulateDragGestureForTest(double startNorm, IEnumerable<double> moveNorms, double endNorm)
         {
-            if (Owner is not FrameExtractComponent fe || fe.IsParametricControlled)
+            if (Owner is not FrameExtractComponent fe || fe.IsParametricControlled || Owner.Locked)
                 return;
 
             _isScrubbing = true;

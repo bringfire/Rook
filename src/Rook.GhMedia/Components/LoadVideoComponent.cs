@@ -65,11 +65,14 @@ namespace Rook.GhMedia.Components
 
         private string? _browsedVideoPath;
         private int _frozenReplayIndex;
+        private volatile bool _isVerifyingLocalClip;
 
         internal Task? TestLastBackgroundVerificationTask { get; private set; }
         internal Task? TestLastFreezeCopyTask { get; private set; }
         internal Task? TestLastFreezeVerifyTask { get; private set; }
         protected override (int MaxBytes, int MaxEdge)? StrictPreviewHeaderLimits => (FfmpegVideoService.MaxPreviewPngBytes, FfmpegVideoService.MaxPreviewEdgePx);
+        public override bool IsVerifyingLocalClip => _isVerifyingLocalClip;
+        public override string UnmaterializedPlaceholderText => "Ready\nClick Run to load";
 
         public LoadVideoComponent()
             : base(
@@ -182,12 +185,12 @@ namespace Rook.GhMedia.Components
         {
             pManager.AddTextParameter(
                 "Source",
-                "Src",
+                "Source",
                 "Local drive video path (.mp4, .mov, .webm) or Vision Gallery video GUID. Falls back to menu-browsed path when omitted.",
                 GH_ParamAccess.item);
             pManager[0].Optional = true;
-            pManager.AddBooleanParameter("Run", "R", "Rising-edge trigger to verify/load video metadata.", GH_ParamAccess.item, false);
-            pManager.AddBooleanParameter("Freeze", "F", "Lock verified clip in Rook freeze store and replay even if source disappears.", GH_ParamAccess.item, false);
+            pManager.AddBooleanParameter("Run", "Run", "Rising-edge trigger to verify/load video metadata.", GH_ParamAccess.item, false);
+            pManager.AddBooleanParameter("Freeze", "Freeze", "Lock verified clip in Rook freeze store and replay even if source disappears.", GH_ParamAccess.item, false);
         }
 
         protected override void RegisterOutputParams(GH_OutputParamManager pManager)
@@ -197,7 +200,7 @@ namespace Rook.GhMedia.Components
             pManager.AddNumberParameter("Fps", "Fps", "Reported stream FPS (0 when omitted/variable).", GH_ParamAccess.item);
             pManager.AddTextParameter("Dimensions", "Dim", "Video resolution WxH.", GH_ParamAccess.item);
             pManager.AddTextParameter("ArtifactId", "Id", "Rook ArtifactStore GUID for Gallery/cloud clips.", GH_ParamAccess.item);
-            pManager.AddTextParameter("Status", "S", "Load / verification status.", GH_ParamAccess.item);
+            pManager.AddTextParameter("Status", "Status", "Load / verification status.", GH_ParamAccess.item);
         }
 
         protected override void OnDirectRunRequested()
@@ -304,6 +307,7 @@ namespace Rook.GhMedia.Components
             _currentReplayableSlots.Clear();
             _pendingFreezeVerifySlots.Clear();
             _frozenReplayIndex = 0;
+            _isVerifyingLocalClip = false;
             _hasHardInputValidationError = false;
             HasValidationError = false;
             HasStaleOrUncachedWork = false;
@@ -480,10 +484,13 @@ namespace Rook.GhMedia.Components
                 if (CacheStore.TryGet(guidHash, out var cachedGuid) && cachedGuid != null)
                 {
                     ExtractScalarsFromMetadata(cachedGuid.Metadata, out double dSec, out double fpsVal, out string dims);
-                    _solvedTokens.Add(cachedGuid.Token);
-                    _positionalTokens.Add(cachedGuid.Token);
-                    _currentReplayableSlots.Add(new FrozenVideoSlot(cachedGuid.Token, null, null, dSec, fpsVal, dims));
-                    DA.SetData(0, new VideoTokenGoo(cachedGuid.Token));
+                    var resolvedGuidToken = string.IsNullOrWhiteSpace(cachedGuid.Token.Summary)
+                        ? cachedGuid.Token with { Summary = $"Gallery {galleryId.ToString("D")[..8]}" }
+                        : cachedGuid.Token;
+                    _solvedTokens.Add(resolvedGuidToken);
+                    _positionalTokens.Add(resolvedGuidToken);
+                    _currentReplayableSlots.Add(new FrozenVideoSlot(resolvedGuidToken, null, null, dSec, fpsVal, dims));
+                    DA.SetData(0, new VideoTokenGoo(resolvedGuidToken));
                     DA.SetData(1, dSec);
                     DA.SetData(2, fpsVal);
                     DA.SetData(3, dims);
@@ -583,7 +590,7 @@ namespace Rook.GhMedia.Components
                     ArtifactKind: "imported_video",
                     FilePath: verified.FullPath,
                     PreviewImagePath: verified.PosterPath,
-                    Summary: "Local Video",
+                    Summary: Path.GetFileName(verified.FullPath),
                     ExpectedCacheKey: cacheKeyBySha)
                 {
                     ContentSha256 = verified.Sha256,
@@ -636,7 +643,7 @@ namespace Rook.GhMedia.Components
                 ArtifactKind: "imported_video",
                 FilePath: validatedPath,
                 PreviewImagePath: null,
-                Summary: "Local Video (verifying)",
+                Summary: Path.GetFileName(validatedPath),
                 ExpectedCacheKey: opaqueColdKey);
 
             _solvedTokens.Add(plannedLocal);
@@ -670,6 +677,7 @@ namespace Rook.GhMedia.Components
 
             if (IsFrozen)
             {
+                _isVerifyingLocalClip = false;
                 if (_freezeCopyInProgress)
                 {
                     RuntimeState.Phase = MediaNodePhase.Running;
@@ -686,51 +694,105 @@ namespace Rook.GhMedia.Components
                     RuntimeState.Phase = MediaNodePhase.Frozen;
                     RuntimeState.StatusText = _solvedTokens.Count > 0 ? "Frozen" : "Frozen (empty)";
                 }
+                NotifyStatusStripStateChanged();
                 FinalizeRunPinAfterSolve();
                 return;
             }
 
             if (_hasHardInputValidationError)
             {
+                _isVerifyingLocalClip = false;
+                NotifyStatusStripStateChanged();
                 FinalizeRunPinAfterSolve();
                 return;
             }
 
             if (LastErrorMessage != null && string.Equals(LastFailedSignature, GetCurrentFailureSignature(), StringComparison.Ordinal))
             {
+                _isVerifyingLocalClip = false;
                 RuntimeState.Phase = MediaNodePhase.Error;
                 RuntimeState.StatusText = LastErrorMessage;
                 AddRuntimeMessage(GH_RuntimeMessageLevel.Error, LastErrorMessage);
+                NotifyStatusStripStateChanged();
                 FinalizeRunPinAfterSolve();
                 return;
             }
 
             if (_pendingSpecs.Count > 0)
             {
-                if (!HasValidationError && RuntimeState.Phase is not (MediaNodePhase.Running or MediaNodePhase.Queued))
-                {
-                    RuntimeState.Phase = MediaNodePhase.Stale;
-                    RuntimeState.StatusText = "Verifying...";
-                }
-
+                _isVerifyingLocalClip = _pendingSpecs.Any(s => !s.IsGuidMode && !string.IsNullOrWhiteSpace(s.ValidatedFilePath));
+                ApplySelectedSlotPresentation();
                 StartBackgroundVerificationIfNeeded();
             }
             else if (HasValidationError)
             {
+                _isVerifyingLocalClip = false;
                 RuntimeState.Phase = MediaNodePhase.Error;
             }
             else if (_solvedTokens.Count > 0)
             {
-                RuntimeState.Phase = MediaNodePhase.Cached;
-                RuntimeState.StatusText = "Ready";
+                _isVerifyingLocalClip = false;
+                ApplySelectedSlotPresentation();
             }
             else
             {
+                _isVerifyingLocalClip = false;
                 RuntimeState.Phase = MediaNodePhase.Idle;
                 RuntimeState.StatusText = "Idle";
             }
 
+            NotifyStatusStripStateChanged();
             FinalizeRunPinAfterSolve();
+        }
+
+        private void ApplySelectedSlotPresentation()
+        {
+            var selected = RuntimeState.SelectedToken;
+            if (!string.IsNullOrWhiteSpace(selected?.Summary))
+            {
+                RuntimeState.ModelBadge = selected.Summary;
+            }
+
+            if (IsFrozen
+                || HasValidationError
+                || HasActiveExecution
+                || _freezeCopyInProgress
+                || _pendingFreezeVerifySlots.Count > 0
+                || RuntimeState.Phase is MediaNodePhase.Running or MediaNodePhase.Queued)
+            {
+                return;
+            }
+
+            if (selected != null)
+            {
+                var readiness = RookTokenReadinessClassifier.Classify(selected);
+                switch (readiness)
+                {
+                    case RookTokenReadiness.VerifyingLocal:
+                        RuntimeState.Phase = MediaNodePhase.Stale;
+                        RuntimeState.StatusText = "Verifying...";
+                        break;
+                    case RookTokenReadiness.VerifiedLocal:
+                        RuntimeState.Phase = MediaNodePhase.Cached;
+                        RuntimeState.StatusText = "Verified";
+                        break;
+                    case RookTokenReadiness.Materialized:
+                        RuntimeState.Phase = MediaNodePhase.Cached;
+                        RuntimeState.StatusText = "Ready";
+                        break;
+                    default:
+                        RuntimeState.Phase = MediaNodePhase.Stale;
+                        RuntimeState.StatusText = _pendingSpecs.Count > 1
+                            ? $"Pending ({_pendingSpecs.Count} items)"
+                            : "Pending";
+                        break;
+                }
+            }
+            else if (_pendingSpecs.Count > 0)
+            {
+                RuntimeState.Phase = MediaNodePhase.Stale;
+                RuntimeState.StatusText = _isVerifyingLocalClip ? "Verifying..." : $"{_pendingSpecs.Count} pending";
+            }
         }
 
         private void StartBackgroundVerificationIfNeeded()
@@ -806,6 +868,12 @@ namespace Rook.GhMedia.Components
             }, CancellationToken.None);
         }
 
+        public override void OnPageChanged(int clampedPage)
+        {
+            ApplySelectedSlotPresentation();
+            base.OnPageChanged(clampedPage);
+        }
+
         public override void OnFreezeToggled()
         {
             if (!SupportsRunAndFreeze) return;
@@ -813,8 +881,7 @@ namespace Rook.GhMedia.Components
             {
                 _freezeCopyCts?.Cancel();
                 _freezeCopyInProgress = false;
-                RuntimeState.Phase = MediaNodePhase.Cached;
-                RuntimeState.StatusText = "Freeze cancelled";
+                PublishRuntimeStatus(MediaNodePhase.Cached, "Freeze cancelled");
                 return;
             }
 
@@ -877,8 +944,7 @@ namespace Rook.GhMedia.Components
 
             _freezeCopyInProgress = true;
             _freezePinCopyError = null;
-            RuntimeState.Phase = MediaNodePhase.Running;
-            RuntimeState.StatusText = "Freezing...";
+            PublishRuntimeStatus(MediaNodePhase.Running, "Freezing...");
 
             TestLastFreezeCopyTask = Task.Run(async () =>
             {
@@ -937,6 +1003,7 @@ namespace Rook.GhMedia.Components
                 catch (OperationCanceledException)
                 {
                     _freezeCopyInProgress = false;
+                    PublishRuntimeStatus(null, "Freeze cancelled");
                 }
                 catch (Exception ex)
                 {
@@ -1061,8 +1128,7 @@ namespace Rook.GhMedia.Components
         {
             if (IsFrozen || specs.Count == 0) return;
 
-            RuntimeState.Phase = MediaNodePhase.Running;
-            RuntimeState.StatusText = "Verifying...";
+            PublishRuntimeStatus(MediaNodePhase.Running, "Verifying...");
 
             var executedResults = new Dictionary<int, (string NormalizedPath, VideoProbeAndHashResult Result)>();
 
@@ -1129,7 +1195,7 @@ namespace Rook.GhMedia.Components
                         ArtifactKind: "imported_video",
                         FilePath: verified.FullPath,
                         PreviewImagePath: verified.PosterPath,
-                        Summary: "Local Video",
+                        Summary: Path.GetFileName(verified.FullPath),
                         ExpectedCacheKey: shaCacheKey)
                     {
                         ContentSha256 = verified.Sha256,
@@ -1154,6 +1220,8 @@ namespace Rook.GhMedia.Components
                     }
                 }
             }
+
+            PublishRuntimeStatus(MediaNodePhase.Cached, "Ready");
         }
 
         private static IReadOnlyDictionary<string, string?> BuildScalarMetadata(VideoProbeResult probe)
