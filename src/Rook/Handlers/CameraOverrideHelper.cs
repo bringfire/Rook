@@ -122,6 +122,16 @@ namespace Rook.Handlers
             [Out] byte[] outHashBuf,
             int outHashBufLen);
 
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int CaptureViewportWithDisplayModeDelegate(
+            uint docSerial,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string? hostViewportIdUtf8,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string? displayModeIdUtf8,
+            int width,
+            int height,
+            int expandFrustumToAspect,
+            [MarshalAs(UnmanagedType.LPWStr)] string outPngPath);
+
         private static readonly object NativeSync = new();
         private static SetViewportNoHistoryDelegate? _cachedSetViewportNoHistory;
         private static SetViewportNoHistoryWithSnapshotDelegate? _cachedSetViewportNoHistoryWithSnapshot;
@@ -131,6 +141,7 @@ namespace Rook.Handlers
         private static AcknowledgeViewportRecoveryDelegate? _cachedAckRecovery;
         private static GetVisibleDocumentBoundingBoxDelegate? _cachedGetVisibleBounds;
         private static CaptureDetachedRgbDelegate? _cachedCaptureDetachedRgb;
+        private static CaptureViewportWithDisplayModeDelegate? _cachedCaptureViewportWithDisplayMode;
 
         private static bool IsFinite(double v) => !double.IsNaN(v) && !double.IsInfinity(v);
 
@@ -1221,6 +1232,72 @@ namespace Rook.Handlers
 
                 _cachedCaptureDetachedRgb = Marshal.GetDelegateForFunctionPointer<CaptureDetachedRgbDelegate>(proc);
                 return _cachedCaptureDetachedRgb;
+            }
+        }
+
+        internal static bool TryCaptureViewportWithDisplayMode(
+            uint docSerial,
+            string? hostViewportId,
+            Guid? displayModeId,
+            int width,
+            int height,
+            bool expandFrustumToAspect,
+            string outPngPath,
+            out string? error)
+        {
+            error = null;
+
+            var fn = ResolveNativeCaptureViewportWithDisplayMode(out error);
+            if (fn == null)
+                return false;
+
+            var modeIdStr = displayModeId.HasValue && displayModeId.Value != Guid.Empty
+                ? displayModeId.Value.ToString("D")
+                : null;
+
+            int rc = fn(
+                docSerial,
+                hostViewportId,
+                modeIdStr,
+                width,
+                height,
+                expandFrustumToAspect ? 1 : 0,
+                outPngPath);
+
+            if (rc == 1)
+                return true;
+
+            error = rc == -1
+                ? "Requested detached RGB host viewport or layout detail is unavailable."
+                : "RookNative_CaptureViewportWithDisplayMode failed drawing detached viewport.";
+            return false;
+        }
+
+        private static CaptureViewportWithDisplayModeDelegate? ResolveNativeCaptureViewportWithDisplayMode(out string? error)
+        {
+            error = null;
+            lock (NativeSync)
+            {
+                if (_cachedCaptureViewportWithDisplayMode != null)
+                    return _cachedCaptureViewportWithDisplayMode;
+
+                const uint GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT = 0x00000002;
+                if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, "RookNative.rhp", out var module)
+                    || module == IntPtr.Zero)
+                {
+                    error = "RookNative.rhp is not loaded in this process.";
+                    return null;
+                }
+
+                var proc = GetProcAddress(module, "RookNative_CaptureViewportWithDisplayMode");
+                if (proc == IntPtr.Zero)
+                {
+                    error = "RookNative_CaptureViewportWithDisplayMode export is missing from loaded RookNative.rhp.";
+                    return null;
+                }
+
+                _cachedCaptureViewportWithDisplayMode = Marshal.GetDelegateForFunctionPointer<CaptureViewportWithDisplayModeDelegate>(proc);
+                return _cachedCaptureViewportWithDisplayMode;
             }
         }
     }
