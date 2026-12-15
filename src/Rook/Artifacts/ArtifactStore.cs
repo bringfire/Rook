@@ -53,7 +53,10 @@ namespace Rook.Artifacts
         private const string ManifestFileName = "manifest.json";
         private const string DeletingMarkerFileName = ".deleting";
         private const string JobTempMarker = ".job-";
+        internal const string ReconJobTempMarker = ".recon-job-";
+        internal const string ReconStagePrefix = "rook-recon-stage-";
         private const string TempDirSuffix = ".tmp";
+        internal string StagingRoot => Path.Combine(_root, "staging");
         // Atomic-teardown marker (issue #241): Delete renames the artifact
         // dir to {uuid}.deleting.tmp BEFORE recursive removal. The ".tmp"
         // suffix makes leftovers invisible to Get/List/Delete by the
@@ -217,12 +220,17 @@ namespace Rook.Artifacts
             IReadOnlyList<Guid>? parentIds = null,
             IReadOnlyDictionary<string, JsonNode?>? metadata = null,
             IReadOnlyDictionary<string, JsonNode?>? flags = null,
-            Guid? ownerJobId = null)
+            Guid? ownerJobId = null,
+            Guid? artifactId = null,
+            string tempDomainPrefix = JobTempMarker)
         {
             ValidateKindArg(kind);
             ValidateFileInputsArg(files);
+            if (artifactId is { } explicitId && explicitId == Guid.Empty)
+                throw new ArgumentException("artifactId cannot be Guid.Empty.", nameof(artifactId));
 
-            var id = Guid.NewGuid();
+            var id = artifactId ?? Guid.NewGuid();
+            var marker = string.IsNullOrEmpty(tempDomainPrefix) ? JobTempMarker : tempDomainPrefix;
             var now = DateTimeOffset.UtcNow;
             var dayKey = now.ToString(DayKeyFormat, CultureInfo.InvariantCulture);
 
@@ -230,7 +238,7 @@ namespace Rook.Artifacts
             var idStr = id.ToString("D");
             var finalDir = Path.Combine(dayDir, idStr);
             var tmpDir = ownerJobId is { } ownerId && ownerId != Guid.Empty
-                ? Path.Combine(dayDir, $"{idStr}{JobTempMarker}{ownerId:D}{TempDirSuffix}")
+                ? Path.Combine(dayDir, $"{idStr}{marker}{ownerId:D}{TempDirSuffix}")
                 : finalDir + TempDirSuffix;
 
             var artifactFiles = files
@@ -252,6 +260,8 @@ namespace Rook.Artifacts
 
             try
             {
+                if (artifactId.HasValue && ownerJobId is { } && Directory.Exists(tmpDir))
+                    Directory.Delete(tmpDir, recursive: true);
                 Directory.CreateDirectory(tmpDir);
 
                 foreach (var file in files)
@@ -338,16 +348,77 @@ namespace Rook.Artifacts
             return dirs.Count == 1 && HasRequiredBlobFilesInDirectory(artifact, dirs[0]);
         }
 
-        private static bool TryParseJobOwnedTempDir(string dirName, out Guid ownerJobId)
+        private static bool TryParseJobOwnedTempDir(string dirName, string marker, out Guid ownerJobId)
         {
             ownerJobId = Guid.Empty;
             if (!dirName.EndsWith(TempDirSuffix, StringComparison.Ordinal)) return false;
             var body = dirName.Substring(0, dirName.Length - TempDirSuffix.Length);
-            int marker = body.IndexOf(JobTempMarker, StringComparison.Ordinal);
-            if (marker != 36) return false;
+            int markerIdx = body.IndexOf(marker, StringComparison.Ordinal);
+            if (markerIdx != 36) return false;
             if (!Guid.TryParseExact(body.Substring(0, 36), "D", out _)) return false;
-            var ownerPart = body.Substring(marker + JobTempMarker.Length);
+            var ownerPart = body.Substring(markerIdx + marker.Length);
             return Guid.TryParseExact(ownerPart, "D", out ownerJobId) && ownerJobId != Guid.Empty;
+        }
+
+        internal void ReconcileReconstructionArtifacts(
+            Func<Guid, IDisposable?> tryAcquireReconLease,
+            Action<Artifact>? reconcileArtifact = null)
+        {
+            if (tryAcquireReconLease is null) throw new ArgumentNullException(nameof(tryAcquireReconLease));
+            if (!Directory.Exists(_root)) return;
+
+            foreach (var dayDir in Directory.EnumerateDirectories(_root))
+            {
+                var dayName = Path.GetFileName(dayDir);
+                if (string.Equals(dayName, "thumbs", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(dayName, "staging", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                foreach (var dir in Directory.EnumerateDirectories(dayDir, "*" + TempDirSuffix))
+                {
+                    try
+                    {
+                        var dirName = Path.GetFileName(dir);
+                        if (TryParseJobOwnedTempDir(dirName, ReconJobTempMarker, out var ownerJobId))
+                        {
+                            using var lease = tryAcquireReconLease(ownerJobId);
+                            if (lease != null)
+                                Directory.Delete(dir, recursive: true);
+                        }
+                    }
+                    catch { /* best-effort */ }
+                }
+
+                if (reconcileArtifact is null) continue;
+                foreach (var dir in Directory.EnumerateDirectories(dayDir))
+                {
+                    var name = Path.GetFileName(dir);
+                    if (!Guid.TryParseExact(name, "D", out _)) continue;
+                    try
+                    {
+                        var artifact = TryReadArtifactInDirectory(dir);
+                        if (artifact != null)
+                            reconcileArtifact(artifact);
+                    }
+                    catch { /* best-effort */ }
+                }
+            }
+
+            if (Directory.Exists(StagingRoot))
+            {
+                foreach (var stageDir in Directory.EnumerateDirectories(StagingRoot, ReconStagePrefix + "*"))
+                {
+                    try
+                    {
+                        var suffix = Path.GetFileName(stageDir).Substring(ReconStagePrefix.Length);
+                        if (!Guid.TryParseExact(suffix, "D", out var jobId) || jobId == Guid.Empty) continue;
+                        using var lease = tryAcquireReconLease(jobId);
+                        if (lease != null)
+                            Directory.Delete(stageDir, recursive: true);
+                    }
+                    catch { /* best-effort */ }
+                }
+            }
         }
 
         internal void SweepAbandonedArtifacts(
@@ -373,7 +444,7 @@ namespace Rook.Artifacts
                             Directory.Delete(dir, recursive: true);
                             continue;
                         }
-                        if (TryParseJobOwnedTempDir(dirName, out var ownerJobId))
+                        if (TryParseJobOwnedTempDir(dirName, JobTempMarker, out var ownerJobId))
                         {
                             using var lease = tryAcquireJobLease(ownerJobId);
                             if (lease != null)

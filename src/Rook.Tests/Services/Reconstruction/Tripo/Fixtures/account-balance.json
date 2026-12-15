@@ -1,0 +1,11 @@
+{
+  "code": 0,
+  "status": "success",
+  "data": {
+    "balance": 1500.0,
+    "currency": "USD",
+    "frozen": 0.0,
+    "balance_amount": "15.00",
+    "frozen_amount": "0.00"
+  }
+}

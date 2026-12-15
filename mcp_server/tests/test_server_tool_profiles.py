@@ -77,8 +77,8 @@ def test_profile_surface_counts_are_authoritative(monkeypatch):
         "readonly": len(readonly),
         "lean": len(lean),
     } == {
-        "full": 441,
-        "full_with_deprecated": 444,
+        "full": 442,
+        "full_with_deprecated": 445,
         "readonly": 154,
         "lean": 20,
     }
@@ -230,8 +230,8 @@ def test_shared_client_mode_hides_only_process_global_binding_tools(monkeypatch)
         counts["full_with_deprecated"] = len(full_with_dep)
 
         assert counts == {
-            "full": 438,
-            "full_with_deprecated": 441,
+            "full": 439,
+            "full_with_deprecated": 442,
             "readonly": 153,
             "lean": 17,
         }

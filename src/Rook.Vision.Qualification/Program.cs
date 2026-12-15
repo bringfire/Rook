@@ -15,7 +15,8 @@ namespace Rook.Vision.Qualification
                 if (args[0] == "validate-catalog" && values.Count == 2) return CatalogQualification.Validate(Need("--root"), Need("--report"));
                 if (args[0] == "verify-cases" && values.Count == 3) return ConfiguredEndpointQualification.VerifyAsync(Need("--catalog"), Need("--cases"), Need("--report")).GetAwaiter().GetResult();
                 if (args[0] == "freeze-runtime" && values.Count == 4) return RuntimeFreezeManifest.Capture(Need("--repo"), Need("--plugin-root"), Need("--mcp-root"), Need("--out"));
-                throw new ArgumentException("Usage: validate-catalog --root ROOT --report JSON | verify-cases --catalog ROOT --cases JSON --report JSON | freeze-runtime --repo ROOT --plugin-root PATH --mcp-root PATH --out JSON");
+                if (args[0] == "reconstruction-smoke") return ReconstructionSmokeQualification.Run();
+                throw new ArgumentException("Usage: validate-catalog --root ROOT --report JSON | verify-cases --catalog ROOT --cases JSON --report JSON | freeze-runtime --repo ROOT --plugin-root PATH --mcp-root PATH --out JSON | reconstruction-smoke");
             }
             catch (Exception ex) { Console.Error.WriteLine(ex.Message); return 1; }
         }

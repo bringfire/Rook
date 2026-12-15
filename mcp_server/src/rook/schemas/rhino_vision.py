@@ -239,27 +239,43 @@ VISION_CAPTURE_AND_3D_TOOLS: tuple[Tool, ...] = (
     Tool(
         name="rhino_2d_to_3d_submit",
         description=(
-            "Submit a Rook Reconstruction single-image 2D-to-3D job "
-            "from an existing image artifact. The v1 contract is "
-            "artifact-only: provide source_artifact_id, not a local path."
+            "Submit a Rook Reconstruction 2D-to-3D or Text-to-3D job across "
+            "configured providers (fal, tripo). Supports T3D (prompt), I3D "
+            "(source_artifact_id), and MV3D (views). Image modes are "
+            "artifact-only: provide artifact IDs, not local paths."
         ),
         inputSchema={
             "type": "object",
             "properties": {
-                "source_artifact_id": {"type": "string", "description": "Source image artifact id."},
+                "source_artifact_id": {"type": "string", "description": "Primary/front source image artifact id. Required for image-to-3D and multi-view-to-3D modes (even when views[] is also supplied); omit for text-to-3D."},
                 "source_role": {"type": "string", "description": "Source artifact file role (default image)."},
-                "model_id": {"type": "string", "description": "Full fal model id returned by rhino_2d_to_3d_models. Required; no implicit default."},
+                "prompt": {"type": "string", "description": "Text prompt (required for text-to-3D / T3D models; optional guidance for image-to-3D models where prompt.supported=true)."},
+                "views": {
+                    "type": "array",
+                    "description": "Optional multi-view slot bindings [{slot, artifact_id, role?}] matching the selected model's input.view_slots returned by rhino_2d_to_3d_models (e.g. front/back/left/right for Tripo, plus top/bottom/left_front/right_front on fal Hunyuan Pro). Keep front in source_artifact_id too.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "slot": {"type": "string"},
+                            "artifact_id": {"type": "string"},
+                            "role": {"type": "string"},
+                        },
+                        "required": ["slot", "artifact_id"],
+                    },
+                },
+                "model_id": {"type": "string", "description": "Full provider model id (fal or tripo) returned by rhino_2d_to_3d_models. Required; no implicit default."},
                 "preprocessing_chain": {
                     "type": "array",
+                    "maxItems": 0,
                     "items": {"type": "object"},
-                    "description": "Optional manual preprocessing stages; v1 supports at most one explicit stage.",
+                    "description": "Reserved manual preprocessing chain; currently must be omitted or empty [].",
                 },
-                "options": {"type": "object", "description": "Model options such as enable_pbr and enable_geometry."},
+                "options": {"type": "object", "description": "Model options declared by rhino_2d_to_3d_models (e.g. quad, face_limit, geometry_quality, texture_quality, generate_type, enable_pbr, face_count)."},
                 "estimate_requested": {"type": "boolean", "description": "Request advisory pricing metadata when available."},
                 "allow_experimental_model": {"type": "boolean", "description": "Dev/test override: allow submitting an experimental catalog model. Honored only with an explicit model_id; never affects default model resolution. Omit for normal use."},
                 "port": {"type": "integer", "description": "Specific Rhino port to target."},
             },
-            "required": ["source_artifact_id", "model_id"],
+            "required": ["model_id"],
         },
     ),
     Tool(
@@ -374,8 +390,9 @@ VISION_CAPTURE_AND_3D_TOOLS: tuple[Tool, ...] = (
         name="rhino_2d_to_3d_import",
         description=(
             "Import a reconstruction_package through the reconstruction-owned "
-            "native route. Wraps package asset selection, Rhino import, "
-            "object user-text association, and import-history recording."
+            "native route. Wraps package asset selection, smart SubD/mesh "
+            "normalization and grounding, Rhino import, object user-text "
+            "association, import-history recording, and provenance repair."
         ),
         inputSchema={
             "type": "object",
@@ -383,9 +400,58 @@ VISION_CAPTURE_AND_3D_TOOLS: tuple[Tool, ...] = (
                 "package_id": {"type": "string", "description": "Reconstruction package artifact id."},
                 "targetLayer": {"type": "string", "description": "Optional target layer for imported objects."},
                 "assetRole": {"type": "string", "description": "Optional asset role override for debugging/agent use."},
+                "import_mode": {"type": "string", "enum": ["mesh", "subd"], "description": "Optional geometry import mode (subd converts quad meshes to Rhino SubD)."},
+                "target_size": {"type": "number", "description": "Optional positive target size in active document units."},
+                "size_axis": {"type": "string", "enum": ["height", "max_dimension"], "description": "Optional axis measured for target_size scaling."},
+                "up_axis_fix": {"type": "string", "enum": ["none", "y_to_z"], "description": "Optional up-axis orientation correction."},
+                "grounding": {"type": "string", "enum": ["none", "world_z0", "cplane"], "description": "Optional base grounding mode after scaling."},
+                "import_id": {"type": "string", "description": "Optional import receipt id for provenance repair."},
+                "repair_imported_ids": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional Rhino object GUIDs from an indeterminate or partial import to repair provenance and history (requires import_id).",
+                },
+                "asset_role": {"type": "string", "description": "Optional receipt asset_role replayed during provenance/history repair."},
+                "import_mode_applied": {"type": "string", "enum": ["mesh", "subd", "mixed"], "description": "Optional receipt import_mode_applied replayed during provenance/history repair."},
+                "job_id": {"type": "string", "description": "Optional receipt job_id replayed during provenance/history repair."},
+                "path": {"type": "string", "description": "Optional staged asset path replayed during provenance/history repair."},
+                "source_path": {"type": "string", "description": "Optional original package blob path replayed during provenance/history repair."},
+                "applied_transform": {"type": "object", "description": "Optional applied transform metadata replayed during provenance/history repair."},
+                "warnings": {
+                    "type": "array",
+                    "items": {
+                        "oneOf": [
+                            {"type": "string"},
+                            {"type": "object"},
+                        ]
+                    },
+                    "description": "Optional import warning entries (string codes or structured objects) replayed during provenance/history repair.",
+                },
                 "port": {"type": "integer", "description": "Specific Rhino port to target."},
             },
             "required": ["package_id"],
+        },
+    ),
+    Tool(
+        name="rhino_2d_to_3d_postprocess",
+        description=(
+            "Submit a post-processing job (retopology or format conversion) "
+            "derived from an existing completed reconstruction_package artifact."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "source_package_id": {"type": "string", "description": "Source reconstruction_package artifact id."},
+                "operation": {
+                    "type": "string",
+                    "enum": ["retopology", "convert"],
+                    "description": "Post-processing operation to execute.",
+                },
+                "model_id": {"type": "string", "description": "Optional explicit post-process model id returned by rhino_2d_to_3d_models."},
+                "options": {"type": "object", "description": "Operation options (e.g. {quad, face_limit} for retopology or {target_format} for convert)."},
+                "port": {"type": "integer", "description": "Specific Rhino port to target."},
+            },
+            "required": ["source_package_id", "operation"],
         },
     ),
 )

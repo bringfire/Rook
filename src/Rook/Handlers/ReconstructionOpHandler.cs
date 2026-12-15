@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -9,6 +10,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Rhino;
 using Rook.Artifacts;
+using Rook.Services;
 using Rook.Services.Reconstruction;
 using Rook.Services.Reconstruction.Fal;
 
@@ -28,6 +30,8 @@ namespace Rook.Handlers
         public const string OpImportPackage = "import_package";
         public const string OpRemoveBackground = "remove_background";
         public const string OpAssembleViewSet = "assemble_view_set";
+        public const string OpPostprocess = "postprocess_job";
+        public const string OpProviderBalance = "provider_balance";
 
         public const int DefaultListJobsLimit = 50;
 
@@ -36,6 +40,7 @@ namespace Rook.Handlers
         private readonly ArtifactStore _store;
         private readonly IReconstructionViewSetAssembler _viewSetAssembler;
         private readonly IReconstructionImportClient? _importClient;
+        private readonly ConcurrentDictionary<Guid, SemaphoreSlim> _recordImportLocks = new();
 
         public ReconstructionOpHandler(
             ReconstructionModelCatalog catalog,
@@ -57,7 +62,8 @@ namespace Rook.Handlers
 
         public async Task<ApiResponse> DispatchAsync(
             string? body,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default,
+            ReconstructionExecutionContext? executionContext = null)
         {
             Dictionary<string, JsonElement> args;
             try { args = ParseObjectBody(body); }
@@ -74,8 +80,10 @@ namespace Rook.Handlers
             {
                 return op switch
                 {
-                    OpSubmit => await SubmitAsync(body, cancellationToken).ConfigureAwait(false),
-                    OpRemoveBackground => await RemoveBackgroundAsync(body, cancellationToken).ConfigureAwait(false),
+                    OpSubmit => await SubmitAsync(body, cancellationToken, executionContext).ConfigureAwait(false),
+                    OpRemoveBackground => await RemoveBackgroundAsync(body, cancellationToken, executionContext).ConfigureAwait(false),
+                    OpPostprocess => await PostprocessAsync(body, cancellationToken, executionContext).ConfigureAwait(false),
+                    OpProviderBalance => await ProviderBalanceAsync(args, cancellationToken).ConfigureAwait(false),
                     OpStatus => await StatusAsync(args, cancellationToken).ConfigureAwait(false),
                     OpCancel => await CancelAsync(args, cancellationToken).ConfigureAwait(false),
                     OpImportPackage => await ImportAsync(args, cancellationToken).ConfigureAwait(false),
@@ -122,7 +130,8 @@ namespace Rook.Handlers
                     OpRecordImport => RecordImport(args),
                     OpCleanupPreparedImport => CleanupPreparedImport(args),
                     OpAssembleViewSet => AssembleViewSet(args, body),
-                    OpSubmit or OpStatus or OpCancel or OpImportPackage or OpRemoveBackground => Fail(
+                    OpSubmit or OpStatus or OpCancel or OpImportPackage or OpRemoveBackground
+                        or OpPostprocess or OpProviderBalance => Fail(
                         Failure("invalid_request", $"op '{op}' must be routed through the async dispatcher, not the off-UI dispatcher.", "op"),
                         400),
                     _ => Fail(Failure("invalid_request", $"Unknown reconstruction op '{op}'.", "op"), 400),
@@ -138,40 +147,46 @@ namespace Rook.Handlers
             }
         }
 
-        // Tasks whose models actually produce 3D output and therefore belong in the reconstruct picker.
-        // remove_background (birefnet) is a preprocessing op, not a 3D producer, so it is excluded here.
-        // multi_image_to_3d / text_to_3d can be added when those land.
-        // A model is a 3D producer for the picker iff it advertises an importable model output role —
-        // capability, not task. Keeps birefnet (image/mask only) out while admitting hunyuan/pro/meshy.
-        private static readonly string[] ImportableModelRoles = { "model_glb", "model_obj" };
-
         private static bool ProducesImportable3D(ReconstructionModelEntry m)
-            => m.OutputRoles.Any(r => Array.IndexOf(ImportableModelRoles, r) >= 0);
+            => !string.Equals(m.Task, "remove_background", StringComparison.Ordinal)
+                && !string.Equals(m.Task, "postprocess_3d", StringComparison.Ordinal)
+                && m.OutputRoles.Any(r => ReconstructionPackageMaterializer.ImportableAssetRoles.Contains(r));
+
+        private static bool IsPostprocessModel(ReconstructionModelEntry m)
+            => string.Equals(m.Task, "postprocess_3d", StringComparison.Ordinal);
 
         private ApiResponse Models(Dictionary<string, JsonElement> args)
         {
             var includeExperimental = GetBoolArg(args, "include_experimental") ?? false;
             var includeHidden = GetBoolArg(args, "include_hidden") ?? false;
+            var allListed = _catalog.List(includeExperimental, includeHidden);
             return Ok(new Dictionary<string, object?>
             {
-                ["models"] = _catalog
-                    .List(includeExperimental, includeHidden)
+                ["models"] = allListed
                     .Where(ProducesImportable3D)
+                    .Select(ModelToObj)
+                    .ToArray(),
+                ["postprocess_models"] = allListed
+                    .Where(IsPostprocessModel)
                     .Select(ModelToObj)
                     .ToArray(),
                 ["include_experimental"] = includeExperimental,
                 ["include_hidden"] = includeHidden,
-                ["warnings"] = Array.Empty<object>(),
+                ["warnings"] = _catalog.Warnings.ToArray(),
+                ["catalog_warnings"] = _catalog.Warnings.ToArray(),
             });
         }
 
-        private async Task<ApiResponse> SubmitAsync(string? body, CancellationToken ct)
+        private async Task<ApiResponse> SubmitAsync(
+            string? body,
+            CancellationToken ct,
+            ReconstructionExecutionContext? executionContext = null)
         {
             var parsed = ReconstructionSubmitRequestParser.Parse(body);
             if (!parsed.Success)
                 return Fail(parsed.Failure!, StatusFor(parsed.Failure!));
 
-            var result = await _manager.SubmitAsync(parsed.Request!, ct)
+            var result = await _manager.SubmitAsync(parsed.Request!, ct, executionContext)
                 .ConfigureAwait(false);
             if (!result.Success)
                 return Fail(result.Failure!, StatusFor(result.Failure!));
@@ -183,7 +198,10 @@ namespace Rook.Handlers
         // ({source_artifact_id (required), source_role? (default "image"), model_id?}) into a submit
         // request with empty options + empty preprocessing chain, then drives the manager's dedicated
         // remove_background entry. Returns the same job envelope as SubmitAsync on success.
-        private async Task<ApiResponse> RemoveBackgroundAsync(string? body, CancellationToken ct)
+        private async Task<ApiResponse> RemoveBackgroundAsync(
+            string? body,
+            CancellationToken ct,
+            ReconstructionExecutionContext? executionContext = null)
         {
             Dictionary<string, JsonElement> args;
             try { args = ParseObjectBody(body); }
@@ -207,15 +225,91 @@ namespace Rook.Handlers
                 new JsonObject(),
                 EstimateRequested: false);
 
-            var result = await _manager.SubmitRemoveBackgroundAsync(request, ct).ConfigureAwait(false);
+            var result = await _manager.SubmitRemoveBackgroundAsync(request, ct, executionContext).ConfigureAwait(false);
             if (!result.Success)
                 return Fail(result.Failure!, StatusFor(result.Failure!));
 
             return Ok(JobToObj(result.Job!));
         }
 
+        private async Task<ApiResponse> PostprocessAsync(
+            string? body,
+            CancellationToken ct,
+            ReconstructionExecutionContext? executionContext = null)
+        {
+            JsonObject root;
+            try
+            {
+                root = JsonNode.Parse(body!) as JsonObject
+                    ?? throw new JsonException("Expected a JSON object.");
+            }
+            catch (Exception ex) when (ex is JsonException or ArgumentNullException)
+            {
+                return Fail(Failure("invalid_json", "Request body must be a JSON object.", "body"), 400);
+            }
+
+            var pkgStr = ReadString(root, "source_package_id");
+            if (!Guid.TryParse(pkgStr, out var sourcePackageId) || sourcePackageId == Guid.Empty)
+                return Fail(Failure("invalid_request", "source_package_id must be a valid non-empty GUID.", "source_package_id"), 400);
+
+            var operation = ReadString(root, "operation")?.Trim();
+            if (string.IsNullOrWhiteSpace(operation))
+                return Fail(Failure("invalid_request", "operation is required.", "operation"), 400);
+
+            var modelId = ReadString(root, "model_id");
+            var options = new JsonObject();
+            if (root.TryGetPropertyValue("options", out var optionsNode) && optionsNode is not null)
+            {
+                if (optionsNode is not JsonObject optObj)
+                    return Fail(Failure("invalid_request", "options must be a JSON object.", "options"), 400);
+                options = (JsonObject)optObj.DeepClone();
+            }
+            var allowExperimental = false;
+            if (root.TryGetPropertyValue("allow_experimental_model", out var allowNode) && allowNode is not null)
+            {
+                if (allowNode is JsonValue allowVal && allowVal.TryGetValue<bool>(out var flag))
+                    allowExperimental = flag;
+                else
+                    return Fail(Failure("invalid_request", "allow_experimental_model must be a boolean.", "allow_experimental_model"), 400);
+            }
+
+            var result = await _manager.PostprocessAsync(
+                new ReconstructionPostprocessRequest(
+                    sourcePackageId,
+                    operation!,
+                    modelId,
+                    options,
+                    allowExperimental),
+                ct,
+                executionContext).ConfigureAwait(false);
+            if (!result.Success)
+                return Fail(result.Failure!, StatusFor(result.Failure!));
+
+            return Ok(JobToObj(result.Job!));
+        }
+
+        private async Task<ApiResponse> ProviderBalanceAsync(
+            Dictionary<string, JsonElement> args,
+            CancellationToken ct)
+        {
+            var provider = GetStringArg(args, "provider");
+            var providerId = string.IsNullOrWhiteSpace(provider) ? "tripo" : provider!.Trim().ToLowerInvariant();
+            var balance = await _manager.GetBalanceAsync(providerId, ct).ConfigureAwait(false);
+            return Ok(new Dictionary<string, object?>
+            {
+                ["provider"] = balance.Provider,
+                ["configured"] = balance.Configured,
+                ["available"] = balance.Available,
+                ["balance"] = balance.Balance,
+                ["frozen"] = balance.Frozen,
+                ["unit"] = balance.Unit,
+                ["fetched_at"] = balance.FetchedAt.ToString("O", CultureInfo.InvariantCulture),
+                ["error"] = balance.Error,
+            });
+        }
+
         // Thin adapter to the native importer (loopback client). The native route stays
-        // authoritative; this op only forwards {package_id} and relays the unwrapped result.
+        // authoritative; this op forwards the typed import request and relays the unwrapped result.
         private async Task<ApiResponse> ImportAsync(
             Dictionary<string, JsonElement> args,
             CancellationToken ct)
@@ -225,7 +319,63 @@ namespace Rook.Handlers
             if (_importClient is null)
                 return Fail(Failure("native_unavailable", "Reconstruction import client is not configured.", null, retryable: true), 503);
 
-            var outcome = await _importClient.ImportAsync(packageId, ct).ConfigureAwait(false);
+            var targetSize = TryGetOptionalPositiveDouble(args, "target_size", out var sizeFailure);
+            if (sizeFailure is not null) return Fail(sizeFailure, 400);
+
+            Guid? importId = null;
+            var rawImportId = GetStringArg(args, "import_id");
+            if (!string.IsNullOrWhiteSpace(rawImportId))
+            {
+                if (!Guid.TryParse(rawImportId, out var parsedImportId) || parsedImportId == Guid.Empty)
+                    return Fail(Failure("invalid_request", "import_id must be a valid non-empty GUID.", "import_id"), 400);
+                importId = parsedImportId;
+            }
+
+            IReadOnlyList<string>? repairImportedIds = null;
+            if (args.TryGetValue("repair_imported_ids", out var repairEl) && repairEl.ValueKind != JsonValueKind.Null)
+            {
+                if (repairEl.ValueKind != JsonValueKind.Array)
+                    return Fail(Failure("invalid_request", "repair_imported_ids must be a non-empty array of UUID strings.", "repair_imported_ids"), 400);
+                var list = new List<string>();
+                foreach (var item in repairEl.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.String
+                        || !Guid.TryParse(item.GetString(), out var objGuid)
+                        || objGuid == Guid.Empty)
+                    {
+                        return Fail(Failure("invalid_request", "repair_imported_ids entries must be non-empty UUID strings.", "repair_imported_ids"), 400);
+                    }
+                    list.Add(objGuid.ToString("D"));
+                }
+                if (list.Count == 0)
+                    return Fail(Failure("invalid_request", "repair_imported_ids cannot be empty.", "repair_imported_ids"), 400);
+                if (!importId.HasValue)
+                    return Fail(Failure("invalid_request", "import_id is required when repair_imported_ids is supplied.", "import_id"), 400);
+                repairImportedIds = list;
+            }
+
+            TryGetOptionalJsonNode(args, "applied_transform", out var appliedTransformNode);
+            TryGetOptionalJsonNode(args, "warnings", out var warningsNode);
+
+            var req = new ReconstructionImportRequest(
+                PackageId: packageId,
+                TargetLayer: GetStringArg(args, "targetLayer"),
+                AssetRole: GetStringArg(args, "assetRole") ?? GetStringArg(args, "asset_role"),
+                ImportMode: GetStringArg(args, "import_mode"),
+                TargetSize: targetSize,
+                SizeAxis: GetStringArg(args, "size_axis"),
+                UpAxisFix: GetStringArg(args, "up_axis_fix"),
+                Grounding: GetStringArg(args, "grounding"),
+                ImportId: importId,
+                RepairImportedIds: repairImportedIds,
+                ImportModeApplied: GetStringArg(args, "import_mode_applied"),
+                JobId: GetStringArg(args, "job_id"),
+                Path: GetStringArg(args, "path"),
+                SourcePath: GetStringArg(args, "source_path"),
+                AppliedTransform: appliedTransformNode,
+                Warnings: warningsNode);
+
+            var outcome = await _importClient.ImportAsync(req, ct).ConfigureAwait(false);
             if (!outcome.Success)
                 return Fail(outcome.Failure!, StatusFor(outcome.Failure!));
             return Ok(outcome.Data!);
@@ -239,7 +389,7 @@ namespace Rook.Handlers
             var result = _manager.List(limit ?? DefaultListJobsLimit);
             return Ok(new Dictionary<string, object?>
             {
-                ["jobs"] = result.Jobs.Select(JobToObj).ToArray(),
+                ["jobs"] = result.Jobs.Select(j => JobToObj(j, _store)).ToArray(),
                 ["warnings"] = result.Warnings.Select(WarningToObj).ToArray(),
                 ["applied_limit"] = result.AppliedLimit,
             });
@@ -256,7 +406,7 @@ namespace Rook.Handlers
             if (!result.Success)
                 return Fail(result.Failure!, StatusFor(result.Failure!));
 
-            var job = JobToObj(result.Job!);
+            var job = JobToObj(result.Job!, _store);
             job["result_available"] = result.ResultAvailable;
             return Ok(new Dictionary<string, object?>
             {
@@ -281,6 +431,7 @@ namespace Rook.Handlers
             {
                 ["job_id"] = jobId.ToString("D"),
                 ["state"] = StateToString(result.State),
+                ["local_stop_only"] = result.LocalStopOnly,
             });
         }
 
@@ -323,6 +474,9 @@ namespace Rook.Handlers
             if (!TryParseGuid(args, "package_id", out var packageId, out var failure))
                 return Fail(failure!, 400);
 
+            if (!ValidateSmartImportOptions(args, out failure))
+                return Fail(failure!, 400);
+
             var package = _store.Get(packageId);
             if (package is null)
                 return Fail(Failure("not_found", "Reconstruction package was not found.", "package_id"), 404);
@@ -341,39 +495,147 @@ namespace Rook.Handlers
             var importId = ImportIdForPrepare(args);
             var primaryFileName = FileNameForRole(providerFileNames, assetRole!, assetPath);
             var companionFiles = CompanionFiles(package, manifest!, assetRole!, providerFileNames).ToArray();
+            var packageDir = Path.GetDirectoryName(assetPath);
+            if (string.IsNullOrWhiteSpace(packageDir))
+                return Fail(Failure("invalid_package", "Reconstruction package directory could not be resolved.", "package_id"), 400);
+
+            if (HasRecordedImportId(manifest!, importId))
+                return Fail(Failure("import_id_conflict", $"Import ID '{importId:D}' has already been used for this package.", "import_id"), 409);
+
+            var finalBundleDir = Path.Combine(packageDir, $"import_bundle_{importId:N}");
+            if (Directory.Exists(finalBundleDir))
+                return Fail(Failure("import_id_conflict", $"Import bundle for '{importId:D}' already exists.", "import_id"), 409);
+
+            var attemptTempDir = Path.Combine(packageDir, ".tmp-" + Guid.NewGuid().ToString("N").Substring(0, 12));
+            var needsGeometryBundle = string.Equals(assetRole, ReconstructionFileRoles.ModelObj, StringComparison.Ordinal)
+                || string.Equals(assetRole, ReconstructionFileRoles.ModelFbx, StringComparison.Ordinal);
+            var stagedGlbFileName = string.Equals(assetRole, ReconstructionFileRoles.ModelGlb, StringComparison.Ordinal)
+                ? $"rook_{packageId.ToString("N").Substring(0, 8)}_{importId.ToString("N").Substring(0, 8)}_model_glb.glb"
+                : null;
+
             var importPath = assetPath;
             string? sourcePath = null;
-            if (string.Equals(assetRole, ReconstructionFileRoles.ModelObj, StringComparison.Ordinal)
-                && companionFiles.Length > 0)
+            var bundleCommitted = false;
+            var prepareWarnings = new List<object?>();
+            try
             {
-                var staged = StageObjImportBundle(
-                    assetPath,
-                    primaryFileName,
-                    importId,
-                    companionFiles,
-                    out failure);
-                if (failure is not null) return Fail(failure, StatusFor(failure));
-                importPath = staged!;
-                sourcePath = assetPath;
-            }
+                Directory.CreateDirectory(attemptTempDir);
 
-            var data = new Dictionary<string, object?>
+                if (stagedGlbFileName is not null)
+                {
+                    if (!ReconstructionAssetConfinement.ValidateGlbFile(assetPath, out var glbError))
+                        return Fail(Failure("invalid_package", glbError!, "package_id"), 400);
+                    File.Copy(assetPath, Path.Combine(attemptTempDir, stagedGlbFileName), overwrite: false);
+                    sourcePath = assetPath;
+                }
+                else if (needsGeometryBundle)
+                {
+                    var staged = StageAndValidateImportBundle(
+                        assetRole!,
+                        assetPath,
+                        primaryFileName,
+                        attemptTempDir,
+                        companionFiles,
+                        out failure);
+                    if (failure is not null)
+                        return Fail(failure, StatusFor(failure));
+                    importPath = staged!;
+                    sourcePath = assetPath;
+                }
+
+                var materialRepair = StageMaterialRepair(
+                    package,
+                    assetRole!,
+                    importPath,
+                    importId,
+                    attemptTempDir,
+                    providerFileNames,
+                    prepareWarnings,
+                    out _,
+                    out failure);
+                if (failure is not null)
+                    return Fail(failure, StatusFor(failure));
+
+                try
+                {
+                    Directory.Move(attemptTempDir, finalBundleDir);
+                    bundleCommitted = true;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    if (Directory.Exists(finalBundleDir))
+                        return Fail(Failure("import_id_conflict", $"Import bundle for '{importId:D}' already exists.", "import_id"), 409);
+                    return Fail(Failure("import_failed", "Reconstruction import bundle could not be committed.", null, retryable: true), 500);
+                }
+
+                if (needsGeometryBundle)
+                    importPath = Path.Combine(finalBundleDir, primaryFileName);
+                else if (stagedGlbFileName is not null)
+                    importPath = Path.Combine(finalBundleDir, stagedGlbFileName);
+
+                if (materialRepair is not null
+                    && materialRepair.TryGetValue("maps", out var mapsObj)
+                    && mapsObj is List<object?> mapsList)
+                {
+                    foreach (var item in mapsList)
+                    {
+                        if (item is Dictionary<string, object?> mapEntry
+                            && mapEntry.TryGetValue("path", out var stagedMapPathObj)
+                            && stagedMapPathObj is string stagedMapPath
+                            && stagedMapPath.StartsWith(attemptTempDir, StringComparison.OrdinalIgnoreCase))
+                        {
+                            mapEntry["path"] = Path.Combine(finalBundleDir, "textures", Path.GetFileName(stagedMapPath));
+                        }
+                    }
+                }
+
+                var providerId = ReadString(package.Metadata, "provider");
+                var defaultUpAxisFix = string.Equals(providerId, "tripo", StringComparison.OrdinalIgnoreCase)
+                    && (string.Equals(assetRole, ReconstructionFileRoles.ModelFbx, StringComparison.Ordinal)
+                        || string.Equals(assetRole, ReconstructionFileRoles.ModelObj, StringComparison.Ordinal))
+                        ? "y_to_z"
+                        : "none";
+
+                var data = new Dictionary<string, object?>
+                {
+                    ["package_id"] = packageId.ToString("D"),
+                    ["job_id"] = ReadString(package.Metadata, "job_id"),
+                    ["import_id"] = importId.ToString("D"),
+                    ["asset_role"] = assetRole,
+                    ["path"] = importPath,
+                    ["file_name"] = primaryFileName,
+                    ["targetLayer"] = GetStringArg(args, "targetLayer"),
+                    ["companion_files"] = companionFiles,
+                    ["default_up_axis_fix"] = defaultUpAxisFix,
+                };
+                if (materialRepair is not null)
+                    data["material_repair"] = materialRepair;
+                if (bundleCommitted)
+                    data["bundle_path"] = finalBundleDir;
+                if (!string.IsNullOrWhiteSpace(sourcePath))
+                    data["source_path"] = sourcePath;
+                if (prepareWarnings.Count > 0)
+                    data["warnings"] = prepareWarnings;
+                return Ok(data);
+            }
+            finally
             {
-                ["package_id"] = packageId.ToString("D"),
-                ["job_id"] = ReadString(package.Metadata, "job_id"),
-                ["import_id"] = importId.ToString("D"),
-                ["asset_role"] = assetRole,
-                ["path"] = importPath,
-                ["file_name"] = primaryFileName,
-                ["targetLayer"] = GetStringArg(args, "targetLayer"),
-                ["companion_files"] = companionFiles,
-            };
-            var materialRepair = MaterialRepair(package, importId, providerFileNames);
-            if (materialRepair is not null)
-                data["material_repair"] = materialRepair;
-            if (!string.IsNullOrWhiteSpace(sourcePath))
-                data["source_path"] = sourcePath;
-            return Ok(data);
+                if (!bundleCommitted)
+                    TryDeleteDirectory(attemptTempDir);
+            }
+        }
+
+        private static bool HasRecordedImportId(JsonObject manifest, Guid importId)
+        {
+            if (manifest["imports"] is not JsonArray imports)
+                return false;
+            var needle = importId.ToString("D");
+            foreach (var item in imports)
+            {
+                if (item is JsonObject obj && string.Equals(ReadString(obj, "import_id"), needle, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
         }
 
         private ApiResponse RecordImport(Dictionary<string, JsonElement> args)
@@ -387,69 +649,115 @@ namespace Rook.Handlers
             if (!string.Equals(package.Kind, ReconstructionArtifactKinds.Package, StringComparison.Ordinal))
                 return Fail(Failure("invalid_request", "Artifact is not a reconstruction package.", "package_id"), 400);
 
-            var manifest = ReadImportManifest(packageId, out failure);
-            if (failure is not null) return Fail(failure, StatusFor(failure));
-
             var importId = GetStringArg(args, "import_id");
             if (!Guid.TryParse(importId, out var parsedImportId) || parsedImportId == Guid.Empty)
                 parsedImportId = Guid.NewGuid();
 
-            var imports = manifest!["imports"] as JsonArray;
-            if (imports is null)
-            {
-                imports = new JsonArray();
-                manifest["imports"] = imports;
-            }
+            var packageGate = _recordImportLocks.GetOrAdd(packageId, _ => new SemaphoreSlim(1, 1));
+            var lockDir = Path.Combine(_store.StagingRoot, "locks");
+            Directory.CreateDirectory(lockDir);
+            var lockBasePath = Path.Combine(lockDir, $"{packageId:D}-import-manifest");
 
-            var importEntry = new JsonObject
+            packageGate.Wait();
+            try
             {
-                ["import_id"] = parsedImportId.ToString("D"),
-                ["job_id"] = GetStringArg(args, "job_id"),
-                ["asset_role"] = GetStringArg(args, "asset_role") ?? GetStringArg(args, "assetRole"),
-                ["path"] = GetStringArg(args, "path"),
-                ["source_path"] = GetStringArg(args, "source_path"),
-                ["imported_ids"] = ReadStringArray(args, "imported_ids"),
-                ["associated"] = GetBoolArg(args, "associated") ?? false,
-                ["association_error"] = GetStringArg(args, "association_error"),
-                ["recorded_at"] = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture),
-            };
-            var replacedExisting = false;
-            for (var i = 0; i < imports.Count; i++)
-            {
-                if (imports[i] is JsonObject existing
-                    && string.Equals(ReadString(existing, "import_id"), parsedImportId.ToString("D"), StringComparison.Ordinal))
+                using var crossProcessLock = JobLedgerWriter.AcquireCrossProcessLock(lockBasePath, CancellationToken.None);
+
+                var manifest = ReadImportManifest(packageId, out failure);
+                if (failure is not null) return Fail(failure, StatusFor(failure));
+
+                var imports = manifest!["imports"] as JsonArray;
+                if (imports is null)
                 {
-                    imports[i] = importEntry;
-                    replacedExisting = true;
-                    break;
+                    imports = new JsonArray();
+                    manifest["imports"] = imports;
                 }
+
+                JsonObject? existingEntry = null;
+                var existingIndex = -1;
+                for (var i = 0; i < imports.Count; i++)
+                {
+                    if (imports[i] is JsonObject existing
+                        && string.Equals(ReadString(existing, "import_id"), parsedImportId.ToString("D"), StringComparison.Ordinal))
+                    {
+                        existingEntry = existing;
+                        existingIndex = i;
+                        break;
+                    }
+                }
+
+                var incomingJobId = GetStringArg(args, "job_id");
+                var incomingAssetRole = GetStringArg(args, "asset_role") ?? GetStringArg(args, "assetRole");
+                var incomingPath = GetStringArg(args, "path");
+                var incomingSourcePath = GetStringArg(args, "source_path");
+                var existingAssetRole = existingEntry is not null ? ReadString(existingEntry, "asset_role") : null;
+                var resolvedAssetRole = !string.IsNullOrWhiteSpace(incomingAssetRole)
+                    && !(string.Equals(incomingAssetRole, "model", StringComparison.Ordinal) && !string.IsNullOrWhiteSpace(existingAssetRole))
+                        ? incomingAssetRole
+                        : existingAssetRole ?? incomingAssetRole;
+
+                var importEntry = new JsonObject
+                {
+                    ["import_id"] = parsedImportId.ToString("D"),
+                    ["job_id"] = !string.IsNullOrWhiteSpace(incomingJobId) ? incomingJobId : (existingEntry is not null ? ReadString(existingEntry, "job_id") : null),
+                    ["asset_role"] = resolvedAssetRole,
+                    ["path"] = !string.IsNullOrWhiteSpace(incomingPath) ? incomingPath : (existingEntry is not null ? ReadString(existingEntry, "path") : null),
+                    ["source_path"] = !string.IsNullOrWhiteSpace(incomingSourcePath) ? incomingSourcePath : (existingEntry is not null ? ReadString(existingEntry, "source_path") : null),
+                    ["imported_ids"] = ReadStringArray(args, "imported_ids"),
+                    ["associated"] = GetBoolArg(args, "associated") ?? false,
+                    ["association_error"] = GetStringArg(args, "association_error"),
+                    ["recorded_at"] = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture),
+                };
+
+                var importModeApplied = GetStringArg(args, "import_mode_applied");
+                if (!string.IsNullOrWhiteSpace(importModeApplied))
+                    importEntry["import_mode_applied"] = importModeApplied;
+                else if (existingEntry?["import_mode_applied"] is JsonNode existingModeNode)
+                    importEntry["import_mode_applied"] = existingModeNode.DeepClone();
+
+                if (TryGetOptionalJsonNode(args, "applied_transform", out var transformNode) && transformNode is not null)
+                    importEntry["applied_transform"] = transformNode;
+                else if (existingEntry?["applied_transform"] is JsonNode existingTransformNode)
+                    importEntry["applied_transform"] = existingTransformNode.DeepClone();
+
+                if (TryGetOptionalJsonNode(args, "warnings", out var warningsNode) && warningsNode is not null)
+                    importEntry["warnings"] = warningsNode;
+                else if (existingEntry?["warnings"] is JsonNode existingWarningsNode)
+                    importEntry["warnings"] = existingWarningsNode.DeepClone();
+
+                var replacedExisting = existingIndex >= 0;
+                if (replacedExisting)
+                    imports[existingIndex] = importEntry;
+                else
+                    imports.Add(importEntry);
+
+                var replaced = _store.ReplaceJsonBlob(
+                    packageId,
+                    ReconstructionFileRoles.ImportManifest,
+                    manifest);
+                if (!replaced.Success)
+                {
+                    return Fail(
+                        Failure(
+                            "import_history_failed",
+                            replaced.Message ?? "Import history could not be recorded.",
+                            null,
+                            retryable: true),
+                        500);
+                }
+
+                return Ok(new Dictionary<string, object?>
+                {
+                    ["package_id"] = packageId.ToString("D"),
+                    ["import_id"] = parsedImportId.ToString("D"),
+                    ["recorded"] = true,
+                    ["idempotent_replay"] = replacedExisting,
+                });
             }
-
-            if (!replacedExisting)
-                imports.Add(importEntry);
-
-            var replaced = _store.ReplaceJsonBlob(
-                packageId,
-                ReconstructionFileRoles.ImportManifest,
-                manifest);
-            if (!replaced.Success)
+            finally
             {
-                return Fail(
-                    Failure(
-                        "import_history_failed",
-                        replaced.Message ?? "Import history could not be recorded.",
-                        null,
-                        retryable: true),
-                    500);
+                packageGate.Release();
             }
-
-            return Ok(new Dictionary<string, object?>
-            {
-                ["package_id"] = packageId.ToString("D"),
-                ["import_id"] = parsedImportId.ToString("D"),
-                ["recorded"] = true,
-                ["idempotent_replay"] = replacedExisting,
-            });
         }
 
         private ApiResponse CleanupPreparedImport(Dictionary<string, JsonElement> args)
@@ -459,8 +767,8 @@ namespace Rook.Handlers
             if (!TryParseGuid(args, "import_id", out var importId, out failure))
                 return Fail(failure!, 400);
 
-            var path = GetStringArg(args, "path");
-            if (string.IsNullOrWhiteSpace(path))
+            var candidatePath = GetStringArg(args, "bundle_path") ?? GetStringArg(args, "path");
+            if (string.IsNullOrWhiteSpace(candidatePath))
                 return Fail(Failure("invalid_request", "path is required.", "path"), 400);
 
             var package = _store.Get(packageId);
@@ -476,15 +784,13 @@ namespace Rook.Handlers
                 return Fail(Failure("invalid_package", "Reconstruction package directory could not be resolved.", "package_id"), 400);
 
             var expectedBundleDir = Path.GetFullPath(Path.Combine(artifactDir, $"import_bundle_{importId:N}"));
-            var requestedPath = Path.GetFullPath(path!);
-            var requestedBundleDir = Directory.Exists(requestedPath)
-                ? requestedPath
-                : Path.GetDirectoryName(requestedPath);
-            if (string.IsNullOrWhiteSpace(requestedBundleDir)
-                || !string.Equals(
-                    Path.GetFullPath(requestedBundleDir),
-                    expectedBundleDir,
-                    StringComparison.OrdinalIgnoreCase))
+            var expectedPrefix = expectedBundleDir.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal)
+                ? expectedBundleDir
+                : expectedBundleDir + Path.DirectorySeparatorChar;
+            var requestedFullPath = Path.GetFullPath(candidatePath!);
+            var insideExpectedBundle = string.Equals(requestedFullPath, expectedBundleDir, StringComparison.OrdinalIgnoreCase)
+                || requestedFullPath.StartsWith(expectedPrefix, StringComparison.OrdinalIgnoreCase);
+            if (!insideExpectedBundle)
             {
                 return Fail(
                     Failure("invalid_request", "path is not the prepared import bundle for import_id.", "path"),
@@ -583,6 +889,11 @@ namespace Rook.Handlers
             failure = null;
             if (!string.IsNullOrWhiteSpace(requestedRole))
             {
+                if (!ReconstructionPackageMaterializer.ImportableAssetRoles.Contains(requestedRole!))
+                {
+                    failure = Failure("invalid_request", "Requested assetRole is not an importable model role.", "assetRole");
+                    return null;
+                }
                 if (HasRole(package, requestedRole!))
                     return requestedRole;
                 failure = Failure("invalid_request", "Requested assetRole does not exist in the package.", "assetRole");
@@ -590,7 +901,9 @@ namespace Rook.Handlers
             }
 
             var preferred = ReadString(manifest, "preferred_asset");
-            if (!string.IsNullOrWhiteSpace(preferred) && HasRole(package, preferred!))
+            if (!string.IsNullOrWhiteSpace(preferred)
+                && ReconstructionPackageMaterializer.ImportableAssetRoles.Contains(preferred!)
+                && HasRole(package, preferred!))
                 return preferred;
 
             if (manifest["fallback_order"] is JsonArray fallbackOrder)
@@ -599,6 +912,7 @@ namespace Rook.Handlers
                 {
                     if (roleNode is JsonValue value
                         && value.TryGetValue<string>(out var role)
+                        && ReconstructionPackageMaterializer.ImportableAssetRoles.Contains(role)
                         && HasRole(package, role))
                     {
                         return role;
@@ -660,47 +974,261 @@ namespace Rook.Handlers
             };
         }
 
-        private Dictionary<string, object?>? MaterialRepair(
-            Artifact package,
-            Guid importId,
-            IReadOnlyDictionary<string, string> providerFileNames)
+        private static bool ValidateSmartImportOptions(
+            Dictionary<string, JsonElement> args,
+            out ReconstructionFailure? failure)
         {
-            var baseColorRole = BaseColorTextureRole(package);
-            if (baseColorRole is null) return null;
+            failure = null;
 
-            var maps = new List<object?>
+            if (TryGetValidatedOptionString(args, "import_mode", out var importMode, out failure))
             {
-                MaterialMapEntry(package, "base_color", baseColorRole, providerFileNames),
-            };
-
-            if (HasRole(package, "texture_normal"))
-                maps.Add(MaterialMapEntry(package, "normal", "texture_normal", providerFileNames));
-            if (HasRole(package, "texture_roughness"))
-                maps.Add(MaterialMapEntry(package, "roughness", "texture_roughness", providerFileNames));
-            if (HasRole(package, "texture_metallic"))
-                maps.Add(MaterialMapEntry(package, "metallic", "texture_metallic", providerFileNames));
-
-            return new Dictionary<string, object?>
+                if (importMode is not null && importMode is not ("mesh" or "subd"))
+                {
+                    failure = Failure("invalid_request", "import_mode must be 'mesh' or 'subd'.", "import_mode");
+                    return false;
+                }
+            }
+            else if (failure is not null)
             {
-                ["material_name"] = "Rook Reconstruction " + importId.ToString("N").Substring(0, 8),
-                ["maps"] = maps,
-            };
+                return false;
+            }
+
+            if (TryGetOptionalPositiveDouble(args, "target_size", out failure) is null && failure is not null)
+                return false;
+
+            if (TryGetValidatedOptionString(args, "size_axis", out var sizeAxis, out failure))
+            {
+                if (sizeAxis is not null && sizeAxis is not ("height" or "max_dimension"))
+                {
+                    failure = Failure("invalid_request", "size_axis must be 'height' or 'max_dimension'.", "size_axis");
+                    return false;
+                }
+            }
+            else if (failure is not null)
+            {
+                return false;
+            }
+
+            if (TryGetValidatedOptionString(args, "up_axis_fix", out var upAxisFix, out failure))
+            {
+                if (upAxisFix is not null && upAxisFix is not ("none" or "y_to_z"))
+                {
+                    failure = Failure("invalid_request", "up_axis_fix must be 'none' or 'y_to_z'.", "up_axis_fix");
+                    return false;
+                }
+            }
+            else if (failure is not null)
+            {
+                return false;
+            }
+
+            if (TryGetValidatedOptionString(args, "grounding", out var grounding, out failure))
+            {
+                if (grounding is not null && grounding is not ("none" or "world_z0" or "cplane"))
+                {
+                    failure = Failure("invalid_request", "grounding must be 'none', 'world_z0', or 'cplane'.", "grounding");
+                    return false;
+                }
+            }
+            else if (failure is not null)
+            {
+                return false;
+            }
+
+            return true;
         }
 
-        private Dictionary<string, object?> MaterialMapEntry(
-            Artifact package,
-            string channel,
-            string role,
-            IReadOnlyDictionary<string, string> providerFileNames)
+        private static bool TryGetValidatedOptionString(
+            Dictionary<string, JsonElement> args,
+            string field,
+            out string? value,
+            out ReconstructionFailure? failure)
         {
-            var path = _store.GetBlobAbsolutePath(package.Id, role);
-            return new Dictionary<string, object?>
+            value = null;
+            failure = null;
+            if (!args.TryGetValue(field, out var el) || el.ValueKind == JsonValueKind.Null)
+                return false;
+            if (el.ValueKind != JsonValueKind.String)
             {
-                ["channel"] = channel,
-                ["role"] = role,
-                ["path"] = path,
-                ["file_name"] = FileNameForRole(providerFileNames, role, path),
-            };
+                failure = Failure("invalid_request", $"{field} must be a string.", field);
+                return false;
+            }
+            value = el.GetString();
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                failure = Failure("invalid_request", $"{field} cannot be empty.", field);
+                return false;
+            }
+            return true;
+        }
+
+        private Dictionary<string, object?>? StageMaterialRepair(
+            Artifact package,
+            string assetRole,
+            string importPath,
+            Guid importId,
+            string? bundleDir,
+            IReadOnlyDictionary<string, string> providerFileNames,
+            List<object?> prepareWarnings,
+            out bool bundleCreated,
+            out ReconstructionFailure? failure)
+        {
+            bundleCreated = false;
+            failure = null;
+
+            if (string.Equals(assetRole, ReconstructionFileRoles.ModelFbx, StringComparison.Ordinal)
+                && ReconstructionAssetConfinement.CountBinaryFbxMaterials(importPath, out var fbxMaterialCount)
+                && fbxMaterialCount > 1)
+            {
+                prepareWarnings.Add(new Dictionary<string, object?>
+                {
+                    ["code"] = "multi_material_repair_skipped",
+                    ["message"] = $"Skipped single-material PBR repair because FBX defines {fbxMaterialCount} materials.",
+                });
+                return null;
+            }
+
+            if (string.Equals(assetRole, ReconstructionFileRoles.ModelObj, StringComparison.Ordinal)
+                && HasRole(package, ReconstructionFileRoles.MaterialMtl))
+            {
+                var mtlPath = _store.GetBlobAbsolutePath(package.Id, ReconstructionFileRoles.MaterialMtl);
+                var mtlMaterialCount = ReconstructionAssetConfinement.CountMtlMaterials(mtlPath);
+                if (mtlMaterialCount > 1)
+                {
+                    prepareWarnings.Add(new Dictionary<string, object?>
+                    {
+                        ["code"] = "multi_material_repair_skipped",
+                        ["message"] = $"Skipped single-material PBR repair because MTL defines {mtlMaterialCount} materials.",
+                    });
+                    return null;
+                }
+            }
+
+            var materialName = "Rook Reconstruction " + importId.ToString("N").Substring(0, 8);
+            var texPrefix = $"rook_{package.Id:N}".Substring(0, 13) + $"_{importId:N}".Substring(0, 9);
+
+            var baseColorRole = BaseColorTextureRole(package);
+            if (baseColorRole is not null)
+            {
+                var roleChannels = new List<(string Channel, string Role)>
+                {
+                    ("base_color", baseColorRole),
+                };
+                if (HasRole(package, "texture_normal"))
+                    roleChannels.Add(("normal", "texture_normal"));
+                if (HasRole(package, "texture_roughness"))
+                    roleChannels.Add(("roughness", "texture_roughness"));
+                if (HasRole(package, "texture_metallic"))
+                    roleChannels.Add(("metallic", "texture_metallic"));
+
+                var texturesDir = string.IsNullOrWhiteSpace(bundleDir) ? null : Path.Combine(bundleDir!, "textures");
+                if (texturesDir is not null)
+                {
+                    try
+                    {
+                        bundleCreated = !Directory.Exists(bundleDir!);
+                        Directory.CreateDirectory(texturesDir);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        failure = Failure("import_failed", "Material repair texture staging directory could not be created.", null, retryable: true);
+                        return null;
+                    }
+                }
+
+                var maps = new List<object?>();
+                foreach (var (channel, role) in roleChannels)
+                {
+                    var srcPath = _store.GetBlobAbsolutePath(package.Id, role);
+                    var stagedPath = srcPath;
+                    if (texturesDir is not null && File.Exists(srcPath))
+                    {
+                        var ext = Path.GetExtension(srcPath);
+                        if (string.IsNullOrWhiteSpace(ext)) ext = ".png";
+                        var uniqueDest = Path.Combine(texturesDir, $"{texPrefix}_{role}{ext}");
+                        try
+                        {
+                            File.Copy(srcPath, uniqueDest, overwrite: true);
+                            stagedPath = uniqueDest;
+                        }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                        {
+                            failure = Failure("import_failed", "Material repair texture could not be staged.", null, retryable: true);
+                            return null;
+                        }
+                    }
+
+                    maps.Add(new Dictionary<string, object?>
+                    {
+                        ["channel"] = channel,
+                        ["role"] = role,
+                        ["path"] = stagedPath,
+                        ["file_name"] = FileNameForRole(providerFileNames, role, srcPath),
+                    });
+                }
+
+                return new Dictionary<string, object?>
+                {
+                    ["material_name"] = materialName,
+                    ["maps"] = maps,
+                };
+            }
+
+            if (string.Equals(assetRole, ReconstructionFileRoles.ModelFbx, StringComparison.Ordinal)
+                && !string.IsNullOrWhiteSpace(bundleDir))
+            {
+                var texturesDir = Path.Combine(bundleDir!, "textures");
+                try
+                {
+                    var existedBefore = Directory.Exists(bundleDir!);
+                    if (!ReconstructionAssetConfinement.ExtractBinaryFbxEmbeddedPbrTextures(
+                            importPath,
+                            texturesDir,
+                            texPrefix,
+                            out var fbxTextures,
+                            out var fbxErr))
+                    {
+                        failure = Failure("invalid_package", fbxErr ?? "Embedded FBX textures could not be extracted.", "package_id");
+                        return null;
+                    }
+
+                    if (fbxTextures.Count == 0)
+                        return null;
+
+                    if (!existedBefore)
+                        bundleCreated = true;
+
+                    var fbxMaps = new List<object?>();
+                    foreach (var channel in new[] { "base_color", "normal", "roughness", "metallic" })
+                    {
+                        if (!fbxTextures.TryGetValue(channel, out var tex))
+                            continue;
+                        fbxMaps.Add(new Dictionary<string, object?>
+                        {
+                            ["channel"] = channel,
+                            ["role"] = "fbx_embedded_" + channel,
+                            ["path"] = tex.Path,
+                            ["file_name"] = tex.FileName,
+                        });
+                    }
+
+                    if (fbxMaps.Count > 0)
+                    {
+                        return new Dictionary<string, object?>
+                        {
+                            ["material_name"] = materialName,
+                            ["maps"] = fbxMaps,
+                        };
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    failure = Failure("import_failed", "Embedded FBX textures could not be staged.", null, retryable: true);
+                    return null;
+                }
+            }
+
+            return null;
         }
 
         private static string? BaseColorTextureRole(Artifact package)
@@ -719,20 +1247,20 @@ namespace Rook.Handlers
                         || r.IndexOf("color", StringComparison.OrdinalIgnoreCase) >= 0));
         }
 
-        private string? StageObjImportBundle(
+        private string? StageAndValidateImportBundle(
+            string assetRole,
             string sourcePath,
             string primaryFileName,
-            Guid importId,
+            string bundleDir,
             IReadOnlyList<Dictionary<string, object?>> companionFiles,
             out ReconstructionFailure? failure)
         {
             failure = null;
-            var sourceDir = Path.GetDirectoryName(sourcePath);
-            if (string.IsNullOrWhiteSpace(sourceDir) || !File.Exists(sourcePath))
+            if (string.IsNullOrWhiteSpace(bundleDir) || !File.Exists(sourcePath))
             {
                 failure = Failure(
                     "invalid_package",
-                    "Reconstruction OBJ source file was not found.",
+                    $"Reconstruction {assetRole} source file was not found.",
                     "package_id");
                 return null;
             }
@@ -753,7 +1281,7 @@ namespace Rook.Handlers
                 {
                     failure = Failure(
                         "invalid_package",
-                        "Reconstruction OBJ companion file was not found.",
+                        $"Reconstruction {assetRole} companion file was not found.",
                         "package_id");
                     return null;
                 }
@@ -761,27 +1289,62 @@ namespace Rook.Handlers
                     return null;
             }
 
-            var bundleDir = Path.Combine(sourceDir, $"import_bundle_{importId:N}");
             try
             {
                 Directory.CreateDirectory(bundleDir);
                 var stagedPrimary = Path.Combine(bundleDir, primaryFileName);
                 File.Copy(sourcePath, stagedPrimary, overwrite: false);
+                var mtlPaths = new List<string>();
+                var declaredMtlNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var declaredTextureNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var declaredCompanionNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
                 foreach (var companion in companionFiles)
                 {
                     var companionPath = (string)companion["path"]!;
                     var companionName = (string)companion["file_name"]!;
-                    File.Copy(companionPath, Path.Combine(bundleDir, companionName), overwrite: false);
+                    var companionRole = companion.TryGetValue("role", out var r) ? r as string : null;
+                    var dest = Path.Combine(bundleDir, companionName);
+                    File.Copy(companionPath, dest, overwrite: false);
+                    declaredCompanionNames.Add(companionName);
+                    if (string.Equals(companionRole, ReconstructionFileRoles.MaterialMtl, StringComparison.Ordinal))
+                    {
+                        declaredMtlNames.Add(companionName);
+                        mtlPaths.Add(dest);
+                    }
+                    else if (!string.IsNullOrWhiteSpace(companionRole)
+                        && companionRole!.StartsWith("texture", StringComparison.Ordinal))
+                    {
+                        declaredTextureNames.Add(companionName);
+                    }
+                }
+
+                if (string.Equals(assetRole, ReconstructionFileRoles.ModelObj, StringComparison.Ordinal))
+                {
+                    if (!ReconstructionAssetConfinement.ValidateObjAndMtlBundle(
+                            stagedPrimary, mtlPaths, declaredMtlNames, declaredTextureNames, out var objErr))
+                    {
+                        failure = Failure("invalid_package", objErr!, "package_id");
+                        return null;
+                    }
+                }
+                else if (string.Equals(assetRole, ReconstructionFileRoles.ModelFbx, StringComparison.Ordinal))
+                {
+                    if (!ReconstructionAssetConfinement.ValidateBinaryFbxFile(
+                            stagedPrimary, declaredCompanionNames, out var fbxErr))
+                    {
+                        failure = Failure("invalid_package", fbxErr!, "package_id");
+                        return null;
+                    }
                 }
 
                 return stagedPrimary;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                TryDeleteDirectory(bundleDir);
                 failure = Failure(
                     "import_failed",
-                    "Reconstruction OBJ import bundle could not be staged.",
+                    $"Reconstruction {assetRole} import bundle could not be staged.",
                     null,
                     retryable: true);
                 return null;
@@ -826,18 +1389,7 @@ namespace Rook.Handlers
         }
 
         private Dictionary<string, string> ProviderFileNamesByRole(Guid packageId, Artifact package)
-        {
-            try
-            {
-                var json = JsonNode.Parse(File.ReadAllText(
-                    _store.GetBlobAbsolutePath(packageId, ReconstructionFileRoles.ProviderResultJson))) as JsonObject;
-                return json is null ? new() : ReconstructionProviderFileNames.ProviderFileNamesByRole(json, package);
-            }
-            catch (Exception ex) when (ex is IOException or JsonException or InvalidOperationException)
-            {
-                return new();
-            }
-        }
+            => ReconstructionProviderFileNames.ResolveForPackage(_store, package);
 
         private static string FileNameForRole(
             IReadOnlyDictionary<string, string> providerFileNames,
@@ -874,25 +1426,79 @@ namespace Rook.Handlers
                 resolvedImportRole = ResolveAssetRole(package, manifest, requestedRole: null, out _);
             }
 
+            var providerFileNames = ReconstructionProviderFileNames.ResolveForPackage(_store, package);
+            var assetRoles = package.Files
+                .Select(f => f.Role)
+                .Where(IsAssetRole)
+                .ToArray();
+            var assetSizes = ResolveAssetSizes(package, assetRoles);
+
+            var parentPackageIdStr = ReadString(package.Metadata, "parent_package_id");
+            var rootPackageIdStr = ReadString(package.Metadata, "root_package_id");
+            Guid? parsedParentId = Guid.TryParse(parentPackageIdStr, out var tmpParentId) ? tmpParentId : null;
+
             return new Dictionary<string, object?>
             {
                 ["artifact_id"] = package.Id.ToString("D"),
                 ["kind"] = package.Kind,
-                ["asset_roles"] = package.Files
-                    .Select(f => f.Role)
-                    .Where(IsAssetRole)
-                    .ToArray(),
+                ["asset_roles"] = assetRoles,
                 ["preferred_asset_role"] = preferred,
                 ["resolved_import_role"] = resolvedImportRole,
+                ["provider_file_names"] = providerFileNames,
+                ["asset_sizes"] = assetSizes,
+                ["provider"] = ReadString(package.Metadata, "provider"),
+                ["parent_package_id"] = parentPackageIdStr,
+                ["root_package_id"] = rootPackageIdStr,
+                ["thumbnail_artifact_id"] = ResolveThumbnailArtifactId(_store, package.Id, parsedParentId, rootPackageIdStr),
+                ["operation"] = ReadString(package.Metadata, "operation"),
+                ["topology"] = ReadString(package.Metadata, "topology"),
+                ["mesh_stats"] = package.Metadata.TryGetValue("mesh_stats", out var ms) && ms is JsonObject msObj
+                    ? msObj.DeepClone()
+                    : null,
             };
+        }
+
+        private Dictionary<string, long> ResolveAssetSizes(Artifact package, IReadOnlyList<string> assetRoles)
+        {
+            var sizes = new Dictionary<string, long>(StringComparer.Ordinal);
+            if (package.Metadata.TryGetValue("asset_sizes", out var sizeNode)
+                && sizeNode is JsonObject sizeObj)
+            {
+                foreach (var kvp in sizeObj)
+                {
+                    if (kvp.Value is JsonValue jv && jv.TryGetValue<long>(out var bytes) && bytes >= 0)
+                        sizes[kvp.Key] = bytes;
+                }
+            }
+
+            foreach (var role in assetRoles)
+            {
+                if (sizes.ContainsKey(role)) continue;
+                try
+                {
+                    var abs = _store.GetBlobAbsolutePath(package.Id, role);
+                    if (File.Exists(abs))
+                        sizes[role] = new FileInfo(abs).Length;
+                }
+                catch (Exception ex) when (ex is IOException or KeyNotFoundException or UnauthorizedAccessException)
+                {
+                }
+            }
+
+            return sizes;
         }
 
         private static Dictionary<string, object?> ModelToObj(ReconstructionModelEntry model)
             => new()
             {
                 ["model_id"] = model.ModelId,
+                ["display_name"] = model.DisplayName ?? model.ModelId,
                 ["provider"] = model.Provider,
+                ["provider_model_id"] = model.EffectiveProviderModelId,
                 ["task"] = model.Task,
+                ["operation_kind"] = model.EffectiveOperationKind,
+                ["output_topology"] = model.OutputTopology,
+                ["advisory_cost"] = model.AdvisoryCost,
                 ["status"] = model.Status,
                 ["enabled"] = model.Enabled,
                 ["pipeline_roles"] = model.PipelineRoles,
@@ -903,8 +1509,8 @@ namespace Rook.Handlers
                 ["supports_pbr"] = model.SupportsPbr,
                 ["preprocessing"] = new Dictionary<string, object?>
                 {
-                    ["recommended"] = model.Preprocessing.Recommended,
-                    ["required"] = model.Preprocessing.Required,
+                    ["recommended"] = model.Preprocessing?.Recommended ?? false,
+                    ["required"] = model.Preprocessing?.Required ?? false,
                 },
                 ["input"] = InputToObj(model.Input),
                 ["prompt"] = PromptToObj(model.Prompt),
@@ -942,6 +1548,7 @@ namespace Rook.Handlers
             {
                 ["mode"] = input.Mode,
                 ["source_field"] = input.SourceField,
+                ["min_views"] = input.MinViews,
             };
             if (input.ViewSlots is not null)
             {
@@ -977,7 +1584,125 @@ namespace Rook.Handlers
                 };
 
         private static Dictionary<string, object?> JobToObj(ReconstructionJobLedgerRecord job)
-            => new()
+            => JobToObj(job, store: null);
+
+        private static readonly (string Role, string Format)[] PrimaryFormatOrder =
+        {
+            (ReconstructionFileRoles.ModelGlb, "GLB"),
+            (ReconstructionFileRoles.ModelFbx, "FBX"),
+            (ReconstructionFileRoles.ModelObj, "OBJ"),
+            (ReconstructionFileRoles.ModelStl, "STL"),
+            (ReconstructionFileRoles.ModelUsdz, "USDZ"),
+        };
+
+        private static Artifact? TryGetPackageSafe(ArtifactStore? store, Guid id)
+        {
+            if (store is null || id == Guid.Empty)
+                return null;
+            try
+            {
+                return store.Get(id);
+            }
+            catch (Exception ex) when (ex is IOException or JsonException or InvalidDataException or UnauthorizedAccessException or FormatException or ArgumentException)
+            {
+                return null;
+            }
+        }
+
+        private static string? ResolveThumbnailArtifactId(
+            ArtifactStore? store,
+            Guid? packageId,
+            Guid? parentPackageId,
+            string? rootPackageId)
+        {
+            if (store is null)
+                return null;
+
+            var candidates = new List<Guid>(3);
+            if (packageId is { } p && p != Guid.Empty)
+                candidates.Add(p);
+            if (parentPackageId is { } parent && parent != Guid.Empty && !candidates.Contains(parent))
+                candidates.Add(parent);
+            if (!string.IsNullOrWhiteSpace(rootPackageId)
+                && Guid.TryParse(rootPackageId, out var rootId)
+                && rootId != Guid.Empty
+                && !candidates.Contains(rootId))
+            {
+                candidates.Add(rootId);
+            }
+
+            foreach (var candidateId in candidates)
+            {
+                var pkg = TryGetPackageSafe(store, candidateId);
+                if (pkg is null) continue;
+                if (pkg.Files.Any(f => string.Equals(f.Role, ReconstructionFileRoles.Thumbnail, StringComparison.Ordinal)))
+                    return pkg.Id.ToString("D");
+            }
+            return null;
+        }
+
+        private static (string? PrimaryFormat, string? Topology, long? PrimaryAssetBytes, string? ThumbnailArtifactId)
+            TryReadPackageJobMeta(ArtifactStore? store, ReconstructionJobLedgerRecord job, string? rootPackageId)
+        {
+            var resPkg = job.ResultArtifactId is { } resId
+                ? TryGetPackageSafe(store, resId)
+                : null;
+            string? primaryRole = null;
+            string? primaryFormat = null;
+            string? topology = null;
+            long? primaryAssetBytes = null;
+
+            if (resPkg is not null)
+            {
+                foreach (var (role, fmt) in PrimaryFormatOrder)
+                {
+                    if (resPkg.Files.Any(f => string.Equals(f.Role, role, StringComparison.Ordinal)))
+                    {
+                        primaryRole = role;
+                        primaryFormat = fmt;
+                        break;
+                    }
+                }
+                topology = ReadString(resPkg.Metadata, "topology");
+                if (primaryRole is not null)
+                {
+                    if (resPkg.Metadata.TryGetValue("asset_sizes", out var sizeNode)
+                        && sizeNode is JsonObject sizeObj
+                        && sizeObj.TryGetPropertyValue(primaryRole, out var sizeVal)
+                        && sizeVal is JsonValue jv
+                        && jv.TryGetValue<long>(out var bytes)
+                        && bytes >= 0)
+                    {
+                        primaryAssetBytes = bytes;
+                    }
+                    else if (store is not null)
+                    {
+                        try
+                        {
+                            var abs = store.GetBlobAbsolutePath(resPkg.Id, primaryRole);
+                            if (File.Exists(abs))
+                                primaryAssetBytes = new FileInfo(abs).Length;
+                        }
+                        catch (Exception ex) when (ex is IOException or KeyNotFoundException or UnauthorizedAccessException)
+                        {
+                        }
+                    }
+                }
+            }
+
+            var thumbId = ResolveThumbnailArtifactId(store, job.ResultArtifactId, job.ParentPackageId, rootPackageId);
+            return (primaryFormat, topology, primaryAssetBytes, thumbId);
+        }
+
+        private static Dictionary<string, object?> JobToObj(
+            ReconstructionJobLedgerRecord job,
+            ArtifactStore? store)
+        {
+            var rootPackageId = ResolveJobRootPackageId(job, store);
+            var (primaryFormat, topology, primaryAssetBytes, thumbId) =
+                TryReadPackageJobMeta(store, job, rootPackageId);
+
+            return new()
             {
                 ["job_id"] = job.JobId.ToString("D"),
                 ["state"] = StateToString(job.State),
@@ -989,12 +1714,52 @@ namespace Rook.Handlers
                     ? null
                     : job.SourceArtifactId.ToString("D"),
                 ["source_role"] = job.SourceRole,
+                ["parent_package_id"] = job.ParentPackageId?.ToString("D"),
+                ["root_package_id"] = rootPackageId,
+                ["operation"] = job.Operation,
+                ["primary_format"] = primaryFormat,
+                ["topology"] = topology,
+                ["primary_asset_bytes"] = primaryAssetBytes,
+                ["thumbnail_artifact_id"] = thumbId,
                 ["created_at"] = job.CreatedAt.ToString("O", CultureInfo.InvariantCulture),
                 ["updated_at"] = job.UpdatedAt.ToString("O", CultureInfo.InvariantCulture),
                 ["result_artifact_id"] = job.ResultArtifactId?.ToString("D"),
                 ["result_available"] = job.ResultAvailable,
                 ["error"] = job.Error is null ? null : FailureToObj(job.Error),
             };
+        }
+
+        private static string? ResolveJobRootPackageId(ReconstructionJobLedgerRecord job, ArtifactStore? store)
+        {
+            if (store is not null && job.ResultArtifactId is { } resId && resId != Guid.Empty)
+            {
+                try
+                {
+                    var resPkg = store.Get(resId);
+                    if (resPkg is not null)
+                        return ReadString(resPkg.Metadata, "root_package_id") ?? resId.ToString("D");
+                }
+                catch (Exception ex) when (ex is IOException or JsonException or InvalidDataException or UnauthorizedAccessException or FormatException or ArgumentException)
+                {
+                    return job.ParentPackageId?.ToString("D") ?? resId.ToString("D");
+                }
+            }
+            if (store is not null && job.ParentPackageId is { } parentId && parentId != Guid.Empty)
+            {
+                try
+                {
+                    var parentPkg = store.Get(parentId);
+                    if (parentPkg is not null)
+                        return ReadString(parentPkg.Metadata, "root_package_id") ?? parentId.ToString("D");
+                }
+                catch (Exception ex) when (ex is IOException or JsonException or InvalidDataException or UnauthorizedAccessException or FormatException or ArgumentException)
+                {
+                    return parentId.ToString("D");
+                }
+                return parentId.ToString("D");
+            }
+            return job.ParentPackageId?.ToString("D") ?? job.ResultArtifactId?.ToString("D");
+        }
 
         private static Dictionary<string, object?> WarningToObj(ReconstructionWarning warning)
             => new()
@@ -1024,7 +1789,9 @@ namespace Rook.Handlers
             => failure.Code switch
             {
                 "not_found" => 404,
+                "import_id_conflict" => 409,
                 "invalid_json" or "invalid_request" or "filename_collision" or "invalid_package"
+                    or "postprocess_source_ineligible"
                     or "invalid_source_role"
                     or "invalid_source_artifact" or "invalid_source_file"
                     or "invalid_source_dimensions"
@@ -1034,7 +1801,7 @@ namespace Rook.Handlers
                 // remediation text.
                 "missing_credential" => 400,
                 "quota_exceeded" => 429,
-                "provider_unavailable" or "native_unavailable" => 503,
+                "provider_unavailable" or "native_unavailable" or "import_indeterminate" => 503,
                 "content_policy" => 422,
                 _ => 500,
             };
@@ -1092,6 +1859,35 @@ namespace Rook.Handlers
 
             failure = Failure("invalid_request", $"{name} must be a positive integer.", name);
             return null;
+        }
+
+        private static double? TryGetOptionalPositiveDouble(
+            Dictionary<string, JsonElement> args,
+            string name,
+            out ReconstructionFailure? failure)
+        {
+            failure = null;
+            if (!args.TryGetValue(name, out var el) || el.ValueKind == JsonValueKind.Null)
+                return null;
+
+            if (el.ValueKind == JsonValueKind.Number && el.TryGetDouble(out var value)
+                && !double.IsNaN(value) && !double.IsInfinity(value) && value > 0)
+                return value;
+
+            failure = Failure("invalid_request", $"{name} must be a positive finite number.", name);
+            return null;
+        }
+
+        private static bool TryGetOptionalJsonNode(
+            Dictionary<string, JsonElement> args,
+            string name,
+            out JsonNode? node)
+        {
+            node = null;
+            if (!args.TryGetValue(name, out var el) || el.ValueKind == JsonValueKind.Null)
+                return false;
+            node = JsonNode.Parse(el.GetRawText());
+            return true;
         }
 
         private static bool TryParseJobId(

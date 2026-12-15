@@ -1709,9 +1709,21 @@ namespace Rook.UI.Web
             }
         }
 
+        internal bool IsTrustedEntryDocumentUri(string? uri)
+            => !string.IsNullOrEmpty(uri)
+                && string.Equals(uri, $"{VirtualHostOrigin}/{EntryPage}", StringComparison.Ordinal);
+
         private void OnNavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs e)
         {
             if (_disposed) return;
+
+            if (!IsTrustedEntryDocumentUri(e.Uri))
+            {
+                e.Cancel = true;
+                TraceWebViewFocus("navigation-blocked",
+                    $"id={e.NavigationId};uri={e.Uri}");
+                return;
+            }
 
             TraceWebViewFocus("navigation-starting",
                 $"id={e.NavigationId};uri={e.Uri};redirected={e.IsRedirected};" +
@@ -1780,6 +1792,12 @@ namespace Rook.UI.Web
             object? sender, CoreWebView2WebMessageReceivedEventArgs e)
         {
             if (_disposed) return;
+
+            if (!IsTrustedEntryDocumentUri(e.Source))
+            {
+                TraceWebViewFocus("bridge-message-rejected", $"source={e.Source}");
+                return;
+            }
 
             string? incomingJson;
             try { incomingJson = e.WebMessageAsJson; }

@@ -1,41 +1,16 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Net.Http;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Rook.Services.Vision.Fal;
+using Rook.Services.Vision.Fal.Models;
 using Rook.Services.Vision.Generation;
 
 namespace Rook.Services.Reconstruction.Fal;
-
-/// <summary>
-/// Internal signal that the fal API key is not configured, raised at the reconstruction fal edge
-/// (<see cref="FalApiTransport"/> / <see cref="FalReconstructionSourceImagePublisher"/>) and caught at
-/// the <c>ReconstructionJobManager</c> boundary, which maps it to the public <c>missing_credential</c>
-/// failure. NOT part of the public contract. Carries a short diagnostic only — the public remediation
-/// text is owned by <c>ReconstructionErrorMapping.MissingCredentialFailure()</c>.
-/// </summary>
-internal sealed class ReconstructionCredentialMissingException : Exception
-{
-    public ReconstructionCredentialMissingException()
-        : base("fal API key is not configured.")
-    {
-    }
-}
-
-public sealed record ReconstructionProviderSubmitRequest(
-    string ModelId,
-    IReadOnlyList<ReconstructionProviderViewUrl> ViewUrls,
-    JsonObject Options);
-
-/// <summary>
-/// One published source-image URL keyed to its named provider input field (front first). The manager
-/// resolves each view's <see cref="Field"/> from the catalog (<c>input.view_slots[].field</c> /
-/// <c>input.source_field</c>); single-image submits carry a one-entry list.
-/// </summary>
-public sealed record ReconstructionProviderViewUrl(string Field, Uri Url);
 
 /// <summary>
 /// Narrow transport seam over <see cref="FalApiClient"/> that binds the fal API key at the edge so
@@ -65,7 +40,7 @@ public sealed class FalApiTransport : IFalTransport
     {
         var apiKey = _apiKey();
         if (string.IsNullOrWhiteSpace(apiKey))
-            throw new ReconstructionCredentialMissingException();
+            throw new ReconstructionCredentialMissingException("fal");
         return apiKey!;
     }
 
@@ -79,36 +54,6 @@ public sealed class FalApiTransport : IFalTransport
         => _client.SendAsync(Key(), method, url, bodyJson, ct);
 }
 
-/// <summary>
-/// Reconstruction-specific provider contract that returns the shared, modality-neutral generation
-/// outcome union (rather than the generic <c>IGenerationProvider&lt;TRequest,TCapability&gt;</c>,
-/// which over-fits a single-artifact model onto the multi-asset reconstruction package). Submit is
-/// always async/queued for fal reconstruction.
-/// </summary>
-public interface IReconstructionProvider
-{
-    Task<ProviderSubmitOutcome> SubmitAsync(
-        ReconstructionProviderSubmitRequest request,
-        CancellationToken cancellationToken);
-
-    Task<ProviderStatusOutcome> GetStatusAsync(
-        ProviderJobHandle handle,
-        CancellationToken cancellationToken);
-
-    Task<ProviderResultOutcome> FetchResultAsync(
-        ProviderJobHandle handle,
-        CancellationToken cancellationToken);
-
-    Task<ProviderCancelOutcome> CancelAsync(
-        ProviderJobHandle handle,
-        CancellationToken cancellationToken);
-}
-
-/// <summary>
-/// Publishes a resolved source image to the fal CDN and returns its signed URL. Storage-agnostic:
-/// the caller (manager) resolves bytes/mime/fileName from the artifact store and passes only those,
-/// so this type never reads files or touches the artifact store.
-/// </summary>
 public sealed class FalReconstructionSourceImagePublisher : IReconstructionSourceImagePublisher
 {
     public const int SourceImageExpirationSeconds = 3600;
@@ -124,7 +69,7 @@ public sealed class FalReconstructionSourceImagePublisher : IReconstructionSourc
         _secrets = secrets ?? throw new ArgumentNullException(nameof(secrets));
     }
 
-    public async Task<Uri> PublishAsync(
+    public async Task<PublishedSourceAsset> PublishAsync(
         byte[] bytes,
         string mimeType,
         string fileName,
@@ -137,16 +82,28 @@ public sealed class FalReconstructionSourceImagePublisher : IReconstructionSourc
 
         var apiKey = _secrets.GetSecret(GenerationSecretKeys.FalApiKey);
         if (string.IsNullOrWhiteSpace(apiKey))
-            throw new ReconstructionCredentialMissingException();
+            throw new ReconstructionCredentialMissingException("fal");
 
-        var fileUrl = await _client.UploadFileToCdnAsync(
-            apiKey!,
-            fileName,
-            bytes,
-            mimeType,
-            FalUploadPlatformHeaders.ForSourceUpload(SourceImageExpirationSeconds),
-            ct).ConfigureAwait(false);
-        return new Uri(fileUrl, UriKind.Absolute);
+        try
+        {
+            var fileUrl = await _client.UploadFileToCdnAsync(
+                apiKey!,
+                fileName,
+                bytes,
+                mimeType,
+                FalUploadPlatformHeaders.ForSourceUpload(SourceImageExpirationSeconds),
+                ct).ConfigureAwait(false);
+            var ext = Path.GetExtension(fileName).TrimStart('.').ToLowerInvariant();
+            return new PublishedSourceAsset(
+                "url",
+                new Uri(fileUrl, UriKind.Absolute),
+                Token: null,
+                FileExtension: string.IsNullOrWhiteSpace(ext) ? null : ext);
+        }
+        catch (FalApiException ex)
+        {
+            throw new ReconstructionUploadException("fal", "fal CDN source upload failed.", ex);
+        }
     }
 }
 
@@ -169,12 +126,21 @@ public sealed class FalReconstructionProvider : IReconstructionProvider
         _transport = transport ?? throw new ArgumentNullException(nameof(transport));
     }
 
+    public static readonly IReadOnlyCollection<string> SupportedExtensions =
+        new[] { ".png", ".jpg", ".jpeg", ".webp" };
+
+    public static bool IsAllowedDownloadUri(Uri url)
+        => FalPayloadMapper.IsAllowedFalResultUrl(url);
+
     public async Task<ProviderSubmitOutcome> SubmitAsync(
         ReconstructionProviderSubmitRequest request,
         CancellationToken cancellationToken)
     {
         if (request is null) throw new ArgumentNullException(nameof(request));
 
+        var endpointId = string.IsNullOrWhiteSpace(request.ProviderModelId)
+            ? request.ModelId
+            : request.ProviderModelId;
         var payload = BuildSubmitPayload(request);
         // Cancellation before dispatch is safe. After dispatch the queue may have accepted the work.
         cancellationToken.ThrowIfCancellationRequested();
@@ -182,7 +148,7 @@ public sealed class FalReconstructionProvider : IReconstructionProvider
         try
         {
             response = await _transport.PostJsonAsync(
-                QueueSubmitUri(request.ModelId),
+                QueueSubmitUri(endpointId),
                 payload.ToJsonString(),
                 cancellationToken).ConfigureAwait(false);
         }
@@ -337,20 +303,98 @@ public sealed class FalReconstructionProvider : IReconstructionProvider
             return new FailedCancelOutcome(TransportError("cancel"));
         }
 
+        string? status = null;
+        var hasErrorField = false;
+        var hasValidJsonObject = false;
+        var hasStatusProperty = false;
+        var statusIsString = false;
+        var objectKeyCount = 0;
+        var trimmedBody = response.Body?.Trim() ?? string.Empty;
+        if (trimmedBody.Length > 0)
+        {
+            try
+            {
+                if (JsonNode.Parse(trimmedBody) is JsonObject obj)
+                {
+                    hasValidJsonObject = true;
+                    objectKeyCount = obj.Count;
+                    if (obj.TryGetPropertyValue("status", out var statusNode))
+                    {
+                        hasStatusProperty = true;
+                        if (statusNode is JsonValue statusValue
+                            && statusValue.TryGetValue<string>(out var statusText))
+                        {
+                            statusIsString = true;
+                            status = statusText;
+                        }
+                    }
+
+                    hasErrorField = HasNonEmptyErrorField(obj, "error")
+                        || HasNonEmptyErrorField(obj, "detail")
+                        || HasNonEmptyErrorField(obj, "message");
+                }
+            }
+            catch (JsonException) { }
+        }
+
+        if (response.StatusCode == 202
+            || string.Equals(status, "CANCELLATION_REQUESTED", StringComparison.OrdinalIgnoreCase))
+        {
+            return new FailedCancelOutcome(new GenerationError(
+                GenerationErrorCode.ExecutionFailed,
+                "Remote cancellation was requested; the running job may still complete and incur charges.",
+                Retryable: false,
+                ProviderErrorCode: "fal_cancellation_requested"));
+        }
+
         if (response.IsSuccessStatusCode)
-            return new CanceledOutcome();
-        if (response.StatusCode == 400)
+        {
+            var recognizedStringStatus = statusIsString
+                && (string.Equals(status, "OK", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(status, "CANCELED", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(status, "CANCELLED", StringComparison.OrdinalIgnoreCase));
+            var emptySuccessObject = !hasStatusProperty && objectKeyCount == 0;
+            if (trimmedBody.Length == 0
+                || (hasValidJsonObject && !hasErrorField && (recognizedStringStatus || emptySuccessObject)))
+            {
+                return new CanceledOutcome();
+            }
+
+            return new FailedCancelOutcome(new GenerationError(
+                GenerationErrorCode.ExecutionFailed,
+                "Provider returned an unrecognized cancellation response.",
+                Retryable: false));
+        }
+
+        if (response.StatusCode == 400
+            && string.Equals(status, "ALREADY_COMPLETED", StringComparison.OrdinalIgnoreCase))
+        {
             return new AlreadyTerminalOutcome(GenerationLifecycleState.Completed);
+        }
+
         return new FailedCancelOutcome(FalErrorMapper.MapHttpFailure(response));
+    }
+
+    private static bool HasNonEmptyErrorField(JsonObject obj, string key)
+    {
+        if (!obj.TryGetPropertyValue(key, out var node) || node is null)
+            return false;
+        if (node is JsonValue value && value.TryGetValue<string>(out var text))
+            return !string.IsNullOrWhiteSpace(text);
+        return true;
     }
 
     private static JsonObject BuildSubmitPayload(ReconstructionProviderSubmitRequest request)
     {
         var payload = new JsonObject();
-        foreach (var view in request.ViewUrls)
-            payload[view.Field] = view.Url.ToString();
         foreach (var kvp in request.Options)
             payload[kvp.Key] = kvp.Value?.DeepClone();
+        foreach (var view in request.Views)
+        {
+            var url = view.Asset.Url?.ToString();
+            if (!string.IsNullOrWhiteSpace(url))
+                payload[view.Field] = url;
+        }
         return payload;
     }
 

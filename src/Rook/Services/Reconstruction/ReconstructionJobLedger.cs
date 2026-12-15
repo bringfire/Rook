@@ -41,9 +41,14 @@ public sealed record ReconstructionJobLedgerRecord(
     Guid? ResultArtifactId,
     bool ResultAvailable,
     ReconstructionFailure? Error,
-    bool TextureExpected)
+    bool TextureExpected,
+    IReadOnlyList<Guid>? SourceArtifactIds = null,
+    Guid? IntendedResultArtifactId = null,
+    Guid? ParentPackageId = null,
+    string? Prompt = null,
+    string? Operation = null)
 {
-    public const int CurrentSchemaVersion = 3;
+    public const int CurrentSchemaVersion = 4;
 
     public const string DefaultTask = "single_image_to_3d";
 
@@ -53,15 +58,25 @@ public sealed record ReconstructionJobLedgerRecord(
         Guid sourceArtifactId,
         string sourceRole,
         bool textureExpected = false,
-        string task = DefaultTask)
+        string task = DefaultTask,
+        string provider = "fal",
+        IReadOnlyList<Guid>? sourceArtifactIds = null,
+        Guid? intendedResultArtifactId = null,
+        Guid? parentPackageId = null,
+        string? prompt = null,
+        string? operation = null)
     {
         var now = DateTimeOffset.UtcNow;
+        var resolvedSourceIds = sourceArtifactIds ?? (sourceArtifactId == Guid.Empty
+            ? Array.Empty<Guid>()
+            : new[] { sourceArtifactId });
+
         return new ReconstructionJobLedgerRecord(
             CurrentSchemaVersion,
             jobId,
             ReconstructionJobState.Queued,
             ReconstructionJobStage.Queued,
-            "fal",
+            string.IsNullOrWhiteSpace(provider) ? "fal" : provider,
             modelId,
             task,
             null,
@@ -77,13 +92,19 @@ public sealed record ReconstructionJobLedgerRecord(
             null,
             false,
             null,
-            textureExpected);
+            textureExpected,
+            resolvedSourceIds,
+            intendedResultArtifactId,
+            parentPackageId,
+            prompt,
+            operation);
     }
 
     public static ReconstructionJobLedgerRecord Complete(
         Guid jobId,
         Guid resultArtifactId,
-        string task = DefaultTask)
+        string task = DefaultTask,
+        string provider = "fal")
     {
         var now = DateTimeOffset.UtcNow;
         return new ReconstructionJobLedgerRecord(
@@ -91,7 +112,7 @@ public sealed record ReconstructionJobLedgerRecord(
             jobId,
             ReconstructionJobState.Complete,
             ReconstructionJobStage.Complete,
-            "fal",
+            string.IsNullOrWhiteSpace(provider) ? "fal" : provider,
             string.Empty,
             task,
             null,
@@ -107,7 +128,9 @@ public sealed record ReconstructionJobLedgerRecord(
             resultArtifactId,
             true,
             null,
-            false);
+            false,
+            Array.Empty<Guid>(),
+            resultArtifactId);
     }
 }
 
@@ -226,12 +249,29 @@ public sealed class JsonlReconstructionJobLedger
             PreprocessingChain = current.PreprocessingChain.Count == 0
                 ? previous.PreprocessingChain
                 : current.PreprocessingChain,
+            SourceArtifactIds = current.SourceArtifactIds is { Count: > 0 }
+                ? current.SourceArtifactIds
+                : previous.SourceArtifactIds,
+            IntendedResultArtifactId = current.IntendedResultArtifactId ?? previous.IntendedResultArtifactId,
+            ParentPackageId = current.ParentPackageId ?? previous.ParentPackageId,
+            Prompt = current.Prompt ?? previous.Prompt,
+            Operation = current.Operation ?? previous.Operation,
             CreatedAt = previous.CreatedAt,
         };
     }
 
     private static string Serialize(ReconstructionJobLedgerRecord record)
     {
+        var sourceIdsArray = new JsonArray();
+        if (record.SourceArtifactIds is not null)
+        {
+            foreach (var id in record.SourceArtifactIds)
+            {
+                if (id != Guid.Empty)
+                    sourceIdsArray.Add(id.ToString("D"));
+            }
+        }
+
         var root = new JsonObject
         {
             ["schema_version"] = record.SchemaVersion,
@@ -250,6 +290,11 @@ public sealed class JsonlReconstructionJobLedger
                 ? null
                 : record.SourceArtifactId.ToString("D"),
             ["source_role"] = record.SourceRole,
+            ["source_artifact_ids"] = sourceIdsArray,
+            ["intended_result_artifact_id"] = record.IntendedResultArtifactId?.ToString("D"),
+            ["parent_package_id"] = record.ParentPackageId?.ToString("D"),
+            ["prompt"] = record.Prompt,
+            ["operation"] = record.Operation,
             ["created_at"] = record.CreatedAt.ToString("O", CultureInfo.InvariantCulture),
             ["updated_at"] = record.UpdatedAt.ToString("O", CultureInfo.InvariantCulture),
             ["result_artifact_id"] = record.ResultArtifactId?.ToString("D"),
@@ -261,7 +306,7 @@ public sealed class JsonlReconstructionJobLedger
             ["error"] = record.Error is null ? null : SerializeFailure(record.Error),
         };
 
-        return root.ToJsonString(new JsonSerializerOptions { WriteIndented = false });
+        return root.ToJsonString();
     }
 
     private static JsonObject SerializeStage(ReconstructionPreprocessingStageRecord stage)
@@ -283,9 +328,15 @@ public sealed class JsonlReconstructionJobLedger
         var details = new JsonObject();
         foreach (var kvp in failure.Details)
         {
-            details[kvp.Key] = kvp.Value is null
-                ? null
-                : JsonValue.Create(kvp.Value.ToString());
+            details[kvp.Key] = kvp.Value switch
+            {
+                null => null,
+                bool b => JsonValue.Create(b),
+                int i => JsonValue.Create(i),
+                long l => JsonValue.Create(l),
+                double d => JsonValue.Create(d),
+                _ => JsonValue.Create(kvp.Value.ToString()),
+            };
         }
 
         return new JsonObject
@@ -343,6 +394,16 @@ public sealed class JsonlReconstructionJobLedger
 
         TryReadGuid(obj, "source_artifact_id", out var sourceArtifactId);
         TryReadGuid(obj, "result_artifact_id", out var resultArtifactId);
+        TryReadGuid(obj, "intended_result_artifact_id", out var intendedResultArtifactId);
+        TryReadGuid(obj, "parent_package_id", out var parentPackageId);
+
+        var sourceArtifactIds = DeserializeGuidArray(obj["source_artifact_ids"]);
+        if (sourceArtifactIds is null)
+        {
+            sourceArtifactIds = sourceArtifactId == Guid.Empty
+                ? Array.Empty<Guid>()
+                : new[] { sourceArtifactId };
+        }
 
         return new ReconstructionJobLedgerRecord(
             ReconstructionJobLedgerRecord.CurrentSchemaVersion,
@@ -351,7 +412,6 @@ public sealed class JsonlReconstructionJobLedger
             stage,
             ReadString(obj, "provider") ?? string.Empty,
             ReadString(obj, "model_id") ?? string.Empty,
-            // Legacy v2 records have no "task"; default them to single_image_to_3d.
             ReadString(obj, "task") ?? ReconstructionJobLedgerRecord.DefaultTask,
             ReadString(obj, "provider_job_id"),
             ReadString(obj, "provider_status_url"),
@@ -366,7 +426,30 @@ public sealed class JsonlReconstructionJobLedger
             resultArtifactId == Guid.Empty ? null : resultArtifactId,
             ReadBool(obj, "result_available") ?? false,
             DeserializeFailure(obj["error"]),
-            ReadBool(obj, "texture_expected") ?? false);
+            ReadBool(obj, "texture_expected") ?? false,
+            sourceArtifactIds,
+            intendedResultArtifactId == Guid.Empty ? null : intendedResultArtifactId,
+            parentPackageId == Guid.Empty ? null : parentPackageId,
+            ReadString(obj, "prompt"),
+            ReadString(obj, "operation"));
+    }
+
+    private static IReadOnlyList<Guid>? DeserializeGuidArray(JsonNode? node)
+    {
+        if (node is not JsonArray array)
+            return null;
+        var list = new List<Guid>(array.Count);
+        foreach (var item in array)
+        {
+            if (item is JsonValue v
+                && v.TryGetValue<string>(out var raw)
+                && Guid.TryParse(raw, out var id)
+                && id != Guid.Empty)
+            {
+                list.Add(id);
+            }
+        }
+        return list.ToArray();
     }
 
     private static IReadOnlyList<ReconstructionPreprocessingStageRecord> DeserializeStages(JsonNode? node)

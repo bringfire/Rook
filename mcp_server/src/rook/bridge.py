@@ -1095,6 +1095,7 @@ _WRITE_RECOVERY = {
     "/vision/video/jobs": "Check rhino_video_jobs before submitting another paid job.",
     "/reconstruction/2d-to-3d/jobs": "Check rhino_2d_to_3d_jobs before submitting another paid job.",
     "/reconstruction/2d-to-3d/background-removals": "Check rhino_2d_to_3d_jobs before another paid job.",
+    "/reconstruction/2d-to-3d/postprocess": "Check rhino_2d_to_3d_jobs before submitting another paid job.",
 }
 
 

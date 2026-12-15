@@ -63,19 +63,18 @@ namespace Rook.Tests.UI.Vision
         [Fact]
         public void ContentSecurityPolicy_Pinned_v3()
         {
-            // PR-V3: media-src 'self' added so generated_video blobs
-            // play through <video src="/blob/{id}/video">. Without this
-            // directive media-src defaults to default-src ('none') under
-            // CSP3 and <video>/<audio> are blocked even when the blob
-            // would resolve.
+            // PR-V3: media-src 'self' added so generated_video blobs play through <video>.
+            // Slice 5 (Tripo v2): img-src and connect-src also allow blob: / 'self' so the
+            // offline Three.js inspector can decode local GLB textures and fetch /blob/... assets
+            // while still blocking all external origins.
             const string expected =
                 "default-src 'none'; " +
                 "script-src 'self'; " +
                 "style-src 'self' 'unsafe-inline'; " +
                 "font-src 'self'; " +
-                "img-src 'self' data:; " +
+                "img-src 'self' data: blob:; " +
                 "media-src 'self'; " +
-                "connect-src 'none';";
+                "connect-src 'self' blob:;";
             Assert.Equal(expected, VisionWebSurface.VisionContentSecurityPolicy);
         }
 
@@ -91,8 +90,15 @@ namespace Rook.Tests.UI.Vision
         [Fact]
         public void ContentSecurityPolicy_Forbids_ConnectSrc()
         {
-            // Regression: Pattern A boundary requires no fetch/XHR path out.
-            Assert.Contains("connect-src 'none'", VisionWebSurface.VisionContentSecurityPolicy);
+            // Regression: Pattern A boundary restricts connect-src to same-origin /blob & local blob: URLs
+            // and forbids any external network origins or wildcards.
+            var csp = VisionWebSurface.VisionContentSecurityPolicy;
+            Assert.Contains("connect-src 'self' blob:", csp);
+            Assert.DoesNotContain("http:", csp);
+            Assert.DoesNotContain("https:", csp);
+            Assert.DoesNotContain("ws:", csp);
+            Assert.DoesNotContain("wss:", csp);
+            Assert.DoesNotContain("*", csp);
         }
 
         [Fact]
@@ -1657,13 +1663,14 @@ namespace Rook.Tests.UI.Vision
             => Path.GetFullPath(Path.Combine(System.AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
 
         [Fact]
-        public void ReconstructionAsyncOps_AreExactly_Submit_Status_Cancel_Import_RemoveBackground()
+        public void ReconstructionAsyncOps_IncludeAllNetworkBoundAndNativeImportOps()
         {
             // import_package loops back to the native importer; it MUST be async/off-UI
-            // (the deadlock invariant) on this surface. remove_background is a network-bound
-            // Fal job submit and is routed through the same async/timeout wrapper as submit_job.
+            // (the deadlock invariant) on this surface. remove_background, submit_job,
+            // postprocess_job, and provider_balance are network-bound ops routed through
+            // the same async/timeout wrapper.
             Assert.Equal(
-                new[] { "cancel_job", "import_package", "job_status", "remove_background", "submit_job" },
+                new[] { "cancel_job", "import_package", "job_status", "postprocess_job", "provider_balance", "remove_background", "submit_job" },
                 VisionWebSurface.ReconstructionAsyncOps.OrderBy(o => o, StringComparer.Ordinal).ToArray());
         }
 
@@ -1935,6 +1942,71 @@ namespace Rook.Tests.UI.Vision
                 Assert.Equal("image/png", afterUnlockCold.ContentType);
                 afterUnlockCold.Content?.Dispose();
             }
+        }
+
+        // ─── Slice 5: WebView2 trust boundary, mesh MIME & offline Three.js assets ─
+
+        [Theory]
+        [InlineData("https://app.rook.invalid/index.html", true)]
+        [InlineData("https://app.rook.invalid/index.html?foo=1", false)]
+        [InlineData("https://app.rook.invalid/index.html#hash", false)]
+        [InlineData("https://app.rook.invalid/other.html", false)]
+        [InlineData("https://app.rook.invalid/blob/00000000-0000-0000-0000-000000000001/mesh", false)]
+        [InlineData("http://app.rook.invalid/index.html", false)]
+        [InlineData("https://evil.example/index.html", false)]
+        [InlineData("", false)]
+        [InlineData(null, false)]
+        public void IsTrustedEntryDocumentUri_RequiresExactEntryDocumentOriginAndPage(
+            string? uri, bool expected)
+        {
+            using var surface = new VisionWebSurface(
+                new VisionHandler(), null, null, null, _store);
+            Assert.Equal(expected, surface.IsTrustedEntryDocumentUri(uri));
+        }
+
+        [Fact]
+        public void RookWebSurface_NavigationAndWebMessage_EnforceIsTrustedEntryDocumentUri()
+        {
+            var source = File.ReadAllText(Path.Combine(
+                RepoRoot, "src", "Rook", "UI", "Web", "RookWebSurface.cs"));
+
+            var navStart = source.IndexOf("private void OnNavigationStarting(", StringComparison.Ordinal);
+            Assert.True(navStart >= 0, "OnNavigationStarting not found.");
+            var navEnd = source.IndexOf("private void OnNavigationCompleted(", navStart, StringComparison.Ordinal);
+            Assert.True(navEnd > navStart, "OnNavigationCompleted boundary not found.");
+            var navBody = source.Substring(navStart, navEnd - navStart);
+            Assert.Contains("!IsTrustedEntryDocumentUri(e.Uri)", navBody);
+            Assert.Contains("e.Cancel = true;", navBody);
+
+            var msgStart = source.IndexOf("private void OnWebMessageReceived(", StringComparison.Ordinal);
+            Assert.True(msgStart >= 0, "OnWebMessageReceived not found.");
+            var msgEnd = source.IndexOf("internal void QueueBridgeMessage(", msgStart, StringComparison.Ordinal);
+            Assert.True(msgEnd > msgStart, "QueueBridgeMessage boundary not found.");
+            var msgBody = source.Substring(msgStart, msgEnd - msgStart);
+            Assert.Contains("!IsTrustedEntryDocumentUri(e.Source)", msgBody);
+        }
+
+        [Theory]
+        [InlineData("mesh.glb", "model/gltf-binary")]
+        [InlineData("scene.GLTF", "model/gltf+json")]
+        [InlineData("model.fbx", "application/octet-stream")]
+        [InlineData("model.obj", "text/plain; charset=utf-8")]
+        [InlineData("model.mtl", "text/plain; charset=utf-8")]
+        public void GuessBlobContentType_MapsMeshAndMaterialExtensions(string path, string expectedMime)
+        {
+            Assert.Equal(expectedMime, VisionWebSurface.GuessBlobContentType(path));
+        }
+
+        [Theory]
+        [InlineData("Rook.UI.Vision.Resources.vendor.rook-three-bundle.min.js")]
+        [InlineData("Rook.UI.Vision.Resources.vendor.SOURCES.md")]
+        [InlineData("Rook.UI.Vision.Resources.reconstruct-viewer.js")]
+        public void VisionResources_EmbedOfflineThreeBundleAndReconstructViewer(string resourceName)
+        {
+            var asm = typeof(VisionWebSurface).Assembly;
+            using var stream = asm.GetManifestResourceStream(resourceName);
+            Assert.NotNull(stream);
+            Assert.True(stream!.Length > 0, $"Embedded resource '{resourceName}' is empty.");
         }
     }
 }

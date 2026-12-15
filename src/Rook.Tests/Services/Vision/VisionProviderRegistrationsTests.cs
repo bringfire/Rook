@@ -68,13 +68,16 @@ namespace Rook.Tests.Services.Vision
 
             var providers = metadata.EnumerateProviders().ToArray();
 
-            Assert.Equal(new[] { "gemini", "fal", "replicate" }, providers.Select(p => p.ProviderName));
+            Assert.Equal(new[] { "gemini", "fal", "replicate", "tripo" }, providers.Select(p => p.ProviderName));
             Assert.Contains(
                 Assert.Single(providers, p => p.ProviderName == "gemini").SecretRequirements,
                 r => r.Key == GenerationSecretKeys.GeminiApiKey);
             Assert.Contains(
                 Assert.Single(providers, p => p.ProviderName == "fal").SecretRequirements,
                 r => r.Key == GenerationSecretKeys.FalApiKey);
+            Assert.Contains(
+                Assert.Single(providers, p => p.ProviderName == "tripo").SecretRequirements,
+                r => r.Key == GenerationSecretKeys.TripoApiKey);
 
             var replicate = Assert.Single(providers, p => p.ProviderName == "replicate");
             var requirement = Assert.Single(replicate.SecretRequirements);

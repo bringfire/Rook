@@ -1,0 +1,6 @@
+{
+  "code": 2,
+  "status": "error",
+  "message": "Invalid API key",
+  "suggestion": "Check if your credentials is valid"
+}

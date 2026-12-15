@@ -479,6 +479,7 @@ BRIDGE_ROUTES: Dict[str, Tuple[str, str]] = {
     "rhino_2d_to_3d_remove_background": ("/reconstruction/2d-to-3d/background-removals", "POST"),
     "rhino_2d_to_3d_assemble_view_set": ("/reconstruction/2d-to-3d/view-sets", "POST"),
     "rhino_2d_to_3d_import": ("/reconstruction/2d-to-3d/import", "POST"),
+    "rhino_2d_to_3d_postprocess": ("/reconstruction/2d-to-3d/postprocess", "POST"),
 
     # --- Scene Graph (agent bridge access; endpoints mirror the pure call_rhino
     # handlers in server._call_tool_dispatch so the agent path and MCP path hit
@@ -492,6 +493,9 @@ BRIDGE_ROUTES: Dict[str, Tuple[str, str]] = {
 _BRIDGE_ROUTE_TIMEOUTS: Dict[str, float] = {
     "rookcad_import_to_rhino": 210.0,
     "rookcad_diff": 150.0,
+    "rhino_2d_to_3d_submit": 310.0,
+    "rhino_2d_to_3d_remove_background": 310.0,
+    "rhino_2d_to_3d_postprocess": 310.0,
 }
 
 

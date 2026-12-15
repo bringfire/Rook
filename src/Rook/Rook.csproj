@@ -75,6 +75,7 @@
 
   <ItemGroup Condition="'$(TargetFramework)' == 'net48'">
     <PackageReference Include="RhinoCommon" Version="8.0.23304.9001" ExcludeAssets="runtime" />
+    <Reference Include="System.IO.Compression" />
   </ItemGroup>
 
   <ItemGroup>
@@ -96,6 +97,7 @@
     <EmbeddedResource Include="UI\Knowledge\Resources\**\*" />
     <EmbeddedResource Include="UI\Vision\Resources\**\*" />
     <EmbeddedResource Include="Services\Reconstruction\Fal\fal-model-catalog.json" />
+    <EmbeddedResource Include="Services\Reconstruction\Tripo\tripo-model-catalog.json" />
   </ItemGroup>
 
   <!-- Deploy companion plugin to Rhino's plugin directory after build.

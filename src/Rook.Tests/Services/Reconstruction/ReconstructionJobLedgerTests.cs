@@ -203,4 +203,59 @@ public sealed class ReconstructionJobLedgerTests
         Assert.Equal(newest, only.JobId);
         Assert.Equal(1, jobs.AppliedLimit);
     }
+
+    [Fact]
+    public void SchemaV4_RoundTripsAllAdditiveFields_AndReadsV3()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"rook-ledger-v4-{Guid.NewGuid():N}.jsonl");
+        try
+        {
+            var jobV4 = Guid.NewGuid();
+            var src1 = Guid.NewGuid();
+            var src2 = Guid.NewGuid();
+            var intendedId = Guid.NewGuid();
+            var parentId = Guid.NewGuid();
+
+            var ledger = new JsonlReconstructionJobLedger(path);
+            ledger.Append(ReconstructionJobLedgerRecord.Queued(
+                jobV4,
+                "tripo/v3.1",
+                src1,
+                "image",
+                textureExpected: true,
+                task: "text_to_3d",
+                provider: "tripo",
+                sourceArtifactIds: new[] { src1, src2 },
+                intendedResultArtifactId: intendedId,
+                parentPackageId: parentId,
+                prompt: "wooden chair",
+                operation: "retopology"));
+
+            var jobV3 = Guid.NewGuid();
+            var v3Src = Guid.NewGuid();
+            var v3Line = $$"""
+            {"schema_version":3,"job_id":"{{jobV3:D}}","state":"Running","stage":"Polling","provider":"fal","model_id":"fal-ai/hunyuan-3d/v3.1/rapid/image-to-3d","task":"single_image_to_3d","source_artifact_id":"{{v3Src:D}}","source_role":"image","created_at":"2026-06-20T00:00:00.0000000+00:00","updated_at":"2026-06-20T00:00:00.0000000+00:00","result_available":false,"texture_expected":true,"preprocessing_chain":[]}
+            """;
+            File.AppendAllText(path, v3Line + Environment.NewLine);
+
+            var read = ledger.List(10);
+            Assert.Empty(read.Warnings);
+
+            var v4Read = System.Linq.Enumerable.First(read.Jobs, j => j.JobId == jobV4);
+            Assert.Equal("tripo", v4Read.Provider);
+            Assert.Equal(new[] { src1, src2 }, v4Read.SourceArtifactIds);
+            Assert.Equal(intendedId, v4Read.IntendedResultArtifactId);
+            Assert.Equal(parentId, v4Read.ParentPackageId);
+            Assert.Equal("wooden chair", v4Read.Prompt);
+            Assert.Equal("retopology", v4Read.Operation);
+
+            var v3Read = System.Linq.Enumerable.First(read.Jobs, j => j.JobId == jobV3);
+            Assert.Equal(new[] { v3Src }, v3Read.SourceArtifactIds);
+            Assert.Null(v3Read.IntendedResultArtifactId);
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
 }

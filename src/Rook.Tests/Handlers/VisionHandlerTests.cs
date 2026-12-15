@@ -2235,6 +2235,67 @@ namespace Rook.Tests.Handlers
                 "missing_required_secret",
                 GenerationSecretKeys.ReplicateApiToken,
                 "missing");
+            AssertProviderCredential(
+                credentials,
+                "tripo",
+                "missing_required_secret",
+                GenerationSecretKeys.TripoApiKey,
+                "missing");
+        }
+
+        [Fact]
+        public async Task TripoKeyTest_HitsBalanceEndpointWithoutSpendingCreditsOrLeakingCandidate()
+        {
+            var store = new InMemoryGenerationSecretStore();
+            var handler = NewHandlerWithSecrets(store);
+            var args = VisionHandler.ParseObjectBody(
+                """{"provider_name":"tripo","secret_key":"tripo.api_key","candidate_value":"tsk_secret_candidate"}""");
+
+            using var http = new HttpClient(new CapturingHttpMessageHandler(request =>
+            {
+                Assert.Equal(HttpMethod.Get, request.Method);
+                Assert.Equal("/v3/account/balance", request.RequestUri!.AbsolutePath);
+                Assert.Equal("Bearer", request.Headers.Authorization!.Scheme);
+                Assert.Equal("tsk_secret_candidate", request.Headers.Authorization.Parameter);
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"code":0,"status":"success","data":{"balance":1500.0,"frozen":0.0}}"""),
+                };
+            }));
+            handler.TripoBalanceClient = http;
+
+            var response = await handler.TestProviderSecretAsync(args, CancellationToken.None);
+
+            Assert.True(response.Success);
+            Assert.Null(store.GetSecret(GenerationSecretKeys.TripoApiKey));
+            var data = Assert.IsType<Dictionary<string, object?>>(response.Data);
+            Assert.Equal("valid", data["validation_state"]);
+            var message = Assert.IsType<string>(data["message"]);
+            Assert.Contains("1500.00 credits", message);
+            Assert.DoesNotContain("tsk_secret_candidate", JsonSerializer.Serialize(response.Data));
+        }
+
+        [Theory]
+        [InlineData(HttpStatusCode.Unauthorized, """{"code":2,"status":"error"}""", "invalid")]
+        [InlineData(HttpStatusCode.Found, "{}", "inconclusive")]
+        [InlineData(HttpStatusCode.InternalServerError, "{}", "inconclusive")]
+        public async Task TripoKeyTest_MapsRejectedRedirectAndServerErrors(
+            HttpStatusCode statusCode, string body, string expectedState)
+        {
+            var store = new InMemoryGenerationSecretStore();
+            store.SetSecret(GenerationSecretKeys.TripoApiKey, "tsk_stored");
+            var handler = NewHandlerWithSecrets(store);
+            var args = VisionHandler.ParseObjectBody("""{"provider_name":"tripo","secret_key":"tripo.api_key"}""");
+
+            using var http = new HttpClient(new CapturingHttpMessageHandler(_ =>
+                new HttpResponseMessage(statusCode) { Content = new StringContent(body) }));
+            handler.TripoBalanceClient = http;
+
+            var response = await handler.TestProviderSecretAsync(args, CancellationToken.None);
+
+            Assert.True(response.Success);
+            var data = Assert.IsType<Dictionary<string, object?>>(response.Data);
+            Assert.Equal(expectedState, data["validation_state"]);
         }
 
         [Fact]
@@ -2285,6 +2346,12 @@ namespace Rook.Tests.Handlers
                 "replicate",
                 "missing_required_secret",
                 GenerationSecretKeys.ReplicateApiToken,
+                "missing");
+            AssertProviderCredential(
+                credentials,
+                "tripo",
+                "missing_required_secret",
+                GenerationSecretKeys.TripoApiKey,
                 "missing");
         }
 
@@ -3082,6 +3149,76 @@ namespace Rook.Tests.Handlers
                 ParentIds: Array.Empty<Guid>(),
                 Metadata: new Dictionary<string, JsonNode?>(),
                 Flags: flags);
+        }
+
+        [Fact]
+        public void ListArtifacts_ReconstructionPackage_IncludesCompactLineageScalarsOnly()
+        {
+            var root = CreateTempRoot("rook-vision-list-pkg-lineage");
+            try
+            {
+                var artifactStore = new ArtifactStore(Path.Combine(root, "artifacts"));
+                var pngBytes = new byte[]
+                    { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00 };
+                var parentPkgId = Guid.NewGuid();
+                var rootPkgId = Guid.NewGuid();
+                var jobId = Guid.NewGuid();
+
+                artifactStore.Create(
+                    Rook.Services.Reconstruction.ReconstructionArtifactKinds.Package,
+                    new[] { new BlobInput("thumbnail", pngBytes, "png") },
+                    metadata: new Dictionary<string, JsonNode?>
+                    {
+                        ["parent_package_id"] = JsonValue.Create(parentPkgId.ToString("D")),
+                        ["root_package_id"] = JsonValue.Create(rootPkgId.ToString("D")),
+                        ["operation"] = JsonValue.Create("convert"),
+                        ["topology"] = JsonValue.Create("quad"),
+                        ["job_id"] = JsonValue.Create(jobId.ToString("D")),
+                        ["large_note"] = JsonValue.Create("should-not-leak-into-list-summary"),
+                    });
+
+                artifactStore.Create(
+                    VisionHandler.ArtifactKindGeneratedImage,
+                    new[] { new BlobInput(ImageMediaRoles.Image, pngBytes, "png") },
+                    metadata: new Dictionary<string, JsonNode?>
+                    {
+                        ["operation"] = JsonValue.Create("generate"),
+                        ["job_id"] = JsonValue.Create(Guid.NewGuid().ToString("D")),
+                    });
+
+                var handler = new VisionHandler(
+                    artifactStore,
+                    new InMemoryGenerationSecretStore(),
+                    new PromptEnhancer(),
+                    new ViewportHandler());
+
+                var pkgResp = handler.ListArtifacts(ParseArgs("""{"kind":"reconstruction_package"}"""));
+                Assert.True(pkgResp.Success);
+                using var pkgDoc = JsonDocument.Parse(JsonSerializer.Serialize(pkgResp.Data));
+                var pkgItem = Assert.Single(pkgDoc.RootElement.GetProperty("artifacts").EnumerateArray());
+                Assert.Equal(parentPkgId.ToString("D"), pkgItem.GetProperty("parent_package_id").GetString());
+                Assert.Equal(rootPkgId.ToString("D"), pkgItem.GetProperty("root_package_id").GetString());
+                Assert.Equal("convert", pkgItem.GetProperty("operation").GetString());
+                Assert.Equal("quad", pkgItem.GetProperty("topology").GetString());
+                Assert.Equal(jobId.ToString("D"), pkgItem.GetProperty("job_id").GetString());
+                Assert.False(pkgItem.TryGetProperty("metadata", out _));
+                Assert.False(pkgItem.TryGetProperty("large_note", out _));
+
+                var imgResp = handler.ListArtifacts(ParseArgs("""{"kind":"generated_image"}"""));
+                Assert.True(imgResp.Success);
+                using var imgDoc = JsonDocument.Parse(JsonSerializer.Serialize(imgResp.Data));
+                var imgItem = Assert.Single(imgDoc.RootElement.GetProperty("artifacts").EnumerateArray());
+                Assert.False(imgItem.TryGetProperty("operation", out _));
+                Assert.False(imgItem.TryGetProperty("job_id", out _));
+                Assert.False(imgItem.TryGetProperty("parent_package_id", out _));
+                Assert.False(imgItem.TryGetProperty("root_package_id", out _));
+                Assert.False(imgItem.TryGetProperty("topology", out _));
+                Assert.False(imgItem.TryGetProperty("metadata", out _));
+            }
+            finally
+            {
+                try { Directory.Delete(root, recursive: true); } catch { }
+            }
         }
 
     }

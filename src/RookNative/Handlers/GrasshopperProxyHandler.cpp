@@ -1607,6 +1607,19 @@ void HandleReconstructionRemoveBackground(const httplib::Request& req, httplib::
     DispatchReconstructionOp(req, res, "remove_background");
 }
 
+void HandleReconstructionPostprocess(const httplib::Request& req, httplib::Response& res)
+{
+    DispatchReconstructionOp(req, res, "postprocess_job");
+}
+
+void HandleReconstructionBalance(const httplib::Request& req, httplib::Response& res)
+{
+    nlohmann::json body = nlohmann::json::object();
+    if (req.has_param("provider"))
+        body["provider"] = req.get_param_value("provider");
+    ForwardReconstructionDispatch(res, "provider_balance", body);
+}
+
 void HandleReconstructionAssembleViewSet(const httplib::Request& req, httplib::Response& res)
 {
     DispatchReconstructionOp(req, res, "assemble_view_set");

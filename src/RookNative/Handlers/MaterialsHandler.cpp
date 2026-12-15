@@ -54,7 +54,20 @@ static nlohmann::json SerializeMaterial(CRhinoDoc* pDoc, int matIndex)
     j["reflectivity"] = mat.Reflectivity();
     j["transparency"] = mat.Transparency();
     j["shine"] = mat.Shine();
-    j["hasTexture"] = (mat.TextureBitmap() != nullptr);
+    bool hasTexture = (mat.TextureBitmap() != nullptr);
+    if (!hasTexture)
+    {
+        for (int t = 0; t < mat.m_textures.Count(); ++t)
+        {
+            const ON_Texture& tex = mat.m_textures[t];
+            if (tex.m_bOn && tex.m_image_file_reference.IsSet())
+            {
+                hasTexture = true;
+                break;
+            }
+        }
+    }
+    j["hasTexture"] = hasTexture;
     return j;
 }
 

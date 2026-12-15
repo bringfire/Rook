@@ -61,9 +61,8 @@
 #define RHINO_SDK_MFC
 #include "RhinoSdk.h"
 
-// Render Development Kit — deferred until Phase 4 (material operations).
-// Uncomment when MaterialHandler is implemented.
-// #include "RhRdkHeaders.h"
+// Render Development Kit
+#include "RhRdkHeaders.h"
 
 // Auto-link Rhino SDK libraries via #pragma comment(lib, ...)
 #include "rhinoSdkPlugInLinkingPragmas.h"

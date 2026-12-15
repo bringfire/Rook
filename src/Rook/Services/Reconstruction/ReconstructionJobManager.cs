@@ -14,11 +14,6 @@ using Rook.Services.Vision.Generation;
 
 namespace Rook.Services.Reconstruction;
 
-public interface IReconstructionSourceImagePublisher
-{
-    Task<Uri> PublishAsync(byte[] bytes, string mimeType, string fileName, CancellationToken ct);
-}
-
 public sealed record ReconstructionSubmitResult(
     bool Success,
     ReconstructionJobLedgerRecord? Job,
@@ -32,7 +27,15 @@ public sealed record ReconstructionJobStatusResult(
 
 public sealed record ReconstructionCancelResult(
     ReconstructionJobState State,
-    ReconstructionFailure? Failure);
+    ReconstructionFailure? Failure,
+    bool LocalStopOnly = false);
+
+public sealed record ReconstructionPostprocessRequest(
+    Guid SourcePackageId,
+    string Operation,
+    string? ModelId,
+    JsonObject Options,
+    bool AllowExperimentalModel = false);
 
 public sealed record ReconstructionJobResultEnvelope(
     bool Success,
@@ -41,9 +44,6 @@ public sealed record ReconstructionJobResultEnvelope(
     bool ResultAvailable,
     IReadOnlyList<ReconstructionWarning> Warnings,
     ReconstructionFailure? Failure,
-    // Typed result discriminator owned by the manager (derived from the job's persisted task), so the
-    // handler is a pure serializer and never re-infers the kind from the artifact/catalog. For a
-    // non-3D result, AssetRoles carries the derived artifact's file roles (e.g. image, mask).
     string ResultKind = "",
     IReadOnlyList<string>? AssetRoles = null);
 
@@ -56,46 +56,65 @@ public sealed class ReconstructionJobManager : IDisposable
     private readonly ReconstructionModelCatalog _catalog;
     private readonly JsonlReconstructionJobLedger _ledger;
     private string LocksDir => _ledger.FilePath + ".locks";
-    private readonly IReconstructionProvider _provider;
+    private readonly IReconstructionProviderRegistry _registry;
     private readonly ReconstructionPackageMaterializer _materializer;
     private readonly ReconstructionPreprocessMaterializer _preprocessMaterializer;
-    private readonly IReconstructionSourceImagePublisher _sourcePublisher;
 
-    // Per-job single-flight gate, shared by the background loop and on-demand StatusAsync/poll
-    // callers: every poller acquires it, re-reads the freshest ledger record, and returns early if
-    // the job is already terminal — so exactly one terminal transition + materialization occurs.
     private readonly ConcurrentDictionary<Guid, SemaphoreSlim> _pollLocks = new();
-
-    // Background execution lifecycle (W6). No startup reconcile here (that is a separate task).
+    private readonly ConcurrentDictionary<Guid, SemaphoreSlim> _stateLocks = new();
     private readonly TimeSpan _pollInterval;
     private readonly CancellationTokenSource _shutdownCts = new();
     private readonly ConcurrentDictionary<Guid, RunningJob> _runningJobs = new();
-
-    // Job-keyed multi-view provenance: front + filled-slot source ids in resolved order. Read at the
-    // 3D materialize site (PollActiveJobAsync), which is shared by the background loop and on-demand
-    // StatusAsync, so it must be lookup-by-jobId. In-memory only — the ledger keeps the single front id.
+    private readonly ConcurrentDictionary<Guid, InFlightSubmit> _inFlightSubmits = new();
+    private readonly ConcurrentDictionary<Guid, CancellationTokenSource> _activePollCts = new();
     private readonly ConcurrentDictionary<Guid, IReadOnlyList<Guid>> _jobSourceArtifactIds = new();
+    private readonly ConcurrentDictionary<Guid, int> _transientPollFailures = new();
+    private readonly ConcurrentDictionary<Guid, DateTimeOffset> _nextPollAllowedAt = new();
+    private const int MaxConsecutiveTransientPollFailures = 5;
+
+    private readonly object _leaseGate = new();
+    private readonly object _lifecycleGate = new();
+    private readonly ConcurrentDictionary<Guid, RetainedJobLease> _activeLeases = new();
 
     private readonly SemaphoreSlim _concurrency = new(DefaultMaxConcurrentJobs, DefaultMaxConcurrentJobs);
-    private bool _disposed;
+    private int _disposed;
+    internal TimeSpan InFlightCancelWaitForTests { get; set; } = TimeSpan.FromSeconds(10);
+
+    private sealed class InFlightSubmit
+    {
+        private int _cancelRequested;
+        private int _providerCancelClaimed;
+
+        public InFlightSubmit(CancellationTokenSource deadlineCts, TaskCompletionSource<bool> settled)
+        {
+            DeadlineCts = deadlineCts;
+            Settled = settled;
+        }
+
+        public CancellationTokenSource DeadlineCts { get; }
+        public TaskCompletionSource<bool> Settled { get; }
+        public TaskCompletionSource<ProviderCancelOutcome?> ProviderCancelResult { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool IsCancelRequested => Volatile.Read(ref _cancelRequested) != 0;
+        public void RequestCancel() => Interlocked.Exchange(ref _cancelRequested, 1);
+        public bool TryClaimProviderCancel() => Interlocked.CompareExchange(ref _providerCancelClaimed, 1, 0) == 0;
+    }
 
     public ReconstructionJobManager(
         ArtifactStore store,
         ReconstructionModelCatalog catalog,
         JsonlReconstructionJobLedger ledger,
-        IReconstructionProvider provider,
+        IReconstructionProviderRegistry registry,
         ReconstructionPackageMaterializer materializer,
         ReconstructionPreprocessMaterializer preprocessMaterializer,
-        IReconstructionSourceImagePublisher sourcePublisher,
         TimeSpan? pollInterval = null)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
         _ledger = ledger ?? throw new ArgumentNullException(nameof(ledger));
-        _provider = provider ?? throw new ArgumentNullException(nameof(provider));
+        _registry = registry ?? throw new ArgumentNullException(nameof(registry));
         _materializer = materializer ?? throw new ArgumentNullException(nameof(materializer));
         _preprocessMaterializer = preprocessMaterializer ?? throw new ArgumentNullException(nameof(preprocessMaterializer));
-        _sourcePublisher = sourcePublisher ?? throw new ArgumentNullException(nameof(sourcePublisher));
         _pollInterval = pollInterval ?? DefaultPollInterval;
     }
 
@@ -112,9 +131,101 @@ public sealed class ReconstructionJobManager : IDisposable
         public Task Loop { get; set; } = Task.CompletedTask;
     }
 
+    /// <summary>
+    /// Ref-counted handle over a single process-wide <see cref="JobProcessLease"/> so
+    /// <see cref="RunJobAsync"/>, <see cref="PollOwnedJobAsync"/>, and <see cref="CancelAsync"/>
+    /// in the same manager hold shared ownership without premature lock release.
+    /// </summary>
+    private sealed class RetainedJobLease
+    {
+        private readonly JobProcessLease _inner;
+        private readonly Action<RetainedJobLease> _onZeroRefs;
+        private int _refCount;
+        private int _released;
+
+        public RetainedJobLease(
+            Guid jobId,
+            JobProcessLease inner,
+            Action<RetainedJobLease> onZeroRefs)
+        {
+            JobId = jobId;
+            _inner = inner;
+            _onZeroRefs = onZeroRefs;
+            _refCount = 1;
+        }
+
+        public Guid JobId { get; }
+
+        public bool TryAddRef()
+        {
+            while (true)
+            {
+                var current = Volatile.Read(ref _refCount);
+                if (current <= 0 || Volatile.Read(ref _released) != 0)
+                    return false;
+                if (Interlocked.CompareExchange(ref _refCount, current + 1, current) == current)
+                    return true;
+            }
+        }
+
+        public IDisposable CreateHandle() => new LeaseHandle(this);
+
+        public void DisposeInner() => _inner.Dispose();
+
+        private void ReleaseRef()
+        {
+            if (Interlocked.Decrement(ref _refCount) == 0 && Interlocked.Exchange(ref _released, 1) == 0)
+                _onZeroRefs(this);
+        }
+
+        private sealed class LeaseHandle : IDisposable
+        {
+            private RetainedJobLease? _owner;
+
+            public LeaseHandle(RetainedJobLease owner) => _owner = owner;
+
+            public void Dispose()
+            {
+                var owner = Interlocked.Exchange(ref _owner, null);
+                owner?.ReleaseRef();
+            }
+        }
+    }
+
+    private IDisposable? RetainLease(Guid jobId)
+    {
+        if (jobId == Guid.Empty) return null;
+        lock (_leaseGate)
+        {
+            if (_activeLeases.TryGetValue(jobId, out var existing) && existing.TryAddRef())
+                return existing.CreateHandle();
+
+            var raw = JobProcessLease.TryAcquire(LocksDir, jobId);
+            if (raw is null)
+                return null;
+
+            var created = new RetainedJobLease(jobId, raw, OnLeaseZeroRefs);
+            _activeLeases[jobId] = created;
+            return created.CreateHandle();
+        }
+    }
+
+    private void OnLeaseZeroRefs(RetainedJobLease lease)
+    {
+        lock (_leaseGate)
+        {
+            if (_activeLeases.TryGetValue(lease.JobId, out var current) && ReferenceEquals(current, lease))
+                _activeLeases.TryRemove(lease.JobId, out _);
+            lease.DisposeInner();
+        }
+    }
+
+    internal IDisposable? TryAcquireReconArtifactLease(Guid jobId) => RetainLease(jobId);
+
     public async Task<ReconstructionSubmitResult> SubmitAsync(
         ReconstructionSubmitRequest request,
-        CancellationToken ct)
+        CancellationToken ct,
+        ReconstructionExecutionContext? executionContext = null)
     {
         var model = _catalog.Find(request.ModelId);
         if (!IsSubmittable3DModel(model, request.AllowExperimentalModel))
@@ -130,9 +241,6 @@ public sealed class ReconstructionJobManager : IDisposable
 
         if (model!.Options is not null)
         {
-            // Catalog-described model: validate + default-fill + omit-ignored via the shared validator.
-            // The legacy enable_pbr/enable_geometry guards are subsumed (and would reject the structured
-            // options as unknown keys), so they only run for verbatim-options models below.
             var optionsResult = ReconstructionOptionsValidator.Validate(request.Options, model);
             if (!optionsResult.Success)
                 return new ReconstructionSubmitResult(false, null, optionsResult.Failure);
@@ -140,7 +248,6 @@ public sealed class ReconstructionJobManager : IDisposable
         }
         else
         {
-            // Legacy verbatim-options models (e.g. Rapid): keep the existing pbr/geometry guards.
             if (IsJsonTrue(request.Options, "enable_pbr") && IsJsonTrue(request.Options, "enable_geometry"))
             {
                 return SubmitFail(
@@ -161,46 +268,203 @@ public sealed class ReconstructionJobManager : IDisposable
             }
         }
 
-        return await SubmitCoreAsync(request, model, "single_image_to_3d", ct).ConfigureAwait(false);
+        var prompt = request.Prompt?.Trim();
+        var hasPrompt = !string.IsNullOrWhiteSpace(prompt);
+        if (hasPrompt && prompt!.Length > 2000)
+            return SubmitFail("invalid_request", "prompt must not exceed 2000 characters.", "prompt");
+        if (model.Prompt?.Required == true && !hasPrompt)
+            return SubmitFail("invalid_request", $"Model '{model.ModelId}' requires a non-empty prompt.", "prompt");
+        if (hasPrompt && model.Prompt?.Supported != true)
+            return SubmitFail("invalid_request", $"Model '{model.ModelId}' does not support text prompts.", "prompt");
+
+        return await SubmitCoreAsync(
+            request with { Prompt = hasPrompt ? prompt : null },
+            model,
+            model.Task,
+            ct,
+            executionContext).ConfigureAwait(false);
     }
 
-    /// <summary>
-    /// Dedicated entry for the explicit background-removal op. Resolves a remove_background catalog
-    /// model: when an explicit model_id is supplied it must itself be a remove_background entry —
-    /// an explicit non-remove_background model_id is REJECTED (null), never silently substituted; the
-    /// catalog default (first enabled remove_background entry) applies only when model_id is omitted.
-    /// Then drives the shared submit body with task=remove_background. No pbr/geometry guard — those
-    /// options are irrelevant to background removal.
-    /// </summary>
     public async Task<ReconstructionSubmitResult> SubmitRemoveBackgroundAsync(
         ReconstructionSubmitRequest request,
-        CancellationToken ct)
+        CancellationToken ct,
+        ReconstructionExecutionContext? executionContext = null)
     {
         var model = ResolveRemoveBackgroundModel(request.ModelId);
         if (model is null)
             return SubmitFail("invalid_request", "No background-removal model is available.", "model_id");
 
-        return await SubmitCoreAsync(request with { ModelId = model.ModelId }, model, "remove_background", ct)
+        return await SubmitCoreAsync(request with { ModelId = model.ModelId }, model, "remove_background", ct, executionContext)
             .ConfigureAwait(false);
     }
 
-    // Shared submit body for every reconstruction task: source validate → read bytes → publish to fal
-    // CDN → provider submit → ledger append of the queued/submitting/polling records. The persisted
-    // task discriminates downstream behavior (materialization, result envelope) in later tasks. Caller
-    // is responsible for resolving + gating the model.
+    public async Task<ReconstructionSubmitResult> PostprocessAsync(
+        ReconstructionPostprocessRequest request,
+        CancellationToken ct,
+        ReconstructionExecutionContext? executionContext = null)
+    {
+        if (request is null) throw new ArgumentNullException(nameof(request));
+
+        if (!string.Equals(request.Operation, ReconstructionOperationKind.Retopology, StringComparison.Ordinal)
+            && !string.Equals(request.Operation, ReconstructionOperationKind.Convert, StringComparison.Ordinal))
+        {
+            return SubmitFail("invalid_request", "operation must be 'retopology' or 'convert'.", "operation");
+        }
+
+        var sourcePackage = _store.Get(request.SourcePackageId);
+        if (sourcePackage is null)
+            return SubmitFail("invalid_request", "source_package_id was not found.", "source_package_id");
+        if (!string.Equals(sourcePackage.Kind, ReconstructionArtifactKinds.Package, StringComparison.Ordinal))
+            return SubmitFail("invalid_request", "source_package_id is not a reconstruction_package.", "source_package_id");
+
+        var sourceProvider = ReadMetadataString(sourcePackage, "provider") ?? "fal";
+        var model = ResolvePostprocessModel(request.Operation, request.ModelId, sourceProvider, request.AllowExperimentalModel);
+        if (model is null)
+            return SubmitFail("invalid_request", $"Requested postprocess model is not available for operation '{request.Operation}'.", "model_id");
+
+        var effectiveOptions = request.Options ?? new JsonObject();
+        if (model.Options is not null)
+        {
+            var optionsResult = ReconstructionOptionsValidator.Validate(effectiveOptions, model);
+            if (!optionsResult.Success)
+                return new ReconstructionSubmitResult(false, null, optionsResult.Failure);
+            effectiveOptions = optionsResult.Options;
+        }
+
+        if (!_registry.TryGet(model.Provider, out var registration) || registration is null)
+            return SubmitFail("invalid_request", $"Reconstruction provider '{model.Provider}' is not registered.", "model_id");
+
+        var sourceOp = ReadMetadataString(sourcePackage, "operation");
+        var sourceTaskId = ReadMetadataString(sourcePackage, "provider_job_id");
+        var filesExpired = ReadMetadataBool(sourcePackage, "files_expired") == true;
+        var filesExpireAt = ReadMetadataDateTimeOffset(sourcePackage, "files_expire_at");
+        var retentionSafe = !filesExpired
+            && (!filesExpireAt.HasValue || DateTimeOffset.UtcNow < filesExpireAt.Value.AddMinutes(-10));
+
+        var canUseDirectTaskId = string.Equals(sourceProvider, model.Provider, StringComparison.OrdinalIgnoreCase)
+            && !string.IsNullOrWhiteSpace(sourceTaskId)
+            && !string.Equals(sourceOp, ReconstructionOperationKind.Convert, StringComparison.Ordinal)
+            && retentionSafe;
+
+        string? uploadRole = null;
+        string? uploadPath = null;
+        if (!canUseDirectTaskId)
+        {
+            uploadRole = FirstUploadableMeshRole(sourcePackage);
+            if (uploadRole is null || registration.ModelAssetPublisher is null)
+            {
+                return SubmitFail(
+                    "postprocess_source_ineligible",
+                    "Source package cannot be post-processed (expired or external task with no uploadable mesh).",
+                    "source_package_id");
+            }
+            uploadPath = _store.GetBlobAbsolutePath(sourcePackage.Id, uploadRole);
+            if (!File.Exists(uploadPath))
+            {
+                return SubmitFail(
+                    "postprocess_source_ineligible",
+                    "Source package primary mesh file was not found on disk.",
+                    "source_package_id");
+            }
+        }
+
+        var jobId = Guid.NewGuid();
+        executionContext?.SetAllocatedJobId(jobId);
+
+        var sourceArtifactIds = new[] { sourcePackage.Id };
+        var queued = ReconstructionJobLedgerRecord.Queued(
+            jobId,
+            model.ModelId,
+            sourcePackage.Id,
+            uploadRole ?? ReconstructionFileRoles.ModelGlb,
+            DeriveTextureExpected(effectiveOptions, model),
+            "postprocess_3d",
+            provider: model.Provider,
+            sourceArtifactIds: sourceArtifactIds,
+            intendedResultArtifactId: Guid.NewGuid(),
+            operation: model.EffectiveOperationKind) with
+        {
+            ParentPackageId = sourcePackage.Id,
+        };
+
+        return await ExecuteProviderSubmitCoreAsync(
+            model,
+            registration,
+            queued,
+            sourceArtifactIds,
+            prompt: null,
+            effectiveOptions,
+            async linkedCt =>
+            {
+                PublishedSourceAsset? uploadedModel = null;
+                if (!canUseDirectTaskId && uploadPath is not null)
+                {
+                    var ext = Path.GetExtension(uploadPath).TrimStart('.');
+                    var mime = string.Equals(ext, "glb", StringComparison.OrdinalIgnoreCase)
+                        ? "model/gltf-binary"
+                        : "application/octet-stream";
+                    var fileName = $"rook-postprocess-{sourcePackage.Id:D}.{ (string.IsNullOrEmpty(ext) ? "bin" : ext) }";
+                    uploadedModel = await registration.ModelAssetPublisher!
+                        .PublishModelAsync(uploadPath, mime, fileName, linkedCt)
+                        .ConfigureAwait(false);
+                }
+
+                return (
+                    (IReadOnlyList<ReconstructionProviderViewInput>)Array.Empty<ReconstructionProviderViewInput>(),
+                    canUseDirectTaskId ? sourceTaskId : null,
+                    uploadedModel);
+            },
+            ct).ConfigureAwait(false);
+    }
+
+    public async Task<ReconstructionProviderBalanceResult> GetBalanceAsync(
+        string providerId,
+        CancellationToken ct)
+    {
+        if (!_registry.TryGet(providerId, out var registration) || registration is null)
+        {
+            return new ReconstructionProviderBalanceResult(
+                providerId,
+                Configured: false,
+                Available: false,
+                Balance: null,
+                Frozen: null,
+                Unit: "credits",
+                FetchedAt: DateTimeOffset.UtcNow,
+                Error: $"Provider '{providerId}' is not registered.");
+        }
+
+        if (registration.BalanceProvider is null)
+        {
+            return new ReconstructionProviderBalanceResult(
+                registration.ProviderId,
+                Configured: false,
+                Available: false,
+                Balance: null,
+                Frozen: null,
+                Unit: "credits",
+                FetchedAt: DateTimeOffset.UtcNow,
+                Error: $"Provider '{registration.ProviderId}' does not expose a credit balance endpoint.");
+        }
+
+        return await registration.BalanceProvider.GetBalanceAsync(ct).ConfigureAwait(false);
+    }
+
     private async Task<ReconstructionSubmitResult> SubmitCoreAsync(
         ReconstructionSubmitRequest request,
         ReconstructionModelEntry model,
         string task,
-        CancellationToken ct)
+        CancellationToken ct,
+        ReconstructionExecutionContext? executionContext = null)
     {
-        // Both bridges stop waiting at 180s. Include uploads in the same budget
-        // and leave room for fal's 10s response-body grace and the ledger write.
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        deadline.CancelAfter(TimeSpan.FromSeconds(160));
-        // ── Pass A: resolve the effective slot→artifact map and validate every slot (pre-ledger) so a
-        // rejected submit creates no phantom ledger job and typed failures aren't swallowed by the
-        // publish try below. The front slot preserves the original single-source error semantics. ──
+        if (!_registry.TryGet(model.Provider, out var registration) || registration is null)
+            return SubmitFail("invalid_request", $"Reconstruction provider '{model.Provider}' is not registered.", "model_id");
+
+        if (Volatile.Read(ref _disposed) != 0)
+            return SubmitFail("provider_unavailable", "Reconstruction service is shutting down.", null);
+
+        // Pass A: resolve the effective slot->artifact map and validate every slot pre-ledger so a
+        // rejected submit creates no phantom ledger job.
         var resolution = ResolveViews(request, model);
         if (!resolution.Success)
             return new ReconstructionSubmitResult(false, null, resolution.Failure);
@@ -215,7 +479,11 @@ public sealed class ReconstructionJobManager : IDisposable
                     ? SubmitFail("invalid_request", "source_artifact_id was not found.", "source_artifact_id")
                     : SubmitFail("invalid_request", $"artifact for slot '{rv.Slot}' was not found.", "views");
 
-            var validation = ReconstructionSourceValidator.Validate(_store, artifact, rv.Role);
+            var validation = ReconstructionSourceValidator.Validate(
+                _store,
+                artifact,
+                rv.Role,
+                registration.SupportedSourceExtensions);
             if (!validation.Success)
             {
                 if (isFront)
@@ -230,90 +498,349 @@ public sealed class ReconstructionJobManager : IDisposable
         }
 
         var jobId = Guid.NewGuid();
+        executionContext?.SetAllocatedJobId(jobId);
+
+        var sourceArtifactIds = validatedViews
+            .Select(v => v.View.ArtifactId)
+            .Where(id => id != Guid.Empty)
+            .ToArray();
+
         var queued = ReconstructionJobLedgerRecord.Queued(
             jobId,
             request.ModelId,
             request.SourceArtifactId,
             request.SourceRole,
             DeriveTextureExpected(request.Options, model),
-            task);
-        var lease = JobProcessLease.TryAcquire(LocksDir, jobId);
-        if (lease == null)
-            return SubmitFail("dependency_unavailable", "Could not acquire the reconstruction job lock.", null);
+            task,
+            provider: model.Provider,
+            sourceArtifactIds: sourceArtifactIds,
+            intendedResultArtifactId: Guid.NewGuid(),
+            operation: model.EffectiveOperationKind,
+            prompt: request.Prompt);
+
+        return await ExecuteProviderSubmitCoreAsync(
+            model,
+            registration,
+            queued,
+            sourceArtifactIds,
+            request.Prompt,
+            request.Options,
+            async linkedCt =>
+            {
+                var providerViews = new List<ReconstructionProviderViewInput>();
+                foreach (var (rv, absolutePath) in validatedViews)
+                {
+                    var bytes = await ReadFileBytesAsync(absolutePath, linkedCt).ConfigureAwait(false);
+                    var mime = MimeForExtension(absolutePath);
+                    var fileName = $"rook-reconstruction-{rv.ArtifactId:D}-{rv.Slot}{Path.GetExtension(absolutePath)}";
+                    var published = await registration.SourceImagePublisher
+                        .PublishAsync(bytes, mime, fileName, linkedCt)
+                        .ConfigureAwait(false);
+                    providerViews.Add(new ReconstructionProviderViewInput(rv.Slot, rv.Field, published));
+                }
+                return (
+                    (IReadOnlyList<ReconstructionProviderViewInput>)providerViews,
+                    (string?)null,
+                    (PublishedSourceAsset?)null);
+            },
+            ct).ConfigureAwait(false);
+    }
+
+    private async Task<ReconstructionSubmitResult> ExecuteProviderSubmitCoreAsync(
+        ReconstructionModelEntry model,
+        ReconstructionProviderRegistration registration,
+        ReconstructionJobLedgerRecord queued,
+        IReadOnlyList<Guid> sourceArtifactIds,
+        string? prompt,
+        JsonObject options,
+        Func<CancellationToken, Task<(
+            IReadOnlyList<ReconstructionProviderViewInput> Views,
+            string? ParentProviderTaskId,
+            PublishedSourceAsset? ParentModelAsset)>> prepareAssetsAsync,
+        CancellationToken ct)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return SubmitFail("provider_unavailable", "Reconstruction service is shutting down.", null);
+
+        // Link to _shutdownCts so Dispose() cancels source preparation before dispatch and waits
+        // for any in-flight submit to settle durably.
+        CancellationTokenSource deadline;
         try
         {
-            return await SubmitValidatedAsync(request, validatedViews, queued, lease, deadline.Token).ConfigureAwait(false);
+            deadline = CancellationTokenSource.CreateLinkedTokenSource(ct, _shutdownCts.Token);
+        }
+        catch (ObjectDisposedException)
+        {
+            return SubmitFail("provider_unavailable", "Reconstruction service is shutting down.", null);
+        }
+
+        var jobId = queued.JobId;
+        var lease = RetainLease(jobId);
+        if (lease == null)
+        {
+            deadline.Dispose();
+            return SubmitFail("dependency_unavailable", "Could not acquire the reconstruction job lock.", null);
+        }
+
+        var inFlight = new InFlightSubmit(
+            deadline,
+            new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously));
+        lock (_lifecycleGate)
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                lease.Dispose();
+                deadline.Dispose();
+                return SubmitFail("provider_unavailable", "Reconstruction service is shutting down.", null);
+            }
+            _inFlightSubmits[jobId] = inFlight;
+        }
+
+        var loopStarted = false;
+        try
+        {
+            return await SubmitPreparedAsync(
+                model,
+                registration,
+                queued,
+                sourceArtifactIds,
+                prompt,
+                options,
+                prepareAssetsAsync,
+                inFlight,
+                lease,
+                () => loopStarted = true,
+                deadline.Token,
+                ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (deadline.IsCancellationRequested && !ct.IsCancellationRequested)
         {
-            // The fal provider returns Unknown once it has started the queue POST.
-            return RecordSubmitFailure(queued, Failure("provider_unavailable",
-                "Reconstruction source preparation timed out before submission.", null, retryable: true));
+            var isShutdown = Volatile.Read(ref _disposed) != 0;
+            var isCancelled = isShutdown || inFlight.IsCancelRequested;
+            return new ReconstructionSubmitResult(
+                false,
+                null,
+                Failure(
+                    isCancelled ? "cancelled" : "provider_unavailable",
+                    isCancelled
+                        ? (isShutdown
+                            ? "Reconstruction cancelled before submission during shutdown."
+                            : "Reconstruction was cancelled before provider dispatch.")
+                        : "Reconstruction source preparation timed out before submission.",
+                    null,
+                    retryable: !isCancelled));
         }
         finally
         {
-            // A successful submission transfers the lease to the background loop.
-            if (!_runningJobs.ContainsKey(jobId)) lease.Dispose();
+            _inFlightSubmits.TryRemove(jobId, out _);
+            inFlight.Settled.TrySetResult(true);
+            deadline.Dispose();
+            if (!loopStarted)
+                lease.Dispose();
         }
     }
 
-    private async Task<ReconstructionSubmitResult> SubmitValidatedAsync(
-        ReconstructionSubmitRequest request,
-        IReadOnlyList<(ResolvedView View, string AbsolutePath)> validatedViews,
+    private async Task<ReconstructionSubmitResult> SubmitPreparedAsync(
+        ReconstructionModelEntry model,
+        ReconstructionProviderRegistration registration,
         ReconstructionJobLedgerRecord queued,
-        JobProcessLease lease,
-        CancellationToken ct)
+        IReadOnlyList<Guid> sourceArtifactIds,
+        string? prompt,
+        JsonObject options,
+        Func<CancellationToken, Task<(
+            IReadOnlyList<ReconstructionProviderViewInput> Views,
+            string? ParentProviderTaskId,
+            PublishedSourceAsset? ParentModelAsset)>> prepareAssetsAsync,
+        InFlightSubmit inFlight,
+        IDisposable lease,
+        Action markLoopStarted,
+        CancellationToken linkedCt,
+        CancellationToken callerCt)
     {
         var jobId = queued.JobId;
-        _ledger.Append(queued);
-
-        var submitting = WithState(
-            queued,
-            ReconstructionJobState.Running,
-            ReconstructionJobStage.Submitting);
-        _ledger.Append(submitting);
-
-        // sourceArtifactIds (front + filled slots, resolved order) is read in the post-try switch by
-        // Task 1.10's carrier population, so declare it above the try. providerViews stays inside.
-        var sourceArtifactIds = new List<Guid>();
-        ProviderSubmitOutcome submitOutcome;
+        var stateGate = _stateLocks.GetOrAdd(jobId, _ => new SemaphoreSlim(1, 1));
+        await stateGate.WaitAsync(linkedCt).ConfigureAwait(false);
+        ReconstructionJobLedgerRecord submitting;
         try
         {
-            // The validator already resolved + length-cap-validated each AbsolutePath. Read bytes here
-            // (manager owns the store) and publish each slot's image; pass only bytes/mime/fileName so
-            // the provider/publisher stay storage-agnostic. Order is front-first (ResolveViews order).
-            var providerViews = new List<ReconstructionProviderViewUrl>();
-            foreach (var (rv, absolutePath) in validatedViews)
+            _ledger.Append(queued);
+            submitting = WithState(
+                queued,
+                ReconstructionJobState.Running,
+                ReconstructionJobStage.Submitting);
+            _ledger.Append(submitting);
+        }
+        finally
+        {
+            stateGate.Release();
+        }
+
+        ProviderSubmitOutcome submitOutcome;
+        CancellationTokenSource? prepareCts = null;
+        try
+        {
+            prepareCts = CancellationTokenSource.CreateLinkedTokenSource(linkedCt);
+            prepareCts.CancelAfter(TimeSpan.FromSeconds(120));
+            var (providerViews, parentProviderTaskId, parentModelAsset) =
+                await prepareAssetsAsync(prepareCts.Token).ConfigureAwait(false);
+
+            // Re-check under stateGate right before sending the paid POST so a cancel during upload
+            // prevents dispatch instead of being overwritten by a later Polling append.
+            await stateGate.WaitAsync(linkedCt).ConfigureAwait(false);
+            try
             {
-                var bytes = await ReadFileBytesAsync(absolutePath, ct).ConfigureAwait(false);
-                var mime = MimeForExtension(absolutePath);
-                var fileName = $"rook-reconstruction-{rv.ArtifactId:D}-{rv.Slot}{Path.GetExtension(absolutePath)}";
-                var url = await _sourcePublisher.PublishAsync(bytes, mime, fileName, ct).ConfigureAwait(false);
-                providerViews.Add(new ReconstructionProviderViewUrl(rv.Field, url));
-                sourceArtifactIds.Add(rv.ArtifactId);
+                var preDispatch = FindJob(jobId);
+                if (linkedCt.IsCancellationRequested
+                    || preDispatch is null
+                    || IsTerminal(preDispatch.State)
+                    || preDispatch.State == ReconstructionJobState.CancellationRequested)
+                {
+                    if (preDispatch is not null && !IsTerminal(preDispatch.State))
+                    {
+                        _ledger.Append(preDispatch with
+                        {
+                            State = ReconstructionJobState.Cancelled,
+                            Stage = ReconstructionJobStage.Cancelled,
+                            UpdatedAt = DateTimeOffset.UtcNow,
+                        });
+                    }
+                    return new ReconstructionSubmitResult(
+                        false,
+                        null,
+                        Failure("cancelled", "Reconstruction was cancelled before provider dispatch.", null));
+                }
+            }
+            finally
+            {
+                stateGate.Release();
             }
 
-            submitOutcome = await _provider.SubmitAsync(
-                new ReconstructionProviderSubmitRequest(request.ModelId, providerViews, request.Options),
-                ct).ConfigureAwait(false);
+            using var submitCts = CancellationTokenSource.CreateLinkedTokenSource(linkedCt);
+            submitCts.CancelAfter(TimeSpan.FromSeconds(165));
+            try
+            {
+                submitOutcome = await registration.Provider.SubmitAsync(
+                    new ReconstructionProviderSubmitRequest(
+                        model.ModelId,
+                        model.EffectiveProviderModelId,
+                        model.EffectiveOperationKind,
+                        prompt,
+                        providerViews,
+                        parentProviderTaskId,
+                        parentModelAsset,
+                        options),
+                    submitCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (callerCt.IsCancellationRequested || linkedCt.IsCancellationRequested || submitCts.IsCancellationRequested)
+            {
+                submitOutcome = new FailedSubmitOutcome(
+                    new GenerationError(
+                        GenerationErrorCode.DependencyUnavailable,
+                        "Provider submission interrupted or timed out after dispatch. Check job status before retrying.",
+                        Retryable: false),
+                    SubmissionDisposition.Unknown);
+            }
+            catch (ReconstructionCredentialMissingException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                submitOutcome = new FailedSubmitOutcome(
+                    new GenerationError(
+                        GenerationErrorCode.ExecutionFailed,
+                        $"Provider submission outcome was indeterminate after dispatch ({ex.GetType().Name}).",
+                        Retryable: false),
+                    SubmissionDisposition.Unknown);
+            }
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (callerCt.IsCancellationRequested)
         {
             throw;
         }
-        catch (ReconstructionCredentialMissingException)
+        catch (OperationCanceledException) when (prepareCts is not null && prepareCts.IsCancellationRequested && !linkedCt.IsCancellationRequested)
         {
-            // Missing fal key (publisher edge, or provider edge if the key vanished mid-submit). Map to
-            // the canonical typed failure rather than the generic submit_failed below. MUST stay before
-            // the FalApiException/Exception catches.
-            return RecordSubmitFailure(submitting, ReconstructionErrorMapping.MissingCredentialFailure());
+            return RecordSubmitFailure(
+                FindJob(jobId) ?? submitting,
+                Failure(
+                    "provider_unavailable",
+                    "Reconstruction source preparation timed out before submission.",
+                    null,
+                    retryable: true));
+        }
+        catch (OperationCanceledException) when (linkedCt.IsCancellationRequested)
+        {
+            var isShutdown = Volatile.Read(ref _disposed) != 0;
+            var isCancelled = isShutdown || inFlight.IsCancelRequested;
+
+            await stateGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+            try
+            {
+                var current = FindJob(jobId) ?? submitting;
+                if (isCancelled)
+                {
+                    if (!IsTerminal(current.State))
+                    {
+                        _ledger.Append(current with
+                        {
+                            State = ReconstructionJobState.Cancelled,
+                            Stage = ReconstructionJobStage.Cancelled,
+                            UpdatedAt = DateTimeOffset.UtcNow,
+                        });
+                    }
+                    return new ReconstructionSubmitResult(
+                        false,
+                        null,
+                        Failure(
+                            "cancelled",
+                            isShutdown
+                                ? "Reconstruction cancelled before submission during shutdown."
+                                : "Reconstruction was cancelled before provider dispatch.",
+                            null));
+                }
+
+                if (!IsTerminal(current.State))
+                {
+                    return RecordSubmitFailure(
+                        current,
+                        Failure(
+                            "provider_unavailable",
+                            "Reconstruction source preparation timed out before submission.",
+                            null,
+                            retryable: true));
+                }
+
+                return new ReconstructionSubmitResult(
+                    false,
+                    null,
+                    current.State == ReconstructionJobState.Error && current.Error is not null
+                        ? current.Error
+                        : Failure("cancelled", "Reconstruction was cancelled before provider dispatch.", null));
+            }
+            finally
+            {
+                stateGate.Release();
+            }
+        }
+        catch (ReconstructionCredentialMissingException ex)
+        {
+            return RecordSubmitFailure(submitting, ReconstructionErrorMapping.MissingCredentialFailure(ex.ProviderId));
+        }
+        catch (ReconstructionUploadException ex)
+        {
+            return RecordSubmitFailure(submitting, Failure(
+                "provider_unavailable",
+                "Reconstruction source image upload to the provider failed.",
+                null,
+                retryable: true,
+                new Dictionary<string, object?>
+                {
+                    ["exception_type"] = (ex.InnerException ?? ex).GetType().Name,
+                    ["provider"] = ex.ProviderId,
+                }));
         }
         catch (FalApiException ex)
         {
-            // The fal CDN source-image upload failed (transport fault or non-2xx). That is a provider
-            // dependency failure, not a local source-read/IO fault — surface it with the same
-            // provider_unavailable semantics the provider uses for its own transport failures, rather
-            // than collapsing it into the generic submit_failed below.
             return RecordSubmitFailure(submitting, Failure(
                 "provider_unavailable",
                 "Reconstruction source image upload to the provider failed.",
@@ -326,9 +853,6 @@ public sealed class ReconstructionJobManager : IDisposable
         }
         catch (Exception ex)
         {
-            // Reserved for local source-read/IO faults: the provider itself returns typed Failed*
-            // outcomes for HTTP/parse failures (handled below) rather than throwing, and fal upload
-            // faults are handled by the FalApiException catch above.
             return RecordSubmitFailure(submitting, Failure(
                 "submit_failed",
                 "Reconstruction submit failed.",
@@ -339,10 +863,15 @@ public sealed class ReconstructionJobManager : IDisposable
                     ["exception_type"] = ex.GetType().Name,
                 }));
         }
+        finally
+        {
+            prepareCts?.Dispose();
+        }
 
         switch (submitOutcome)
         {
             case QueuedSubmitOutcome queuedOutcome:
+            {
                 var handle = queuedOutcome.Handle;
                 var polling = submitting with
                 {
@@ -354,12 +883,50 @@ public sealed class ReconstructionJobManager : IDisposable
                     ProviderCancelHttpMethod = handle.CancelHttpMethod,
                     UpdatedAt = DateTimeOffset.UtcNow,
                 };
-                _ledger.Append(polling);
-                // Stash full multi-view provenance for the materialize step (queued only — failed
-                // submits never start a loop, so this avoids a stale entry). Read in PollActiveJobAsync.
-                _jobSourceArtifactIds[jobId] = sourceArtifactIds.ToArray();
-                StartBackgroundLoop(polling, lease);
-                return new ReconstructionSubmitResult(true, queued, null);
+                try
+                {
+                    await stateGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+                    try
+                    {
+                        var latest = FindJob(jobId);
+                        if (latest is not null && latest.State == ReconstructionJobState.CancellationRequested)
+                            polling = polling with { State = ReconstructionJobState.CancellationRequested };
+
+                        _ledger.Append(polling);
+                        _jobSourceArtifactIds[jobId] = sourceArtifactIds.ToArray();
+                        StartBackgroundLoop(
+                            polling,
+                            lease,
+                            markLoopStarted,
+                            cancelInFlight: polling.State == ReconstructionJobState.CancellationRequested ? inFlight : null);
+                    }
+                    finally
+                    {
+                        stateGate.Release();
+                    }
+                    return new ReconstructionSubmitResult(true, queued, null);
+                }
+                catch (Exception ex)
+                {
+                    // Provider accepted the job; surface non-retryable failure carrying both IDs
+                    // so callers never blindly issue a second paid POST.
+                    return new ReconstructionSubmitResult(
+                        false,
+                        null,
+                        Failure(
+                            "submit_failed",
+                            "Provider accepted the reconstruction, but persisting the job handle failed. Check job history before resubmitting.",
+                            null,
+                            retryable: false,
+                            new Dictionary<string, object?>
+                            {
+                                ["job_id"] = jobId.ToString("D"),
+                                ["provider_job_id"] = handle.ProviderJobId,
+                                ["disposition"] = "accepted",
+                                ["exception_type"] = ex.GetType().Name,
+                            }));
+                }
+            }
 
             case FailedSubmitOutcome failedOutcome:
                 var submitFailure = ReconstructionErrorMapping.ToFailure(failedOutcome.Error);
@@ -368,19 +935,31 @@ public sealed class ReconstructionJobManager : IDisposable
                 {
                     var details = submitFailure.Details.ToDictionary(pair => pair.Key, pair => pair.Value);
                     details["job_id"] = jobId.ToString("D");
+                    details["disposition"] = "unknown";
                     submitFailure = submitFailure with { Retryable = false, Details = details };
                 }
-                _ledger.Append(submitting with
+                try
                 {
-                    State = unknown ? ReconstructionJobState.Interrupted : ReconstructionJobState.Error,
-                    Stage = ReconstructionJobStage.Error,
-                    Error = submitFailure,
-                    UpdatedAt = DateTimeOffset.UtcNow,
-                });
+                    _ledger.Append(submitting with
+                    {
+                        State = unknown ? ReconstructionJobState.Interrupted : ReconstructionJobState.Error,
+                        Stage = ReconstructionJobStage.Error,
+                        Error = submitFailure,
+                        UpdatedAt = DateTimeOffset.UtcNow,
+                    });
+                }
+                catch (Exception ex) when (unknown)
+                {
+                    var details = submitFailure.Details.ToDictionary(pair => pair.Key, pair => pair.Value);
+                    details["ledger_exception"] = ex.GetType().Name;
+                    return new ReconstructionSubmitResult(
+                        false,
+                        null,
+                        submitFailure with { Details = details });
+                }
                 return new ReconstructionSubmitResult(false, null, submitFailure);
 
             default:
-                // fal reconstruction is always queued; a sync result would be a contract violation.
                 var unexpected = Failure(
                     "submit_failed",
                     "Reconstruction provider returned an unexpected synchronous result.",
@@ -396,7 +975,6 @@ public sealed class ReconstructionJobManager : IDisposable
         }
     }
 
-    // Records a terminal submit-phase error on the ledger and returns the failed submit result.
     private ReconstructionSubmitResult RecordSubmitFailure(
         ReconstructionJobLedgerRecord submitting,
         ReconstructionFailure failure)
@@ -420,7 +998,6 @@ public sealed class ReconstructionJobManager : IDisposable
         return ms.ToArray();
     }
 
-    // Source extension is already validated to {.png,.jpg,.jpeg,.webp} by ReconstructionSourceValidator.
     private static string MimeForExtension(string path) => Path.GetExtension(path).ToLowerInvariant() switch
     {
         ".jpg" or ".jpeg" => "image/jpeg",
@@ -457,7 +1034,14 @@ public sealed class ReconstructionJobManager : IDisposable
                 false,
                 Failure("not_found", "Reconstruction job was not found.", "job_id"));
 
-        if (!IsTerminal(job.State) && !string.IsNullOrWhiteSpace(job.ProviderJobId))
+        var inBackoff = !IsTerminal(job.State)
+            && _runningJobs.ContainsKey(jobId)
+            && _nextPollAllowedAt.TryGetValue(jobId, out var retryAt)
+            && DateTimeOffset.UtcNow < retryAt;
+        if (!inBackoff
+            && (!IsTerminal(job.State)
+                || IsRecoverablePollError(job)
+                || (job.State == ReconstructionJobState.Interrupted && job.IntendedResultArtifactId.HasValue)))
         {
             await PollActiveJobAsync(jobId, ct).ConfigureAwait(false);
             job = FindJob(jobId) ?? job;
@@ -472,11 +1056,29 @@ public sealed class ReconstructionJobManager : IDisposable
 
     public async Task<ReconstructionCancelResult> CancelAsync(Guid jobId, CancellationToken ct)
     {
-        // Acquire the per-job gate so the CancellationRequested append is serialized with any
-        // in-flight background/on-demand poll — otherwise a racing poll could clobber it with Running.
-        // The remote cancel call is made OUTSIDE the gate (don't hold it across a network round-trip).
-        var gate = _pollLocks.GetOrAdd(jobId, _ => new SemaphoreSlim(1, 1));
-        await gate.WaitAsync(ct).ConfigureAwait(false);
+        // Retain lease BEFORE reading initial ledger state so a racing session/worker cannot steal
+        // or modify the lock around cancellation transitions.
+        using var lease = RetainLease(jobId);
+        if (lease is null)
+        {
+            var other = FindJob(jobId);
+            if (other is null)
+                return new ReconstructionCancelResult(
+                    ReconstructionJobState.Error,
+                    Failure("not_found", "Reconstruction job was not found.", "job_id"));
+            if (IsTerminal(other.State))
+                return new ReconstructionCancelResult(other.State, null, HasLocalStopOnlyDetail(other));
+            return new ReconstructionCancelResult(
+                other.State,
+                Failure(
+                    "dependency_unavailable",
+                    "Cancel this reconstruction in the Rhino session that is running it.",
+                    "job_id"));
+        }
+
+        var stateGate = _stateLocks.GetOrAdd(jobId, _ => new SemaphoreSlim(1, 1));
+        InFlightSubmit? activeSubmit = null;
+        await stateGate.WaitAsync(ct).ConfigureAwait(false);
         ReconstructionJobLedgerRecord job;
         try
         {
@@ -487,10 +1089,10 @@ public sealed class ReconstructionJobManager : IDisposable
                     Failure("not_found", "Reconstruction job was not found.", "job_id"));
 
             if (IsTerminal(current.State))
-                return new ReconstructionCancelResult(current.State, null);
-            if (OwnedByAnotherSession(jobId))
-                return new ReconstructionCancelResult(current.State, Failure("dependency_unavailable",
-                    "Cancel this reconstruction in the Rhino session that is running it.", "job_id"));
+                return new ReconstructionCancelResult(current.State, null, HasLocalStopOnlyDetail(current));
+
+            if (TryReconcileCommittedResult(current, out _))
+                return new ReconstructionCancelResult(ReconstructionJobState.Complete, null);
 
             job = current;
             _ledger.Append(current with
@@ -498,30 +1100,226 @@ public sealed class ReconstructionJobManager : IDisposable
                 State = ReconstructionJobState.CancellationRequested,
                 UpdatedAt = DateTimeOffset.UtcNow,
             });
+            if (string.IsNullOrWhiteSpace(job.ProviderJobId)
+                && _inFlightSubmits.TryGetValue(jobId, out activeSubmit))
+            {
+                activeSubmit.RequestCancel();
+            }
         }
         finally
         {
-            gate.Release();
+            stateGate.Release();
         }
 
-        if (!string.IsNullOrWhiteSpace(job.ProviderJobId))
+        if (string.IsNullOrWhiteSpace(job.ProviderJobId) && activeSubmit is not null)
         {
+            // Cancel source upload before POST and wait for the in-flight submit to settle so we never
+            // report Cancelled while a paid POST completes or slips past pre-dispatch.
+            try { activeSubmit.DeadlineCts.Cancel(); }
+            catch (ObjectDisposedException) { }
+
+            var waitTask = activeSubmit.Settled.Task;
+            var submitSettled = waitTask.IsCompleted;
+            if (!submitSettled)
+            {
+                var timer = Task.Delay(InFlightCancelWaitForTests, ct);
+                var finished = await Task.WhenAny(waitTask, timer).ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
+                submitSettled = ReferenceEquals(finished, waitTask) && waitTask.IsCompleted;
+            }
+
+            await stateGate.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                await _provider.CancelAsync(HandleFor(job), ct).ConfigureAwait(false);
+                var settled = FindJob(jobId);
+                if (settled is null)
+                    return new ReconstructionCancelResult(
+                        ReconstructionJobState.Error,
+                        Failure("not_found", "Reconstruction job was not found.", "job_id"));
+                if (IsTerminal(settled.State))
+                    return new ReconstructionCancelResult(settled.State, settled.State == ReconstructionJobState.Error ? settled.Error : null);
+                if (TryReconcileCommittedResult(settled, out _))
+                    return new ReconstructionCancelResult(ReconstructionJobState.Complete, null);
+                if (string.IsNullOrWhiteSpace(settled.ProviderJobId) && !submitSettled)
+                {
+                    return new ReconstructionCancelResult(
+                        ReconstructionJobState.CancellationRequested,
+                        Failure(
+                            "cancellation_pending",
+                            "Cancellation requested, but the provider submission is still settling. Poll status to confirm cancellation before resubmitting.",
+                            null));
+                }
+                job = settled;
             }
-            catch (ReconstructionCredentialMissingException)
+            finally
             {
-                // Best-effort remote cancel hit a missing fal key. CancellationRequested was already
-                // recorded above; surface a typed failure instead of an unhandled throw. Ledger
-                // semantics unchanged.
-                return new ReconstructionCancelResult(
-                    ReconstructionJobState.CancellationRequested,
-                    ReconstructionErrorMapping.MissingCredentialFailure());
+                stateGate.Release();
             }
         }
 
-        return new ReconstructionCancelResult(ReconstructionJobState.CancellationRequested, null);
+        ProviderCancelOutcome? cancelOutcome = null;
+        if (!string.IsNullOrWhiteSpace(job.ProviderJobId))
+        {
+            if (!_registry.TryGet(EffectiveProviderId(job), out var registration) || registration is null)
+            {
+                return new ReconstructionCancelResult(
+                    ReconstructionJobState.CancellationRequested,
+                    Failure("provider_unavailable", $"Reconstruction provider '{job.Provider}' is not registered.", null));
+            }
+
+            if (activeSubmit is null || activeSubmit.TryClaimProviderCancel())
+            {
+                ProviderCancelOutcome? publishedOutcome = null;
+                try
+                {
+                    cancelOutcome = await registration.Provider.CancelAsync(HandleFor(job), ct).ConfigureAwait(false);
+                    publishedOutcome = cancelOutcome;
+                }
+                catch (ReconstructionCredentialMissingException ex)
+                {
+                    return new ReconstructionCancelResult(
+                        ReconstructionJobState.CancellationRequested,
+                        ReconstructionErrorMapping.MissingCredentialFailure(ex.ProviderId));
+                }
+                finally
+                {
+                    activeSubmit?.ProviderCancelResult.TrySetResult(publishedOutcome);
+                }
+            }
+            else
+            {
+                var sharedTask = activeSubmit.ProviderCancelResult.Task;
+                if (!sharedTask.IsCompleted)
+                {
+                    var cancelGate = Task.Delay(Timeout.Infinite, ct);
+                    await Task.WhenAny(sharedTask, cancelGate).ConfigureAwait(false);
+                    ct.ThrowIfCancellationRequested();
+                }
+
+                cancelOutcome = await sharedTask.ConfigureAwait(false);
+                if (cancelOutcome is null)
+                {
+                    try
+                    {
+                        cancelOutcome = await registration.Provider.CancelAsync(HandleFor(job), ct).ConfigureAwait(false);
+                    }
+                    catch (ReconstructionCredentialMissingException ex)
+                    {
+                        return new ReconstructionCancelResult(
+                            ReconstructionJobState.CancellationRequested,
+                            ReconstructionErrorMapping.MissingCredentialFailure(ex.ProviderId));
+                    }
+                }
+            }
+        }
+        else if (job.Stage == ReconstructionJobStage.Queued)
+        {
+            cancelOutcome = new CanceledOutcome();
+        }
+        else
+        {
+            // Stage is Submitting (or later) with no ProviderJobId and no active in-flight submit:
+            // dispatch disposition is uncertain (e.g. failed ledger append after POST or crash).
+            var uncertain = Failure(
+                "interrupted",
+                "Cannot confirm cancellation because provider submission state is uncertain without a provider handle. Check provider history before resubmitting.",
+                null);
+            await stateGate.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                var latestUncertain = FindJob(jobId);
+                if (latestUncertain is not null && !IsTerminal(latestUncertain.State) && !TryReconcileCommittedResult(latestUncertain, out _))
+                {
+                    _ledger.Append(latestUncertain with
+                    {
+                        State = ReconstructionJobState.Interrupted,
+                        Stage = ReconstructionJobStage.Error,
+                        Error = uncertain,
+                        UpdatedAt = DateTimeOffset.UtcNow,
+                    });
+                }
+            }
+            finally
+            {
+                stateGate.Release();
+            }
+            return new ReconstructionCancelResult(ReconstructionJobState.Interrupted, uncertain);
+        }
+
+        await stateGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var latest = FindJob(jobId);
+            if (latest is null)
+                return new ReconstructionCancelResult(
+                    ReconstructionJobState.Error,
+                    Failure("not_found", "Reconstruction job was not found.", "job_id"));
+
+            if (IsTerminal(latest.State))
+                return new ReconstructionCancelResult(latest.State, null, HasLocalStopOnlyDetail(latest));
+
+            if (TryReconcileCommittedResult(latest, out _))
+                return new ReconstructionCancelResult(ReconstructionJobState.Complete, null);
+
+            switch (cancelOutcome)
+            {
+                case CanceledOutcome:
+                    _ledger.Append(latest with
+                    {
+                        State = ReconstructionJobState.Cancelled,
+                        Stage = ReconstructionJobStage.Cancelled,
+                        UpdatedAt = DateTimeOffset.UtcNow,
+                    });
+                    CancelActivePollers(jobId);
+                    return new ReconstructionCancelResult(ReconstructionJobState.Cancelled, null);
+
+                case LocalStopOnlyOutcome:
+                    _ledger.Append(latest with
+                    {
+                        State = ReconstructionJobState.Cancelled,
+                        Stage = ReconstructionJobStage.Cancelled,
+                        Error = LocalStopOnlyFailure(),
+                        UpdatedAt = DateTimeOffset.UtcNow,
+                    });
+                    CancelActivePollers(jobId);
+                    return new ReconstructionCancelResult(ReconstructionJobState.Cancelled, null, LocalStopOnly: true);
+
+                case AlreadyTerminalOutcome:
+                    return new ReconstructionCancelResult(latest.State, null);
+
+                case FailedCancelOutcome failedCancel
+                    when string.Equals(failedCancel.Error.ProviderErrorCode, "fal_cancellation_requested", StringComparison.Ordinal):
+                    return new ReconstructionCancelResult(ReconstructionJobState.CancellationRequested, null);
+
+                case FailedCancelOutcome failedCancel:
+                    // Keep polling so a still-running job settles, but surface the provider error so the
+                    // UI does not claim cancellation succeeded when the provider rejected or timed out.
+                    return new ReconstructionCancelResult(
+                        latest.State,
+                        ReconstructionErrorMapping.ToFailure(failedCancel.Error));
+
+                default:
+                    return new ReconstructionCancelResult(latest.State, null);
+            }
+        }
+        finally
+        {
+            stateGate.Release();
+        }
+    }
+
+    private void CancelActivePollers(Guid jobId)
+    {
+        if (_runningJobs.TryGetValue(jobId, out var running))
+        {
+            try { running.Cts.Cancel(); }
+            catch (ObjectDisposedException) { }
+        }
+        if (_activePollCts.TryGetValue(jobId, out var pollCts))
+        {
+            try { pollCts.Cancel(); }
+            catch (ObjectDisposedException) { }
+        }
     }
 
     public ReconstructionJobResultEnvelope Result(Guid jobId)
@@ -555,13 +1353,15 @@ public sealed class ReconstructionJobManager : IDisposable
             assetRoles = package.Files
                 .Select(f => f.Role)
                 .ToArray();
-            // Texture-degradation warnings are a 3D-package concern; skip them for non-3D results.
             if (string.Equals(job.Task, "remove_background", StringComparison.Ordinal) == false)
             {
+                var hasEmbeddedTextures = (ReadMetadataBool(package, "has_embedded_textures") == true)
+                    || PackageHasEmbeddedFbxTextures(package);
                 warnings.AddRange(BuildTextureWarnings(
                     job.TextureExpected,
                     _catalog.Find(job.ModelId),
-                    assetRoles));
+                    assetRoles,
+                    hasEmbeddedTextures));
                 var mm = BuildMaterialMapsMissingWarning(package);
                 if (mm is not null) warnings.Add(mm);
             }
@@ -578,171 +1378,399 @@ public sealed class ReconstructionJobManager : IDisposable
             assetRoles);
     }
 
-    // The manager owns the result-kind discriminator: it maps the job's persisted task to the typed
-    // result kind (which equals the produced artifact's kind). The handler serializes this verbatim.
     private static string ResultKindForTask(string task)
         => string.Equals(task, "remove_background", StringComparison.Ordinal)
             ? ReconstructionArtifactKinds.PreprocessedImage
             : ReconstructionArtifactKinds.Package;
 
-    private bool OwnedByAnotherSession(Guid jobId) =>
-        !_runningJobs.ContainsKey(jobId) && JobProcessLease.IsLeaseHeld(LocksDir, jobId);
-
-    public Task PollActiveJobAsync(Guid jobId, CancellationToken ct) =>
-        OwnedByAnotherSession(jobId) ? Task.CompletedTask : PollOwnedJobAsync(jobId, ct);
+    public async Task PollActiveJobAsync(Guid jobId, CancellationToken ct)
+    {
+        using var lease = RetainLease(jobId);
+        if (lease is null)
+            return;
+        await PollOwnedJobAsync(jobId, ct).ConfigureAwait(false);
+    }
 
     private async Task PollOwnedJobAsync(Guid jobId, CancellationToken ct)
     {
-        var gate = _pollLocks.GetOrAdd(jobId, _ => new SemaphoreSlim(1, 1));
-        await gate.WaitAsync(ct).ConfigureAwait(false);
+        var pollGate = _pollLocks.GetOrAdd(jobId, _ => new SemaphoreSlim(1, 1));
+        var stateGate = _stateLocks.GetOrAdd(jobId, _ => new SemaphoreSlim(1, 1));
+        await pollGate.WaitAsync(ct).ConfigureAwait(false);
+
+        using var linkedPollCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        _activePollCts[jobId] = linkedPollCts;
+        var pollCt = linkedPollCts.Token;
 
         try
         {
-            var job = FindJob(jobId)
-                ?? throw new KeyNotFoundException($"Reconstruction job '{jobId:D}' was not found.");
-            if (IsTerminal(job.State) || string.IsNullOrWhiteSpace(job.ProviderJobId))
-                return;
+            ReconstructionJobLedgerRecord job;
+            ReconstructionProviderRegistration? registration;
 
-            var statusOutcome = await _provider.GetStatusAsync(HandleFor(job), ct).ConfigureAwait(false);
-            var latest = FindJob(jobId) ?? job;
-            if (IsTerminal(latest.State))
-                return;
-
-            switch (statusOutcome)
+            await stateGate.WaitAsync(pollCt).ConfigureAwait(false);
+            try
             {
-                case InFlightStatusOutcome:
-                    _ledger.Append(latest with
-                    {
-                        State = latest.State == ReconstructionJobState.CancellationRequested
-                            ? ReconstructionJobState.CancellationRequested
-                            : ReconstructionJobState.Running,
-                        Stage = ReconstructionJobStage.Polling,
-                        UpdatedAt = DateTimeOffset.UtcNow,
-                    });
+                job = FindJob(jobId)
+                    ?? throw new KeyNotFoundException($"Reconstruction job '{jobId:D}' was not found.");
+
+                if (TryReconcileCommittedResult(job, out _))
                     return;
 
-                case FailedStatusOutcome failedStatus:
-                    AppendError(latest, failedStatus.Error);
+                if ((IsTerminal(job.State) && !IsRecoverablePollError(job)) || string.IsNullOrWhiteSpace(job.ProviderJobId))
                     return;
 
-                case ProviderCompleteStatusOutcome complete:
-                    var materializing = latest with
-                    {
-                        State = ReconstructionJobState.Running,
-                        Stage = ReconstructionJobStage.Materializing,
-                        UpdatedAt = DateTimeOffset.UtcNow,
-                    };
-                    _ledger.Append(materializing);
+                if (!_registry.TryGet(EffectiveProviderId(job), out registration) || registration is null)
+                {
+                    AppendError(job, new GenerationError(
+                        GenerationErrorCode.DependencyUnavailable,
+                        $"Reconstruction provider '{job.Provider}' is not registered.",
+                        Retryable: false));
+                    return;
+                }
+            }
+            finally
+            {
+                stateGate.Release();
+            }
 
-                    var fetch = await _provider.FetchResultAsync(complete.UpdatedHandle, ct).ConfigureAwait(false);
-                    if (fetch is FailedResultOutcome failedResult)
-                    {
-                        AppendError(materializing, failedResult.Error);
+            var statusOutcome = await registration.Provider.GetStatusAsync(HandleFor(job), pollCt).ConfigureAwait(false);
+
+            ReconstructionJobLedgerRecord? materializing = null;
+            ReconstructionJobLedgerRecord? resumePollRecord = null;
+            var wasRecoveringFromError = IsRecoverablePollError(job);
+            Guid intendedArtifactId = Guid.Empty;
+            await stateGate.WaitAsync(pollCt).ConfigureAwait(false);
+            try
+            {
+                var latest = FindJob(jobId) ?? job;
+                if (TryReconcileCommittedResult(latest, out _))
+                    return;
+                if (IsTerminal(latest.State) && !IsRecoverablePollError(latest))
+                    return;
+                wasRecoveringFromError = wasRecoveringFromError || IsRecoverablePollError(latest);
+
+                switch (statusOutcome)
+                {
+                    case InFlightStatusOutcome:
+                        _transientPollFailures.TryRemove(jobId, out _);
+                        _nextPollAllowedAt.TryRemove(jobId, out _);
+                        var updatedInFlight = latest with
+                        {
+                            State = latest.State == ReconstructionJobState.CancellationRequested
+                                ? ReconstructionJobState.CancellationRequested
+                                : ReconstructionJobState.Running,
+                            Stage = ReconstructionJobStage.Polling,
+                            Error = null,
+                            UpdatedAt = DateTimeOffset.UtcNow,
+                        };
+                        _ledger.Append(updatedInFlight);
+                        if (latest.State == ReconstructionJobState.Error)
+                            resumePollRecord = updatedInFlight;
                         return;
-                    }
-                    if (fetch is not SuccessResultOutcome success)
+
+                    case FailedStatusOutcome failedStatus:
+                        if (latest.State != ReconstructionJobState.Error && failedStatus.Error.Retryable)
+                        {
+                            var transientCount = _transientPollFailures.AddOrUpdate(jobId, 1, (_, c) => c + 1);
+                            if (transientCount < MaxConsecutiveTransientPollFailures)
+                            {
+                                _nextPollAllowedAt[jobId] = DateTimeOffset.UtcNow + ComputeTransientBackoff(transientCount);
+                                _ledger.Append(latest with
+                                {
+                                    State = latest.State == ReconstructionJobState.CancellationRequested
+                                        ? ReconstructionJobState.CancellationRequested
+                                        : ReconstructionJobState.Running,
+                                    Stage = ReconstructionJobStage.Polling,
+                                    UpdatedAt = DateTimeOffset.UtcNow,
+                                });
+                                return;
+                            }
+                        }
+                        _transientPollFailures.TryRemove(jobId, out _);
+                        _nextPollAllowedAt.TryRemove(jobId, out _);
+                        AppendError(latest, failedStatus.Error, pollRecoverable: true);
+                        return;
+
+                    case ProviderCompleteStatusOutcome:
+                        intendedArtifactId = latest.IntendedResultArtifactId ?? Guid.NewGuid();
+                        materializing = latest with
+                        {
+                            State = ReconstructionJobState.Running,
+                            Stage = ReconstructionJobStage.Materializing,
+                            IntendedResultArtifactId = intendedArtifactId,
+                            Error = null,
+                            UpdatedAt = DateTimeOffset.UtcNow,
+                        };
+                        _ledger.Append(materializing);
+                        break;
+
+                    default:
+                        _transientPollFailures.TryRemove(jobId, out _);
+                        _nextPollAllowedAt.TryRemove(jobId, out _);
+                        AppendError(latest, new GenerationError(
+                            GenerationErrorCode.ExecutionFailed,
+                            "Reconstruction provider returned an unexpected status outcome.",
+                            Retryable: false));
+                        return;
+                }
+            }
+            finally
+            {
+                stateGate.Release();
+                if (resumePollRecord is not null)
+                    TryResumeBackgroundPolling(resumePollRecord);
+            }
+
+            var completeOutcome = (ProviderCompleteStatusOutcome)statusOutcome;
+            var fetch = await registration.Provider.FetchResultAsync(completeOutcome.UpdatedHandle, pollCt).ConfigureAwait(false);
+
+            ReconstructionJobLedgerRecord? resumeAfterResultFailure = null;
+            await stateGate.WaitAsync(pollCt).ConfigureAwait(false);
+            try
+            {
+                var latest = FindJob(jobId) ?? materializing!;
+                if (TryReconcileCommittedResult(latest, out _))
+                    return;
+
+                if (fetch is FailedResultOutcome failedResult)
+                {
+                    if (!IsTerminal(latest.State))
                     {
-                        AppendError(materializing, new GenerationError(
+                        if (failedResult.Error.Retryable)
+                        {
+                            var transientCount = _transientPollFailures.AddOrUpdate(jobId, 1, (_, c) => c + 1);
+                            if (transientCount < MaxConsecutiveTransientPollFailures)
+                            {
+                                _nextPollAllowedAt[jobId] = DateTimeOffset.UtcNow + ComputeTransientBackoff(transientCount);
+                                var retryRecord = latest with
+                                {
+                                    State = latest.State == ReconstructionJobState.CancellationRequested
+                                        ? ReconstructionJobState.CancellationRequested
+                                        : ReconstructionJobState.Running,
+                                    Stage = ReconstructionJobStage.Polling,
+                                    UpdatedAt = DateTimeOffset.UtcNow,
+                                };
+                                _ledger.Append(retryRecord);
+                                if (wasRecoveringFromError)
+                                    resumeAfterResultFailure = retryRecord;
+                                return;
+                            }
+                        }
+                        _transientPollFailures.TryRemove(jobId, out _);
+                        _nextPollAllowedAt.TryRemove(jobId, out _);
+                        AppendError(latest, failedResult.Error, pollRecoverable: true);
+                    }
+                    return;
+                }
+                if (fetch is not SuccessResultOutcome)
+                {
+                    if (!IsTerminal(latest.State))
+                    {
+                        _transientPollFailures.TryRemove(jobId, out _);
+                        _nextPollAllowedAt.TryRemove(jobId, out _);
+                        AppendError(latest, new GenerationError(
                             GenerationErrorCode.ExecutionFailed,
                             $"Reconstruction provider returned an unexpected result outcome: {fetch.GetType().Name}.",
                             Retryable: false));
-                        return;
                     }
-
-                    // Branch materialization on the persisted task: a remove_background job produces a
-                    // derived preprocessed_image linked to its source; everything else (3D) writes a
-                    // reconstruction_package. Both put their artifact in the result's Package field, so
-                    // the completed record's ResultArtifactId is set uniformly below.
-                    var materialized = string.Equals(
-                        materializing.Task, "remove_background", StringComparison.Ordinal)
-                        ? await _preprocessMaterializer.MaterializeAsync(
-                            materializing.JobId,
-                            new[] { materializing.SourceArtifactId },
-                            materializing.Provider,
-                            materializing.ModelId,
-                            success.Envelope,
-                            ct).ConfigureAwait(false)
-                        : await _materializer.MaterializeAsync(
-                            materializing.JobId,
-                            _jobSourceArtifactIds.TryGetValue(materializing.JobId, out var allSourceIds)
-                                ? allSourceIds
-                                : new[] { materializing.SourceArtifactId },
-                            materializing.Provider,
-                            materializing.ModelId,
-                            success.Envelope,
-                            ct).ConfigureAwait(false);
-                    if (!materialized.Success)
-                    {
-                        AppendError(materializing, materialized.Error!);
-                        return;
-                    }
-
-                    _ledger.Append(materializing with
-                    {
-                        State = ReconstructionJobState.Complete,
-                        Stage = ReconstructionJobStage.Complete,
-                        ResultArtifactId = materialized.Package!.Id,
-                        ResultAvailable = true,
-                        UpdatedAt = DateTimeOffset.UtcNow,
-                    });
                     return;
+                }
+                _transientPollFailures.TryRemove(jobId, out _);
+                _nextPollAllowedAt.TryRemove(jobId, out _);
 
-                default:
-                    AppendError(latest, new GenerationError(
-                        GenerationErrorCode.ExecutionFailed,
-                        "Reconstruction provider returned an unexpected status outcome.",
-                        Retryable: false));
+                if (IsTerminal(latest.State))
                     return;
+                materializing = latest;
+                intendedArtifactId = materializing.IntendedResultArtifactId ?? intendedArtifactId;
+            }
+            finally
+            {
+                stateGate.Release();
+                if (resumeAfterResultFailure is not null)
+                    TryResumeBackgroundPolling(resumeAfterResultFailure);
+            }
+
+            var success = (SuccessResultOutcome)fetch;
+            var sourceIds = ResolvePersistedSourceArtifactIds(materializing!);
+
+            var materialized = string.Equals(
+                materializing.Task, "remove_background", StringComparison.Ordinal)
+                ? await _preprocessMaterializer.MaterializeAsync(
+                    materializing.JobId,
+                    intendedArtifactId,
+                    sourceIds,
+                    EffectiveProviderId(materializing),
+                    materializing.ModelId,
+                    success.Envelope,
+                    pollCt).ConfigureAwait(false)
+                : await _materializer.MaterializeAsync(
+                    materializing.JobId,
+                    intendedArtifactId,
+                    sourceIds,
+                    EffectiveProviderId(materializing),
+                    materializing.ModelId,
+                    success.Envelope,
+                    pollCt,
+                    providerJobId: materializing.ProviderJobId,
+                    parentPackageId: materializing.ParentPackageId,
+                    rootPackageId: ResolveRootPackageId(materializing.ParentPackageId),
+                    operation: materializing.Operation ?? _catalog.Find(materializing.ModelId)?.EffectiveOperationKind,
+                    topology: _catalog.Find(materializing.ModelId)?.OutputTopology).ConfigureAwait(false);
+
+            await stateGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+            try
+            {
+                var latest = FindJob(jobId) ?? materializing;
+                if (latest.State == ReconstructionJobState.Cancelled)
+                {
+                    // Confirmed local/remote cancel beat materialization commit: discard orphan artifact
+                    // and preserve terminal Cancelled without clobbering it with Complete.
+                    if (materialized.Package is { } orphan)
+                        _store.Delete(orphan.Id);
+                    return;
+                }
+
+                if (!materialized.Success)
+                {
+                    if (!TryReconcileCommittedResult(latest, out _) && !IsTerminal(latest.State))
+                        AppendError(latest, materialized.Error!);
+                    return;
+                }
+
+                _ledger.Append(latest with
+                {
+                    State = ReconstructionJobState.Complete,
+                    Stage = ReconstructionJobStage.Complete,
+                    IntendedResultArtifactId = intendedArtifactId,
+                    ResultArtifactId = materialized.Package!.Id,
+                    ResultAvailable = true,
+                    Error = null,
+                    UpdatedAt = DateTimeOffset.UtcNow,
+                });
+            }
+            finally
+            {
+                stateGate.Release();
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             throw;
         }
-        catch (ReconstructionCredentialMissingException)
+        catch (OperationCanceledException) when (pollCt.IsCancellationRequested)
         {
-            // Missing fal key during status/result polling → typed missing_credential, not the opaque
-            // poll_failed below. MUST stay before the generic Exception catch.
-            var latest = FindJob(jobId);
-            if (latest is null)
-                throw;
-
-            _ledger.Append(latest with
+            // Cancelled cleanly by CancelActivePollers during confirmed local/remote cancellation.
+            return;
+        }
+        catch (ReconstructionCredentialMissingException ex)
+        {
+            await stateGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+            try
             {
-                State = ReconstructionJobState.Error,
-                Stage = ReconstructionJobStage.Error,
-                Error = ReconstructionErrorMapping.MissingCredentialFailure(),
-                UpdatedAt = DateTimeOffset.UtcNow,
-            });
+                var latest = FindJob(jobId);
+                if (latest is null)
+                    throw;
+
+                if (!TryReconcileCommittedResult(latest, out _) && !IsTerminal(latest.State))
+                {
+                    _ledger.Append(latest with
+                    {
+                        State = ReconstructionJobState.Error,
+                        Stage = ReconstructionJobStage.Error,
+                        Error = ReconstructionErrorMapping.MissingCredentialFailure(ex.ProviderId),
+                        UpdatedAt = DateTimeOffset.UtcNow,
+                    });
+                }
+            }
+            finally
+            {
+                stateGate.Release();
+            }
         }
         catch (Exception ex)
         {
-            var latest = FindJob(jobId);
-            if (latest is null)
-                throw;
-
-            _ledger.Append(latest with
+            await stateGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+            try
             {
-                State = ReconstructionJobState.Error,
-                Stage = ReconstructionJobStage.Error,
-                Error = Failure(
-                    "poll_failed",
-                    "Reconstruction polling or materialization failed.",
-                    null,
-                    retryable: true,
-                    new Dictionary<string, object?>
+                var latest = FindJob(jobId);
+                if (latest is null)
+                    throw;
+
+                if (!TryReconcileCommittedResult(latest, out _) && !IsTerminal(latest.State))
+                {
+                    _ledger.Append(latest with
                     {
-                        ["exception_type"] = ex.GetType().Name,
-                        ["exception_message"] = ex.Message,
-                    }),
-                UpdatedAt = DateTimeOffset.UtcNow,
-            });
+                        State = ReconstructionJobState.Error,
+                        Stage = ReconstructionJobStage.Error,
+                        Error = Failure(
+                            "poll_failed",
+                            "Reconstruction polling or materialization failed.",
+                            null,
+                            retryable: true,
+                            new Dictionary<string, object?>
+                            {
+                                ["exception_type"] = ex.GetType().Name,
+                                ["exception_message"] = ex.Message,
+                            }),
+                        UpdatedAt = DateTimeOffset.UtcNow,
+                    });
+                }
+            }
+            finally
+            {
+                stateGate.Release();
+            }
         }
         finally
         {
-            gate.Release();
+            if (_activePollCts.TryGetValue(jobId, out var currentCts) && ReferenceEquals(currentCts, linkedPollCts))
+                _activePollCts.TryRemove(jobId, out _);
+            pollGate.Release();
         }
     }
+
+    private IReadOnlyList<Guid> ResolvePersistedSourceArtifactIds(ReconstructionJobLedgerRecord job)
+    {
+        if (job.SourceArtifactIds is { Count: > 0 })
+            return job.SourceArtifactIds;
+        if (_jobSourceArtifactIds.TryGetValue(job.JobId, out var inMemory) && inMemory.Count > 0)
+            return inMemory;
+        return job.SourceArtifactId == Guid.Empty
+            ? Array.Empty<Guid>()
+            : new[] { job.SourceArtifactId };
+    }
+
+    private bool TryReconcileCommittedResult(
+        ReconstructionJobLedgerRecord job,
+        out ReconstructionJobLedgerRecord completed)
+    {
+        completed = job;
+        if (job.State == ReconstructionJobState.Complete)
+            return true;
+
+        var candidateId = job.IntendedResultArtifactId ?? job.ResultArtifactId;
+        if (!candidateId.HasValue || candidateId.Value == Guid.Empty)
+            return false;
+
+        var artifact = _store.Get(candidateId.Value);
+        if (artifact is null || !_store.HasRequiredBlobFiles(artifact))
+            return false;
+
+        completed = job with
+        {
+            State = ReconstructionJobState.Complete,
+            Stage = ReconstructionJobStage.Complete,
+            IntendedResultArtifactId = candidateId.Value,
+            ResultArtifactId = artifact.Id,
+            ResultAvailable = true,
+            Error = null,
+            UpdatedAt = DateTimeOffset.UtcNow,
+        };
+        _ledger.Append(completed);
+        return true;
+    }
+
+    private static string EffectiveProviderId(ReconstructionJobLedgerRecord job)
+        => string.IsNullOrWhiteSpace(job.Provider) ? "fal" : job.Provider;
 
     private ReconstructionJobLedgerRecord? FindJob(Guid jobId)
         => _ledger.List(int.MaxValue).Jobs.FirstOrDefault(j => j.JobId == jobId);
@@ -767,28 +1795,61 @@ public sealed class ReconstructionJobManager : IDisposable
             or ReconstructionJobState.Cancelled
             or ReconstructionJobState.Interrupted;
 
-    // Capability-based 3D submit gate: enabled + (stable OR explicit experimental override) + has an
-    // importable 3D output role (model_glb/model_obj) + accepts input (a source_field, or view_slots).
-    // allowExperimental is a submit-time dev/test override; it relaxes ONLY the stable clause and is
-    // honored only for an explicitly named model_id (see SubmitAsync). It never affects model resolution.
     internal static bool IsSubmittable3DModel(ReconstructionModelEntry? model, bool allowExperimental = false)
         => model is not null
             && model.Enabled
+            && !string.Equals(model.Task, "remove_background", StringComparison.Ordinal)
+            && !string.Equals(model.Task, "postprocess_3d", StringComparison.Ordinal)
             && (allowExperimental || string.Equals(model.Status, "stable", StringComparison.OrdinalIgnoreCase))
-            && (model.OutputRoles.Contains("model_glb", StringComparer.Ordinal)
-                || model.OutputRoles.Contains("model_obj", StringComparer.Ordinal))
-            && (!string.IsNullOrWhiteSpace(model.Input?.SourceField)
+            && model.OutputRoles.Any(r => ReconstructionPackageMaterializer.ImportableAssetRoles.Contains(r))
+            && (string.Equals(model.Input?.Mode, "text_only", StringComparison.Ordinal)
+                || !string.IsNullOrWhiteSpace(model.Input?.SourceField)
                 || (model.Input?.ViewSlots is { Length: > 0 }));
+
+    private ReconstructionModelEntry? ResolvePostprocessModel(
+        string operation,
+        string? requestedModelId,
+        string sourceProvider,
+        bool allowExperimental)
+    {
+        bool Matches(ReconstructionModelEntry m)
+            => m.Enabled
+                && string.Equals(m.Task, "postprocess_3d", StringComparison.Ordinal)
+                && string.Equals(m.EffectiveOperationKind, operation, StringComparison.Ordinal)
+                && (allowExperimental || string.Equals(m.Status, "stable", StringComparison.OrdinalIgnoreCase));
+
+        if (!string.IsNullOrWhiteSpace(requestedModelId))
+        {
+            var found = _catalog.Find(requestedModelId!);
+            return found is not null && Matches(found) ? found : null;
+        }
+
+        var candidates = _catalog
+            .List(includeExperimental: allowExperimental, includeHidden: false)
+            .Where(Matches)
+            .ToArray();
+
+        return candidates.FirstOrDefault(m => string.Equals(m.Provider, sourceProvider, StringComparison.OrdinalIgnoreCase))
+            ?? candidates.FirstOrDefault();
+    }
 
     private sealed record ResolvedView(string Slot, Guid ArtifactId, string Role, string Field);
     private sealed record ViewResolution(bool Success, IReadOnlyList<ResolvedView> Views, ReconstructionFailure? Failure);
 
-    // Resolves the effective slot→artifact map for a submit. The canonical front (source_artifact_id +
-    // source_role) is immutable: a views[] "front" entry is accepted only as a redundant restatement
-    // (same artifact AND role), never an override. Non-front views must map to a declared model slot
-    // and be unique. Output is ordered front-first, then declared view_slots order.
     private static ViewResolution ResolveViews(ReconstructionSubmitRequest request, ReconstructionModelEntry model)
     {
+        if (string.Equals(model.Input?.Mode, "text_only", StringComparison.Ordinal))
+        {
+            if (request.SourceArtifactId != Guid.Empty)
+                return Conflict("source_artifact_id", "text_only models must not supply source_artifact_id.", "unexpected_source");
+            if (request.Views.Count > 0)
+                return Conflict("views", "text_only models must not supply views.", "unexpected_views");
+            return new ViewResolution(true, Array.Empty<ResolvedView>(), null);
+        }
+
+        if (request.SourceArtifactId == Guid.Empty)
+            return Conflict("source_artifact_id", "source_artifact_id is required.", "missing_source");
+
         var slots = model.Input?.ViewSlots ?? Array.Empty<ReconstructionViewSlot>();
         var byRole = slots.ToDictionary(s => s.Role, StringComparer.Ordinal);
 
@@ -805,13 +1866,12 @@ public sealed class ReconstructionJobManager : IDisposable
         {
             if (string.Equals(v.Slot, "front", StringComparison.Ordinal))
             {
-                // Canonical-front restatement only: must match artifact AND role.
                 if (v.ArtifactId != request.SourceArtifactId
                     || !string.Equals(v.Role, request.SourceRole, StringComparison.Ordinal))
                 {
                     return Conflict("views", "views.front must match source_artifact_id and source_role.", "conflicting_front");
                 }
-                continue;   // redundant restatement; canonical front already seeded
+                continue;
             }
 
             if (!byRole.ContainsKey(v.Slot))
@@ -830,6 +1890,15 @@ public sealed class ReconstructionJobManager : IDisposable
             if (ordered.TryGetValue(slot.Role, out var rv)) result.Add(rv);
         }
 
+        var minViews = Math.Max(1, model.Input?.MinViews ?? 1);
+        if (result.Count < minViews)
+        {
+            return Conflict(
+                "views",
+                $"Model '{model.ModelId}' requires at least {minViews} views.",
+                "insufficient_views");
+        }
+
         return new ViewResolution(true, result, null);
     }
 
@@ -838,19 +1907,11 @@ public sealed class ReconstructionJobManager : IDisposable
             new ReconstructionFailure("invalid_request", message, false, field,
                 new Dictionary<string, object?> { ["reason"] = reason }));
 
-    // A model is submittable for background removal when it is enabled and its catalog task is
-    // remove_background. Unlike the 3D gate this does NOT require status=="stable" — bg-removal models
-    // ship experimental in v1 (and bg-removal is never surfaced by the 3D-only `models` op anyway).
     private static bool IsSubmittableRemoveBackgroundModel(ReconstructionModelEntry? model)
         => model is not null
             && model.Enabled
             && string.Equals(model.Task, "remove_background", StringComparison.Ordinal);
 
-    // Resolves the model that will service a background-removal submit. When an explicit model_id is
-    // supplied it must itself be a remove_background entry: a non-remove_background model_id is
-    // rejected (returns null) — we never silently substitute the bg-removal default for an explicitly
-    // requested model. The catalog default (first enabled remove_background entry) is used ONLY when
-    // model_id is omitted. Returns null when no usable background-removal model is available.
     private ReconstructionModelEntry? ResolveRemoveBackgroundModel(string? requestedModelId)
     {
         if (!string.IsNullOrWhiteSpace(requestedModelId))
@@ -882,17 +1943,18 @@ public sealed class ReconstructionJobManager : IDisposable
 
     internal static bool DeriveTextureExpected(JsonObject options, ReconstructionModelEntry model)
     {
-        // Catalog-described (Pro) path: generate_type drives texture expectation. Normal expects a
-        // texture even when enable_pbr=false; Geometry never does.
+        if (string.Equals(model.EffectiveOperationKind, ReconstructionOperationKind.Convert, StringComparison.Ordinal)
+            && string.Equals(ReadString(options, "target_format"), "STL", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
         if (ReadString(options, "generate_type") is { } generateType)
         {
             if (string.Equals(generateType, "Geometry", StringComparison.Ordinal)) return false;
             if (string.Equals(generateType, "Normal", StringComparison.Ordinal)) return true;
         }
 
-        // Meshy family: once the model declares should_texture, that option OWNS texture expectation
-        // and the legacy enable_pbr/enable_geometry rules do NOT apply (enable_pbr only selects which
-        // maps, not whether texturing happens).
         if (ModelDeclaresOption(model, "should_texture"))
         {
             var shouldTexture = ReadStrictBool(options, "should_texture");
@@ -901,25 +1963,55 @@ public sealed class ReconstructionJobManager : IDisposable
             return model.DefaultTextureExpected;
         }
 
-        if (ReadStrictBool(options, "enable_geometry") == true) return false;   // legacy rule 1
+        if (ModelDeclaresOption(model, "texture"))
+        {
+            var texture = ReadStrictBool(options, "texture");
+            if (texture == true) return true;
+            if (texture == false) return false;
+            return model.DefaultTextureExpected;
+        }
+
+        if (ReadStrictBool(options, "enable_geometry") == true) return false;
         var pbr = ReadStrictBool(options, "enable_pbr");
-        if (pbr == true) return true;                                          // legacy rule 2
-        if (pbr == false) return false;                                        // legacy rule 3
-        return model.DefaultTextureExpected;                                   // legacy rule 4
+        if (pbr == true) return true;
+        if (pbr == false) return false;
+        return model.DefaultTextureExpected;
     }
 
     private static bool ModelDeclaresOption(ReconstructionModelEntry model, string key)
         => model.Options is { } opts
             && Array.Exists(opts, o => string.Equals(o.Key, key, StringComparison.Ordinal));
 
-    // Pure: classifies a delivered reconstruction result against the request's texture expectation and
-    // the model's catalog capability. No store/state access — callers pass the delivered role names.
-    // At most one warning; output_roles is deliberately NOT consulted (advertised vocabulary, not a
-    // guarantee). material_mtl alone counts as not-degraded.
+    private TimeSpan ComputeTransientBackoff(int failCount)
+    {
+        var scale = 1 << Math.Min(Math.Max(1, failCount), 4);
+        return TimeSpan.FromMilliseconds(Math.Min(_pollInterval.TotalMilliseconds * scale, 60_000.0));
+    }
+
+    private static bool IsRecoverablePollError(ReconstructionJobLedgerRecord job)
+        => job.State == ReconstructionJobState.Error
+            && job.Error is { Retryable: true }
+            && !string.IsNullOrWhiteSpace(job.ProviderJobId)
+            && !job.ResultArtifactId.HasValue
+            && HasBoolDetail(job.Error, "poll_recoverable");
+
+    private void TryResumeBackgroundPolling(ReconstructionJobLedgerRecord record)
+    {
+        if (Volatile.Read(ref _disposed) != 0 || _shutdownCts.IsCancellationRequested)
+            return;
+        if (_runningJobs.ContainsKey(record.JobId))
+            return;
+        var lease = RetainLease(record.JobId);
+        if (lease is null)
+            return;
+        StartBackgroundLoop(record, lease);
+    }
+
     internal static IReadOnlyList<ReconstructionWarning> BuildTextureWarnings(
         bool textureExpected,
         ReconstructionModelEntry? model,
-        IReadOnlyCollection<string> deliveredRoles)
+        IReadOnlyCollection<string> deliveredRoles,
+        bool hasEmbeddedTextures = false)
     {
         if (!textureExpected || model is null)
             return Array.Empty<ReconstructionWarning>();
@@ -927,7 +2019,7 @@ public sealed class ReconstructionJobManager : IDisposable
         var hasMaterial = deliveredRoles.Any(r =>
             string.Equals(r, ReconstructionFileRoles.MaterialMtl, StringComparison.Ordinal));
         var hasTexture = deliveredRoles.Any(r => r.StartsWith("texture", StringComparison.Ordinal));
-        if (hasMaterial || hasTexture)
+        if (hasMaterial || hasTexture || hasEmbeddedTextures)
             return Array.Empty<ReconstructionWarning>();
 
         return new[]
@@ -943,33 +2035,22 @@ public sealed class ReconstructionJobManager : IDisposable
         };
     }
 
-    // Compares the texture filenames referenced by the package's MTL blob against the delivered
-    // texture filenames resolved from provider_result_json. Returns a material_maps_missing warning
-    // when at least one referenced filename is absent from the delivered set, or null otherwise.
-    // Only runs when the package has both model_obj and material_mtl; guarded try/catch on all I/O
-    // and JSON so a bad blob never blocks the result envelope.
     private ReconstructionWarning? BuildMaterialMapsMissingWarning(Artifact package)
     {
         bool Has(string role) => package.Files.Any(f => string.Equals(f.Role, role, StringComparison.Ordinal));
         if (!Has(ReconstructionFileRoles.ModelObj) || !Has(ReconstructionFileRoles.MaterialMtl)) return null;
 
         string mtl;
-        JsonObject? providerJson;
         try
         {
             mtl = File.ReadAllText(_store.GetBlobAbsolutePath(package.Id, ReconstructionFileRoles.MaterialMtl));
-            providerJson = JsonNode.Parse(File.ReadAllText(
-                _store.GetBlobAbsolutePath(package.Id, ReconstructionFileRoles.ProviderResultJson))) as JsonObject;
         }
-        catch (Exception ex) when (ex is IOException or System.Text.Json.JsonException or InvalidOperationException or KeyNotFoundException)
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or KeyNotFoundException)
         {
             return null;
         }
-        if (providerJson is null) return null;
 
-        // Texture integrity: compare against delivered TEXTURE filenames only (role starts with "texture"),
-        // not model/material/thumbnail names.
-        var resolved = ReconstructionProviderFileNames.ProviderFileNamesByRole(providerJson, package);
+        var resolved = ReconstructionProviderFileNames.ResolveForPackage(_store, package);
         var delivered = new HashSet<string>(
             resolved.Where(kv => kv.Key.StartsWith("texture", StringComparison.Ordinal)).Select(kv => kv.Value),
             StringComparer.OrdinalIgnoreCase);
@@ -977,7 +2058,6 @@ public sealed class ReconstructionJobManager : IDisposable
         var missing = referenced.Where(r => !delivered.Contains(r)).ToList();
         if (missing.Count == 0) return null;
 
-        // map_Kd is the base-color map; its absence causes the white/untextured appearance.
         var baseColorRef = ObjMaterialReferences.MapFileName(mtl, "map_Kd");
         var missingBaseColor = baseColorRef is not null && missing.Contains(baseColorRef);
 
@@ -989,12 +2069,120 @@ public sealed class ReconstructionJobManager : IDisposable
                 : "with some maps missing."),
             new Dictionary<string, object?>
             {
-                ["missing_maps"]      = missing,
+                ["missing_maps"] = missing,
                 ["missing_base_color"] = missingBaseColor,
-                ["material_role"]     = ReconstructionFileRoles.MaterialMtl,
-                ["asset_role"]        = ReconstructionFileRoles.ModelObj,
+                ["material_role"] = ReconstructionFileRoles.MaterialMtl,
+                ["asset_role"] = ReconstructionFileRoles.ModelObj,
             });
     }
+
+    private Guid? ResolveRootPackageId(Guid? parentPackageId)
+    {
+        if (!parentPackageId.HasValue || parentPackageId.Value == Guid.Empty)
+            return null;
+
+        var parent = _store.Get(parentPackageId.Value);
+        if (parent is not null
+            && parent.Metadata.TryGetValue("root_package_id", out var rootNode)
+            && rootNode is JsonValue jv
+            && jv.TryGetValue<string>(out var raw)
+            && Guid.TryParse(raw, out var rootGuid)
+            && rootGuid != Guid.Empty)
+        {
+            return rootGuid;
+        }
+
+        return parentPackageId.Value;
+    }
+
+    private static string? FirstUploadableMeshRole(Artifact package)
+    {
+        foreach (var candidate in new[]
+        {
+            ReconstructionFileRoles.ModelGlb,
+            ReconstructionFileRoles.ModelFbx,
+        })
+        {
+            if (package.Files.Any(f => string.Equals(f.Role, candidate, StringComparison.Ordinal)))
+                return candidate;
+        }
+
+        if (package.Files.Any(f => string.Equals(f.Role, ReconstructionFileRoles.ModelObj, StringComparison.Ordinal)))
+        {
+            var hasCompanions = package.Files.Any(f =>
+                string.Equals(f.Role, ReconstructionFileRoles.MaterialMtl, StringComparison.Ordinal)
+                || f.Role.StartsWith("texture", StringComparison.Ordinal));
+            if (!hasCompanions)
+                return ReconstructionFileRoles.ModelObj;
+        }
+        return null;
+    }
+
+    private static ReconstructionFailure LocalStopOnlyFailure()
+        => new(
+            "cancelled",
+            LocalStopOnlyOutcome.Message,
+            Retryable: false,
+            Field: null,
+            Details: new Dictionary<string, object?> { ["local_stop_only"] = true });
+
+    private static bool HasLocalStopOnlyDetail(ReconstructionJobLedgerRecord job)
+        => job.State == ReconstructionJobState.Cancelled
+            && HasBoolDetail(job.Error, "local_stop_only");
+
+    private static bool HasBoolDetail(ReconstructionFailure? failure, string key)
+    {
+        if (failure?.Details is not { } details)
+            return false;
+        if (!details.TryGetValue(key, out var raw) || raw is null)
+            return false;
+        return raw switch
+        {
+            bool b => b,
+            System.Text.Json.JsonElement je => je.ValueKind == System.Text.Json.JsonValueKind.True,
+            JsonValue jv => jv.TryGetValue<bool>(out var b2) && b2,
+            _ => false,
+        };
+    }
+
+    private bool PackageHasEmbeddedFbxTextures(Artifact package)
+    {
+        if (!package.Files.Any(f => string.Equals(f.Role, ReconstructionFileRoles.ModelFbx, StringComparison.Ordinal)))
+            return false;
+        try
+        {
+            var fbxPath = _store.GetBlobAbsolutePath(package.Id, ReconstructionFileRoles.ModelFbx);
+            return ReconstructionAssetConfinement.HasEmbeddedTextures(ReconstructionFileRoles.ModelFbx, fbxPath);
+        }
+        catch (Exception ex) when (ex is IOException or KeyNotFoundException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    private static string? ReadMetadataString(Artifact artifact, string key)
+        => artifact.Metadata.TryGetValue(key, out var node)
+            && node is JsonValue jv
+            && jv.TryGetValue<string>(out var s)
+                ? s
+                : null;
+
+    private static bool? ReadMetadataBool(Artifact artifact, string key)
+        => artifact.Metadata.TryGetValue(key, out var node)
+            && node is JsonValue jv
+            && jv.TryGetValue<bool>(out var b)
+                ? b
+                : (bool?)null;
+
+    private static DateTimeOffset? ReadMetadataDateTimeOffset(Artifact artifact, string key)
+        => ReadMetadataString(artifact, key) is { } raw
+            && DateTimeOffset.TryParse(
+                raw,
+                System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.RoundtripKind,
+                out var dto)
+                ? dto
+                : null;
 
     private static bool IsJsonTrue(JsonObject options, string key)
     {
@@ -1029,37 +2217,47 @@ public sealed class ReconstructionJobManager : IDisposable
             OptionalUri(job.ProviderCancelUrl),
             string.IsNullOrWhiteSpace(job.ProviderCancelHttpMethod) ? null : job.ProviderCancelHttpMethod);
 
-    // Maps a shared GenerationError onto the public ReconstructionFailure DTO at the manager
-    // boundary and records a terminal ledger entry. A cancelled provider state maps to the Cancelled
-    // job state/stage; everything else is a job Error.
-    private void AppendError(ReconstructionJobLedgerRecord job, GenerationError error)
+    private void AppendError(ReconstructionJobLedgerRecord job, GenerationError error, bool pollRecoverable = false)
     {
         var cancelled = error.Code == GenerationErrorCode.Cancelled;
+        var failure = ReconstructionErrorMapping.ToFailure(error);
+        if (!cancelled && pollRecoverable && failure.Retryable)
+        {
+            var details = new Dictionary<string, object?>(StringComparer.Ordinal);
+            foreach (var kv in failure.Details)
+                details[kv.Key] = kv.Value;
+            details["poll_recoverable"] = true;
+            failure = failure with { Details = details };
+        }
         _ledger.Append(job with
         {
             State = cancelled ? ReconstructionJobState.Cancelled : ReconstructionJobState.Error,
             Stage = cancelled ? ReconstructionJobStage.Cancelled : ReconstructionJobStage.Error,
-            Error = ReconstructionErrorMapping.ToFailure(error),
+            Error = failure,
             UpdatedAt = DateTimeOffset.UtcNow,
         });
     }
 
-    /// <summary>
-    /// Flips every non-terminal ledger job to <see cref="ReconstructionJobState.Interrupted"/> —
-    /// called once on subsystem construction to settle jobs whose background loops were abandoned by a
-    /// plugin reload/crash. Terminal records are left untouched. Provider job id + status/response/
-    /// cancel URLs are preserved (carried by <c>record with { … }</c>) so an explicit cancel can still
-    /// reach the remote job; there is NO automatic remote resume.
-    /// </summary>
     public void ReconcileInterruptedJobs()
     {
         foreach (var snapshot in _ledger.List(int.MaxValue).Jobs)
         {
-            if (IsTerminal(snapshot.State)) continue;
-            using var lease = JobProcessLease.TryAcquire(LocksDir, snapshot.JobId);
+            if (IsTerminal(snapshot.State) && !snapshot.IntendedResultArtifactId.HasValue)
+                continue;
+            if (IsTerminal(snapshot.State) && snapshot.State != ReconstructionJobState.Interrupted)
+                continue;
+
+            using var lease = RetainLease(snapshot.JobId);
             if (lease == null) continue;
+
             var record = FindJob(snapshot.JobId);
-            if (record == null || IsTerminal(record.State)) continue;
+            if (record == null) continue;
+
+            if (TryReconcileCommittedResult(record, out _))
+                continue;
+
+            if (IsTerminal(record.State))
+                continue;
 
             var beforeSubmission = record.State == ReconstructionJobState.Queued
                 && record.Stage == ReconstructionJobStage.Queued && record.ProviderJobId == null;
@@ -1079,32 +2277,150 @@ public sealed class ReconstructionJobManager : IDisposable
         }
     }
 
-    // Kicks a per-job background poll loop, linked to the shutdown token and tracked for drain on
-    // Dispose. The loop reuses PollOwnedJobAsync, so it shares the per-job single-flight gate with
-    // any on-demand StatusAsync caller — exactly one terminal transition + materialization per job.
-    private void StartBackgroundLoop(ReconstructionJobLedgerRecord record, JobProcessLease lease)
+    private void StartBackgroundLoop(
+        ReconstructionJobLedgerRecord record,
+        IDisposable lease,
+        Action? onOwnershipTransferred = null,
+        InFlightSubmit? cancelInFlight = null)
     {
-        if (_disposed || _shutdownCts.IsCancellationRequested)
-            return;
-
-        var linked = CancellationTokenSource.CreateLinkedTokenSource(_shutdownCts.Token);
-        var running = new RunningJob(record, linked);
-        // Assign Loop BEFORE publishing into _runningJobs. Otherwise Dispose could observe a
-        // half-initialized entry (Loop == Task.CompletedTask), conclude everything is drained, dispose
-        // _shutdownCts/_concurrency, and then the real loop starts and touches disposed primitives.
-        running.Loop = Task.Run(async () =>
+        bool shutdownRaced;
+        lock (_lifecycleGate)
         {
-            using (lease) await RunJobAsync(record.JobId, running).ConfigureAwait(false);
-        }, CancellationToken.None);
-        _runningJobs[record.JobId] = running;
+            shutdownRaced = Volatile.Read(ref _disposed) != 0 || _shutdownCts.IsCancellationRequested;
+            if (!shutdownRaced)
+            {
+                var linked = CancellationTokenSource.CreateLinkedTokenSource(_shutdownCts.Token);
+                var running = new RunningJob(record, linked);
+                _runningJobs[record.JobId] = running;
+                running.Loop = Task.Run(async () =>
+                {
+                    using (lease) await RunJobAsync(record.JobId, running, cancelInFlight).ConfigureAwait(false);
+                }, CancellationToken.None);
+                onOwnershipTransferred?.Invoke();
+            }
+        }
+
+        if (shutdownRaced)
+        {
+            try
+            {
+                // Persist Interrupted cleanly if shutdown raced with POST acceptance.
+                if (!IsTerminal(record.State))
+                {
+                    _ledger.Append(record with
+                    {
+                        State = ReconstructionJobState.Interrupted,
+                        Stage = ReconstructionJobStage.Error,
+                        Error = new ReconstructionFailure(
+                            "interrupted",
+                            "Reconstruction monitoring stopped during shutdown. Check the original job before submitting again to avoid a second charge.",
+                            Retryable: false,
+                            Field: null,
+                            Details: new Dictionary<string, object?> { ["job_id"] = record.JobId.ToString("D") }),
+                        UpdatedAt = DateTimeOffset.UtcNow,
+                    });
+                }
+            }
+            finally
+            {
+                lease.Dispose();
+            }
+        }
     }
 
-    private async Task RunJobAsync(Guid jobId, RunningJob running)
+    private async Task SendDeferredProviderCancelAsync(
+        Guid jobId,
+        InFlightSubmit inFlight,
+        CancellationToken ct)
+    {
+        if (!inFlight.TryClaimProviderCancel())
+            return;
+
+        ProviderCancelOutcome? publishedOutcome = null;
+        try
+        {
+            var stateGate = _stateLocks.GetOrAdd(jobId, _ => new SemaphoreSlim(1, 1));
+            ReconstructionJobLedgerRecord? job = null;
+            ReconstructionProviderRegistration? registration = null;
+
+            await stateGate.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                var current = FindJob(jobId);
+                if (current is null
+                    || IsTerminal(current.State)
+                    || TryReconcileCommittedResult(current, out _)
+                    || string.IsNullOrWhiteSpace(current.ProviderJobId))
+                    return;
+                if (!_registry.TryGet(EffectiveProviderId(current), out registration) || registration is null)
+                    return;
+                job = current;
+            }
+            finally
+            {
+                stateGate.Release();
+            }
+
+            ProviderCancelOutcome cancelOutcome;
+            try
+            {
+                cancelOutcome = await registration!.Provider.CancelAsync(HandleFor(job!), ct).ConfigureAwait(false);
+                publishedOutcome = cancelOutcome;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch
+            {
+                return;
+            }
+
+            if (cancelOutcome is not (CanceledOutcome or LocalStopOnlyOutcome))
+                return;
+
+            await stateGate.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                var latest = FindJob(jobId);
+                if (latest is null || IsTerminal(latest.State) || TryReconcileCommittedResult(latest, out _))
+                    return;
+
+                _ledger.Append(latest with
+                {
+                    State = ReconstructionJobState.Cancelled,
+                    Stage = ReconstructionJobStage.Cancelled,
+                    Error = cancelOutcome is LocalStopOnlyOutcome ? LocalStopOnlyFailure() : latest.Error,
+                    UpdatedAt = DateTimeOffset.UtcNow,
+                });
+            }
+            finally
+            {
+                stateGate.Release();
+            }
+        }
+        finally
+        {
+            inFlight.ProviderCancelResult.TrySetResult(publishedOutcome);
+        }
+    }
+
+    private async Task RunJobAsync(Guid jobId, RunningJob running, InFlightSubmit? cancelInFlight = null)
     {
         var ct = running.Cts.Token;
         var acquired = false;
         try
         {
+            // Dispatch any pending cancellation before queuing on _concurrency so two busy jobs cannot
+            // delay stopping a third job that just received its provider handle.
+            if (cancelInFlight is not null)
+            {
+                await SendDeferredProviderCancelAsync(jobId, cancelInFlight, ct).ConfigureAwait(false);
+                var afterCancel = FindJob(jobId);
+                if (afterCancel is null || IsTerminal(afterCancel.State))
+                    return;
+            }
+
             await _concurrency.WaitAsync(ct).ConfigureAwait(false);
             acquired = true;
 
@@ -1117,13 +2433,14 @@ public sealed class ReconstructionJobManager : IDisposable
                 if (job is null || IsTerminal(job.State))
                     return;
 
-                await Task.Delay(_pollInterval, ct).ConfigureAwait(false);
+                var delay = _pollInterval;
+                if (_transientPollFailures.TryGetValue(jobId, out var failCount) && failCount > 0)
+                    delay = ComputeTransientBackoff(failCount);
+                await Task.Delay(delay, ct).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            // Shutdown or job cancellation: leave the ledger record non-terminal. Startup reconcile
-            // (a separate task) flips lingering non-terminal jobs to Interrupted on next load.
         }
         catch (Exception ex)
         {
@@ -1135,7 +2452,7 @@ public sealed class ReconstructionJobManager : IDisposable
         finally
         {
             _runningJobs.TryRemove(jobId, out _);
-            _jobSourceArtifactIds.TryRemove(jobId, out _);   // best-effort housekeeping; fallback covers absence
+            _jobSourceArtifactIds.TryRemove(jobId, out _);
             if (acquired) _concurrency.Release();
             running.Cts.Dispose();
         }
@@ -1143,19 +2460,24 @@ public sealed class ReconstructionJobManager : IDisposable
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
+        Task[] tasks;
+        lock (_lifecycleGate)
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
 
-        try { _shutdownCts.Cancel(); }
-        catch (ObjectDisposedException) { }
+            try { _shutdownCts.Cancel(); }
+            catch (ObjectDisposedException) { }
 
-        var loops = _runningJobs.Values.Select(r => r.Loop).ToArray();
+            tasks = _runningJobs.Values
+                .Select(r => r.Loop)
+                .Concat(_inFlightSubmits.Values.Select(s => (Task)s.Settled.Task))
+                .ToArray();
+        }
+
         bool drained;
         try
         {
-            // Task.WaitAll returns false on timeout. Faulted/cancelled loops surface as an
-            // AggregateException — they ARE observed-complete, so treat that as drained.
-            drained = loops.Length == 0 || Task.WaitAll(loops, TimeSpan.FromSeconds(5));
+            drained = tasks.Length == 0 || Task.WaitAll(tasks, TimeSpan.FromSeconds(5));
         }
         catch (AggregateException)
         {
@@ -1167,9 +2489,5 @@ public sealed class ReconstructionJobManager : IDisposable
             _shutdownCts.Dispose();
             _concurrency.Dispose();
         }
-        // else: a loop did not observe cancellation within the drain budget. Intentionally leave
-        // _shutdownCts and _concurrency undisposed — a straggler may still read the token or call
-        // _concurrency.Release(), and disposing here would turn it into an ObjectDisposedException
-        // fault. Correctness (never dispose an object another thread may touch) outranks reclaiming.
     }
 }

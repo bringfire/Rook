@@ -287,6 +287,7 @@ _ALL_KNOWN_TOOLS = {
     "rhino_2d_to_3d_import",
     "rhino_2d_to_3d_jobs",
     "rhino_2d_to_3d_models",
+    "rhino_2d_to_3d_postprocess",
     "rhino_2d_to_3d_remove_background",
     "rhino_2d_to_3d_result",
     "rhino_2d_to_3d_status",

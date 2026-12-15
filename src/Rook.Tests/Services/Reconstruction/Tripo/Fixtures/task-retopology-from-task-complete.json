@@ -1,0 +1,26 @@
+{
+  "code": 0,
+  "status": "success",
+  "data": {
+    "type": "highpoly_to_lowpoly",
+    "status": "success",
+    "progress": 100,
+    "input": {
+      "quad": true,
+      "face_limit": 4000,
+      "original_model_id": "00000001-0000-4000-8000-000000000001"
+    },
+    "output": {
+      "model_url": "https://openapi-dl.data.tripo3d.com/tcli_redactedaccount0000000000000000/20261214/00000006-0000-4000-8000-000000000001/tripo_poly_bcec235e-4e49-4b0f-a243-6fc99d4fa960.fbx",
+      "rendered_image_url": "https://openapi-dl.data.tripo3d.com/tcli_redactedaccount0000000000000000/20261214/00000006-0000-4000-8000-000000000001/legacy_mesh.webp"
+    },
+    "currency": "USD",
+    "task_id": "00000006-0000-4000-8000-000000000001",
+    "created_at": "2026-12-14T20:21:48.704321Z",
+    "completed_at": "2026-12-14T20:22:27.175341Z",
+    "credits_consumed": 40.0,
+    "cost_amount": "0.40",
+    "files_expire_at": "2026-12-22T00:00:00Z",
+    "files_expired": false
+  }
+}

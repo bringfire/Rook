@@ -1315,6 +1315,8 @@ void CRookServer::RegisterRoutes()
     m_server->Get("/reconstruction/2d-to-3d/models", Rook::Handlers::HandleReconstructionModels);
     m_server->Post("/reconstruction/2d-to-3d/jobs", Rook::Handlers::HandleReconstructionSubmit);
     m_server->Post("/reconstruction/2d-to-3d/background-removals", Rook::Handlers::HandleReconstructionRemoveBackground);
+    m_server->Post("/reconstruction/2d-to-3d/postprocess", Rook::Handlers::HandleReconstructionPostprocess);
+    m_server->Get("/reconstruction/2d-to-3d/balance", Rook::Handlers::HandleReconstructionBalance);
     m_server->Post("/reconstruction/2d-to-3d/view-sets", Rook::Handlers::HandleReconstructionAssembleViewSet);
     m_server->Get("/reconstruction/2d-to-3d/jobs", Rook::Handlers::HandleReconstructionJobsList);
     m_server->Post("/reconstruction/2d-to-3d/import", Rook::Handlers::HandleReconstructionImport);
@@ -2608,13 +2610,15 @@ nlohmann::json BuildRookCapabilitiesDocument(
             "GET /reconstruction/2d-to-3d/models",
             "POST /reconstruction/2d-to-3d/jobs",
             "POST /reconstruction/2d-to-3d/background-removals",
+            "POST /reconstruction/2d-to-3d/postprocess",
+            "GET /reconstruction/2d-to-3d/balance",
             "POST /reconstruction/2d-to-3d/view-sets",
             "GET /reconstruction/2d-to-3d/jobs",
             "GET /reconstruction/2d-to-3d/jobs/{job_id}",
             "POST /reconstruction/2d-to-3d/jobs/{job_id}/cancel",
             "GET /reconstruction/2d-to-3d/jobs/{job_id}/result",
             "POST /reconstruction/2d-to-3d/import" }),
-        StringArray({ "model_catalog", "submit_job", "remove_background", "list_jobs", "job_status", "cancel_job", "job_result", "import_package" }),
+        StringArray({ "model_catalog", "submit_job", "remove_background", "postprocess_job", "provider_balance", "list_jobs", "job_status", "cancel_job", "job_result", "import_package" }),
         StringArray({ "companion runtime status" }),
         nlohmann::json::array({ Evidence("callback", "reconstructionDispatch", reconstructionReady) }),
         CompanionEvidenceFor(companionStatus, "reconstruction.2d_to_3d")));

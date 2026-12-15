@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Net.Http;
 using System.Reflection;
@@ -8,6 +9,7 @@ using Rook.Artifacts;
 using Rook.Handlers;
 using Rook.Services.Reconstruction;
 using Rook.Services.Reconstruction.Fal;
+using Rook.Services.Reconstruction.Tripo;
 using Rook.Services.Vision;
 using Rook.Services.Vision.Fal;
 using Rook.Services.Vision.Fal.Models;
@@ -299,16 +301,42 @@ namespace Rook
 
         private ReconstructionOpHandler CreateReconstruction()
         {
-            var catalog = LoadReconstructionCatalog();
             var falClient = new FalApiClient();
             Func<string?> falApiKey = () => SharedGenerationSecretStore.GetSecret(
                 GenerationSecretKeys.FalApiKey);
-            var provider = new FalReconstructionProvider(
-                new FalApiTransport(falClient, falApiKey));
+            var tripoClient = new TripoApiClient();
+            Func<string?> tripoApiKey = () => SharedGenerationSecretStore.GetSecret(
+                GenerationSecretKeys.TripoApiKey);
+            var tripoProvider = new TripoReconstructionProvider(new TripoApiTransport(tripoClient, tripoApiKey));
+            var tripoPublisher = new TripoSourceAssetPublisher(tripoClient, SharedGenerationSecretStore);
+
+            var registry = new ReconstructionProviderRegistry(new[]
+            {
+                new ReconstructionProviderRegistration(
+                    "fal",
+                    new FalReconstructionProvider(new FalApiTransport(falClient, falApiKey)),
+                    new FalReconstructionSourceImagePublisher(falClient, SharedGenerationSecretStore),
+                    FalReconstructionProvider.IsAllowedDownloadUri,
+                    FalReconstructionProvider.SupportedExtensions),
+                new ReconstructionProviderRegistration(
+                    "tripo",
+                    tripoProvider,
+                    tripoPublisher,
+                    TripoReconstructionProvider.IsAllowedDownloadUri,
+                    TripoReconstructionProvider.SupportedExtensions,
+                    ModelAssetPublisher: tripoPublisher,
+                    BalanceProvider: tripoProvider),
+            });
+            var catalog = LoadReconstructionCatalog(registry.RegisteredProviderIds);
+            var downloadHttp = new HttpClient(new HttpClientHandler
+            {
+                AllowAutoRedirect = false,
+            });
             var downloader = new ReconstructionRemoteAssetDownloader(
-                new HttpClient(),
+                downloadHttp,
+                registry,
                 role => role.StartsWith("model_", StringComparison.Ordinal)
-                    ? 100_000_000L
+                    ? 150_000_000L
                     : 25_000_000L);
             var materializer = new ReconstructionPackageMaterializer(
                 SharedArtifactStore,
@@ -321,15 +349,11 @@ namespace Rook
                 catalog,
                 new JsonlReconstructionJobLedger(
                     JsonlReconstructionJobLedger.DefaultPath()),
-                provider,
+                registry,
                 materializer,
-                preprocessMaterializer,
-                new FalReconstructionSourceImagePublisher(
-                    falClient,
-                    SharedGenerationSecretStore));
+                preprocessMaterializer);
 
-            // Settle any jobs whose background loops were abandoned by a prior plugin reload/crash:
-            // non-terminal ledger records become Interrupted (provider ids preserved; no auto-resume).
+            SharedArtifactStore.ReconcileReconstructionArtifacts(manager.TryAcquireReconArtifactLease);
             manager.ReconcileInterruptedJobs();
 
             return new ReconstructionOpHandler(
@@ -337,19 +361,21 @@ namespace Rook
                 manager,
                 SharedArtifactStore,
                 new ReconstructionViewSetAssembler(SharedArtifactStore),
-                new NativeReconstructionImportClient(new HttpClient(), new DiscoveryFileNativeEndpointResolver()));
+                new NativeReconstructionImportClient(
+                    NativeReconstructionImportClient.CreateDefaultHttpClient(),
+                    new DiscoveryFileNativeEndpointResolver()));
         }
 
-        private static ReconstructionModelCatalog LoadReconstructionCatalog()
+        private static ReconstructionModelCatalog LoadReconstructionCatalog(IReadOnlyCollection<string> registeredProviders)
         {
-            var assembly = Assembly.GetExecutingAssembly();
-            const string resourceName =
-                "Rook.Services.Reconstruction.Fal.fal-model-catalog.json";
-            using var stream = assembly.GetManifestResourceStream(resourceName)
-                ?? throw new InvalidOperationException(
-                    "Embedded reconstruction model catalog was not found.");
-            using var reader = new StreamReader(stream);
-            return ReconstructionModelCatalog.FromJson(reader.ReadToEnd());
+            var overridePath = Path.Combine(
+                RookPaths.SettingsRoot,
+                "reconstruction",
+                "catalog-overrides.json");
+            return ReconstructionModelCatalog.LoadMergedWithOverrideFile(
+                ReconstructionModelCatalog.ReadEmbeddedCatalogJsons(),
+                overridePath,
+                registeredProviders);
         }
 
         /// <summary>

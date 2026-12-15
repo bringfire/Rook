@@ -170,7 +170,7 @@ public sealed class NativeReconstructionDispatchSourceTests
             "ImportExportHandler.cpp"));
         var handler = ExtractFunction(text, "void HandleReconstructionImport");
 
-        Assert.Contains("{\"path\", importResult.data[\"path\"]}", handler);
+        Assert.Contains("recordBody[\"path\"] = importResult.data[\"path\"];", handler);
         Assert.Contains("recordBody[\"source_path\"]", handler);
     }
 
@@ -377,6 +377,106 @@ public sealed class NativeReconstructionDispatchSourceTests
         // Off-UI only: must NOT appear in the async case labels, MUST appear in the off-UI case labels.
         Assert.DoesNotContain("OpAssembleViewSet", asyncArm);
         Assert.Contains("OpAssembleViewSet", offUiArm);
+    }
+
+    [Fact]
+    public void NativeBridge_AndRoutes_IncludePostprocessAndProviderBalance()
+    {
+        var managed = File.ReadAllText(Path.Combine(
+            RepoRoot, "src", "Rook", "InternalBridge", "NativeGhBridgeRegistrar.cs"));
+        var fn = ExtractFunction(managed, "int HandleReconstructionDispatch(");
+        var asyncArm = fn.Substring(
+            0, fn.IndexOf("ExecuteAsyncApiResponseCallback", System.StringComparison.Ordinal));
+        Assert.Contains("OpPostprocess", asyncArm);
+        Assert.Contains("OpProviderBalance", asyncArm);
+
+        var cpp = File.ReadAllText(Path.Combine(
+            RepoRoot, "src", "RookNative", "Handlers", "GrasshopperProxyHandler.cpp"));
+        Assert.Contains("DispatchReconstructionOp(req, res, \"postprocess_job\")", cpp);
+        Assert.Contains("ForwardReconstructionDispatch(res, \"provider_balance\", body)", cpp);
+
+        var server = File.ReadAllText(Path.Combine(RepoRoot, "src", "RookNative", "RookServer.cpp"));
+        Assert.Contains("\"/reconstruction/2d-to-3d/postprocess\"", server);
+        Assert.Contains("\"/reconstruction/2d-to-3d/balance\"", server);
+        Assert.Contains("\"POST /reconstruction/2d-to-3d/postprocess\"", server);
+        Assert.Contains("\"GET /reconstruction/2d-to-3d/balance\"", server);
+        Assert.Contains("\"postprocess_job\"", server);
+        Assert.Contains("\"provider_balance\"", server);
+    }
+
+    [Fact]
+    public void NativeImport_ImplementsSlice4SmartImportRollbackAndPathFixes()
+    {
+        var cpp = File.ReadAllText(Path.Combine(
+            RepoRoot, "src", "RookNative", "Handlers", "ImportExportHandler.cpp"));
+        var handler = ExtractFunction(cpp, "void HandleReconstructionImport");
+
+        // Backslash normalization for Rhino 8 _-Import
+        Assert.Contains("NormalizeWindowsPathSeparators", cpp);
+        Assert.Contains("NormalizeWindowsPathSeparators(path)", cpp);
+
+        // Pre-import layer validation, caller import_id, and repair path
+        Assert.Contains("callerProvidedImportId", handler);
+        Assert.Contains("repair_imported_ids", handler);
+        Assert.Contains("ResolveLayerRef", handler);
+        Assert.Contains("ValidateNewLayerName", handler);
+
+        // Full snapshot + atomic rollback (objects + instance definitions + orphan materials)
+        Assert.Contains("CaptureActiveObjectUuids", cpp);
+        Assert.Contains("CaptureInstanceDefinitionUuids", cpp);
+        Assert.Contains("DeleteInstanceDefinition", cpp);
+        Assert.Contains("RollbackImportedObjects", handler);
+        Assert.Contains("\"import_failed_rolled_back\"", handler);
+        Assert.Contains("DeleteOrphanedImportMaterials", cpp);
+
+        // Quad -> SubD conversion (preserving UVs) + limit-surface CPlane placement
+        Assert.Contains("kMaxSubDFacesPerMesh = 50000", handler);
+        Assert.Contains("QuadCount()", handler);
+        Assert.Contains("ON_SubDFromMeshParameters", handler);
+        Assert.Contains("CopyCoordinates", handler);
+        Assert.Contains("ON_SubD::CreateFromMesh", handler);
+        Assert.Contains("if (!subd)", handler);
+        Assert.Contains("ReplaceObject(CRhinoObjRef(obj), *subd)", handler);
+        Assert.Contains("GetSurfaceMesh(ON_SubDDisplayParameters::CreateFromDisplayDensity(2)", cpp);
+        Assert.Contains("w2p.ChangeBasis(ON_Plane::World_xy, targetPlane)", handler);
+        Assert.Contains("effectiveUpAxisFix", handler);
+        Assert.Contains("default_up_axis_fix", handler);
+        Assert.Contains("import_mode_applied", handler);
+        Assert.Contains("applied_transform", handler);
+        Assert.Contains("wr.data = nlohmann::json::object();", handler);
+        Assert.Contains("Imported material survived rollback verification.", cpp);
+        Assert.Contains("distinctMatIndices.size() > 1", cpp);
+        Assert.Contains("if (importResult.data.value(\"rolled_back\", true))", handler);
+        Assert.Contains("hasExplicitAssetRole", handler);
+
+        // Bridge + WebView + MCP timeouts cover 120s preparation + 165s paid POST
+        var registrarPath = Path.Combine(RepoRoot, "src", "Rook", "InternalBridge", "NativeGhBridgeRegistrar.cs");
+        var registrar = File.ReadAllText(registrarPath);
+        Assert.Contains("timeoutSeconds: reconContext != null ? 300 : 180", registrar);
+
+        var webSurfacePath = Path.Combine(RepoRoot, "src", "Rook", "UI", "Vision", "VisionWebSurface.cs");
+        var webSurface = File.ReadAllText(webSurfacePath);
+        Assert.Contains("TimeSpan.FromSeconds(300)", webSurface);
+        Assert.Contains("ReconstructionOpHandler.OpPostprocess", webSurface);
+
+        var appJsPath = Path.Combine(RepoRoot, "src", "Rook", "UI", "Vision", "Resources", "app.js");
+        var appJs = File.ReadAllText(appJsPath);
+        Assert.Contains("reconstruct-queue-resume", appJs);
+        Assert.Contains("poll_recoverable", appJs);
+
+        var mcpRoutesPath = Path.Combine(RepoRoot, "mcp_server", "src", "rook", "mcp_bridge_routes.py");
+        var mcpRoutes = File.ReadAllText(mcpRoutesPath);
+        Assert.Contains("'rhino_2d_to_3d_submit': McpBridgeRoute('/reconstruction/2d-to-3d/jobs', forward_port=True, timeout=310.0)", mcpRoutes);
+
+        // Preserve prepare warnings and preserve bundle if future.get() throws
+        Assert.Contains("plan.contains(\"warnings\")", handler);
+        var catchBlock = handler.Substring(handler.IndexOf("importResult = future.get();", System.StringComparison.Ordinal));
+        var throwEnd = catchBlock.IndexOf("if (!importResult.data.is_object())", System.StringComparison.Ordinal);
+        Assert.DoesNotContain("CleanupPreparedReconstructionImport", catchBlock.Substring(0, throwEnd));
+
+        // Non-retryable post-import association/history failures
+        var historySection = handler.Substring(handler.IndexOf("\"import_history_failed\"", System.StringComparison.Ordinal));
+        Assert.Contains("false", historySection);
     }
 
     private static string ExtractFunction(string source, string signature)

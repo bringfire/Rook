@@ -1659,6 +1659,23 @@ body {
     text-transform: uppercase;
 }
 
+.gallery-kind-badge {
+    position: absolute;
+    top: 6px;
+    left: 6px;
+    padding: 3px 6px;
+    background: var(--ink);
+    color: var(--paper-bright);
+    font-family: var(--type-mono);
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+}
+.gallery-item-3d .gallery-kind-badge {
+    background: var(--accent-brass);
+    color: var(--paper-bright);
+}
 .gallery-type-badge {
     position: absolute;
     top: 6px;
@@ -2914,6 +2931,26 @@ body {
     background: var(--paper);
     align-items: center;
 }
+.reconstruct-queue-row.is-openable {
+    cursor: pointer;
+}
+.reconstruct-queue-row.is-openable:hover {
+    background: var(--paper-tone);
+}
+.reconstruct-queue-row-content {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-width: 0;
+}
+.reconstruct-queue-thumb {
+    width: 44px;
+    height: 44px;
+    object-fit: cover;
+    border: 1px solid var(--rule);
+    background: var(--paper-tone);
+    flex-shrink: 0;
+}
 .reconstruct-queue-row-state {
     font-family: var(--type-mono);
     font-size: 11px;
@@ -3077,3 +3114,177 @@ body {
     color: var(--paper);
     border-color: var(--ink);
 }
+
+/* Reconstruct v2 workbench additions */
+#reconstruct-view .view-header {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: var(--space-3);
+    flex-wrap: wrap;
+}
+.reconstruct-balance-pill {
+    font-family: var(--type-mono);
+    font-size: 11px;
+    padding: 4px 10px;
+    border: 1px solid var(--rule);
+    background: var(--paper-tone);
+    color: var(--ink);
+}
+.reconstruct-recovery-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    padding: var(--space-2) var(--space-3);
+    margin-bottom: var(--space-3);
+    border: 1px solid var(--accent-amber);
+    background: var(--paper-tone);
+    font-size: 12px;
+}
+.reconstruct-recovery-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+    flex-shrink: 0;
+}
+.reconstruct-dynamic-options {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    margin-top: var(--space-2);
+}
+.reconstruct-viewer-wrap {
+    border: 1px solid var(--rule);
+    background: #1a1917;
+    margin-bottom: var(--space-3);
+}
+.reconstruct-viewer-toolbar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--space-1);
+    padding: var(--space-2);
+    border-bottom: 1px solid var(--rule);
+    background: var(--paper-tone);
+}
+.reconstruct-viewer-stats {
+    margin-left: auto;
+    font-family: var(--type-mono);
+    font-size: 11px;
+    color: var(--ink-muted);
+}
+.reconstruct-viewer-canvas {
+    width: 100%;
+    height: 240px;
+    position: relative;
+}
+.reconstruct-webgl-canvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+}
+.reconstruct-viewer-fallback {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-2);
+    min-height: 220px;
+    padding: var(--space-4);
+    background: var(--paper-tone);
+    text-align: center;
+}
+.reconstruct-viewer-fallback-img {
+    max-width: 180px;
+    max-height: 150px;
+    object-fit: contain;
+    border: 1px solid var(--rule);
+    background: var(--paper);
+}
+.reconstruct-viewer-fallback-text {
+    font-family: var(--type-mono);
+    font-feature-settings: normal;
+    font-variant-ligatures: none;
+    font-size: 11px;
+    color: var(--ink-muted);
+    max-width: 420px;
+}
+.reconstruct-viewer-status {
+    padding: var(--space-2);
+    font-family: var(--type-mono);
+    font-feature-settings: normal;
+    font-variant-ligatures: none;
+    font-size: 11px;
+    color: var(--ink-muted);
+    background: var(--paper);
+    border-top: 1px solid var(--rule);
+}
+.reconstruct-result-meta {
+    font-family: var(--type-mono);
+    font-feature-settings: normal;
+    font-variant-ligatures: none;
+    font-size: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+}
+.reconstruct-variant-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-1);
+    margin: var(--space-2) 0;
+}
+.reconstruct-variant-pill {
+    font-family: var(--type-mono);
+    font-feature-settings: normal;
+    font-variant-ligatures: none;
+    font-size: 11px;
+    padding: 3px 8px;
+    border: 1px solid var(--rule);
+    background: var(--paper);
+    color: var(--ink);
+    cursor: pointer;
+}
+.reconstruct-variant-pill.active {
+    background: var(--ink);
+    color: var(--paper);
+    border-color: var(--ink);
+}
+.reconstruct-postprocess-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+    padding: var(--space-2) 0;
+    border-top: 1px solid var(--rule);
+    border-bottom: 1px solid var(--rule);
+    margin: var(--space-2) 0;
+}
+.reconstruct-postprocess-group {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+}
+.reconstruct-postprocess-group input[type="number"] {
+    width: 84px;
+}
+.reconstruct-smart-import-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+    gap: var(--space-2);
+    width: 100%;
+    margin-bottom: var(--space-2);
+}
+.reconstruct-smart-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+.reconstruct-import-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+}
+

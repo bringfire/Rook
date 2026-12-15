@@ -8,6 +8,24 @@ using System.Threading.Tasks;
 
 namespace Rook.Services.Reconstruction
 {
+    public sealed record ReconstructionImportRequest(
+        Guid PackageId,
+        string? TargetLayer = null,
+        string? AssetRole = null,
+        string? ImportMode = null,
+        double? TargetSize = null,
+        string? SizeAxis = null,
+        string? UpAxisFix = null,
+        string? Grounding = null,
+        Guid? ImportId = null,
+        IReadOnlyList<string>? RepairImportedIds = null,
+        string? ImportModeApplied = null,
+        string? JobId = null,
+        string? Path = null,
+        string? SourcePath = null,
+        JsonNode? AppliedTransform = null,
+        JsonNode? Warnings = null);
+
     /// <summary>
     /// Managed adapter over the native reconstruction import route. The native
     /// importer stays authoritative; this only loops a request back to it so the
@@ -16,6 +34,7 @@ namespace Rook.Services.Reconstruction
     public interface IReconstructionImportClient
     {
         Task<NativeImportOutcome> ImportAsync(Guid packageId, CancellationToken cancellationToken);
+        Task<NativeImportOutcome> ImportAsync(ReconstructionImportRequest request, CancellationToken cancellationToken);
     }
 
     /// <summary>
@@ -34,8 +53,9 @@ namespace Rook.Services.Reconstruction
     /// <summary>
     /// Loopback adapter to the native <c>/reconstruction/2d-to-3d/import</c> route. Discovers
     /// this Rhino's native endpoint (loopback-only, see <see cref="NativeEndpointResolver"/>),
-    /// POSTs only <c>{package_id}</c> to the fixed route, and unwraps the native
-    /// <c>{success,data}</c> envelope ONCE. The native importer stays authoritative.
+    /// POSTs typed <see cref="ReconstructionImportRequest"/> fields (including a pre-allocated
+    /// <c>import_id</c>) to the fixed route with redirects disabled, and unwraps the native
+    /// <c>{success,data}</c> envelope ONCE.
     /// </summary>
     public sealed class NativeReconstructionImportClient : IReconstructionImportClient
     {
@@ -59,17 +79,70 @@ namespace Rook.Services.Reconstruction
             _resolver = resolver ?? throw new ArgumentNullException(nameof(resolver));
         }
 
-        public async Task<NativeImportOutcome> ImportAsync(Guid packageId, CancellationToken cancellationToken)
+        public static HttpClient CreateDefaultHttpClient()
+            => new(new HttpClientHandler { AllowAutoRedirect = false });
+
+        public Task<NativeImportOutcome> ImportAsync(Guid packageId, CancellationToken cancellationToken)
+            => ImportAsync(new ReconstructionImportRequest(packageId), cancellationToken);
+
+        public async Task<NativeImportOutcome> ImportAsync(
+            ReconstructionImportRequest requestArgs,
+            CancellationToken cancellationToken)
         {
+            if (requestArgs is null) throw new ArgumentNullException(nameof(requestArgs));
+
             var port = _resolver.ResolveNativePort();
             if (port is not > 0)
                 return NativeImportOutcome.Fail(Failure("native_unavailable",
                     "The Rook native plugin endpoint could not be found for this Rhino instance."));
 
+            var effectiveImportId = requestArgs.ImportId is { } id && id != Guid.Empty
+                ? id
+                : Guid.NewGuid();
+
             // Always the fixed loopback route; the resolver guarantees a local endpoint, so the
             // host is hardcoded 127.0.0.1 and only the discovered port varies. No arbitrary URL.
             var url = $"http://127.0.0.1:{port}{ImportPath}";
-            var requestBody = new JsonObject { ["package_id"] = packageId.ToString("D") }.ToJsonString();
+            var bodyObj = new JsonObject
+            {
+                ["package_id"] = requestArgs.PackageId.ToString("D"),
+                ["import_id"] = effectiveImportId.ToString("D"),
+            };
+            if (!string.IsNullOrWhiteSpace(requestArgs.TargetLayer))
+                bodyObj["targetLayer"] = requestArgs.TargetLayer;
+            if (!string.IsNullOrWhiteSpace(requestArgs.AssetRole))
+                bodyObj["assetRole"] = requestArgs.AssetRole;
+            if (!string.IsNullOrWhiteSpace(requestArgs.ImportMode))
+                bodyObj["import_mode"] = requestArgs.ImportMode;
+            if (requestArgs.TargetSize.HasValue)
+                bodyObj["target_size"] = requestArgs.TargetSize.Value;
+            if (!string.IsNullOrWhiteSpace(requestArgs.SizeAxis))
+                bodyObj["size_axis"] = requestArgs.SizeAxis;
+            if (!string.IsNullOrWhiteSpace(requestArgs.UpAxisFix))
+                bodyObj["up_axis_fix"] = requestArgs.UpAxisFix;
+            if (!string.IsNullOrWhiteSpace(requestArgs.Grounding))
+                bodyObj["grounding"] = requestArgs.Grounding;
+            if (requestArgs.RepairImportedIds is { Count: > 0 } repairIds)
+            {
+                var arr = new JsonArray();
+                foreach (var rid in repairIds)
+                    arr.Add(rid);
+                bodyObj["repair_imported_ids"] = arr;
+                if (!string.IsNullOrWhiteSpace(requestArgs.ImportModeApplied))
+                    bodyObj["import_mode_applied"] = requestArgs.ImportModeApplied;
+                if (!string.IsNullOrWhiteSpace(requestArgs.JobId))
+                    bodyObj["job_id"] = requestArgs.JobId;
+                if (!string.IsNullOrWhiteSpace(requestArgs.Path))
+                    bodyObj["path"] = requestArgs.Path;
+                if (!string.IsNullOrWhiteSpace(requestArgs.SourcePath))
+                    bodyObj["source_path"] = requestArgs.SourcePath;
+                if (requestArgs.AppliedTransform is not null)
+                    bodyObj["applied_transform"] = requestArgs.AppliedTransform.DeepClone();
+                if (requestArgs.Warnings is not null)
+                    bodyObj["warnings"] = requestArgs.Warnings.DeepClone();
+            }
+
+            var requestBody = bodyObj.ToJsonString();
 
             HttpResponseMessage response;
             try
@@ -81,13 +154,36 @@ namespace Rook.Services.Reconstruction
             }
             catch (Exception ex) when ((ex is HttpRequestException or TaskCanceledException) && !cancellationToken.IsCancellationRequested)
             {
-                return NativeImportOutcome.Fail(Failure("native_unavailable",
-                    "The Rook native plugin import endpoint did not respond."));
+                // POST was already dispatched to the loopback server; never blindly replay _-Import.
+                return NativeImportOutcome.Fail(new ReconstructionFailure(
+                    "import_indeterminate",
+                    "The native import request lost connection after dispatch. Inspect the Rhino document before retrying.",
+                    Retryable: false,
+                    Field: null,
+                    Details: new Dictionary<string, object?>
+                    {
+                        ["import_id"] = effectiveImportId.ToString("D"),
+                        ["package_id"] = requestArgs.PackageId.ToString("D"),
+                    }));
             }
 
             string payload;
+            var statusCode = (int)response.StatusCode;
             using (response)
                 payload = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+
+            if (statusCode >= 300 && statusCode <= 399)
+            {
+                return NativeImportOutcome.Fail(new ReconstructionFailure(
+                    "import_failed",
+                    $"Native reconstruction import refused unexpected HTTP redirect ({statusCode}).",
+                    Retryable: false,
+                    Field: null,
+                    Details: new Dictionary<string, object?>
+                    {
+                        ["import_id"] = effectiveImportId.ToString("D"),
+                    }));
+            }
 
             JsonObject? envelope;
             try { envelope = JsonNode.Parse(payload) as JsonObject; }

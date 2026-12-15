@@ -26,7 +26,8 @@ public static class ReconstructionSourceValidator
     public static ReconstructionSourceValidationResult Validate(
         ArtifactStore store,
         Artifact artifact,
-        string role)
+        string role,
+        IReadOnlyCollection<string>? supportedExtensions = null)
     {
         if (!AllowedKinds.Contains(artifact.Kind))
         {
@@ -69,11 +70,17 @@ public static class ReconstructionSourceValidator
         }
 
         var extension = Path.GetExtension(path);
-        if (!AllowedExtensions.Contains(extension))
+        var usesCustomAllowlist = supportedExtensions is { Count: > 0 };
+        var effectiveAllowed = usesCustomAllowlist
+            ? new HashSet<string>(supportedExtensions!, StringComparer.OrdinalIgnoreCase)
+            : AllowedExtensions;
+        if (!effectiveAllowed.Contains(extension))
         {
             return Fail(
                 "invalid_source_file",
-                "Source image must be PNG, JPEG, or WebP.",
+                usesCustomAllowlist && !effectiveAllowed.SetEquals(AllowedExtensions)
+                    ? $"Source image format '{extension}' is not supported by this provider."
+                    : "Source image must be PNG, JPEG, or WebP.",
                 "source_role");
         }
 

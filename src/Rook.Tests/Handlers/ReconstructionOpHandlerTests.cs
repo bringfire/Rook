@@ -113,7 +113,7 @@ public sealed class ReconstructionOpHandlerTests : IDisposable
         var fixture = CreateFixture();
 
         var response = await fixture.Handler.DispatchAsync(
-            @"{""op"":""submit_job""}",
+            @"{""op"":""submit_job"",""model_id"":""fal-ai/hunyuan-3d/v3.1/rapid/image-to-3d""}",
             CancellationToken.None);
 
         Assert.False(response.Success);
@@ -127,7 +127,7 @@ public sealed class ReconstructionOpHandlerTests : IDisposable
     public async Task DispatchOffUi_PrepareImport_ResolvesPreferredAssetPath()
     {
         var fixture = CreateFixture();
-        fixture.Downloader.Files["https://example.test/model.glb"] = new byte[] { 1, 2, 3 };
+        fixture.Downloader.Files["https://example.test/model.glb"] = MinimalValidGlbBytes;
         var package = await BuildPackageAsync(fixture, JsonNode.Parse("""
         {
           "model_urls": {
@@ -153,7 +153,7 @@ public sealed class ReconstructionOpHandlerTests : IDisposable
     public async Task DispatchOffUi_PrepareImport_GlbWithTextureCarriesMaterialRepair()
     {
         var fixture = CreateFixture();
-        fixture.Downloader.Files["https://example.test/model.glb"] = new byte[] { 1, 2, 3 };
+        fixture.Downloader.Files["https://example.test/model.glb"] = MinimalValidGlbBytes;
         fixture.Downloader.Files["https://example.test/texture.png"] = new byte[] { 7, 8, 9 };
         var package = await BuildPackageAsync(fixture, JsonNode.Parse("""
         {
@@ -188,7 +188,7 @@ public sealed class ReconstructionOpHandlerTests : IDisposable
     public async Task DispatchOffUi_PrepareImport_AppendsNormalMapWhenPresent()
     {
         var fixture = CreateFixture();
-        fixture.Downloader.Files["https://example.test/m.glb"] = new byte[] { 1, 2, 3 };
+        fixture.Downloader.Files["https://example.test/m.glb"] = MinimalValidGlbBytes;
         fixture.Downloader.Files["https://example.test/base.png"] = new byte[] { 4, 5, 6 };
         fixture.Downloader.Files["https://example.test/normal.png"] = new byte[] { 7, 8, 9 };
         var package = await BuildPackageAsync(fixture, JsonNode.Parse("""
@@ -225,10 +225,7 @@ public sealed class ReconstructionOpHandlerTests : IDisposable
         var normalMap = Assert.IsType<Dictionary<string, object?>>(maps[1]);
         Assert.Equal("normal", normalMap["channel"]);
         Assert.Equal("texture_normal", normalMap["role"]);
-        // file_name falls back to the role-named blob: ProviderFileNamesByRole does not surface
-        // the slot-normal's original provider name, and FileNameForRole derives it from the path.
-        // The field is informational; native material binding uses `path`, not `file_name`.
-        Assert.Equal("texture_normal.png", normalMap["file_name"]);
+        Assert.Equal("texture_0_normal.png", normalMap["file_name"]);
         Assert.EndsWith("texture_normal.png", Assert.IsType<string>(normalMap["path"]));
     }
 
@@ -236,7 +233,7 @@ public sealed class ReconstructionOpHandlerTests : IDisposable
     public async Task DispatchOffUi_PrepareImport_AppendsAllPbrMapsWhenPresent()
     {
         var fixture = CreateFixture();
-        fixture.Downloader.Files["https://example.test/m.glb"] = new byte[] { 1, 2, 3 };
+        fixture.Downloader.Files["https://example.test/m.glb"] = MinimalValidGlbBytes;
         fixture.Downloader.Files["https://example.test/base.png"] = new byte[] { 4, 5, 6 };
         fixture.Downloader.Files["https://example.test/normal.png"] = new byte[] { 7, 8, 9 };
         fixture.Downloader.Files["https://example.test/rough.png"] = new byte[] { 10, 11, 12 };
@@ -287,7 +284,7 @@ public sealed class ReconstructionOpHandlerTests : IDisposable
     public async Task DispatchOffUi_PrepareImport_NoBaseColorYieldsNoMaterialRepair()
     {
         var fixture = CreateFixture();
-        fixture.Downloader.Files["https://example.test/m.glb"] = new byte[] { 1, 2, 3 };
+        fixture.Downloader.Files["https://example.test/m.glb"] = MinimalValidGlbBytes;
         var package = await BuildPackageAsync(fixture, JsonNode.Parse("""
         { "model_glb": {"url": "https://example.test/m.glb"} }
         """)!);
@@ -622,7 +619,7 @@ public sealed class ReconstructionOpHandlerTests : IDisposable
           }
         }
         """)!;
-        fixture.Downloader.Files["https://example.test/model.glb"] = new byte[] { 1, 2, 3 };
+        fixture.Downloader.Files["https://example.test/model.glb"] = MinimalValidGlbBytes;
         var source = fixture.Store.Create(
             "generated_image",
             new[] { new BlobInput("image", new byte[] { 1, 2, 3 }, "png") });
@@ -654,7 +651,7 @@ public sealed class ReconstructionOpHandlerTests : IDisposable
     public async Task DispatchOffUi_Result_ReturnsCompactPackageSummary()
     {
         var fixture = CreateFixture();
-        fixture.Downloader.Files["https://example.test/model.glb"] = new byte[] { 1, 2, 3 };
+        fixture.Downloader.Files["https://example.test/model.glb"] = MinimalValidGlbBytes;
         var jobId = Guid.NewGuid();
         var package = await BuildPackageAsync(fixture, JsonNode.Parse("""
         {
@@ -716,7 +713,7 @@ public sealed class ReconstructionOpHandlerTests : IDisposable
     {
         // glb delivered → manifest preferred_asset (model_glb) is present → resolver returns preferred.
         var fixture = CreateFixture();
-        fixture.Downloader.Files["https://example.test/model.glb"] = new byte[] { 1, 2, 3 };
+        fixture.Downloader.Files["https://example.test/model.glb"] = MinimalValidGlbBytes;
         var jobId = Guid.NewGuid();
         var package = await BuildPackageAsync(fixture, JsonNode.Parse("""
         { "model_urls": { "glb": {"url": "https://example.test/model.glb"} } }
@@ -797,7 +794,7 @@ public sealed class ReconstructionOpHandlerTests : IDisposable
         // Pins the UI-facing contract: the result op must serialize the degraded-texture warning so the
         // UI reads result.warnings[] rather than inferring degradation from raw asset_roles.
         var fixture = CreateFixture();
-        fixture.Downloader.Files["https://example.test/model.glb"] = new byte[] { 1, 2, 3 };
+        fixture.Downloader.Files["https://example.test/model.glb"] = MinimalValidGlbBytes;
         var jobId = Guid.NewGuid();
         var package = await BuildPackageAsync(fixture, JsonNode.Parse("""
         {
@@ -838,7 +835,7 @@ public sealed class ReconstructionOpHandlerTests : IDisposable
     public async Task DispatchOffUi_RecordImport_AppendsImportManifestHistory()
     {
         var fixture = CreateFixture();
-        fixture.Downloader.Files["https://example.test/model.glb"] = new byte[] { 1, 2, 3 };
+        fixture.Downloader.Files["https://example.test/model.glb"] = MinimalValidGlbBytes;
         var package = await BuildPackageAsync(fixture, JsonNode.Parse("""
         {
           "model_urls": {
@@ -873,7 +870,7 @@ public sealed class ReconstructionOpHandlerTests : IDisposable
     public async Task DispatchOffUi_RecordImport_ReplacesExistingImportId()
     {
         var fixture = CreateFixture();
-        fixture.Downloader.Files["https://example.test/model.glb"] = new byte[] { 1, 2, 3 };
+        fixture.Downloader.Files["https://example.test/model.glb"] = MinimalValidGlbBytes;
         var package = await BuildPackageAsync(fixture, JsonNode.Parse("""
         {
           "model_urls": {
@@ -917,6 +914,7 @@ public sealed class ReconstructionOpHandlerTests : IDisposable
     {
         var result = await fixture.Materializer.MaterializeAsync(
             jobId ?? Guid.NewGuid(),
+            Guid.NewGuid(),
             Array.Empty<Guid>(),
             "fal",
             HunyuanModelId,
@@ -1217,17 +1215,1370 @@ public sealed class ReconstructionOpHandlerTests : IDisposable
         var publisher = new FakeSourceImagePublisher();
         var materializer = new ReconstructionPackageMaterializer(store, downloader);
         var preprocessMaterializer = new ReconstructionPreprocessMaterializer(store, downloader);
+        var registry = new ReconstructionProviderRegistry(new[]
+        {
+            new ReconstructionProviderRegistration(
+                "fal",
+                provider,
+                publisher,
+                _ => true,
+                FalReconstructionProvider.SupportedExtensions),
+        });
         var manager = new ReconstructionJobManager(
             store,
             catalog,
             ledger,
-            provider,
+            registry,
             materializer,
-            preprocessMaterializer,
-            publisher);
+            preprocessMaterializer);
         _managers.Add(manager);
         assembler ??= new ReconstructionViewSetAssembler(store);
         return new ReconstructionOpHandler(catalog, manager, store, assembler);
+    }
+
+    [Fact]
+    public async Task DispatchAsync_TextToModel_Submit_RequiresPromptAndRejectsSourceImage()
+    {
+        var fixture = CreateProductionFixture();
+        var missingPrompt = await fixture.Handler.DispatchAsync(
+            """{"op":"submit_job","model_id":"tripo/v3.1/text-to-model"}""");
+        Assert.False(missingPrompt.Success);
+        Assert.Equal(400, missingPrompt.HttpStatus);
+
+        var img = fixture.Store.Create("generated_image", new[] { new BlobInput("image", new byte[] { 1 }, "png") });
+        var unexpectedSource = await fixture.Handler.DispatchAsync(
+            $"{{\"op\":\"submit_job\",\"model_id\":\"tripo/v3.1/text-to-model\",\"prompt\":\"bench\",\"source_artifact_id\":\"{img.Id:D}\"}}");
+        Assert.False(unexpectedSource.Success);
+        Assert.Equal(400, unexpectedSource.HttpStatus);
+
+        var valid = await fixture.Handler.DispatchAsync(
+            """{"op":"submit_job","model_id":"tripo/v3.1/text-to-model","prompt":"a wooden bench"}""");
+        Assert.True(valid.Success, JsonSerializer.Serialize(valid.Data));
+        Assert.Equal("a wooden bench", fixture.TripoProvider.LastSubmitRequest!.Prompt);
+    }
+
+    [Fact]
+    public async Task DispatchAsync_PostprocessJob_And_ProviderBalance_And_ModelsMetadata_WorkEndToEnd()
+    {
+        var fixture = CreateProductionFixture();
+        var parentPkg = await BuildPackageAsync(
+            fixture,
+            new ProviderResultEnvelope(
+                new[]
+                {
+                    new ResultArtifact(
+                        ReconstructionFileRoles.ModelGlb,
+                        new InlineArtifactBody(MinimalValidGlbBytes),
+                        "model/gltf-binary",
+                        new Dictionary<string, JsonNode> { ["file_extension"] = "glb", ["file_name"] = "draft.glb" }),
+                },
+                new Dictionary<string, JsonNode> { ["provider_result_json"] = new JsonObject() }),
+            provider: "tripo",
+            modelId: "tripo/v3.1/image-to-model",
+            providerJobId: "tripo-parent-1",
+            operation: ReconstructionOperationKind.ImageToModel);
+
+        var postResp = await fixture.Handler.DispatchAsync(
+            $"{{\"op\":\"postprocess_job\",\"source_package_id\":\"{parentPkg.Id:D}\",\"operation\":\"retopology\",\"options\":{{\"quad\":true,\"face_limit\":4000}}}}");
+        Assert.True(postResp.Success, JsonSerializer.Serialize(postResp.Data));
+        Assert.Equal(ReconstructionOperationKind.Retopology, fixture.TripoProvider.LastSubmitRequest!.OperationKind);
+        Assert.Equal("tripo-parent-1", fixture.TripoProvider.LastSubmitRequest.ParentProviderTaskId);
+
+        var balResp = await fixture.Handler.DispatchAsync("""{"op":"provider_balance","provider":"tripo"}""");
+        Assert.True(balResp.Success, JsonSerializer.Serialize(balResp.Data));
+        var balData = Assert.IsType<Dictionary<string, object?>>(balResp.Data);
+        Assert.Equal(1234.5, balData["balance"]);
+
+        var modelsResp = fixture.Handler.DispatchOffUi("""{"op":"models"}""");
+        Assert.True(modelsResp.Success);
+        var modelsData = Assert.IsType<Dictionary<string, object?>>(modelsResp.Data);
+        Assert.NotEmpty(Assert.IsAssignableFrom<object[]>(modelsData["models"]));
+        Assert.NotEmpty(Assert.IsAssignableFrom<object[]>(modelsData["postprocess_models"]));
+        Assert.Empty(Assert.IsAssignableFrom<object[]>(modelsData["catalog_warnings"]));
+    }
+
+    [Fact]
+    public async Task Result_ObjWithMetadataProviderFileNames_ResolvesZeroMaterialMapsMissingWarning()
+    {
+        var fixture = CreateProductionFixture();
+        var jobId = Guid.NewGuid();
+        var pkg = await BuildPackageAsync(
+            fixture,
+            new ProviderResultEnvelope(
+                new[]
+                {
+                    new ResultArtifact(ReconstructionFileRoles.ModelObj, new InlineArtifactBody(new byte[] { 1, 2 }), "model/obj",
+                        new Dictionary<string, JsonNode> { ["file_extension"] = "obj", ["file_name"] = "tripo.obj" }),
+                    new ResultArtifact(ReconstructionFileRoles.MaterialMtl, new InlineArtifactBody(System.Text.Encoding.UTF8.GetBytes("newmtl m\nmap_Kd albedo.png\n")), "text/plain",
+                        new Dictionary<string, JsonNode> { ["file_extension"] = "mtl", ["file_name"] = "tripo.mtl" }),
+                    new ResultArtifact("texture_base_color", new InlineArtifactBody(new byte[] { 9, 8 }), "image/png",
+                        new Dictionary<string, JsonNode> { ["file_extension"] = "png", ["file_name"] = "albedo.png" }),
+                },
+                new Dictionary<string, JsonNode> { ["provider_result_json"] = new JsonObject() }),
+            provider: "tripo",
+            modelId: "tripo/convert",
+            jobId: jobId);
+        fixture.Ledger.Append(ReconstructionJobLedgerRecord.Complete(jobId, pkg.Id));
+
+        var resultResp = fixture.Handler.DispatchOffUi($"{{\"op\":\"job_result\",\"job_id\":\"{jobId:D}\"}}");
+        Assert.True(resultResp.Success, JsonSerializer.Serialize(resultResp.Data));
+        var data = Assert.IsType<Dictionary<string, object?>>(resultResp.Data);
+        var warnings = Assert.IsAssignableFrom<object[]>(data["warnings"]);
+        Assert.DoesNotContain(warnings, w => Assert.IsType<Dictionary<string, object?>>(w)["code"]?.Equals("material_maps_missing") == true);
+
+        var summary = Assert.IsType<Dictionary<string, object?>>(data["package"]);
+        var fileNames = Assert.IsType<Dictionary<string, string>>(summary["provider_file_names"]);
+        Assert.Equal("albedo.png", fileNames["texture_base_color"]);
+
+        var prep = fixture.Handler.DispatchOffUi($"{{\"op\":\"prepare_import\",\"package_id\":\"{pkg.Id:D}\"}}");
+        Assert.True(prep.Success, JsonSerializer.Serialize(prep.Data));
+    }
+
+    [Fact]
+    public async Task DispatchOffUi_RecordImport_FreshStoreParallelSafe_AndPreservesSmartImportFields()
+    {
+        var fixture = CreateFixture();
+        fixture.Downloader.Files["https://example.test/model.glb"] = MinimalValidGlbBytes;
+        var package = await BuildPackageAsync(fixture, JsonNode.Parse("""{"model_urls":{"glb":{"url":"https://example.test/model.glb"}}}""")!);
+        var import1 = Guid.NewGuid();
+        var import2 = Guid.NewGuid();
+
+        var tasks = new[]
+        {
+            Task.Run(() => fixture.Handler.DispatchOffUi(
+                $"{{\"op\":\"record_import\",\"package_id\":\"{package.Id:D}\",\"import_id\":\"{import1:D}\",\"imported_ids\":[\"id-1\"],\"associated\":true,\"import_mode_applied\":\"subd\",\"applied_transform\":{{\"scale\":2.0}}}}")),
+            Task.Run(() => fixture.Handler.DispatchOffUi(
+                $"{{\"op\":\"record_import\",\"package_id\":\"{package.Id:D}\",\"import_id\":\"{import2:D}\",\"imported_ids\":[\"id-2\"],\"associated\":true,\"import_mode_applied\":\"mesh\"}}")),
+        };
+        var responses = await Task.WhenAll(tasks);
+        Assert.All(responses, r => Assert.True(r.Success, JsonSerializer.Serialize(r.Data)));
+
+        var manifest = JsonNode.Parse(File.ReadAllText(
+            fixture.Store.GetBlobAbsolutePath(package.Id, ReconstructionFileRoles.ImportManifest)))!.AsObject();
+        var imports = manifest["imports"]!.AsArray();
+        Assert.Equal(2, imports.Count);
+        Assert.Contains(imports, item => item!["import_mode_applied"]?.GetValue<string>() == "subd");
+    }
+
+    [Theory]
+    [InlineData("mtllib ../escape.mtl\n", "map_Kd a.png\n")]
+    [InlineData("mtllib mesh.mtl\n", "bump ../secret.png\n")]
+    [InlineData("mtllib mesh.mtl\n", "norm C:\\evil.png\n")]
+    public async Task DispatchOffUi_PrepareImport_RejectsEscapingObjAndMtlReferences(string objText, string mtlText)
+    {
+        var fixture = CreateProductionFixture();
+        var pkg = await BuildPackageAsync(
+            fixture,
+            new ProviderResultEnvelope(
+                new[]
+                {
+                    new ResultArtifact(ReconstructionFileRoles.ModelObj, new InlineArtifactBody(System.Text.Encoding.UTF8.GetBytes(objText)), "model/obj",
+                        new Dictionary<string, JsonNode> { ["file_extension"] = "obj", ["file_name"] = "mesh.obj" }),
+                    new ResultArtifact(ReconstructionFileRoles.MaterialMtl, new InlineArtifactBody(System.Text.Encoding.UTF8.GetBytes(mtlText)), "text/plain",
+                        new Dictionary<string, JsonNode> { ["file_extension"] = "mtl", ["file_name"] = "mesh.mtl" }),
+                },
+                new Dictionary<string, JsonNode> { ["provider_result_json"] = new JsonObject() }),
+            provider: "tripo",
+            modelId: "tripo/convert");
+
+        var prep = fixture.Handler.DispatchOffUi($"{{\"op\":\"prepare_import\",\"package_id\":\"{pkg.Id:D}\"}}");
+        Assert.False(prep.Success);
+        Assert.Equal(400, prep.HttpStatus);
+    }
+
+    [Fact]
+    public async Task DispatchOffUi_PrepareImport_RejectsGlbExternalUri_AndEnforcesFbxConfinement()
+    {
+        var fixture = CreateProductionFixture();
+        var glbBytes = BuildGlbWithJson("""{"asset":{"version":"2.0"},"buffers":[{"uri":"https://evil.example/buf.bin"}]}""");
+        var matRejected = await fixture.Materializer.MaterializeAsync(
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            Array.Empty<Guid>(),
+            "tripo",
+            "tripo/v3.1/image-to-model",
+            new ProviderResultEnvelope(
+                new[] { new ResultArtifact(ReconstructionFileRoles.ModelGlb, new InlineArtifactBody(glbBytes), "model/gltf-binary", new Dictionary<string, JsonNode> { ["file_extension"] = "glb" }) },
+                new Dictionary<string, JsonNode> { ["provider_result_json"] = new JsonObject() }),
+            CancellationToken.None);
+        Assert.False(matRejected.Success);
+        Assert.Equal(GenerationErrorCode.UnsupportedMedia, matRejected.Error!.Code);
+
+        // Defense-in-depth: even if an on-disk GLB package is tampered with post-materialization,
+        // prepare_import must still reject it.
+        var badGlbPkg = await BuildPackageAsync(
+            fixture,
+            new ProviderResultEnvelope(
+                new[] { new ResultArtifact(ReconstructionFileRoles.ModelGlb, new InlineArtifactBody(MinimalValidGlbBytes), "model/gltf-binary", new Dictionary<string, JsonNode> { ["file_extension"] = "glb" }) },
+                new Dictionary<string, JsonNode> { ["provider_result_json"] = new JsonObject() }),
+            provider: "tripo",
+            modelId: "tripo/v3.1/image-to-model");
+        File.WriteAllBytes(fixture.Store.GetBlobAbsolutePath(badGlbPkg.Id, ReconstructionFileRoles.ModelGlb), glbBytes);
+
+        var badGlbPrep = fixture.Handler.DispatchOffUi($"{{\"op\":\"prepare_import\",\"package_id\":\"{badGlbPkg.Id:D}\"}}");
+        Assert.False(badGlbPrep.Success);
+        Assert.Equal(400, badGlbPrep.HttpStatus);
+
+        // Embedded Tripo FBX referencing /mnt/pfs/.../*.fbm/tex.jpg when Video Content blob IS embedded must PASS;
+        // unembedded external Texture path must FAIL; ASCII FBX must FAIL.
+        var embeddedFbx = BuildBinaryFbx(includeEmbeddedContent: true, pathValue: "/mnt/pfs/server/acct/a.fbm/tex.jpg");
+        var okFbxPkg = await BuildPackageAsync(
+            fixture,
+            new ProviderResultEnvelope(
+                new[] { new ResultArtifact(ReconstructionFileRoles.ModelFbx, new InlineArtifactBody(embeddedFbx), "application/octet-stream", new Dictionary<string, JsonNode> { ["file_extension"] = "fbx", ["file_name"] = "quad.fbx" }) },
+                new Dictionary<string, JsonNode> { ["provider_result_json"] = new JsonObject() }),
+            provider: "tripo",
+            modelId: "tripo/p2/quad-image-to-model");
+        var okFbxPrep = fixture.Handler.DispatchOffUi($"{{\"op\":\"prepare_import\",\"package_id\":\"{okFbxPkg.Id:D}\"}}");
+        Assert.True(okFbxPrep.Success, JsonSerializer.Serialize(okFbxPrep.Data));
+
+        var unembeddedFbx = BuildBinaryFbx(includeEmbeddedContent: false, pathValue: "../outside.png");
+        var badFbxPkg = await BuildPackageAsync(
+            fixture,
+            new ProviderResultEnvelope(
+                new[] { new ResultArtifact(ReconstructionFileRoles.ModelFbx, new InlineArtifactBody(unembeddedFbx), "application/octet-stream", new Dictionary<string, JsonNode> { ["file_extension"] = "fbx", ["file_name"] = "bad.fbx" }) },
+                new Dictionary<string, JsonNode> { ["provider_result_json"] = new JsonObject() }),
+            provider: "tripo",
+            modelId: "tripo/p2/quad-image-to-model");
+        var badFbxPrep = fixture.Handler.DispatchOffUi($"{{\"op\":\"prepare_import\",\"package_id\":\"{badFbxPkg.Id:D}\"}}");
+        Assert.False(badFbxPrep.Success);
+        Assert.Equal(400, badFbxPrep.HttpStatus);
+    }
+
+    private ProductionFixture CreateProductionFixture()
+    {
+        var root = NewTempRoot();
+        var store = new ArtifactStore(Path.Combine(root, "artifacts"));
+        var ledger = new JsonlReconstructionJobLedger(Path.Combine(root, "ledger.jsonl"));
+        var catalog = ReconstructionModelCatalog.LoadMerged(
+            ReconstructionModelCatalog.ReadEmbeddedCatalogJsons(),
+            registeredProviders: new[] { "fal", "tripo" });
+        var falProvider = new FakeReconstructionProvider();
+        var tripoProvider = new FakeTripoHandlerProvider();
+        var downloader = new FakeDownloader();
+        var publisher = new FakeSourceImagePublisher();
+        var materializer = new ReconstructionPackageMaterializer(store, downloader);
+        var preprocessMaterializer = new ReconstructionPreprocessMaterializer(store, downloader);
+        var registry = new ReconstructionProviderRegistry(new[]
+        {
+            new ReconstructionProviderRegistration("fal", falProvider, publisher, _ => true, FalReconstructionProvider.SupportedExtensions),
+            new ReconstructionProviderRegistration("tripo", tripoProvider, publisher, _ => true, Rook.Services.Reconstruction.Tripo.TripoReconstructionProvider.SupportedExtensions, tripoProvider, tripoProvider),
+        });
+        var manager = new ReconstructionJobManager(store, catalog, ledger, registry, materializer, preprocessMaterializer);
+        _managers.Add(manager);
+        var importClient = new FakeImportClient();
+        return new ProductionFixture(
+            store, ledger, tripoProvider, downloader, materializer,
+            new ReconstructionOpHandler(catalog, manager, store, new ReconstructionViewSetAssembler(store), importClient));
+    }
+
+    private sealed record ProductionFixture(
+        ArtifactStore Store,
+        JsonlReconstructionJobLedger Ledger,
+        FakeTripoHandlerProvider TripoProvider,
+        FakeDownloader Downloader,
+        ReconstructionPackageMaterializer Materializer,
+        ReconstructionOpHandler Handler);
+
+    private static async Task<Artifact> BuildPackageAsync(
+        ProductionFixture fixture,
+        ProviderResultEnvelope envelope,
+        string provider,
+        string modelId,
+        string? providerJobId = null,
+        string? operation = null,
+        Guid? jobId = null)
+    {
+        var id = jobId ?? Guid.NewGuid();
+        var result = await fixture.Materializer.MaterializeAsync(
+            id,
+            Guid.NewGuid(),
+            Array.Empty<Guid>(),
+            provider,
+            modelId,
+            envelope,
+            CancellationToken.None,
+            providerJobId: providerJobId,
+            operation: operation);
+        Assert.True(result.Success, result.Error?.Message);
+        return result.Package!;
+    }
+
+    private static readonly byte[] MinimalValidGlbBytes = BuildGlbWithJson("{\"asset\":{\"version\":\"2.0\"}}");
+
+    private static byte[] BuildGlbWithJson(string jsonText)
+    {
+        var jsonBytes = System.Text.Encoding.UTF8.GetBytes(jsonText);
+        var pad = (4 - (jsonBytes.Length % 4)) % 4;
+        var padded = new byte[jsonBytes.Length + pad];
+        Buffer.BlockCopy(jsonBytes, 0, padded, 0, jsonBytes.Length);
+        for (var i = jsonBytes.Length; i < padded.Length; i++) padded[i] = 0x20;
+
+        using var ms = new MemoryStream();
+        using var bw = new BinaryWriter(ms);
+        bw.Write(0x46546C67u); // "glTF"
+        bw.Write(2u);
+        bw.Write((uint)(20 + padded.Length));
+        bw.Write((uint)padded.Length);
+        bw.Write(0x4E4F534Au); // "JSON"
+        bw.Write(padded);
+        return ms.ToArray();
+    }
+
+    private static byte[] BuildBinaryFbx(bool includeEmbeddedContent, string pathValue)
+    {
+        // Write cleanly top-down with known offsets
+        using var outMs = new MemoryStream();
+        using var outBw = new BinaryWriter(outMs);
+        outBw.Write(System.Text.Encoding.ASCII.GetBytes("Kaydara FBX Binary  \0"));
+        outBw.Write((byte)0x1A);
+        outBw.Write((byte)0x00);
+        outBw.Write(7400u);
+
+        void WriteNode(string nodeName, (char Type, byte[] Data)[]? props, Action<Action<string, (char, byte[])[]?, Action?>>? writeChildren)
+        {
+            var startPos = outMs.Position;
+            var nameBytes = System.Text.Encoding.ASCII.GetBytes(nodeName);
+            using var propMs = new MemoryStream();
+            using var propBw = new BinaryWriter(propMs);
+            if (props is not null)
+            {
+                foreach (var (t, d) in props)
+                {
+                    propBw.Write((byte)t);
+                    propBw.Write((uint)d.Length);
+                    propBw.Write(d);
+                }
+            }
+            var propArr = propMs.ToArray();
+
+            outBw.Write(0u); // endOffset placeholder
+            outBw.Write((uint)(props?.Length ?? 0));
+            outBw.Write((uint)propArr.Length);
+            outBw.Write((byte)nameBytes.Length);
+            outBw.Write(nameBytes);
+            outBw.Write(propArr);
+
+            if (writeChildren is not null)
+            {
+                writeChildren((childName, childProps, subAction) =>
+                    WriteNode(childName, childProps, subAction is null ? null : add => subAction()));
+                outBw.Write(new byte[13]);
+            }
+
+            var endPos = outMs.Position;
+            outMs.Position = startPos;
+            outBw.Write((uint)endPos);
+            outMs.Position = endPos;
+        }
+
+        var pathBytes = System.Text.Encoding.UTF8.GetBytes(pathValue);
+        WriteNode("Objects", null, addObj =>
+        {
+            if (includeEmbeddedContent)
+            {
+                addObj("Video", new[] { ('S', System.Text.Encoding.UTF8.GetBytes("vid0\0\x01Video")) }, () =>
+                {
+                    WriteNode("RelativeFilename", new[] { ('S', System.Text.Encoding.UTF8.GetBytes("a.fbm/tex.jpg")) }, null);
+                    WriteNode("Content", new[] { ('R', new byte[] { 1, 2, 3, 4 }) }, null);
+                });
+            }
+            addObj("Texture", null, () =>
+            {
+                if (includeEmbeddedContent)
+                    WriteNode("Media", new[] { ('S', System.Text.Encoding.UTF8.GetBytes("vid0\0\x01Video")) }, null);
+                WriteNode("FileName", new[] { ('S', pathBytes) }, null);
+            });
+        });
+        outBw.Write(new byte[13]); // root null sentinel
+        return outMs.ToArray();
+    }
+
+    private static byte[] BuildSyntheticPbrBinaryFbx()
+    {
+        using var outMs = new MemoryStream();
+        using var outBw = new BinaryWriter(outMs);
+        outBw.Write(System.Text.Encoding.ASCII.GetBytes("Kaydara FBX Binary  \0"));
+        outBw.Write(new byte[] { 0x1A, 0x00 });
+        outBw.Write((uint)7400);
+
+        void WriteNode(string name, (char Type, byte[] Data)[]? props, Action<Action<string, (char Type, byte[] Data)[]?, Action?>>? children)
+        {
+            var startPos = outMs.Position;
+            outBw.Write((uint)0);
+            outBw.Write((uint)(props?.Length ?? 0));
+            var propStart = outMs.Position;
+            outBw.Write((uint)0);
+            var nameBytes = System.Text.Encoding.ASCII.GetBytes(name);
+            outBw.Write((byte)nameBytes.Length);
+            outBw.Write(nameBytes);
+
+            var propsBegin = outMs.Position;
+            if (props != null)
+            {
+                foreach (var (type, data) in props)
+                {
+                    outBw.Write((byte)type);
+                    outBw.Write((uint)data.Length);
+                    outBw.Write(data);
+                }
+            }
+            var propLen = (uint)(outMs.Position - propsBegin);
+            var save = outMs.Position;
+            outMs.Position = propStart;
+            outBw.Write(propLen);
+            outMs.Position = save;
+
+            if (children != null)
+            {
+                void WriteChild(string cn, (char Type, byte[] Data)[]? cp, Action? grand)
+                    => WriteNode(cn, cp, grand == null ? null : _ => grand());
+                children(WriteChild);
+                outBw.Write(new byte[13]);
+            }
+
+            var endPos = outMs.Position;
+            outMs.Position = startPos;
+            outBw.Write((uint)endPos);
+            outMs.Position = endPos;
+        }
+
+        byte[] jpegHeader = { 0xFF, 0xD8, 0xFF, 0xE0, 0x01, 0x02 };
+        byte[] pngHeader = { 0x89, 0x50, 0x4E, 0x47, 0x03, 0x04 };
+        WriteNode("Objects", null, addObj =>
+        {
+            void AddClip(string videoName, string texName, string fileName, byte[] content)
+            {
+                addObj("Video", new[] { ('S', System.Text.Encoding.UTF8.GetBytes(videoName + "\0\x01Video")) }, () =>
+                {
+                    WriteNode("FileName", new[] { ('S', System.Text.Encoding.UTF8.GetBytes("/mnt/pfs/build/" + fileName)) }, null);
+                    WriteNode("RelativeFilename", new[] { ('S', System.Text.Encoding.UTF8.GetBytes("m.fbm/" + fileName)) }, null);
+                    WriteNode("Content", new[] { ('R', content) }, null);
+                });
+                addObj("Texture", new[] { ('S', System.Text.Encoding.UTF8.GetBytes(texName + "\0\x01Texture")) }, () =>
+                {
+                    WriteNode("Media", new[] { ('S', System.Text.Encoding.UTF8.GetBytes(videoName + "\0\x01Video")) }, null);
+                    WriteNode("FileName", new[] { ('S', System.Text.Encoding.UTF8.GetBytes("/mnt/pfs/build/" + fileName)) }, null);
+                    WriteNode("RelativeFilename", new[] { ('S', System.Text.Encoding.UTF8.GetBytes("m.fbm/" + fileName)) }, null);
+                });
+            }
+
+            AddClip("clip_0", "base_color_texture", "node_BaseColor.jpg", jpegHeader);
+            AddClip("clip_1", "normalmap_texture", "node_Normal_Bake.png", pngHeader);
+            AddClip("clip_2", "roughness_texture", "tripo_model_roughness.jpg", jpegHeader);
+            AddClip("clip_3", "metallic_texture", "tripo_model_metallic.jpg", jpegHeader);
+        });
+        outBw.Write(new byte[13]);
+        return outMs.ToArray();
+    }
+
+    [Fact]
+    public async Task DispatchOffUi_PrepareImport_AssignsUniqueTextureFilenamesAcrossPackages()
+    {
+        var fixture = CreateFixture();
+        fixture.Downloader.Files["https://example.test/m1.glb"] = MinimalValidGlbBytes;
+        fixture.Downloader.Files["https://example.test/t1.png"] = new byte[] { 4, 5, 6 };
+        var pkg1 = await BuildPackageAsync(fixture, JsonNode.Parse("""
+        {
+          "model_glb": {"url": "https://example.test/m1.glb"},
+          "texture_urls": [{"base_color": {"url": "https://example.test/t1.png", "file_name": "texture_base_color.png"}}]
+        }
+        """)!);
+        var pkg2 = await BuildPackageAsync(fixture, JsonNode.Parse("""
+        {
+          "model_glb": {"url": "https://example.test/m1.glb"},
+          "texture_urls": [{"base_color": {"url": "https://example.test/t1.png", "file_name": "texture_base_color.png"}}]
+        }
+        """)!);
+
+        var r1 = fixture.Handler.DispatchOffUi(
+            "{\"op\":\"prepare_import\",\"package_id\":\"" + pkg1.Id + "\",\"import_id\":\"11111111-1111-1111-1111-111111111111\"}");
+        var r2 = fixture.Handler.DispatchOffUi(
+            "{\"op\":\"prepare_import\",\"package_id\":\"" + pkg2.Id + "\",\"import_id\":\"22222222-2222-2222-2222-222222222222\"}");
+
+        Assert.True(r1.Success);
+        Assert.True(r2.Success);
+        var d1 = Assert.IsType<Dictionary<string, object?>>(r1.Data);
+        var d2 = Assert.IsType<Dictionary<string, object?>>(r2.Data);
+        var p1 = Assert.IsType<string>(Assert.IsType<Dictionary<string, object?>>(Assert.Single(
+            Assert.IsAssignableFrom<IReadOnlyList<object?>>(Assert.IsType<Dictionary<string, object?>>(d1["material_repair"])["maps"])))["path"]);
+        var p2 = Assert.IsType<string>(Assert.IsType<Dictionary<string, object?>>(Assert.Single(
+            Assert.IsAssignableFrom<IReadOnlyList<object?>>(Assert.IsType<Dictionary<string, object?>>(d2["material_repair"])["maps"])))["path"]);
+
+        Assert.True(File.Exists(p1));
+        Assert.True(File.Exists(p2));
+        Assert.NotEqual(Path.GetFileName(p1), Path.GetFileName(p2));
+        Assert.StartsWith("rook_", Path.GetFileName(p1));
+        Assert.True(d1.ContainsKey("bundle_path"));
+
+        var cleanup = fixture.Handler.DispatchOffUi(
+            "{\"op\":\"cleanup_prepared_import\",\"package_id\":\"" + pkg1.Id + "\",\"import_id\":\"11111111-1111-1111-1111-111111111111\",\"path\":" + JsonSerializer.Serialize(p1) + "}");
+        Assert.True(cleanup.Success);
+        Assert.False(File.Exists(p1));
+    }
+
+    [Fact]
+    public void DispatchOffUi_PrepareImport_ExtractsAllFourEmbeddedFbxPbrTextures()
+    {
+        var fixture = CreateFixture();
+        var fbxBytes = BuildSyntheticPbrBinaryFbx();
+        var package = fixture.Store.Create(
+            ReconstructionArtifactKinds.Package,
+            new[]
+            {
+                new BlobInput(ReconstructionFileRoles.ModelFbx, fbxBytes, "fbx"),
+                new BlobInput(ReconstructionFileRoles.ImportManifest, System.Text.Encoding.UTF8.GetBytes("{\"preferred_asset\":\"model_fbx\"}"), "json"),
+            });
+
+        var res = fixture.Handler.DispatchOffUi(
+            "{\"op\":\"prepare_import\",\"package_id\":\"" + package.Id + "\",\"import_id\":\"33333333-3333-3333-3333-333333333333\",\"up_axis_fix\":\"y_to_z\",\"import_mode\":\"subd\",\"grounding\":\"cplane\"}");
+        Assert.True(res.Success, JsonSerializer.Serialize(res.Data));
+        var data = Assert.IsType<Dictionary<string, object?>>(res.Data);
+        var repair = Assert.IsType<Dictionary<string, object?>>(data["material_repair"]);
+        var maps = Assert.IsAssignableFrom<IReadOnlyList<object?>>(repair["maps"]);
+        Assert.Equal(4, maps.Count);
+
+        var channels = maps.Select(m => Assert.IsType<Dictionary<string, object?>>(m)).ToArray();
+        Assert.Equal(new[] { "base_color", "normal", "roughness", "metallic" }, channels.Select(c => (string)c["channel"]!).ToArray());
+        Assert.All(channels, c =>
+        {
+            var texPath = Assert.IsType<string>(c["path"]);
+            Assert.True(File.Exists(texPath));
+            Assert.StartsWith("rook_", Path.GetFileName(texPath));
+        });
+        Assert.EndsWith(".png", Assert.IsType<string>(channels[1]["path"]));
+    }
+
+    [Theory]
+    [InlineData("\"import_mode\":\"nurbs\"", "import_mode")]
+    [InlineData("\"target_size\":-5", "target_size")]
+    [InlineData("\"size_axis\":\"width\"", "size_axis")]
+    [InlineData("\"up_axis_fix\":\"z_to_y\"", "up_axis_fix")]
+    [InlineData("\"grounding\":\"sky\"", "grounding")]
+    public void DispatchOffUi_PrepareImport_RejectsInvalidSmartImportOption(string fragment, string expectedField)
+    {
+        var fixture = CreateFixture();
+        var res = fixture.Handler.DispatchOffUi(
+            "{\"op\":\"prepare_import\",\"package_id\":\"" + Guid.NewGuid() + "\"," + fragment + "}");
+        Assert.False(res.Success);
+        Assert.Equal(400, res.HttpStatus);
+        var data = Assert.IsType<Dictionary<string, object?>>(res.Data);
+        Assert.Equal("invalid_request", data["code"]);
+        Assert.Equal(expectedField, data["field"]);
+    }
+
+    [Fact]
+    public async Task DispatchOffUi_PrepareImport_ReusingImportId_ReturnsConflictWithoutDeletingExistingBundle()
+    {
+        var fixture = CreateFixture();
+        fixture.Downloader.Files["https://example.test/m.glb"] = MinimalValidGlbBytes;
+        fixture.Downloader.Files["https://example.test/t.png"] = new byte[] { 0x89, 0x50, 0x4E, 0x47 };
+        var pkg = await BuildPackageAsync(fixture, JsonNode.Parse("""
+        {
+          "model_glb": {"url": "https://example.test/m.glb"},
+          "texture_urls": [{"base_color": {"url": "https://example.test/t.png", "file_name": "tex.png"}}]
+        }
+        """)!);
+
+        var importId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+        var first = fixture.Handler.DispatchOffUi(
+            "{\"op\":\"prepare_import\",\"package_id\":\"" + pkg.Id + "\",\"import_id\":\"" + importId + "\"}");
+        Assert.True(first.Success, JsonSerializer.Serialize(first.Data));
+        var stagedPath = (string)Assert.IsType<Dictionary<string, object?>>(first.Data)["path"]!;
+        Assert.True(File.Exists(stagedPath));
+
+        var reuse = fixture.Handler.DispatchOffUi(
+            "{\"op\":\"prepare_import\",\"package_id\":\"" + pkg.Id + "\",\"import_id\":\"" + importId + "\"}");
+        Assert.False(reuse.Success);
+        Assert.Equal(409, reuse.HttpStatus);
+        var err = Assert.IsType<Dictionary<string, object?>>(reuse.Data);
+        Assert.Equal("import_id_conflict", err["code"]);
+        Assert.Equal("import_id", err["field"]);
+        Assert.True(File.Exists(stagedPath));
+    }
+
+    [Fact]
+    public async Task DispatchAsync_ImportPackage_ForwardsRepairImportedIdsAndContextToNativeClient()
+    {
+        var fixture = CreateFixture();
+        fixture.Downloader.Files["https://example.test/m.glb"] = MinimalValidGlbBytes;
+        var pkg = await BuildPackageAsync(fixture, JsonNode.Parse("""{"model_glb": {"url": "https://example.test/m.glb"}}""")!);
+
+        var importId = Guid.NewGuid();
+        var repairId = Guid.NewGuid().ToString("D");
+        var resp = await fixture.Handler.DispatchAsync(
+            "{\"op\":\"import_package\",\"package_id\":\"" + pkg.Id + "\",\"import_id\":\"" + importId + "\"," +
+            "\"repair_imported_ids\":[\"" + repairId + "\"],\"import_mode_applied\":\"subd\",\"job_id\":\"job-1\"}",
+            CancellationToken.None);
+
+        Assert.True(resp.Success, JsonSerializer.Serialize(resp.Data));
+        Assert.NotNull(fixture.ImportClient.LastRequest);
+        Assert.Equal(importId, fixture.ImportClient.LastRequest!.ImportId);
+        Assert.Equal(new[] { repairId }, fixture.ImportClient.LastRequest.RepairImportedIds);
+        Assert.Equal("subd", fixture.ImportClient.LastRequest.ImportModeApplied);
+        Assert.Equal("job-1", fixture.ImportClient.LastRequest.JobId);
+    }
+
+    [Fact]
+    public async Task DispatchOffUi_PrepareImport_EmitsDefaultUpAxisFix_ByProviderAndRole()
+    {
+        var fixture = CreateProductionFixture();
+        var tripoFbx = BuildBinaryFbx(true, "/mnt/pfs/a.fbm/tex.jpg");
+
+        var falPkg = await BuildPackageAsync(
+            fixture,
+            new ProviderResultEnvelope(
+                new[] { new ResultArtifact(ReconstructionFileRoles.ModelGlb, new InlineArtifactBody(MinimalValidGlbBytes), "model/gltf-binary", new Dictionary<string, JsonNode> { ["file_extension"] = "glb", ["file_name"] = "fal.glb" }) },
+                new Dictionary<string, JsonNode> { ["provider_result_json"] = new JsonObject() }),
+            provider: "fal",
+            modelId: "fal-ai/hunyuan-3d/v3.1/pro/image-to-3d");
+
+        var tripoPkg = await BuildPackageAsync(
+            fixture,
+            new ProviderResultEnvelope(
+                new[] { new ResultArtifact(ReconstructionFileRoles.ModelFbx, new InlineArtifactBody(tripoFbx), "application/octet-stream", new Dictionary<string, JsonNode> { ["file_extension"] = "fbx", ["file_name"] = "tripo.fbx" }) },
+                new Dictionary<string, JsonNode> { ["provider_result_json"] = new JsonObject() }),
+            provider: "tripo",
+            modelId: "tripo/v3.1/image-to-model");
+
+        var tripoObjPkg = await BuildPackageAsync(
+            fixture,
+            new ProviderResultEnvelope(
+                new[] { new ResultArtifact(ReconstructionFileRoles.ModelObj, new InlineArtifactBody(System.Text.Encoding.ASCII.GetBytes("v 0 0 0\n")), "text/plain", new Dictionary<string, JsonNode> { ["file_extension"] = "obj", ["file_name"] = "tripo.obj" }) },
+                new Dictionary<string, JsonNode> { ["provider_result_json"] = new JsonObject() }),
+            provider: "tripo",
+            modelId: "tripo/convert");
+
+        var falObjPkg = await BuildPackageAsync(
+            fixture,
+            new ProviderResultEnvelope(
+                new[] { new ResultArtifact(ReconstructionFileRoles.ModelObj, new InlineArtifactBody(System.Text.Encoding.ASCII.GetBytes("v 0 0 0\n")), "text/plain", new Dictionary<string, JsonNode> { ["file_extension"] = "obj", ["file_name"] = "fal.obj" }) },
+                new Dictionary<string, JsonNode> { ["provider_result_json"] = new JsonObject() }),
+            provider: "fal",
+            modelId: "fal-ai/hunyuan-3d/v3.1/pro/image-to-3d");
+
+        var falPrep = fixture.Handler.DispatchOffUi("{\"op\":\"prepare_import\",\"package_id\":\"" + falPkg.Id + "\"}");
+        Assert.True(falPrep.Success, JsonSerializer.Serialize(falPrep.Data));
+        var falData = Assert.IsType<Dictionary<string, object?>>(falPrep.Data);
+        Assert.Equal("none", falData["default_up_axis_fix"]);
+
+        var tripoPrep = fixture.Handler.DispatchOffUi("{\"op\":\"prepare_import\",\"package_id\":\"" + tripoPkg.Id + "\"}");
+        Assert.True(tripoPrep.Success, JsonSerializer.Serialize(tripoPrep.Data));
+        var tripoData = Assert.IsType<Dictionary<string, object?>>(tripoPrep.Data);
+        Assert.Equal("y_to_z", tripoData["default_up_axis_fix"]);
+
+        var tripoObjPrep = fixture.Handler.DispatchOffUi("{\"op\":\"prepare_import\",\"package_id\":\"" + tripoObjPkg.Id + "\"}");
+        Assert.True(tripoObjPrep.Success, JsonSerializer.Serialize(tripoObjPrep.Data));
+        var tripoObjData = Assert.IsType<Dictionary<string, object?>>(tripoObjPrep.Data);
+        Assert.Equal("y_to_z", tripoObjData["default_up_axis_fix"]);
+
+        var falObjPrep = fixture.Handler.DispatchOffUi("{\"op\":\"prepare_import\",\"package_id\":\"" + falObjPkg.Id + "\"}");
+        Assert.True(falObjPrep.Success, JsonSerializer.Serialize(falObjPrep.Data));
+        var falObjData = Assert.IsType<Dictionary<string, object?>>(falObjPrep.Data);
+        Assert.Equal("none", falObjData["default_up_axis_fix"]);
+    }
+
+    [Fact]
+    public async Task DispatchOffUi_PrepareImport_Glb_StagesUniqueBundleFilenamePerImport()
+    {
+        var fixture = CreateProductionFixture();
+        var package = await BuildPackageAsync(
+            fixture,
+            new ProviderResultEnvelope(
+                new[] { new ResultArtifact(ReconstructionFileRoles.ModelGlb, new InlineArtifactBody(MinimalValidGlbBytes), "model/gltf-binary", new Dictionary<string, JsonNode> { ["file_extension"] = "glb", ["file_name"] = "tripo.glb" }) },
+                new Dictionary<string, JsonNode> { ["provider_result_json"] = new JsonObject() }),
+            provider: "tripo",
+            modelId: "tripo/v3.1/image-to-model");
+
+        var firstPrep = fixture.Handler.DispatchOffUi("{\"op\":\"prepare_import\",\"package_id\":\"" + package.Id + "\",\"import_id\":\"11111111-1111-1111-1111-111111111111\"}");
+        var secondPrep = fixture.Handler.DispatchOffUi("{\"op\":\"prepare_import\",\"package_id\":\"" + package.Id + "\",\"import_id\":\"22222222-2222-2222-2222-222222222222\"}");
+        Assert.True(firstPrep.Success, JsonSerializer.Serialize(firstPrep.Data));
+        Assert.True(secondPrep.Success, JsonSerializer.Serialize(secondPrep.Data));
+
+        var firstData = Assert.IsType<Dictionary<string, object?>>(firstPrep.Data);
+        var secondData = Assert.IsType<Dictionary<string, object?>>(secondPrep.Data);
+        var firstPath = Assert.IsType<string>(firstData["path"]);
+        var secondPath = Assert.IsType<string>(secondData["path"]);
+        var pkg8 = package.Id.ToString("N").Substring(0, 8);
+
+        Assert.NotEqual(firstPath, secondPath);
+        Assert.EndsWith($"import_bundle_11111111111111111111111111111111{Path.DirectorySeparatorChar}rook_{pkg8}_11111111_model_glb.glb", firstPath);
+        Assert.EndsWith($"import_bundle_22222222222222222222222222222222{Path.DirectorySeparatorChar}rook_{pkg8}_22222222_model_glb.glb", secondPath);
+        Assert.True(File.Exists(firstPath));
+        Assert.True(File.Exists(secondPath));
+        Assert.EndsWith("model_glb.glb", Assert.IsType<string>(firstData["source_path"]));
+        Assert.Equal(MinimalValidGlbBytes, File.ReadAllBytes(firstPath));
+    }
+
+    [Fact]
+    public async Task DispatchOffUi_PrepareImport_MultiMaterialBinaryFbx_SkipsMaterialRepair()
+    {
+        var fixture = CreateProductionFixture();
+        using var ms = new MemoryStream();
+        using var bw = new BinaryWriter(ms);
+        bw.Write(System.Text.Encoding.ASCII.GetBytes("Kaydara FBX Binary  \0"));
+        bw.Write(new byte[] { 0x1A, 0x00 });
+        bw.Write(7400u);
+
+        void WriteNode(string nodeName, (char Type, byte[] Data)[]? props, Action<Action<string, (char, byte[])[]?, Action?>>? children)
+        {
+            var startPos = ms.Position;
+            var nameBytes = System.Text.Encoding.ASCII.GetBytes(nodeName);
+            using var propMs = new MemoryStream();
+            using var propBw = new BinaryWriter(propMs);
+            if (props is not null)
+            {
+                foreach (var (t, d) in props)
+                {
+                    propBw.Write((byte)t);
+                    propBw.Write((uint)d.Length);
+                    propBw.Write(d);
+                }
+            }
+            bw.Write(0u);
+            bw.Write((uint)(props?.Length ?? 0));
+            bw.Write((uint)propMs.Length);
+            bw.Write((byte)nameBytes.Length);
+            bw.Write(nameBytes);
+            bw.Write(propMs.ToArray());
+            if (children is not null)
+            {
+                children((cName, cProps, cAction) => WriteNode(cName, cProps, cAction is null ? null : _ => cAction()));
+                bw.Write(new byte[13]);
+            }
+            var endPos = ms.Position;
+            ms.Position = startPos;
+            bw.Write((uint)endPos);
+            ms.Position = endPos;
+        }
+
+        WriteNode("Objects", null, addObj =>
+        {
+            addObj("Material", new[] { ('S', System.Text.Encoding.UTF8.GetBytes("mat_a\0\x01Material")) }, null);
+            addObj("Material", new[] { ('S', System.Text.Encoding.UTF8.GetBytes("mat_b\0\x01Material")) }, null);
+            addObj("Video", new[] { ('S', System.Text.Encoding.UTF8.GetBytes("clip0\0\x01Video")) }, () =>
+            {
+                WriteNode("RelativeFilename", new[] { ('S', System.Text.Encoding.UTF8.GetBytes("m.fbm/node_BaseColor.jpg")) }, null);
+                WriteNode("Content", new[] { ('R', new byte[] { 0xFF, 0xD8, 0xFF, 0xE0 }) }, null);
+            });
+            addObj("Texture", new[] { ('S', System.Text.Encoding.UTF8.GetBytes("base_color_texture\0\x01Texture")) }, () =>
+            {
+                WriteNode("Media", new[] { ('S', System.Text.Encoding.UTF8.GetBytes("clip0\0\x01Video")) }, null);
+                WriteNode("FileName", new[] { ('S', System.Text.Encoding.UTF8.GetBytes("m.fbm/node_BaseColor.jpg")) }, null);
+            });
+        });
+        bw.Write(new byte[13]);
+
+        var pkg = await BuildPackageAsync(
+            fixture,
+            new ProviderResultEnvelope(
+                new[] { new ResultArtifact(ReconstructionFileRoles.ModelFbx, new InlineArtifactBody(ms.ToArray()), "application/octet-stream", new Dictionary<string, JsonNode> { ["file_extension"] = "fbx", ["file_name"] = "multi.fbx" }) },
+                new Dictionary<string, JsonNode> { ["provider_result_json"] = new JsonObject() }),
+            provider: "tripo",
+            modelId: "tripo/v3.1/image-to-model");
+
+        var prep = fixture.Handler.DispatchOffUi("{\"op\":\"prepare_import\",\"package_id\":\"" + pkg.Id + "\"}");
+        Assert.True(prep.Success, JsonSerializer.Serialize(prep.Data));
+        var data = Assert.IsType<Dictionary<string, object?>>(prep.Data);
+        Assert.False(data.ContainsKey("material_repair") && data["material_repair"] is not null);
+    }
+
+    [Fact]
+    public async Task DispatchAsync_Cancel_TripoJob_ExposesLocalStopOnlyFlag()
+    {
+        var fixture = CreateProductionFixture();
+        var source = fixture.Store.Create(
+            "generated_image",
+            new[] { new BlobInput("image", new byte[] { 0x89, 0x50, 0x4E, 0x47 }, "png") });
+
+        var submit = await fixture.Handler.DispatchAsync(
+            "{\"op\":\"submit_job\",\"model_id\":\"tripo/v3.1/image-to-model\",\"source_artifact_id\":\"" + source.Id + "\"}",
+            CancellationToken.None);
+        Assert.True(submit.Success, JsonSerializer.Serialize(submit.Data));
+        var submitData = Assert.IsType<Dictionary<string, object?>>(submit.Data);
+        var jobId = (string)submitData["job_id"]!;
+
+        var cancel = await fixture.Handler.DispatchAsync(
+            "{\"op\":\"cancel_job\",\"job_id\":\"" + jobId + "\"}",
+            CancellationToken.None);
+        Assert.True(cancel.Success, JsonSerializer.Serialize(cancel.Data));
+        var cancelData = Assert.IsType<Dictionary<string, object?>>(cancel.Data);
+        Assert.Equal("cancelled", cancelData["state"]);
+        Assert.Equal(true, cancelData["local_stop_only"]);
+    }
+
+    [Fact]
+    public async Task DispatchOffUi_PrepareImport_FbxUnlinkedTextureSharingBasenameWithVideo_RejectedAsInvalidPackage()
+    {
+        var fixture = CreateProductionFixture();
+        using var ms = new MemoryStream();
+        using var bw = new BinaryWriter(ms);
+        bw.Write(System.Text.Encoding.ASCII.GetBytes("Kaydara FBX Binary  \0"));
+        bw.Write(new byte[] { 0x1A, 0x00 });
+        bw.Write(7400u);
+
+        void WriteNode(string nodeName, (char Type, byte[] Data)[]? props, Action<Action<string, (char, byte[])[]?, Action?>>? children)
+        {
+            var startPos = ms.Position;
+            var nameBytes = System.Text.Encoding.ASCII.GetBytes(nodeName);
+            using var propMs = new MemoryStream();
+            using var propBw = new BinaryWriter(propMs);
+            if (props is not null)
+            {
+                foreach (var (t, d) in props)
+                {
+                    propBw.Write((byte)t);
+                    propBw.Write((uint)d.Length);
+                    propBw.Write(d);
+                }
+            }
+            bw.Write(0u);
+            bw.Write((uint)(props?.Length ?? 0));
+            bw.Write((uint)propMs.Length);
+            bw.Write((byte)nameBytes.Length);
+            bw.Write(nameBytes);
+            bw.Write(propMs.ToArray());
+            if (children is not null)
+            {
+                children((cName, cProps, cAction) => WriteNode(cName, cProps, cAction is null ? null : _ => cAction()));
+                bw.Write(new byte[13]);
+            }
+            var endPos = ms.Position;
+            ms.Position = startPos;
+            bw.Write((uint)endPos);
+            ms.Position = endPos;
+        }
+
+        WriteNode("Objects", null, addObj =>
+        {
+            addObj("Video", new[] { ('S', System.Text.Encoding.UTF8.GetBytes("clip0\0\x01Video")) }, () =>
+            {
+                WriteNode("RelativeFilename", new[] { ('S', System.Text.Encoding.UTF8.GetBytes("m.fbm/tex.jpg")) }, null);
+                WriteNode("Content", new[] { ('R', new byte[] { 0xFF, 0xD8 }) }, null);
+            });
+            addObj("Texture", new[] { ('S', System.Text.Encoding.UTF8.GetBytes("ext_tex\0\x01Texture")) }, () =>
+            {
+                WriteNode("FileName", new[] { ('S', System.Text.Encoding.UTF8.GetBytes("/etc/passwd/tex.jpg")) }, null);
+            });
+        });
+        bw.Write(new byte[13]);
+
+        var pkg = await BuildPackageAsync(
+            fixture,
+            new ProviderResultEnvelope(
+                new[] { new ResultArtifact(ReconstructionFileRoles.ModelFbx, new InlineArtifactBody(ms.ToArray()), "application/octet-stream", new Dictionary<string, JsonNode> { ["file_extension"] = "fbx", ["file_name"] = "unlinked.fbx" }) },
+                new Dictionary<string, JsonNode> { ["provider_result_json"] = new JsonObject() }),
+            provider: "tripo",
+            modelId: "tripo/v3.1/image-to-model");
+
+        var prep = fixture.Handler.DispatchOffUi("{\"op\":\"prepare_import\",\"package_id\":\"" + pkg.Id + "\"}");
+        Assert.False(prep.Success);
+        Assert.Equal(400, prep.HttpStatus);
+    }
+
+    [Fact]
+    public async Task DispatchOffUi_PrepareImport_MalformedFbxLengthOverflow_RejectedWithoutLeavingTempStagingDir()
+    {
+        var fixture = CreateProductionFixture();
+        using var ms = new MemoryStream();
+        using var bw = new BinaryWriter(ms);
+        bw.Write(System.Text.Encoding.ASCII.GetBytes("Kaydara FBX Binary  \0"));
+        bw.Write(new byte[] { 0x1A, 0x00 });
+        bw.Write(7500u); // FBX 7500 uses 64-bit offsets
+        bw.Write(ulong.MaxValue); // EndOffset overflow
+        bw.Write(0UL);
+        bw.Write(0UL);
+        bw.Write((byte)1);
+        bw.Write((byte)'X');
+
+        var pkg = await BuildPackageAsync(
+            fixture,
+            new ProviderResultEnvelope(
+                new[] { new ResultArtifact(ReconstructionFileRoles.ModelFbx, new InlineArtifactBody(ms.ToArray()), "application/octet-stream", new Dictionary<string, JsonNode> { ["file_extension"] = "fbx", ["file_name"] = "overflow.fbx" }) },
+                new Dictionary<string, JsonNode> { ["provider_result_json"] = new JsonObject() }),
+            provider: "tripo",
+            modelId: "tripo/v3.1/image-to-model");
+
+        var prep = fixture.Handler.DispatchOffUi("{\"op\":\"prepare_import\",\"package_id\":\"" + pkg.Id + "\"}");
+        Assert.False(prep.Success);
+        Assert.Equal(400, prep.HttpStatus);
+        Assert.Empty(Directory.GetDirectories(_roots[_roots.Count - 1], ".tmp-*", SearchOption.AllDirectories));
+    }
+
+    [Fact]
+    public async Task DispatchOffUi_PrepareImport_ObjMtllibPointingToTextureOrMtlUnknownFlag_RejectedAsInvalidPackage()
+    {
+        var fixture = CreateFixture();
+        fixture.Downloader.Files["https://example.test/badmtllib.obj"] =
+            System.Text.Encoding.UTF8.GetBytes("mtllib tex.png\nv 0 0 0\n");
+        fixture.Downloader.Files["https://example.test/tex.png"] = new byte[] { 0x89, 0x50, 0x4E, 0x47 };
+        var badMtllibPkg = await BuildPackageAsync(fixture, JsonNode.Parse("""
+        {
+          "model_obj": {"url": "https://example.test/badmtllib.obj"},
+          "texture_urls": [{"base_color": {"url": "https://example.test/tex.png", "file_name": "tex.png"}}]
+        }
+        """)!);
+
+        var r1 = fixture.Handler.DispatchOffUi("{\"op\":\"prepare_import\",\"package_id\":\"" + badMtllibPkg.Id + "\"}");
+        Assert.False(r1.Success);
+        Assert.Equal(400, r1.HttpStatus);
+
+        fixture.Downloader.Files["https://example.test/ok.obj"] =
+            System.Text.Encoding.UTF8.GetBytes("mtllib material.mtl\nv 0 0 0\n");
+        fixture.Downloader.Files["https://example.test/badflag.mtl"] =
+            System.Text.Encoding.UTF8.GetBytes("newmtl m0\nmap_Kd -evil tex.png\n");
+        var badFlagPkg = await BuildPackageAsync(fixture, JsonNode.Parse("""
+        {
+          "model_obj": {"url": "https://example.test/ok.obj"},
+          "material_mtl": {"url": "https://example.test/badflag.mtl"},
+          "texture_urls": [{"base_color": {"url": "https://example.test/tex.png", "file_name": "tex.png"}}]
+        }
+        """)!);
+
+        var r2 = fixture.Handler.DispatchOffUi("{\"op\":\"prepare_import\",\"package_id\":\"" + badFlagPkg.Id + "\"}");
+        Assert.False(r2.Success);
+        Assert.Equal(400, r2.HttpStatus);
+    }
+
+    [Fact]
+    public async Task DispatchOffUi_PrepareImport_SelfContainedGlbReusedImportId_ReturnsConflict()
+    {
+        var fixture = CreateFixture();
+        fixture.Downloader.Files["https://example.test/m.glb"] = MinimalValidGlbBytes;
+        var pkg = await BuildPackageAsync(fixture, JsonNode.Parse("""{"model_glb": {"url": "https://example.test/m.glb"}}""")!);
+
+        var importId = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+        var first = fixture.Handler.DispatchOffUi(
+            "{\"op\":\"prepare_import\",\"package_id\":\"" + pkg.Id + "\",\"import_id\":\"" + importId + "\"}");
+        Assert.True(first.Success, JsonSerializer.Serialize(first.Data));
+        var firstData = Assert.IsType<Dictionary<string, object?>>(first.Data);
+        Assert.True(firstData.ContainsKey("bundle_path"));
+
+        var reuse = fixture.Handler.DispatchOffUi(
+            "{\"op\":\"prepare_import\",\"package_id\":\"" + pkg.Id + "\",\"import_id\":\"" + importId + "\"}");
+        Assert.False(reuse.Success);
+        Assert.Equal(409, reuse.HttpStatus);
+        var err = Assert.IsType<Dictionary<string, object?>>(reuse.Data);
+        Assert.Equal("import_id_conflict", err["code"]);
+    }
+
+    [Fact]
+    public async Task DispatchOffUi_PrepareImport_MultiMaterialPackageWithSidecarTexture_SkipsSingleMaterialRepair()
+    {
+        var fixture = CreateFixture();
+        fixture.Downloader.Files["https://example.test/multi.obj"] =
+            System.Text.Encoding.UTF8.GetBytes("mtllib material.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
+        fixture.Downloader.Files["https://example.test/material.mtl"] =
+            System.Text.Encoding.UTF8.GetBytes("newmtl matA\nmap_Kd tex.png\nnewmtl matB\nmap_Kd tex.png\n");
+        fixture.Downloader.Files["https://example.test/tex.png"] = new byte[] { 0x89, 0x50, 0x4E, 0x47 };
+        var pkg = await BuildPackageAsync(fixture, JsonNode.Parse("""
+        {
+          "model_obj": {"url": "https://example.test/multi.obj"},
+          "material_mtl": {"url": "https://example.test/material.mtl"},
+          "texture_urls": [{"base_color": {"url": "https://example.test/tex.png", "file_name": "tex.png"}}]
+        }
+        """)!);
+
+        var prep = fixture.Handler.DispatchOffUi("{\"op\":\"prepare_import\",\"package_id\":\"" + pkg.Id + "\"}");
+        Assert.True(prep.Success, JsonSerializer.Serialize(prep.Data));
+        var data = Assert.IsType<Dictionary<string, object?>>(prep.Data);
+        Assert.False(data.ContainsKey("material_repair") && data["material_repair"] is not null);
+        Assert.True(data.ContainsKey("warnings"));
+    }
+
+    [Fact]
+    public async Task DispatchOffUi_PrepareImport_FbxNumericConnectionToUnembeddedVideoAndAmbiguousMedia_RejectsExternalPath()
+    {
+        var fixture = CreateProductionFixture();
+        static byte[] BuildCustomFbx(bool includeNumericLink, bool duplicateVideoName)
+        {
+            using var ms = new MemoryStream();
+            using var bw = new BinaryWriter(ms);
+            bw.Write(System.Text.Encoding.ASCII.GetBytes("Kaydara FBX Binary  \0"));
+            bw.Write(new byte[] { 0x1A, 0x00 });
+            bw.Write(7400u);
+            void WriteNode(string nodeName, (char Type, byte[] Data)[]? props, Action<Action<string, (char, byte[])[]?, Action?>>? children)
+            {
+                var start = ms.Position;
+                var nb = System.Text.Encoding.ASCII.GetBytes(nodeName);
+                using var pm = new MemoryStream();
+                using var pb = new BinaryWriter(pm);
+                if (props is not null)
+                {
+                    foreach (var (t, d) in props)
+                    {
+                        pb.Write((byte)t);
+                        if (t is 'S' or 'R') pb.Write((uint)d.Length);
+                        pb.Write(d);
+                    }
+                }
+                bw.Write(0u);
+                bw.Write((uint)(props?.Length ?? 0));
+                bw.Write((uint)pm.Length);
+                bw.Write((byte)nb.Length);
+                bw.Write(nb);
+                bw.Write(pm.ToArray());
+                if (children is not null) { children((c, p, a) => WriteNode(c, p, a is null ? null : _ => a())); bw.Write(new byte[13]); }
+                var end = ms.Position;
+                ms.Position = start;
+                bw.Write((uint)end);
+                ms.Position = end;
+            }
+
+            WriteNode("Objects", null, addObj =>
+            {
+                addObj("Video", new[] { ('L', BitConverter.GetBytes(100L)), ('S', System.Text.Encoding.UTF8.GetBytes("clip\0\x01Video")) }, () =>
+                {
+                    WriteNode("Content", new[] { ('R', new byte[] { 0xFF, 0xD8 }) }, null);
+                });
+                addObj("Video", new[] { ('L', BitConverter.GetBytes(200L)), ('S', System.Text.Encoding.UTF8.GetBytes((duplicateVideoName ? "clip" : "other") + "\0\x01Video")) }, null);
+                addObj("Texture", new[] { ('L', BitConverter.GetBytes(300L)), ('S', System.Text.Encoding.UTF8.GetBytes("tex0\0\x01Texture")) }, () =>
+                {
+                    WriteNode("Media", new[] { ('S', System.Text.Encoding.UTF8.GetBytes("clip\0\x01Video")) }, null);
+                    WriteNode("FileName", new[] { ('S', System.Text.Encoding.UTF8.GetBytes("/mnt/pfs/secret/tex.jpg")) }, null);
+                });
+            });
+            if (includeNumericLink)
+            {
+                WriteNode("Connections", null, addConn =>
+                {
+                    addConn("C", new[] { ('S', System.Text.Encoding.UTF8.GetBytes("OO")), ('L', BitConverter.GetBytes(200L)), ('L', BitConverter.GetBytes(300L)) }, null);
+                });
+            }
+            bw.Write(new byte[13]);
+            return ms.ToArray();
+        }
+
+        var pkg1 = await BuildPackageAsync(
+            fixture,
+            new ProviderResultEnvelope(
+                new[] { new ResultArtifact(ReconstructionFileRoles.ModelFbx, new InlineArtifactBody(BuildCustomFbx(includeNumericLink: true, duplicateVideoName: false)), "application/octet-stream", new Dictionary<string, JsonNode> { ["file_extension"] = "fbx", ["file_name"] = "numlink.fbx" }) },
+                new Dictionary<string, JsonNode> { ["provider_result_json"] = new JsonObject() }),
+            provider: "tripo",
+            modelId: "tripo/v3.1/image-to-model");
+        var r1 = fixture.Handler.DispatchOffUi("{\"op\":\"prepare_import\",\"package_id\":\"" + pkg1.Id + "\"}");
+        Assert.False(r1.Success);
+        Assert.Equal(400, r1.HttpStatus);
+
+        var pkg2 = await BuildPackageAsync(
+            fixture,
+            new ProviderResultEnvelope(
+                new[] { new ResultArtifact(ReconstructionFileRoles.ModelFbx, new InlineArtifactBody(BuildCustomFbx(includeNumericLink: false, duplicateVideoName: true)), "application/octet-stream", new Dictionary<string, JsonNode> { ["file_extension"] = "fbx", ["file_name"] = "ambig.fbx" }) },
+                new Dictionary<string, JsonNode> { ["provider_result_json"] = new JsonObject() }),
+            provider: "tripo",
+            modelId: "tripo/v3.1/image-to-model");
+        var r2 = fixture.Handler.DispatchOffUi("{\"op\":\"prepare_import\",\"package_id\":\"" + pkg2.Id + "\"}");
+        Assert.False(r2.Success);
+        Assert.Equal(400, r2.HttpStatus);
+    }
+
+    [Fact]
+    public async Task DispatchOffUi_RecordImport_MinimalRepair_PreservesOriginalProvenanceFields()
+    {
+        var fixture = CreateFixture();
+        fixture.Downloader.Files["https://example.test/m.glb"] = MinimalValidGlbBytes;
+        var pkg = await BuildPackageAsync(fixture, JsonNode.Parse("""{"model_glb": {"url": "https://example.test/m.glb"}}""")!);
+
+        var importId = "cccccccc-cccc-cccc-cccc-cccccccccccc";
+        var initial = fixture.Handler.DispatchOffUi(
+            "{\"op\":\"record_import\",\"package_id\":\"" + pkg.Id + "\",\"import_id\":\"" + importId + "\"," +
+            "\"job_id\":\"job-orig\",\"asset_role\":\"model_fbx\",\"path\":\"C:\\\\staged\\\\model.fbx\",\"source_path\":\"C:\\\\staged\\\\orig.fbx\"," +
+            "\"import_mode_applied\":\"subd\",\"applied_transform\":{\"scale_factor\":2.0},\"warnings\":[\"orig_warn\"]," +
+            "\"imported_ids\":[\"id-1\"],\"associated\":false}");
+        Assert.True(initial.Success, JsonSerializer.Serialize(initial.Data));
+
+        var repair = fixture.Handler.DispatchOffUi(
+            "{\"op\":\"record_import\",\"package_id\":\"" + pkg.Id + "\",\"import_id\":\"" + importId + "\"," +
+            "\"asset_role\":\"model\",\"imported_ids\":[\"id-1\"],\"associated\":true}");
+        Assert.True(repair.Success, JsonSerializer.Serialize(repair.Data));
+
+        var manifest = JsonNode.Parse(File.ReadAllText(fixture.Store.GetBlobAbsolutePath(pkg.Id, ReconstructionFileRoles.ImportManifest)))!.AsObject();
+        var entry = Assert.Single(manifest["imports"]!.AsArray())!.AsObject();
+        Assert.Equal("job-orig", entry["job_id"]!.GetValue<string>());
+        Assert.Equal("model_fbx", entry["asset_role"]!.GetValue<string>());
+        Assert.Equal("C:\\staged\\model.fbx", entry["path"]!.GetValue<string>());
+        Assert.Equal("C:\\staged\\orig.fbx", entry["source_path"]!.GetValue<string>());
+        Assert.Equal("subd", entry["import_mode_applied"]!.GetValue<string>());
+        Assert.Equal(2.0, entry["applied_transform"]!.AsObject()["scale_factor"]!.GetValue<double>());
+        Assert.Equal("orig_warn", entry["warnings"]!.AsArray()[0]!.GetValue<string>());
+        Assert.True(entry["associated"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public async Task DispatchAsync_PostprocessJob_NonObjectOptions_Returns400WithoutBilling()
+    {
+        var fixture = CreateProductionFixture();
+        var parentPkg = await BuildPackageAsync(
+            fixture,
+            new ProviderResultEnvelope(
+                new[] { new ResultArtifact(ReconstructionFileRoles.ModelGlb, new InlineArtifactBody(MinimalValidGlbBytes), "model/gltf-binary", new Dictionary<string, JsonNode> { ["file_extension"] = "glb" }) },
+                new Dictionary<string, JsonNode> { ["provider_result_json"] = new JsonObject() }),
+            provider: "tripo",
+            modelId: "tripo/v3.1/image-to-model",
+            providerJobId: "tripo-parent-2",
+            operation: ReconstructionOperationKind.ImageToModel);
+
+        var resp = await fixture.Handler.DispatchAsync(
+            $"{{\"op\":\"postprocess_job\",\"source_package_id\":\"{parentPkg.Id:D}\",\"operation\":\"convert\",\"options\":[\"bad\"]}}");
+        Assert.False(resp.Success);
+        Assert.Equal(400, resp.HttpStatus);
+        var data = Assert.IsType<Dictionary<string, object?>>(resp.Data);
+        Assert.Equal("options", data["field"]);
+        Assert.Null(fixture.TripoProvider.LastSubmitRequest);
+    }
+
+    [Fact]
+    public void DispatchAsync_ListJobs_IncludesParentRootAndOperationLineage()
+    {
+        var fixture = CreateProductionFixture();
+        var rootPkg = fixture.Store.Create(
+            ReconstructionArtifactKinds.Package,
+            new[] { new BlobInput(ReconstructionFileRoles.ModelGlb, MinimalValidGlbBytes, "glb") },
+            metadata: new Dictionary<string, JsonNode?>
+            {
+                ["operation"] = JsonValue.Create("image_to_model"),
+            });
+        var childPkg = fixture.Store.Create(
+            ReconstructionArtifactKinds.Package,
+            new[] { new BlobInput(ReconstructionFileRoles.ModelGlb, MinimalValidGlbBytes, "glb") },
+            metadata: new Dictionary<string, JsonNode?>
+            {
+                ["root_package_id"] = JsonValue.Create(rootPkg.Id.ToString("D")),
+                ["parent_package_id"] = JsonValue.Create(rootPkg.Id.ToString("D")),
+                ["operation"] = JsonValue.Create("retopology"),
+            });
+
+        var rootJobId = Guid.NewGuid();
+        var childJobId = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+        fixture.Ledger.Append(new ReconstructionJobLedgerRecord(
+            ReconstructionJobLedgerRecord.CurrentSchemaVersion,
+            rootJobId,
+            ReconstructionJobState.Complete,
+            ReconstructionJobStage.Complete,
+            "tripo",
+            "tripo/v3.1/image-to-model",
+            "single_image_to_3d",
+            "tripo-root",
+            null, null, null, null,
+            Guid.NewGuid(),
+            "image",
+            Array.Empty<ReconstructionPreprocessingStageRecord>(),
+            now, now,
+            rootPkg.Id,
+            true,
+            null,
+            false,
+            Operation: "image_to_model"));
+        fixture.Ledger.Append(new ReconstructionJobLedgerRecord(
+            ReconstructionJobLedgerRecord.CurrentSchemaVersion,
+            childJobId,
+            ReconstructionJobState.Complete,
+            ReconstructionJobStage.Complete,
+            "tripo",
+            "tripo/v3.0/retopology",
+            "retopology",
+            "tripo-child",
+            null, null, null, null,
+            Guid.Empty,
+            "model_glb",
+            Array.Empty<ReconstructionPreprocessingStageRecord>(),
+            now.AddSeconds(1), now.AddSeconds(1),
+            childPkg.Id,
+            true,
+            null,
+            false,
+            ParentPackageId: rootPkg.Id,
+            Operation: "retopology"));
+
+        var resp = fixture.Handler.DispatchOffUi("""{"op":"list_jobs"}""");
+        Assert.True(resp.Success);
+        var data = Assert.IsType<Dictionary<string, object?>>(resp.Data);
+        var jobs = Assert.IsType<Dictionary<string, object?>[]>(data["jobs"]);
+        var rootRow = jobs.Single(j => (string?)j["job_id"] == rootJobId.ToString("D"));
+        var childRow = jobs.Single(j => (string?)j["job_id"] == childJobId.ToString("D"));
+        Assert.Equal(rootPkg.Id.ToString("D"), rootRow["root_package_id"]);
+        Assert.Equal("image_to_model", rootRow["operation"]);
+        Assert.Null(rootRow["parent_package_id"]);
+        Assert.Equal(rootPkg.Id.ToString("D"), childRow["root_package_id"]);
+        Assert.Equal(rootPkg.Id.ToString("D"), childRow["parent_package_id"]);
+        Assert.Equal("retopology", childRow["operation"]);
+    }
+
+    [Fact]
+    public void DispatchAsync_ListJobs_ToleratesCorruptManifestPerRow()
+    {
+        var fixture = CreateProductionFixture();
+        var badPkg = fixture.Store.Create(
+            ReconstructionArtifactKinds.Package,
+            new[] { new BlobInput(ReconstructionFileRoles.ModelGlb, MinimalValidGlbBytes, "glb") });
+        var goodPkg = fixture.Store.Create(
+            ReconstructionArtifactKinds.Package,
+            new[] { new BlobInput(ReconstructionFileRoles.ModelGlb, MinimalValidGlbBytes, "glb") },
+            metadata: new Dictionary<string, JsonNode?> { ["operation"] = JsonValue.Create("image_to_model") });
+
+        // Corrupt badPkg's manifest.json on disk (and add a duplicate-key corrupt manifest case)
+        var badBlobPath = fixture.Store.GetBlobAbsolutePath(badPkg.Id, ReconstructionFileRoles.ModelGlb)!;
+        var badManifestPath = Path.Combine(Path.GetDirectoryName(badBlobPath)!, "manifest.json");
+        File.WriteAllText(badManifestPath, "{corrupt json!!!");
+
+        var dupKeyPkg = fixture.Store.Create(
+            ReconstructionArtifactKinds.Package,
+            new[] { new BlobInput(ReconstructionFileRoles.ModelGlb, MinimalValidGlbBytes, "glb") });
+        var dupBlobPath = fixture.Store.GetBlobAbsolutePath(dupKeyPkg.Id, ReconstructionFileRoles.ModelGlb)!;
+        var dupManifestPath = Path.Combine(Path.GetDirectoryName(dupBlobPath)!, "manifest.json");
+        File.WriteAllText(dupManifestPath, "{\"schema_version\":1,\"schema_version\":2}");
+
+        var badJobId = Guid.NewGuid();
+        var dupJobId = Guid.NewGuid();
+        var goodJobId = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+        fixture.Ledger.Append(new ReconstructionJobLedgerRecord(
+            ReconstructionJobLedgerRecord.CurrentSchemaVersion,
+            badJobId,
+            ReconstructionJobState.Complete,
+            ReconstructionJobStage.Complete,
+            "tripo", "tripo/v3.1/image-to-model", "single_image_to_3d", "p1",
+            null, null, null, null, Guid.NewGuid(), "image",
+            Array.Empty<ReconstructionPreprocessingStageRecord>(), now, now,
+            badPkg.Id, true, null, false));
+        fixture.Ledger.Append(new ReconstructionJobLedgerRecord(
+            ReconstructionJobLedgerRecord.CurrentSchemaVersion,
+            dupJobId,
+            ReconstructionJobState.Complete,
+            ReconstructionJobStage.Complete,
+            "tripo", "tripo/v3.1/image-to-model", "single_image_to_3d", "p2",
+            null, null, null, null, Guid.NewGuid(), "image",
+            Array.Empty<ReconstructionPreprocessingStageRecord>(), now.AddSeconds(1), now.AddSeconds(1),
+            dupKeyPkg.Id, true, null, false));
+        fixture.Ledger.Append(new ReconstructionJobLedgerRecord(
+            ReconstructionJobLedgerRecord.CurrentSchemaVersion,
+            goodJobId,
+            ReconstructionJobState.Complete,
+            ReconstructionJobStage.Complete,
+            "tripo", "tripo/v3.1/image-to-model", "single_image_to_3d", "p3",
+            null, null, null, null, Guid.NewGuid(), "image",
+            Array.Empty<ReconstructionPreprocessingStageRecord>(), now.AddSeconds(2), now.AddSeconds(2),
+            goodPkg.Id, true, null, false, Operation: "image_to_model"));
+
+        var resp = fixture.Handler.DispatchOffUi("""{"op":"list_jobs"}""");
+        Assert.True(resp.Success);
+        var data = Assert.IsType<Dictionary<string, object?>>(resp.Data);
+        var jobs = Assert.IsType<Dictionary<string, object?>[]>(data["jobs"]);
+        Assert.Equal(3, jobs.Length);
+        var badRow = jobs.Single(j => (string?)j["job_id"] == badJobId.ToString("D"));
+        Assert.Equal(badPkg.Id.ToString("D"), badRow["root_package_id"]);
+        var dupRow = jobs.Single(j => (string?)j["job_id"] == dupJobId.ToString("D"));
+        Assert.Equal(dupKeyPkg.Id.ToString("D"), dupRow["root_package_id"]);
+        var goodRow = jobs.Single(j => (string?)j["job_id"] == goodJobId.ToString("D"));
+        Assert.Equal(goodPkg.Id.ToString("D"), goodRow["root_package_id"]);
+    }
+
+    [Fact]
+    public void DispatchOffUi_ListJobs_PopulatesFormatTopologySizeAndInheritedThumbnail()
+    {
+        var fixture = CreateProductionFixture();
+        var now = DateTimeOffset.UtcNow;
+
+        var rootPkg = fixture.Store.Create(
+            ReconstructionArtifactKinds.Package,
+            new[]
+            {
+                new BlobInput(ReconstructionFileRoles.ModelGlb, MinimalValidGlbBytes, "glb"),
+                new BlobInput(ReconstructionFileRoles.Thumbnail, new byte[] { 1, 2, 3, 4 }, "webp"),
+            },
+            metadata: new Dictionary<string, JsonNode?>
+            {
+                ["topology"] = "triangle",
+            });
+
+        var childConvertObjBytes = new byte[] { 11, 12, 13, 14, 15 };
+        var convertPkg = fixture.Store.Create(
+            ReconstructionArtifactKinds.Package,
+            new[]
+            {
+                new BlobInput(ReconstructionFileRoles.ModelObj, childConvertObjBytes, "obj"),
+            },
+            metadata: new Dictionary<string, JsonNode?>
+            {
+                ["parent_package_id"] = rootPkg.Id.ToString("D"),
+                ["root_package_id"] = rootPkg.Id.ToString("D"),
+                ["operation"] = "convert",
+                ["topology"] = "quad",
+                ["asset_sizes"] = new JsonObject
+                {
+                    [ReconstructionFileRoles.ModelObj] = childConvertObjBytes.Length,
+                },
+            });
+
+        var rootJobId = Guid.NewGuid();
+        var convertJobId = Guid.NewGuid();
+        fixture.Ledger.Append(new ReconstructionJobLedgerRecord(
+            ReconstructionJobLedgerRecord.CurrentSchemaVersion,
+            rootJobId,
+            ReconstructionJobState.Complete,
+            ReconstructionJobStage.Complete,
+            "tripo", "tripo/v3.1/text-to-model", "text_to_model", "p-root",
+            null, null, null, null, Guid.Empty, "image",
+            Array.Empty<ReconstructionPreprocessingStageRecord>(), now, now,
+            rootPkg.Id, true, null, false,
+            Operation: "text_to_model"));
+
+        fixture.Ledger.Append(new ReconstructionJobLedgerRecord(
+            ReconstructionJobLedgerRecord.CurrentSchemaVersion,
+            convertJobId,
+            ReconstructionJobState.Complete,
+            ReconstructionJobStage.Complete,
+            "tripo", "tripo/convert", "postprocess_3d", "p-conv",
+            null, null, null, null, rootPkg.Id, "model_glb",
+            Array.Empty<ReconstructionPreprocessingStageRecord>(), now.AddSeconds(1), now.AddSeconds(1),
+            convertPkg.Id, true, null, false,
+            ParentPackageId: rootPkg.Id, Operation: "convert"));
+
+        var resp = fixture.Handler.DispatchOffUi("""{"op":"list_jobs"}""");
+        Assert.True(resp.Success);
+        var data = Assert.IsType<Dictionary<string, object?>>(resp.Data);
+        var jobs = Assert.IsType<Dictionary<string, object?>[]>(data["jobs"]);
+        var rootRow = jobs.Single(j => (string?)j["job_id"] == rootJobId.ToString("D"));
+        Assert.Equal("GLB", rootRow["primary_format"]);
+        Assert.Equal("triangle", rootRow["topology"]);
+        Assert.Equal((long)MinimalValidGlbBytes.Length, rootRow["primary_asset_bytes"]);
+        Assert.Equal(rootPkg.Id.ToString("D"), rootRow["thumbnail_artifact_id"]);
+
+        var convRow = jobs.Single(j => (string?)j["job_id"] == convertJobId.ToString("D"));
+        Assert.Equal("OBJ", convRow["primary_format"]);
+        Assert.Equal("quad", convRow["topology"]);
+        Assert.Equal((long)childConvertObjBytes.Length, convRow["primary_asset_bytes"]);
+        Assert.Equal(rootPkg.Id.ToString("D"), convRow["thumbnail_artifact_id"]);
+    }
+
+    private sealed class FakeTripoHandlerProvider : IReconstructionProvider, IReconstructionModelAssetPublisher, IReconstructionBalanceProvider
+    {
+        public ReconstructionProviderSubmitRequest? LastSubmitRequest { get; private set; }
+
+        public Task<ProviderSubmitOutcome> SubmitAsync(ReconstructionProviderSubmitRequest request, CancellationToken cancellationToken)
+        {
+            LastSubmitRequest = request;
+            return Task.FromResult<ProviderSubmitOutcome>(new QueuedSubmitOutcome(new ProviderJobHandle("tripo-job-1")));
+        }
+
+        public Task<ProviderStatusOutcome> GetStatusAsync(ProviderJobHandle handle, CancellationToken cancellationToken)
+            => Task.FromResult<ProviderStatusOutcome>(new InFlightStatusOutcome(GenerationLifecycleState.Running, null));
+
+        public Task<ProviderResultOutcome> FetchResultAsync(ProviderJobHandle handle, CancellationToken cancellationToken)
+            => Task.FromResult<ProviderResultOutcome>(new SuccessResultOutcome(new ProviderResultEnvelope(
+                Array.Empty<ResultArtifact>(),
+                new Dictionary<string, JsonNode> { ["provider_result_json"] = new JsonObject() })));
+
+        public Task<ProviderCancelOutcome> CancelAsync(ProviderJobHandle handle, CancellationToken cancellationToken)
+            => Task.FromResult<ProviderCancelOutcome>(new LocalStopOnlyOutcome());
+
+        public Task<PublishedSourceAsset> PublishModelAsync(string localPath, string mimeType, string fileName, CancellationToken ct)
+            => Task.FromResult(new PublishedSourceAsset("tripo_file_token", null, "file_mdl_tok", "glb"));
+
+        public Task<ReconstructionProviderBalanceResult> GetBalanceAsync(CancellationToken ct)
+            => Task.FromResult(new ReconstructionProviderBalanceResult(
+                "tripo", true, true, 1234.5, 0.0, "credits", DateTimeOffset.UtcNow));
     }
 
     private Fixture CreateFixture()
@@ -1241,14 +2592,22 @@ public sealed class ReconstructionOpHandlerTests : IDisposable
         var publisher = new FakeSourceImagePublisher();
         var materializer = new ReconstructionPackageMaterializer(store, downloader);
         var preprocessMaterializer = new ReconstructionPreprocessMaterializer(store, downloader);
+        var registry = new ReconstructionProviderRegistry(new[]
+        {
+            new ReconstructionProviderRegistration(
+                "fal",
+                provider,
+                publisher,
+                _ => true,
+                FalReconstructionProvider.SupportedExtensions),
+        });
         var manager = new ReconstructionJobManager(
             store,
             catalog,
             ledger,
-            provider,
+            registry,
             materializer,
-            preprocessMaterializer,
-            publisher);
+            preprocessMaterializer);
         _managers.Add(manager);
         var importClient = new FakeImportClient();
         return new Fixture(
@@ -1280,6 +2639,7 @@ public sealed class ReconstructionOpHandlerTests : IDisposable
     private sealed class FakeImportClient : IReconstructionImportClient
     {
         public Guid? LastPackageId;
+        public ReconstructionImportRequest? LastRequest;
         public NativeImportOutcome Outcome = NativeImportOutcome.Ok(new JsonObject
         {
             ["asset_role"] = "model_obj",
@@ -1287,8 +2647,12 @@ public sealed class ReconstructionOpHandlerTests : IDisposable
         });
 
         public Task<NativeImportOutcome> ImportAsync(Guid packageId, CancellationToken ct)
+            => ImportAsync(new ReconstructionImportRequest(packageId), ct);
+
+        public Task<NativeImportOutcome> ImportAsync(ReconstructionImportRequest request, CancellationToken ct)
         {
-            LastPackageId = packageId;
+            LastPackageId = request.PackageId;
+            LastRequest = request;
             return Task.FromResult(Outcome);
         }
     }
@@ -1339,7 +2703,29 @@ public sealed class ReconstructionOpHandlerTests : IDisposable
     {
         public Dictionary<string, byte[]> Files { get; } = new();
 
-        public Task<ReconstructionDownloadResult> DownloadAsync(Uri url, string role, CancellationToken ct)
+        public Task<ReconstructionFileDownloadResult> DownloadToFileAsync(
+            Uri url,
+            string providerId,
+            string role,
+            string destinationPath,
+            long remainingPackageBudgetBytes,
+            CancellationToken ct)
+        {
+            if (Files.TryGetValue(url.ToString(), out var bytes))
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(destinationPath)!);
+                File.WriteAllBytes(destinationPath, bytes);
+                return Task.FromResult(new ReconstructionFileDownloadResult(true, destinationPath, bytes.Length, "application/octet-stream", null));
+            }
+            return Task.FromResult(new ReconstructionFileDownloadResult(
+                false,
+                null,
+                0,
+                null,
+                new GenerationError(GenerationErrorCode.DependencyUnavailable, $"missing {url}", Retryable: true)));
+        }
+
+        public Task<ReconstructionDownloadResult> DownloadBytesAsync(Uri url, string providerId, string role, CancellationToken ct)
         {
             if (Files.TryGetValue(url.ToString(), out var bytes))
                 return Task.FromResult(new ReconstructionDownloadResult(true, bytes, "application/octet-stream", null));
@@ -1353,12 +2739,12 @@ public sealed class ReconstructionOpHandlerTests : IDisposable
 
     private sealed class FakeSourceImagePublisher : IReconstructionSourceImagePublisher
     {
-        public Task<Uri> PublishAsync(
+        public Task<PublishedSourceAsset> PublishAsync(
             byte[] bytes,
             string mimeType,
             string fileName,
             CancellationToken ct)
-            => Task.FromResult(new Uri("https://rook.local/source.png"));
+            => Task.FromResult(new PublishedSourceAsset("url", new Uri("https://rook.local/source.png"), null, "png"));
     }
 
     internal sealed class RecordingViewSetAssembler : IReconstructionViewSetAssembler

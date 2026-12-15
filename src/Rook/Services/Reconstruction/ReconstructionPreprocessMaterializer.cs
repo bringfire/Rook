@@ -1,32 +1,25 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Rook.Artifacts;
-using Rook.Services.Reconstruction.Fal;
 using Rook.Services.Vision.Generation;
 
 namespace Rook.Services.Reconstruction;
 
 /// <summary>
 /// Materializes a background-removal (preprocess) job's result into a derived
-/// <c>preprocessed_image</c> artifact linked to its source (<c>parent_ids = [source]</c>) — never
-/// modifying the source. The shared <see cref="FalReconstructionResultMapper"/> now recognizes the
-/// BiRefNet body (<c>image</c> / <c>mask_image</c>), so the provider boundary already produced the
-/// <c>image</c> (required) and <c>mask</c> (optional) role'd artifacts in the envelope. This
-/// materializer consumes <c>envelope.Artifacts</c> directly (like
-/// <see cref="ReconstructionPackageMaterializer"/>), downloads each remote asset through the
-/// disciplined <see cref="IReconstructionRemoteAssetDownloader"/>, and writes a single
-/// <c>preprocessed_image</c> artifact carrying the <c>image</c> (and <c>mask</c>) role blobs.
-///
-/// <para>Mirrors <see cref="ReconstructionMaterializeResult"/> (the artifact lands in the same
-/// <c>Package</c> field the manager reads <c>ResultArtifactId</c> from). A missing <c>image</c>
-/// artifact is a typed <see cref="GenerationError"/> failure, not a hollow artifact.</para>
+/// <c>preprocessed_image</c> artifact linked to its source (<c>parent_ids = [source]</c>) via
+/// streaming downloads, staged under <c>staging/rook-recon-stage-{jobId}</c>, and committed with
+/// an explicit <paramref name="intendedResultArtifactId"/> and <c>.recon-job-</c> temp marker.
 /// </summary>
 public sealed class ReconstructionPreprocessMaterializer
 {
+    public const long AggregatePreprocessBudgetBytes = 60_000_000L;
+
     private readonly ArtifactStore _store;
     private readonly IReconstructionRemoteAssetDownloader _downloader;
 
@@ -40,6 +33,7 @@ public sealed class ReconstructionPreprocessMaterializer
 
     public async Task<ReconstructionMaterializeResult> MaterializeAsync(
         Guid jobId,
+        Guid intendedResultArtifactId,
         IReadOnlyList<Guid> sourceArtifactIds,
         string provider,
         string modelId,
@@ -48,8 +42,6 @@ public sealed class ReconstructionPreprocessMaterializer
     {
         if (envelope is null) throw new ArgumentNullException(nameof(envelope));
 
-        // The shared mapper recognizes the BiRefNet body, so the provider boundary already produced the
-        // image (required) + mask (optional) role'd artifacts. Consume them from the envelope directly.
         var hasImage = envelope.Artifacts.Any(a => a.Role == ReconstructionFileRoles.Image);
         if (!hasImage)
             return new ReconstructionMaterializeResult(false, null, new GenerationError(
@@ -57,47 +49,81 @@ public sealed class ReconstructionPreprocessMaterializer
                 "Background-removal result contained no image asset.",
                 Retryable: false));
 
-        var blobs = new List<BlobInput>();
-        foreach (var artifact in envelope.Artifacts)
+        var stageDir = Path.Combine(_store.StagingRoot, $"{ArtifactStore.ReconStagePrefix}{jobId:D}");
+        Directory.CreateDirectory(stageDir);
+
+        try
         {
-            if (artifact.Role != ReconstructionFileRoles.Image
-                && artifact.Role != ReconstructionFileRoles.Mask)
-                continue;
-            if (blobs.Any(b => string.Equals(b.Role, artifact.Role, StringComparison.Ordinal)))
-                continue;
-            if (artifact.Body is not RemoteArtifactBody remote)
-                continue;
+            var blobFiles = new List<BlobFileInput>();
+            var remainingBudget = AggregatePreprocessBudgetBytes;
 
-            var download = await _downloader
-                .DownloadAsync(remote.Url, artifact.Role, ct)
-                .ConfigureAwait(false);
-            if (!download.Success)
-                return new ReconstructionMaterializeResult(false, null, download.Error);
+            foreach (var artifact in envelope.Artifacts)
+            {
+                if (artifact.Role != ReconstructionFileRoles.Image
+                    && artifact.Role != ReconstructionFileRoles.Mask)
+                    continue;
+                if (blobFiles.Any(b => string.Equals(b.Role, artifact.Role, StringComparison.Ordinal)))
+                    continue;
+                if (artifact.Body is not RemoteArtifactBody remote)
+                    continue;
 
-            blobs.Add(new BlobInput(
-                artifact.Role,
-                download.Bytes!,
-                ExtensionFor(download.MimeType)));
+                var partPath = Path.Combine(stageDir, $"{artifact.Role}.part");
+                var download = await _downloader
+                    .DownloadToFileAsync(remote.Url, provider, artifact.Role, partPath, remainingBudget, ct)
+                    .ConfigureAwait(false);
+                if (!download.Success)
+                    return new ReconstructionMaterializeResult(false, null, download.Error);
+
+                remainingBudget -= download.BytesWritten;
+                var ext = ExtensionFor(download.MimeType);
+                var finalPath = Path.Combine(stageDir, $"{artifact.Role}.{ext}");
+                if (File.Exists(finalPath)) File.Delete(finalPath);
+                File.Move(partPath, finalPath);
+
+                blobFiles.Add(new BlobFileInput(
+                    artifact.Role,
+                    finalPath,
+                    ext,
+                    ExpectedBytes: download.BytesWritten));
+            }
+
+            var metadata = new Dictionary<string, JsonNode?>
+            {
+                ["provider"] = JsonValue.Create(provider),
+                ["model_id"] = JsonValue.Create(modelId),
+                ["job_id"] = JsonValue.Create(jobId.ToString("D")),
+                ["asset_roles"] = ToJsonArray(blobFiles.Select(b => b.Role)),
+            };
+
+            var artifactRecord = _store.CreateFromFiles(
+                ReconstructionArtifactKinds.PreprocessedImage,
+                blobFiles,
+                parentIds: sourceArtifactIds,
+                metadata: metadata,
+                ownerJobId: jobId,
+                artifactId: intendedResultArtifactId,
+                tempDomainPrefix: ArtifactStore.ReconJobTempMarker);
+            return new ReconstructionMaterializeResult(true, artifactRecord, null);
         }
-
-        var metadata = new Dictionary<string, JsonNode?>
+        finally
         {
-            ["provider"] = JsonValue.Create(provider),
-            ["model_id"] = JsonValue.Create(modelId),
-            ["job_id"] = JsonValue.Create(jobId.ToString("D")),
-            ["asset_roles"] = ToJsonArray(blobs.Select(b => b.Role)),
-        };
-
-        var artifactRecord = _store.Create(
-            ReconstructionArtifactKinds.PreprocessedImage,
-            blobs,
-            parentIds: sourceArtifactIds,
-            metadata: metadata);
-        return new ReconstructionMaterializeResult(true, artifactRecord, null);
+            TryDeleteDirectory(stageDir);
+        }
     }
 
-    // Background-removal assets are always images (png/jpg/webp). Default to png when the download did
-    // not declare an image MIME — BiRefNet emits PNG with alpha.
+    private static void TryDeleteDirectory(string dir)
+    {
+        try
+        {
+            if (Directory.Exists(dir))
+                Directory.Delete(dir, recursive: true);
+        }
+        catch
+        {
+            // best-effort cleanup
+        }
+    }
+
     private static string ExtensionFor(string? mimeType) => mimeType?.ToLowerInvariant() switch
     {
         "image/jpeg" => "jpg",

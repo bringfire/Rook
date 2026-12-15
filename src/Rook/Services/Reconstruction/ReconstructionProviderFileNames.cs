@@ -17,6 +17,50 @@ namespace Rook.Services.Reconstruction;
 /// </summary>
 public static class ReconstructionProviderFileNames
 {
+    public static Dictionary<string, string> ResolveForPackage(
+        ArtifactStore store,
+        Artifact package)
+    {
+        if (store is null) throw new ArgumentNullException(nameof(store));
+        if (package is null) throw new ArgumentNullException(nameof(package));
+
+        var resolved = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (package.Metadata.TryGetValue("provider_file_names", out var metaNode)
+            && metaNode is JsonObject metaObj)
+        {
+            foreach (var kvp in metaObj)
+            {
+                if (!HasRole(package, kvp.Key)) continue;
+                var rawName = kvp.Value is JsonValue jv && jv.TryGetValue<string>(out var s) ? s : null;
+                var safeName = SafeProviderFileName(rawName);
+                if (!string.IsNullOrWhiteSpace(safeName))
+                    resolved[kvp.Key] = safeName!;
+            }
+        }
+
+        if (HasRole(package, ReconstructionFileRoles.ProviderResultJson))
+        {
+            try
+            {
+                var json = JsonNode.Parse(File.ReadAllText(
+                    store.GetBlobAbsolutePath(package.Id, ReconstructionFileRoles.ProviderResultJson))) as JsonObject;
+                if (json is not null)
+                {
+                    foreach (var kvp in ProviderFileNamesByRole(json, package))
+                    {
+                        if (!resolved.ContainsKey(kvp.Key))
+                            resolved[kvp.Key] = kvp.Value;
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is IOException or System.Text.Json.JsonException or InvalidOperationException)
+            {
+            }
+        }
+
+        return resolved;
+    }
+
     /// <summary>
     /// Build a role → provider-filename map from a parsed <c>provider_result_json</c>
     /// object and the artifact whose blobs are the reference set.
