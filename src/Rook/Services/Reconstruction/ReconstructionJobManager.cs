@@ -350,23 +350,12 @@ public sealed class ReconstructionJobManager : IDisposable
         string? uploadPath = null;
         if (!canUseDirectTaskId)
         {
-            uploadRole = FirstUploadableMeshRole(sourcePackage);
-            if (uploadRole is null || registration.ModelAssetPublisher is null)
+            if (registration.ModelAssetPublisher is null
+                || !TryResolveUploadableMesh(sourcePackage, out uploadRole, out uploadPath))
             {
                 return SubmitFail(
                     "postprocess_source_ineligible",
-                    "Source package cannot be post-processed (expired or external task with no uploadable mesh).",
-                    "source_package_id");
-            }
-            var packageDir = _store.TryFindFinalizedDir(sourcePackage.Id);
-            uploadPath = _store.GetBlobAbsolutePath(sourcePackage.Id, uploadRole);
-            if (!File.Exists(uploadPath)
-                || string.IsNullOrEmpty(packageDir)
-                || !IsContainedRegularPath(packageDir!, uploadPath))
-            {
-                return SubmitFail(
-                    "postprocess_source_ineligible",
-                    "Source package primary mesh file was missing or failed confinement checks.",
+                    "Source package cannot be post-processed (expired or external task with no valid uploadable mesh).",
                     "source_package_id");
             }
         }
@@ -2129,16 +2118,19 @@ public sealed class ReconstructionJobManager : IDisposable
         return parentPackageId.Value;
     }
 
-    private static string? FirstUploadableMeshRole(Artifact package)
+    private bool TryResolveUploadableMesh(Artifact package, out string? role, out string? path)
     {
-        foreach (var candidate in new[]
+        role = null;
+        path = null;
+        var packageDir = _store.TryFindFinalizedDir(package.Id);
+        if (string.IsNullOrEmpty(packageDir))
+            return false;
+
+        var candidates = new List<string>();
+        foreach (var meshRole in new[] { ReconstructionFileRoles.ModelGlb, ReconstructionFileRoles.ModelFbx })
         {
-            ReconstructionFileRoles.ModelGlb,
-            ReconstructionFileRoles.ModelFbx,
-        })
-        {
-            if (package.Files.Any(f => string.Equals(f.Role, candidate, StringComparison.Ordinal)))
-                return candidate;
+            if (package.Files.Any(f => string.Equals(f.Role, meshRole, StringComparison.Ordinal)))
+                candidates.Add(meshRole);
         }
 
         if (package.Files.Any(f => string.Equals(f.Role, ReconstructionFileRoles.ModelObj, StringComparison.Ordinal)))
@@ -2147,9 +2139,27 @@ public sealed class ReconstructionJobManager : IDisposable
                 string.Equals(f.Role, ReconstructionFileRoles.MaterialMtl, StringComparison.Ordinal)
                 || f.Role.StartsWith("texture", StringComparison.Ordinal));
             if (!hasCompanions)
-                return ReconstructionFileRoles.ModelObj;
+                candidates.Add(ReconstructionFileRoles.ModelObj);
         }
-        return null;
+
+        foreach (var candidateRole in candidates)
+        {
+            try
+            {
+                var candidatePath = _store.GetBlobAbsolutePath(package.Id, candidateRole);
+                if (File.Exists(candidatePath) && IsContainedRegularPath(packageDir!, candidatePath))
+                {
+                    role = candidateRole;
+                    path = candidatePath;
+                    return true;
+                }
+            }
+            catch (Exception ex) when (ex is IOException or KeyNotFoundException or UnauthorizedAccessException or InvalidDataException)
+            {
+            }
+        }
+
+        return false;
     }
 
     private static ReconstructionFailure LocalStopOnlyFailure()

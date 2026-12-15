@@ -468,11 +468,16 @@ public sealed class NativeReconstructionDispatchSourceTests
         var mcpRoutes = File.ReadAllText(mcpRoutesPath);
         Assert.Contains("'rhino_2d_to_3d_submit': McpBridgeRoute('/reconstruction/2d-to-3d/jobs', forward_port=True, timeout=310.0)", mcpRoutes);
 
-        // Preserve prepare warnings and preserve bundle if future.get() throws
+        // Preserve prepare warnings; only clean up prepared bundle on future.get() throw if RunScript never started
         Assert.Contains("plan.contains(\"warnings\")", handler);
+        var storeIdx = handler.IndexOf("importScriptStarted->store(true);", System.StringComparison.Ordinal);
+        var runScriptIdx = handler.IndexOf("RhinoApp().RunScript(", System.StringComparison.Ordinal);
+        Assert.True(storeIdx >= 0 && runScriptIdx > storeIdx, "importScriptStarted must be set immediately before RunScript");
         var catchBlock = handler.Substring(handler.IndexOf("importResult = future.get();", System.StringComparison.Ordinal));
         var throwEnd = catchBlock.IndexOf("if (!importResult.data.is_object())", System.StringComparison.Ordinal);
-        Assert.DoesNotContain("CleanupPreparedReconstructionImport", catchBlock.Substring(0, throwEnd));
+        var throwSection = catchBlock.Substring(0, throwEnd);
+        Assert.Contains("if (!importScriptStarted->load())", throwSection);
+        Assert.Contains("CleanupPreparedReconstructionImport(plan);", throwSection);
 
         // Non-retryable post-import association/history failures
         var historySection = handler.Substring(handler.IndexOf("\"import_history_failed\"", System.StringComparison.Ordinal));

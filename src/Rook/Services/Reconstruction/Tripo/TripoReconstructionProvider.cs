@@ -242,8 +242,7 @@ public sealed class TripoReconstructionProvider : IReconstructionProvider, IReco
                 Retryable: false));
         }
 
-        var envelope = TripoResultMapper.ToEnvelope(root!);
-        if (envelope.Artifacts.Count == 0)
+        if (TripoResultMapper.MapArtifacts(root!).Count == 0)
         {
             return new FailedResultOutcome(new GenerationError(
                 GenerationErrorCode.ExecutionFailed,
@@ -251,6 +250,7 @@ public sealed class TripoReconstructionProvider : IReconstructionProvider, IReco
                 Retryable: false));
         }
 
+        var envelope = TripoResultMapper.ToEnvelope(root!);
         return new SuccessResultOutcome(envelope);
     }
 

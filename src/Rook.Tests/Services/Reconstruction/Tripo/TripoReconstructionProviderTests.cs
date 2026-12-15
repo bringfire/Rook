@@ -304,6 +304,19 @@ public sealed class TripoReconstructionProviderTests : IDisposable
     }
 
     [Fact]
+    public async Task FetchResultAsync_SuccessWithEmptyOutput_ReturnsNonRetryableFailedResultOutcome()
+    {
+        var transport = new FakeTripoTransport();
+        transport.Gets.Enqueue(Resp(200, """{"code":0,"status":"success","data":{"task_id":"task-empty","status":"success","output":{}}}"""));
+
+        var outcome = await new TripoReconstructionProvider(transport)
+            .FetchResultAsync(new ProviderJobHandle("task-empty"), CancellationToken.None);
+
+        var failed = Assert.IsType<FailedResultOutcome>(outcome);
+        Assert.False(failed.Error.Retryable);
+    }
+
+    [Fact]
     public async Task GetBalanceAsync_MapsConfiguredAvailableRejectedAndUnconfigured()
     {
         var transport = new FakeTripoTransport();

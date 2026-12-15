@@ -19,6 +19,8 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <memory>
 #include <cctype>
 #include <cmath>
 #include <cstddef>
@@ -459,6 +461,55 @@ static bool RollbackImportedObjects(
         }
     }
 
+    // Delete newly created layers child-first BEFORE deleting materials so layer-held material references drop to zero.
+    if (!newLayerIds.empty())
+    {
+        std::set<ON_UUID, Rook::UuidLess> layerTargets(newLayerIds.begin(), newLayerIds.end());
+        const int curLayerIdx = pDoc->m_layer_table.CurrentLayerIndex();
+        if (curLayerIdx >= 0 && curLayerIdx < pDoc->m_layer_table.LayerCount())
+        {
+            const CRhinoLayer& curLayer = pDoc->m_layer_table[curLayerIdx];
+            if (!curLayer.IsDeleted() && layerTargets.find(curLayer.Id()) != layerTargets.end())
+            {
+                for (int i = 0; i < pDoc->m_layer_table.LayerCount(); ++i)
+                {
+                    const CRhinoLayer& candidate = pDoc->m_layer_table[i];
+                    if (!candidate.IsDeleted() && layerTargets.find(candidate.Id()) == layerTargets.end())
+                    {
+                        pDoc->m_layer_table.SetCurrentLayerIndex(i, true);
+                        break;
+                    }
+                }
+            }
+        }
+
+        for (size_t pass = 0; pass < newLayerIds.size(); ++pass)
+        {
+            bool deletedAny = false;
+            for (int i = pDoc->m_layer_table.LayerCount() - 1; i >= 0; --i)
+            {
+                const CRhinoLayer& layer = pDoc->m_layer_table[i];
+                if (layer.IsDeleted() || layerTargets.find(layer.Id()) == layerTargets.end())
+                    continue;
+                if (pDoc->m_layer_table.DeleteLayer(i, true))
+                    deletedAny = true;
+            }
+            if (!deletedAny) break;
+        }
+
+        for (int i = 0; i < pDoc->m_layer_table.LayerCount(); ++i)
+        {
+            const CRhinoLayer& layer = pDoc->m_layer_table[i];
+            if (!layer.IsDeleted() && layerTargets.find(layer.Id()) != layerTargets.end())
+            {
+                ok = false;
+                if (rollbackError.empty())
+                    rollbackError = "Imported layer survived rollback verification.";
+                break;
+            }
+        }
+    }
+
     std::string matDeleteErr;
     if (!DeleteOrphanedImportMaterials(pDoc, newMatIds, &matDeleteErr))
     {
@@ -504,55 +555,6 @@ static bool RollbackImportedObjects(
                 ok = false;
                 if (rollbackError.empty())
                     rollbackError = "Imported material survived rollback verification.";
-                break;
-            }
-        }
-    }
-
-    if (!newLayerIds.empty())
-    {
-        std::set<ON_UUID, Rook::UuidLess> layerTargets(newLayerIds.begin(), newLayerIds.end());
-        const int curLayerIdx = pDoc->m_layer_table.CurrentLayerIndex();
-        if (curLayerIdx >= 0 && curLayerIdx < pDoc->m_layer_table.LayerCount())
-        {
-            const CRhinoLayer& curLayer = pDoc->m_layer_table[curLayerIdx];
-            if (!curLayer.IsDeleted() && layerTargets.find(curLayer.Id()) != layerTargets.end())
-            {
-                for (int i = 0; i < pDoc->m_layer_table.LayerCount(); ++i)
-                {
-                    const CRhinoLayer& candidate = pDoc->m_layer_table[i];
-                    if (!candidate.IsDeleted() && layerTargets.find(candidate.Id()) == layerTargets.end())
-                    {
-                        pDoc->m_layer_table.SetCurrentLayerIndex(i, true);
-                        break;
-                    }
-                }
-            }
-        }
-
-        // Delete child layers before parents across bounded passes.
-        for (size_t pass = 0; pass < newLayerIds.size(); ++pass)
-        {
-            bool deletedAny = false;
-            for (int i = pDoc->m_layer_table.LayerCount() - 1; i >= 0; --i)
-            {
-                const CRhinoLayer& layer = pDoc->m_layer_table[i];
-                if (layer.IsDeleted() || layerTargets.find(layer.Id()) == layerTargets.end())
-                    continue;
-                if (pDoc->m_layer_table.DeleteLayer(i, true))
-                    deletedAny = true;
-            }
-            if (!deletedAny) break;
-        }
-
-        for (int i = 0; i < pDoc->m_layer_table.LayerCount(); ++i)
-        {
-            const CRhinoLayer& layer = pDoc->m_layer_table[i];
-            if (!layer.IsDeleted() && layerTargets.find(layer.Id()) != layerTargets.end())
-            {
-                ok = false;
-                if (rollbackError.empty())
-                    rollbackError = "Imported layer survived rollback verification.";
                 break;
             }
         }
@@ -1141,7 +1143,36 @@ void HandleReconstructionImport(const httplib::Request& req, httplib::Response& 
             repairIds.push_back(u);
         }
 
-        const std::string packageId = body["package_id"].get<std::string>();
+        const std::string rawPackageId = body["package_id"].get<std::string>();
+        const ON_UUID packageUuid = ON_UuidFromString(rawPackageId.c_str());
+        if (ON_UuidIsNil(packageUuid))
+        {
+            SendReconstructionImportFailure(
+                res, 400, "invalid_request", "package_id must be a non-empty valid UUID.", false, "package_id");
+            return;
+        }
+        const std::string packageId = UuidToString(packageUuid);
+        std::string validateResponse;
+        int validateStatus = 0;
+        std::string validateError;
+        if (!RecordReconstructionImportHistory(
+                nlohmann::json({{"package_id", packageId}, {"validate_only", true}}),
+                validateResponse,
+                validateStatus,
+                validateError))
+        {
+            const int status = validateStatus >= 400 ? validateStatus : 400;
+            const std::string code = status == 404 ? "not_found" : "invalid_request";
+            SendReconstructionImportFailure(
+                res,
+                status,
+                code,
+                validateError.empty() ? "Reconstruction package validation failed." : validateError,
+                false,
+                "package_id");
+            return;
+        }
+
         const bool hasExplicitJobId = body.contains("job_id") && body["job_id"].is_string() && !body["job_id"].get<std::string>().empty();
         const std::string explicitJobId = hasExplicitJobId ? body["job_id"].get<std::string>() : "";
         const bool hasExplicitAssetRole = (body.contains("asset_role") && body["asset_role"].is_string() && !body["asset_role"].get<std::string>().empty())
@@ -1157,7 +1188,7 @@ void HandleReconstructionImport(const httplib::Request& req, httplib::Response& 
         const nlohmann::json explicitWarnings = (body.contains("warnings") && body["warnings"].is_array()) ? body["warnings"] : nlohmann::json(nullptr);
 
         auto repairFuture = CMainThreadDispatcher::Instance().Dispatch(
-            [docSn, repairIds, packageId, importId, hasExplicitJobId, explicitJobId, hasExplicitAssetRole, explicitAssetRole, hasExplicitMode, explicitMode, explicitPath, explicitSourcePath, explicitTransform, explicitWarnings]() -> WriteResult
+            [docSn, repairIds, packageId, packageUuid, importId, importUuid, hasExplicitJobId, explicitJobId, hasExplicitAssetRole, explicitAssetRole, hasExplicitMode, explicitMode, explicitPath, explicitSourcePath, explicitTransform, explicitWarnings]() -> WriteResult
         {
             CRhinoDoc* pDoc = ResolveDoc(docSn);
             UndoScope undo(pDoc, L"Repair Reconstruction Provenance");
@@ -1210,21 +1241,29 @@ void HandleReconstructionImport(const httplib::Request& req, httplib::Response& 
                 const ON_3dmObjectAttributes& existingAttrs = obj->Attributes();
                 ON_wString existingPkg;
                 if (existingAttrs.GetUserString(L"rook.reconstruction.package_id", existingPkg)
-                    && !existingPkg.IsEmpty()
-                    && WideToUtf8(static_cast<const wchar_t*>(existingPkg)) != packageId)
+                    && !existingPkg.IsEmpty())
                 {
-                    associated = false;
-                    associationError = "Object provenance belongs to a different reconstruction package.";
-                    break;
+                    const ON_UUID existingPkgUuid = ON_UuidFromString(
+                        WideToUtf8(static_cast<const wchar_t*>(existingPkg)).c_str());
+                    if (ON_UuidIsNil(existingPkgUuid) || existingPkgUuid != packageUuid)
+                    {
+                        associated = false;
+                        associationError = "Object provenance belongs to a different reconstruction package.";
+                        break;
+                    }
                 }
                 ON_wString existingImp;
                 if (existingAttrs.GetUserString(L"rook.reconstruction.import_id", existingImp)
-                    && !existingImp.IsEmpty()
-                    && WideToUtf8(static_cast<const wchar_t*>(existingImp)) != importId)
+                    && !existingImp.IsEmpty())
                 {
-                    associated = false;
-                    associationError = "Object provenance belongs to a different reconstruction import.";
-                    break;
+                    const ON_UUID existingImpUuid = ON_UuidFromString(
+                        WideToUtf8(static_cast<const wchar_t*>(existingImp)).c_str());
+                    if (ON_UuidIsNil(existingImpUuid) || existingImpUuid != importUuid)
+                    {
+                        associated = false;
+                        associationError = "Object provenance belongs to a different reconstruction import.";
+                        break;
+                    }
                 }
                 repairTargets.emplace_back(uuid, existingAttrs);
             }
@@ -1413,9 +1452,10 @@ void HandleReconstructionImport(const httplib::Request& req, httplib::Response& 
         ? plan["warnings"]
         : nlohmann::json::array();
 
+    auto importScriptStarted = std::make_shared<std::atomic<bool>>(false);
     auto future = CMainThreadDispatcher::Instance().Dispatch(
         [docSn, path, sourcePath, targetLayer, packageId, jobId, importId, assetRole, format, materialRepair,
-         prepareWarnings, importMode, hasTargetSize, targetSize, sizeAxis, upAxisFix = effectiveUpAxisFix, grounding]() -> WriteResult
+         prepareWarnings, importMode, hasTargetSize, targetSize, sizeAxis, upAxisFix = effectiveUpAxisFix, grounding, importScriptStarted]() -> WriteResult
     {
         CRhinoDoc* pDoc = ResolveDoc(docSn);
         UndoScope undo(pDoc, L"Reconstruction Import");
@@ -1475,6 +1515,7 @@ void HandleReconstructionImport(const httplib::Request& req, httplib::Response& 
         script += Utf8ToWide(winImportPath);
         script += (format == "obj") ? L"\" _MapYtoZ=_No _Enter" : L"\" _Enter";
 
+        importScriptStarted->store(true);
         RhinoApp().RunScript(
             pDoc->RuntimeSerialNumber(),
             static_cast<const wchar_t*>(script),
@@ -1735,13 +1776,17 @@ void HandleReconstructionImport(const httplib::Request& req, httplib::Response& 
                 int layerIdx = preResolvedLayerIdx;
                 if (createTargetLayer)
                 {
+                    std::string resolveErr;
                     try
                     {
                         layerIdx = Rook::Infrastructure::ResolveLayerRef(
                             pDoc, targetLayer, "targetLayer").index;
                     }
-                    catch (const std::invalid_argument&)
+                    catch (const std::invalid_argument& ex)
                     {
+                        resolveErr = ex.what();
+                        if (resolveErr.find("not found") == std::string::npos)
+                            return makeRolledBackFailure(resolveErr);
                         layerIdx = -1;
                     }
                     if (layerIdx < 0)
@@ -1858,6 +1903,8 @@ void HandleReconstructionImport(const httplib::Request& req, httplib::Response& 
     }
     catch (const std::exception& ex)
     {
+        if (!importScriptStarted->load())
+            CleanupPreparedReconstructionImport(plan);
         res.status = 500;
         res.set_content(StructuredFailure(
             "import_failed",

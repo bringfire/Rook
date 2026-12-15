@@ -1643,3 +1643,190 @@ test("Round 4 regression guards: skip preprocessed_image auto-open, suppress aut
     assert.equal(scheduledRetries, 1);
     assert.equal(fbImg.classList.contains("hidden"), false, "First cold-thumbnail 503 error must schedule retry instead of hiding");
 });
+
+test("Astra Round 2 regression guards: per-package inFlightPostprocess survives reopen, Gallery family populates variant strip outside list_jobs, and null queue thumbnail_artifact_id stays stubbed", async () => {
+    // 1. Medium #1 + Low #11: Duplicate postprocess_job blocked across reopen while in-flight, and null thumbnail_artifact_id stays stubbed.
+    let resolvePostprocess;
+    let postprocessCalls = 0;
+    const h = createReconstructHarness({
+        list_jobs: async () => ({
+            success: true,
+            data: {
+                jobs: [
+                    {
+                        job_id: "job-pp-src",
+                        state: "complete",
+                        stage: "complete",
+                        provider: "tripo",
+                        model_id: "tripo/v3.1/text-to-model",
+                        operation: "text_to_model",
+                        result_kind: "reconstruction_package",
+                        root_package_id: "pkg-pp",
+                        result_artifact_id: "pkg-pp",
+                        result_available: true,
+                        primary_format: "GLB",
+                        primary_asset_bytes: 2048,
+                        thumbnail_artifact_id: "pkg-pp",
+                    },
+                    {
+                        job_id: "job-nothumb",
+                        state: "complete",
+                        stage: "complete",
+                        provider: "tripo",
+                        model_id: "tripo/v3.1/text-to-model",
+                        operation: "text_to_model",
+                        result_kind: "reconstruction_package",
+                        root_package_id: "pkg-nothumb",
+                        result_artifact_id: "pkg-nothumb",
+                        result_available: true,
+                        primary_format: "STL",
+                        primary_asset_bytes: 1024,
+                        thumbnail_artifact_id: null,
+                    },
+                ],
+            },
+        }),
+        job_result: async (args) => ({
+            success: true,
+            data: {
+                job_id: args.job_id,
+                result_artifact_id: "pkg-pp",
+                result_available: true,
+                result_kind: "reconstruction_package",
+                package: {
+                    artifact_id: "pkg-pp",
+                    root_package_id: "pkg-pp",
+                    thumbnail_artifact_id: "pkg-pp",
+                    asset_roles: ["model_glb"],
+                    asset_sizes: { model_glb: 2048 },
+                    resolved_import_role: "model_glb",
+                },
+            },
+        }),
+        postprocess_job: () => {
+            postprocessCalls++;
+            return new Promise((resolve) => {
+                resolvePostprocess = resolve;
+            });
+        },
+        job_status: async (args) => ({
+            success: true,
+            data: { job_id: args.job_id, state: "complete", stage: "complete" },
+        }),
+    });
+
+    await h.run("Reconstruct.onEnter()");
+    await new Promise(r => setImmediate(r));
+
+    const queueHtml = h.get("reconstruct-jobs-list").innerHTML;
+    assert.doesNotMatch(queueHtml, /\/blob\/pkg-nothumb\/thumbnail/, "Explicit null thumbnail_artifact_id in Queue must not fall back to result_artifact_id");
+    assert.match(queueHtml, /\/blob\/pkg-pp\/thumbnail/);
+    assert.equal((queueHtml.match(/class="reconstruct-queue-thumb"/g) || []).length, 1);
+
+    // Reopen pkg-pp via queue click and start retopology
+    const clickOpenPp = async () => {
+        const fakeBtn = new h.context.Element("button");
+        fakeBtn.classList.add("reconstruct-queue-open");
+        fakeBtn.dataset.id = "job-pp-src";
+        await h.get("reconstruct-jobs-list").fire("click", { target: fakeBtn });
+        await new Promise(r => setImmediate(r));
+    };
+
+    await clickOpenPp();
+    h.get("reconstruct-retopo-faces").value = "6000";
+    const firstPpPromise = h.get("reconstruct-retopo-btn").fire("click");
+    await new Promise(r => setImmediate(r));
+    assert.equal(postprocessCalls, 1);
+    assert.equal(h.get("reconstruct-retopo-btn").disabled, true);
+
+    // Reopen the same package while postprocess_job is still pending
+    await clickOpenPp();
+    assert.equal(h.get("reconstruct-retopo-btn").disabled, true, "Reopening same source package while postprocess is in-flight must keep button disabled");
+    await h.get("reconstruct-retopo-btn").fire("click");
+    assert.equal(postprocessCalls, 1, "Second click after reopen must not submit duplicate postprocess_job");
+
+    resolvePostprocess({ success: true, data: { job_id: "job-pp-child", state: "queued" } });
+    await firstPpPromise;
+    await new Promise(r => setImmediate(r));
+    assert.equal(h.get("reconstruct-retopo-btn").disabled, false);
+
+    // 2. Medium #3: Older Gallery family outside 50-job list_jobs populates variant strip.
+    const oldArtifacts = [
+        {
+            artifact_id: "pkg-old-root",
+            kind: "reconstruction_package",
+            created_at: "2026-12-10T10:00:00Z",
+            parent_package_id: null,
+            root_package_id: "pkg-old-root",
+            operation: "text_to_model",
+            topology: "triangle",
+            job_id: "job-old-root",
+            files: [{ role: "model_glb" }, { role: "thumbnail" }],
+        },
+        {
+            artifact_id: "pkg-old-retopo",
+            kind: "reconstruction_package",
+            created_at: "2026-12-10T10:05:00Z",
+            parent_package_id: "pkg-old-root",
+            root_package_id: "pkg-old-root",
+            operation: "retopology",
+            topology: "quad",
+            job_id: "job-old-retopo",
+            files: [{ role: "model_fbx" }],
+        },
+    ];
+    const hGal = createReconstructHarness({
+        list_artifacts: async (args) => ({
+            success: true,
+            data: { artifacts: args.kind === "reconstruction_package" ? oldArtifacts : [] },
+        }),
+        list_jobs: async () => ({ success: true, data: { jobs: [] } }),
+        job_result: async (args) => ({
+            success: true,
+            data: {
+                job_id: args.job_id,
+                result_artifact_id: "pkg-old-root",
+                result_available: true,
+                result_kind: "reconstruction_package",
+                package: {
+                    artifact_id: "pkg-old-root",
+                    root_package_id: "pkg-old-root",
+                    thumbnail_artifact_id: "pkg-old-root",
+                    asset_roles: ["model_glb"],
+                    asset_sizes: { model_glb: 1200000 },
+                    resolved_import_role: "model_glb",
+                },
+            },
+        }),
+    });
+    const galGrid = hGal.get("gallery-grid");
+    galGrid.querySelectorAll = (sel) => {
+        if (sel !== ".gallery-item") return [];
+        const items = [];
+        const tagRe = /<div class="gallery-item[^"]*"\s+(data-id=[^>]*)>/g;
+        let m;
+        while ((m = tagRe.exec(galGrid.innerHTML || "")) !== null) {
+            const attrs = m[1];
+            const idM = /data-id="([^"]+)"/.exec(attrs);
+            const kindM = /data-kind="([^"]*)"/.exec(attrs);
+            const jobM = /data-job-id="([^"]*)"/.exec(attrs);
+            const rootM = /data-root-id="([^"]*)"/.exec(attrs);
+            const item = new hGal.context.Element("div");
+            item.classList.add("gallery-item");
+            item.dataset = { id: idM ? idM[1] : "", kind: kindM ? kindM[1] : "" };
+            if (jobM && jobM[1]) item.dataset.jobId = jobM[1];
+            if (rootM && rootM[1]) item.dataset.rootId = rootM[1];
+            items.push(item);
+        }
+        galGrid._renderedItems = items;
+        return items;
+    };
+    hGal.run(`Object.assign(el, { galleryGrid: document.getElementById("gallery-grid"), galleryFilter: { value: "all" } });`);
+    await hGal.run("loadGallery()");
+    assert.equal(galGrid._renderedItems.length, 1);
+    await galGrid._renderedItems[0].fire("click");
+    await new Promise(r => setImmediate(r));
+    const stripHtml = hGal.get("reconstruct-variant-strip").innerHTML;
+    assert.match(stripHtml, /job-old-root/);
+    assert.match(stripHtml, /job-old-retopo/, "Older Gallery family variants outside list_jobs must render in variant strip");
+});

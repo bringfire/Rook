@@ -595,6 +595,36 @@ public sealed class ReconstructionPackageMaterializerTests : IDisposable
         Assert.Equal(ReconstructionFileRoles.ModelFbx, manifest["preferred_asset"]!.GetValue<string>());
     }
 
+    [Fact]
+    public async Task MaterializeAsync_DynamicTopologyWithQuadFalse_ResolvesToTriangleAndPrefersGlb()
+    {
+        var store = new ArtifactStore(NewTempRoot());
+        var downloader = new FakeDownloader();
+        var materializer = new ReconstructionPackageMaterializer(store, downloader);
+
+        var providerJson = JsonNode.Parse("""{"data":{"input":{"quad":false}}}""")!;
+        var res = await materializer.MaterializeAsync(
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            Array.Empty<Guid>(),
+            "tripo",
+            "tripo/v3.0/retopology",
+            new ProviderResultEnvelope(
+                new[]
+                {
+                    new ResultArtifact(ReconstructionFileRoles.ModelGlb, new InlineArtifactBody(MinimalValidGlbBytes), "model/gltf-binary", new Dictionary<string, JsonNode>()),
+                    new ResultArtifact(ReconstructionFileRoles.ModelFbx, new InlineArtifactBody(new byte[] { 0x4B, 0x61, 0x79, 0x64 }), "application/octet-stream", new Dictionary<string, JsonNode>()),
+                },
+                new Dictionary<string, JsonNode> { ["provider_result_json"] = providerJson }),
+            CancellationToken.None,
+            topology: "dynamic");
+
+        Assert.True(res.Success);
+        Assert.Equal("triangle", res.Package!.Metadata["topology"]!.GetValue<string>());
+        var manifest = JsonNode.Parse(File.ReadAllText(store.GetBlobAbsolutePath(res.Package.Id, ReconstructionFileRoles.ImportManifest)!))!.AsObject();
+        Assert.Equal(ReconstructionFileRoles.ModelGlb, manifest["preferred_asset"]!.GetValue<string>());
+    }
+
     private static readonly byte[] MinimalValidGlbBytes = BuildMinimalGlbBytes();
 
     private static byte[] BuildMinimalGlbBytes()

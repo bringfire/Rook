@@ -2113,14 +2113,51 @@ async function loadGallery() {
             if (p && p.artifact_id) pkgById.set(p.artifact_id, p);
         }
 
+        const resolvePrimaryFormat = (files) => {
+            const list = Array.isArray(files) ? files : [];
+            const roleOrder = [
+                ["model_glb", "GLB"],
+                ["model_fbx", "FBX"],
+                ["model_obj", "OBJ"],
+                ["model_stl", "STL"],
+                ["model_usdz", "USDZ"],
+            ];
+            for (const [role, label] of roleOrder) {
+                if (list.some(f => f.role === role)) return label;
+            }
+            return "";
+        };
+
         const variantCountByRoot = new Map();
         const familyThumbByRoot = new Map();
+        const galleryFamilyMap = new Map();
         const rootPkgItems = [];
         const orphanByRoot = new Map();
 
         for (const p of pkgItems) {
             if (!p || !p.artifact_id) continue;
             const rootId = familyRootIdOf(p);
+            const entryJobId = getPkgField(p, "job_id");
+            if (entryJobId) {
+                let members = galleryFamilyMap.get(rootId);
+                if (!members) {
+                    members = [];
+                    galleryFamilyMap.set(rootId, members);
+                }
+                members.push({
+                    job_id: entryJobId,
+                    result_artifact_id: p.artifact_id,
+                    parent_package_id: getPkgField(p, "parent_package_id") || null,
+                    root_package_id: rootId,
+                    operation: getPkgField(p, "operation") || "",
+                    topology: getPkgField(p, "topology") || "",
+                    primary_format: resolvePrimaryFormat(p.files),
+                    model_id: getPkgField(p, "model_id") || "",
+                    result_kind: "reconstruction_package",
+                    result_available: true,
+                    state: "complete",
+                });
+            }
             const derived = isDerivedPkg(p);
             if (!derived) {
                 rootPkgItems.push(p);
@@ -2235,10 +2272,12 @@ async function loadGallery() {
                     : '<div class="gallery-thumb-stub">no image</div>';
             }
             const pkgJobId = isPkg ? getPkgField(item, "job_id") : "";
+            const pkgRootId = isPkg ? familyRootIdOf(item) : "";
             const jobIdAttr = pkgJobId ? `data-job-id="${escapeAttr(pkgJobId)}"` : "";
+            const rootIdAttr = pkgRootId ? `data-root-id="${escapeAttr(pkgRootId)}"` : "";
             const kindLabel = isPkg ? resolvePackageFormatBadge(item) : (item.kind || "");
             return `
-                <div class="gallery-item ${approved ? "is-approved" : ""} ${isVideo ? "gallery-item-video" : ""} ${isPkg ? "gallery-item-3d" : ""}" data-id="${escapeAttr(id)}" data-kind="${escapeAttr(item.kind || "")}" ${jobIdAttr}>
+                <div class="gallery-item ${approved ? "is-approved" : ""} ${isVideo ? "gallery-item-video" : ""} ${isPkg ? "gallery-item-3d" : ""}" data-id="${escapeAttr(id)}" data-kind="${escapeAttr(item.kind || "")}" ${jobIdAttr} ${rootIdAttr}>
                     <div class="gallery-thumb-wrap">
                         ${thumbMarkup}
                         ${isVideo ? '<div class="gallery-kind-badge">VIDEO</div>' : ""}
@@ -2259,7 +2298,9 @@ async function loadGallery() {
                     && typeof Reconstruct !== "undefined"
                     && Reconstruct
                     && typeof Reconstruct.openPackageFromGallery === "function") {
-                    Reconstruct.openPackageFromGallery(item.dataset.id, item.dataset.jobId || null);
+                    const familyKey = item.dataset.rootId || item.dataset.id;
+                    const familyEntries = galleryFamilyMap.get(familyKey) || null;
+                    Reconstruct.openPackageFromGallery(item.dataset.id, item.dataset.jobId || null, familyEntries);
                     return;
                 }
                 openArtifactModal(item.dataset.id);
@@ -4708,6 +4749,8 @@ const Reconstruct = (() => {
     let balanceReqSeq = 0;
     let activeTrackingCount = 0;
     let fallbackImgGen = 0;
+    const inFlightPostprocess = new Set();
+    const galleryFamilyCache = new Map();
     const dynamicOptionControls = new Map();
 
     const re = {};                // DOM cache
@@ -5674,11 +5717,23 @@ const Reconstruct = (() => {
             re.variantStrip.classList.add("hidden");
             return;
         }
-        const variants = currentJobs.filter(j => {
+        const fromJobs = currentJobs.filter(j => {
             if (j.state !== "complete" || !j.result_available) return false;
             const jRoot = j.root_package_id || (j.result_package && j.result_package.root_package_id) || j.result_artifact_id;
             return jRoot === rootId || j.parent_package_id === rootId;
         });
+        const cached = galleryFamilyCache.get(rootId) || [];
+        const variants = [...fromJobs];
+        const seenJobs = new Set(fromJobs.map(j => j.job_id).filter(Boolean));
+        const seenPkgs = new Set(fromJobs.map(j => j.result_artifact_id).filter(Boolean));
+        for (const c of cached) {
+            if (!c || (c.job_id && seenJobs.has(c.job_id)) || (c.result_artifact_id && seenPkgs.has(c.result_artifact_id))) {
+                continue;
+            }
+            variants.push(c);
+            if (c.job_id) seenJobs.add(c.job_id);
+            if (c.result_artifact_id) seenPkgs.add(c.result_artifact_id);
+        }
         if (variants.length <= 1) {
             re.variantStrip.innerHTML = "";
             re.variantStrip.classList.add("hidden");
@@ -5853,7 +5908,7 @@ const Reconstruct = (() => {
             const quadStats = pkg.mesh_stats && pkg.mesh_stats.quads > 0 && !(pkg.mesh_stats.triangles > pkg.mesh_stats.quads);
             re.importMode.value = (pkg.topology === "quad" || quadStats) ? "subd" : "mesh";
         }
-        const canPostprocess = !!(isPackage && packageId && result.result_available);
+        const canPostprocess = !!(isPackage && packageId && result.result_available && !inFlightPostprocess.has(packageId));
         if (re.retopoBtn) re.retopoBtn.disabled = !canPostprocess;
         if (re.convertBtn) re.convertBtn.disabled = !canPostprocess;
         if (re.postprocessStatus) re.postprocessStatus.textContent = "";
@@ -5901,15 +5956,17 @@ const Reconstruct = (() => {
     }
 
     async function runPostprocess(operation, options) {
-        if (!currentPackageId) return;
+        const srcPkgId = currentPackageId;
+        if (!srcPkgId || inFlightPostprocess.has(srcPkgId)) return;
         const myGen = ++resultViewGen;
         activeTrackingCount++;
+        inFlightPostprocess.add(srcPkgId);
         try {
             if (re.retopoBtn) re.retopoBtn.disabled = true;
             if (re.convertBtn) re.convertBtn.disabled = true;
             if (re.postprocessStatus) re.postprocessStatus.textContent = `Submitting ${operation}…`;
             const job = await reconstructionBridgeCall("postprocess_job", {
-                source_package_id: currentPackageId,
+                source_package_id: srcPkgId,
                 operation,
                 options: options || {},
             });
@@ -5924,8 +5981,9 @@ const Reconstruct = (() => {
             }
             if (re.postprocessStatus) re.postprocessStatus.textContent = errorToText(e);
         } finally {
+            inFlightPostprocess.delete(srcPkgId);
             activeTrackingCount--;
-            const ok = !!(currentPackageId && currentResultPackage);
+            const ok = !!(currentPackageId && currentResultPackage && !inFlightPostprocess.has(currentPackageId));
             if (re.retopoBtn) re.retopoBtn.disabled = !ok;
             if (re.convertBtn) re.convertBtn.disabled = !ok;
         }
@@ -6155,7 +6213,9 @@ const Reconstruct = (() => {
             const summaryLabel = formatVariantLabel(j);
             const subtitle = [shortModelLabel(j.model_id), summaryLabel !== shortModelLabel(j.model_id) ? summaryLabel : "", (!openable && j.stage) ? j.stage : ""].filter(Boolean).join(" · ");
             const errMsg = j.error && j.error.message ? j.error.message : "";
-            const thumbPkgId = j.thumbnail_artifact_id || (j.result_kind !== "preprocessed_image" ? j.result_artifact_id : "");
+            const thumbPkgId = j.thumbnail_artifact_id !== undefined
+                ? (j.thumbnail_artifact_id || "")
+                : (j.result_kind !== "preprocessed_image" ? (j.result_artifact_id || "") : "");
             const thumbHtml = (openable && thumbPkgId)
                 ? `<img class="reconstruct-queue-thumb" src="/blob/${encodeURIComponent(thumbPkgId)}/thumbnail?thumb=128" loading="lazy" alt="">`
                 : "";
@@ -6257,8 +6317,13 @@ const Reconstruct = (() => {
         switchView("reconstruct");
     }
 
-    async function openPackageFromGallery(packageId, jobId = null) {
+    async function openPackageFromGallery(packageId, jobId = null, familyEntries = null) {
         if (!packageId && !jobId) return;
+        if (Array.isArray(familyEntries) && familyEntries.length > 0) {
+            const rootKey = familyEntries[0].root_package_id || packageId;
+            if (rootKey) galleryFamilyCache.set(rootKey, familyEntries);
+            if (packageId) galleryFamilyCache.set(packageId, familyEntries);
+        }
         pendingGalleryOpen = true;
         pendingQueueFilterOverride = "complete";
         if (typeof switchView === "function" && currentView !== "reconstruct") {

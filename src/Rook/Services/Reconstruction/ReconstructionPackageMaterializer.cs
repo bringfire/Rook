@@ -564,16 +564,10 @@ public sealed class ReconstructionPackageMaterializer
         statsBlob = null;
         meshStats = null;
 
-        if (!string.IsNullOrWhiteSpace(topology)
-            && !string.Equals(topology, "dynamic", StringComparison.OrdinalIgnoreCase))
-        {
-            return topology;
-        }
-
         var quadNode = providerResultJson?["data"]?["input"]?["quad"]
             ?? providerResultJson?["input"]?["quad"];
-        if (quadNode is JsonValue qv && qv.TryGetValue<bool>(out var quadEnabled) && quadEnabled)
-            return "quad";
+        if (quadNode is JsonValue qv && qv.TryGetValue<bool>(out var quadEnabled))
+            return quadEnabled ? "quad" : "triangle";
 
         statsBlob = blobFiles.FirstOrDefault(b => string.Equals(b.Role, ReconstructionFileRoles.ModelFbx, StringComparison.Ordinal))
             ?? blobFiles.FirstOrDefault(b => string.Equals(b.Role, ReconstructionFileRoles.ModelGlb, StringComparison.Ordinal))
@@ -584,10 +578,16 @@ public sealed class ReconstructionPackageMaterializer
             if (meshStats is not null
                 && meshStats["quads"] is JsonValue qCountNode && qCountNode.TryGetValue<long>(out var quads)
                 && meshStats["triangles"] is JsonValue tCountNode && tCountNode.TryGetValue<long>(out var tris)
-                && quads > 0 && quads >= tris)
+                && (quads > 0 || tris > 0))
             {
-                return "quad";
+                return (quads > 0 && quads >= tris) ? "quad" : "triangle";
             }
+        }
+
+        if (!string.IsNullOrWhiteSpace(topology)
+            && !string.Equals(topology, "dynamic", StringComparison.OrdinalIgnoreCase))
+        {
+            return topology;
         }
 
         return topology;

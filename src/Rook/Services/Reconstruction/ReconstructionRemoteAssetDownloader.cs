@@ -125,8 +125,18 @@ public sealed class ReconstructionRemoteAssetDownloader : IReconstructionRemoteA
                     {
                         var buffer = new byte[81920];
                         int read;
-                        while ((read = await sourceStream.ReadAsync(buffer, 0, buffer.Length, ct).ConfigureAwait(false)) > 0)
+                        while (true)
                         {
+                            try
+                            {
+                                read = await sourceStream.ReadAsync(buffer, 0, buffer.Length, ct).ConfigureAwait(false);
+                            }
+                            catch (Exception ex) when ((ex is IOException or ObjectDisposedException) && !ct.IsCancellationRequested)
+                            {
+                                throw new HttpRequestException($"Asset stream read failed: {ex.Message}", ex);
+                            }
+                            if (read <= 0)
+                                break;
                             bytesWritten += read;
                             if (bytesWritten > cap)
                             {
@@ -208,7 +218,15 @@ public sealed class ReconstructionRemoteAssetDownloader : IReconstructionRemoteA
 
                 var mime = httpResp.Content.Headers.ContentType?.MediaType;
                 using var stream = await httpResp.Content.ReadAsStreamAsync().ConfigureAwait(false);
-                var bytes = await CappedStreamReader.ReadCappedAsync(stream, cap, ct).ConfigureAwait(false);
+                byte[]? bytes;
+                try
+                {
+                    bytes = await CappedStreamReader.ReadCappedAsync(stream, cap, ct).ConfigureAwait(false);
+                }
+                catch (Exception ex) when ((ex is IOException or ObjectDisposedException) && !ct.IsCancellationRequested)
+                {
+                    throw new HttpRequestException($"Asset stream read failed: {ex.Message}", ex);
+                }
                 if (bytes is null)
                     return FailBytes(new GenerationError(
                         GenerationErrorCode.UnsupportedMedia,

@@ -2553,6 +2553,28 @@ public sealed class ReconstructionOpHandlerTests : IDisposable
         Assert.Equal(rootPkg.Id.ToString("D"), convRow["thumbnail_artifact_id"]);
     }
 
+    [Fact]
+    public async Task DispatchOffUi_RecordImport_ValidateOnly_ChecksExistenceWithoutMutatingManifest()
+    {
+        var fixture = CreateFixture();
+        var missing = fixture.Handler.DispatchOffUi(
+            $"{{\"op\":\"record_import\",\"package_id\":\"{Guid.NewGuid():D}\",\"validate_only\":true}}");
+        Assert.False(missing.Success);
+        Assert.Equal(404, missing.HttpStatus);
+
+        fixture.Downloader.Files["https://example.test/m.glb"] = MinimalValidGlbBytes;
+        var pkg = await BuildPackageAsync(fixture, JsonNode.Parse("""{"model_glb": {"url": "https://example.test/m.glb"}}""")!);
+        var importId = "dddddddd-dddd-dddd-dddd-dddddddddddd";
+
+        var valid = fixture.Handler.DispatchOffUi(
+            $"{{\"op\":\"record_import\",\"package_id\":\"{pkg.Id:D}\",\"import_id\":\"{importId}\",\"validate_only\":true}}");
+        Assert.True(valid.Success, JsonSerializer.Serialize(valid.Data));
+        Assert.Equal(200, valid.HttpStatus);
+
+        var manifest = JsonNode.Parse(File.ReadAllText(fixture.Store.GetBlobAbsolutePath(pkg.Id, ReconstructionFileRoles.ImportManifest)!))!.AsObject();
+        Assert.Empty(manifest["imports"]!.AsArray());
+    }
+
     private sealed class FakeTripoHandlerProvider : IReconstructionProvider, IReconstructionModelAssetPublisher, IReconstructionBalanceProvider
     {
         public ReconstructionProviderSubmitRequest? LastSubmitRequest { get; private set; }

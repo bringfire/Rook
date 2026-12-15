@@ -279,4 +279,72 @@ public sealed class ReconstructionRemoteAssetDownloaderTests : IDisposable
             Make(h).DownloadBytesAsync(new Uri("https://v3.fal.media/a.glb"), "fal", "model_glb", cts.Token));
         Assert.Equal(0, h.Calls);
     }
+
+    [Fact]
+    public async Task DownloadToFile_MidStreamIOException_RetriesAndReturnsDependencyUnavailable()
+    {
+        var h = new StubHandler();
+        for (int i = 0; i < 3; i++)
+        {
+            h.Responses.Enqueue(_ => new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new MidStreamFailingContent(),
+            });
+        }
+        var dest = NewTempFile("midstream.glb");
+
+        var r = await Make(h).DownloadToFileAsync(
+            new Uri("https://v3.fal.media/files/midstream.glb"),
+            "fal",
+            "model_glb",
+            dest,
+            remainingPackageBudgetBytes: 300_000_000L,
+            CancellationToken.None);
+
+        Assert.False(r.Success);
+        Assert.Equal(GenerationErrorCode.DependencyUnavailable, r.Error!.Code);
+        Assert.True(r.Error.Retryable);
+        Assert.Equal(3, h.Calls);
+    }
+
+    private sealed class MidStreamFailingContent : HttpContent
+    {
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context)
+            => throw new NotSupportedException();
+
+        protected override Task<Stream> CreateContentReadStreamAsync()
+            => Task.FromResult<Stream>(new MidStreamFailingStream());
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = 0;
+            return false;
+        }
+    }
+
+    private sealed class MidStreamFailingStream : Stream
+    {
+        private int _reads;
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new IOException("mid-stream reset");
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            if (_reads++ == 0 && count >= 3)
+            {
+                buffer[offset] = 1;
+                buffer[offset + 1] = 2;
+                buffer[offset + 2] = 3;
+                return Task.FromResult(3);
+            }
+            return Task.FromException<int>(new IOException("mid-stream reset"));
+        }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
 }

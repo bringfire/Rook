@@ -648,6 +648,14 @@ namespace Rook.Handlers
                 return Fail(Failure("not_found", "Reconstruction package was not found.", "package_id"), 404);
             if (!string.Equals(package.Kind, ReconstructionArtifactKinds.Package, StringComparison.Ordinal))
                 return Fail(Failure("invalid_request", "Artifact is not a reconstruction package.", "package_id"), 400);
+            if (GetBoolArg(args, "validate_only") == true)
+            {
+                return Ok(new Dictionary<string, object?>
+                {
+                    ["package_id"] = packageId.ToString("D"),
+                    ["valid"] = true,
+                });
+            }
 
             var importId = GetStringArg(args, "import_id");
             if (!Guid.TryParse(importId, out var parsedImportId) || parsedImportId == Guid.Empty)
