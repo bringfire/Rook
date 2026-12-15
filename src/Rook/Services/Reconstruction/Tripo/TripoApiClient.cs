@@ -147,6 +147,8 @@ public sealed class TripoApiClient
         var url = ResolveEndpointUri("files");
         return SendAsync(apiKey, HttpMethod.Post, url, () =>
         {
+            if ((File.GetAttributes(localPath) & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("Upload source path cannot be a symbolic link or reparse point.");
             var form = new MultipartFormDataContent();
             var stream = new FileStream(
                 localPath,

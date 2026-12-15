@@ -1641,12 +1641,13 @@ namespace Rook.Handlers
             return null;
         }
 
-        private static (string? PrimaryFormat, string? Topology, long? PrimaryAssetBytes, string? ThumbnailArtifactId)
+        private static (string? ResultKind, string? PrimaryFormat, string? Topology, long? PrimaryAssetBytes, string? ThumbnailArtifactId)
             TryReadPackageJobMeta(ArtifactStore? store, ReconstructionJobLedgerRecord job, string? rootPackageId)
         {
             var resPkg = job.ResultArtifactId is { } resId
                 ? TryGetPackageSafe(store, resId)
                 : null;
+            string? resultKind = resPkg?.Kind;
             string? primaryRole = null;
             string? primaryFormat = null;
             string? topology = null;
@@ -1691,7 +1692,7 @@ namespace Rook.Handlers
             }
 
             var thumbId = ResolveThumbnailArtifactId(store, job.ResultArtifactId, job.ParentPackageId, rootPackageId);
-            return (primaryFormat, topology, primaryAssetBytes, thumbId);
+            return (resultKind, primaryFormat, topology, primaryAssetBytes, thumbId);
         }
 
         private static Dictionary<string, object?> JobToObj(
@@ -1699,7 +1700,7 @@ namespace Rook.Handlers
             ArtifactStore? store)
         {
             var rootPackageId = ResolveJobRootPackageId(job, store);
-            var (primaryFormat, topology, primaryAssetBytes, thumbId) =
+            var (resultKind, primaryFormat, topology, primaryAssetBytes, thumbId) =
                 TryReadPackageJobMeta(store, job, rootPackageId);
 
             return new()
@@ -1717,6 +1718,7 @@ namespace Rook.Handlers
                 ["parent_package_id"] = job.ParentPackageId?.ToString("D"),
                 ["root_package_id"] = rootPackageId,
                 ["operation"] = job.Operation,
+                ["result_kind"] = resultKind,
                 ["primary_format"] = primaryFormat,
                 ["topology"] = topology,
                 ["primary_asset_bytes"] = primaryAssetBytes,

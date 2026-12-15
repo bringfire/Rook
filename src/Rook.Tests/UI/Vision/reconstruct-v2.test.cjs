@@ -65,7 +65,8 @@ class DomElement {
     }
 
     setAttribute(k, v) { this.attributes[k] = String(v); }
-    removeAttribute(k) { delete this.attributes[k]; }
+    getAttribute(k) { return this.attributes[k] !== undefined ? this.attributes[k] : (k === "src" ? (this.src ?? null) : null); }
+    removeAttribute(k) { delete this.attributes[k]; if (k === "src") delete this.src; }
     get options() { return this.children; }
 
     querySelector(selector) {
@@ -1418,11 +1419,33 @@ test("loadGallery collapses derived convert and retopology packages under one ro
         },
     ];
 
+    const openedJobResults = [];
     const h = createReconstructHarness({
         list_artifacts: async (args) => ({
             success: true,
             data: { artifacts: args.kind === "reconstruction_package" ? pkgArtifacts : [] },
         }),
+        list_jobs: async () => ({ success: true, data: { jobs: [] } }),
+        job_result: async (args) => {
+            openedJobResults.push(args.job_id);
+            return {
+                success: true,
+                data: {
+                    job_id: args.job_id,
+                    result_artifact_id: "pkg-root",
+                    result_available: true,
+                    result_kind: "reconstruction_package",
+                    package: {
+                        artifact_id: "pkg-root",
+                        root_package_id: "pkg-root",
+                        thumbnail_artifact_id: "pkg-root",
+                        asset_roles: ["model_glb"],
+                        asset_sizes: { model_glb: 1200000 },
+                        resolved_import_role: "model_glb",
+                    },
+                },
+            };
+        },
     });
 
     const galleryGrid = h.get("gallery-grid");
@@ -1447,8 +1470,6 @@ test("loadGallery collapses derived convert and retopology packages under one ro
 
     h.run(`
         Object.assign(el, { galleryGrid: document.getElementById("gallery-grid"), galleryFilter: { value: "all" } });
-        window.__galleryOpened = [];
-        reconstructUI = { openPackageFromGallery: (pkgId, jobId) => window.__galleryOpened.push({ pkgId, jobId }) };
     `);
 
     await h.run("loadGallery()");
@@ -1462,6 +1483,163 @@ test("loadGallery collapses derived convert and retopology packages under one ro
     assert.match(html, /3D · Quad FBX · \+1 variant\b/);
 
     await galleryGrid._renderedItems[1].fire("click");
-    const opened = JSON.parse(h.run("JSON.stringify(window.__galleryOpened)"));
-    assert.deepEqual(opened, [{ pkgId: "pkg-root", jobId: "job-root" }]);
+    await new Promise(r => setImmediate(r));
+    assert.deepEqual(openedJobResults, ["job-root"]);
+    assert.match(h.get("reconstruct-result-meta").innerHTML, /pkg-root/);
+});
+
+test("Round 4 regression guards: skip preprocessed_image auto-open, suppress auto-open during active tracking, THREE.Group wrapper preserves root transform, and fallback thumb retries 503", async () => {
+    // 1. THREE.Group wrapper preserves root.position and grounds wrapper.position onto Y=0.
+    const wrapperPositions = [];
+    const rootPosCalls = [];
+    const createdRoot = {
+        scale: { multiplyScalar() {} },
+        position: { set(x, y, z) { rootPosCalls.push([x, y, z]); } },
+        traverse() {},
+    };
+    class MockGroup {
+        constructor() {
+            this.children = [];
+            this.scale = { multiplyScalar() {} };
+            this.position = { set(x, y, z) { wrapperPositions.push([x, y, z]); } };
+        }
+        add(c) { this.children.push(c); }
+        traverse(fn) {
+            fn(this);
+            for (const c of this.children) c.traverse(fn);
+        }
+    }
+    const gWin = { devicePixelRatio: 1, requestAnimationFrame() { return 1; }, cancelAnimationFrame() {} };
+    const gCtx = vm.createContext({ window: gWin, URL: { createObjectURL: () => "blob:test", revokeObjectURL() {} }, atob, console });
+    gWin.RookThree = {
+        THREE: {
+            Group: MockGroup,
+            WebGLRenderer: class { constructor() { this.domElement = {}; } setPixelRatio() {} setSize() {} render() {} clear() {} },
+            Scene: class { add() {} remove() {} },
+            PerspectiveCamera: class { constructor() { this.position = { set() {} }; } updateProjectionMatrix() {} },
+            HemisphereLight: class {},
+            DirectionalLight: class { constructor() { this.position = { set() {} }; } },
+            GridHelper: class { constructor() { this.position = {}; } },
+            MeshStandardMaterial: class { dispose() {} },
+            Box3: class {
+                constructor() { this.min = { x: -0.5, y: -0.4, z: -0.5 }; }
+                setFromObject() { return this; }
+                getSize(v) { v.x = 1; v.y = 0.8; v.z = 1; }
+                getCenter(v) { v.x = 0.2; v.y = 0.1; v.z = -0.3; }
+                getBoundingSphere(s) { s.radius = 0.9; }
+            },
+            Vector3: class {},
+            Sphere: class {},
+            LoadingManager: class { setURLModifier() {} },
+        },
+        OrbitControls: class { constructor() { this.target = { set() {} }; } update() {} },
+        GLTFLoader: class { loadAsync() { return Promise.resolve({ scene: createdRoot }); } },
+    };
+    vm.runInContext(fs.readFileSync(path.join(resourcesDir, "reconstruct-viewer.js"), "utf8"), gCtx);
+    const insp = gWin.RookReconstructViewer.createInspector({ clientWidth: 320, clientHeight: 240, appendChild() {} });
+    await insp.loadPackage({ artifact_id: "pkg-fbx", asset_roles: ["model_glb"], asset_sizes: { model_glb: 1000 } });
+    assert.equal(rootPosCalls.length, 0, "Wrapped child root transform must not be overwritten");
+    assert.equal(wrapperPositions.length, 1);
+    assert.ok(wrapperPositions[0][1] > 0.6);
+
+    // 2. onEnter skips preprocessed_image/remove_background jobs.
+    let jobResultCalls = [];
+    const h = createReconstructHarness({
+        models: async () => ({
+            success: true,
+            data: { models: [{ model_id: "tripo/v3.1/text-to-model", display_name: "Tripo T3D", provider: "tripo", input: { mode: "text_only" } }] },
+        }),
+        list_jobs: async () => ({
+            success: true,
+            data: {
+                jobs: [
+                    {
+                        job_id: "j-bg", state: "complete", stage: "complete", provider: "tripo",
+                        model_id: "bria/rmbg", operation: "remove_background",
+                        result_kind: "preprocessed_image", result_artifact_id: "img-bg", result_available: true,
+                    },
+                    {
+                        job_id: "j-3d", state: "complete", stage: "complete", provider: "tripo",
+                        model_id: "tripo/v3.1/text-to-model", operation: "text_to_model",
+                        result_kind: "reconstruction_package", root_package_id: "pkg-3d", result_artifact_id: "pkg-3d", result_available: true,
+                        primary_format: "GLB", primary_asset_bytes: 2000000, thumbnail_artifact_id: "pkg-3d",
+                    },
+                ],
+            },
+        }),
+        job_result: async (args) => {
+            jobResultCalls.push(args.job_id);
+            return {
+                success: true,
+                data: {
+                    job_id: args.job_id,
+                    result_artifact_id: "pkg-3d",
+                    result_available: true,
+                    result_kind: "reconstruction_package",
+                    package: {
+                        artifact_id: "pkg-3d",
+                        root_package_id: "pkg-3d",
+                        asset_roles: ["model_glb"],
+                        asset_sizes: { model_glb: 2000000 },
+                        resolved_import_role: "model_glb",
+                    },
+                },
+            };
+        },
+    });
+    h.run("switchView = (v) => { window.__switchedTo = v; };");
+    await h.run("Reconstruct.onEnter()");
+    await new Promise(r => setImmediate(r));
+    assert.deepEqual(jobResultCalls, ["j-3d"], "onEnter must skip preprocessed_image and open the 3D package job");
+    assert.equal(h.run("window.__switchedTo || null"), null);
+
+    // 3. onEnter skips auto-open while an active submit/poll is in flight, and fallback image retries cold 503 thumbnails.
+    let activeJobResultCalls = [];
+    let releaseSubmit;
+    const h2 = createReconstructHarness({
+        models: async () => ({
+            success: true,
+            data: { models: [{ model_id: "tripo/v3.1/text-to-model", display_name: "Tripo T3D", provider: "tripo", input: { mode: "text_only" } }] },
+        }),
+        list_jobs: async () => ({
+            success: true,
+            data: {
+                jobs: [
+                    {
+                        job_id: "j-old-3d", state: "complete", stage: "complete", provider: "tripo",
+                        model_id: "tripo/v3.1/text-to-model", operation: "text_to_model",
+                        result_kind: "reconstruction_package", root_package_id: "pkg-old", result_artifact_id: "pkg-old", result_available: true,
+                        primary_format: "GLB", primary_asset_bytes: 2000000, thumbnail_artifact_id: "pkg-old",
+                    },
+                ],
+            },
+        }),
+        job_result: async (args) => {
+            activeJobResultCalls.push(args.job_id);
+            return { success: true, data: { job_id: args.job_id, result_artifact_id: "pkg-old", result_available: true, result_kind: "reconstruction_package", package: { artifact_id: "pkg-old", asset_roles: ["model_glb"], asset_sizes: { model_glb: 2000000 }, resolved_import_role: "model_glb" } } };
+        },
+        submit_job: () => new Promise(resolve => { releaseSubmit = resolve; }),
+    });
+    await h2.run("Reconstruct.onEnter()");
+    await new Promise(r => setImmediate(r));
+    const t3dBtn2 = h2.get("reconstruct-mode-radios").children.find(b => b.dataset.mode === "t3d");
+    await t3dBtn2.fire("click");
+    h2.get("reconstruct-prompt").value = "minimal chair";
+    activeJobResultCalls = [];
+    const submitPromise = h2.get("reconstruct-submit-btn").fire("click");
+    await h2.run("Reconstruct.onEnter()");
+    assert.deepEqual(activeJobResultCalls, [], "onEnter must not auto-open old package while submit/poll is actively tracking");
+    releaseSubmit({ success: false, error: { code: "cancelled", message: "done" } });
+    await submitPromise;
+
+    let scheduledRetries = 0;
+    h2.context.setTimeout = () => { scheduledRetries++; return scheduledRetries; };
+    const fbImg = h2.get("reconstruct-viewer-fallback-img");
+    fbImg.setAttribute("src", "/blob/pkg-3d/thumbnail?thumb=512");
+    fbImg.classList.remove("hidden");
+    fbImg.isConnected = true;
+    h2.run('attachThumbRetry(document.getElementById("reconstruct-viewer-fallback-img"), () => { window.__fbExhausted = true; })');
+    await fbImg.fire("error");
+    assert.equal(scheduledRetries, 1);
+    assert.equal(fbImg.classList.contains("hidden"), false, "First cold-thumbnail 503 error must schedule retry instead of hiding");
 });

@@ -42,7 +42,7 @@ public static class TripoResultMapper
         var artifacts = MapArtifacts(resultJson);
         var meta = new Dictionary<string, JsonNode>
         {
-            ["provider_result_json"] = resultJson.DeepClone(),
+            ["provider_result_json"] = SanitizeForPersistence(resultJson),
         };
 
         var data = ResolveDataObject(resultJson);
@@ -238,6 +238,50 @@ public static class TripoResultMapper
         }
 
         return rawName;
+    }
+
+    private static JsonNode SanitizeForPersistence(JsonNode node)
+    {
+        switch (node)
+        {
+            case JsonObject obj:
+            {
+                var copy = new JsonObject();
+                foreach (var kvp in obj)
+                {
+                    if (kvp.Value is null)
+                    {
+                        copy[kvp.Key] = null;
+                    }
+                    else if (kvp.Key.IndexOf("token", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        copy[kvp.Key] = JsonValue.Create("[redacted]");
+                    }
+                    else
+                    {
+                        copy[kvp.Key] = SanitizeForPersistence(kvp.Value);
+                    }
+                }
+                return copy;
+            }
+            case JsonArray arr:
+            {
+                var copy = new JsonArray();
+                foreach (var item in arr)
+                    copy.Add(item is null ? null : SanitizeForPersistence(item));
+                return copy;
+            }
+            case JsonValue val when val.TryGetValue<string>(out var text)
+                && Uri.TryCreate(text, UriKind.Absolute, out var uri)
+                && (string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase))
+                && (!string.IsNullOrEmpty(uri.Query) || !string.IsNullOrEmpty(uri.Fragment)):
+            {
+                return JsonValue.Create(uri.GetLeftPart(UriPartial.Path));
+            }
+            default:
+                return node.DeepClone();
+        }
     }
 
     private static void CopyOptional(JsonObject source, Dictionary<string, JsonNode> target, string key)

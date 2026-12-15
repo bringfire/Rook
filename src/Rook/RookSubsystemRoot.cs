@@ -336,8 +336,8 @@ namespace Rook
                 downloadHttp,
                 registry,
                 role => role.StartsWith("model_", StringComparison.Ordinal)
-                    ? 150_000_000L
-                    : 25_000_000L);
+                    ? ReconstructionPackageMaterializer.MaxModelRoleBytes
+                    : ReconstructionPackageMaterializer.MaxNonModelRoleBytes);
             var materializer = new ReconstructionPackageMaterializer(
                 SharedArtifactStore,
                 downloader);

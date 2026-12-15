@@ -79,7 +79,9 @@ namespace Rook.Vision.Qualification
                 var downloader = new ReconstructionRemoteAssetDownloader(
                     new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }),
                     registry,
-                    role => role.StartsWith("model_", StringComparison.Ordinal) ? 150_000_000L : 25_000_000L);
+                    role => role.StartsWith("model_", StringComparison.Ordinal)
+                        ? ReconstructionPackageMaterializer.MaxModelRoleBytes
+                        : ReconstructionPackageMaterializer.MaxNonModelRoleBytes);
                 var materializer = new ReconstructionPackageMaterializer(store, downloader);
                 var preprocessMaterializer = new ReconstructionPreprocessMaterializer(store, downloader);
 

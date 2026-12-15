@@ -408,7 +408,7 @@ public sealed class ReconstructionJobManagerTests : IDisposable
     public async Task StatusAsync_DownloadFailure_RecordsTypedProviderError_NotOpaquePollFailed()
     {
         var fixture = CreateFixture();
-        fixture.Provider.StatusComplete.Enqueue(true);
+        fixture.Provider.FixedStatusComplete = true;
         fixture.Provider.ResultJson = JsonNode.Parse("""
         {
           "model_urls": {
@@ -2358,6 +2358,35 @@ public sealed class ReconstructionJobManagerTests : IDisposable
 
         await WaitUntil(() => fixture.Manager.Status(jobId).Job!.State == ReconstructionJobState.Complete, 2000);
         Assert.Equal(ReconstructionJobState.Complete, fixture.Manager.Status(jobId).Job!.State);
+    }
+
+    [Fact]
+    public async Task Retryable_MaterializationDownloadFailure_MarksPollRecoverable_AndRecoversWithSingleSubmit()
+    {
+        var fixture = CreateFixture(TimeSpan.FromMilliseconds(20));
+        var src = fixture.Store.Create("generated_image", new[] { new BlobInput("image", new byte[] { 1, 2, 3 }, "png") });
+        // Model GLB URL is NOT populated yet in FakeDownloader, so download fails with Retryable: true.
+        fixture.Provider.StatusOutcomes.Enqueue(new ProviderCompleteStatusOutcome(new ProviderJobHandle("req-cdn-503")));
+
+        var submit = await fixture.Manager.SubmitAsync(Request(src.Id), CancellationToken.None);
+        Assert.True(submit.Success);
+        var jobId = submit.Job!.JobId;
+
+        await WaitUntil(() => fixture.Manager.Status(jobId).Job!.State == ReconstructionJobState.Error, 2000);
+        var failed = fixture.Manager.Status(jobId).Job!;
+        Assert.NotNull(failed.Error);
+        Assert.True(failed.Error!.Retryable);
+        Assert.NotNull(failed.Error.Details);
+        Assert.Equal(true, failed.Error.Details!["poll_recoverable"]);
+        Assert.Single(fixture.Provider.SubmitRequests);
+
+        // Once the CDN recovers, StatusAsync resumes against the existing provider job ID without resubmitting.
+        fixture.Downloader.Files["https://example.test/model.glb"] = MinimalValidGlbBytes;
+        fixture.Provider.StatusOutcomes.Enqueue(new ProviderCompleteStatusOutcome(new ProviderJobHandle("req-cdn-503")));
+
+        var resumed = await fixture.Manager.StatusAsync(jobId, CancellationToken.None);
+        Assert.Equal(ReconstructionJobState.Complete, resumed.Job!.State);
+        Assert.Single(fixture.Provider.SubmitRequests);
     }
 
     private sealed class FakePostprocessTripoProvider : IReconstructionProvider, IReconstructionModelAssetPublisher

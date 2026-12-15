@@ -462,8 +462,13 @@
 
             clearModel(false);
 
-            // Center horizontally and rest the model base onto the Y = 0 inspection grid.
-            const box = new THREE.Box3().setFromObject(root);
+            // Center horizontally and rest the model base onto the Y = 0 inspection grid
+            // inside a wrapper group so any imported root transform is preserved.
+            const wrapper = typeof THREE.Group === "function" ? new THREE.Group() : root;
+            if (wrapper !== root) {
+                wrapper.add(root);
+            }
+            const box = new THREE.Box3().setFromObject(wrapper);
             const size = new THREE.Vector3();
             const center = new THREE.Vector3();
             box.getSize(size);
@@ -473,10 +478,10 @@
             const minY = (box.min && typeof box.min.y === "number" && Number.isFinite(box.min.y))
                 ? box.min.y
                 : (center.y - size.y * 0.5);
-            root.scale.multiplyScalar(displayScale);
-            root.position.set(-center.x * displayScale, -minY * displayScale, -center.z * displayScale);
+            wrapper.scale.multiplyScalar(displayScale);
+            wrapper.position.set(-center.x * displayScale, -minY * displayScale, -center.z * displayScale);
 
-            const fittedBox = new THREE.Box3().setFromObject(root);
+            const fittedBox = new THREE.Box3().setFromObject(wrapper);
             const fittedSize = new THREE.Vector3();
             if (typeof fittedBox.getSize === "function") fittedBox.getSize(fittedSize);
             const sphere = new THREE.Sphere();
@@ -487,7 +492,7 @@
                 : Math.max(0, size.y * displayScale);
             currentTargetY = Math.max(0.15, heightScaled * 0.5);
 
-            currentModel = root;
+            currentModel = wrapper;
             activeModifier = modifier;
             scene.add(currentModel);
             applyMaterialVisuals();

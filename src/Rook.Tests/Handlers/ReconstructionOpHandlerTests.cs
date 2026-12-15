@@ -2540,6 +2540,7 @@ public sealed class ReconstructionOpHandlerTests : IDisposable
         var data = Assert.IsType<Dictionary<string, object?>>(resp.Data);
         var jobs = Assert.IsType<Dictionary<string, object?>[]>(data["jobs"]);
         var rootRow = jobs.Single(j => (string?)j["job_id"] == rootJobId.ToString("D"));
+        Assert.Equal(ReconstructionArtifactKinds.Package, rootRow["result_kind"]);
         Assert.Equal("GLB", rootRow["primary_format"]);
         Assert.Equal("triangle", rootRow["topology"]);
         Assert.Equal((long)MinimalValidGlbBytes.Length, rootRow["primary_asset_bytes"]);

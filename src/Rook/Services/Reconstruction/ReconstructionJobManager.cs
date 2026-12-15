@@ -358,12 +358,15 @@ public sealed class ReconstructionJobManager : IDisposable
                     "Source package cannot be post-processed (expired or external task with no uploadable mesh).",
                     "source_package_id");
             }
+            var packageDir = _store.TryFindFinalizedDir(sourcePackage.Id);
             uploadPath = _store.GetBlobAbsolutePath(sourcePackage.Id, uploadRole);
-            if (!File.Exists(uploadPath))
+            if (!File.Exists(uploadPath)
+                || string.IsNullOrEmpty(packageDir)
+                || !IsContainedRegularPath(packageDir!, uploadPath))
             {
                 return SubmitFail(
                     "postprocess_source_ineligible",
-                    "Source package primary mesh file was not found on disk.",
+                    "Source package primary mesh file was missing or failed confinement checks.",
                     "source_package_id");
             }
         }
@@ -1631,8 +1634,10 @@ public sealed class ReconstructionJobManager : IDisposable
 
                 if (!materialized.Success)
                 {
+                    var recoverable = materialized.Error is { Retryable: true }
+                        && !string.IsNullOrWhiteSpace(latest.ProviderJobId);
                     if (!TryReconcileCommittedResult(latest, out _) && !IsTerminal(latest.State))
-                        AppendError(latest, materialized.Error!);
+                        AppendError(latest, materialized.Error!, pollRecoverable: recoverable);
                     return;
                 }
 
@@ -1994,6 +1999,35 @@ public sealed class ReconstructionJobManager : IDisposable
             && !string.IsNullOrWhiteSpace(job.ProviderJobId)
             && !job.ResultArtifactId.HasValue
             && HasBoolDetail(job.Error, "poll_recoverable");
+
+    private static bool IsContainedRegularPath(string packageDir, string candidatePath)
+    {
+        try
+        {
+            var root = Path.GetFullPath(packageDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var target = Path.GetFullPath(candidatePath);
+            if (!target.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            if ((File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0)
+                return false;
+
+            var current = target;
+            while (!string.IsNullOrEmpty(current) && current.Length >= root.Length)
+            {
+                if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                    return false;
+                if (string.Equals(current, root, StringComparison.OrdinalIgnoreCase))
+                    return true;
+                current = Path.GetDirectoryName(current)?.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            }
+            return false;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
+        {
+            return false;
+        }
+    }
 
     private void TryResumeBackgroundPolling(ReconstructionJobLedgerRecord record)
     {

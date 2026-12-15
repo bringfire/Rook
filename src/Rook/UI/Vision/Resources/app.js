@@ -2028,6 +2028,55 @@ function applyImageReferenceArgs(args, references) {
     if (pathRefs.length > 0) args.reference_image_paths = pathRefs;
 }
 
+function attachThumbRetry(img, onExhausted = null, isStillCurrent = null) {
+    if (!img) return;
+    if (typeof img._rookRetryCleanup === "function") {
+        img._rookRetryCleanup();
+    }
+    let retries = 0;
+    let timerId = null;
+    const rawSrc = (typeof img.getAttribute === "function" ? img.getAttribute("src") : null) || img.src || "";
+    const baseSrc = rawSrc.replace(/([?&])r=\d+(?:&|$)/, (m, sep) => (sep === "?" ? "?" : "&")).replace(/[?&]$/, "");
+    const cleanup = () => {
+        if (timerId !== null) {
+            clearTimeout(timerId);
+            timerId = null;
+        }
+        img.removeEventListener("error", onError);
+        if (img._rookRetryCleanup === cleanup) {
+            delete img._rookRetryCleanup;
+        }
+    };
+    const onError = () => {
+        if (isStillCurrent && !isStillCurrent()) {
+            cleanup();
+            return;
+        }
+        if (!baseSrc.includes("thumb=") || retries >= 20 || img.isConnected === false) {
+            cleanup();
+            if (typeof onExhausted === "function") onExhausted();
+            return;
+        }
+        retries++;
+        const delayMs = Math.min(3000, Math.round(400 * Math.pow(1.4, Math.min(retries - 1, 8))));
+        timerId = setTimeout(() => {
+            timerId = null;
+            if (img.isConnected === false || (isStillCurrent && !isStillCurrent())) {
+                cleanup();
+                return;
+            }
+            const sep = baseSrc.includes("?") ? "&" : "?";
+            const nextUrl = `${baseSrc}${sep}r=${retries}`;
+            if (typeof img.setAttribute === "function") {
+                img.setAttribute("src", nextUrl);
+            }
+            img.src = nextUrl;
+        }, delayMs);
+    };
+    img._rookRetryCleanup = cleanup;
+    img.addEventListener("error", onError);
+}
+
 async function loadGallery() {
     el.galleryGrid.innerHTML = '<div class="gallery-empty"><span>Loading…</span></div>';
     try {
@@ -2207,27 +2256,17 @@ async function loadGallery() {
         el.galleryGrid.querySelectorAll(".gallery-item").forEach(item => {
             item.addEventListener("click", () => {
                 if (item.dataset.kind === "reconstruction_package"
-                    && typeof reconstructUI !== "undefined"
-                    && reconstructUI
-                    && typeof reconstructUI.openPackageFromGallery === "function") {
-                    reconstructUI.openPackageFromGallery(item.dataset.id, item.dataset.jobId || null);
+                    && typeof Reconstruct !== "undefined"
+                    && Reconstruct
+                    && typeof Reconstruct.openPackageFromGallery === "function") {
+                    Reconstruct.openPackageFromGallery(item.dataset.id, item.dataset.jobId || null);
                     return;
                 }
                 openArtifactModal(item.dataset.id);
             });
         });
         el.galleryGrid.querySelectorAll(".gallery-thumb-wrap img")?.forEach(img => {
-            let retries = 0;
-            const baseSrc = img.getAttribute("src") || "";
-            img.addEventListener("error", () => {
-                if (!baseSrc.includes("thumb=") || retries >= 20 || img.isConnected === false) return;
-                retries++;
-                const delayMs = Math.min(3000, Math.round(400 * Math.pow(1.4, Math.min(retries - 1, 8))));
-                setTimeout(() => {
-                    if (img.isConnected === false) return;
-                    img.setAttribute("src", `${baseSrc}&r=${retries}`);
-                }, delayMs);
-            });
+            attachThumbRetry(img);
         });
     } catch (e) {
         el.galleryGrid.innerHTML = `<div class="gallery-empty"><span>Error: ${escapeHtml(e.message)}</span></div>`;
@@ -4667,6 +4706,8 @@ const Reconstruct = (() => {
     let isSubmitting = false;
     let resultViewGen = 0;
     let balanceReqSeq = 0;
+    let activeTrackingCount = 0;
+    let fallbackImgGen = 0;
     const dynamicOptionControls = new Map();
 
     const re = {};                // DOM cache
@@ -4913,12 +4954,15 @@ const Reconstruct = (() => {
         }
         const myNavGen = viewNavGen;
         setQueueFilter("all");
-        await loadJobs();
-        if (myGen !== resultViewGen) return;
+        activeTrackingCount++;
         try {
+            await loadJobs();
+            if (myGen !== resultViewGen) return;
             await poll(jobId, myGen, startDisp, myNavGen);
         } catch (err) {
             if (myGen === resultViewGen) showReconstructStatus(errorToText(err), "error");
+        } finally {
+            activeTrackingCount--;
         }
     }
 
@@ -4965,9 +5009,13 @@ const Reconstruct = (() => {
         }
         if (!pendingGalleryOpen
             && !currentPackageId
+            && activeTrackingCount === 0
             && resultViewGen === genBeforeEnter
             && !pendingRecovery) {
-            const completeJobs = currentJobs.filter(j => j && j.state === "complete" && j.result_available);
+            const completeJobs = currentJobs.filter(j =>
+                j && j.state === "complete" && j.result_available
+                && j.result_kind !== "preprocessed_image"
+                && j.operation !== "remove_background");
             const previewable = completeJobs.find(j =>
                 j.primary_format !== "STL"
                 && j.primary_format !== "USDZ"
@@ -5300,6 +5348,7 @@ const Reconstruct = (() => {
         resetResultForNewRun();
         const myGen = resultViewGen;
         isSubmitting = true;
+        activeTrackingCount++;
         try {
             re.submitBtn.disabled = true;
             showReconstructStatus("Submitting reconstruction…", "info");
@@ -5319,6 +5368,7 @@ const Reconstruct = (() => {
                 showReconstructStatus(errorToText(e), "error");
             }
         } finally {
+            activeTrackingCount--;
             isSubmitting = false;
             updateReconstructActionForMode(reconstructMode);
         }
@@ -5328,75 +5378,80 @@ const Reconstruct = (() => {
         const targetGen = expectedGen === undefined ? resultViewGen : expectedGen;
         const navGen = expectedNavGen === undefined ? viewNavGen : expectedNavGen;
         let currentDisposition = initialDisposition || "accepted";
-        for (let attempt = 0; attempt < POLL_MAX_ATTEMPTS; attempt++) {
-            let status;
-            try {
-                status = await reconstructionBridgeCall("job_status", { job_id: jobId });
-            } catch (err) {
-                if (jobId) reportUncertainJob(jobId, errorToText(err), currentDisposition);
-                throw err;
-            }
-            currentDisposition = "accepted";
-            const job = status.job || status;
-            if (targetGen === resultViewGen) {
-                showReconstructStatus(`3D ${job.stage || job.state || "working"} · ${jobId}`, "info");
-            }
-            if (job.state === "complete") {
-                let result;
+        activeTrackingCount++;
+        try {
+            for (let attempt = 0; attempt < POLL_MAX_ATTEMPTS; attempt++) {
+                let status;
                 try {
-                    result = await reconstructionBridgeCall("job_result", { job_id: jobId });
+                    status = await reconstructionBridgeCall("job_status", { job_id: jobId });
                 } catch (err) {
-                    if (jobId) reportUncertainJob(jobId, errorToText(err), "accepted");
-                    if (targetGen === resultViewGen) showReconstructStatus(errorToText(err), "error");
+                    if (jobId) reportUncertainJob(jobId, errorToText(err), currentDisposition);
                     throw err;
                 }
-                if (pendingRecovery && pendingRecovery.jobId === jobId) {
-                    hideRecoveryBanner();
+                currentDisposition = "accepted";
+                const job = status.job || status;
+                if (targetGen === resultViewGen) {
+                    showReconstructStatus(`3D ${job.stage || job.state || "working"} · ${jobId}`, "info");
                 }
-                loadJobs();   // refresh queue
-                refreshProviderBalance();
-                if (targetGen !== resultViewGen) return;
-                if (result && result.result_kind === "preprocessed_image" && result.result_artifact_id) {
-                    if (navGen === viewNavGen) {
-                        if (typeof renderStudioGeneratedArtifact === "function") {
-                            renderStudioGeneratedArtifact(result.result_artifact_id, [{ role: "image" }], "background_removed", null);
-                        }
-                        if (typeof switchView === "function") switchView("studio");
-                        showReconstructStatus("Background removal complete.", "success");
+                if (job.state === "complete") {
+                    let result;
+                    try {
+                        result = await reconstructionBridgeCall("job_result", { job_id: jobId });
+                    } catch (err) {
+                        if (jobId) reportUncertainJob(jobId, errorToText(err), "accepted");
+                        if (targetGen === resultViewGen) showReconstructStatus(errorToText(err), "error");
+                        throw err;
                     }
+                    if (pendingRecovery && pendingRecovery.jobId === jobId) {
+                        hideRecoveryBanner();
+                    }
+                    loadJobs();   // refresh queue
+                    refreshProviderBalance();
+                    if (targetGen !== resultViewGen) return;
+                    if (result && result.result_kind === "preprocessed_image" && result.result_artifact_id) {
+                        if (navGen === viewNavGen) {
+                            if (typeof renderStudioGeneratedArtifact === "function") {
+                                renderStudioGeneratedArtifact(result.result_artifact_id, [{ role: "image" }], "background_removed", null);
+                            }
+                            if (typeof switchView === "function") switchView("studio");
+                            showReconstructStatus("Background removal complete.", "success");
+                        }
+                        return;
+                    }
+                    renderResult(result, targetGen);
+                    showReconstructStatus("Reconstruction complete.", "success");
                     return;
                 }
-                renderResult(result, targetGen);
-                showReconstructStatus("Reconstruction complete.", "success");
-                return;
-            }
-            if (job.state === "cancelled") {
-                const localOnly = Boolean(job.error && job.error.details && job.error.details.local_stop_only === true);
-                if (targetGen === resultViewGen) {
-                    showReconstructStatus(
-                        localOnly ? "Local tracking stopped — provider task may still finish remotely." : "Reconstruction cancelled.",
-                        "info");
+                if (job.state === "cancelled") {
+                    const localOnly = Boolean(job.error && job.error.details && job.error.details.local_stop_only === true);
+                    if (targetGen === resultViewGen) {
+                        showReconstructStatus(
+                            localOnly ? "Local tracking stopped — provider task may still finish remotely." : "Reconstruction cancelled.",
+                            "info");
+                    }
+                    loadJobs();
+                    refreshProviderBalance();
+                    return;
                 }
-                loadJobs();
-                refreshProviderBalance();
-                return;
-            }
-            if (TERMINAL_FAIL.has(job.state)) {
-                const recoverable = job.state === "error" && job.error && job.error.details && job.error.details.poll_recoverable === true;
-                if (targetGen === resultViewGen) {
-                    showReconstructStatus(
-                        recoverable ? "Provider temporarily unavailable — click Resume in queue to check status." : `Reconstruction ${job.state}.`,
-                        "error");
+                if (TERMINAL_FAIL.has(job.state)) {
+                    const recoverable = job.state === "error" && job.error && job.error.details && job.error.details.poll_recoverable === true;
+                    if (targetGen === resultViewGen) {
+                        showReconstructStatus(
+                            recoverable ? "Provider temporarily unavailable — click Resume in queue to check status." : `Reconstruction ${job.state}.`,
+                            "error");
+                    }
+                    loadJobs();
+                    refreshProviderBalance();
+                    return;
                 }
-                loadJobs();
-                refreshProviderBalance();
-                return;
+                await delay(POLL_INTERVAL_MS);
             }
-            await delay(POLL_INTERVAL_MS);
-        }
-        if (jobId) reportUncertainJob(jobId, "polling timed out", "accepted");
-        if (targetGen === resultViewGen) {
-            showReconstructStatus("Reconstruction polling timed out.", "error");
+            if (jobId) reportUncertainJob(jobId, "polling timed out", "accepted");
+            if (targetGen === resultViewGen) {
+                showReconstructStatus("Reconstruction polling timed out.", "error");
+            }
+        } finally {
+            activeTrackingCount--;
         }
     }
 
@@ -5638,8 +5693,12 @@ const Reconstruct = (() => {
     }
 
     function hideViewerFallback() {
+        fallbackImgGen++;
         if (re.viewerFallback) re.viewerFallback.classList.add("hidden");
         if (re.viewerFallbackImg) {
+            if (typeof re.viewerFallbackImg._rookRetryCleanup === "function") {
+                re.viewerFallbackImg._rookRetryCleanup();
+            }
             re.viewerFallbackImg.removeAttribute("src");
             re.viewerFallbackImg.classList.add("hidden");
         }
@@ -5649,12 +5708,23 @@ const Reconstruct = (() => {
 
     function showViewerFallback(thumbPkgId, text) {
         if (!re.viewerFallback) return;
+        const fbGen = ++fallbackImgGen;
         if (re.viewerCanvas) re.viewerCanvas.classList.add("hidden");
         if (re.viewerFallbackImg) {
+            if (typeof re.viewerFallbackImg._rookRetryCleanup === "function") {
+                re.viewerFallbackImg._rookRetryCleanup();
+            }
             if (thumbPkgId) {
-                re.viewerFallbackImg.onerror = () => re.viewerFallbackImg.classList.add("hidden");
-                re.viewerFallbackImg.src = `/blob/${encodeURIComponent(thumbPkgId)}/thumbnail?thumb=512`;
+                re.viewerFallbackImg.setAttribute("src", `/blob/${encodeURIComponent(thumbPkgId)}/thumbnail?thumb=512`);
                 re.viewerFallbackImg.classList.remove("hidden");
+                attachThumbRetry(
+                    re.viewerFallbackImg,
+                    () => {
+                        if (fbGen === fallbackImgGen && re.viewerFallbackImg) {
+                            re.viewerFallbackImg.classList.add("hidden");
+                        }
+                    },
+                    () => fbGen === fallbackImgGen);
             } else {
                 re.viewerFallbackImg.removeAttribute("src");
                 re.viewerFallbackImg.classList.add("hidden");
@@ -5833,6 +5903,7 @@ const Reconstruct = (() => {
     async function runPostprocess(operation, options) {
         if (!currentPackageId) return;
         const myGen = ++resultViewGen;
+        activeTrackingCount++;
         try {
             if (re.retopoBtn) re.retopoBtn.disabled = true;
             if (re.convertBtn) re.convertBtn.disabled = true;
@@ -5853,6 +5924,7 @@ const Reconstruct = (() => {
             }
             if (re.postprocessStatus) re.postprocessStatus.textContent = errorToText(e);
         } finally {
+            activeTrackingCount--;
             const ok = !!(currentPackageId && currentResultPackage);
             if (re.retopoBtn) re.retopoBtn.disabled = !ok;
             if (re.convertBtn) re.convertBtn.disabled = !ok;
@@ -6114,7 +6186,7 @@ const Reconstruct = (() => {
                 </div>`;
         }).join("");
         re.jobsList.querySelectorAll(".reconstruct-queue-thumb").forEach(img => {
-            img.addEventListener("error", () => img.classList.add("hidden"));
+            attachThumbRetry(img, () => img.classList.add("hidden"));
         });
     }
 
@@ -6195,12 +6267,14 @@ const Reconstruct = (() => {
             setQueueFilter("complete");
         }
         try {
-            if (!currentJobs.length) {
-                await loadJobs();
+            const jobsLoad = !currentJobs.length ? loadJobs() : Promise.resolve();
+            if (jobId) {
+                await openJobResult(jobId);
+                await jobsLoad;
+                return;
             }
-            const findMatch = () => currentJobs.find(j =>
-                (jobId && j.job_id === jobId)
-                || (packageId && j.result_artifact_id === packageId));
+            await jobsLoad;
+            const findMatch = () => currentJobs.find(j => packageId && j.result_artifact_id === packageId);
             let match = findMatch();
             if (!match) {
                 await loadJobs();

@@ -285,6 +285,19 @@ static std::set<ON_UUID, Rook::UuidLess> CaptureMaterialUuids(CRhinoDoc* pDoc)
     return ids;
 }
 
+static std::set<ON_UUID, Rook::UuidLess> CaptureLayerUuids(CRhinoDoc* pDoc)
+{
+    std::set<ON_UUID, Rook::UuidLess> ids;
+    const CRhinoLayerTable& table = pDoc->m_layer_table;
+    for (int i = 0; i < table.LayerCount(); ++i)
+    {
+        const CRhinoLayer& layer = table[i];
+        if (layer.IsDeleted()) continue;
+        ids.insert(layer.Id());
+    }
+    return ids;
+}
+
 static void ReplaceTrackedUuid(
     std::vector<ON_UUID>& vec,
     const ON_UUID& oldId,
@@ -415,6 +428,7 @@ static bool RollbackImportedObjects(
     const std::vector<ON_UUID>& allImportedIds,
     const std::vector<ON_UUID>& newIdefIds,
     const std::vector<ON_UUID>& newMatIds,
+    const std::vector<ON_UUID>& newLayerIds,
     std::string& rollbackError)
 {
     bool ok = true;
@@ -490,6 +504,55 @@ static bool RollbackImportedObjects(
                 ok = false;
                 if (rollbackError.empty())
                     rollbackError = "Imported material survived rollback verification.";
+                break;
+            }
+        }
+    }
+
+    if (!newLayerIds.empty())
+    {
+        std::set<ON_UUID, Rook::UuidLess> layerTargets(newLayerIds.begin(), newLayerIds.end());
+        const int curLayerIdx = pDoc->m_layer_table.CurrentLayerIndex();
+        if (curLayerIdx >= 0 && curLayerIdx < pDoc->m_layer_table.LayerCount())
+        {
+            const CRhinoLayer& curLayer = pDoc->m_layer_table[curLayerIdx];
+            if (!curLayer.IsDeleted() && layerTargets.find(curLayer.Id()) != layerTargets.end())
+            {
+                for (int i = 0; i < pDoc->m_layer_table.LayerCount(); ++i)
+                {
+                    const CRhinoLayer& candidate = pDoc->m_layer_table[i];
+                    if (!candidate.IsDeleted() && layerTargets.find(candidate.Id()) == layerTargets.end())
+                    {
+                        pDoc->m_layer_table.SetCurrentLayerIndex(i, true);
+                        break;
+                    }
+                }
+            }
+        }
+
+        // Delete child layers before parents across bounded passes.
+        for (size_t pass = 0; pass < newLayerIds.size(); ++pass)
+        {
+            bool deletedAny = false;
+            for (int i = pDoc->m_layer_table.LayerCount() - 1; i >= 0; --i)
+            {
+                const CRhinoLayer& layer = pDoc->m_layer_table[i];
+                if (layer.IsDeleted() || layerTargets.find(layer.Id()) == layerTargets.end())
+                    continue;
+                if (pDoc->m_layer_table.DeleteLayer(i, true))
+                    deletedAny = true;
+            }
+            if (!deletedAny) break;
+        }
+
+        for (int i = 0; i < pDoc->m_layer_table.LayerCount(); ++i)
+        {
+            const CRhinoLayer& layer = pDoc->m_layer_table[i];
+            if (!layer.IsDeleted() && layerTargets.find(layer.Id()) != layerTargets.end())
+            {
+                ok = false;
+                if (rollbackError.empty())
+                    rollbackError = "Imported layer survived rollback verification.";
                 break;
             }
         }
@@ -1132,6 +1195,9 @@ void HandleReconstructionImport(const httplib::Request& req, httplib::Response& 
                     break;
             }
 
+            // Validate every target object and confirm no conflicting provenance before mutating anything.
+            std::vector<std::pair<ON_UUID, ON_3dmObjectAttributes>> repairTargets;
+            repairTargets.reserve(repairIds.size());
             for (const auto& uuid : repairIds)
             {
                 const CRhinoObject* obj = pDoc->LookupObject(uuid);
@@ -1139,23 +1205,71 @@ void HandleReconstructionImport(const httplib::Request& req, httplib::Response& 
                 {
                     associated = false;
                     associationError = "One or more imported objects could not be found for repair.";
-                    continue;
+                    break;
                 }
-                ON_3dmObjectAttributes attrs = obj->Attributes();
-                attrs.SetUserString(L"rook.reconstruction.package_id", Utf8ToWide(packageId));
-                if (!resolvedJobId.empty())
-                    attrs.SetUserString(L"rook.reconstruction.job_id", Utf8ToWide(resolvedJobId));
-                attrs.SetUserString(L"rook.reconstruction.import_id", Utf8ToWide(importId));
-                if (!resolvedAssetRole.empty())
-                    attrs.SetUserString(L"rook.reconstruction.asset_role", Utf8ToWide(resolvedAssetRole));
-                if (!resolvedMode.empty())
-                    attrs.SetUserString(L"rook.reconstruction.import_mode", Utf8ToWide(resolvedMode));
-                if (!pDoc->ModifyObjectAttributes(CRhinoObjRef(obj), attrs))
+                const ON_3dmObjectAttributes& existingAttrs = obj->Attributes();
+                ON_wString existingPkg;
+                if (existingAttrs.GetUserString(L"rook.reconstruction.package_id", existingPkg)
+                    && !existingPkg.IsEmpty()
+                    && WideToUtf8(static_cast<const wchar_t*>(existingPkg)) != packageId)
                 {
                     associated = false;
-                    associationError = "Object association user text write failed during repair.";
+                    associationError = "Object provenance belongs to a different reconstruction package.";
+                    break;
                 }
-                survived.push_back(UuidToString(uuid));
+                ON_wString existingImp;
+                if (existingAttrs.GetUserString(L"rook.reconstruction.import_id", existingImp)
+                    && !existingImp.IsEmpty()
+                    && WideToUtf8(static_cast<const wchar_t*>(existingImp)) != importId)
+                {
+                    associated = false;
+                    associationError = "Object provenance belongs to a different reconstruction import.";
+                    break;
+                }
+                repairTargets.emplace_back(uuid, existingAttrs);
+            }
+
+            if (associated)
+            {
+                std::vector<std::pair<ON_UUID, ON_3dmObjectAttributes>> appliedBackups;
+                appliedBackups.reserve(repairTargets.size());
+                for (const auto& entry : repairTargets)
+                {
+                    const CRhinoObject* obj = pDoc->LookupObject(entry.first);
+                    if (!obj || obj->IsDeleted())
+                    {
+                        associated = false;
+                        associationError = "One or more imported objects disappeared during repair.";
+                        break;
+                    }
+                    ON_3dmObjectAttributes attrs = entry.second;
+                    attrs.SetUserString(L"rook.reconstruction.package_id", Utf8ToWide(packageId));
+                    if (!resolvedJobId.empty())
+                        attrs.SetUserString(L"rook.reconstruction.job_id", Utf8ToWide(resolvedJobId));
+                    attrs.SetUserString(L"rook.reconstruction.import_id", Utf8ToWide(importId));
+                    if (!resolvedAssetRole.empty())
+                        attrs.SetUserString(L"rook.reconstruction.asset_role", Utf8ToWide(resolvedAssetRole));
+                    if (!resolvedMode.empty())
+                        attrs.SetUserString(L"rook.reconstruction.import_mode", Utf8ToWide(resolvedMode));
+                    if (!pDoc->ModifyObjectAttributes(CRhinoObjRef(obj), attrs))
+                    {
+                        associated = false;
+                        associationError = "Object association user text write failed during repair.";
+                        break;
+                    }
+                    appliedBackups.push_back(entry);
+                    survived.push_back(UuidToString(entry.first));
+                }
+                if (!associated)
+                {
+                    for (auto it = appliedBackups.rbegin(); it != appliedBackups.rend(); ++it)
+                    {
+                        const CRhinoObject* undoObj = pDoc->LookupObject(it->first);
+                        if (undoObj && !undoObj->IsDeleted())
+                            pDoc->ModifyObjectAttributes(CRhinoObjRef(undoObj), it->second);
+                    }
+                    survived.clear();
+                }
             }
             WriteResult wr;
             wr.success = associated && !survived.empty();
@@ -1354,6 +1468,7 @@ void HandleReconstructionImport(const httplib::Request& req, httplib::Response& 
         const auto beforeObjects = CaptureActiveObjectUuids(pDoc);
         const auto beforeIdefs = CaptureInstanceDefinitionUuids(pDoc);
         const auto beforeMaterials = CaptureMaterialUuids(pDoc);
+        const auto beforeLayers = CaptureLayerUuids(pDoc);
 
         const std::string winImportPath = NormalizeWindowsPathSeparators(path);
         ON_wString script = L"_-Import \"";
@@ -1368,6 +1483,7 @@ void HandleReconstructionImport(const httplib::Request& req, httplib::Response& 
         const auto afterObjects = CaptureActiveObjectUuids(pDoc);
         const auto afterIdefs = CaptureInstanceDefinitionUuids(pDoc);
         const auto afterMaterials = CaptureMaterialUuids(pDoc);
+        const auto afterLayers = CaptureLayerUuids(pDoc);
 
         std::vector<ON_UUID> allImportedIds;
         std::vector<ON_UUID> geomIds;
@@ -1395,10 +1511,17 @@ void HandleReconstructionImport(const httplib::Request& req, httplib::Response& 
                 newMatIds.push_back(matId);
         }
 
+        std::vector<ON_UUID> newLayerIds;
+        for (const auto& layerId : afterLayers)
+        {
+            if (beforeLayers.find(layerId) == beforeLayers.end())
+                newLayerIds.push_back(layerId);
+        }
+
         if (allImportedIds.empty())
         {
             std::string rbErr;
-            const bool rbOk = RollbackImportedObjects(pDoc, allImportedIds, newIdefIds, newMatIds, rbErr);
+            const bool rbOk = RollbackImportedObjects(pDoc, allImportedIds, newIdefIds, newMatIds, newLayerIds, rbErr);
             WriteResult wr;
             wr.success = false;
             wr.error = "Reconstruction import produced no objects.";
@@ -1420,7 +1543,7 @@ void HandleReconstructionImport(const httplib::Request& req, httplib::Response& 
         auto makeRolledBackFailure = [&](const std::string& reason) -> WriteResult
         {
             std::string rbErr;
-            const bool rbOk = RollbackImportedObjects(pDoc, allImportedIds, newIdefIds, newMatIds, rbErr);
+            const bool rbOk = RollbackImportedObjects(pDoc, allImportedIds, newIdefIds, newMatIds, newLayerIds, rbErr);
             WriteResult wr;
             wr.success = false;
             wr.error = reason;
@@ -1612,22 +1735,38 @@ void HandleReconstructionImport(const httplib::Request& req, httplib::Response& 
                 int layerIdx = preResolvedLayerIdx;
                 if (createTargetLayer)
                 {
-                    ON_Layer newLayer;
-                    newLayer.SetName(Utf8ToWide(targetLayer));
-                    layerIdx = pDoc->m_layer_table.AddLayer(newLayer);
+                    try
+                    {
+                        layerIdx = Rook::Infrastructure::ResolveLayerRef(
+                            pDoc, targetLayer, "targetLayer").index;
+                    }
+                    catch (const std::invalid_argument&)
+                    {
+                        layerIdx = -1;
+                    }
+                    if (layerIdx < 0)
+                    {
+                        ON_Layer newLayer;
+                        newLayer.SetName(Utf8ToWide(targetLayer));
+                        layerIdx = pDoc->m_layer_table.AddLayer(newLayer);
+                        if (layerIdx >= 0 && layerIdx < pDoc->m_layer_table.LayerCount())
+                            newLayerIds.push_back(pDoc->m_layer_table[layerIdx].Id());
+                    }
                 }
 
-                if (layerIdx >= 0)
-                {
-                    for (const auto& uuid : newIds)
-                    {
-                        const CRhinoObject* obj = pDoc->LookupObject(uuid);
-                        if (!obj) continue;
+                if (layerIdx < 0 || layerIdx >= pDoc->m_layer_table.LayerCount())
+                    return makeRolledBackFailure("Failed to resolve or create target layer '" + targetLayer + "'.");
 
-                        ON_3dmObjectAttributes attrs = obj->Attributes();
-                        attrs.m_layer_index = layerIdx;
-                        pDoc->ModifyObjectAttributes(CRhinoObjRef(obj), attrs);
-                    }
+                for (const auto& uuid : newIds)
+                {
+                    const CRhinoObject* obj = pDoc->LookupObject(uuid);
+                    if (!obj || obj->IsDeleted())
+                        return makeRolledBackFailure("Imported object missing during target layer assignment.");
+
+                    ON_3dmObjectAttributes attrs = obj->Attributes();
+                    attrs.m_layer_index = layerIdx;
+                    if (!pDoc->ModifyObjectAttributes(CRhinoObjRef(obj), attrs))
+                        return makeRolledBackFailure("Failed to assign imported object to target layer '" + targetLayer + "'.");
                 }
             }
 

@@ -64,6 +64,42 @@ public sealed class TripoResultMapperTests
         Assert.Equal(2, envelope.Artifacts.Count);
     }
 
+    [Fact]
+    public void ToEnvelope_StripsSignedQueryParamsAndRedactsTokensInPersistedSidecar()
+    {
+        var json = JsonNode.Parse("""
+        {
+          "code": 0,
+          "data": {
+            "task_id": "t-signed",
+            "status": "success",
+            "input": {
+              "file_token": "secret-upload-token-123",
+              "image_token": "secret-img-token-456"
+            },
+            "output": {
+              "pbr_model": "https://cdn.example.test/assets/model.glb?Expires=9999999&Signature=secretSig123",
+              "rendered_image": "https://cdn.example.test/assets/preview.webp?Expires=9999999&Signature=thumbSig456"
+            }
+          }
+        }
+        """)!;
+
+        var envelope = TripoResultMapper.ToEnvelope(json);
+
+        var glb = Assert.IsType<RemoteArtifactBody>(
+            envelope.Artifacts.Single(a => a.Role == ReconstructionFileRoles.ModelGlb).Body);
+        Assert.Contains("Signature=secretSig123", glb.Url.Query);
+
+        var sidecarText = envelope.EnvelopeMetadata["provider_result_json"].ToJsonString();
+        Assert.DoesNotContain("Signature=", sidecarText, StringComparison.Ordinal);
+        Assert.DoesNotContain("secretSig123", sidecarText, StringComparison.Ordinal);
+        Assert.DoesNotContain("thumbSig456", sidecarText, StringComparison.Ordinal);
+        Assert.DoesNotContain("secret-upload-token-123", sidecarText, StringComparison.Ordinal);
+        Assert.DoesNotContain("secret-img-token-456", sidecarText, StringComparison.Ordinal);
+        Assert.Contains("https://cdn.example.test/assets/model.glb", sidecarText, StringComparison.Ordinal);
+    }
+
     private static JsonNode LoadFixture(string fileName)
     {
         var dir = AppContext.BaseDirectory;

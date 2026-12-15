@@ -202,27 +202,27 @@ public static class ReconstructionAssetConfinement
         var allowedMtls = new HashSet<string>(declaredMtlNames, StringComparer.OrdinalIgnoreCase);
         var allowedTextures = new HashSet<string>(declaredTextureNames, StringComparer.OrdinalIgnoreCase);
 
-        foreach (var rawLine in File.ReadAllLines(objPath))
+        foreach (var rawLine in File.ReadLines(objPath))
         {
             var line = rawLine.Trim();
             if (line.Length == 0 || line[0] == '#') continue;
+            if (!line.StartsWith("mtllib", StringComparison.OrdinalIgnoreCase)
+                || (line.Length > 6 && line[6] != ' ' && line[6] != '\t'))
+            {
+                continue;
+            }
 
             var tokens = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
-            if (tokens.Length == 0) continue;
-
-            if (string.Equals(tokens[0], "mtllib", StringComparison.OrdinalIgnoreCase))
+            if (tokens.Length != 2)
             {
-                if (tokens.Length != 2)
-                {
-                    error = "OBJ mtllib directive has unsupported multi-token or missing syntax.";
-                    return false;
-                }
-                var target = tokens[1].Trim();
-                if (!IsSingleSegmentSafeFileName(target) || !allowedMtls.Contains(target))
-                {
-                    error = $"OBJ mtllib references undeclared or escaping file '{target}'.";
-                    return false;
-                }
+                error = "OBJ mtllib directive has unsupported multi-token or missing syntax.";
+                return false;
+            }
+            var target = tokens[1].Trim();
+            if (!IsSingleSegmentSafeFileName(target) || !allowedMtls.Contains(target))
+            {
+                error = $"OBJ mtllib references undeclared or escaping file '{target}'.";
+                return false;
             }
         }
 
@@ -234,7 +234,7 @@ public static class ReconstructionAssetConfinement
                 return false;
             }
 
-            foreach (var rawLine in File.ReadAllLines(mtlPath))
+            foreach (var rawLine in File.ReadLines(mtlPath))
             {
                 var line = rawLine.Trim();
                 if (line.Length == 0 || line[0] == '#') continue;
