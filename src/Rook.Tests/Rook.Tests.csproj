@@ -35,6 +35,7 @@
   <ItemGroup>
     <!-- Real WPF dispatcher for the chat responsiveness test (System.Windows.Threading). -->
     <Reference Include="WindowsBase" />
+    <Reference Include="System.IO.Compression" />
   </ItemGroup>
 
   <!-- Rook.csproj outputs Rook.rhp (Rhino plugin convention), but the .NET

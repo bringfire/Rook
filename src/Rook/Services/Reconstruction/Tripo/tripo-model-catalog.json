@@ -1,0 +1,399 @@
+{
+  "schema_version": 1,
+  "models": [
+    {
+      "model_id": "tripo/v3.1/image-to-model",
+      "provider": "tripo",
+      "display_name": "Tripo v3.1 Balanced",
+      "provider_model_id": "v3.1-20260211",
+      "task": "single_image_to_3d",
+      "operation_kind": "image_to_model",
+      "output_topology": "dynamic",
+      "advisory_cost": "~20–35 credits",
+      "status": "stable",
+      "enabled": true,
+      "pipeline_roles": ["single_image_to_3d"],
+      "input_types": ["file_token"],
+      "output_roles": ["model_glb", "model_fbx", "thumbnail"],
+      "preferred_asset_role": "model_glb",
+      "fallback_order": ["model_glb", "model_fbx"],
+      "supports_pbr": true,
+      "default_texture_expected": true,
+      "input": {
+        "mode": "single_image",
+        "source_field": "input",
+        "min_views": 1
+      },
+      "prompt": {
+        "supported": false,
+        "required": false,
+        "kind": null
+      },
+      "preprocessing": {
+        "recommended": false,
+        "required": false
+      },
+      "options": [
+        {
+          "key": "quad",
+          "label": "Quad Topology (FBX)",
+          "kind": "boolean",
+          "default": false
+        },
+        {
+          "key": "face_limit",
+          "label": "Face Limit",
+          "kind": "integer",
+          "default": 20000,
+          "min": 500,
+          "max": 150000,
+          "step": 1000
+        },
+        {
+          "key": "geometry_quality",
+          "label": "Geometry Quality",
+          "kind": "enum",
+          "default": "standard",
+          "allowed_values": ["standard", "detailed"]
+        },
+        {
+          "key": "texture",
+          "label": "Texture",
+          "kind": "boolean",
+          "default": true
+        },
+        {
+          "key": "pbr",
+          "label": "PBR Materials",
+          "kind": "boolean",
+          "default": true,
+          "ignored_when": { "key": "texture", "equals": false }
+        }
+      ],
+      "docs_url": "https://platform.tripo3d.ai/docs"
+    },
+    {
+      "model_id": "tripo/v3.5/image-to-model",
+      "provider": "tripo",
+      "display_name": "Tripo v3.5 Ultra",
+      "provider_model_id": "v3.5-20261108",
+      "task": "single_image_to_3d",
+      "operation_kind": "image_to_model",
+      "output_topology": "triangle",
+      "advisory_cost": "~35 credits",
+      "status": "stable",
+      "enabled": true,
+      "pipeline_roles": ["single_image_to_3d"],
+      "input_types": ["file_token"],
+      "output_roles": ["model_glb", "thumbnail"],
+      "preferred_asset_role": "model_glb",
+      "fallback_order": ["model_glb"],
+      "supports_pbr": true,
+      "default_texture_expected": true,
+      "input": {
+        "mode": "single_image",
+        "source_field": "input",
+        "min_views": 1
+      },
+      "prompt": {
+        "supported": false,
+        "required": false,
+        "kind": null
+      },
+      "preprocessing": {
+        "recommended": false,
+        "required": false
+      },
+      "options": [
+        {
+          "key": "geometry_quality",
+          "label": "Geometry Quality",
+          "kind": "enum",
+          "default": "standard",
+          "allowed_values": ["standard", "detailed"]
+        },
+        {
+          "key": "texture",
+          "label": "Texture",
+          "kind": "boolean",
+          "default": true
+        },
+        {
+          "key": "pbr",
+          "label": "PBR Materials",
+          "kind": "boolean",
+          "default": true,
+          "ignored_when": { "key": "texture", "equals": false }
+        }
+      ],
+      "docs_url": "https://platform.tripo3d.ai/docs"
+    },
+    {
+      "model_id": "tripo/v3.1/multiview-to-model",
+      "provider": "tripo",
+      "display_name": "Tripo v3.1 Multi-View",
+      "provider_model_id": "v3.1-20260211",
+      "task": "multi_image_to_3d",
+      "operation_kind": "multiview_to_model",
+      "output_topology": "dynamic",
+      "advisory_cost": "~30 credits",
+      "status": "stable",
+      "enabled": true,
+      "pipeline_roles": ["multi_image_to_3d"],
+      "input_types": ["file_token"],
+      "output_roles": ["model_glb", "model_fbx", "thumbnail"],
+      "preferred_asset_role": "model_glb",
+      "fallback_order": ["model_glb", "model_fbx"],
+      "supports_pbr": true,
+      "default_texture_expected": true,
+      "input": {
+        "mode": "multi_view_labeled",
+        "source_field": "front",
+        "min_views": 2,
+        "view_slots": [
+          { "role": "front", "field": "front", "required": true },
+          { "role": "back",  "field": "back",  "required": false },
+          { "role": "left",  "field": "left",  "required": false },
+          { "role": "right", "field": "right", "required": false }
+        ]
+      },
+      "prompt": {
+        "supported": false,
+        "required": false,
+        "kind": null
+      },
+      "preprocessing": {
+        "recommended": false,
+        "required": false
+      },
+      "options": [
+        {
+          "key": "quad",
+          "label": "Quad Topology (FBX)",
+          "kind": "boolean",
+          "default": false
+        },
+        {
+          "key": "geometry_quality",
+          "label": "Geometry Quality",
+          "kind": "enum",
+          "default": "standard",
+          "allowed_values": ["standard", "detailed"]
+        },
+        {
+          "key": "texture",
+          "label": "Texture",
+          "kind": "boolean",
+          "default": true
+        },
+        {
+          "key": "pbr",
+          "label": "PBR Materials",
+          "kind": "boolean",
+          "default": true,
+          "ignored_when": { "key": "texture", "equals": false }
+        }
+      ],
+      "docs_url": "https://platform.tripo3d.ai/docs"
+    },
+    {
+      "model_id": "tripo/v3.1/text-to-model",
+      "provider": "tripo",
+      "display_name": "Tripo v3.1 Text to 3D",
+      "provider_model_id": "v3.1-20260211",
+      "task": "text_to_3d",
+      "operation_kind": "text_to_model",
+      "output_topology": "dynamic",
+      "advisory_cost": "~20 credits",
+      "status": "stable",
+      "enabled": true,
+      "pipeline_roles": ["text_to_3d"],
+      "input_types": ["text"],
+      "output_roles": ["model_glb", "model_fbx", "thumbnail", "source_image"],
+      "preferred_asset_role": "model_glb",
+      "fallback_order": ["model_glb", "model_fbx"],
+      "supports_pbr": true,
+      "default_texture_expected": true,
+      "input": {
+        "mode": "text_only",
+        "min_views": 0
+      },
+      "prompt": {
+        "supported": true,
+        "required": true,
+        "kind": "generation"
+      },
+      "preprocessing": {
+        "recommended": false,
+        "required": false
+      },
+      "options": [
+        {
+          "key": "quad",
+          "label": "Quad Topology (FBX)",
+          "kind": "boolean",
+          "default": false
+        },
+        {
+          "key": "geometry_quality",
+          "label": "Geometry Quality",
+          "kind": "enum",
+          "default": "standard",
+          "allowed_values": ["standard", "detailed"]
+        },
+        {
+          "key": "texture",
+          "label": "Texture",
+          "kind": "boolean",
+          "default": true
+        },
+        {
+          "key": "pbr",
+          "label": "PBR Materials",
+          "kind": "boolean",
+          "default": true,
+          "ignored_when": { "key": "texture", "equals": false }
+        }
+      ],
+      "docs_url": "https://platform.tripo3d.ai/docs"
+    },
+    {
+      "model_id": "tripo/p2/quad-image-to-model",
+      "provider": "tripo",
+      "display_name": "Tripo P2 Native Quad",
+      "provider_model_id": "P2-20260801",
+      "task": "single_image_to_3d",
+      "operation_kind": "image_to_model",
+      "output_topology": "quad",
+      "advisory_cost": "~35 credits",
+      "status": "stable",
+      "enabled": true,
+      "pipeline_roles": ["single_image_to_3d"],
+      "input_types": ["file_token"],
+      "output_roles": ["model_fbx", "thumbnail"],
+      "preferred_asset_role": "model_fbx",
+      "fallback_order": ["model_fbx"],
+      "supports_pbr": true,
+      "default_texture_expected": true,
+      "input": {
+        "mode": "single_image",
+        "source_field": "input",
+        "min_views": 1
+      },
+      "prompt": {
+        "supported": false,
+        "required": false,
+        "kind": null
+      },
+      "preprocessing": {
+        "recommended": false,
+        "required": false
+      },
+      "options": [
+        {
+          "key": "quad",
+          "label": "Quad Topology",
+          "kind": "boolean",
+          "default": true
+        },
+        {
+          "key": "face_limit",
+          "label": "Face Limit",
+          "kind": "integer",
+          "default": 5000,
+          "min": 48,
+          "max": 25000,
+          "step": 500
+        },
+        {
+          "key": "texture",
+          "label": "Texture",
+          "kind": "boolean",
+          "default": true
+        },
+        {
+          "key": "pbr",
+          "label": "PBR Materials",
+          "kind": "boolean",
+          "default": true,
+          "ignored_when": { "key": "texture", "equals": false }
+        }
+      ],
+      "docs_url": "https://platform.tripo3d.ai/docs"
+    },
+    {
+      "model_id": "tripo/v3.0/retopology",
+      "provider": "tripo",
+      "display_name": "Tripo Smart Quad Retopology",
+      "provider_model_id": "v3.0",
+      "task": "postprocess_3d",
+      "operation_kind": "retopology",
+      "output_topology": "quad",
+      "advisory_cost": "~40 credits",
+      "status": "stable",
+      "enabled": true,
+      "pipeline_roles": ["postprocess_retopology"],
+      "input_types": ["model_task_id", "model_file"],
+      "output_roles": ["model_fbx", "thumbnail"],
+      "preferred_asset_role": "model_fbx",
+      "fallback_order": ["model_fbx"],
+      "supports_pbr": false,
+      "default_texture_expected": false,
+      "preprocessing": {
+        "recommended": false,
+        "required": false
+      },
+      "options": [
+        {
+          "key": "quad",
+          "label": "Quad Topology",
+          "kind": "boolean",
+          "default": true
+        },
+        {
+          "key": "face_limit",
+          "label": "Target Quads",
+          "kind": "integer",
+          "default": 5000,
+          "min": 500,
+          "max": 10000,
+          "step": 500
+        }
+      ],
+      "docs_url": "https://platform.tripo3d.ai/docs"
+    },
+    {
+      "model_id": "tripo/convert",
+      "provider": "tripo",
+      "display_name": "Tripo Format Convert",
+      "provider_model_id": "convert",
+      "task": "postprocess_3d",
+      "operation_kind": "convert",
+      "output_topology": "dynamic",
+      "advisory_cost": "~5 credits",
+      "status": "stable",
+      "enabled": true,
+      "pipeline_roles": ["postprocess_convert"],
+      "input_types": ["model_task_id", "model_file"],
+      "output_roles": ["model_fbx", "model_obj", "model_glb", "model_stl", "model_usdz"],
+      "preferred_asset_role": "model_fbx",
+      "fallback_order": ["model_fbx", "model_obj", "model_glb"],
+      "supports_pbr": true,
+      "default_texture_expected": true,
+      "preprocessing": {
+        "recommended": false,
+        "required": false
+      },
+      "options": [
+        {
+          "key": "target_format",
+          "label": "Target Format",
+          "kind": "enum",
+          "default": "FBX",
+          "allowed_values": ["FBX", "OBJ", "GLB", "STL", "USDZ"]
+        }
+      ],
+      "docs_url": "https://platform.tripo3d.ai/docs"
+    }
+  ]
+}

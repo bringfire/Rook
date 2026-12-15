@@ -8,10 +8,13 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Rook.Artifacts;
+using Rook.Handlers;
+using Rook.InternalBridge;
 using Rook.Services.Reconstruction;
 using Rook.Services.Reconstruction.Fal;
 using Rook.Services.Vision.Fal;
 using Rook.Services.Vision.Generation;
+using Rook.UI.Vision;
 using Xunit;
 
 namespace Rook.Tests.Services.Reconstruction;
@@ -103,7 +106,7 @@ public sealed class ReconstructionJobManagerTests : IDisposable
     }
 
     [Fact]
-    public async Task Cancel_PollingJob_AttemptsRemoteCancelAndRecordsCancellationRequested()
+    public async Task Cancel_PollingJob_ConfirmedCancel_RecordsCancelled()
     {
         var fixture = CreateFixture();
         var source = fixture.Store.Create(
@@ -113,16 +116,21 @@ public sealed class ReconstructionJobManagerTests : IDisposable
 
         var cancel = await fixture.Manager.CancelAsync(submit.Job!.JobId, CancellationToken.None);
 
-        Assert.Equal(ReconstructionJobState.CancellationRequested, cancel.State);
+        Assert.Equal(ReconstructionJobState.Cancelled, cancel.State);
         Assert.Equal(new[] { "req-123" }, fixture.Provider.CancelCalls);
         var status = fixture.Manager.Status(submit.Job.JobId);
-        Assert.Equal(ReconstructionJobState.CancellationRequested, status.Job!.State);
+        Assert.Equal(ReconstructionJobState.Cancelled, status.Job!.State);
     }
 
     [Fact]
     public async Task StatusAsync_CancellationRequestedWithNonterminalProvider_PreservesCancellationRequested()
     {
         var fixture = CreateFixture();
+        fixture.Provider.CancelOutcome = new FailedCancelOutcome(new GenerationError(
+            GenerationErrorCode.ExecutionFailed,
+            "Remote cancellation was requested.",
+            Retryable: false,
+            ProviderErrorCode: "fal_cancellation_requested"));
         var source = fixture.Store.Create(
             "generated_image",
             new[] { new BlobInput("image", new byte[] { 1, 2, 3 }, "png") });
@@ -181,8 +189,8 @@ public sealed class ReconstructionJobManagerTests : IDisposable
         Assert.True(result.Success);
         Assert.Equal(2, fixture.Publisher.Published.Count);                 // both slots published
         var submitted = Assert.Single(fixture.Provider.SubmitRequests);
-        Assert.Equal("input_image_url", submitted.ViewUrls[0].Field);       // front first
-        Assert.Equal("left_image_url", submitted.ViewUrls[1].Field);
+        Assert.Equal("input_image_url", submitted.Views[0].Field);       // front first
+        Assert.Equal("left_image_url", submitted.Views[1].Field);
     }
 
     [Fact]
@@ -321,7 +329,7 @@ public sealed class ReconstructionJobManagerTests : IDisposable
         var fixture = CreateFixture();
         fixture.Provider.StatusComplete.Enqueue(true);
         fixture.Provider.ResultJson = GlbResultJson;
-        fixture.Downloader.Files["https://example.test/model.glb"] = new byte[] { 9, 8, 7 };
+        fixture.Downloader.Files["https://example.test/model.glb"] = MinimalValidGlbBytes;
         var front = fixture.Store.Create("generated_image", new[] { new BlobInput("image", new byte[] { 1 }, "png") });
         var left = fixture.Store.Create("generated_image", new[] { new BlobInput("image", new byte[] { 2 }, "png") });
 
@@ -354,7 +362,7 @@ public sealed class ReconstructionJobManagerTests : IDisposable
         var fixture = CreateFixture();
         fixture.Provider.StatusComplete.Enqueue(true);
         fixture.Provider.ResultJson = GlbResultJson;
-        fixture.Downloader.Files["https://example.test/model.glb"] = new byte[] { 9, 8, 7 };
+        fixture.Downloader.Files["https://example.test/model.glb"] = MinimalValidGlbBytes;
         var source = fixture.Store.Create(
             "generated_image",
             new[] { new BlobInput("image", new byte[] { 1, 2, 3 }, "png") });
@@ -380,7 +388,7 @@ public sealed class ReconstructionJobManagerTests : IDisposable
         var fixture = CreateFixture();
         fixture.Provider.StatusComplete.Enqueue(true);
         fixture.Provider.ResultJson = GlbResultJson;
-        fixture.Downloader.Files["https://example.test/model.glb"] = new byte[] { 9, 8, 7 };
+        fixture.Downloader.Files["https://example.test/model.glb"] = MinimalValidGlbBytes;
         var source = fixture.Store.Create(
             "generated_image",
             new[] { new BlobInput("image", new byte[] { 1, 2, 3 }, "png") });
@@ -400,7 +408,7 @@ public sealed class ReconstructionJobManagerTests : IDisposable
     public async Task StatusAsync_DownloadFailure_RecordsTypedProviderError_NotOpaquePollFailed()
     {
         var fixture = CreateFixture();
-        fixture.Provider.StatusComplete.Enqueue(true);
+        fixture.Provider.FixedStatusComplete = true;
         fixture.Provider.ResultJson = JsonNode.Parse("""
         {
           "model_urls": {
@@ -431,7 +439,7 @@ public sealed class ReconstructionJobManagerTests : IDisposable
         fixture.Provider.ResultStarted = new TaskCompletionSource<bool>();
         fixture.Provider.ReleaseResult = new TaskCompletionSource<bool>();
         fixture.Provider.ResultJson = GlbResultJson;
-        fixture.Downloader.Files["https://example.test/model.glb"] = new byte[] { 9, 8, 7 };
+        fixture.Downloader.Files["https://example.test/model.glb"] = MinimalValidGlbBytes;
         var source = fixture.Store.Create(
             "generated_image",
             new[] { new BlobInput("image", new byte[] { 1, 2, 3 }, "png") });
@@ -457,7 +465,7 @@ public sealed class ReconstructionJobManagerTests : IDisposable
         fixture.Provider.StatusComplete.Enqueue(false);   // first poll: in-progress
         fixture.Provider.StatusComplete.Enqueue(true);    // second poll: completed
         fixture.Provider.ResultJson = GlbResultJson;
-        fixture.Downloader.Files["https://example.test/model.glb"] = new byte[] { 9, 8, 7 };
+        fixture.Downloader.Files["https://example.test/model.glb"] = MinimalValidGlbBytes;
         var source = fixture.Store.Create(
             "generated_image",
             new[] { new BlobInput("image", new byte[] { 1, 2, 3 }, "png") });
@@ -481,7 +489,7 @@ public sealed class ReconstructionJobManagerTests : IDisposable
         var fixture = CreateFixture(pollInterval: TimeSpan.FromMilliseconds(1));
         fixture.Provider.FixedStatusComplete = true;
         fixture.Provider.ResultJson = GlbResultJson;
-        fixture.Downloader.Files["https://example.test/model.glb"] = new byte[] { 9, 8, 7 };
+        fixture.Downloader.Files["https://example.test/model.glb"] = MinimalValidGlbBytes;
         var source = fixture.Store.Create(
             "generated_image",
             new[] { new BlobInput("image", new byte[] { 1, 2, 3 }, "png") });
@@ -507,7 +515,7 @@ public sealed class ReconstructionJobManagerTests : IDisposable
         var fixture = CreateFixture(pollInterval: TimeSpan.FromMilliseconds(5));
         fixture.Provider.BlockStatusUntilCancelled = true;   // GetStatus blocks on the token forever
         fixture.Provider.ResultJson = GlbResultJson;
-        fixture.Downloader.Files["https://example.test/model.glb"] = new byte[] { 9, 8, 7 };
+        fixture.Downloader.Files["https://example.test/model.glb"] = MinimalValidGlbBytes;
         var source = fixture.Store.Create(
             "generated_image",
             new[] { new BlobInput("image", new byte[] { 1, 2, 3 }, "png") });
@@ -660,19 +668,21 @@ public sealed class ReconstructionJobManagerTests : IDisposable
             200,
             @"{""request_id"":""req-1"",""status_url"":""https://queue.fal.run/status/req-1"",""response_url"":""https://queue.fal.run/response/req-1"",""cancel_url"":""https://queue.fal.run/cancel/req-1""}",
             EmptyHeaders()));
-        transport.Gets.Enqueue(new FalHttpResponse(
-            429,
-            "{}",
-            new Dictionary<string, IReadOnlyList<string>> { ["x-fal-needs-retry"] = new[] { "true" } }));
+        for (var i = 0; i < 5; i++)
+        {
+            transport.Gets.Enqueue(new FalHttpResponse(
+                429,
+                "{}",
+                new Dictionary<string, IReadOnlyList<string>> { ["x-fal-needs-retry"] = new[] { "true" } }));
+        }
         var downloader = new FakeDownloader();
         var manager = new ReconstructionJobManager(
             store,
             ReconstructionModelCatalog.FromJson(CatalogJson),
             ledger,
-            new FalReconstructionProvider(transport),
+            MakeFalRegistry(new FalReconstructionProvider(transport), new FakeSourceImagePublisher()),
             new ReconstructionPackageMaterializer(store, downloader),
             new ReconstructionPreprocessMaterializer(store, downloader),
-            new FakeSourceImagePublisher(),
             TimeSpan.FromMilliseconds(2));
         _managers.Add(manager);
         var source = store.Create(
@@ -692,11 +702,6 @@ public sealed class ReconstructionJobManagerTests : IDisposable
     [Fact]
     public async Task RemoveBackground_RealProvider_DrivesPollToComplete_LinkedPreprocessedImage()
     {
-        // End-to-end through the REAL FalReconstructionProvider over a fake transport: a remove_background
-        // job submits, polls to COMPLETED, fetches a BiRefNet result body, and materializes a derived
-        // preprocessed_image linked to the source. This is the path the reviewer flagged as broken:
-        // before the fix, FetchResultAsync failed with "no recognizable asset URLs" because the shared
-        // mapper did not recognize image/mask_image, so the materializer never ran.
         var root = NewTempRoot();
         var store = new ArtifactStore(Path.Combine(root, "artifacts"));
         var ledger = new JsonlReconstructionJobLedger(Path.Combine(root, "ledger.jsonl"));
@@ -706,11 +711,11 @@ public sealed class ReconstructionJobManagerTests : IDisposable
             @"{""request_id"":""req-1"",""status_url"":""https://queue.fal.run/status/req-1"",""response_url"":""https://queue.fal.run/response/req-1"",""cancel_url"":""https://queue.fal.run/cancel/req-1""}",
             EmptyHeaders()));
         transport.Gets.Enqueue(new FalHttpResponse(
-            200, @"{""status"":""COMPLETED"",""request_id"":""req-1""}", EmptyHeaders()));   // status poll
+            200, @"{""status"":""COMPLETED"",""request_id"":""req-1""}", EmptyHeaders()));
         transport.Gets.Enqueue(new FalHttpResponse(
             200,
             @"{""image"":{""url"":""https://example.test/out.png""},""mask_image"":{""url"":""https://example.test/mask.png""}}",
-            EmptyHeaders()));                                                                  // result fetch
+            EmptyHeaders()));
         var downloader = new FakeDownloader();
         downloader.Files["https://example.test/out.png"] = new byte[] { 10, 11 };
         downloader.Files["https://example.test/mask.png"] = new byte[] { 20, 21 };
@@ -718,10 +723,9 @@ public sealed class ReconstructionJobManagerTests : IDisposable
             store,
             ReconstructionModelCatalog.FromJson(CatalogJson),
             ledger,
-            new FalReconstructionProvider(transport),
+            MakeFalRegistry(new FalReconstructionProvider(transport), new FakeSourceImagePublisher()),
             new ReconstructionPackageMaterializer(store, downloader),
             new ReconstructionPreprocessMaterializer(store, downloader),
-            new FakeSourceImagePublisher(),
             TimeSpan.FromMilliseconds(2));
         _managers.Add(manager);
         var source = store.Create(
@@ -765,10 +769,9 @@ public sealed class ReconstructionJobManagerTests : IDisposable
             store,
             ReconstructionModelCatalog.FromJson(CatalogJson),
             ledger,
-            new FalReconstructionProvider(transport),
+            MakeFalRegistry(new FalReconstructionProvider(transport), new FakeSourceImagePublisher()),
             new ReconstructionPackageMaterializer(store, new FakeDownloader()),
             new ReconstructionPreprocessMaterializer(store, new FakeDownloader()),
-            new FakeSourceImagePublisher(),
             TimeSpan.FromMilliseconds(2));
         _managers.Add(manager);
         var source = store.Create(
@@ -783,6 +786,7 @@ public sealed class ReconstructionJobManagerTests : IDisposable
         var terminal = manager.List(10).Jobs.Single();
         Assert.Equal(ReconstructionJobState.Interrupted, terminal.State);
         Assert.Equal(terminal.JobId.ToString("D"), submit.Failure.Details["job_id"]);
+        Assert.Equal("unknown", submit.Failure.Details["disposition"]);
         Assert.False(terminal.Error!.Retryable);
         Assert.Equal("fal_submission_unknown", terminal.Error.Details["provider_error_code"]);
         Assert.Equal("provider_unavailable", terminal.Error!.Code);
@@ -791,8 +795,6 @@ public sealed class ReconstructionJobManagerTests : IDisposable
     [Fact]
     public async Task ProviderTransportFailure_DuringStatusPoll_SurfacesProviderUnavailable_NotPollFailed()
     {
-        // Submit succeeds (200), but the status GET throws a raw transport fault during polling. Before
-        // the convergence this fell through to the manager's opaque poll_failed; it must now be typed.
         var root = NewTempRoot();
         var store = new ArtifactStore(Path.Combine(root, "artifacts"));
         var ledger = new JsonlReconstructionJobLedger(Path.Combine(root, "ledger.jsonl"));
@@ -805,10 +807,9 @@ public sealed class ReconstructionJobManagerTests : IDisposable
             store,
             ReconstructionModelCatalog.FromJson(CatalogJson),
             ledger,
-            new FalReconstructionProvider(transport),
+            MakeFalRegistry(new FalReconstructionProvider(transport), new FakeSourceImagePublisher()),
             new ReconstructionPackageMaterializer(store, new FakeDownloader()),
             new ReconstructionPreprocessMaterializer(store, new FakeDownloader()),
-            new FakeSourceImagePublisher(),
             TimeSpan.FromMilliseconds(2));
         _managers.Add(manager);
         var source = store.Create(
@@ -821,15 +822,13 @@ public sealed class ReconstructionJobManagerTests : IDisposable
             2000);
 
         var rec = manager.Status(submit.Job!.JobId).Job!;
-        Assert.Equal("provider_unavailable", rec.Error!.Code);   // typed, not opaque "poll_failed"
+        Assert.Equal("provider_unavailable", rec.Error!.Code);
         Assert.True(rec.Error.Retryable);
     }
 
     [Fact]
     public async Task Submit_MissingApiKey_RecordsMissingCredential_NotSubmitFailed()
     {
-        // Real source publisher + a secret store with no fal key → PublishAsync throws the typed
-        // credential exception at the fal edge, which the submit boundary maps to missing_credential.
         var root = NewTempRoot();
         var store = new ArtifactStore(Path.Combine(root, "artifacts"));
         var ledger = new JsonlReconstructionJobLedger(Path.Combine(root, "ledger.jsonl"));
@@ -837,10 +836,9 @@ public sealed class ReconstructionJobManagerTests : IDisposable
             store,
             ReconstructionModelCatalog.FromJson(CatalogJson),
             ledger,
-            new FakeReconstructionProvider(),
+            MakeFalRegistry(new FakeReconstructionProvider(), new FalReconstructionSourceImagePublisher(new FalApiClient(), new NullSecretStore())),
             new ReconstructionPackageMaterializer(store, new FakeDownloader()),
-            new ReconstructionPreprocessMaterializer(store, new FakeDownloader()),
-            new FalReconstructionSourceImagePublisher(new FalApiClient(), new NullSecretStore()));
+            new ReconstructionPreprocessMaterializer(store, new FakeDownloader()));
         _managers.Add(manager);
         var source = store.Create(
             "generated_image",
@@ -890,10 +888,9 @@ public sealed class ReconstructionJobManagerTests : IDisposable
             store,
             ReconstructionModelCatalog.FromJson(CatalogJson),
             ledger,
-            new FalReconstructionProvider(new FalApiTransport(new FalApiClient(), () => null)),
+            MakeFalRegistry(new FalReconstructionProvider(new FalApiTransport(new FalApiClient(), () => null)), new FakeSourceImagePublisher()),
             new ReconstructionPackageMaterializer(store, new FakeDownloader()),
-            new ReconstructionPreprocessMaterializer(store, new FakeDownloader()),
-            new FakeSourceImagePublisher());
+            new ReconstructionPreprocessMaterializer(store, new FakeDownloader()));
         _managers.Add(manager);
 
         var jobId = Guid.NewGuid();
@@ -918,8 +915,6 @@ public sealed class ReconstructionJobManagerTests : IDisposable
     [Fact]
     public async Task Poll_MissingApiKey_RecordsMissingCredential_NotPollFailed()
     {
-        // Real provider over a transport with no key. Seed a polling job directly (submit would itself
-        // fail on the missing key), then poll → GetStatus → Key() throws → typed missing_credential.
         var root = NewTempRoot();
         var store = new ArtifactStore(Path.Combine(root, "artifacts"));
         var ledger = new JsonlReconstructionJobLedger(Path.Combine(root, "ledger.jsonl"));
@@ -927,10 +922,9 @@ public sealed class ReconstructionJobManagerTests : IDisposable
             store,
             ReconstructionModelCatalog.FromJson(CatalogJson),
             ledger,
-            new FalReconstructionProvider(new FalApiTransport(new FalApiClient(), () => null)),
+            MakeFalRegistry(new FalReconstructionProvider(new FalApiTransport(new FalApiClient(), () => null)), new FakeSourceImagePublisher()),
             new ReconstructionPackageMaterializer(store, new FakeDownloader()),
-            new ReconstructionPreprocessMaterializer(store, new FakeDownloader()),
-            new FakeSourceImagePublisher());
+            new ReconstructionPreprocessMaterializer(store, new FakeDownloader()));
         _managers.Add(manager);
 
         var jobId = Guid.NewGuid();
@@ -1361,7 +1355,7 @@ public sealed class ReconstructionJobManagerTests : IDisposable
         var fixture = CreateFixture();
         fixture.Provider.StatusComplete.Enqueue(true);
         fixture.Provider.ResultJson = GlbResultJson;                 // model_glb only → no texture/material
-        fixture.Downloader.Files["https://example.test/model.glb"] = new byte[] { 9, 8, 7 };
+        fixture.Downloader.Files["https://example.test/model.glb"] = MinimalValidGlbBytes;
         var source = fixture.Store.Create(
             "generated_image",
             new[] { new BlobInput("image", new byte[] { 1, 2, 3 }, "png") });
@@ -1505,6 +1499,428 @@ public sealed class ReconstructionJobManagerTests : IDisposable
         Assert.DoesNotContain(result.Warnings, w => w.Code == "material_maps_missing");
     }
 
+    [Fact]
+    public async Task Cancel_LosingRaceToComplete_DoesNotOverwriteCompletedWithCancelled()
+    {
+        var fixture = CreateFixture(pollInterval: TimeSpan.FromMilliseconds(5));
+        fixture.Downloader.Files["https://example.test/model.glb"] = MinimalValidGlbBytes;
+        fixture.Provider.CancelStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Provider.ReleaseCancel = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var source = fixture.Store.Create("generated_image", new[] { new BlobInput("image", new byte[] { 1 }, "png") });
+        var submit = await fixture.Manager.SubmitAsync(Request(source.Id), CancellationToken.None);
+        var jobId = submit.Job!.JobId;
+
+        var cancelTask = Task.Run(() => fixture.Manager.CancelAsync(jobId, CancellationToken.None));
+        var started = await Task.WhenAny(fixture.Provider.CancelStarted.Task, Task.Delay(5000));
+        Assert.Same(fixture.Provider.CancelStarted.Task, started);
+
+        // While remote cancel is in flight, background poll completes the job
+        fixture.Provider.FixedStatusComplete = true;
+        await WaitUntil(() => fixture.Manager.Status(jobId).Job!.State == ReconstructionJobState.Complete, 5000);
+
+        fixture.Provider.ReleaseCancel.SetResult(true);
+        var cancelResult = await cancelTask;
+
+        Assert.Equal(ReconstructionJobState.Complete, cancelResult.State);
+        Assert.Equal(ReconstructionJobState.Complete, fixture.Manager.Status(jobId).Job!.State);
+    }
+
+    [Fact]
+    public async Task Cancel_Fal202CancellationRequested_ContinuesPollingToComplete()
+    {
+        var fixture = CreateFixture(pollInterval: TimeSpan.FromMilliseconds(5));
+        fixture.Downloader.Files["https://example.test/model.glb"] = MinimalValidGlbBytes;
+        fixture.Provider.CancelOutcome = new FailedCancelOutcome(new GenerationError(
+            GenerationErrorCode.ExecutionFailed,
+            "Remote cancellation requested.",
+            Retryable: false,
+            ProviderErrorCode: "fal_cancellation_requested"));
+
+        var source = fixture.Store.Create("generated_image", new[] { new BlobInput("image", new byte[] { 1 }, "png") });
+        var submit = await fixture.Manager.SubmitAsync(Request(source.Id), CancellationToken.None);
+        var jobId = submit.Job!.JobId;
+
+        var cancel = await fixture.Manager.CancelAsync(jobId, CancellationToken.None);
+        Assert.Equal(ReconstructionJobState.CancellationRequested, cancel.State);
+        Assert.Null(cancel.Failure);
+
+        fixture.Provider.FixedStatusComplete = true;
+        await WaitUntil(() => fixture.Manager.Status(jobId).Job!.State == ReconstructionJobState.Complete, 5000);
+        Assert.True(fixture.Manager.Status(jobId).ResultAvailable);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Cancel_LocalStopOnlyOutcome_RecordsCancelledWithLocalStopDetails_IncludingTakeover(bool runningLocally)
+    {
+        var fixture = CreateFixture();
+        fixture.Provider.CancelOutcome = new LocalStopOnlyOutcome();
+        var source = fixture.Store.Create("generated_image", new[] { new BlobInput("image", new byte[] { 1 }, "png") });
+
+        Guid jobId;
+        if (runningLocally)
+        {
+            fixture.Provider.BlockStatusUntilCancelled = true;
+            var submit = await fixture.Manager.SubmitAsync(Request(source.Id), CancellationToken.None);
+            jobId = submit.Job!.JobId;
+            await WaitUntil(() => fixture.Provider.StatusCallStarted, 5000);
+        }
+        else
+        {
+            // Simulated crash takeover: job exists in ledger with no entry in _runningJobs
+            jobId = Guid.NewGuid();
+            fixture.Ledger.Append(ReconstructionJobLedgerRecord.Queued(
+                jobId, HunyuanModelId, source.Id, "image", provider: "fal") with
+            {
+                State = ReconstructionJobState.Running,
+                Stage = ReconstructionJobStage.Polling,
+                ProviderJobId = "takeover-req",
+                ProviderStatusUrl = "https://queue.fal.run/status/takeover-req",
+            });
+        }
+
+        var cancel = await fixture.Manager.CancelAsync(jobId, CancellationToken.None);
+
+        Assert.Equal(ReconstructionJobState.Cancelled, cancel.State);
+        Assert.Null(cancel.Failure);
+        var rec = fixture.Manager.Status(jobId).Job!;
+        Assert.Equal(ReconstructionJobState.Cancelled, rec.State);
+        Assert.Equal(ReconstructionJobStage.Cancelled, rec.Stage);
+        Assert.NotNull(rec.Error);
+        Assert.Equal(true, rec.Error!.Details["local_stop_only"]);
+    }
+
+    [Theory]
+    [InlineData("reconstruction_package", "single_image_to_3d")]
+    [InlineData("preprocessed_image", "remove_background")]
+    public async Task CrashAfterCommitRecovery_AcrossMidnight_ViaCancelStatusAndStartupReconcile(
+        string artifactKind,
+        string task)
+    {
+        // Create an artifact inside a yesterday YYYY-MM-DD day directory under pre-allocated IntendedResultArtifactId
+        var root = NewTempRoot();
+        var store = new ArtifactStore(Path.Combine(root, "artifacts"));
+        var ledgerPath = Path.Combine(root, "ledger.jsonl");
+        var source = store.Create("generated_image", new[] { new BlobInput("image", new byte[] { 1, 2 }, "png") });
+
+        var blobs = artifactKind == ReconstructionArtifactKinds.Package
+            ? new[]
+            {
+                new BlobInput(ReconstructionFileRoles.ModelGlb, new byte[] { 1, 2, 3 }, "glb"),
+                new BlobInput(ReconstructionFileRoles.ProviderResultJson, System.Text.Encoding.UTF8.GetBytes("{}"), "json"),
+                new BlobInput(ReconstructionFileRoles.ImportManifest, System.Text.Encoding.UTF8.GetBytes("{}"), "json"),
+            }
+            : new[]
+            {
+                new BlobInput(ReconstructionFileRoles.Image, new byte[] { 4, 5, 6 }, "png"),
+            };
+
+        var committed = store.Create(artifactKind, blobs, parentIds: new[] { source.Id });
+        // Move committed artifact directory into a yesterday YYYY-MM-DD day bucket to prove across-midnight discovery
+        var todayDir = Directory.GetDirectories(Path.Combine(root, "artifacts"))
+            .Single(d => Guid.TryParse(Path.GetFileName(Directory.GetDirectories(d).FirstOrDefault() ?? ""), out _));
+        var artifactSubdir = Directory.GetDirectories(todayDir).Single(d => Path.GetFileName(d) == committed.Id.ToString("D"));
+        var yesterdayBucket = Path.Combine(root, "artifacts", DateTimeOffset.UtcNow.AddDays(-1).ToString("yyyy-MM-dd"));
+        Directory.CreateDirectory(yesterdayBucket);
+        Directory.Move(artifactSubdir, Path.Combine(yesterdayBucket, committed.Id.ToString("D")));
+
+        // 1. Recovery via CancelAsync (cancel-first-after-crash)
+        var f1 = CreateFixture(sharedLedger: ledgerPath, sharedStore: store);
+        var j1 = Guid.NewGuid();
+        f1.Ledger.Append(ReconstructionJobLedgerRecord.Queued(
+            j1, HunyuanModelId, source.Id, "image", task: task, intendedResultArtifactId: committed.Id) with
+        {
+            State = ReconstructionJobState.Running,
+            Stage = ReconstructionJobStage.Materializing,
+            ProviderJobId = "req-cancel-first",
+        });
+        var cancelResult = await f1.Manager.CancelAsync(j1, CancellationToken.None);
+        Assert.Equal(ReconstructionJobState.Complete, cancelResult.State);
+        Assert.Equal(committed.Id, f1.Manager.Status(j1).Job!.ResultArtifactId);
+
+        // 2. Recovery via StatusAsync takeover (including when previously marked Interrupted with IntendedResultArtifactId)
+        var j2 = Guid.NewGuid();
+        f1.Ledger.Append(ReconstructionJobLedgerRecord.Queued(
+            j2, HunyuanModelId, source.Id, "image", task: task, intendedResultArtifactId: committed.Id) with
+        {
+            State = ReconstructionJobState.Interrupted,
+            Stage = ReconstructionJobStage.Error,
+            ProviderJobId = "req-status",
+        });
+        var statusResult = await f1.Manager.StatusAsync(j2, CancellationToken.None);
+        Assert.Equal(ReconstructionJobState.Complete, statusResult.Job!.State);
+        Assert.True(statusResult.ResultAvailable);
+        Assert.Equal(committed.Id, statusResult.Job.ResultArtifactId);
+
+        // 3. Recovery via startup ReconcileInterruptedJobs
+        var j3 = Guid.NewGuid();
+        f1.Ledger.Append(ReconstructionJobLedgerRecord.Queued(
+            j3, HunyuanModelId, source.Id, "image", task: task, intendedResultArtifactId: committed.Id) with
+        {
+            State = ReconstructionJobState.Running,
+            Stage = ReconstructionJobStage.Materializing,
+            ProviderJobId = "req-reconcile",
+        });
+        f1.Manager.ReconcileInterruptedJobs();
+        Assert.Equal(ReconstructionJobState.Complete, f1.Manager.Status(j3).Job!.State);
+    }
+
+    [Fact]
+    public async Task TimeoutWrappers_EmitStructuredReconstructionFailure_WithoutClobberingInnerStructuredErrors()
+    {
+        var context = new ReconstructionExecutionContext();
+        var allocated = Guid.NewGuid();
+        context.SetAllocatedJobId(allocated);
+
+        // 1. WebView timeout emits structured provider_unavailable + job_id + disposition=unknown
+        var webTimeout = await VisionWebSurface.DispatchWithTimeoutAsync(
+            "submit_job",
+            TimeSpan.FromMilliseconds(20),
+            async ct => { await Task.Delay(5000, ct); return new ApiResponse { Success = true }; },
+            "Reconstruction",
+            reconContext: context);
+        Assert.False(webTimeout.Success);
+        Assert.Equal(503, webTimeout.HttpStatus);
+        var webData = Assert.IsAssignableFrom<IDictionary<string, object?>>(webTimeout.Data);
+        Assert.Equal("provider_unavailable", webData["code"]);
+        Assert.Equal(false, webData["retryable"]);
+        var webDetails = Assert.IsAssignableFrom<IDictionary<string, object?>>(webData["details"]);
+        Assert.Equal(allocated.ToString("D"), webDetails["job_id"]);
+        Assert.Equal("unknown", webDetails["disposition"]);
+
+        // 2. Native bridge timeout emits same structured envelope
+        var nativeTimeout = NativeGhBridgeRegistrar.RunVisionAsyncWithTimeout(
+            "{}",
+            async (_, ct) => { await Task.Delay(5000, ct); return new ApiResponse { Success = true }; },
+            TimeSpan.FromMilliseconds(20),
+            reconContext: context);
+        Assert.False(nativeTimeout.Success);
+        var nativeData = Assert.IsAssignableFrom<IDictionary<string, object?>>(nativeTimeout.Data);
+        var nativeDetails = Assert.IsAssignableFrom<IDictionary<string, object?>>(nativeData["details"]);
+        Assert.Equal(allocated.ToString("D"), nativeDetails["job_id"]);
+        Assert.Equal("unknown", nativeDetails["disposition"]);
+
+        // 3. Inner structured error returned BEFORE deadline elapsed is NOT clobbered
+        var innerError = new ApiResponse
+        {
+            Success = false,
+            HttpStatus = 400,
+            Data = new Dictionary<string, object?> { ["code"] = "invalid_request", ["message"] = "preserved" },
+        };
+        var preserved = await VisionWebSurface.DispatchWithTimeoutAsync(
+            "submit_job",
+            TimeSpan.FromMilliseconds(500),
+            async ct =>
+            {
+                await Task.Delay(10);
+                return innerError;
+            },
+            "Reconstruction",
+            reconContext: context);
+        var preservedData = Assert.IsAssignableFrom<IDictionary<string, object?>>(preserved.Data);
+        Assert.Equal("invalid_request", preservedData["code"]);
+
+        // 4. Stalled dispatch that ignores CancellationToken still times out at the deadline
+        var stalledSw = Stopwatch.StartNew();
+        var stalled = await VisionWebSurface.DispatchWithTimeoutAsync(
+            "submit_job",
+            TimeSpan.FromMilliseconds(30),
+            async _ =>
+            {
+                await Task.Delay(5000);
+                return new ApiResponse { Success = true };
+            },
+            "Reconstruction",
+            reconContext: context);
+        stalledSw.Stop();
+        Assert.False(stalled.Success);
+        Assert.Equal(503, stalled.HttpStatus);
+        Assert.True(stalledSw.ElapsedMilliseconds < 2000);
+    }
+
+    [Fact]
+    public async Task Cancel_DuringSourceUploadBeforePost_PreventsPaidPostAndRecordsCancelled()
+    {
+        var fixture = CreateFixture();
+        fixture.Publisher.UploadStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Publisher.WaitUntilCancelled = true;
+        var source = fixture.Store.Create("generated_image", new[] { new BlobInput("image", new byte[] { 1 }, "png") });
+
+        var submitTask = fixture.Manager.SubmitAsync(Request(source.Id), CancellationToken.None);
+        var started = await Task.WhenAny(fixture.Publisher.UploadStarted.Task, Task.Delay(5000));
+        Assert.Same(fixture.Publisher.UploadStarted.Task, started);
+
+        var jobId = Assert.Single(fixture.Manager.List(10).Jobs).JobId;
+        var cancel = await fixture.Manager.CancelAsync(jobId, CancellationToken.None);
+        var submit = await submitTask;
+
+        Assert.Equal(ReconstructionJobState.Cancelled, cancel.State);
+        Assert.False(submit.Success);
+        Assert.Empty(fixture.Provider.SubmitRequests);
+        Assert.Equal(ReconstructionJobState.Cancelled, fixture.Manager.Status(jobId).Job!.State);
+    }
+
+    [Fact]
+    public async Task Cancel_ProviderRejectsCancel_SurfacesErrorWhileContinuingPoll()
+    {
+        var fixture = CreateFixture(pollInterval: TimeSpan.FromMilliseconds(5));
+        fixture.Downloader.Files["https://example.test/model.glb"] = MinimalValidGlbBytes;
+        fixture.Provider.CancelOutcome = new FailedCancelOutcome(new GenerationError(
+            GenerationErrorCode.DependencyUnavailable,
+            "Cancel endpoint returned HTTP 500.",
+            Retryable: true));
+
+        var source = fixture.Store.Create("generated_image", new[] { new BlobInput("image", new byte[] { 1 }, "png") });
+        var submit = await fixture.Manager.SubmitAsync(Request(source.Id), CancellationToken.None);
+        var jobId = submit.Job!.JobId;
+
+        var cancel = await fixture.Manager.CancelAsync(jobId, CancellationToken.None);
+        Assert.NotNull(cancel.Failure);
+        Assert.Equal("provider_unavailable", cancel.Failure!.Code);
+        Assert.Equal(ReconstructionJobState.CancellationRequested, cancel.State);
+
+        fixture.Provider.FixedStatusComplete = true;
+        await WaitUntil(() => fixture.Manager.Status(jobId).Job!.State == ReconstructionJobState.Complete, 5000);
+    }
+
+    [Fact]
+    public async Task Poll_LegacyJobWithoutIntendedId_PersistsIntendedIdBeforeMaterialize()
+    {
+        var fixture = CreateFixture();
+        var jobId = Guid.NewGuid();
+        var src = fixture.Store.Create("generated_image", new[] { new BlobInput("image", new byte[] { 1 }, "png") });
+        fixture.Ledger.Append(ReconstructionJobLedgerRecord.Queued(jobId, HunyuanModelId, src.Id, "image") with
+        {
+            State = ReconstructionJobState.Running,
+            Stage = ReconstructionJobStage.Polling,
+            ProviderJobId = "legacy-req",
+            IntendedResultArtifactId = null,
+        });
+
+        fixture.Provider.FixedStatusComplete = true;
+        fixture.Downloader.Files["https://example.test/model.glb"] = MinimalValidGlbBytes;
+        await fixture.Manager.PollActiveJobAsync(jobId, CancellationToken.None);
+
+        var completed = fixture.Manager.Status(jobId).Job!;
+        Assert.Equal(ReconstructionJobState.Complete, completed.State);
+        Assert.NotNull(completed.IntendedResultArtifactId);
+        Assert.Equal(completed.ResultArtifactId, completed.IntendedResultArtifactId);
+    }
+
+    [Fact]
+    public async Task Dispose_DuringInFlightSourceUpload_CancelsBeforePostAndDrainsCleanly()
+    {
+        var fixture = CreateFixture();
+        fixture.Publisher.UploadStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Publisher.WaitUntilCancelled = true;
+        var source = fixture.Store.Create("generated_image", new[] { new BlobInput("image", new byte[] { 1 }, "png") });
+
+        var submitTask = fixture.Manager.SubmitAsync(Request(source.Id), CancellationToken.None);
+        var started = await Task.WhenAny(fixture.Publisher.UploadStarted.Task, Task.Delay(5000));
+        Assert.Same(fixture.Publisher.UploadStarted.Task, started);
+
+        fixture.Manager.Dispose();
+        var result = await submitTask;
+        Assert.False(result.Success);
+        Assert.Equal("cancelled", result.Failure?.Code);
+        Assert.Empty(fixture.Provider.SubmitRequests);
+        var recorded = Assert.Single(fixture.Ledger.List(10).Jobs);
+        Assert.Equal(ReconstructionJobState.Cancelled, recorded.State);
+    }
+
+    [Fact]
+    public async Task Cancel_WhenSubmitWaitTimesOutBeforeHandle_StaysCancellationRequestedAndCancelsArrivingHandle()
+    {
+        var fixture = CreateFixture();
+        fixture.Manager.InFlightCancelWaitForTests = TimeSpan.FromMilliseconds(50);
+        fixture.Provider.SubmitStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Provider.ReleaseSubmit = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var source = fixture.Store.Create("generated_image", new[] { new BlobInput("image", new byte[] { 1 }, "png") });
+
+        var submitTask = fixture.Manager.SubmitAsync(Request(source.Id), CancellationToken.None);
+        var started = await Task.WhenAny(fixture.Provider.SubmitStarted.Task, Task.Delay(5000));
+        Assert.Same(fixture.Provider.SubmitStarted.Task, started);
+
+        var jobId = Assert.Single(fixture.Ledger.List(10).Jobs).JobId;
+        var cancelResult = await fixture.Manager.CancelAsync(jobId, CancellationToken.None);
+        Assert.Equal(ReconstructionJobState.CancellationRequested, cancelResult.State);
+        Assert.Equal("cancellation_pending", cancelResult.Failure?.Code);
+
+        // Release SubmitAsync with QueuedSubmitOutcome after CancelAsync timed out waiting for the handle.
+        fixture.Provider.ReleaseSubmit.TrySetResult(true);
+        var submitResult = await submitTask;
+        Assert.True(submitResult.Success);
+
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < deadline && fixture.Manager.Status(jobId).Job?.State != ReconstructionJobState.Cancelled)
+            await Task.Delay(25);
+
+        Assert.Equal(ReconstructionJobState.Cancelled, fixture.Manager.Status(jobId).Job?.State);
+        Assert.Single(fixture.Provider.CancelCalls);
+    }
+
+    [Fact]
+    public async Task Cancel_SubmittingRecordWithoutProviderHandle_ReturnsInterruptedInsteadOfCancelled()
+    {
+        var fixture = CreateFixture();
+        var jobId = Guid.NewGuid();
+        var queued = ReconstructionJobLedgerRecord.Queued(
+            jobId,
+            "fal-ai/tripo3d/tripo/v2.5/image-to-3d",
+            Guid.NewGuid(),
+            "image",
+            false,
+            "single_image_to_3d",
+            provider: "fal");
+        fixture.Ledger.Append(queued with
+        {
+            State = ReconstructionJobState.Running,
+            Stage = ReconstructionJobStage.Submitting,
+            ProviderJobId = null,
+            UpdatedAt = DateTimeOffset.UtcNow,
+        });
+
+        var result = await fixture.Manager.CancelAsync(jobId, CancellationToken.None);
+
+        Assert.Equal(ReconstructionJobState.Interrupted, result.State);
+        Assert.Equal("interrupted", result.Failure?.Code);
+        Assert.False(result.Failure?.Retryable);
+        Assert.Equal(ReconstructionJobState.Interrupted, fixture.Manager.Status(jobId).Job?.State);
+    }
+
+    [Fact]
+    public async Task Cancel_CallerCancelsWaitDuringInFlightSubmit_ArrivingHandleStillCancelsViaBackground()
+    {
+        var fixture = CreateFixture();
+        fixture.Provider.SubmitStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Provider.ReleaseSubmit = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var source = fixture.Store.Create("generated_image", new[] { new BlobInput("image", new byte[] { 1 }, "png") });
+
+        var submitTask = fixture.Manager.SubmitAsync(Request(source.Id), CancellationToken.None);
+        var started = await Task.WhenAny(fixture.Provider.SubmitStarted.Task, Task.Delay(5000));
+        Assert.Same(fixture.Provider.SubmitStarted.Task, started);
+
+        var jobId = Assert.Single(fixture.Ledger.List(10).Jobs).JobId;
+        using var callerCts = new CancellationTokenSource(50);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            fixture.Manager.CancelAsync(jobId, callerCts.Token));
+
+        // Now resolve SubmitAsync with QueuedSubmitOutcome; deferred background cancel must still
+        // cancel the arriving provider handle without dropping it.
+        fixture.Provider.ReleaseSubmit.TrySetResult(true);
+        var submitResult = await submitTask;
+        Assert.True(submitResult.Success);
+
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < deadline && fixture.Manager.Status(jobId).Job?.State != ReconstructionJobState.Cancelled)
+            await Task.Delay(25);
+
+        Assert.Equal(ReconstructionJobState.Cancelled, fixture.Manager.Status(jobId).Job?.State);
+        Assert.Single(fixture.Provider.CancelCalls);
+    }
+
     private static readonly JsonNode GlbResultJson = JsonNode.Parse("""
     {
       "model_urls": {
@@ -1513,24 +1929,37 @@ public sealed class ReconstructionJobManagerTests : IDisposable
     }
     """)!;
 
-    private Fixture CreateFixture(TimeSpan? pollInterval = null, string? sharedLedger = null)
+    private static ReconstructionProviderRegistry MakeFalRegistry(
+        IReconstructionProvider provider,
+        IReconstructionSourceImagePublisher publisher)
+        => new(new[]
+        {
+            new ReconstructionProviderRegistration(
+                "fal",
+                provider,
+                publisher,
+                _ => true,
+                FalReconstructionProvider.SupportedExtensions),
+        });
+
+    private Fixture CreateFixture(TimeSpan? pollInterval = null, string? sharedLedger = null, ArtifactStore? sharedStore = null)
     {
         var root = NewTempRoot();
-        var store = new ArtifactStore(Path.Combine(root, "artifacts"));
+        var store = sharedStore ?? new ArtifactStore(Path.Combine(root, "artifacts"));
         var ledger = new JsonlReconstructionJobLedger(sharedLedger ?? Path.Combine(root, "ledger.jsonl"));
         var provider = new FakeReconstructionProvider();
         var downloader = new FakeDownloader();
         var publisher = new FakeSourceImagePublisher();
         var materializer = new ReconstructionPackageMaterializer(store, downloader);
         var preprocessMaterializer = new ReconstructionPreprocessMaterializer(store, downloader);
+        var registry = MakeFalRegistry(provider, publisher);
         var manager = new ReconstructionJobManager(
             store,
             ReconstructionModelCatalog.FromJson(CatalogJson),
             ledger,
-            provider,
+            registry,
             materializer,
             preprocessMaterializer,
-            publisher,
             pollInterval);
         _managers.Add(manager);
         return new Fixture(store, ledger, provider, downloader, publisher, manager);
@@ -1583,6 +2012,822 @@ public sealed class ReconstructionJobManagerTests : IDisposable
             new JsonObject { ["enable_pbr"] = true }, model));
     }
 
+    [Fact]
+    public async Task PollActiveJobAsync_TransientRetryableStatusAndResultErrors_RetryWithoutAbandoningPaidJob()
+    {
+        var fixture = CreateFixture(pollInterval: TimeSpan.FromMilliseconds(2));
+        var src = fixture.Store.Create("generated_image", new[] { new BlobInput("image", new byte[] { 1, 2, 3 }, "png") });
+        fixture.Downloader.Files["https://example.test/model.glb"] = MinimalValidGlbBytes;
+        fixture.Provider.StatusOutcomes.Enqueue(new FailedStatusOutcome(
+            new GenerationError(GenerationErrorCode.QuotaExceeded, "429", Retryable: true, ProviderErrorCode: "http_429")));
+        fixture.Provider.StatusOutcomes.Enqueue(new ProviderCompleteStatusOutcome(new ProviderJobHandle("req-123")));
+        fixture.Provider.StatusOutcomes.Enqueue(new ProviderCompleteStatusOutcome(new ProviderJobHandle("req-123")));
+        fixture.Provider.ResultOutcomes.Enqueue(new FailedResultOutcome(
+            new GenerationError(GenerationErrorCode.DependencyUnavailable, "503", Retryable: true, ProviderErrorCode: "http_503")));
+
+        var submit = await fixture.Manager.SubmitAsync(Request(src.Id), CancellationToken.None);
+        Assert.True(submit.Success);
+        var jobId = submit.Job!.JobId;
+
+        await WaitUntil(
+            () => fixture.Manager.Status(jobId).Job!.State == ReconstructionJobState.Complete,
+            2000);
+
+        var completed = fixture.Manager.Status(jobId);
+        Assert.Equal(ReconstructionJobState.Complete, completed.Job!.State);
+        Assert.Empty(fixture.Provider.StatusOutcomes);
+        Assert.Empty(fixture.Provider.ResultOutcomes);
+        Assert.Equal(2, fixture.Provider.ResultCalls.Count);
+    }
+
+    [Fact]
+    public async Task SubmitAsync_ProviderSubmitThrowsUnexpectedException_RecordedAsNonRetryableUnknown()
+    {
+        var fixture = CreateFixture();
+        var src = fixture.Store.Create("generated_image", new[] { new BlobInput("image", new byte[] { 1, 2, 3 }, "png") });
+        fixture.Provider.OnSubmit = _ => throw new ArgumentException("duplicate key");
+
+        var submit = await fixture.Manager.SubmitAsync(Request(src.Id), CancellationToken.None);
+        Assert.False(submit.Success);
+        Assert.NotNull(submit.Failure);
+        Assert.False(submit.Failure!.Retryable);
+        Assert.Equal("unknown", submit.Failure.Details["disposition"]);
+        Assert.True(submit.Failure.Details.ContainsKey("job_id"));
+    }
+
+    [Fact]
+    public async Task PostprocessAsync_TexturedObjWithoutTaskId_RejectedBeforeBilling()
+    {
+        var store = new ArtifactStore(NewTempRoot());
+        var ledger = new JsonlReconstructionJobLedger(Path.Combine(NewTempRoot(), "ledger.jsonl"));
+        var tripo = new FakePostprocessTripoProvider();
+        var catalog = ReconstructionModelCatalog.FromJson("""
+        {
+          "schema_version": 1,
+          "models": [
+            {
+              "model_id": "tripo/convert",
+              "provider": "tripo",
+              "task": "postprocess_3d",
+              "operation_kind": "convert",
+              "status": "stable",
+              "enabled": true,
+              "pipeline_roles": ["postprocess_convert"],
+              "input_types": ["model_package"],
+              "output_roles": ["model_glb"],
+              "preferred_asset_role": "model_glb",
+              "fallback_order": ["model_glb"],
+              "supports_pbr": true,
+              "input": { "mode": "single_image", "source_field": "input" },
+              "preprocessing": { "recommended": false, "required": false },
+              "options": [
+                { "key": "target_format", "label": "Target Format", "kind": "enum", "default": "GLB", "allowed_values": ["GLB"] }
+              ]
+            }
+          ]
+        }
+        """);
+        var downloader = new FakeDownloader();
+        var manager = new ReconstructionJobManager(
+            store,
+            catalog,
+            ledger,
+            new ReconstructionProviderRegistry(new[]
+            {
+                new ReconstructionProviderRegistration("tripo", tripo, new FakeSourceImagePublisher(), _ => true, new[] { ".png" }, ModelAssetPublisher: tripo),
+            }),
+            new ReconstructionPackageMaterializer(store, downloader),
+            new ReconstructionPreprocessMaterializer(store, downloader));
+        _managers.Add(manager);
+
+        var objPkg = store.Create(
+            ReconstructionArtifactKinds.Package,
+            new[]
+            {
+                new BlobInput(ReconstructionFileRoles.ModelObj, System.Text.Encoding.UTF8.GetBytes("v 0 0 0"), "obj"),
+                new BlobInput(ReconstructionFileRoles.MaterialMtl, System.Text.Encoding.UTF8.GetBytes("newmtl m"), "mtl"),
+                new BlobInput("texture_base_color", new byte[] { 1, 2, 3 }, "png"),
+            },
+            metadata: new Dictionary<string, JsonNode?>
+            {
+                ["provider"] = JsonValue.Create("tripo"),
+                ["operation"] = JsonValue.Create(ReconstructionOperationKind.Convert),
+            });
+
+        var result = await manager.PostprocessAsync(
+            new ReconstructionPostprocessRequest(objPkg.Id, ReconstructionOperationKind.Convert, "tripo/convert", new JsonObject { ["target_format"] = "GLB" }),
+            CancellationToken.None);
+
+        Assert.False(result.Success);
+        Assert.Equal("postprocess_source_ineligible", result.Failure!.Code);
+        Assert.Empty(ledger.List(10).Jobs);
+    }
+
+    [Fact]
+    public async Task StatusAsync_RecoverableRetryablePollErrorWithProviderHandle_RecoversToComplete()
+    {
+        var fixture = CreateFixture(pollInterval: TimeSpan.FromMilliseconds(2));
+        var src = fixture.Store.Create("generated_image", new[] { new BlobInput("image", new byte[] { 1, 2, 3 }, "png") });
+        fixture.Downloader.Files["https://example.test/model.glb"] = MinimalValidGlbBytes;
+        for (var i = 0; i < 5; i++)
+        {
+            fixture.Provider.StatusOutcomes.Enqueue(new FailedStatusOutcome(
+                new GenerationError(GenerationErrorCode.QuotaExceeded, "429", Retryable: true, ProviderErrorCode: "http_429")));
+        }
+
+        var submit = await fixture.Manager.SubmitAsync(Request(src.Id), CancellationToken.None);
+        Assert.True(submit.Success);
+        var jobId = submit.Job!.JobId;
+
+        await WaitUntil(() => fixture.Manager.Status(jobId).Job!.State == ReconstructionJobState.Error, 2000);
+        var err = fixture.Manager.Status(jobId).Job!;
+        Assert.Equal("quota_exceeded", err.Error!.Code);
+        Assert.True(err.Error.Retryable);
+        Assert.False(string.IsNullOrWhiteSpace(err.ProviderJobId));
+
+        fixture.Provider.StatusOutcomes.Enqueue(new ProviderCompleteStatusOutcome(new ProviderJobHandle("req-123")));
+        var recovered = await fixture.Manager.StatusAsync(jobId, CancellationToken.None);
+        Assert.True(recovered.Success);
+        Assert.Equal(ReconstructionJobState.Complete, recovered.Job!.State);
+        Assert.True(recovered.ResultAvailable);
+    }
+
+    [Fact]
+    public async Task PollActiveJobAsync_RepeatedResultFetchFailures_HitRetryLimitAndDoNotLoopForever()
+    {
+        var fixture = CreateFixture(pollInterval: TimeSpan.FromMilliseconds(2));
+        var src = fixture.Store.Create("generated_image", new[] { new BlobInput("image", new byte[] { 1, 2, 3 }, "png") });
+        for (var i = 0; i < 6; i++)
+        {
+            fixture.Provider.StatusOutcomes.Enqueue(new ProviderCompleteStatusOutcome(new ProviderJobHandle("req-123")));
+            fixture.Provider.ResultOutcomes.Enqueue(new FailedResultOutcome(
+                new GenerationError(GenerationErrorCode.DependencyUnavailable, "503", Retryable: true, ProviderErrorCode: "http_503")));
+        }
+
+        var submit = await fixture.Manager.SubmitAsync(Request(src.Id), CancellationToken.None);
+        Assert.True(submit.Success);
+        var jobId = submit.Job!.JobId;
+
+        await WaitUntil(() => fixture.Manager.Status(jobId).Job!.State == ReconstructionJobState.Error, 3000);
+        var err = fixture.Manager.Status(jobId).Job!;
+        Assert.Equal(ReconstructionJobState.Error, err.State);
+        Assert.Equal("provider_unavailable", err.Error!.Code);
+        Assert.Equal(1, fixture.Provider.StatusOutcomes.Count);
+        Assert.Equal(1, fixture.Provider.ResultOutcomes.Count);
+    }
+
+    [Fact]
+    public async Task CancelAsync_RepeatedCancelOnTripoJob_PreservesLocalStopOnlyTrue()
+    {
+        var root = NewTempRoot();
+        var store = new ArtifactStore(Path.Combine(root, "artifacts"));
+        var ledger = new JsonlReconstructionJobLedger(Path.Combine(root, "ledger.jsonl"));
+        var downloader = new FakeDownloader();
+        var tripo = new FakePostprocessTripoProvider();
+        var catalog = ReconstructionModelCatalog.FromJson("""
+        {
+          "schema_version": 1,
+          "models": [
+            {
+              "model_id": "tripo/v3.1/image-to-model",
+              "provider": "tripo",
+              "task": "single_image_to_3d",
+              "status": "stable",
+              "enabled": true,
+              "pipeline_roles": ["single_image_to_3d"],
+              "input_types": ["image_url"],
+              "output_roles": ["model_glb"],
+              "preferred_asset_role": "model_glb",
+              "fallback_order": ["model_glb"],
+              "supports_pbr": true,
+              "input": { "mode": "single_image", "source_field": "input" },
+              "preprocessing": { "recommended": false, "required": false }
+            }
+          ]
+        }
+        """);
+        var manager = new ReconstructionJobManager(
+            store,
+            catalog,
+            ledger,
+            new ReconstructionProviderRegistry(new[]
+            {
+                new ReconstructionProviderRegistration("tripo", tripo, new FakeSourceImagePublisher(), _ => true, new[] { ".png" }, ModelAssetPublisher: tripo),
+            }),
+            new ReconstructionPackageMaterializer(store, downloader),
+            new ReconstructionPreprocessMaterializer(store, downloader));
+        _managers.Add(manager);
+
+        var src = store.Create("generated_image", new[] { new BlobInput("image", new byte[] { 1 }, "png") });
+        var submit = await manager.SubmitAsync(
+            new ReconstructionSubmitRequest(src.Id, "image", "tripo/v3.1/image-to-model", Array.Empty<ReconstructionPreprocessingStageRequest>(), new JsonObject(), false),
+            CancellationToken.None);
+        Assert.True(submit.Success);
+        var jobId = submit.Job!.JobId;
+
+        var first = await manager.CancelAsync(jobId, CancellationToken.None);
+        Assert.Equal(ReconstructionJobState.Cancelled, first.State);
+        Assert.True(first.LocalStopOnly);
+
+        var second = await manager.CancelAsync(jobId, CancellationToken.None);
+        Assert.Equal(ReconstructionJobState.Cancelled, second.State);
+        Assert.True(second.LocalStopOnly);
+    }
+
+    [Fact]
+    public async Task Result_EmbeddedTexturedFbx_DoesNotEmitFalseMissingTextureWarning()
+    {
+        var fixture = CreateFixture();
+        var jobId = Guid.NewGuid();
+        byte[] minimalEmbeddedFbx;
+        using (var ms = new MemoryStream())
+        using (var bw = new BinaryWriter(ms))
+        {
+            bw.Write(System.Text.Encoding.ASCII.GetBytes("Kaydara FBX Binary  \0"));
+            bw.Write(new byte[] { 0x1A, 0x00 });
+            bw.Write(7400u);
+            void WriteNode(string nodeName, (char Type, byte[] Data)[]? props, Action<Action<string, (char, byte[])[]?, Action?>>? children)
+            {
+                var start = ms.Position;
+                var nb = System.Text.Encoding.ASCII.GetBytes(nodeName);
+                using var pm = new MemoryStream();
+                using var pb = new BinaryWriter(pm);
+                if (props is not null)
+                    foreach (var (t, d) in props) { pb.Write((byte)t); pb.Write((uint)d.Length); pb.Write(d); }
+                bw.Write(0u);
+                bw.Write((uint)(props?.Length ?? 0));
+                bw.Write((uint)pm.Length);
+                bw.Write((byte)nb.Length);
+                bw.Write(nb);
+                bw.Write(pm.ToArray());
+                if (children is not null) { children((c, p, a) => WriteNode(c, p, a is null ? null : _ => a())); bw.Write(new byte[13]); }
+                var end = ms.Position;
+                ms.Position = start;
+                bw.Write((uint)end);
+                ms.Position = end;
+            }
+            WriteNode("Objects", null, addObj =>
+            {
+                addObj("Video", new[] { ('S', System.Text.Encoding.UTF8.GetBytes("v0\0\x01Video")) }, () =>
+                {
+                    WriteNode("Content", new[] { ('R', new byte[] { 0x89, 0x50, 0x4E, 0x47 }) }, null);
+                });
+            });
+            bw.Write(new byte[13]);
+            minimalEmbeddedFbx = ms.ToArray();
+        }
+
+        var mat = await new ReconstructionPackageMaterializer(fixture.Store, fixture.Downloader).MaterializeAsync(
+            jobId,
+            Guid.NewGuid(),
+            Array.Empty<Guid>(),
+            "tripo",
+            HunyuanModelId,
+            new ProviderResultEnvelope(
+                new[] { new ResultArtifact(ReconstructionFileRoles.ModelFbx, new InlineArtifactBody(minimalEmbeddedFbx), "application/octet-stream", new Dictionary<string, JsonNode> { ["file_extension"] = "fbx", ["file_name"] = "textured.fbx" }) },
+                new Dictionary<string, JsonNode> { ["provider_result_json"] = new JsonObject() }),
+            CancellationToken.None);
+        Assert.True(mat.Success);
+        fixture.Ledger.Append(ReconstructionJobLedgerRecord.Queued(jobId, HunyuanModelId, Guid.NewGuid(), "image", textureExpected: true) with
+        {
+            State = ReconstructionJobState.Complete,
+            Stage = ReconstructionJobStage.Complete,
+            ResultArtifactId = mat.Package!.Id,
+            ResultAvailable = true,
+        });
+
+        var result = fixture.Manager.Result(jobId);
+        Assert.True(result.Success);
+        Assert.DoesNotContain(result.Warnings, w => w.Code == "result_missing_texture");
+    }
+
+    [Fact]
+    public async Task StatusAsync_DuringActiveBackoffWindow_DoesNotBurnRetryBudget()
+    {
+        var fixture = CreateFixture(pollInterval: TimeSpan.FromMilliseconds(200));
+        var src = fixture.Store.Create("generated_image", new[] { new BlobInput("image", new byte[] { 1, 2, 3 }, "png") });
+        for (var i = 0; i < 4; i++)
+        {
+            fixture.Provider.StatusOutcomes.Enqueue(new FailedStatusOutcome(
+                new GenerationError(GenerationErrorCode.QuotaExceeded, "429", Retryable: true, ProviderErrorCode: "http_429")));
+        }
+
+        var submit = await fixture.Manager.SubmitAsync(Request(src.Id), CancellationToken.None);
+        Assert.True(submit.Success);
+        var jobId = submit.Job!.JobId;
+
+        // Wait for the background worker to consume its first transient failure (creating a ~400ms backoff window)
+        await WaitUntil(() => fixture.Provider.StatusOutcomes.Count <= 3, 2000);
+        for (var i = 0; i < 6; i++)
+        {
+            var s = await fixture.Manager.StatusAsync(jobId, CancellationToken.None);
+            Assert.Equal(ReconstructionJobState.Running, s.Job!.State);
+        }
+
+        // Rapid UI polls during the backoff window must NOT burn through all remaining 3 retries.
+        Assert.True(fixture.Provider.StatusOutcomes.Count >= 1);
+    }
+
+    [Fact]
+    public async Task StatusAsync_RecoverableErrorHitsCompleteThenTransientResultFetchFailure_ResumesBackgroundPollingAndCompletes()
+    {
+        var fixture = CreateFixture(pollInterval: TimeSpan.FromMilliseconds(2));
+        var src = fixture.Store.Create("generated_image", new[] { new BlobInput("image", new byte[] { 1, 2, 3 }, "png") });
+        fixture.Downloader.Files["https://example.test/model.glb"] = MinimalValidGlbBytes;
+        for (var i = 0; i < 5; i++)
+        {
+            fixture.Provider.StatusOutcomes.Enqueue(new FailedStatusOutcome(
+                new GenerationError(GenerationErrorCode.QuotaExceeded, "429", Retryable: true, ProviderErrorCode: "http_429")));
+        }
+
+        var submit = await fixture.Manager.SubmitAsync(Request(src.Id), CancellationToken.None);
+        Assert.True(submit.Success);
+        var jobId = submit.Job!.JobId;
+
+        await WaitUntil(() => fixture.Manager.Status(jobId).Job!.State == ReconstructionJobState.Error, 2000);
+
+        // Next on-demand poll observes provider Complete, but result fetch transiently fails once;
+        // background polling must automatically resume and finish on the next poll.
+        fixture.Provider.StatusOutcomes.Enqueue(new ProviderCompleteStatusOutcome(new ProviderJobHandle("req-123")));
+        fixture.Provider.ResultOutcomes.Enqueue(new FailedResultOutcome(
+            new GenerationError(GenerationErrorCode.DependencyUnavailable, "503", Retryable: true, ProviderErrorCode: "http_503")));
+        fixture.Provider.StatusOutcomes.Enqueue(new ProviderCompleteStatusOutcome(new ProviderJobHandle("req-123")));
+
+        var mid = await fixture.Manager.StatusAsync(jobId, CancellationToken.None);
+        Assert.Equal(ReconstructionJobState.Running, mid.Job!.State);
+
+        await WaitUntil(() => fixture.Manager.Status(jobId).Job!.State == ReconstructionJobState.Complete, 2000);
+        Assert.Equal(ReconstructionJobState.Complete, fixture.Manager.Status(jobId).Job!.State);
+    }
+
+    [Fact]
+    public async Task Retryable_MaterializationDownloadFailure_MarksPollRecoverable_AndRecoversWithSingleSubmit()
+    {
+        var fixture = CreateFixture(TimeSpan.FromMilliseconds(20));
+        var src = fixture.Store.Create("generated_image", new[] { new BlobInput("image", new byte[] { 1, 2, 3 }, "png") });
+        // Model GLB URL is NOT populated yet in FakeDownloader, so download fails with Retryable: true.
+        fixture.Provider.StatusOutcomes.Enqueue(new ProviderCompleteStatusOutcome(new ProviderJobHandle("req-cdn-503")));
+
+        var submit = await fixture.Manager.SubmitAsync(Request(src.Id), CancellationToken.None);
+        Assert.True(submit.Success);
+        var jobId = submit.Job!.JobId;
+
+        await WaitUntil(() => fixture.Manager.Status(jobId).Job!.State == ReconstructionJobState.Error, 2000);
+        var failed = fixture.Manager.Status(jobId).Job!;
+        Assert.NotNull(failed.Error);
+        Assert.True(failed.Error!.Retryable);
+        Assert.NotNull(failed.Error.Details);
+        Assert.Equal(true, failed.Error.Details!["poll_recoverable"]);
+        Assert.Single(fixture.Provider.SubmitRequests);
+
+        // Once the CDN recovers, StatusAsync resumes against the existing provider job ID without resubmitting.
+        fixture.Downloader.Files["https://example.test/model.glb"] = MinimalValidGlbBytes;
+        fixture.Provider.StatusOutcomes.Enqueue(new ProviderCompleteStatusOutcome(new ProviderJobHandle("req-cdn-503")));
+
+        var resumed = await fixture.Manager.StatusAsync(jobId, CancellationToken.None);
+        Assert.Equal(ReconstructionJobState.Complete, resumed.Job!.State);
+        Assert.Single(fixture.Provider.SubmitRequests);
+    }
+
+    [Fact]
+    public async Task Cancel_WhenDeferredCancelSettlesAsLocalStopOnlyDuringWait_PreservesLocalStopOnlyFlag()
+    {
+        var fixture = CreateFixture();
+        fixture.Manager.InFlightCancelWaitForTests = TimeSpan.FromSeconds(5);
+        fixture.Provider.SubmitStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Provider.ReleaseSubmit = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Provider.CancelOutcome = new LocalStopOnlyOutcome();
+        var source = fixture.Store.Create("generated_image", new[] { new BlobInput("image", new byte[] { 1, 2 }, "png") });
+
+        var submitTask = fixture.Manager.SubmitAsync(Request(source.Id), CancellationToken.None);
+        Assert.Same(fixture.Provider.SubmitStarted.Task, await Task.WhenAny(fixture.Provider.SubmitStarted.Task, Task.Delay(5000)));
+        var jobId = Assert.Single(fixture.Ledger.List(10).Jobs).JobId;
+
+        var cancelTask = fixture.Manager.CancelAsync(jobId, CancellationToken.None);
+        await WaitUntil(() => fixture.Manager.Status(jobId).Job?.State == ReconstructionJobState.CancellationRequested, 5000);
+        fixture.Provider.ReleaseSubmit.TrySetResult(true);
+
+        var cancelResult = await cancelTask;
+        await submitTask;
+
+        Assert.Equal(ReconstructionJobState.Cancelled, cancelResult.State);
+        Assert.True(cancelResult.LocalStopOnly);
+    }
+
+    [Fact]
+    public async Task PostprocessAsync_ExternalFbxAndCorruptedManifest_RejectBeforeBilling_AndEmbeddedFbxSucceeds()
+    {
+        var store = new ArtifactStore(NewTempRoot());
+        var ledger = new JsonlReconstructionJobLedger(Path.Combine(NewTempRoot(), "ledger.jsonl"));
+        var tripo = new FakePostprocessTripoProvider();
+        var catalog = ReconstructionModelCatalog.FromJson("""
+        {
+          "schema_version": 1,
+          "models": [
+            {
+              "model_id": "tripo/convert",
+              "provider": "tripo",
+              "task": "postprocess_3d",
+              "operation_kind": "convert",
+              "status": "stable",
+              "enabled": true,
+              "pipeline_roles": ["postprocess_convert"],
+              "input_types": ["model_package"],
+              "output_roles": ["model_glb"],
+              "preferred_asset_role": "model_glb",
+              "fallback_order": ["model_glb"],
+              "supports_pbr": true,
+              "input": { "mode": "single_image", "source_field": "input" },
+              "preprocessing": { "recommended": false, "required": false },
+              "options": [
+                { "key": "target_format", "label": "Target Format", "kind": "enum", "default": "GLB", "allowed_values": ["GLB"] }
+              ]
+            }
+          ]
+        }
+        """);
+        var downloader = new FakeDownloader();
+        var manager = new ReconstructionJobManager(
+            store,
+            catalog,
+            ledger,
+            new ReconstructionProviderRegistry(new[]
+            {
+                new ReconstructionProviderRegistration("tripo", tripo, new FakeSourceImagePublisher(), _ => true, new[] { ".png" }, ModelAssetPublisher: tripo),
+            }),
+            new ReconstructionPackageMaterializer(store, downloader),
+            new ReconstructionPreprocessMaterializer(store, downloader));
+        _managers.Add(manager);
+
+        static byte[] MakeBinaryFbx(bool embeddedVideo)
+        {
+            using var ms = new MemoryStream();
+            using var bw = new BinaryWriter(ms);
+            bw.Write(System.Text.Encoding.ASCII.GetBytes("Kaydara FBX Binary  \0"));
+            bw.Write(new byte[] { 0x1A, 0x00 });
+            bw.Write(7400u);
+            void WriteNode(string nodeName, (char Type, byte[] Data)[]? props, Action<Action<string, (char, byte[])[]?, Action?>>? children)
+            {
+                var start = ms.Position;
+                var nb = System.Text.Encoding.ASCII.GetBytes(nodeName);
+                using var pm = new MemoryStream();
+                using var pb = new BinaryWriter(pm);
+                if (props is not null)
+                {
+                    foreach (var p in props)
+                    {
+                        pb.Write((byte)p.Type);
+                        if (p.Type == 'S' || p.Type == 'R') { pb.Write((uint)p.Data.Length); pb.Write(p.Data); }
+                    }
+                }
+                bw.Write(0u);
+                bw.Write((uint)(props?.Length ?? 0));
+                bw.Write((uint)pm.Length);
+                bw.Write((byte)nb.Length);
+                bw.Write(nb);
+                bw.Write(pm.ToArray());
+                if (children is not null) { children((c, pp, a) => WriteNode(c, pp, a is null ? null : _ => a())); bw.Write(new byte[13]); }
+                var end = ms.Position;
+                ms.Position = start;
+                bw.Write((uint)end);
+                ms.Position = end;
+            }
+            WriteNode("Objects", null, addObj =>
+            {
+                if (embeddedVideo)
+                {
+                    addObj("Video", new[] { ('S', System.Text.Encoding.UTF8.GetBytes("v0\0\x01Video")) }, () =>
+                        WriteNode("Content", new[] { ('R', new byte[] { 0x89, 0x50, 0x4E, 0x47 }) }, null));
+                }
+                addObj("Texture", new[] { ('S', System.Text.Encoding.UTF8.GetBytes("t0\0\x01Texture")) }, () =>
+                {
+                    if (embeddedVideo)
+                        WriteNode("Media", new[] { ('S', System.Text.Encoding.UTF8.GetBytes("v0\0\x01Video")) }, null);
+                    WriteNode("RelativeFilename", new[] { ('S', System.Text.Encoding.UTF8.GetBytes(embeddedVideo ? "missing_ignored.png" : "sidecar_albedo.png")) }, null);
+                });
+            });
+            bw.Write(new byte[13]);
+            return ms.ToArray();
+        }
+
+        // 1. Non-self-contained FBX referencing an external texture companion must be rejected before billing.
+        var externalFbxPkg = store.Create(
+            ReconstructionArtifactKinds.Package,
+            new[]
+            {
+                new BlobInput(ReconstructionFileRoles.ModelFbx, MakeBinaryFbx(embeddedVideo: false), "fbx"),
+                new BlobInput("texture_base_color", new byte[] { 1, 2, 3 }, "png"),
+            },
+            metadata: new Dictionary<string, JsonNode?>
+            {
+                ["provider"] = JsonValue.Create("tripo"),
+                ["operation"] = JsonValue.Create(ReconstructionOperationKind.Convert),
+            });
+
+        var rejected = await manager.PostprocessAsync(
+            new ReconstructionPostprocessRequest(externalFbxPkg.Id, ReconstructionOperationKind.Convert, "tripo/convert", new JsonObject { ["target_format"] = "GLB" }),
+            CancellationToken.None);
+        Assert.False(rejected.Success);
+        Assert.Equal("postprocess_source_ineligible", rejected.Failure!.Code);
+        Assert.Empty(ledger.List(10).Jobs);
+
+        // 2. Corrupted manifest.json on the source package must return postprocess_source_ineligible (no HTTP 500).
+        var corruptPkg = store.Create(
+            ReconstructionArtifactKinds.Package,
+            new[] { new BlobInput(ReconstructionFileRoles.ModelGlb, MinimalValidGlbBytes, "glb") },
+            metadata: new Dictionary<string, JsonNode?> { ["provider"] = JsonValue.Create("tripo") });
+        var corruptDir = store.TryFindFinalizedDir(corruptPkg.Id)!;
+        File.WriteAllText(Path.Combine(corruptDir, "manifest.json"), "{not valid json");
+
+        var corruptResult = await manager.PostprocessAsync(
+            new ReconstructionPostprocessRequest(corruptPkg.Id, ReconstructionOperationKind.Convert, "tripo/convert", new JsonObject { ["target_format"] = "GLB" }),
+            CancellationToken.None);
+        Assert.False(corruptResult.Success);
+        Assert.Equal("postprocess_source_ineligible", corruptResult.Failure!.Code);
+
+        // 3. Self-contained embedded FBX succeeds.
+        var embeddedFbxPkg = store.Create(
+            ReconstructionArtifactKinds.Package,
+            new[] { new BlobInput(ReconstructionFileRoles.ModelFbx, MakeBinaryFbx(embeddedVideo: true), "fbx") },
+            metadata: new Dictionary<string, JsonNode?>
+            {
+                ["provider"] = JsonValue.Create("tripo"),
+                ["operation"] = JsonValue.Create(ReconstructionOperationKind.Convert),
+            });
+        var accepted = await manager.PostprocessAsync(
+            new ReconstructionPostprocessRequest(embeddedFbxPkg.Id, ReconstructionOperationKind.Convert, "tripo/convert", new JsonObject { ["target_format"] = "GLB" }),
+            CancellationToken.None);
+        Assert.True(accepted.Success);
+    }
+
+    [Fact]
+    public async Task SubmitAsync_TripoUpload401_RecordsNonRetryableCredentialFailure()
+    {
+        var store = new ArtifactStore(NewTempRoot());
+        var ledger = new JsonlReconstructionJobLedger(Path.Combine(NewTempRoot(), "ledger.jsonl"));
+        var transport = new Reject401TripoTransport();
+        var publisher = new Rook.Services.Reconstruction.Tripo.TripoSourceAssetPublisher(transport);
+        var tripo = new Rook.Services.Reconstruction.Tripo.TripoReconstructionProvider(transport);
+        var catalog = ReconstructionModelCatalog.FromJson("""
+        {
+          "schema_version": 1,
+          "models": [
+            {
+              "model_id": "tripo/v3.1/image-to-model",
+              "provider": "tripo",
+              "task": "single_image_to_3d",
+              "operation_kind": "image_to_model",
+              "status": "stable",
+              "enabled": true,
+              "pipeline_roles": ["single_image_to_3d"],
+              "input_types": ["image_url"],
+              "output_roles": ["model_glb"],
+              "preferred_asset_role": "model_glb",
+              "fallback_order": ["model_glb"],
+              "supports_pbr": true,
+              "input": { "mode": "single_image", "source_field": "file" },
+              "preprocessing": { "recommended": false, "required": false }
+            }
+          ]
+        }
+        """);
+        var downloader = new FakeDownloader();
+        var manager = new ReconstructionJobManager(
+            store,
+            catalog,
+            ledger,
+            new ReconstructionProviderRegistry(new[]
+            {
+                new ReconstructionProviderRegistration("tripo", tripo, publisher, Rook.Services.Reconstruction.Tripo.TripoReconstructionProvider.IsAllowedDownloadUri, new[] { ".png" }),
+            }),
+            new ReconstructionPackageMaterializer(store, downloader),
+            new ReconstructionPreprocessMaterializer(store, downloader));
+        _managers.Add(manager);
+
+        var src = store.Create("generated_image", new[] { new BlobInput("image", new byte[] { 1, 2, 3 }, "png") });
+        var submit = await manager.SubmitAsync(
+            new ReconstructionSubmitRequest(src.Id, "image", "tripo/v3.1/image-to-model", Array.Empty<ReconstructionPreprocessingStageRequest>(), new JsonObject(), false),
+            CancellationToken.None);
+
+        Assert.False(submit.Success);
+        Assert.Equal("provider_unavailable", submit.Failure!.Code);
+        Assert.False(submit.Failure.Retryable);
+        Assert.Contains("API key", submit.Failure.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("http_401", submit.Failure.Details!["provider_error_code"]);
+    }
+
+    [Fact]
+    public async Task PostprocessAsync_BrokenGlbAndObjMtllibAndDuplicateKeyManifest_EnforcesConfinement()
+    {
+        var store = new ArtifactStore(NewTempRoot());
+        var ledger = new JsonlReconstructionJobLedger(Path.Combine(NewTempRoot(), "ledger.jsonl"));
+        var tripo = new FakePostprocessTripoProvider();
+        var catalog = ReconstructionModelCatalog.FromJson("""
+        {
+          "schema_version": 1,
+          "models": [
+            {
+              "model_id": "tripo/convert",
+              "provider": "tripo",
+              "task": "postprocess_3d",
+              "operation_kind": "convert",
+              "status": "stable",
+              "enabled": true,
+              "pipeline_roles": ["postprocess_convert"],
+              "input_types": ["model_package"],
+              "output_roles": ["model_glb"],
+              "preferred_asset_role": "model_glb",
+              "fallback_order": ["model_glb"],
+              "supports_pbr": true,
+              "input": { "mode": "single_image", "source_field": "input" },
+              "preprocessing": { "recommended": false, "required": false },
+              "options": [
+                { "key": "target_format", "label": "Target Format", "kind": "enum", "default": "GLB", "allowed_values": ["GLB"] }
+              ]
+            }
+          ]
+        }
+        """);
+        var downloader = new FakeDownloader();
+        var manager = new ReconstructionJobManager(
+            store,
+            catalog,
+            ledger,
+            new ReconstructionProviderRegistry(new[]
+            {
+                new ReconstructionProviderRegistration("tripo", tripo, new FakeSourceImagePublisher(), _ => true, new[] { ".png" }, ModelAssetPublisher: tripo),
+            }),
+            new ReconstructionPackageMaterializer(store, downloader),
+            new ReconstructionPreprocessMaterializer(store, downloader));
+        _managers.Add(manager);
+
+        static byte[] MakeGlbWithJsonOnly(string rawJson)
+        {
+            var json = System.Text.Encoding.UTF8.GetBytes(rawJson);
+            var pad = (4 - (json.Length % 4)) % 4;
+            var padded = new byte[json.Length + pad];
+            Buffer.BlockCopy(json, 0, padded, 0, json.Length);
+            for (var i = json.Length; i < padded.Length; i++) padded[i] = 0x20;
+            using var ms = new MemoryStream();
+            using var bw = new BinaryWriter(ms);
+            bw.Write(0x46546C67u);
+            bw.Write(2u);
+            bw.Write((uint)(20 + padded.Length));
+            bw.Write((uint)padded.Length);
+            bw.Write(0x4E4F534Au);
+            bw.Write(padded);
+            return ms.ToArray();
+        }
+
+        static byte[] MakeValidEmbeddedFbx()
+        {
+            using var ms = new MemoryStream();
+            using var bw = new BinaryWriter(ms);
+            bw.Write(System.Text.Encoding.ASCII.GetBytes("Kaydara FBX Binary  \0"));
+            bw.Write(new byte[] { 0x1A, 0x00 });
+            bw.Write(7400u);
+            void WriteNode(string nodeName, (char Type, byte[] Data)[]? props, Action<Action<string, (char, byte[])[]?, Action?>>? children)
+            {
+                var start = ms.Position;
+                var nb = System.Text.Encoding.ASCII.GetBytes(nodeName);
+                using var pm = new MemoryStream();
+                using var pb = new BinaryWriter(pm);
+                if (props is not null)
+                    foreach (var p in props) { pb.Write((byte)p.Type); pb.Write((uint)p.Data.Length); pb.Write(p.Data); }
+                bw.Write(0u);
+                bw.Write((uint)(props?.Length ?? 0));
+                bw.Write((uint)pm.Length);
+                bw.Write((byte)nb.Length);
+                bw.Write(nb);
+                bw.Write(pm.ToArray());
+                if (children is not null) { children((c, pp, a) => WriteNode(c, pp, a is null ? null : _ => a())); bw.Write(new byte[13]); }
+                var end = ms.Position;
+                ms.Position = start;
+                bw.Write((uint)end);
+                ms.Position = end;
+            }
+            WriteNode("Objects", null, addObj =>
+                addObj("Video", new[] { ('S', System.Text.Encoding.UTF8.GetBytes("v0\0\x01Video")) }, () =>
+                    WriteNode("Content", new[] { ('R', new byte[] { 0x89, 0x50, 0x4E, 0x47 }) }, null)));
+            bw.Write(new byte[13]);
+            return ms.ToArray();
+        }
+
+        var brokenGlb = MakeGlbWithJsonOnly("""{"asset":{"version":"2.0"},"buffers":[{"byteLength":36}]}""");
+
+        // 1. GLB declaring embedded buffer without BIN chunk is rejected as sole candidate before billing.
+        var glbOnlyPkg = store.Create(
+            ReconstructionArtifactKinds.Package,
+            new[] { new BlobInput(ReconstructionFileRoles.ModelGlb, brokenGlb, "glb") },
+            metadata: new Dictionary<string, JsonNode?> { ["provider"] = JsonValue.Create("tripo") });
+        var brokenGlbRes = await manager.PostprocessAsync(
+            new ReconstructionPostprocessRequest(glbOnlyPkg.Id, ReconstructionOperationKind.Convert, "tripo/convert", new JsonObject { ["target_format"] = "GLB" }),
+            CancellationToken.None);
+        Assert.False(brokenGlbRes.Success);
+        Assert.Equal("postprocess_source_ineligible", brokenGlbRes.Failure!.Code);
+        Assert.Empty(tripo.PublishedFileNames);
+
+        // 2. Broken GLB + valid embedded FBX falls back to uploading FBX.
+        var fallbackPkg = store.Create(
+            ReconstructionArtifactKinds.Package,
+            new[]
+            {
+                new BlobInput(ReconstructionFileRoles.ModelGlb, brokenGlb, "glb"),
+                new BlobInput(ReconstructionFileRoles.ModelFbx, MakeValidEmbeddedFbx(), "fbx"),
+            },
+            metadata: new Dictionary<string, JsonNode?> { ["provider"] = JsonValue.Create("tripo") });
+        var fallbackRes = await manager.PostprocessAsync(
+            new ReconstructionPostprocessRequest(fallbackPkg.Id, ReconstructionOperationKind.Convert, "tripo/convert", new JsonObject { ["target_format"] = "GLB" }),
+            CancellationToken.None);
+        Assert.True(fallbackRes.Success);
+        Assert.Single(tripo.PublishedFileNames);
+        Assert.EndsWith(".fbx", tripo.PublishedFileNames[0], StringComparison.OrdinalIgnoreCase);
+
+        // 3. Standalone OBJ referencing missing mtllib is rejected before billing; geometry-only OBJ succeeds.
+        var objMissingMtlPkg = store.Create(
+            ReconstructionArtifactKinds.Package,
+            new[] { new BlobInput(ReconstructionFileRoles.ModelObj, System.Text.Encoding.UTF8.GetBytes("mtllib mesh.mtl\nv 0 0 0\n"), "obj") },
+            metadata: new Dictionary<string, JsonNode?> { ["provider"] = JsonValue.Create("tripo") });
+        var objRejected = await manager.PostprocessAsync(
+            new ReconstructionPostprocessRequest(objMissingMtlPkg.Id, ReconstructionOperationKind.Convert, "tripo/convert", new JsonObject { ["target_format"] = "GLB" }),
+            CancellationToken.None);
+        Assert.False(objRejected.Success);
+        Assert.Equal("postprocess_source_ineligible", objRejected.Failure!.Code);
+
+        var objCleanPkg = store.Create(
+            ReconstructionArtifactKinds.Package,
+            new[] { new BlobInput(ReconstructionFileRoles.ModelObj, System.Text.Encoding.UTF8.GetBytes("v 0 0 0\n"), "obj") },
+            metadata: new Dictionary<string, JsonNode?> { ["provider"] = JsonValue.Create("tripo") });
+        var objAccepted = await manager.PostprocessAsync(
+            new ReconstructionPostprocessRequest(objCleanPkg.Id, ReconstructionOperationKind.Convert, "tripo/convert", new JsonObject { ["target_format"] = "GLB" }),
+            CancellationToken.None);
+        Assert.True(objAccepted.Success);
+
+        // 4. Duplicate JSON key in manifest.json triggers ArgumentException -> postprocess_source_ineligible.
+        var dupKeyPkg = store.Create(
+            ReconstructionArtifactKinds.Package,
+            new[] { new BlobInput(ReconstructionFileRoles.ModelGlb, MinimalValidGlbBytes, "glb") },
+            metadata: new Dictionary<string, JsonNode?> { ["provider"] = JsonValue.Create("tripo") });
+        File.WriteAllText(
+            Path.Combine(store.TryFindFinalizedDir(dupKeyPkg.Id)!, "manifest.json"),
+            """{"schema_version":1,"schema_version":1,"id":"00000000-0000-0000-0000-000000000001"}""");
+        var dupRes = await manager.PostprocessAsync(
+            new ReconstructionPostprocessRequest(dupKeyPkg.Id, ReconstructionOperationKind.Convert, "tripo/convert", new JsonObject { ["target_format"] = "GLB" }),
+            CancellationToken.None);
+        Assert.False(dupRes.Success);
+        Assert.Equal("postprocess_source_ineligible", dupRes.Failure!.Code);
+    }
+
+    private sealed class Reject401TripoTransport : Rook.Services.Reconstruction.Tripo.ITripoTransport
+    {
+        public Task<Rook.Services.Reconstruction.Tripo.TripoHttpResponse> PostJsonAsync(string relativePath, string bodyJson, CancellationToken ct)
+            => throw new InvalidOperationException("Submit should not run after upload 401.");
+        public Task<Rook.Services.Reconstruction.Tripo.TripoHttpResponse> GetAsync(string relativePath, CancellationToken ct)
+            => throw new NotSupportedException();
+        public Task<Rook.Services.Reconstruction.Tripo.TripoHttpResponse> UploadFileAsync(byte[] bytes, string mimeType, string fileName, CancellationToken ct)
+            => Task.FromResult(new Rook.Services.Reconstruction.Tripo.TripoHttpResponse(401, "{\"code\":2,\"message\":\"unauthorized\"}", new Dictionary<string, IReadOnlyList<string>>()));
+        public Task<Rook.Services.Reconstruction.Tripo.TripoHttpResponse> UploadFileFromPathAsync(string localPath, string mimeType, string fileName, CancellationToken ct)
+            => UploadFileAsync(Array.Empty<byte>(), mimeType, fileName, ct);
+    }
+
+    private sealed class FakePostprocessTripoProvider : IReconstructionProvider, IReconstructionModelAssetPublisher
+    {
+        public List<string> PublishedFileNames { get; } = new();
+        public Task<ProviderSubmitOutcome> SubmitAsync(ReconstructionProviderSubmitRequest request, CancellationToken cancellationToken)
+            => Task.FromResult<ProviderSubmitOutcome>(new QueuedSubmitOutcome(new ProviderJobHandle("tripo-1")));
+        public Task<ProviderStatusOutcome> GetStatusAsync(ProviderJobHandle handle, CancellationToken cancellationToken)
+            => Task.FromResult<ProviderStatusOutcome>(new InFlightStatusOutcome(GenerationLifecycleState.Running, null));
+        public Task<ProviderResultOutcome> FetchResultAsync(ProviderJobHandle handle, CancellationToken cancellationToken)
+            => Task.FromResult<ProviderResultOutcome>(new FailedResultOutcome(new GenerationError(GenerationErrorCode.ExecutionFailed, "unused", false)));
+        public Task<ProviderCancelOutcome> CancelAsync(ProviderJobHandle handle, CancellationToken cancellationToken)
+            => Task.FromResult<ProviderCancelOutcome>(new LocalStopOnlyOutcome());
+        public Task<PublishedSourceAsset> PublishModelAsync(string localPath, string mimeType, string fileName, CancellationToken ct)
+        {
+            PublishedFileNames.Add(fileName);
+            return Task.FromResult(new PublishedSourceAsset("tripo_file_token", null, "tok", "glb"));
+        }
+    }
+
+    private static readonly byte[] MinimalValidGlbBytes = BuildMinimalGlbBytes();
+
+    private static byte[] BuildMinimalGlbBytes()
+    {
+        var json = System.Text.Encoding.UTF8.GetBytes("{\"asset\":{\"version\":\"2.0\"}}");
+        var pad = (4 - (json.Length % 4)) % 4;
+        var padded = new byte[json.Length + pad];
+        Buffer.BlockCopy(json, 0, padded, 0, json.Length);
+        for (var i = json.Length; i < padded.Length; i++) padded[i] = 0x20;
+        using var ms = new MemoryStream();
+        using var bw = new BinaryWriter(ms);
+        bw.Write(0x46546C67u);
+        bw.Write(2u);
+        bw.Write((uint)(20 + padded.Length));
+        bw.Write((uint)padded.Length);
+        bw.Write(0x4E4F534Au);
+        bw.Write(padded);
+        return ms.ToArray();
+    }
+
     private static ReconstructionSubmitRequest Request(Guid sourceId)
         => new(
             SourceArtifactId: sourceId,
@@ -1606,11 +2851,19 @@ public sealed class ReconstructionJobManagerTests : IDisposable
 
         public List<ReconstructionProviderSubmitRequest> SubmitRequests { get; } = new();
         public Queue<bool> StatusComplete { get; } = new();   // true → ProviderComplete, else InFlight
+        public Queue<ProviderStatusOutcome> StatusOutcomes { get; } = new();
+        public Queue<ProviderResultOutcome> ResultOutcomes { get; } = new();
+        public Func<ReconstructionProviderSubmitRequest, ProviderSubmitOutcome>? OnSubmit { get; set; }
         public bool FixedStatusComplete { get; set; }
         public List<string> CancelCalls { get; } = new();
         public List<string> ResultCalls { get; } = new();
         public int ResultCallCount => _resultCallCount;
         public ProviderSubmitOutcome? SubmitOutcome { get; set; }
+        public ProviderCancelOutcome? CancelOutcome { get; set; }
+        public TaskCompletionSource<bool>? SubmitStarted { get; set; }
+        public TaskCompletionSource<bool>? ReleaseSubmit { get; set; }
+        public TaskCompletionSource<bool>? CancelStarted { get; set; }
+        public TaskCompletionSource<bool>? ReleaseCancel { get; set; }
         public TaskCompletionSource<bool>? ResultStarted { get; set; }
         public TaskCompletionSource<bool>? ReleaseResult { get; set; }
         // Block GetStatus on the cancellation token (never completes on its own); used to prove the
@@ -1620,17 +2873,22 @@ public sealed class ReconstructionJobManagerTests : IDisposable
         public JsonNode ResultJson { get; set; } =
             JsonNode.Parse(@"{""model_urls"":{""glb"":{""url"":""https://example.test/model.glb""}}}")!;
 
-        public Task<ProviderSubmitOutcome> SubmitAsync(
+        public async Task<ProviderSubmitOutcome> SubmitAsync(
             ReconstructionProviderSubmitRequest request,
             CancellationToken cancellationToken)
         {
             SubmitRequests.Add(request);
-            return Task.FromResult(SubmitOutcome ?? new QueuedSubmitOutcome(new ProviderJobHandle(
+            SubmitStarted?.TrySetResult(true);
+            if (ReleaseSubmit is not null)
+                await ReleaseSubmit.Task.ConfigureAwait(false);
+            if (OnSubmit is not null)
+                return OnSubmit(request);
+            return SubmitOutcome ?? new QueuedSubmitOutcome(new ProviderJobHandle(
                 "req-123",
                 statusUrl: new Uri("https://queue.fal.run/status/req-123"),
                 responseUrl: new Uri("https://queue.fal.run/response/req-123"),
                 cancelUrl: new Uri("https://queue.fal.run/cancel/req-123"),
-                cancelHttpMethod: "PUT")));
+                cancelHttpMethod: "PUT"));
         }
 
         public async Task<ProviderStatusOutcome> GetStatusAsync(
@@ -1644,6 +2902,8 @@ public sealed class ReconstructionJobManagerTests : IDisposable
             }
 
             var complete = FixedStatusComplete || (StatusComplete.Count > 0 && StatusComplete.Dequeue());
+            if (StatusOutcomes.Count > 0)
+                return StatusOutcomes.Dequeue();
             return complete
                 ? new ProviderCompleteStatusOutcome(handle)
                 : new InFlightStatusOutcome(GenerationLifecycleState.Running, null);
@@ -1662,15 +2922,20 @@ public sealed class ReconstructionJobManagerTests : IDisposable
             ResultStarted?.TrySetResult(true);
             if (ReleaseResult is not null)
                 await ReleaseResult.Task.ConfigureAwait(false);
+            if (ResultOutcomes.Count > 0)
+                return ResultOutcomes.Dequeue();
             return new SuccessResultOutcome(FalReconstructionResultMapper.ToEnvelope(ResultJson));
         }
 
-        public Task<ProviderCancelOutcome> CancelAsync(
+        public async Task<ProviderCancelOutcome> CancelAsync(
             ProviderJobHandle handle,
             CancellationToken cancellationToken)
         {
             CancelCalls.Add(handle.ProviderJobId);
-            return Task.FromResult<ProviderCancelOutcome>(new CanceledOutcome());
+            CancelStarted?.TrySetResult(true);
+            if (ReleaseCancel is not null)
+                await ReleaseCancel.Task.ConfigureAwait(false);
+            return CancelOutcome ?? new CanceledOutcome();
         }
     }
 
@@ -1681,7 +2946,30 @@ public sealed class ReconstructionJobManagerTests : IDisposable
         public Dictionary<string, byte[]> Files { get; } = new();
         public int DownloadCount => _downloadCount;
 
-        public Task<ReconstructionDownloadResult> DownloadAsync(Uri url, string role, CancellationToken ct)
+        public Task<ReconstructionFileDownloadResult> DownloadToFileAsync(
+            Uri url,
+            string providerId,
+            string role,
+            string destinationPath,
+            long remainingPackageBudgetBytes,
+            CancellationToken ct)
+        {
+            Interlocked.Increment(ref _downloadCount);
+            if (Files.TryGetValue(url.ToString(), out var bytes))
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(destinationPath)!);
+                File.WriteAllBytes(destinationPath, bytes);
+                return Task.FromResult(new ReconstructionFileDownloadResult(true, destinationPath, bytes.Length, "application/octet-stream", null));
+            }
+            return Task.FromResult(new ReconstructionFileDownloadResult(
+                false,
+                null,
+                0,
+                null,
+                new GenerationError(GenerationErrorCode.DependencyUnavailable, $"missing {url}", Retryable: true)));
+        }
+
+        public Task<ReconstructionDownloadResult> DownloadBytesAsync(Uri url, string providerId, string role, CancellationToken ct)
         {
             Interlocked.Increment(ref _downloadCount);
             if (Files.TryGetValue(url.ToString(), out var bytes))
@@ -1738,23 +3026,26 @@ public sealed class ReconstructionJobManagerTests : IDisposable
     {
         public List<(byte[] Bytes, string Mime, string FileName)> Published { get; } = new();
         public bool ThrowOnPublish { get; set; }
-        // Models a fal CDN upload fault (transport/non-2xx), which FalApiClient surfaces as
-        // FalApiException — distinct from a local source-read/IO fault.
         public bool ThrowFalApiException { get; set; }
+        public TaskCompletionSource<bool>? UploadStarted { get; set; }
+        public bool WaitUntilCancelled { get; set; }
 
-        public Task<Uri> PublishAsync(
+        public async Task<PublishedSourceAsset> PublishAsync(
             byte[] bytes,
             string mimeType,
             string fileName,
             CancellationToken ct)
         {
+            UploadStarted?.TrySetResult(true);
+            if (WaitUntilCancelled)
+                await Task.Delay(Timeout.Infinite, ct).ConfigureAwait(false);
             if (ThrowFalApiException)
                 throw new FalApiException("fal CDN upload failed");
             if (ThrowOnPublish)
                 throw new InvalidOperationException("publisher failed");
 
             Published.Add((bytes, mimeType, fileName));
-            return Task.FromResult(new Uri("https://rook.local/source.png"));
+            return new PublishedSourceAsset("url", new Uri("https://rook.local/source.png"), null, "png");
         }
     }
 

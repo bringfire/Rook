@@ -106,16 +106,31 @@ void ValidateNewLayerName(const std::string& name)
     }
 }
 
-ResolvedLayerRef ResolveLayerRef(CRhinoDoc* pDoc, const std::string& value, const char* fieldName)
+bool TryResolveLayerRef(
+    CRhinoDoc* pDoc,
+    const std::string& value,
+    const char* fieldName,
+    ResolvedLayerRef& outRef,
+    std::string& outError,
+    bool& outNotFound)
 {
+    outNotFound = false;
+    outError.clear();
+
     if (value.empty())
-        throw std::invalid_argument(std::string("'") + fieldName + "' cannot be empty");
+    {
+        outError = std::string("'") + fieldName + "' cannot be empty";
+        return false;
+    }
 
     ON_wString wValue = Utf8ToWide(value);
     const int exactIdx = pDoc->m_layer_table.FindLayerFromFullPathName(
         static_cast<const wchar_t*>(wValue), -1);
     if (exactIdx >= 0 && !pDoc->m_layer_table[exactIdx].IsDeleted())
-        return { exactIdx, GetLayerFullPath(pDoc, exactIdx) };
+    {
+        outRef = { exactIdx, GetLayerFullPath(pDoc, exactIdx) };
+        return true;
+    }
 
     std::vector<int> leafMatches;
     for (int i = 0; i < pDoc->m_layer_table.LayerCount(); ++i)
@@ -128,17 +143,32 @@ ResolvedLayerRef ResolveLayerRef(CRhinoDoc* pDoc, const std::string& value, cons
     }
 
     if (leafMatches.empty())
-        throw std::invalid_argument(std::string("Layer '") + value + "' not found");
+    {
+        outNotFound = true;
+        outError = std::string("Layer '") + value + "' not found";
+        return false;
+    }
 
     if (leafMatches.size() > 1)
     {
-        throw std::invalid_argument(
-            std::string("'") + fieldName + "' value '" + value +
+        outError = std::string("'") + fieldName + "' value '" + value +
             "' is ambiguous; use the full layer path. Matches: " +
-            SummarizeLayerMatches(pDoc, leafMatches));
+            SummarizeLayerMatches(pDoc, leafMatches);
+        return false;
     }
 
-    return { leafMatches.front(), GetLayerFullPath(pDoc, leafMatches.front()) };
+    outRef = { leafMatches.front(), GetLayerFullPath(pDoc, leafMatches.front()) };
+    return true;
+}
+
+ResolvedLayerRef ResolveLayerRef(CRhinoDoc* pDoc, const std::string& value, const char* fieldName)
+{
+    ResolvedLayerRef resolved;
+    std::string err;
+    bool notFound = false;
+    if (!TryResolveLayerRef(pDoc, value, fieldName, resolved, err, notFound))
+        throw std::invalid_argument(err);
+    return resolved;
 }
 
 } // namespace Infrastructure

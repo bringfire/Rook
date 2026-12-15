@@ -104,6 +104,15 @@ namespace Rook.Services.Vision
                             "Replicate API token",
                             isRequired: true),
                     })),
+                new ProviderCredentialMetadata(
+                    "tripo",
+                    Array.AsReadOnly(new[]
+                    {
+                        new ProviderSecretRequirement(
+                            GenerationSecretKeys.TripoApiKey,
+                            "Tripo API key",
+                            isRequired: true),
+                    })),
             });
         }
     }

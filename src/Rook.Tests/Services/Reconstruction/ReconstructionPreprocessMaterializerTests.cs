@@ -52,9 +52,11 @@ public sealed class ReconstructionPreprocessMaterializerTests : IDisposable
         }
         """)!);
 
+        var intendedId = Guid.NewGuid();
         var result = await new ReconstructionPreprocessMaterializer(store, downloader)
             .MaterializeAsync(
                 Guid.NewGuid(),
+                intendedId,
                 new[] { source.Id },
                 "fal",
                 "fal-ai/birefnet/v2",
@@ -63,6 +65,7 @@ public sealed class ReconstructionPreprocessMaterializerTests : IDisposable
 
         Assert.True(result.Success);
         var artifact = result.Package!;
+        Assert.Equal(intendedId, artifact.Id);
         Assert.Equal(ReconstructionFileRoles.PreprocessedImage, artifact.Kind);
         Assert.Contains(artifact.Files, f => f.Role == "image");
         Assert.Contains(artifact.Files, f => f.Role == "mask");
@@ -92,7 +95,7 @@ public sealed class ReconstructionPreprocessMaterializerTests : IDisposable
 
         var result = await new ReconstructionPreprocessMaterializer(store, downloader)
             .MaterializeAsync(
-                Guid.NewGuid(), new[] { source.Id }, "fal", "fal-ai/birefnet/v2", envelope, CancellationToken.None);
+                Guid.NewGuid(), Guid.NewGuid(), new[] { source.Id }, "fal", "fal-ai/birefnet/v2", envelope, CancellationToken.None);
 
         Assert.True(result.Success);
         Assert.Contains(result.Package!.Files, f => f.Role == "image");
@@ -109,7 +112,7 @@ public sealed class ReconstructionPreprocessMaterializerTests : IDisposable
 
         var result = await new ReconstructionPreprocessMaterializer(store, new FakeDownloader())
             .MaterializeAsync(
-                Guid.NewGuid(), Array.Empty<Guid>(), "fal", "fal-ai/birefnet/v2", envelope, CancellationToken.None);
+                Guid.NewGuid(), Guid.NewGuid(), Array.Empty<Guid>(), "fal", "fal-ai/birefnet/v2", envelope, CancellationToken.None);
 
         Assert.False(result.Success);
         Assert.Null(result.Package);
@@ -128,7 +131,29 @@ public sealed class ReconstructionPreprocessMaterializerTests : IDisposable
     {
         public Dictionary<string, byte[]> Files { get; } = new();
 
-        public Task<ReconstructionDownloadResult> DownloadAsync(Uri url, string role, CancellationToken ct)
+        public Task<ReconstructionFileDownloadResult> DownloadToFileAsync(
+            Uri url,
+            string providerId,
+            string role,
+            string destinationPath,
+            long remainingPackageBudgetBytes,
+            CancellationToken ct)
+        {
+            if (Files.TryGetValue(url.ToString(), out var bytes))
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(destinationPath)!);
+                File.WriteAllBytes(destinationPath, bytes);
+                return Task.FromResult(new ReconstructionFileDownloadResult(true, destinationPath, bytes.Length, "image/png", null));
+            }
+            return Task.FromResult(new ReconstructionFileDownloadResult(
+                false,
+                null,
+                0,
+                null,
+                new GenerationError(GenerationErrorCode.DependencyUnavailable, $"missing {url}", Retryable: true)));
+        }
+
+        public Task<ReconstructionDownloadResult> DownloadBytesAsync(Uri url, string providerId, string role, CancellationToken ct)
         {
             if (Files.TryGetValue(url.ToString(), out var bytes))
                 return Task.FromResult(new ReconstructionDownloadResult(true, bytes, "image/png", null));

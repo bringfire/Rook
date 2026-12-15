@@ -10,6 +10,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Rhino;
 using Rook.Handlers;
+using Rook.Services.Reconstruction;
 using Rook.Services.Vision;
 using Rook.Services.Vision.CanvasDirector;
 using Rook.Services.Vision.Generation;
@@ -2231,17 +2232,27 @@ namespace Rook.InternalBridge
             {
                 case ReconstructionOpHandler.OpSubmit:
                 case ReconstructionOpHandler.OpRemoveBackground:
+                case ReconstructionOpHandler.OpPostprocess:
                 case ReconstructionOpHandler.OpStatus:
                 case ReconstructionOpHandler.OpCancel:
                 case ReconstructionOpHandler.OpImportPackage:
-                    return ExecuteAsyncApiResponseCallback(
+                case ReconstructionOpHandler.OpProviderBalance:
+                {
+                    var reconContext = op is ReconstructionOpHandler.OpSubmit
+                        or ReconstructionOpHandler.OpRemoveBackground
+                        or ReconstructionOpHandler.OpPostprocess
+                        ? new ReconstructionExecutionContext()
+                        : null;
+                    return ExecuteAsyncApiResponseCallbackWithReconContext(
                         responseJsonUtf8,
                         responseJsonCapacity,
                         responseJsonLength,
                         httpStatusCode,
                         requestJson,
-                        (reqJson, ct) => RookSubsystemRoot.Instance.Reconstruction.DispatchAsync(reqJson, ct),
-                        timeoutSeconds: 180);
+                        (reqJson, ct) => RookSubsystemRoot.Instance.Reconstruction.DispatchAsync(reqJson, ct, reconContext),
+                        timeoutSeconds: reconContext != null ? 300 : 180,
+                        reconContext: reconContext);
+                }
 
                 case ReconstructionOpHandler.OpModels:
                 case ReconstructionOpHandler.OpListJobs:
@@ -2441,20 +2452,28 @@ namespace Rook.InternalBridge
         /// </summary>
         internal static ApiResponse RunVisionAsyncWithTimeout(string requestJson,
             Func<string, CancellationToken, Task<ApiResponse>> operation, TimeSpan timeout,
-            ImageExecutionContext? imageContext = null)
+            ImageExecutionContext? imageContext = null,
+            ReconstructionExecutionContext? reconContext = null)
         {
             using var cts = new CancellationTokenSource();
             var token = cts.Token;
             var task = Task.Run(async () =>
             {
                 try { return await operation(requestJson, token).ConfigureAwait(false); }
-                catch (OperationCanceledException) { return ImageFailureProjection.Timeout("Vision callback cancelled (bridge timeout).", imageContext); }
+                catch (OperationCanceledException)
+                {
+                    return reconContext != null
+                        ? ReconstructionExecutionContext.TimeoutResponse("Reconstruction callback cancelled (bridge timeout).", reconContext)
+                        : ImageFailureProjection.Timeout("Vision callback cancelled (bridge timeout).", imageContext);
+                }
                 catch (Exception ex) { return new ApiResponse { Success = false, Data = ex.Message }; }
             });
             if (!task.Wait(timeout))
             {
                 cts.Cancel();
-                return ImageFailureProjection.Timeout("Vision callback request timed out.", imageContext);
+                return reconContext != null
+                    ? ReconstructionExecutionContext.TimeoutResponse("Reconstruction callback request timed out.", reconContext)
+                    : ImageFailureProjection.Timeout("Vision callback request timed out.", imageContext);
             }
             return task.Result;
         }
@@ -2467,10 +2486,30 @@ namespace Rook.InternalBridge
             string requestJson,
             Func<string, CancellationToken, Task<ApiResponse>> operation,
             int timeoutSeconds, ImageExecutionContext? imageContext = null)
+            => ExecuteAsyncApiResponseCallbackWithReconContext(
+                responseJsonUtf8,
+                responseJsonCapacity,
+                responseJsonLength,
+                httpStatusCode,
+                requestJson,
+                operation,
+                timeoutSeconds,
+                imageContext,
+                reconContext: null);
+
+        private static int ExecuteAsyncApiResponseCallbackWithReconContext(
+            IntPtr responseJsonUtf8,
+            int responseJsonCapacity,
+            IntPtr responseJsonLength,
+            IntPtr httpStatusCode,
+            string requestJson,
+            Func<string, CancellationToken, Task<ApiResponse>> operation,
+            int timeoutSeconds, ImageExecutionContext? imageContext = null,
+            ReconstructionExecutionContext? reconContext = null)
         {
             try
             {
-                var result = RunVisionAsyncWithTimeout(requestJson, operation, TimeSpan.FromSeconds(timeoutSeconds), imageContext);
+                var result = RunVisionAsyncWithTimeout(requestJson, operation, TimeSpan.FromSeconds(timeoutSeconds), imageContext, reconContext);
                 var json = JsonSerializer.Serialize(new { success = result.Success, data = result.Data }, JsonOptions);
                 return WriteUtf8Response(responseJsonUtf8, responseJsonCapacity, responseJsonLength,
                     httpStatusCode, json, MapBridgeStatus(result));

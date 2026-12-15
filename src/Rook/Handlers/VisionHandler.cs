@@ -1543,6 +1543,17 @@ namespace Rook.Handlers
                 return await TestFalProviderSecretAsync(value!, cancellationToken).ConfigureAwait(false);
             }
 
+            if (string.Equals(metadata.ProviderName, "tripo", StringComparison.Ordinal)
+                && string.Equals(requirement!.Key, GenerationSecretKeys.TripoApiKey, StringComparison.Ordinal))
+            {
+                var result = await TestTripoProviderSecretAsync(value!, cancellationToken).ConfigureAwait(false);
+                return Ok(ProviderSecretTestEnvelope(
+                    "tripo",
+                    GenerationSecretKeys.TripoApiKey,
+                    result.ValidationState,
+                    result.Message));
+            }
+
             return Ok(ProviderSecretTestEnvelope(
                 metadata.ProviderName,
                 requirement!.Key,
@@ -1556,6 +1567,12 @@ namespace Rook.Handlers
             MaxResponseContentBufferSize = 4 * 1024 * 1024,
         };
         internal HttpClient GeminiDirectoryClient { get; set; } = ModelDirectory;
+        private static readonly HttpClient TripoBalanceDefaultClient = new(new HttpClientHandler { AllowAutoRedirect = false })
+        {
+            Timeout = TimeSpan.FromSeconds(12),
+            MaxResponseContentBufferSize = 1 * 1024 * 1024,
+        };
+        internal HttpClient TripoBalanceClient { get; set; } = TripoBalanceDefaultClient;
         private volatile string? _lastGoogleCatalog;
 
         // Listing a model is advisory. It does not establish a project's paid tier or quota.
@@ -1594,6 +1611,75 @@ namespace Rook.Handlers
             var cached = remember ? _lastGoogleCatalog : null;
             return ProviderSecretValidationResult.Inconclusive("Could not verify the Google model list." +
                 (cached == null ? "" : " Last successful check: " + cached + "."));
+        }
+
+        private async Task<ProviderSecretValidationResult> TestTripoProviderSecretAsync(
+            string apiKey, CancellationToken cancellationToken)
+        {
+            try
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, "https://openapi.tripo3d.ai/v3/account/balance");
+                request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", apiKey);
+                request.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("application/json"));
+
+                using var response = await TripoBalanceClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
+                var statusCode = (int)response.StatusCode;
+                if (statusCode == 401 || statusCode == 403)
+                    return ProviderSecretValidationResult.Invalid("Tripo rejected the API key.");
+                if (statusCode >= 300 && statusCode <= 399)
+                    return ProviderSecretValidationResult.Inconclusive("Tripo balance endpoint returned an unexpected redirect.");
+                if (!response.IsSuccessStatusCode)
+                    return ProviderSecretValidationResult.Inconclusive("Could not verify the Tripo API key.");
+
+                var body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                if (JsonNode.Parse(body) is not JsonObject root)
+                    return ProviderSecretValidationResult.Inconclusive("Tripo returned an unexpected balance response.");
+
+                if (root.TryGetPropertyValue("code", out var codeNode) && codeNode is JsonValue cv)
+                {
+                    if (!cv.TryGetValue<int>(out var codeInt) || codeInt != 0)
+                        return ProviderSecretValidationResult.Inconclusive("Tripo returned an unexpected balance response.");
+                }
+
+                if (root["data"] is not JsonObject data
+                    || !TryReadFiniteDouble(data["balance"], out var balance))
+                {
+                    return ProviderSecretValidationResult.Inconclusive("Tripo returned an unexpected balance response.");
+                }
+
+                var summary = string.Format(
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    "Tripo accepted the key. Balance: {0:F2} credits.",
+                    balance);
+                if (TryReadFiniteDouble(data["frozen"], out var frozen) && frozen > 0d)
+                {
+                    summary += string.Format(
+                        System.Globalization.CultureInfo.InvariantCulture,
+                        " Frozen: {0:F2} credits.",
+                        frozen);
+                }
+
+                return ProviderSecretValidationResult.Valid(summary);
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested &&
+                ex is HttpRequestException or JsonException or OperationCanceledException or InvalidOperationException or FormatException)
+            {
+                return ProviderSecretValidationResult.Inconclusive("Could not verify the Tripo API key.");
+            }
+        }
+
+        private static bool TryReadFiniteDouble(JsonNode? node, out double value)
+        {
+            value = 0;
+            if (node is not JsonValue jv) return false;
+            if (!jv.TryGetValue<double>(out var parsed))
+            {
+                if (!jv.TryGetValue<decimal>(out var dec)) return false;
+                parsed = (double)dec;
+            }
+            if (double.IsNaN(parsed) || double.IsInfinity(parsed)) return false;
+            value = parsed;
+            return true;
         }
 
         private async Task<ApiResponse> TestFalProviderSecretAsync(
@@ -2857,9 +2943,18 @@ namespace Rook.Handlers
             return artifact;
         }
 
+        private static readonly string[] PackageListSummaryFields =
+        {
+            "parent_package_id",
+            "root_package_id",
+            "operation",
+            "topology",
+            "job_id",
+        };
+
         private Dictionary<string, object?> ArtifactListSummary(Artifact artifact, string? artifactDir = null)
         {
-            return new Dictionary<string, object?>
+            var summary = new Dictionary<string, object?>
             {
                 ["artifact_id"] = artifact.Id.ToString("D"),
                 ["kind"] = artifact.Kind,
@@ -2868,6 +2963,26 @@ namespace Rook.Handlers
                 ["parent_ids"] = artifact.ParentIds,
                 ["flags"] = artifact.Flags,
             };
+
+            if (string.Equals(
+                    artifact.Kind,
+                    Rook.Services.Reconstruction.ReconstructionArtifactKinds.Package,
+                    StringComparison.Ordinal)
+                && artifact.Metadata is { Count: > 0 })
+            {
+                foreach (var field in PackageListSummaryFields)
+                {
+                    if (artifact.Metadata.TryGetValue(field, out var node)
+                        && node is JsonValue jv
+                        && jv.TryGetValue<string>(out var value)
+                        && !string.IsNullOrWhiteSpace(value))
+                    {
+                        summary[field] = value;
+                    }
+                }
+            }
+
+            return summary;
         }
 
         // ─── op: get_artifact (off-UI) ──────────────────────────────────

@@ -12,6 +12,7 @@ using System.Threading.Tasks;
 using Rhino;
 using Rook.Artifacts;
 using Rook.Handlers;
+using Rook.Services.Reconstruction;
 using Rook.Services.Vision;
 using Rook.Services.Vision.Image;
 using Rook.Services.Vision.Generation;
@@ -129,14 +130,13 @@ p { margin: 8px 0; line-height: 1.4; }
             "script-src 'self'; " +
             "style-src 'self' 'unsafe-inline'; " +
             "font-src 'self'; " +
-            "img-src 'self' data:; " +
+            "img-src 'self' data: blob:; " +
             // PR-V3: <video src="/blob/{id}/video"> for generated video
-            // playback. media-src defaults to default-src ('none') under
-            // CSP3, so omitting this directive blocks <video>/<audio>
-            // even though img-src 'self' covers <img>. Same-origin only;
-            // does not relax network egress (connect-src 'none' stands).
+            // playback. Slice 5: connect-src 'self' blob: enables
+            // Three.js WebGL loaders to fetch local /blob/{id}/{role}
+            // assets and object URLs inside WebView2 without external egress.
             "media-src 'self'; " +
-            "connect-src 'none';";
+            "connect-src 'self' blob:;";
 
         protected override string ContentSecurityPolicy => VisionContentSecurityPolicy;
 
@@ -279,6 +279,8 @@ p { margin: 8px 0; line-height: 1.4; }
                 "cancel_job",
                 "import_package",
                 "remove_background",
+                "postprocess_job",
+                "provider_balance",
             };
 
         // ─── Timeouts ─────────────────────────────────────────────────
@@ -569,11 +571,20 @@ p { margin: 8px 0; line-height: 1.4; }
             {
                 if (ReconstructionAsyncOps.Contains(op))
                 {
+                    var reconContext = op is ReconstructionOpHandler.OpSubmit
+                        or ReconstructionOpHandler.OpRemoveBackground
+                        or ReconstructionOpHandler.OpPostprocess
+                        ? new ReconstructionExecutionContext()
+                        : null;
+                    var reconTimeout = reconContext != null
+                        ? TimeSpan.FromSeconds(300)
+                        : AsyncOpTimeout;
                     response = await DispatchWithTimeoutAsync(
                         op,
-                        AsyncOpTimeout,
-                        token => RookSubsystemRoot.Instance.Reconstruction.DispatchAsync(body, token),
-                        domainLabel: "Reconstruction")
+                        reconTimeout,
+                        token => RookSubsystemRoot.Instance.Reconstruction.DispatchAsync(body, token, reconContext),
+                        domainLabel: "Reconstruction",
+                        reconContext: reconContext)
                         .ConfigureAwait(false);
                 }
                 else if (op is "models" or "list_jobs" or "job_result")
@@ -683,7 +694,9 @@ p { margin: 8px 0; line-height: 1.4; }
             string op,
             TimeSpan timeout,
             Func<CancellationToken, Task<ApiResponse>> dispatch,
-            string domainLabel = "Vision", ImageExecutionContext? imageContext = null)
+            string domainLabel = "Vision",
+            ImageExecutionContext? imageContext = null,
+            ReconstructionExecutionContext? reconContext = null)
         {
             using var cts = new CancellationTokenSource(timeout);
             ApiResponse response;
@@ -693,19 +706,55 @@ p { margin: 8px 0; line-height: 1.4; }
                 // entire reference files before reaching their first incomplete await.
                 var token = cts.Token;
                 var task = Task.Run(() => dispatch(token), token);
-                response = imageContext == null ? await task.ConfigureAwait(false)
-                    : await ImageSubmissionExecutor.AwaitAsync(task, token).ConfigureAwait(false);
+                if (imageContext != null)
+                {
+                    response = await ImageSubmissionExecutor.AwaitAsync(task, token).ConfigureAwait(false);
+                }
+                else if (reconContext != null)
+                {
+                    response = await AwaitWithCancellationAsync(task, token).ConfigureAwait(false);
+                }
+                else
+                {
+                    response = await task.ConfigureAwait(false);
+                }
             }
             catch (OperationCanceledException) when (cts.IsCancellationRequested)
             {
-                return ImageFailureProjection.Timeout($"{domainLabel} op '{op}' timed out after {timeout.TotalSeconds:F0}s.", imageContext);
+                return reconContext != null
+                    ? ReconstructionExecutionContext.TimeoutResponse($"{domainLabel} op '{op}' timed out after {timeout.TotalSeconds:F0}s.", reconContext)
+                    : ImageFailureProjection.Timeout($"{domainLabel} op '{op}' timed out after {timeout.TotalSeconds:F0}s.", imageContext);
             }
 
             if (!response.Success && cts.IsCancellationRequested)
             {
+                if (reconContext != null)
+                {
+                    return response.Data is IDictionary<string, object?>
+                        ? response
+                        : ReconstructionExecutionContext.TimeoutResponse($"{domainLabel} op '{op}' timed out after {timeout.TotalSeconds:F0}s.", reconContext);
+                }
                 return ImageFailureProjection.Timeout($"{domainLabel} op '{op}' timed out after {timeout.TotalSeconds:F0}s.", imageContext);
             }
             return response;
+        }
+
+        private static async Task<ApiResponse> AwaitWithCancellationAsync(Task<ApiResponse> task, CancellationToken token)
+        {
+            if (task.IsCompleted)
+                return await task.ConfigureAwait(false);
+
+            var cancelledTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using (token.Register(static state => ((TaskCompletionSource<bool>)state!).TrySetResult(true), cancelledTcs))
+            {
+                var finished = await Task.WhenAny(task, cancelledTcs.Task).ConfigureAwait(false);
+                if (ReferenceEquals(finished, task))
+                    return await task.ConfigureAwait(false);
+            }
+
+            if (task.IsCompleted)
+                return await task.ConfigureAwait(false);
+            throw new OperationCanceledException(token);
         }
 
         /// <summary>
@@ -1249,6 +1298,11 @@ p { margin: 8px 0; line-height: 1.4; }
                 ".webm" => "video/webm",
                 ".json" => "application/json; charset=utf-8",
                 ".txt" => "text/plain; charset=utf-8",
+                ".glb" => "model/gltf-binary",
+                ".gltf" => "model/gltf+json",
+                ".fbx" => "application/octet-stream",
+                ".obj" => "text/plain; charset=utf-8",
+                ".mtl" => "text/plain; charset=utf-8",
                 _ => "application/octet-stream",
             };
         }

@@ -1,0 +1,7 @@
+{
+  "code": 1004,
+  "status": "error",
+  "message": "invalid face_limit 999999 for model v2.0, allowed range: 500-10000 (quad mesh)",
+  "suggestion": "Refer to the API documentation for parameter requirements",
+  "request_id": "0000000e-0000-4000-8000-000000000001"
+}

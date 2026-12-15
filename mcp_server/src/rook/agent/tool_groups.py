@@ -266,6 +266,7 @@ TOOL_GROUPS: Dict[str, List[str]] = {
         "rhino_2d_to_3d_cancel",
         "rhino_2d_to_3d_result",
         "rhino_2d_to_3d_import",
+        "rhino_2d_to_3d_postprocess",
     ],
     # Read-only subset: excludes submit (creates provider job), cancel
     # (mutates job state), and import (mutates Rhino document).

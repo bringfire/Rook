@@ -26,6 +26,11 @@ public sealed record ReconstructionSubmitRequest(
     /// catalog model passes the 3D submit gate. Default false. Never affects model resolution.
     /// </summary>
     public bool AllowExperimentalModel { get; init; }
+
+    /// <summary>
+    /// Optional text prompt for text-to-3D (<c>text_only</c>) or prompt-capable models.
+    /// </summary>
+    public string? Prompt { get; init; }
 }
 
 /// <summary>One labeled view in a multi-view submit: a slot name, its source artifact, and role.</summary>
@@ -69,8 +74,21 @@ public static class ReconstructionSubmitRequestParser
                 "source_artifact_id");
         }
 
-        if (!TryReadGuid(root, "source_artifact_id", out var sourceArtifactId))
-            return Fail("invalid_request", "source_artifact_id is required.", "source_artifact_id");
+        var sourceArtifactId = Guid.Empty;
+        if (root.TryGetPropertyValue("source_artifact_id", out var sourceNode) && sourceNode is not null)
+        {
+            if (!TryReadGuid(root, "source_artifact_id", out sourceArtifactId) || sourceArtifactId == Guid.Empty)
+                return Fail("invalid_request", "source_artifact_id must be a valid non-empty GUID.", "source_artifact_id");
+        }
+
+        string? prompt = null;
+        if (root.TryGetPropertyValue("prompt", out var promptNode) && promptNode is not null)
+        {
+            if (promptNode is JsonValue promptVal && promptVal.TryGetValue<string>(out var promptText))
+                prompt = promptText;
+            else
+                return Fail("invalid_request", "prompt must be a string.", "prompt");
+        }
 
         var modelId = ReadString(root, "model_id");
         if (string.IsNullOrWhiteSpace(modelId))
@@ -114,6 +132,7 @@ public static class ReconstructionSubmitRequestParser
             {
                 Views = views,
                 AllowExperimentalModel = allowExperimental,
+                Prompt = prompt,
             },
             null);
     }

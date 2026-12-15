@@ -38,6 +38,7 @@ public static class ReconstructionFileRoles
     public const string ViewTop = "view_top";
     public const string ViewThreeQuarter = "view_three_quarter";
     public const string ModelFbx = "model_fbx";
+    public const string ModelStl = "model_stl";
     public const string ModelUsdz = "model_usdz";
     public const string ViewBottom = "view_bottom";
     public const string ViewLeftFront = "view_left_front";

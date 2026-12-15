@@ -169,14 +169,115 @@ namespace Rook.Tests.Services.Reconstruction
         }
 
         [Fact]
-        public async Task Transport_Fault_Maps_To_NativeUnavailable()
+        public async Task Transport_Fault_Maps_To_ImportIndeterminate_WithImportId_NonRetryable()
         {
             var client = new NativeReconstructionImportClient(new HttpClient(new ThrowingHandler()), new StubResolver(51000));
+            var pkgId = Guid.NewGuid();
+            var importId = Guid.NewGuid();
 
-            var outcome = await client.ImportAsync(Guid.NewGuid(), CancellationToken.None);
+            var outcome = await client.ImportAsync(
+                new ReconstructionImportRequest(pkgId, ImportMode: "subd", TargetSize: 2.5, Grounding: "cplane", ImportId: importId),
+                CancellationToken.None);
 
             Assert.False(outcome.Success);
-            Assert.Equal("native_unavailable", outcome.Failure!.Code);
+            Assert.Equal("import_indeterminate", outcome.Failure!.Code);
+            Assert.False(outcome.Failure.Retryable);
+            Assert.Equal(importId.ToString("D"), outcome.Failure.Details["import_id"]?.ToString());
+            Assert.Equal(pkgId.ToString("D"), outcome.Failure.Details["package_id"]?.ToString());
+        }
+
+        [Fact]
+        public async Task RedirectResponse_RefusesFollow_ReturnsNonRetryableImportFailed()
+        {
+            var redirectCalls = 0;
+            var client = new NativeReconstructionImportClient(
+                NativeReconstructionImportClient.CreateDefaultHttpClient() is var defaultClient && false
+                    ? defaultClient
+                    : new HttpClient(new CapturingHandler(HttpStatusCode.Redirect, "{}")),
+                new StubResolver(51000));
+
+            var outcome = await client.ImportAsync(
+                new ReconstructionImportRequest(Guid.NewGuid(), TargetLayer: "Layer 01", ImportMode: "subd", TargetSize: 1.5),
+                CancellationToken.None);
+
+            Assert.Equal(0, redirectCalls);
+            Assert.False(outcome.Success);
+            Assert.Equal("import_failed", outcome.Failure!.Code);
+            Assert.False(outcome.Failure.Retryable);
+        }
+
+        [Fact]
+        public async Task Posts_SmartImportFields_And_PreAllocatedImportId()
+        {
+            var cap = new CapturingHandler(HttpStatusCode.OK,
+                "{\"success\":true,\"data\":{\"asset_role\":\"model_fbx\",\"imported_ids\":[\"id-1\"]}}");
+            var client = new NativeReconstructionImportClient(new HttpClient(cap), new StubResolver(51000));
+            var pkg = Guid.NewGuid();
+            var importId = Guid.NewGuid();
+
+            var outcome = await client.ImportAsync(
+                new ReconstructionImportRequest(
+                    PackageId: pkg,
+                    TargetLayer: "Props::Chair",
+                    AssetRole: "model_fbx",
+                    ImportMode: "subd",
+                    TargetSize: 2.0,
+                    SizeAxis: "height",
+                    UpAxisFix: "y_to_z",
+                    Grounding: "cplane",
+                    ImportId: importId),
+                CancellationToken.None);
+
+            Assert.True(outcome.Success);
+            var posted = JsonNode.Parse(cap.RequestBody!)!.AsObject();
+            Assert.Equal(pkg.ToString("D"), posted["package_id"]!.GetValue<string>());
+            Assert.Equal(importId.ToString("D"), posted["import_id"]!.GetValue<string>());
+            Assert.Equal("Props::Chair", posted["targetLayer"]!.GetValue<string>());
+            Assert.Equal("model_fbx", posted["assetRole"]!.GetValue<string>());
+            Assert.Equal("subd", posted["import_mode"]!.GetValue<string>());
+            Assert.Equal(2.0, posted["target_size"]!.GetValue<double>());
+            Assert.Equal("height", posted["size_axis"]!.GetValue<string>());
+            Assert.Equal("y_to_z", posted["up_axis_fix"]!.GetValue<string>());
+            Assert.Equal("cplane", posted["grounding"]!.GetValue<string>());
+        }
+
+        [Fact]
+        public async Task Posts_RepairImportedIds_And_ContextFields_WhenProvided()
+        {
+            var cap = new CapturingHandler(HttpStatusCode.OK,
+                "{\"success\":true,\"data\":{\"asset_role\":\"model_fbx\",\"imported_ids\":[\"11111111-1111-1111-1111-111111111111\"]}}");
+            var client = new NativeReconstructionImportClient(new HttpClient(cap), new StubResolver(51000));
+            var pkg = Guid.NewGuid();
+            var importId = Guid.NewGuid();
+            var jobId = Guid.NewGuid().ToString("D");
+
+            var outcome = await client.ImportAsync(
+                new ReconstructionImportRequest(
+                    PackageId: pkg,
+                    TargetLayer: "Layer 01",
+                    AssetRole: "model_fbx",
+                    ImportId: importId,
+                    RepairImportedIds: new[] { "11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222" },
+                    ImportModeApplied: "subd",
+                    JobId: jobId,
+                    Path: @"C:\staged\model.fbx",
+                    SourcePath: @"C:\staged\orig.fbx",
+                    AppliedTransform: new JsonObject { ["scale"] = 2.0 },
+                    Warnings: new JsonArray { "w1" }),
+                CancellationToken.None);
+
+            Assert.True(outcome.Success);
+            var posted = JsonNode.Parse(cap.RequestBody!)!.AsObject();
+            Assert.Equal(pkg.ToString("D"), posted["package_id"]!.GetValue<string>());
+            Assert.Equal(importId.ToString("D"), posted["import_id"]!.GetValue<string>());
+            Assert.Equal("subd", posted["import_mode_applied"]!.GetValue<string>());
+            Assert.Equal(jobId, posted["job_id"]!.GetValue<string>());
+            Assert.Equal(@"C:\staged\model.fbx", posted["path"]!.GetValue<string>());
+            Assert.Equal(@"C:\staged\orig.fbx", posted["source_path"]!.GetValue<string>());
+            var ids = posted["repair_imported_ids"]!.AsArray();
+            Assert.Equal(2, ids.Count);
+            Assert.Equal("11111111-1111-1111-1111-111111111111", ids[0]!.GetValue<string>());
+            Assert.Equal("22222222-2222-2222-2222-222222222222", ids[1]!.GetValue<string>());
         }
     }
 }

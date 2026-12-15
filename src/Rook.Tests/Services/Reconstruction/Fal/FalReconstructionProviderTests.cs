@@ -17,10 +17,24 @@ public sealed class FalReconstructionProviderTests
 {
     private const string HunyuanModelId = "fal-ai/hunyuan-3d/v3.1/rapid/image-to-3d";
 
-    // Single-entry ViewUrls request helper — every legacy single-source construction routes through here.
+    // Single-entry Views request helper — every legacy single-source construction routes through here.
     private static ReconstructionProviderSubmitRequest Req(
-        string modelId, string url, JsonObject options, string field = "input_image_url")
-        => new(modelId, new[] { new ReconstructionProviderViewUrl(field, new Uri(url)) }, options);
+        string modelId, string url, JsonObject options, string field = "input_image_url", string? providerModelId = null)
+        => new(
+            modelId,
+            providerModelId ?? modelId,
+            ReconstructionOperationKind.ImageToModel,
+            Prompt: null,
+            new[]
+            {
+                new ReconstructionProviderViewInput(
+                    "front",
+                    field,
+                    new PublishedSourceAsset("url", new Uri(url), Token: null, FileExtension: "png")),
+            },
+            ParentProviderTaskId: null,
+            ParentModelAsset: null,
+            options);
 
     [Fact]
     public async Task BuildSubmitPayload_WritesAllViewFields_FrontFirst()
@@ -31,12 +45,17 @@ public sealed class FalReconstructionProviderTests
         await new FalReconstructionProvider(transport).SubmitAsync(
             new ReconstructionProviderSubmitRequest(
                 HunyuanModelId,
+                HunyuanModelId,
+                ReconstructionOperationKind.ImageToModel,
+                Prompt: null,
                 new[]
                 {
-                    new ReconstructionProviderViewUrl("input_image_url", new Uri("https://rook.local/front.png")),
-                    new ReconstructionProviderViewUrl("back_image_url", new Uri("https://rook.local/back.png")),
-                    new ReconstructionProviderViewUrl("left_image_url", new Uri("https://rook.local/left.png")),
+                    new ReconstructionProviderViewInput("front", "input_image_url", new PublishedSourceAsset("url", new Uri("https://rook.local/front.png"), null, "png")),
+                    new ReconstructionProviderViewInput("back", "back_image_url", new PublishedSourceAsset("url", new Uri("https://rook.local/back.png"), null, "png")),
+                    new ReconstructionProviderViewInput("left", "left_image_url", new PublishedSourceAsset("url", new Uri("https://rook.local/left.png"), null, "png")),
                 },
+                ParentProviderTaskId: null,
+                ParentModelAsset: null,
                 new JsonObject { ["generate_type"] = "Normal" }),
             CancellationToken.None);
 
@@ -44,8 +63,26 @@ public sealed class FalReconstructionProviderTests
         Assert.Contains(@"""back_image_url"":""https://rook.local/back.png""", transport.LastPostBody);
         Assert.Contains(@"""left_image_url"":""https://rook.local/left.png""", transport.LastPostBody);
         Assert.Contains(@"""generate_type"":""Normal""", transport.LastPostBody);
-        // front first
         Assert.True(transport.LastPostBody!.IndexOf("input_image_url") < transport.LastPostBody.IndexOf("back_image_url"));
+    }
+
+    [Fact]
+    public async Task Submit_OptionsCannotOverrideViewUrls_AndUsesProviderModelId()
+    {
+        var transport = new FakeTransport();
+        transport.Posts.Enqueue(Resp(200, @"{""request_id"":""req-1"",""status_url"":""https://queue.fal.run/status/req-1""}"));
+
+        await new FalReconstructionProvider(transport).SubmitAsync(
+            Req(
+                "alias-id",
+                "https://rook.local/real-front.png",
+                new JsonObject { ["input_image_url"] = "https://attacker.invalid/hijack.png", ["enable_pbr"] = true },
+                providerModelId: "fal-ai/custom/endpoint"),
+            CancellationToken.None);
+
+        Assert.Equal("https://queue.fal.run/fal-ai/custom/endpoint", transport.LastPostUrl!.ToString());
+        Assert.Contains(@"""input_image_url"":""https://rook.local/real-front.png""", transport.LastPostBody);
+        Assert.DoesNotContain("attacker.invalid", transport.LastPostBody);
     }
 
     [Fact]
@@ -439,6 +476,117 @@ public sealed class FalReconstructionProviderTests
         Assert.IsType<AlreadyTerminalOutcome>(outcome);
     }
 
+    [Fact]
+    public async Task Cancel_202CancellationRequested_ReturnsFailedCancelWithFalCancellationRequestedCode()
+    {
+        var transport = new FakeTransport();
+        transport.Sends.Enqueue(Resp(202, @"{""status"":""CANCELLATION_REQUESTED""}"));
+
+        var outcome = await new FalReconstructionProvider(transport).CancelAsync(
+            new ProviderJobHandle("req-123", cancelUrl: new Uri("https://queue.fal.run/cancel/req-123"), cancelHttpMethod: "PUT"),
+            CancellationToken.None);
+
+        var failed = Assert.IsType<FailedCancelOutcome>(outcome);
+        Assert.Equal("fal_cancellation_requested", failed.Error.ProviderErrorCode);
+        Assert.False(failed.Error.Retryable);
+    }
+
+    [Fact]
+    public async Task Cancel_400WithErrorNoStatus_ReturnsFailedCancelInsteadOfAlreadyTerminal()
+    {
+        var transport = new FakeTransport();
+        transport.Sends.Enqueue(Resp(400, @"{""detail"":""cancel rejected by validation""}"));
+
+        var outcome = await new FalReconstructionProvider(transport).CancelAsync(
+            new ProviderJobHandle("req-123", cancelUrl: new Uri("https://queue.fal.run/cancel/req-123"), cancelHttpMethod: "PUT"),
+            CancellationToken.None);
+
+        Assert.IsType<FailedCancelOutcome>(outcome);
+    }
+
+    [Fact]
+    public async Task Cancel_200MalformedBody_ReturnsFailedCancelInsteadOfCanceled()
+    {
+        var transport = new FakeTransport();
+        transport.Sends.Enqueue(Resp(200, "not-json"));
+
+        var outcome = await new FalReconstructionProvider(transport).CancelAsync(
+            new ProviderJobHandle("req-123", cancelUrl: new Uri("https://queue.fal.run/cancel/req-123"), cancelHttpMethod: "PUT"),
+            CancellationToken.None);
+
+        var failed = Assert.IsType<FailedCancelOutcome>(outcome);
+        Assert.Equal(GenerationErrorCode.ExecutionFailed, failed.Error.Code);
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData(@"{""status"":false}")]
+    [InlineData(@"{""unexpected"":true}")]
+    [InlineData(@"{""status"":""OK"",""error"":""boom""}")]
+    public async Task Cancel_200UnrecognizedOrJsonNullBody_ReturnsFailedCancelInsteadOfCanceled(string body)
+    {
+        var transport = new FakeTransport();
+        transport.Sends.Enqueue(Resp(200, body));
+
+        var outcome = await new FalReconstructionProvider(transport).CancelAsync(
+            new ProviderJobHandle("req-123", cancelUrl: new Uri("https://queue.fal.run/cancel/req-123"), cancelHttpMethod: "PUT"),
+            CancellationToken.None);
+
+        var failed = Assert.IsType<FailedCancelOutcome>(outcome);
+        Assert.Equal(GenerationErrorCode.ExecutionFailed, failed.Error.Code);
+    }
+
+    [Theory]
+    [InlineData("https://v3.fal.media/files/monkey/model.glb", true)]
+    [InlineData("https://storage.googleapis.com/falserverless/model.glb", true)]
+    [InlineData("http://v3.fal.media/files/model.glb", false)]
+    [InlineData("https://v3.fal.media:8443/files/model.glb", false)]
+    [InlineData("https://user:pass@v3.fal.media/files/model.glb", false)]
+    [InlineData("https://127.0.0.1/model.glb", false)]
+    [InlineData("https://evil.example/model.glb", false)]
+    public void IsAllowedDownloadUri_EnforcesFalCdnAllowlist(string rawUrl, bool expected)
+    {
+        Assert.Equal(expected, FalReconstructionProvider.IsAllowedDownloadUri(new Uri(rawUrl)));
+    }
+
+    [Fact]
+    public async Task Submit_MeshyTopLevelPrompt_MapsToTexturePromptWithPrecedence()
+    {
+        var transport = new FakeTransport();
+        for (var i = 0; i < 3; i++)
+        {
+            transport.Posts.Enqueue(Resp(200, """
+            {
+              "request_id": "req-meshy",
+              "status_url": "https://queue.fal.run/s",
+              "response_url": "https://queue.fal.run/r",
+              "cancel_url": "https://queue.fal.run/c"
+            }
+            """));
+        }
+
+        var provider = new FalReconstructionProvider(transport);
+        var views = new[] { new ReconstructionProviderViewInput("front", "image_url", new PublishedSourceAsset("fal_file", new Uri("https://v3.fal.media/x.png"), Token: null)) };
+
+        await provider.SubmitAsync(
+            new ReconstructionProviderSubmitRequest("fal-ai/meshy/v6/image-to-3d", "fal-ai/meshy/v6/image-to-3d", ReconstructionOperationKind.ImageToModel, "brushed bronze", views, null, null, new JsonObject()),
+            CancellationToken.None);
+        var sent1 = JsonNode.Parse(transport.LastPostBody!)!.AsObject();
+        Assert.Equal("brushed bronze", sent1["texture_prompt"]!.GetValue<string>());
+
+        await provider.SubmitAsync(
+            new ReconstructionProviderSubmitRequest("fal-ai/meshy/v6/image-to-3d", "fal-ai/meshy/v6/image-to-3d", ReconstructionOperationKind.ImageToModel, "brushed bronze", views, null, null, new JsonObject { ["texture_prompt"] = "weathered brass" }),
+            CancellationToken.None);
+        var sent2 = JsonNode.Parse(transport.LastPostBody!)!.AsObject();
+        Assert.Equal("weathered brass", sent2["texture_prompt"]!.GetValue<string>());
+
+        await provider.SubmitAsync(
+            new ReconstructionProviderSubmitRequest("fal-ai/meshy/v6/image-to-3d", "fal-ai/meshy/v6/image-to-3d", ReconstructionOperationKind.ImageToModel, "brushed bronze", views, null, null, new JsonObject { ["should_texture"] = false }),
+            CancellationToken.None);
+        var sent3 = JsonNode.Parse(transport.LastPostBody!)!.AsObject();
+        Assert.False(sent3.ContainsKey("texture_prompt"));
+    }
+
     private static async Task<IReadOnlyList<ResultArtifact>> FetchArtifacts(string resultJson)
     {
         var transport = new FakeTransport();
@@ -467,6 +615,7 @@ public sealed class FalReconstructionProviderTests
         public Queue<FalHttpResponse> Posts { get; } = new();
         public Queue<FalHttpResponse> Gets { get; } = new();
         public Queue<FalHttpResponse> Sends { get; } = new();
+        public Uri? LastPostUrl { get; private set; }
         public string? LastPostBody { get; private set; }
         public Uri? LastGetUrl { get; private set; }
 
@@ -478,6 +627,7 @@ public sealed class FalReconstructionProviderTests
 
         public Task<FalHttpResponse> PostJsonAsync(Uri url, string bodyJson, CancellationToken ct)
         {
+            LastPostUrl = url;
             LastPostBody = bodyJson;
             if (PostException is not null) throw PostException;
             return Task.FromResult(Posts.Dequeue());

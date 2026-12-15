@@ -434,6 +434,179 @@ public sealed class ReconstructionModelCatalogTests
         Assert.Equal(new[] { "image" }, entry.FallbackOrder);
     }
 
+    [Fact]
+    public void LoadMerged_EmbeddedFalAndTripoCatalogs_ValidatesCleanlyWithTextAndFbxPresetsGated()
+    {
+        var catalog = ReconstructionModelCatalog.LoadMerged(
+            ReconstructionModelCatalog.ReadEmbeddedCatalogJsons(),
+            registeredProviders: new[] { "fal", "tripo" });
+
+        Assert.Empty(catalog.Warnings);
+        Assert.True(catalog.Find("tripo/v3.1/image-to-model")!.Enabled);
+        Assert.True(catalog.Find("tripo/v3.5/image-to-model")!.Enabled);
+        Assert.True(catalog.Find("tripo/v3.1/multiview-to-model")!.Enabled);
+        Assert.True(catalog.Find("tripo/v3.1/text-to-model")!.Enabled);
+        Assert.True(catalog.Find("tripo/p2/quad-image-to-model")!.Enabled);
+        Assert.True(catalog.Find("tripo/v3.0/retopology")!.Enabled);
+        Assert.True(catalog.Find("tripo/convert")!.Enabled);
+    }
+
+    [Theory]
+    [InlineData("image_url")]
+    [InlineData("input_image_url")]
+    [InlineData("back_image_url")]
+    [InlineData("foo_image_url")]
+    [InlineData("input")]
+    [InlineData("inputs")]
+    [InlineData("model")]
+    [InlineData("prompt")]
+    [InlineData("original_model_task_id")]
+    [InlineData("format")]
+    [InlineData("type")]
+    [InlineData("file")]
+    [InlineData("files")]
+    [InlineData("task_id")]
+    public void LoadMerged_OverrideWithReservedWireOptionKey_RejectsAtomicallyAndEmitsWarning(string badKey)
+    {
+        var overrideJson = $$"""
+        {
+          "schema_version": 1,
+          "models": [{
+            "model_id": "tripo/custom-bad",
+            "provider": "tripo",
+            "task": "single_image_to_3d",
+            "operation_kind": "image_to_model",
+            "status": "stable",
+            "enabled": true,
+            "pipeline_roles": ["single_image_to_3d"],
+            "input_types": ["file_token"],
+            "output_roles": ["model_glb"],
+            "preferred_asset_role": "model_glb",
+            "fallback_order": ["model_glb"],
+            "supports_pbr": true,
+            "default_texture_expected": true,
+            "input": { "mode": "single_image", "source_field": "input", "min_views": 1 },
+            "preprocessing": { "recommended": false, "required": false },
+            "options": [
+              { "key": "{{badKey}}", "label": "Bad", "kind": "string", "default": "x" }
+            ],
+            "docs_url": "https://example.test"
+          }]
+        }
+        """;
+
+        var catalog = ReconstructionModelCatalog.LoadMerged(
+            ReconstructionModelCatalog.ReadEmbeddedCatalogJsons(),
+            overrideJson,
+            registeredProviders: new[] { "fal", "tripo" });
+
+        Assert.Single(catalog.Warnings);
+        Assert.Null(catalog.Find("tripo/custom-bad"));
+        Assert.NotNull(catalog.Find("tripo/v3.1/image-to-model"));
+    }
+
+    [Fact]
+    public void LoadMerged_OverrideWithInvalidJsonOrUnregisteredProvider_RejectsAtomicallyWithoutBreakingEmbeddedModels()
+    {
+        var badJsonCatalog = ReconstructionModelCatalog.LoadMerged(
+            ReconstructionModelCatalog.ReadEmbeddedCatalogJsons(),
+            "{ not valid json",
+            registeredProviders: new[] { "fal", "tripo" });
+        Assert.Single(badJsonCatalog.Warnings);
+        Assert.NotNull(badJsonCatalog.Find("fal-ai/hunyuan-3d/v3.1/pro/image-to-3d"));
+
+        const string badProviderJson = """
+        {
+          "schema_version": 1,
+          "models": [
+            {
+              "model_id": "tripo/v3.1/image-to-model",
+              "provider": "tripo",
+              "task": "single_image_to_3d",
+              "operation_kind": "image_to_model",
+              "provider_model_id": "v3.9-future",
+              "status": "stable",
+              "enabled": true,
+              "pipeline_roles": ["single_image_to_3d"],
+              "input_types": ["file_token"],
+              "output_roles": ["model_glb"],
+              "preferred_asset_role": "model_glb",
+              "fallback_order": ["model_glb"],
+              "supports_pbr": true,
+              "default_texture_expected": true,
+              "input": { "mode": "single_image", "source_field": "input", "min_views": 1 },
+              "preprocessing": { "recommended": false, "required": false },
+              "docs_url": "https://example.test"
+            },
+            {
+              "model_id": "unknown/model",
+              "provider": "nonexistent",
+              "task": "single_image_to_3d",
+              "status": "stable",
+              "enabled": true,
+              "pipeline_roles": ["single_image_to_3d"],
+              "input_types": ["image_url"],
+              "output_roles": ["model_glb"],
+              "preferred_asset_role": "model_glb",
+              "fallback_order": ["model_glb"],
+              "supports_pbr": false,
+              "default_texture_expected": true,
+              "preprocessing": { "recommended": false, "required": false },
+              "docs_url": "https://example.test"
+            }
+          ]
+        }
+        """;
+
+        var rejectedCatalog = ReconstructionModelCatalog.LoadMerged(
+            ReconstructionModelCatalog.ReadEmbeddedCatalogJsons(),
+            badProviderJson,
+            registeredProviders: new[] { "fal", "tripo" });
+        Assert.Single(rejectedCatalog.Warnings);
+        // Atomic rollback: the valid override entry in the same file was NOT partially applied.
+        Assert.Equal("v3.1-20260211", rejectedCatalog.Find("tripo/v3.1/image-to-model")!.ProviderModelId);
+        Assert.Null(rejectedCatalog.Find("unknown/model"));
+    }
+
+    [Fact]
+    public void LoadMerged_OverrideMissingPreprocessing_RejectsAtomicallyWithoutBreakingEmbeddedModels()
+    {
+        const string missingPreprocessingJson = """
+        {
+          "schema_version": 1,
+          "models": [
+            {
+              "model_id": "tripo/custom-missing-preproc",
+              "provider": "tripo",
+              "task": "single_image_to_3d",
+              "operation_kind": "image_to_model",
+              "provider_model_id": "v3.1-20260211",
+              "status": "stable",
+              "enabled": true,
+              "pipeline_roles": ["single_image_to_3d"],
+              "input_types": ["file_token"],
+              "output_roles": ["model_glb"],
+              "preferred_asset_role": "model_glb",
+              "fallback_order": ["model_glb"],
+              "supports_pbr": true,
+              "default_texture_expected": true,
+              "input": { "mode": "single_image", "source_field": "input", "min_views": 1 },
+              "docs_url": "https://example.test"
+            }
+          ]
+        }
+        """;
+
+        var catalog = ReconstructionModelCatalog.LoadMerged(
+            ReconstructionModelCatalog.ReadEmbeddedCatalogJsons(),
+            missingPreprocessingJson,
+            registeredProviders: new[] { "fal", "tripo" });
+
+        Assert.Single(catalog.Warnings);
+        Assert.Null(catalog.Find("tripo/custom-missing-preproc"));
+        Assert.NotNull(catalog.Find("tripo/v3.1/image-to-model"));
+    }
+
     private const string TestCatalogJson = """
     {
       "schema_version": 1,

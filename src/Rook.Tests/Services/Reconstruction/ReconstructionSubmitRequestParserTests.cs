@@ -130,5 +130,39 @@ public sealed class ReconstructionSubmitRequestParserTests
         Assert.Empty(result.Request.PreprocessingChain);
         Assert.Empty(result.Request.Options);
         Assert.False(result.Request.EstimateRequested);
+        Assert.Null(result.Request.Prompt);
+    }
+
+    [Fact]
+    public void Parse_TextToModelWithoutSourceArtifactId_ParsesPromptCleanly()
+    {
+        var result = ReconstructionSubmitRequestParser.Parse(
+            """{"model_id":"tripo/v3.1/text-to-model","prompt":"a clean timber chair"}""");
+
+        Assert.True(result.Success);
+        Assert.Equal(Guid.Empty, result.Request!.SourceArtifactId);
+        Assert.Equal("a clean timber chair", result.Request.Prompt);
+    }
+
+    [Fact]
+    public void Parse_NonStringPrompt_ReturnsInvalidRequest()
+    {
+        var result = ReconstructionSubmitRequestParser.Parse(
+            """{"model_id":"tripo/v3.1/text-to-model","prompt":123}""");
+
+        Assert.False(result.Success);
+        Assert.Equal("invalid_request", result.Failure!.Code);
+        Assert.Equal("prompt", result.Failure.Field);
+    }
+
+    [Fact]
+    public void Parse_InvalidSourceArtifactId_ReturnsInvalidRequest()
+    {
+        var result = ReconstructionSubmitRequestParser.Parse(
+            """{"source_artifact_id":"not-a-guid","model_id":"m"}""");
+
+        Assert.False(result.Success);
+        Assert.Equal("invalid_request", result.Failure!.Code);
+        Assert.Equal("source_artifact_id", result.Failure.Field);
     }
 }

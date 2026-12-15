@@ -135,8 +135,10 @@ namespace Rook.Tests.UI.Vision
         {
             var js = ReadVisionResource("app.js");
             Assert.Contains("function updateReconstructActionForMode", js);
-            Assert.Contains("Text-to-3D arrives when a provider lands.", js);
-            Assert.Contains("No models available for this mode yet", js);   // t3d / empty mv3d picker
+            Assert.Contains("function modelsForMode", js);
+            Assert.Contains("text_only", js);
+            Assert.DoesNotContain("Text-to-3D arrives when a provider lands.", js);
+            Assert.Contains("No models available for this mode yet", js);   // empty mode picker
         }
 
         [Fact]
@@ -207,6 +209,36 @@ namespace Rook.Tests.UI.Vision
             Assert.Contains("Geometry", js);
             Assert.Contains("generate_type", js);
             Assert.Contains("face_count", js);
+        }
+
+        // ─── Slice 5: WebGL inspector, balance, recovery, post-process, smart import ─
+
+        [Fact]
+        public void IndexHtml_And_AppJs_ExposeSlice5InspectorBalanceRecoveryAndSmartImport()
+        {
+            var html = ReadVisionResource("index.html");
+            Assert.Contains("src=\"vendor/rook-three-bundle.min.js\"", html);
+            Assert.Contains("src=\"reconstruct-viewer.js\"", html);
+            Assert.Contains("id=\"studio-recovery-banner\"", html);
+            Assert.Contains("id=\"reconstruct-balance-pill\"", html);
+            Assert.Contains("id=\"reconstruct-recovery-banner\"", html);
+            Assert.Contains("id=\"reconstruct-dynamic-options\"", html);
+            Assert.Contains("id=\"reconstruct-viewer-wrap\"", html);
+            Assert.Contains("id=\"reconstruct-variant-strip\"", html);
+            Assert.Contains("id=\"reconstruct-postprocess-bar\"", html);
+            Assert.Contains("id=\"reconstruct-import-mode\"", html);
+            Assert.Contains("id=\"reconstruct-import-target-size\"", html);
+            Assert.Contains("value=\"max_dimension\"", html);
+            Assert.Contains("id=\"reconstruct-import-grounding\"", html);
+            Assert.Contains("id=\"reconstruct-repair-btn\"", html);
+
+            var js = ReadVisionResource("app.js");
+            Assert.Contains("refreshProviderBalance", js);
+            Assert.Contains("reportUncertainJob", js);
+            Assert.Contains("runPostprocess", js);
+            Assert.Contains("repairProvenance", js);
+            Assert.Contains("ignored_when", js);
+            Assert.Contains("resolved_import_role", js);
         }
 
         // ─── helpers ──────────────────────────────────────────────────

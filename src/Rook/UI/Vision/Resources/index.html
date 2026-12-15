@@ -309,6 +309,13 @@
                                 <span>Remove Background</span>
                             </button>
                             <div id="studio-operation-status" class="status-message hidden"></div>
+                            <div id="studio-recovery-banner" class="reconstruct-recovery-banner hidden" role="status">
+                                <span id="studio-recovery-text" class="reconstruct-recovery-text"></span>
+                                <div class="reconstruct-recovery-actions">
+                                    <button type="button" id="studio-recovery-inspect" class="btn btn-secondary">Inspect Job</button>
+                                    <button type="button" id="studio-recovery-dismiss" class="btn-text">Dismiss</button>
+                                </div>
+                            </div>
                         </div>
                     </div>
 
@@ -740,8 +747,18 @@
             <!-- Reconstruct View -->
             <section id="reconstruct-view" class="view">
                 <div class="view-header">
-                    <h1 class="view-title">Reconstruct</h1>
-                    <p class="view-subtitle">Turn an image into a 3D package</p>
+                    <div class="reconstruct-header-main">
+                        <h1 class="view-title">Reconstruct</h1>
+                        <p class="view-subtitle">Turn an image into a 3D package</p>
+                    </div>
+                    <div id="reconstruct-balance-pill" class="reconstruct-balance-pill hidden" title="Tripo account balance"></div>
+                </div>
+                <div id="reconstruct-recovery-banner" class="reconstruct-recovery-banner hidden" role="status">
+                    <span id="reconstruct-recovery-text" class="reconstruct-recovery-text"></span>
+                    <div class="reconstruct-recovery-actions">
+                        <button type="button" id="reconstruct-recovery-inspect" class="btn btn-secondary">Inspect Job</button>
+                        <button type="button" id="reconstruct-recovery-dismiss" class="btn-text">Dismiss</button>
+                    </div>
                 </div>
                 <div class="reconstruct-layout">
                     <div class="reconstruct-main">
@@ -852,6 +869,7 @@
                                     <label class="reconstruct-option-label" for="reconstruct-opt-face-count">Face Count</label>
                                     <input type="number" id="reconstruct-opt-face-count" />
                                   </div>
+                                  <div id="reconstruct-dynamic-options" class="reconstruct-dynamic-options hidden"></div>
                                 </div>
                                 <div class="reconstruct-field">
                                   <label class="reconstruct-label">Mode</label>
@@ -886,14 +904,90 @@
                                 <h2 class="panel-title">Result</h2>
                             </div>
                             <div class="reconstruct-result">
+                                <div id="reconstruct-viewer-wrap" class="reconstruct-viewer-wrap">
+                                    <div class="reconstruct-viewer-toolbar">
+                                        <button type="button" id="reconstruct-viewer-reset" class="btn btn-secondary">Reset View</button>
+                                        <button type="button" id="reconstruct-viewer-wireframe" class="btn btn-secondary" aria-pressed="false">Wireframe</button>
+                                        <button type="button" id="reconstruct-viewer-shading" class="btn btn-secondary" aria-pressed="false">Clay</button>
+                                        <span id="reconstruct-viewer-stats" class="reconstruct-viewer-stats hidden"></span>
+                                    </div>
+                                    <div id="reconstruct-viewer-canvas" class="reconstruct-viewer-canvas"></div>
+                                    <div id="reconstruct-viewer-fallback" class="reconstruct-viewer-fallback hidden">
+                                        <img id="reconstruct-viewer-fallback-img" class="reconstruct-viewer-fallback-img hidden" alt="3D model preview" />
+                                        <div id="reconstruct-viewer-fallback-text" class="reconstruct-viewer-fallback-text"></div>
+                                    </div>
+                                    <div id="reconstruct-viewer-status" class="reconstruct-viewer-status hidden"></div>
+                                </div>
                                 <div class="reconstruct-result-head">
                                     <img id="reconstruct-result-thumb" class="reconstruct-result-thumb hidden" alt="result" />
                                     <div id="reconstruct-result-meta" class="reconstruct-result-meta"></div>
                                 </div>
+                                <div id="reconstruct-variant-strip" class="reconstruct-variant-strip hidden" aria-label="Package variants"></div>
                                 <ul id="reconstruct-result-warnings" class="reconstruct-warnings hidden"></ul>
-                                <div class="reconstruct-import">
-                                    <button id="reconstruct-import-btn" class="btn btn-primary" disabled>Import to Rhino</button>
-                                    <span id="reconstruct-import-status" class="reconstruct-import-status"></span>
+                                <div id="reconstruct-postprocess-bar" class="reconstruct-postprocess-bar">
+                                    <div class="reconstruct-postprocess-group">
+                                        <label class="reconstruct-option-label" for="reconstruct-retopo-faces">Quads</label>
+                                        <input type="number" id="reconstruct-retopo-faces" min="500" max="10000" step="500" value="8000" />
+                                        <button type="button" id="reconstruct-retopo-btn" class="btn btn-secondary" disabled>Retopo to Quads</button>
+                                    </div>
+                                    <div class="reconstruct-postprocess-group">
+                                        <div class="select-wrapper">
+                                            <select id="reconstruct-convert-format" aria-label="Convert format">
+                                                <option value="FBX">FBX</option>
+                                                <option value="OBJ">OBJ</option>
+                                                <option value="GLB">GLB</option>
+                                                <option value="STL">STL (Export)</option>
+                                                <option value="USDZ">USDZ (Export)</option>
+                                            </select>
+                                        </div>
+                                        <button type="button" id="reconstruct-convert-btn" class="btn btn-secondary" disabled>Convert</button>
+                                    </div>
+                                    <span id="reconstruct-postprocess-status" class="reconstruct-import-status"></span>
+                                </div>
+                                <div id="reconstruct-smart-import" class="reconstruct-import">
+                                    <div class="reconstruct-smart-import-grid">
+                                        <div class="reconstruct-smart-field">
+                                            <label class="reconstruct-option-label" for="reconstruct-import-mode">Geometry</label>
+                                            <div class="select-wrapper">
+                                                <select id="reconstruct-import-mode">
+                                                    <option value="mesh">Mesh</option>
+                                                    <option value="subd">SubD (Quad)</option>
+                                                </select>
+                                            </div>
+                                        </div>
+                                        <div class="reconstruct-smart-field">
+                                            <label class="reconstruct-option-label" for="reconstruct-import-target-size">Size</label>
+                                            <input type="number" id="reconstruct-import-target-size" min="0.001" step="any" placeholder="Native" />
+                                        </div>
+                                        <div class="reconstruct-smart-field">
+                                            <label class="reconstruct-option-label" for="reconstruct-import-size-axis">Axis</label>
+                                            <div class="select-wrapper">
+                                                <select id="reconstruct-import-size-axis">
+                                                    <option value="max_dimension">Longest</option>
+                                                    <option value="height">Height</option>
+                                                </select>
+                                            </div>
+                                        </div>
+                                        <div class="reconstruct-smart-field">
+                                            <label class="reconstruct-option-label" for="reconstruct-import-grounding">Ground</label>
+                                            <div class="select-wrapper">
+                                                <select id="reconstruct-import-grounding">
+                                                    <option value="none">Origin</option>
+                                                    <option value="world_z0">World Z=0</option>
+                                                    <option value="cplane">CPlane</option>
+                                                </select>
+                                            </div>
+                                        </div>
+                                        <div class="reconstruct-smart-field">
+                                            <label class="reconstruct-option-label" for="reconstruct-import-layer">Layer</label>
+                                            <input type="text" id="reconstruct-import-layer" placeholder="Default" />
+                                        </div>
+                                    </div>
+                                    <div class="reconstruct-import-actions">
+                                        <button id="reconstruct-import-btn" class="btn btn-primary" disabled>Import to Rhino</button>
+                                        <button type="button" id="reconstruct-repair-btn" class="btn btn-secondary hidden">Repair Provenance</button>
+                                        <span id="reconstruct-import-status" class="reconstruct-import-status"></span>
+                                    </div>
                                 </div>
                             </div>
                         </div>
@@ -1078,6 +1172,8 @@
         </div>
     </div>
 
+    <script src="vendor/rook-three-bundle.min.js"></script>
+    <script src="reconstruct-viewer.js"></script>
     <script src="model-controls.js"></script>
     <script src="app.js"></script>
 </body>
