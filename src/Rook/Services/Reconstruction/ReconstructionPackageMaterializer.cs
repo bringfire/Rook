@@ -291,7 +291,8 @@ public sealed class ReconstructionPackageMaterializer
             foreach (var bf in blobFiles)
             {
                 if ((string.Equals(bf.Role, ReconstructionFileRoles.ModelFbx, StringComparison.Ordinal)
-                        || string.Equals(bf.Role, ReconstructionFileRoles.ModelGlb, StringComparison.Ordinal))
+                        || string.Equals(bf.Role, ReconstructionFileRoles.ModelGlb, StringComparison.Ordinal)
+                        || string.Equals(bf.Role, ReconstructionFileRoles.ModelUsdz, StringComparison.Ordinal))
                     && ReconstructionAssetConfinement.HasEmbeddedTextures(bf.Role, bf.SourcePath))
                 {
                     hasEmbeddedTextures = true;

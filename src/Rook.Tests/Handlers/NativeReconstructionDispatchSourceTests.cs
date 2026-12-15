@@ -418,14 +418,19 @@ public sealed class NativeReconstructionDispatchSourceTests
         // Pre-import layer validation, caller import_id, and repair path
         Assert.Contains("callerProvidedImportId", handler);
         Assert.Contains("repair_imported_ids", handler);
-        Assert.Contains("ResolveLayerRef", handler);
+        Assert.Contains("TryResolveLayerRef", handler);
+        Assert.DoesNotContain("\"not found\"", handler);
         Assert.Contains("ValidateNewLayerName", handler);
 
-        // Full snapshot + atomic rollback (objects + instance definitions + orphan materials)
+        // Full snapshot + atomic rollback (objects + instance definitions + current layer + orphan materials)
         Assert.Contains("CaptureActiveObjectUuids", cpp);
+        Assert.Contains("beforeCurrentLayerId", handler);
         Assert.Contains("CaptureInstanceDefinitionUuids", cpp);
         Assert.Contains("DeleteInstanceDefinition", cpp);
         Assert.Contains("RollbackImportedObjects", handler);
+        var rollbackFn = ExtractFunction(cpp, "static bool RollbackImportedObjects");
+        Assert.Contains("restoreCurrentLayerId", rollbackFn);
+        Assert.Contains("!pDoc->m_layer_table.SetCurrentLayerIndex(", rollbackFn);
         Assert.Contains("\"import_failed_rolled_back\"", handler);
         Assert.Contains("DeleteOrphanedImportMaterials", cpp);
 

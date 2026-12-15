@@ -1284,8 +1284,34 @@ public static class ReconstructionAssetConfinement
                 var root = ReadGlbJsonRoot(fs);
                 return root?["images"] is JsonArray arr && arr.Count > 0;
             }
+
+            if (string.Equals(role, "model_usdz", StringComparison.Ordinal))
+            {
+                using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                using var archive = new ZipArchive(fs, ZipArchiveMode.Read, leaveOpen: false);
+                if (archive.Entries.Count > 256)
+                    return false;
+                foreach (var entry in archive.Entries)
+                {
+                    if (entry.Length <= 0)
+                        continue;
+                    var ext = Path.GetExtension(entry.FullName);
+                    if (string.Equals(ext, ".png", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(ext, ".jpg", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(ext, ".jpeg", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(ext, ".webp", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(ext, ".exr", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(ext, ".tga", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(ext, ".ktx2", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(ext, ".bmp", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+                return false;
+            }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
         {
             return false;
         }

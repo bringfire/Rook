@@ -92,7 +92,11 @@ public sealed class TripoSourceAssetPublisher :
     private static PublishedSourceAsset ParseUploadResponse(TripoHttpResponse response, string fileName)
     {
         if (response.StatusCode == 401 || response.StatusCode == 403)
-            throw new ReconstructionUploadException("tripo", "Tripo rejected the API key during file upload.");
+            throw new ReconstructionUploadException(
+                "tripo",
+                "Tripo rejected the API key during file upload. Check your Tripo API key in Vision settings.",
+                retryable: false,
+                providerErrorCode: $"http_{response.StatusCode}");
         if (response.StatusCode >= 300 && response.StatusCode <= 399)
             throw new ReconstructionUploadException("tripo", $"Tripo file upload returned unexpected redirect ({response.StatusCode}).");
         if (!response.IsSuccessStatusCode)

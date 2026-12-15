@@ -2389,6 +2389,245 @@ public sealed class ReconstructionJobManagerTests : IDisposable
         Assert.Single(fixture.Provider.SubmitRequests);
     }
 
+    [Fact]
+    public async Task Cancel_WhenDeferredCancelSettlesAsLocalStopOnlyDuringWait_PreservesLocalStopOnlyFlag()
+    {
+        var fixture = CreateFixture();
+        fixture.Manager.InFlightCancelWaitForTests = TimeSpan.FromSeconds(5);
+        fixture.Provider.SubmitStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Provider.ReleaseSubmit = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Provider.CancelOutcome = new LocalStopOnlyOutcome();
+        var source = fixture.Store.Create("generated_image", new[] { new BlobInput("image", new byte[] { 1, 2 }, "png") });
+
+        var submitTask = fixture.Manager.SubmitAsync(Request(source.Id), CancellationToken.None);
+        Assert.Same(fixture.Provider.SubmitStarted.Task, await Task.WhenAny(fixture.Provider.SubmitStarted.Task, Task.Delay(5000)));
+        var jobId = Assert.Single(fixture.Ledger.List(10).Jobs).JobId;
+
+        var cancelTask = fixture.Manager.CancelAsync(jobId, CancellationToken.None);
+        await WaitUntil(() => fixture.Manager.Status(jobId).Job?.State == ReconstructionJobState.CancellationRequested, 5000);
+        fixture.Provider.ReleaseSubmit.TrySetResult(true);
+
+        var cancelResult = await cancelTask;
+        await submitTask;
+
+        Assert.Equal(ReconstructionJobState.Cancelled, cancelResult.State);
+        Assert.True(cancelResult.LocalStopOnly);
+    }
+
+    [Fact]
+    public async Task PostprocessAsync_ExternalFbxAndCorruptedManifest_RejectBeforeBilling_AndEmbeddedFbxSucceeds()
+    {
+        var store = new ArtifactStore(NewTempRoot());
+        var ledger = new JsonlReconstructionJobLedger(Path.Combine(NewTempRoot(), "ledger.jsonl"));
+        var tripo = new FakePostprocessTripoProvider();
+        var catalog = ReconstructionModelCatalog.FromJson("""
+        {
+          "schema_version": 1,
+          "models": [
+            {
+              "model_id": "tripo/convert",
+              "provider": "tripo",
+              "task": "postprocess_3d",
+              "operation_kind": "convert",
+              "status": "stable",
+              "enabled": true,
+              "pipeline_roles": ["postprocess_convert"],
+              "input_types": ["model_package"],
+              "output_roles": ["model_glb"],
+              "preferred_asset_role": "model_glb",
+              "fallback_order": ["model_glb"],
+              "supports_pbr": true,
+              "input": { "mode": "single_image", "source_field": "input" },
+              "preprocessing": { "recommended": false, "required": false },
+              "options": [
+                { "key": "target_format", "label": "Target Format", "kind": "enum", "default": "GLB", "allowed_values": ["GLB"] }
+              ]
+            }
+          ]
+        }
+        """);
+        var downloader = new FakeDownloader();
+        var manager = new ReconstructionJobManager(
+            store,
+            catalog,
+            ledger,
+            new ReconstructionProviderRegistry(new[]
+            {
+                new ReconstructionProviderRegistration("tripo", tripo, new FakeSourceImagePublisher(), _ => true, new[] { ".png" }, ModelAssetPublisher: tripo),
+            }),
+            new ReconstructionPackageMaterializer(store, downloader),
+            new ReconstructionPreprocessMaterializer(store, downloader));
+        _managers.Add(manager);
+
+        static byte[] MakeBinaryFbx(bool embeddedVideo)
+        {
+            using var ms = new MemoryStream();
+            using var bw = new BinaryWriter(ms);
+            bw.Write(System.Text.Encoding.ASCII.GetBytes("Kaydara FBX Binary  \0"));
+            bw.Write(new byte[] { 0x1A, 0x00 });
+            bw.Write(7400u);
+            void WriteNode(string nodeName, (char Type, byte[] Data)[]? props, Action<Action<string, (char, byte[])[]?, Action?>>? children)
+            {
+                var start = ms.Position;
+                var nb = System.Text.Encoding.ASCII.GetBytes(nodeName);
+                using var pm = new MemoryStream();
+                using var pb = new BinaryWriter(pm);
+                if (props is not null)
+                {
+                    foreach (var p in props)
+                    {
+                        pb.Write((byte)p.Type);
+                        if (p.Type == 'S' || p.Type == 'R') { pb.Write((uint)p.Data.Length); pb.Write(p.Data); }
+                    }
+                }
+                bw.Write(0u);
+                bw.Write((uint)(props?.Length ?? 0));
+                bw.Write((uint)pm.Length);
+                bw.Write((byte)nb.Length);
+                bw.Write(nb);
+                bw.Write(pm.ToArray());
+                if (children is not null) { children((c, pp, a) => WriteNode(c, pp, a is null ? null : _ => a())); bw.Write(new byte[13]); }
+                var end = ms.Position;
+                ms.Position = start;
+                bw.Write((uint)end);
+                ms.Position = end;
+            }
+            WriteNode("Objects", null, addObj =>
+            {
+                if (embeddedVideo)
+                {
+                    addObj("Video", new[] { ('S', System.Text.Encoding.UTF8.GetBytes("v0\0\x01Video")) }, () =>
+                        WriteNode("Content", new[] { ('R', new byte[] { 0x89, 0x50, 0x4E, 0x47 }) }, null));
+                }
+                addObj("Texture", new[] { ('S', System.Text.Encoding.UTF8.GetBytes("t0\0\x01Texture")) }, () =>
+                {
+                    if (embeddedVideo)
+                        WriteNode("Media", new[] { ('S', System.Text.Encoding.UTF8.GetBytes("v0\0\x01Video")) }, null);
+                    WriteNode("RelativeFilename", new[] { ('S', System.Text.Encoding.UTF8.GetBytes(embeddedVideo ? "missing_ignored.png" : "sidecar_albedo.png")) }, null);
+                });
+            });
+            bw.Write(new byte[13]);
+            return ms.ToArray();
+        }
+
+        // 1. Non-self-contained FBX referencing an external texture companion must be rejected before billing.
+        var externalFbxPkg = store.Create(
+            ReconstructionArtifactKinds.Package,
+            new[]
+            {
+                new BlobInput(ReconstructionFileRoles.ModelFbx, MakeBinaryFbx(embeddedVideo: false), "fbx"),
+                new BlobInput("texture_base_color", new byte[] { 1, 2, 3 }, "png"),
+            },
+            metadata: new Dictionary<string, JsonNode?>
+            {
+                ["provider"] = JsonValue.Create("tripo"),
+                ["operation"] = JsonValue.Create(ReconstructionOperationKind.Convert),
+            });
+
+        var rejected = await manager.PostprocessAsync(
+            new ReconstructionPostprocessRequest(externalFbxPkg.Id, ReconstructionOperationKind.Convert, "tripo/convert", new JsonObject { ["target_format"] = "GLB" }),
+            CancellationToken.None);
+        Assert.False(rejected.Success);
+        Assert.Equal("postprocess_source_ineligible", rejected.Failure!.Code);
+        Assert.Empty(ledger.List(10).Jobs);
+
+        // 2. Corrupted manifest.json on the source package must return postprocess_source_ineligible (no HTTP 500).
+        var corruptPkg = store.Create(
+            ReconstructionArtifactKinds.Package,
+            new[] { new BlobInput(ReconstructionFileRoles.ModelGlb, MinimalValidGlbBytes, "glb") },
+            metadata: new Dictionary<string, JsonNode?> { ["provider"] = JsonValue.Create("tripo") });
+        var corruptDir = store.TryFindFinalizedDir(corruptPkg.Id)!;
+        File.WriteAllText(Path.Combine(corruptDir, "manifest.json"), "{not valid json");
+
+        var corruptResult = await manager.PostprocessAsync(
+            new ReconstructionPostprocessRequest(corruptPkg.Id, ReconstructionOperationKind.Convert, "tripo/convert", new JsonObject { ["target_format"] = "GLB" }),
+            CancellationToken.None);
+        Assert.False(corruptResult.Success);
+        Assert.Equal("postprocess_source_ineligible", corruptResult.Failure!.Code);
+
+        // 3. Self-contained embedded FBX succeeds.
+        var embeddedFbxPkg = store.Create(
+            ReconstructionArtifactKinds.Package,
+            new[] { new BlobInput(ReconstructionFileRoles.ModelFbx, MakeBinaryFbx(embeddedVideo: true), "fbx") },
+            metadata: new Dictionary<string, JsonNode?>
+            {
+                ["provider"] = JsonValue.Create("tripo"),
+                ["operation"] = JsonValue.Create(ReconstructionOperationKind.Convert),
+            });
+        var accepted = await manager.PostprocessAsync(
+            new ReconstructionPostprocessRequest(embeddedFbxPkg.Id, ReconstructionOperationKind.Convert, "tripo/convert", new JsonObject { ["target_format"] = "GLB" }),
+            CancellationToken.None);
+        Assert.True(accepted.Success);
+    }
+
+    [Fact]
+    public async Task SubmitAsync_TripoUpload401_RecordsNonRetryableCredentialFailure()
+    {
+        var store = new ArtifactStore(NewTempRoot());
+        var ledger = new JsonlReconstructionJobLedger(Path.Combine(NewTempRoot(), "ledger.jsonl"));
+        var transport = new Reject401TripoTransport();
+        var publisher = new Rook.Services.Reconstruction.Tripo.TripoSourceAssetPublisher(transport);
+        var tripo = new Rook.Services.Reconstruction.Tripo.TripoReconstructionProvider(transport);
+        var catalog = ReconstructionModelCatalog.FromJson("""
+        {
+          "schema_version": 1,
+          "models": [
+            {
+              "model_id": "tripo/v3.1/image-to-model",
+              "provider": "tripo",
+              "task": "single_image_to_3d",
+              "operation_kind": "image_to_model",
+              "status": "stable",
+              "enabled": true,
+              "pipeline_roles": ["single_image_to_3d"],
+              "input_types": ["image_url"],
+              "output_roles": ["model_glb"],
+              "preferred_asset_role": "model_glb",
+              "fallback_order": ["model_glb"],
+              "supports_pbr": true,
+              "input": { "mode": "single_image", "source_field": "file" },
+              "preprocessing": { "recommended": false, "required": false }
+            }
+          ]
+        }
+        """);
+        var downloader = new FakeDownloader();
+        var manager = new ReconstructionJobManager(
+            store,
+            catalog,
+            ledger,
+            new ReconstructionProviderRegistry(new[]
+            {
+                new ReconstructionProviderRegistration("tripo", tripo, publisher, Rook.Services.Reconstruction.Tripo.TripoReconstructionProvider.IsAllowedDownloadUri, new[] { ".png" }),
+            }),
+            new ReconstructionPackageMaterializer(store, downloader),
+            new ReconstructionPreprocessMaterializer(store, downloader));
+        _managers.Add(manager);
+
+        var src = store.Create("generated_image", new[] { new BlobInput("image", new byte[] { 1, 2, 3 }, "png") });
+        var submit = await manager.SubmitAsync(
+            new ReconstructionSubmitRequest(src.Id, "image", "tripo/v3.1/image-to-model", Array.Empty<ReconstructionPreprocessingStageRequest>(), new JsonObject(), false),
+            CancellationToken.None);
+
+        Assert.False(submit.Success);
+        Assert.Equal("provider_unavailable", submit.Failure!.Code);
+        Assert.False(submit.Failure.Retryable);
+        Assert.Contains("API key", submit.Failure.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("http_401", submit.Failure.Details!["provider_error_code"]);
+    }
+
+    private sealed class Reject401TripoTransport : Rook.Services.Reconstruction.Tripo.ITripoTransport
+    {
+        public Task<Rook.Services.Reconstruction.Tripo.TripoHttpResponse> PostJsonAsync(string relativePath, string bodyJson, CancellationToken ct)
+            => throw new InvalidOperationException("Submit should not run after upload 401.");
+        public Task<Rook.Services.Reconstruction.Tripo.TripoHttpResponse> GetAsync(string relativePath, CancellationToken ct)
+            => throw new NotSupportedException();
+        public Task<Rook.Services.Reconstruction.Tripo.TripoHttpResponse> UploadFileAsync(byte[] bytes, string mimeType, string fileName, CancellationToken ct)
+            => Task.FromResult(new Rook.Services.Reconstruction.Tripo.TripoHttpResponse(401, "{\"code\":2,\"message\":\"unauthorized\"}", new Dictionary<string, IReadOnlyList<string>>()));
+        public Task<Rook.Services.Reconstruction.Tripo.TripoHttpResponse> UploadFileFromPathAsync(string localPath, string mimeType, string fileName, CancellationToken ct)
+            => UploadFileAsync(Array.Empty<byte>(), mimeType, fileName, ct);
+    }
+
     private sealed class FakePostprocessTripoProvider : IReconstructionProvider, IReconstructionModelAssetPublisher
     {
         public Task<ProviderSubmitOutcome> SubmitAsync(ReconstructionProviderSubmitRequest request, CancellationToken cancellationToken)

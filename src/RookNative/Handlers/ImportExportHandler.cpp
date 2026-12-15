@@ -431,6 +431,7 @@ static bool RollbackImportedObjects(
     const std::vector<ON_UUID>& newIdefIds,
     const std::vector<ON_UUID>& newMatIds,
     const std::vector<ON_UUID>& newLayerIds,
+    const ON_UUID& restoreCurrentLayerId,
     std::string& rollbackError)
 {
     bool ok = true;
@@ -461,28 +462,75 @@ static bool RollbackImportedObjects(
         }
     }
 
+    // Restore the pre-import current layer before deleting newly created layers, checking return status.
+    std::set<ON_UUID, Rook::UuidLess> layerTargets(newLayerIds.begin(), newLayerIds.end());
+    ON_UUID curLayerId = ON_nil_uuid;
+    const int curLayerIdx = pDoc->m_layer_table.CurrentLayerIndex();
+    if (curLayerIdx >= 0 && curLayerIdx < pDoc->m_layer_table.LayerCount())
+    {
+        const CRhinoLayer& curLayer = pDoc->m_layer_table[curLayerIdx];
+        if (!curLayer.IsDeleted())
+            curLayerId = curLayer.Id();
+    }
+
+    if (restoreCurrentLayerId != ON_nil_uuid)
+    {
+        if (curLayerId != restoreCurrentLayerId)
+        {
+            int restoreIdx = -1;
+            for (int i = 0; i < pDoc->m_layer_table.LayerCount(); ++i)
+            {
+                const CRhinoLayer& candidate = pDoc->m_layer_table[i];
+                if (!candidate.IsDeleted() && candidate.Id() == restoreCurrentLayerId)
+                {
+                    restoreIdx = i;
+                    break;
+                }
+            }
+            if (restoreIdx < 0)
+            {
+                ok = false;
+                if (rollbackError.empty())
+                    rollbackError = "Pre-import current layer could not be found during rollback.";
+            }
+            else if (!pDoc->m_layer_table.SetCurrentLayerIndex(restoreIdx, true))
+            {
+                ok = false;
+                if (rollbackError.empty())
+                    rollbackError = "Failed to restore pre-import current layer during rollback.";
+            }
+        }
+    }
+    else if (!newLayerIds.empty() && curLayerId != ON_nil_uuid && layerTargets.find(curLayerId) != layerTargets.end())
+    {
+        int fallbackIdx = -1;
+        int anySurvivingIdx = -1;
+        for (int i = 0; i < pDoc->m_layer_table.LayerCount(); ++i)
+        {
+            const CRhinoLayer& candidate = pDoc->m_layer_table[i];
+            if (candidate.IsDeleted() || layerTargets.find(candidate.Id()) != layerTargets.end())
+                continue;
+            if (anySurvivingIdx < 0)
+                anySurvivingIdx = i;
+            if (candidate.IsVisible() && !candidate.IsLocked())
+            {
+                fallbackIdx = i;
+                break;
+            }
+        }
+        if (fallbackIdx < 0)
+            fallbackIdx = anySurvivingIdx;
+        if (fallbackIdx < 0 || !pDoc->m_layer_table.SetCurrentLayerIndex(fallbackIdx, true))
+        {
+            ok = false;
+            if (rollbackError.empty())
+                rollbackError = "Failed to move current layer off imported layers during rollback.";
+        }
+    }
+
     // Delete newly created layers child-first BEFORE deleting materials so layer-held material references drop to zero.
     if (!newLayerIds.empty())
     {
-        std::set<ON_UUID, Rook::UuidLess> layerTargets(newLayerIds.begin(), newLayerIds.end());
-        const int curLayerIdx = pDoc->m_layer_table.CurrentLayerIndex();
-        if (curLayerIdx >= 0 && curLayerIdx < pDoc->m_layer_table.LayerCount())
-        {
-            const CRhinoLayer& curLayer = pDoc->m_layer_table[curLayerIdx];
-            if (!curLayer.IsDeleted() && layerTargets.find(curLayer.Id()) != layerTargets.end())
-            {
-                for (int i = 0; i < pDoc->m_layer_table.LayerCount(); ++i)
-                {
-                    const CRhinoLayer& candidate = pDoc->m_layer_table[i];
-                    if (!candidate.IsDeleted() && layerTargets.find(candidate.Id()) == layerTargets.end())
-                    {
-                        pDoc->m_layer_table.SetCurrentLayerIndex(i, true);
-                        break;
-                    }
-                }
-            }
-        }
-
         for (size_t pass = 0; pass < newLayerIds.size(); ++pass)
         {
             bool deletedAny = false;
@@ -1466,26 +1514,27 @@ void HandleReconstructionImport(const httplib::Request& req, httplib::Response& 
         bool createTargetLayer = false;
         if (!targetLayer.empty())
         {
-            try
+            Rook::Infrastructure::ResolvedLayerRef preResolved;
+            std::string preResolveErr;
+            bool preNotFound = false;
+            if (Rook::Infrastructure::TryResolveLayerRef(
+                pDoc, targetLayer, "targetLayer", preResolved, preResolveErr, preNotFound))
             {
-                preResolvedLayerIdx = Rook::Infrastructure::ResolveLayerRef(
-                    pDoc, targetLayer, "targetLayer").index;
+                preResolvedLayerIdx = preResolved.index;
             }
-            catch (const std::invalid_argument& ex)
+            else if (!preNotFound)
             {
-                const std::string error = ex.what();
-                if (error.find("not found") == std::string::npos)
-                {
-                    WriteResult wr;
-                    wr.success = false;
-                    wr.error = error;
-                    wr.data["failure_code"] = "invalid_request";
-                    wr.data["failure_status"] = 400;
-                    wr.data["failure_field"] = "targetLayer";
-                    wr.data["retryable"] = false;
-                    return wr;
-                }
-
+                WriteResult wr;
+                wr.success = false;
+                wr.error = preResolveErr;
+                wr.data["failure_code"] = "invalid_request";
+                wr.data["failure_status"] = 400;
+                wr.data["failure_field"] = "targetLayer";
+                wr.data["retryable"] = false;
+                return wr;
+            }
+            else
+            {
                 try
                 {
                     Rook::Infrastructure::ValidateNewLayerName(targetLayer);
@@ -1505,6 +1554,14 @@ void HandleReconstructionImport(const httplib::Request& req, httplib::Response& 
             }
         }
 
+        ON_UUID beforeCurrentLayerId = ON_nil_uuid;
+        const int beforeCurLayerIdx = pDoc->m_layer_table.CurrentLayerIndex();
+        if (beforeCurLayerIdx >= 0 && beforeCurLayerIdx < pDoc->m_layer_table.LayerCount())
+        {
+            const CRhinoLayer& preCurLayer = pDoc->m_layer_table[beforeCurLayerIdx];
+            if (!preCurLayer.IsDeleted())
+                beforeCurrentLayerId = preCurLayer.Id();
+        }
         const auto beforeObjects = CaptureActiveObjectUuids(pDoc);
         const auto beforeIdefs = CaptureInstanceDefinitionUuids(pDoc);
         const auto beforeMaterials = CaptureMaterialUuids(pDoc);
@@ -1562,7 +1619,8 @@ void HandleReconstructionImport(const httplib::Request& req, httplib::Response& 
         if (allImportedIds.empty())
         {
             std::string rbErr;
-            const bool rbOk = RollbackImportedObjects(pDoc, allImportedIds, newIdefIds, newMatIds, newLayerIds, rbErr);
+            const bool rbOk = RollbackImportedObjects(
+                pDoc, allImportedIds, newIdefIds, newMatIds, newLayerIds, beforeCurrentLayerId, rbErr);
             WriteResult wr;
             wr.success = false;
             wr.error = "Reconstruction import produced no objects.";
@@ -1584,7 +1642,8 @@ void HandleReconstructionImport(const httplib::Request& req, httplib::Response& 
         auto makeRolledBackFailure = [&](const std::string& reason) -> WriteResult
         {
             std::string rbErr;
-            const bool rbOk = RollbackImportedObjects(pDoc, allImportedIds, newIdefIds, newMatIds, newLayerIds, rbErr);
+            const bool rbOk = RollbackImportedObjects(
+                pDoc, allImportedIds, newIdefIds, newMatIds, newLayerIds, beforeCurrentLayerId, rbErr);
             WriteResult wr;
             wr.success = false;
             wr.error = reason;
@@ -1776,17 +1835,20 @@ void HandleReconstructionImport(const httplib::Request& req, httplib::Response& 
                 int layerIdx = preResolvedLayerIdx;
                 if (createTargetLayer)
                 {
+                    Rook::Infrastructure::ResolvedLayerRef postResolved;
                     std::string resolveErr;
-                    try
+                    bool layerNotFound = false;
+                    if (Rook::Infrastructure::TryResolveLayerRef(
+                        pDoc, targetLayer, "targetLayer", postResolved, resolveErr, layerNotFound))
                     {
-                        layerIdx = Rook::Infrastructure::ResolveLayerRef(
-                            pDoc, targetLayer, "targetLayer").index;
+                        layerIdx = postResolved.index;
                     }
-                    catch (const std::invalid_argument& ex)
+                    else if (!layerNotFound)
                     {
-                        resolveErr = ex.what();
-                        if (resolveErr.find("not found") == std::string::npos)
-                            return makeRolledBackFailure(resolveErr);
+                        return makeRolledBackFailure(resolveErr);
+                    }
+                    else
+                    {
                         layerIdx = -1;
                     }
                     if (layerIdx < 0)

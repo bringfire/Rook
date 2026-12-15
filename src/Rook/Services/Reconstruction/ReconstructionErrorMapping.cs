@@ -26,11 +26,20 @@ internal sealed class ReconstructionCredentialMissingException : Exception
 internal sealed class ReconstructionUploadException : Exception
 {
     public string ProviderId { get; }
+    public bool Retryable { get; }
+    public string? ProviderErrorCode { get; }
 
-    public ReconstructionUploadException(string providerId, string message, Exception? innerException = null)
+    public ReconstructionUploadException(
+        string providerId,
+        string message,
+        Exception? innerException = null,
+        bool retryable = true,
+        string? providerErrorCode = null)
         : base(message, innerException)
     {
         ProviderId = string.IsNullOrWhiteSpace(providerId) ? "unknown" : providerId;
+        Retryable = retryable;
+        ProviderErrorCode = providerErrorCode;
     }
 }
 

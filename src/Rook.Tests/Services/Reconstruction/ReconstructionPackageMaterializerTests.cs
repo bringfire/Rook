@@ -625,6 +625,34 @@ public sealed class ReconstructionPackageMaterializerTests : IDisposable
         Assert.Equal(ReconstructionFileRoles.ModelGlb, manifest["preferred_asset"]!.GetValue<string>());
     }
 
+    [Fact]
+    public async Task MaterializeAsync_UsdzWithEmbeddedTextureImage_SetsHasEmbeddedTexturesMetadata()
+    {
+        var store = new ArtifactStore(NewTempRoot());
+        var downloader = new FakeDownloader();
+        var materializer = new ReconstructionPackageMaterializer(store, downloader);
+
+        var usdzBytes = BuildZip(
+            ("model.usda", System.Text.Encoding.UTF8.GetBytes("#usda 1.0")),
+            ("textures/albedo.jpg", new byte[] { 0xFF, 0xD8, 0xFF, 0xE0 }));
+        downloader.Files["https://example.test/textured.usdz"] = usdzBytes;
+
+        var res = await materializer.MaterializeAsync(
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            Array.Empty<Guid>(),
+            "tripo",
+            "tripo/convert",
+            new ProviderResultEnvelope(
+                new[] { Remote(ReconstructionFileRoles.ModelUsdz, "https://example.test/textured.usdz") },
+                new Dictionary<string, JsonNode> { ["provider_result_json"] = new JsonObject() }),
+            CancellationToken.None,
+            operation: ReconstructionOperationKind.Convert);
+
+        Assert.True(res.Success);
+        Assert.True(res.Package!.Metadata["has_embedded_textures"]!.GetValue<bool>());
+    }
+
     private static readonly byte[] MinimalValidGlbBytes = BuildMinimalGlbBytes();
 
     private static byte[] BuildMinimalGlbBytes()

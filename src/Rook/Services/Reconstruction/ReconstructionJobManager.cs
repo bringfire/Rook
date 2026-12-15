@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
@@ -311,7 +312,15 @@ public sealed class ReconstructionJobManager : IDisposable
             return SubmitFail("invalid_request", "operation must be 'retopology' or 'convert'.", "operation");
         }
 
-        var sourcePackage = _store.Get(request.SourcePackageId);
+        Artifact? sourcePackage;
+        try
+        {
+            sourcePackage = _store.Get(request.SourcePackageId);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
+        {
+            return SubmitFail("postprocess_source_ineligible", "Source package metadata could not be read or is corrupted.", "source_package_id");
+        }
         if (sourcePackage is null)
             return SubmitFail("invalid_request", "source_package_id was not found.", "source_package_id");
         if (!string.Equals(sourcePackage.Kind, ReconstructionArtifactKinds.Package, StringComparison.Ordinal))
@@ -820,16 +829,22 @@ public sealed class ReconstructionJobManager : IDisposable
         }
         catch (ReconstructionUploadException ex)
         {
+            var details = new Dictionary<string, object?>
+            {
+                ["exception_type"] = (ex.InnerException ?? ex).GetType().Name,
+                ["provider"] = ex.ProviderId,
+            };
+            if (!string.IsNullOrWhiteSpace(ex.ProviderErrorCode))
+                details["provider_error_code"] = ex.ProviderErrorCode;
+            var message = !ex.Retryable && !string.IsNullOrWhiteSpace(ex.Message)
+                ? ex.Message
+                : "Reconstruction source image upload to the provider failed.";
             return RecordSubmitFailure(submitting, Failure(
                 "provider_unavailable",
-                "Reconstruction source image upload to the provider failed.",
+                message,
                 null,
-                retryable: true,
-                new Dictionary<string, object?>
-                {
-                    ["exception_type"] = (ex.InnerException ?? ex).GetType().Name,
-                    ["provider"] = ex.ProviderId,
-                }));
+                retryable: ex.Retryable,
+                details));
         }
         catch (FalApiException ex)
         {
@@ -1129,7 +1144,10 @@ public sealed class ReconstructionJobManager : IDisposable
                         ReconstructionJobState.Error,
                         Failure("not_found", "Reconstruction job was not found.", "job_id"));
                 if (IsTerminal(settled.State))
-                    return new ReconstructionCancelResult(settled.State, settled.State == ReconstructionJobState.Error ? settled.Error : null);
+                    return new ReconstructionCancelResult(
+                        settled.State,
+                        settled.State == ReconstructionJobState.Error ? settled.Error : null,
+                        HasLocalStopOnlyDetail(settled));
                 if (TryReconcileCommittedResult(settled, out _))
                     return new ReconstructionCancelResult(ReconstructionJobState.Complete, null);
                 if (string.IsNullOrWhiteSpace(settled.ProviderJobId) && !submitSettled)
@@ -2122,7 +2140,15 @@ public sealed class ReconstructionJobManager : IDisposable
     {
         role = null;
         path = null;
-        var packageDir = _store.TryFindFinalizedDir(package.Id);
+        string? packageDir;
+        try
+        {
+            packageDir = _store.TryFindFinalizedDir(package.Id);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            return false;
+        }
         if (string.IsNullOrEmpty(packageDir))
             return false;
 
@@ -2147,12 +2173,22 @@ public sealed class ReconstructionJobManager : IDisposable
             try
             {
                 var candidatePath = _store.GetBlobAbsolutePath(package.Id, candidateRole);
-                if (File.Exists(candidatePath) && IsContainedRegularPath(packageDir!, candidatePath))
+                if (!File.Exists(candidatePath) || !IsContainedRegularPath(packageDir!, candidatePath))
+                    continue;
+                if (string.Equals(candidateRole, ReconstructionFileRoles.ModelFbx, StringComparison.Ordinal)
+                    && !ReconstructionAssetConfinement.ValidateBinaryFbxFile(candidatePath, Array.Empty<string>(), out _))
                 {
-                    role = candidateRole;
-                    path = candidatePath;
-                    return true;
+                    continue;
                 }
+                if (string.Equals(candidateRole, ReconstructionFileRoles.ModelGlb, StringComparison.Ordinal)
+                    && !ReconstructionAssetConfinement.ValidateGlbFile(candidatePath, out _))
+                {
+                    continue;
+                }
+
+                role = candidateRole;
+                path = candidatePath;
+                return true;
             }
             catch (Exception ex) when (ex is IOException or KeyNotFoundException or UnauthorizedAccessException or InvalidDataException)
             {

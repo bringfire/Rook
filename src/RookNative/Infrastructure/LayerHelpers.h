@@ -23,6 +23,16 @@ struct ResolvedLayerRef
 std::string GetLayerFullPath(CRhinoDoc* pDoc, int layerIndex);
 
 /// Resolve a layer reference by full path (exact) or leaf name (unambiguous).
+/// Returns true on success; on failure sets outError and sets outNotFound = true only when no matching layer exists.
+bool TryResolveLayerRef(
+    CRhinoDoc* pDoc,
+    const std::string& value,
+    const char* fieldName,
+    ResolvedLayerRef& outRef,
+    std::string& outError,
+    bool& outNotFound);
+
+/// Resolve a layer reference by full path (exact) or leaf name (unambiguous).
 /// Throws std::invalid_argument on empty, not-found, or ambiguous input.
 ResolvedLayerRef ResolveLayerRef(CRhinoDoc* pDoc, const std::string& value, const char* fieldName);
 

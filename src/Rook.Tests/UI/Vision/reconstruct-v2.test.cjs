@@ -1830,3 +1830,54 @@ test("Astra Round 2 regression guards: per-package inFlightPostprocess survives 
     assert.match(stripHtml, /job-old-root/);
     assert.match(stripHtml, /job-old-retopo/, "Older Gallery family variants outside list_jobs must render in variant strip");
 });
+
+test("Astra Round 3 regression guards: cancelQueueJob renders cancellation_requested, complete, and local_stop_only accurately", async () => {
+    let nextCancelResponse = { job_id: "j-req", state: "cancellation_requested", local_stop_only: false };
+    const h = createReconstructHarness({
+        list_jobs: async () => ({
+            success: true,
+            data: {
+                jobs: [
+                    {
+                        job_id: "j-req",
+                        state: "running",
+                        stage: "polling",
+                        provider: "fal",
+                        model_id: "fal-ai/hunyuan-3d/v3.1/rapid/image-to-3d",
+                        operation: "image_to_3d",
+                    },
+                ],
+            },
+        }),
+        cancel_job: async () => ({ success: true, data: nextCancelResponse }),
+    });
+    h.context.window.confirm = () => true;
+
+    await h.run("Reconstruct.onEnter()");
+    await new Promise(r => setImmediate(r));
+
+    const clickCancel = async () => {
+        const btn = new h.context.Element("button");
+        btn.classList.add("reconstruct-queue-cancel");
+        btn.dataset.id = "j-req";
+        await h.get("reconstruct-jobs-list").fire("click", { target: btn });
+        await new Promise(r => setImmediate(r));
+    };
+
+    // 1. cancellation_requested must NOT claim "Reconstruction cancelled."
+    nextCancelResponse = { job_id: "j-req", state: "cancellation_requested", local_stop_only: false };
+    await clickCancel();
+    const pendingText = h.get("reconstruct-status-message").textContent;
+    assert.doesNotMatch(pendingText, /Reconstruction cancelled\./);
+    assert.match(pendingText, /Cancellation requested/i);
+
+    // 2. complete must report already completed
+    nextCancelResponse = { job_id: "j-req", state: "complete", local_stop_only: false };
+    await clickCancel();
+    assert.match(h.get("reconstruct-status-message").textContent, /already completed/i);
+
+    // 3. local_stop_only must report local tracking stopped
+    nextCancelResponse = { job_id: "j-req", state: "cancelled", local_stop_only: true };
+    await clickCancel();
+    assert.match(h.get("reconstruct-status-message").textContent, /Local tracking stopped/i);
+});

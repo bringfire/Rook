@@ -6269,10 +6269,19 @@ const Reconstruct = (() => {
         }
         try {
             const res = await reconstructionBridgeCall("cancel_job", { job_id: jobId });
+            const returnedState = res && typeof res.state === "string" ? res.state : "";
             if (res && res.local_stop_only === true) {
                 showReconstructStatus("Local tracking stopped — provider task may still finish remotely.", "info");
-            } else {
+            } else if (returnedState === "cancellation_requested") {
+                showReconstructStatus("Cancellation requested — provider task may still be finishing. Check queue status to confirm.", "info");
+            } else if (returnedState === "complete") {
+                showReconstructStatus("Reconstruction already completed before cancellation took effect.", "success");
+            } else if (returnedState === "cancelled") {
                 showReconstructStatus("Reconstruction cancelled.", "info");
+            } else if (returnedState) {
+                showReconstructStatus(`Cancellation response: ${returnedState}.`, "info");
+            } else {
+                showReconstructStatus("Cancellation request sent.", "info");
             }
             // No optimistic removal — the authoritative state surfaces on refresh,
             // which re-renders the row set (replacing this button).
