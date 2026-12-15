@@ -291,5 +291,111 @@ namespace Rook.Tests.Handlers
                 },
                 ViewportHandler.UnsupportedLegacyFields);
         }
+
+        // ─── ResolveNonCameraCapturePlan ───────────────────────────────
+
+        [Fact]
+        public void ResolveNonCameraCapturePlan_ModelViewportExplicitMode_UsesDetachedCapture()
+        {
+            var shadedId = new System.Guid("8bc8debe-c83b-4c47-b13c-9db074510cac");
+            var monochromeId = new System.Guid("e1b5c8a2-ed43-4872-9a01-814e612d5363");
+
+            var plan = ViewportHandler.ResolveNonCameraCapturePlan(
+                hasExplicitTargetMode: true,
+                explicitTargetModeName: "Shaded",
+                explicitTargetModeId: shadedId,
+                explicitTargetIsRaytraced: false,
+                currentViewportModeName: "Monochrome",
+                currentViewportModeId: monochromeId,
+                currentViewportIsRaytraced: false,
+                isLayoutPage: false);
+
+            Assert.Equal("Shaded", plan.ResolvedDisplayMode);
+            Assert.Equal(shadedId, plan.EffectiveModeId);
+            Assert.False(plan.IsRaytraced);
+            Assert.True(plan.ModeNeedsLiveChange);
+            Assert.True(plan.UseDetachedDisplayModeCapture);
+        }
+
+        [Fact]
+        public void ResolveNonCameraCapturePlan_MainLayoutPage_BypassesDetachedCapture()
+        {
+            var shadedId = new System.Guid("8bc8debe-c83b-4c47-b13c-9db074510cac");
+            var monochromeId = new System.Guid("e1b5c8a2-ed43-4872-9a01-814e612d5363");
+
+            var plan = ViewportHandler.ResolveNonCameraCapturePlan(
+                hasExplicitTargetMode: true,
+                explicitTargetModeName: "Shaded",
+                explicitTargetModeId: shadedId,
+                explicitTargetIsRaytraced: false,
+                currentViewportModeName: "Monochrome",
+                currentViewportModeId: monochromeId,
+                currentViewportIsRaytraced: false,
+                isLayoutPage: true);
+
+            Assert.Equal("Shaded", plan.ResolvedDisplayMode);
+            Assert.Equal(shadedId, plan.EffectiveModeId);
+            Assert.True(plan.ModeNeedsLiveChange);
+            Assert.False(plan.UseDetachedDisplayModeCapture);
+        }
+
+        [Fact]
+        public void ResolveNonCameraCapturePlan_CurrentModeAfterNamedViewSwitch_TracksPostViewMode()
+        {
+            var renderedId = new System.Guid("cae60bae-2d51-4299-abf7-a339fca86f3b");
+
+            var plan = ViewportHandler.ResolveNonCameraCapturePlan(
+                hasExplicitTargetMode: false,
+                explicitTargetModeName: null,
+                explicitTargetModeId: null,
+                explicitTargetIsRaytraced: false,
+                currentViewportModeName: "Rendered",
+                currentViewportModeId: renderedId,
+                currentViewportIsRaytraced: false,
+                isLayoutPage: false);
+
+            Assert.Equal("Rendered", plan.ResolvedDisplayMode);
+            Assert.Equal(renderedId, plan.EffectiveModeId);
+            Assert.False(plan.IsRaytraced);
+            Assert.False(plan.ModeNeedsLiveChange);
+            Assert.True(plan.UseDetachedDisplayModeCapture);
+        }
+
+        [Fact]
+        public void ResolveNonCameraCapturePlan_CurrentOrExplicitRaytraced_ExcludesDetachedCapture()
+        {
+            var raytracedId = new System.Guid("69e0c7a5-1c6a-46c8-b98b-8779686cd181");
+            var shadedId = new System.Guid("8bc8debe-c83b-4c47-b13c-9db074510cac");
+
+            var implicitRaytraced = ViewportHandler.ResolveNonCameraCapturePlan(
+                hasExplicitTargetMode: false,
+                explicitTargetModeName: null,
+                explicitTargetModeId: null,
+                explicitTargetIsRaytraced: false,
+                currentViewportModeName: "Raytraced",
+                currentViewportModeId: raytracedId,
+                currentViewportIsRaytraced: true,
+                isLayoutPage: false);
+
+            Assert.Equal("Raytraced", implicitRaytraced.ResolvedDisplayMode);
+            Assert.True(implicitRaytraced.IsRaytraced);
+            Assert.False(implicitRaytraced.ModeNeedsLiveChange);
+            Assert.False(implicitRaytraced.UseDetachedDisplayModeCapture);
+
+            var explicitRaytraced = ViewportHandler.ResolveNonCameraCapturePlan(
+                hasExplicitTargetMode: true,
+                explicitTargetModeName: "Raytraced",
+                explicitTargetModeId: raytracedId,
+                explicitTargetIsRaytraced: true,
+                currentViewportModeName: "Shaded",
+                currentViewportModeId: shadedId,
+                currentViewportIsRaytraced: false,
+                isLayoutPage: false);
+
+            Assert.Equal("Raytraced", explicitRaytraced.ResolvedDisplayMode);
+            Assert.True(explicitRaytraced.IsRaytraced);
+            Assert.True(explicitRaytraced.ModeNeedsLiveChange);
+            Assert.False(explicitRaytraced.UseDetachedDisplayModeCapture);
+        }
     }
 }

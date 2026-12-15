@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
@@ -19,9 +20,20 @@ namespace Rook.GhMedia.Client
         public const string ClientHeaderName = "X-Rook-Client";
         public const string ClientHeaderValue = "Rook.GhMedia/0.1";
 
+        private sealed record CachedFalAvailability(
+            ModelAvailabilityState Availability,
+            string? Detail,
+            DateTimeOffset FetchedUtc);
+
+        private static readonly TimeSpan FalAvailabilityCacheTtl = TimeSpan.FromSeconds(30);
+
         private readonly HttpClient _http;
         private readonly bool _ownsHttpClient;
         private readonly Func<Uri?> _baseUriResolver;
+        private readonly object _falCacheSync = new();
+        private long _falRequestSeq;
+        private long _lastCommittedFalSeq;
+        private volatile CachedFalAvailability? _cachedFalAvailability;
 
         public RookMediaHttpClient(Func<Uri?>? baseUriResolver = null, HttpMessageHandler? handler = null)
         {
@@ -196,6 +208,26 @@ namespace Rook.GhMedia.Client
             return ParseModelIdList(data);
         }
 
+        public async Task<IReadOnlyList<ImageModelInfoDto>> ListImageModelInfosAsync(CancellationToken ct = default)
+        {
+            long seq = Interlocked.Increment(ref _falRequestSeq);
+            var data = await GetJsonAsync("vision/image/models", ct).ConfigureAwait(false);
+            var infos = ParseImageModelInfos(data);
+            var (falState, falDetail) = ExtractFalImageAvailability(infos);
+            if (falState.HasValue)
+            {
+                lock (_falCacheSync)
+                {
+                    if (seq > _lastCommittedFalSeq)
+                    {
+                        _lastCommittedFalSeq = seq;
+                        _cachedFalAvailability = new CachedFalAvailability(falState.Value, falDetail, DateTimeOffset.UtcNow);
+                    }
+                }
+            }
+            return infos;
+        }
+
         public async Task<MediaEstimateDto> EstimateImageAsync(ImageEstimateRequestDto request, CancellationToken ct = default)
         {
             if (request.MaskImage != null)
@@ -286,6 +318,31 @@ namespace Rook.GhMedia.Client
         {
             var data = await GetJsonAsync("vision/video/models", ct).ConfigureAwait(false);
             return ParseModelIdList(data);
+        }
+
+        public async Task<IReadOnlyList<VideoModelInfoDto>> ListVideoModelInfosAsync(CancellationToken ct = default)
+        {
+            var data = await GetJsonAsync("vision/video/models", ct).ConfigureAwait(false);
+            var cached = _cachedFalAvailability;
+            bool isFresh = cached != null && (DateTimeOffset.UtcNow - cached.FetchedUtc) < FalAvailabilityCacheTtl;
+            if (!isFresh && NeedsFalCrossReference(data))
+            {
+                try
+                {
+                    await ListImageModelInfosAsync(ct).ConfigureAwait(false);
+                    cached = _cachedFalAvailability;
+                    isFresh = cached != null && (DateTimeOffset.UtcNow - cached.FetchedUtc) < FalAvailabilityCacheTtl;
+                }
+                catch
+                {
+                    // Cross-reference is strictly best-effort; expired availability must not stay eligible.
+                }
+            }
+
+            return ParseVideoModelInfos(
+                data,
+                isFresh ? cached!.Availability : null,
+                isFresh ? cached!.Detail : null);
         }
 
         public async Task<MediaEstimateDto> EstimateVideoAsync(VideoEstimateRequestDto request, CancellationToken ct = default)
@@ -645,6 +702,10 @@ namespace Rook.GhMedia.Client
             return new RookMediaClientException(fallback, status);
         }
 
+        internal static bool IsVideoArtifactKind(string? kind)
+            => string.Equals(kind, "generated_video", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(kind, "imported_video", StringComparison.OrdinalIgnoreCase);
+
         internal static ArtifactEnvelopeDto ParseArtifactEnvelope(JsonElement data)
         {
             var id = Guid.Parse(data.GetProperty("artifact_id").GetString()!);
@@ -675,7 +736,7 @@ namespace Rook.GhMedia.Client
 
             if (!string.IsNullOrWhiteSpace(filePath) && rolePaths.Count == 0)
             {
-                rolePaths[kind == "generated_video" ? "video" : "image"] = filePath!;
+                rolePaths[IsVideoArtifactKind(kind) ? "video" : "image"] = filePath!;
             }
 
             var parents = new List<Guid>();
@@ -711,6 +772,543 @@ namespace Rook.GhMedia.Client
                         if (!string.IsNullOrWhiteSpace(id)) list.Add(id!);
                     }
                 }
+            }
+            return list;
+        }
+
+        private static readonly HashSet<string> RegisteredCredentialProviders = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "gemini",
+            "fal",
+            "replicate",
+        };
+
+        internal static (ModelAvailabilityState? Availability, string? Detail) ExtractFalImageAvailability(
+            IReadOnlyList<ImageModelInfoDto> imageModels)
+        {
+            if (imageModels == null || imageModels.Count == 0)
+                return (null, null);
+
+            var falTargets = imageModels
+                .Where(m => !m.IsPreferredAlias
+                    && string.Equals(m.ProviderName, "fal", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+            if (falTargets.Count == 0)
+                return (null, null);
+
+            foreach (var m in falTargets)
+            {
+                if (m.Availability == ModelAvailabilityState.Ready)
+                    return (ModelAvailabilityState.Ready, null);
+            }
+
+            foreach (var m in falTargets)
+            {
+                if (m.Availability == ModelAvailabilityState.MissingCredentials)
+                    return (ModelAvailabilityState.MissingCredentials, m.AvailabilityDetail);
+            }
+
+            foreach (var m in falTargets)
+            {
+                if (m.Availability == ModelAvailabilityState.EndpointUnavailable)
+                    return (ModelAvailabilityState.EndpointUnavailable, m.AvailabilityDetail);
+            }
+
+            return (falTargets[0].Availability, falTargets[0].AvailabilityDetail);
+        }
+
+        private static bool NeedsFalCrossReference(JsonElement data)
+        {
+            if (data.ValueKind != JsonValueKind.Object
+                || !data.TryGetProperty("models", out var arr)
+                || arr.ValueKind != JsonValueKind.Array)
+                return false;
+
+            foreach (var item in arr.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object) continue;
+                var provider = ReadJsonString(item, "provider_name");
+                if (!string.Equals(provider, "fal", StringComparison.OrdinalIgnoreCase)) continue;
+                bool hasCanGenerate = item.TryGetProperty("can_generate", out var cg) && cg.ValueKind is JsonValueKind.True or JsonValueKind.False;
+                bool hasCredCfg = item.TryGetProperty("credential_configured", out var cc) && cc.ValueKind is JsonValueKind.True or JsonValueKind.False;
+                if (!hasCanGenerate && !hasCredCfg)
+                    return true;
+            }
+            return false;
+        }
+
+        internal static IReadOnlyList<ImageModelInfoDto> ParseImageModelInfos(JsonElement data)
+        {
+            var result = new List<ImageModelInfoDto>();
+            if (data.ValueKind != JsonValueKind.Object
+                || !data.TryGetProperty("models", out var arr)
+                || arr.ValueKind != JsonValueKind.Array)
+            {
+                return result;
+            }
+
+            foreach (var item in arr.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object) continue;
+                var modelId = ReadJsonString(item, "model_id");
+                if (string.IsNullOrWhiteSpace(modelId)) continue;
+
+                var providerName = ReadJsonString(item, "provider_name") ?? string.Empty;
+                var modelAlias = ReadJsonString(item, "model_alias");
+
+                bool hasCap = item.TryGetProperty("capability", out var capEl) && capEl.ValueKind == JsonValueKind.Object;
+                var cap = hasCap ? capEl : default;
+
+                var displayName = (hasCap ? ReadJsonString(cap, "name") : null) ?? modelId!;
+                var capStatus = hasCap ? ReadJsonString(cap, "status") : null;
+                var resolutions = ReadJsonStringArray(hasCap ? cap : item, "resolutions");
+                if (resolutions.Count == 0 && hasCap)
+                    resolutions = ReadJsonStringArray(item, "resolutions");
+
+                var aspectRatios = ReadJsonStringArray(hasCap ? cap : item, "aspect_ratios");
+                if (aspectRatios.Count == 0 && hasCap)
+                    aspectRatios = ReadJsonStringArray(item, "aspect_ratios");
+
+                // supported_options is emitted at model-row root in VisionHandler; gracefully fall back to capability.
+                var supportedOptions = ReadJsonStringArray(item, "supported_options");
+                if (supportedOptions.Count == 0 && hasCap)
+                    supportedOptions = ReadJsonStringArray(cap, "supported_options");
+
+                int maxRefs = ReadJsonInt(hasCap ? cap : item, "max_reference_images")
+                    ?? (hasCap ? ReadJsonInt(item, "max_reference_images") : null)
+                    ?? 0;
+
+                var (availability, detail) = ClassifyImageAvailability(item, providerName, capStatus);
+
+                result.Add(new ImageModelInfoDto(
+                    modelId!,
+                    providerName,
+                    modelAlias,
+                    displayName,
+                    availability,
+                    detail,
+                    resolutions,
+                    aspectRatios,
+                    supportedOptions,
+                    maxRefs,
+                    IsPreferredAlias: false));
+            }
+
+            SynthesizeImagePreferredAliases(result);
+            return result;
+        }
+
+        internal static IReadOnlyList<VideoModelInfoDto> ParseVideoModelInfos(
+            JsonElement data,
+            ModelAvailabilityState? falImageAvailability = null,
+            string? falImageDetail = null)
+        {
+            var result = new List<VideoModelInfoDto>();
+            if (data.ValueKind != JsonValueKind.Object
+                || !data.TryGetProperty("models", out var arr)
+                || arr.ValueKind != JsonValueKind.Array)
+            {
+                return result;
+            }
+
+            foreach (var item in arr.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object) continue;
+                var modelId = ReadJsonString(item, "model_id");
+                if (string.IsNullOrWhiteSpace(modelId)) continue;
+
+                var providerName = ReadJsonString(item, "provider_name") ?? string.Empty;
+                var modelAlias = ReadJsonString(item, "model_alias");
+                var pricingKind = ReadJsonString(item, "pricing_kind");
+
+                bool hasCap = item.TryGetProperty("capability", out var capEl) && capEl.ValueKind == JsonValueKind.Object;
+                var cap = hasCap ? capEl : default;
+
+                var displayName = (hasCap ? ReadJsonString(cap, "name") : null) ?? modelId!;
+                var capStatus = hasCap ? ReadJsonString(cap, "status") : null;
+
+                var resolutions = ReadJsonStringArray(hasCap ? cap : item, "resolutions");
+                if (resolutions.Count == 0 && hasCap)
+                    resolutions = ReadJsonStringArray(item, "resolutions");
+
+                var durations = ReadJsonIntArray(hasCap ? cap : item, "durations");
+                if (durations.Count == 0 && hasCap)
+                    durations = ReadJsonIntArray(item, "durations");
+
+                var aspectRatios = ReadJsonStringArray(hasCap ? cap : item, "aspect_ratios");
+                if (aspectRatios.Count == 0 && hasCap)
+                    aspectRatios = ReadJsonStringArray(item, "aspect_ratios");
+
+                var modes = ReadJsonStringArray(hasCap ? cap : item, "modes");
+                if (modes.Count == 0 && hasCap)
+                    modes = ReadJsonStringArray(item, "modes");
+
+                var must8sWith = ReadJsonStringArray(hasCap ? cap : item, "must_8s_with");
+                if (must8sWith.Count == 0 && hasCap)
+                    must8sWith = ReadJsonStringArray(item, "must_8s_with");
+
+                var sourceVideoModes = ReadJsonStringArray(item, "source_video_modes");
+                bool supportsRefs = (hasCap ? ReadJsonBool(cap, "supports_reference_images") : null)
+                    ?? ReadJsonBool(item, "supports_reference_images")
+                    ?? false;
+                int maxRefs = (hasCap ? ReadJsonInt(cap, "max_reference_images") : null)
+                    ?? ReadJsonInt(item, "max_reference_images")
+                    ?? 0;
+
+                var (availability, detail) = ClassifyVideoAvailability(
+                    item,
+                    providerName,
+                    capStatus,
+                    falImageAvailability,
+                    falImageDetail);
+
+                result.Add(new VideoModelInfoDto(
+                    modelId!,
+                    providerName,
+                    modelAlias,
+                    displayName,
+                    pricingKind,
+                    availability,
+                    detail,
+                    resolutions,
+                    durations,
+                    aspectRatios,
+                    modes,
+                    sourceVideoModes,
+                    must8sWith,
+                    supportsRefs,
+                    maxRefs,
+                    IsPreferredAlias: false));
+            }
+
+            SynthesizeVideoPreferredAliases(result);
+            return result;
+        }
+
+        private static (ModelAvailabilityState Availability, string? Detail) ClassifyImageAvailability(
+            JsonElement row,
+            string providerName,
+            string? capabilityStatus)
+        {
+            if (IsExplicitlyDisabledStatus(capabilityStatus))
+                return (ModelAvailabilityState.EndpointUnavailable, $"Model status: {capabilityStatus!.Trim()}");
+
+            var primaryAvail = ReadJsonString(row, "credential_availability");
+            var primaryMsg = ReadJsonString(row, "credential_message");
+            var (primaryState, primaryDetail) = ClassifyCredentialStatus(providerName, primaryAvail, primaryMsg);
+
+            ModelAvailabilityState? fallbackState = null;
+            string? fallbackDetail = null;
+            if (row.TryGetProperty("fallback_available", out var fbEl) && fbEl.ValueKind == JsonValueKind.Object)
+            {
+                var fbProvider = ReadJsonString(fbEl, "provider_name") ?? string.Empty;
+                var fbAvail = ReadJsonString(fbEl, "credential_availability");
+                var fbMsg = ReadJsonString(fbEl, "credential_message");
+                (fallbackState, fallbackDetail) = ClassifyCredentialStatus(fbProvider, fbAvail, fbMsg);
+            }
+
+            if (primaryState == ModelAvailabilityState.Ready)
+                return (ModelAvailabilityState.Ready, null);
+
+            if (fallbackState == ModelAvailabilityState.Ready)
+                return (ModelAvailabilityState.Ready, null);
+
+            if (primaryState == ModelAvailabilityState.MissingCredentials)
+                return (ModelAvailabilityState.MissingCredentials, primaryDetail ?? fallbackDetail);
+
+            if (fallbackState == ModelAvailabilityState.MissingCredentials)
+                return (ModelAvailabilityState.MissingCredentials, fallbackDetail ?? primaryDetail);
+
+            return (ModelAvailabilityState.Unknown, primaryDetail ?? fallbackDetail);
+        }
+
+        private static (ModelAvailabilityState Availability, string? Detail) ClassifyCredentialStatus(
+            string providerName,
+            string? availability,
+            string? message)
+        {
+            if (string.IsNullOrWhiteSpace(availability))
+                return (ModelAvailabilityState.Unknown, string.IsNullOrWhiteSpace(message) ? null : message);
+
+            switch (availability!.Trim())
+            {
+                case "available":
+                    return (ModelAvailabilityState.Ready, null);
+
+                case "available_but_unverified":
+                case "available_with_inconclusive_validation":
+                    if (RegisteredCredentialProviders.Contains(providerName))
+                        return (ModelAvailabilityState.Ready, null);
+                    return (ModelAvailabilityState.Unknown, string.IsNullOrWhiteSpace(message) ? "Credentials unverified" : message);
+
+                case "missing_required_secret":
+                case "invalid_credential":
+                    return (ModelAvailabilityState.MissingCredentials, string.IsNullOrWhiteSpace(message) ? "Missing or invalid API key" : message);
+
+                default:
+                    return (ModelAvailabilityState.Unknown, string.IsNullOrWhiteSpace(message) ? null : message);
+            }
+        }
+
+        private static (ModelAvailabilityState Availability, string? Detail) ClassifyVideoAvailability(
+            JsonElement row,
+            string providerName,
+            string? capabilityStatus,
+            ModelAvailabilityState? falImageAvailability,
+            string? falImageDetail)
+        {
+            var availReason = ReadJsonString(row, "availability_reason");
+            var genReason = ReadJsonString(row, "generation_unavailable_reason");
+            var detailCode = ReadJsonString(row, "generation_unavailable_detail_code");
+            bool? credConfigured = ReadJsonBool(row, "credential_configured");
+            bool? newSubAvailable = ReadJsonBool(row, "new_submission_available");
+            bool? canGenerate = ReadJsonBool(row, "can_generate");
+
+            if (IsExplicitlyDisabledStatus(capabilityStatus)
+                || string.Equals(availReason, "retired", StringComparison.OrdinalIgnoreCase))
+            {
+                return (ModelAvailabilityState.EndpointUnavailable, genReason ?? availReason ?? $"Model status: {capabilityStatus ?? availReason}");
+            }
+
+            if (canGenerate == true)
+                return (ModelAvailabilityState.Ready, null);
+
+            if (string.Equals(detailCode, "secret_access_failed", StringComparison.OrdinalIgnoreCase))
+                return (ModelAvailabilityState.CredentialStoreError, genReason ?? "Generation credential store could not be read.");
+
+            if (canGenerate == false)
+            {
+                if (newSubAvailable == false
+                    || string.Equals(availReason, "endpoint_continuity_unverified", StringComparison.OrdinalIgnoreCase))
+                {
+                    return (ModelAvailabilityState.EndpointUnavailable, genReason ?? availReason ?? "Video endpoint unavailable");
+                }
+
+                if (credConfigured == false)
+                    return (ModelAvailabilityState.MissingCredentials, genReason ?? "Configure a video provider API key in Vision Settings.");
+
+                return (ModelAvailabilityState.EndpointUnavailable, genReason ?? availReason ?? "Video generation unavailable");
+            }
+
+            // can_generate is absent/null: inspect explicit availability signals before Fal cross-ref.
+            if (newSubAvailable == false)
+                return (ModelAvailabilityState.EndpointUnavailable, genReason ?? availReason ?? "Video endpoint unavailable");
+
+            if (credConfigured == false)
+                return (ModelAvailabilityState.MissingCredentials, genReason ?? "Configure a video provider API key in Vision Settings.");
+
+            if (credConfigured == true)
+                return (ModelAvailabilityState.Ready, null);
+
+            if (string.Equals(providerName, "fal", StringComparison.OrdinalIgnoreCase)
+                && falImageAvailability is { } falState
+                && falState is ModelAvailabilityState.Ready
+                    or ModelAvailabilityState.MissingCredentials
+                    or ModelAvailabilityState.EndpointUnavailable)
+            {
+                var detail = falImageDetail ?? (falState == ModelAvailabilityState.MissingCredentials ? "Missing fal.ai API key" : null);
+                return (falState, detail);
+            }
+
+            return (ModelAvailabilityState.Unknown, genReason ?? availReason);
+        }
+
+        private static bool IsExplicitlyDisabledStatus(string? status)
+        {
+            if (string.IsNullOrWhiteSpace(status)) return false;
+            var s = status!.Trim();
+            return string.Equals(s, "retired", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(s, "disabled", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(s, "unavailable", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static void SynthesizeImagePreferredAliases(List<ImageModelInfoDto> models)
+        {
+            if (models.Count == 0)
+                return;
+
+            if (!models.Any(m => string.Equals(m.ModelId, "nano-banana-3", StringComparison.OrdinalIgnoreCase)))
+            {
+                var match = models.FirstOrDefault(m =>
+                    string.Equals(m.ModelAlias, "nano-banana-3", StringComparison.OrdinalIgnoreCase)
+                    || IsNanoBanana3(m.ModelId));
+                if (match != null)
+                {
+                    models.Add(match with
+                    {
+                        ModelId = "nano-banana-3",
+                        ModelAlias = "nano-banana-3",
+                        DisplayName = "Nano Banana 3 (Preferred)",
+                        IsPreferredAlias = true,
+                    });
+                }
+            }
+
+            if (!models.Any(m => string.Equals(m.ModelId, "nano-banana-3-layer-decomposition", StringComparison.OrdinalIgnoreCase)))
+            {
+                var match = models.FirstOrDefault(m =>
+                    string.Equals(m.ModelAlias, "nano-banana-3-layer-decomposition", StringComparison.OrdinalIgnoreCase)
+                    || IsLayerDecomposition(m.ModelId));
+                if (match != null)
+                {
+                    models.Add(match with
+                    {
+                        ModelId = "nano-banana-3-layer-decomposition",
+                        ModelAlias = "nano-banana-3-layer-decomposition",
+                        DisplayName = "Nano Banana 3 Layers (Preferred)",
+                        IsPreferredAlias = true,
+                    });
+                }
+            }
+
+            if (!models.Any(m => string.Equals(m.ModelId, "auto", StringComparison.OrdinalIgnoreCase)))
+            {
+                // Runtime "auto" routes strictly to fal-ai/flux-2 (no ref) or fal-ai/nano-banana-2 (with ref).
+                var falAutoTargets = models
+                    .Where(m => string.Equals(m.ModelId, "fal-ai/flux-2", StringComparison.OrdinalIgnoreCase)
+                             || string.Equals(m.ModelId, "fal-ai/nano-banana-2", StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+
+                if (falAutoTargets.Count == 0)
+                {
+                    falAutoTargets = models
+                        .Where(m => !m.IsPreferredAlias
+                            && string.Equals(m.ProviderName, "fal", StringComparison.OrdinalIgnoreCase))
+                        .ToList();
+                }
+
+                var (autoState, autoDetail) = CombinePreferredStates(falAutoTargets.Select(m => (m.Availability, m.AvailabilityDetail)));
+                models.Add(new ImageModelInfoDto(
+                    "auto",
+                    "fal",
+                    "auto",
+                    "Auto (Flux 2 / Nano Banana 2)",
+                    autoState,
+                    autoDetail,
+                    new[] { "1K", "2K", "4K" },
+                    new[] { "1:1", "4:3", "3:4", "16:9", "9:16" },
+                    Array.Empty<string>(),
+                    8,
+                    IsPreferredAlias: true));
+            }
+        }
+
+        private static void SynthesizeVideoPreferredAliases(List<VideoModelInfoDto> models)
+        {
+            if (models.Any(m => string.Equals(m.ModelId, "omni", StringComparison.OrdinalIgnoreCase)))
+                return;
+
+            var omniRows = models
+                .Where(m => string.Equals(m.ModelAlias, "omni", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            if (omniRows.Count == 0)
+                return;
+
+            var (state, detail) = CombinePreferredStates(omniRows.Select(m => (m.Availability, m.AvailabilityDetail)));
+            var template = omniRows.FirstOrDefault(m => m.Availability == state) ?? omniRows[0];
+            models.Add(template with
+            {
+                ModelId = "omni",
+                ModelAlias = "omni",
+                DisplayName = "Gemini Omni (Preferred)",
+                Availability = state,
+                AvailabilityDetail = detail,
+                IsPreferredAlias = true,
+            });
+        }
+
+        private static (ModelAvailabilityState State, string? Detail) CombinePreferredStates(
+            IEnumerable<(ModelAvailabilityState State, string? Detail)> states)
+        {
+            var list = states.ToList();
+            if (list.Count == 0)
+                return (ModelAvailabilityState.Unknown, null);
+
+            foreach (var item in list)
+            {
+                if (item.State == ModelAvailabilityState.Ready)
+                    return (ModelAvailabilityState.Ready, null);
+            }
+
+            foreach (var priority in new[]
+            {
+                ModelAvailabilityState.CredentialStoreError,
+                ModelAvailabilityState.MissingCredentials,
+                ModelAvailabilityState.EndpointUnavailable,
+                ModelAvailabilityState.Unknown,
+            })
+            {
+                var hit = list.FirstOrDefault(x => x.State == priority);
+                if (hit.State == priority && list.Any(x => x.State == priority))
+                    return hit;
+            }
+
+            return (ModelAvailabilityState.Unknown, null);
+        }
+
+        private static string? ReadJsonString(JsonElement obj, string prop)
+            => obj.ValueKind == JsonValueKind.Object
+               && obj.TryGetProperty(prop, out var el)
+               && el.ValueKind == JsonValueKind.String
+                ? el.GetString()
+                : null;
+
+        private static bool? ReadJsonBool(JsonElement obj, string prop)
+        {
+            if (obj.ValueKind != JsonValueKind.Object || !obj.TryGetProperty(prop, out var el))
+                return null;
+            return el.ValueKind switch
+            {
+                JsonValueKind.True => true,
+                JsonValueKind.False => false,
+                _ => null,
+            };
+        }
+
+        private static int? ReadJsonInt(JsonElement obj, string prop)
+        {
+            if (obj.ValueKind != JsonValueKind.Object || !obj.TryGetProperty(prop, out var el))
+                return null;
+            return el.ValueKind == JsonValueKind.Number && el.TryGetInt32(out var val) ? val : null;
+        }
+
+        private static IReadOnlyList<string> ReadJsonStringArray(JsonElement obj, string prop)
+        {
+            if (obj.ValueKind != JsonValueKind.Object
+                || !obj.TryGetProperty(prop, out var el)
+                || el.ValueKind != JsonValueKind.Array)
+            {
+                return Array.Empty<string>();
+            }
+
+            var list = new List<string>();
+            foreach (var item in el.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.String)
+                {
+                    var s = item.GetString();
+                    if (!string.IsNullOrWhiteSpace(s))
+                        list.Add(s!);
+                }
+            }
+            return list;
+        }
+
+        private static IReadOnlyList<int> ReadJsonIntArray(JsonElement obj, string prop)
+        {
+            if (obj.ValueKind != JsonValueKind.Object
+                || !obj.TryGetProperty(prop, out var el)
+                || el.ValueKind != JsonValueKind.Array)
+            {
+                return Array.Empty<int>();
+            }
+
+            var list = new List<int>();
+            foreach (var item in el.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.Number && item.TryGetInt32(out var n))
+                    list.Add(n);
             }
             return list;
         }

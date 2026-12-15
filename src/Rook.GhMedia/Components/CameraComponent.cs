@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
 using System.Linq;
+using System.Windows.Forms;
 using Grasshopper.Kernel;
 using Grasshopper.Kernel.Types;
 using Rhino;
@@ -38,12 +39,28 @@ namespace Rook.GhMedia.Components
         public override bool IsPreviewCapable => true;
         public override BoundingBox ClippingBox => _clippingBox;
 
+        public override void CreateAttributes()
+        {
+            m_attributes = new RookNodeAttributes(this);
+            OnAttributesChanged();
+            OnPingDocument()?.DestroyAttributeCache();
+        }
+
+        protected override void AppendAdditionalComponentMenuItems(ToolStripDropDown menu)
+        {
+            base.AppendAdditionalComponentMenuItems(menu);
+            RookComponentPickerMenu.AppendSimpleStringChoiceMenus(
+                menu,
+                this,
+                (Params.Input[6], "Projection", new[] { "Perspective", "TwoPoint", "Parallel" }));
+        }
+
         protected override void RegisterInputParams(GH_InputParamManager pManager)
         {
             pManager.AddGenericParameter("Location", "Loc", "Camera eye position (Point3d, Curve sampled at t, or Geometry bbox center).", GH_ParamAccess.item);
             pManager.AddGenericParameter("LookAt", "Aim", "Optional target point, look Vector3d, Curve at t, or Geometry bbox center (curve Locations default to tangent).", GH_ParamAccess.item);
             pManager[1].Optional = true;
-            pManager.AddNumberParameter("t", "t", "Normalized parameter [0..1] along curve Location/LookAt.", GH_ParamAccess.item, 0.0);
+            pManager.AddNumberParameter("Parameter", "Param", "Normalized parameter [0..1] along curve Location/LookAt.", GH_ParamAccess.item, 0.0);
             pManager.AddNumberParameter("LensMm", "Lens", "35mm equivalent focal length in [1..500] mm.", GH_ParamAccess.item, 50.0);
             pManager.AddVectorParameter("Up", "Up", "Optional camera up vector override.", GH_ParamAccess.item);
             pManager[4].Optional = true;
@@ -59,9 +76,9 @@ namespace Rook.GhMedia.Components
         protected override void RegisterOutputParams(GH_OutputParamManager pManager)
         {
             pManager.AddParameter(new CameraTokenParam(), "Camera", "Cam", "Canonical detached Rook CameraToken.", GH_ParamAccess.item);
-            pManager.AddPlaneParameter("Frame", "F", "Right-handed camera plane (origin=Eye, X=Right, Y=Up, Z=-Forward).", GH_ParamAccess.item);
+            pManager.AddPlaneParameter("Frame", "Frame", "Right-handed camera plane (origin=Eye, X=Right, Y=Up, Z=-Forward).", GH_ParamAccess.item);
             pManager.AddPointParameter("Eye", "Eye", "Resolved camera eye location.", GH_ParamAccess.item);
-            pManager.AddPointParameter("Target", "Tgt", "Resolved aim target point.", GH_ParamAccess.item);
+            pManager.AddPointParameter("Target", "Target", "Resolved aim target point.", GH_ParamAccess.item);
         }
 
         protected override void BeforeSolveInstance()

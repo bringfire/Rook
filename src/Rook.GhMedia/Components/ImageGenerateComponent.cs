@@ -5,6 +5,7 @@ using System.Drawing;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Windows.Forms;
 using Grasshopper.Kernel;
 using Grasshopper.Kernel.Types;
 using Rhino;
@@ -37,7 +38,20 @@ namespace Rook.GhMedia.Components
         private readonly List<MediaToken> _solvedTokens = new();
         private readonly List<MediaToken?> _positionalTokens = new();
         private readonly ConcurrentDictionary<string, decimal?> _estimateCache = new(StringComparer.Ordinal);
+        private readonly HashSet<ImageSolveContext> _solvedContexts = new();
         private int _frozenReplayIndex;
+
+        internal RookPickerCatalogService? TestPickerCatalogServiceOverride { get; set; }
+
+        internal static string ResolveEffectiveModel(string? rawModel, bool hasReference)
+        {
+            var normalized = string.IsNullOrWhiteSpace(rawModel) ? "auto" : rawModel!.Trim();
+            return string.Equals(normalized, "auto", StringComparison.OrdinalIgnoreCase)
+                ? (hasReference ? "fal-ai/nano-banana-2" : "fal-ai/flux-2")
+                : normalized;
+        }
+
+        internal IReadOnlyList<ImageSolveContext> GetSolvedContextsForMenu() => _solvedContexts.ToList();
 
         public ImageGenerateComponent()
             : base(
@@ -51,6 +65,7 @@ namespace Rook.GhMedia.Components
         public override Guid ComponentGuid => new("3E7C8F92-45C4-4A84-9F1A-200000000003");
         protected override Bitmap Icon => RookMediaIcons.ImageGenerate();
         public override bool IsPaidGenerationNode => true;
+        public override string UnmaterializedPlaceholderText => "Ready\nClick Run to generate";
 
         public override decimal? EstimatedPendingCostUsd
         {
@@ -86,23 +101,23 @@ namespace Rook.GhMedia.Components
 
         protected override void RegisterInputParams(GH_InputParamManager pManager)
         {
-            pManager.AddTextParameter("Prompt", "P", "Describe the render or edit. Layer decomposition accepts optional guidance. Upsampling ignores the prompt.", GH_ParamAccess.item);
+            pManager.AddTextParameter("Prompt", "Prompt", "Describe the render or edit. Layer decomposition accepts optional guidance. Upsampling ignores the prompt.", GH_ParamAccess.item);
             pManager[0].Optional = true;
-            pManager.AddTextParameter("Model", "M", "Use nano-banana-3 or nano-banana-3-layer-decomposition for the preferred provider. Full IDs select a provider. Legacy auto uses fal Flux 2 for generation or Nano Banana 2 for edits.", GH_ParamAccess.item, "auto");
+            pManager.AddTextParameter("Model", "Model", "Use nano-banana-3 or nano-banana-3-layer-decomposition for the preferred provider. Full IDs select a provider. Legacy auto uses fal Flux 2 for generation or Nano Banana 2 for edits.", GH_ParamAccess.item, "auto");
             pManager.AddParameter(new MediaTokenParam(), "Reference", "Ref", "Optional source/reference images (Viewport, Depth, or prior Images).", GH_ParamAccess.list);
             pManager[2].Optional = true;
             pManager.AddParameter(new MediaTokenParam(), "Mask", "Mask", "Optional mask token (reserved; currently rejected if wired until Rook backend adds mask role).", GH_ParamAccess.item);
             pManager[3].Optional = true;
-            pManager.AddTextParameter("AspectRatio", "AR", "Optional aspect ratio (e.g. 16:9, 1:1).", GH_ParamAccess.item);
+            pManager.AddTextParameter("AspectRatio", "Aspect", "Optional aspect ratio (e.g. 16:9, 1:1).", GH_ParamAccess.item);
             pManager[4].Optional = true;
             pManager.AddTextParameter("Resolution", "Res", "Optional resolution tier (e.g. 1K, 2K).", GH_ParamAccess.item);
             pManager[5].Optional = true;
             pManager.AddIntegerParameter("Seed", "Seed", "Optional deterministic seed (used by configured Fal models).", GH_ParamAccess.item);
             pManager[6].Optional = true;
-            pManager.AddBooleanParameter("Run", "R", "Rising-edge trigger to execute uncached items.", GH_ParamAccess.item, false);
-            pManager.AddBooleanParameter("Freeze", "F", "Lock cached outputs and block execution.", GH_ParamAccess.item, false);
+            pManager.AddBooleanParameter("Run", "Run", "Rising-edge trigger to execute uncached items.", GH_ParamAccess.item, false);
+            pManager.AddBooleanParameter("Freeze", "Freeze", "Lock cached outputs and block execution.", GH_ParamAccess.item, false);
             pManager.AddBooleanParameter("Transparent", "Alpha", "Request a transparent PNG from Nano Banana 3.", GH_ParamAccess.item, false);
-            pManager.AddIntegerParameter("NumLayers", "N", "Nano Banana 3 layer decomposition count, 3 to 6 including the background. Defaults to 4.", GH_ParamAccess.item);
+            pManager.AddIntegerParameter("NumLayers", "Layers", "Nano Banana 3 layer decomposition count, 3 to 6 including the background. Defaults to 4.", GH_ParamAccess.item);
             pManager[10].Optional = true;
         }
 
@@ -110,9 +125,9 @@ namespace Rook.GhMedia.Components
         {
             pManager.AddParameter(new ImageTokenParam(), "Image", "Img", "Generated ImageToken.", GH_ParamAccess.item);
             pManager.AddTextParameter("ArtifactId", "Id", "Rook ArtifactStore GUID.", GH_ParamAccess.item);
-            pManager.AddTextParameter("Cost", "$", "Estimated/quoted cost in USD when available.", GH_ParamAccess.item);
-            pManager.AddTextParameter("Status", "S", "Execution status.", GH_ParamAccess.item);
-            pManager.AddParameter(new ImageTokenParam(), "Layers", "L", "Decomposed PNG layers in order, starting with the background.", GH_ParamAccess.list);
+            pManager.AddTextParameter("Cost", "Cost", "Estimated/quoted cost in USD when available.", GH_ParamAccess.item);
+            pManager.AddTextParameter("Status", "Status", "Execution status.", GH_ParamAccess.item);
+            pManager.AddParameter(new ImageTokenParam(), "Layers", "Layers", "Decomposed PNG layers in order, starting with the background.", GH_ParamAccess.list);
         }
 
         protected override void BeforeSolveInstance()
@@ -120,11 +135,18 @@ namespace Rook.GhMedia.Components
             _pendingSpecs.Clear();
             _solvedTokens.Clear();
             _positionalTokens.Clear();
+            _solvedContexts.Clear();
             _frozenReplayIndex = 0;
             HasValidationError = false;
             HasStaleOrUncachedWork = false;
             PendingUncachedItemCount = 0;
             ResetRunPinCollection();
+        }
+
+        protected override void AppendAdditionalComponentMenuItems(ToolStripDropDown menu)
+        {
+            base.AppendAdditionalComponentMenuItems(menu);
+            RookComponentPickerMenu.AppendImageMenus(menu, this, _solvedContexts.ToList(), TestPickerCatalogServiceOverride);
         }
 
         protected override void SolveInstance(IGH_DataAccess DA)
@@ -215,9 +237,13 @@ namespace Rook.GhMedia.Components
             }
 
             var rawModel = string.IsNullOrWhiteSpace(model) ? "auto" : model.Trim();
-            string resolvedModel = string.Equals(rawModel, "auto", StringComparison.OrdinalIgnoreCase)
-                ? (refs.Count == 0 ? "fal-ai/flux-2" : "fal-ai/nano-banana-2")
-                : rawModel;
+            string resolvedModel = ResolveEffectiveModel(model, refs.Count > 0);
+            _solvedContexts.Add(new ImageSolveContext(
+                resolvedModel,
+                refs.Count > 0,
+                rawModel,
+                string.IsNullOrWhiteSpace(aspectRatio) ? null : aspectRatio!.Trim(),
+                string.IsNullOrWhiteSpace(resolution) ? null : resolution!.Trim()));
             bool isPromptless = RookMediaHttpClient.IsPromptlessImageModel(resolvedModel);
             bool isLayers = RookMediaHttpClient.IsLayerDecomposition(resolvedModel);
             string? optionError = transparent && !RookMediaHttpClient.IsNanoBanana3(resolvedModel)
@@ -381,12 +407,14 @@ namespace Rook.GhMedia.Components
             {
                 RuntimeState.Phase = MediaNodePhase.Frozen;
                 RuntimeState.StatusText = _solvedTokens.Any(t => t.IsMaterialized) ? "Frozen" : "Frozen (empty)";
+                NotifyStatusStripStateChanged();
                 FinalizeRunPinAfterSolve();
                 return;
             }
 
             if (HasValidationError)
             {
+                NotifyStatusStripStateChanged();
                 FinalizeRunPinAfterSolve();
                 return;
             }
@@ -395,6 +423,7 @@ namespace Rook.GhMedia.Components
             {
                 RuntimeState.Phase = MediaNodePhase.Error;
                 RuntimeState.StatusText = LastErrorMessage;
+                NotifyStatusStripStateChanged();
                 FinalizeRunPinAfterSolve();
                 return;
             }
@@ -420,6 +449,7 @@ namespace Rook.GhMedia.Components
                 RuntimeState.StatusText = "Idle";
             }
 
+            NotifyStatusStripStateChanged();
             FinalizeRunPinAfterSolve();
         }
 
@@ -497,15 +527,18 @@ namespace Rook.GhMedia.Components
                         InputImage: ToRefDto(spec.InputToken),
                         ReferenceImages: spec.ReferenceTokens.Select(ToRefDto).Where(r => r != null).Cast<ArtifactRefDto>().ToList())).ConfigureAwait(false);
 
-                    if (est.Supported && (est.MaximumEstimatedCostUsd ?? est.DollarsUsd) is { } cost)
+                    if (est.Supported
+                        && (est.MaximumEstimatedCostUsd ?? est.DollarsUsd) is { } cost
+                        && _estimateCache.TryUpdate(spec.MaterializedCacheKey, cost, null))
                     {
-                        _estimateCache[spec.MaterializedCacheKey] = cost;
-                        RhinoApp.InvokeOnUiThread(() =>
+                        UiDispatcher(() =>
                         {
-                            if (OnPingDocument() != null)
+                            if (!IsDisposed
+                                && RuntimeState.Phase is MediaNodePhase.Stale or MediaNodePhase.Running
+                                && _pendingSpecs.Any(s => string.Equals(s.MaterializedCacheKey, spec.MaterializedCacheKey, StringComparison.Ordinal)))
                             {
-                                RuntimeState.EstimatedCostUsd = EstimatedPendingCostUsd ?? cost;
-                                OnDisplayExpired(false);
+                                RuntimeState.EstimatedCostUsd = EstimatedPendingCostUsd;
+                                NotifyStatusStripStateChanged();
                             }
                         });
                     }
@@ -530,7 +563,7 @@ namespace Rook.GhMedia.Components
             if (IsFrozen || specs.Count == 0)
                 return;
 
-            RuntimeState.Phase = MediaNodePhase.Running;
+            PublishRuntimeStatus(MediaNodePhase.Running, RuntimeState.StatusText);
 
             for (int i = 0; i < specs.Count; i++)
             {
@@ -572,7 +605,7 @@ namespace Rook.GhMedia.Components
                         return;
                     }
 
-                    RuntimeState.StatusText = specs.Count > 1 ? $"Running {i + 1}/{specs.Count}..." : "Generating...";
+                    PublishRuntimeStatus(MediaNodePhase.Running, specs.Count > 1 ? $"Running {i + 1}/{specs.Count}..." : "Generating...");
 
                     var estimate = await MediaClient.EstimateImageAsync(new ImageEstimateRequestDto(
                         Model: spec.Model,
@@ -590,13 +623,22 @@ namespace Rook.GhMedia.Components
                     {
                         _estimateCache[actualCacheKey] = quotedCost;
                         _estimateCache[spec.MaterializedCacheKey] = quotedCost;
-                        RuntimeState.EstimatedCostUsd = quotedCost;
+                        DispatchOnUiThreadOrInline(() =>
+                        {
+                            if (!IsDisposed && _pendingSpecs.Any(s => string.Equals(s.MaterializedCacheKey, spec.MaterializedCacheKey, StringComparison.Ordinal)))
+                            {
+                                RuntimeState.EstimatedCostUsd = EstimatedPendingCostUsd;
+                                NotifyStatusStripStateChanged();
+                            }
+                        });
                     }
                     estimate.EnsureWithinPlan(spec.PlannedMaximumUsd);
 
                     ct.ThrowIfCancellationRequested();
                     if (IsDisposed)
                         throw new OperationCanceledException($"Node '{DisplayName}' was removed from the document.");
+                    if (IsLocked || IsActiveCascadeTargetLockedOrDisposed())
+                        throw new OperationCanceledException($"Node '{DisplayName}' or its cascade target is locked.");
 
                     // Receive the submit acknowledgement with an independent bounded token so a mid-POST cancel
                     // still captures the job_id and immediately issues remote cancellation in SetActiveJobId.
@@ -653,8 +695,7 @@ namespace Rook.GhMedia.Components
                 }
             }
 
-            RuntimeState.Phase = MediaNodePhase.Cached;
-            RuntimeState.StatusText = "Complete";
+            PublishRuntimeStatus(MediaNodePhase.Cached, "Complete");
         }
 
         private async Task<Guid> PollUntilCompleteAsync(Guid jobId, CancellationToken ct)
@@ -664,7 +705,7 @@ namespace Rook.GhMedia.Components
                 ct.ThrowIfCancellationRequested();
                 var status = await MediaClient.GetImageJobStatusAsync(jobId, ct).ConfigureAwait(false);
                 if (!string.IsNullOrWhiteSpace(status.Message))
-                    RuntimeState.StatusText = ShortError(status.Message!);
+                    PublishRuntimeStatus(null, ShortError(status.Message!));
 
                 if (status.IsTerminal)
                 {

@@ -23,6 +23,7 @@ namespace Rook.GhMedia.Upgraders
             targetParam.DataMapping = sourceParam.DataMapping;
             targetParam.Reverse = sourceParam.Reverse;
             targetParam.Simplify = sourceParam.Simplify;
+            targetParam.WireDisplay = sourceParam.WireDisplay;
 
             if (sourceParam is Grasshopper.Kernel.Parameters.IGH_ExpressionParameter srcExpr
                 && targetParam is Grasshopper.Kernel.Parameters.IGH_ExpressionParameter dstExpr)
@@ -213,7 +214,8 @@ namespace Rook.GhMedia.Upgraders
                 snap.IsFrozenButton,
                 snap.FrozenPairs,
                 snap.CardW,
-                snap.CardH);
+                snap.CardH,
+                snap.IsPreviewCollapsed);
 
             int inCount = Math.Min(legacy.Params.Input.Count, v2.Params.Input.Count);
             for (int i = 0; i < inCount; i++)
@@ -275,7 +277,8 @@ namespace Rook.GhMedia.Upgraders
                 snap.IsFrozenButton,
                 snap.FrozenTokens,
                 snap.CardW,
-                snap.CardH);
+                snap.CardH,
+                snap.IsPreviewCollapsed);
 
             int inCount = Math.Min(legacy.Params.Input.Count, v2.Params.Input.Count);
             for (int i = 0; i < inCount; i++)

@@ -21,6 +21,7 @@ namespace Rook.GhMedia.UI
         private static readonly Color CameraSky = Color.FromArgb(255, 56, 189, 248);
         private static readonly Color CaptureEmerald = Color.FromArgb(255, 16, 185, 129);
         private static readonly Color GenerateViolet = Color.FromArgb(255, 168, 85, 247);
+        private static readonly Color EditCoral = Color.FromArgb(255, 244, 63, 94);
         private static readonly Color ComposeAmber = Color.FromArgb(255, 245, 158, 11);
         private static readonly Color ParamSlate = Color.FromArgb(255, 148, 163, 184);
 
@@ -35,15 +36,25 @@ namespace Rook.GhMedia.UI
         public static Bitmap ViewportCapture() => GetOrRender24("viewport_capture", DrawViewportCapture);
         public static Bitmap GeometricMask() => GetOrRender24("geometric_mask", DrawGeometricMask);
         public static Bitmap LoadImage() => GetOrRender24("load_image", DrawLoadImage);
+        public static Bitmap LoadVideo() => GetOrRender24("load_video", DrawLoadVideo);
 
         // Generate panel
         public static Bitmap ImageGenerate() => GetOrRender24("image_generate", DrawImageGenerate);
         public static Bitmap VideoGenerate() => GetOrRender24("video_generate", DrawVideoGenerate);
 
+        // Edit panel
+        public static Bitmap FrameExtract() => GetOrRender24("frame_extract", DrawFrameExtract);
+
         // Compose panel
         public static Bitmap Composite() => GetOrRender24("composite", DrawComposite);
         public static Bitmap ContactSheet() => GetOrRender24("contact_sheet", DrawContactSheet);
         public static Bitmap MediaPreview() => GetOrRender24("media_preview", DrawMediaPreview);
+
+        // Presets panel
+        public static Bitmap ImageModelPicker() => GetOrRender24("picker_image_model", DrawImageModelPicker);
+        public static Bitmap VideoModelPicker() => GetOrRender24("picker_video_model", DrawVideoModelPicker);
+        public static Bitmap DisplayModePicker() => GetOrRender24("picker_display_mode", DrawDisplayModePicker);
+        public static Bitmap FormatPicker() => GetOrRender24("picker_format", DrawFormatPicker);
 
         // Hidden parameter icons
         public static Bitmap MediaParam() => GetOrRender24("param_media", DrawMediaParam);
@@ -321,6 +332,98 @@ namespace Rook.GhMedia.UI
             g.FillPolygon(arrowFill, upArrow);
         }
 
+        private static void DrawLoadVideo(Graphics g)
+        {
+            DrawTile96(g, CaptureEmerald);
+
+            // Clapper/film frame card with sprocket notches
+            var vidRect = new RectangleF(16f, 27f, 56f, 48f);
+            using var vidPath = RoundedRect(vidRect, 8f);
+            using var vidFill = new SolidBrush(Color.FromArgb(255, 34, 42, 62));
+            using var vidPen = new Pen(Color.White, 5f);
+            g.FillPath(vidFill, vidPath);
+            g.DrawPath(vidPen, vidPath);
+
+            using (var notch = new SolidBrush(Color.FromArgb(210, 224, 234, 248)))
+            {
+                g.FillRectangle(notch, 22f, 32f, 8f, 5f);
+                g.FillRectangle(notch, 35f, 32f, 8f, 5f);
+                g.FillRectangle(notch, 22f, 64f, 8f, 5f);
+                g.FillRectangle(notch, 35f, 64f, 8f, 5f);
+            }
+
+            // Crisp white play triangle
+            using (var play = new SolidBrush(Color.White))
+            {
+                g.FillPolygon(play, new[]
+                {
+                    new PointF(34f, 42f),
+                    new PointF(52f, 51f),
+                    new PointF(34f, 60f),
+                });
+            }
+
+            // Emerald upward import arrow badge
+            using var badgeBg = new SolidBrush(TileFill);
+            g.FillEllipse(badgeBg, 51f, 13f, 34f, 34f);
+            using var arrowFill = new SolidBrush(CaptureEmerald);
+            g.FillPolygon(arrowFill, new[]
+            {
+                new PointF(68f, 17f),
+                new PointF(81f, 31f),
+                new PointF(73f, 31f),
+                new PointF(73f, 43f),
+                new PointF(63f, 43f),
+                new PointF(63f, 31f),
+                new PointF(55f, 31f),
+            });
+        }
+
+        private static void DrawFrameExtract(Graphics g)
+        {
+            DrawTile96(g, EditCoral);
+
+            // Upper extracted single frame preview box with coral highlight
+            var topBox = new RectangleF(28f, 17f, 40f, 30f);
+            using var topPath = RoundedRect(topBox, 5f);
+            using var topFill = new SolidBrush(Color.FromArgb(220, EditCoral.R, EditCoral.G, EditCoral.B));
+            using var topPen = new Pen(Color.White, 4.5f);
+            g.FillPath(topFill, topPath);
+            g.DrawPath(topPen, topPath);
+
+            // Upward extraction caret from strip into frame box
+            using (var whiteBrush = new SolidBrush(Color.White))
+            {
+                g.FillPolygon(whiteBrush, new[]
+                {
+                    new PointF(48f, 23f),
+                    new PointF(57f, 35f),
+                    new PointF(39f, 35f),
+                });
+            }
+
+            // Bottom filmstrip track (3 cells) + glowing scrubber playhead line
+            var stripRect = new RectangleF(15f, 54f, 66f, 24f);
+            using var stripPath = RoundedRect(stripRect, 5f);
+            using var stripFill = new SolidBrush(Color.FromArgb(255, 34, 39, 56));
+            using var stripPen = new Pen(Color.White, 4f);
+            g.FillPath(stripFill, stripPath);
+            g.DrawPath(stripPen, stripPath);
+
+            using (var cellBrush = new SolidBrush(Color.FromArgb(170, 180, 196, 220)))
+            {
+                g.FillRectangle(cellBrush, 20f, 59f, 14f, 14f);
+                g.FillRectangle(cellBrush, 39f, 59f, 18f, 14f);
+                g.FillRectangle(cellBrush, 62f, 59f, 14f, 14f);
+            }
+
+            // Playhead vertical scrub cursor needle + cap
+            using var needlePen = new Pen(EditCoral, 5f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            g.DrawLine(needlePen, 48f, 49f, 48f, 82f);
+            using var needleCore = new Pen(Color.White, 2.2f);
+            g.DrawLine(needleCore, 48f, 50f, 48f, 81f);
+        }
+
         private static void DrawImageGenerate(Graphics g)
         {
             DrawTile96(g, GenerateViolet);
@@ -430,6 +533,80 @@ namespace Rook.GhMedia.UI
             using var pupil = new SolidBrush(Color.White);
             g.FillEllipse(iris, 35f, 35f, 26f, 26f);
             g.FillEllipse(pupil, 43f, 43f, 10f, 10f);
+        }
+
+        private static void DrawImageModelPicker(Graphics g)
+        {
+            DrawTile96(g, GenerateViolet);
+            using var pill = RoundedRect(new RectangleF(14f, 16f, 68f, 22f), 5f);
+            using var pillFill = new SolidBrush(Color.FromArgb(60, 168, 85, 247));
+            using var pillPen = new Pen(GenerateViolet, 3.5f);
+            g.FillPath(pillFill, pill);
+            g.DrawPath(pillPen, pill);
+
+            using var drop = RoundedRect(new RectangleF(14f, 44f, 68f, 36f), 5f);
+            using var dropPen = new Pen(Color.White, 3.5f);
+            g.DrawPath(dropPen, drop);
+            using var chev = new Pen(Color.White, 4f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            g.DrawLines(chev, new[] { new PointF(63f, 24f), new PointF(69f, 30f), new PointF(75f, 24f) });
+            DrawSparkle(g, new PointF(37f, 62f), 11f, GenerateViolet, Color.White);
+        }
+
+        private static void DrawVideoModelPicker(Graphics g)
+        {
+            DrawTile96(g, EditCoral);
+            using var pill = RoundedRect(new RectangleF(14f, 16f, 68f, 22f), 5f);
+            using var pillFill = new SolidBrush(Color.FromArgb(60, 244, 63, 94));
+            using var pillPen = new Pen(EditCoral, 3.5f);
+            g.FillPath(pillFill, pill);
+            g.DrawPath(pillPen, pill);
+
+            using var drop = RoundedRect(new RectangleF(14f, 44f, 68f, 36f), 5f);
+            using var dropPen = new Pen(Color.White, 3.5f);
+            g.DrawPath(dropPen, drop);
+            using var chev = new Pen(Color.White, 4f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            g.DrawLines(chev, new[] { new PointF(63f, 24f), new PointF(69f, 30f), new PointF(75f, 24f) });
+            using var play = new SolidBrush(EditCoral);
+            g.FillPolygon(play, new[] { new PointF(34f, 52f), new PointF(56f, 62f), new PointF(34f, 72f) });
+        }
+
+        private static void DrawDisplayModePicker(Graphics g)
+        {
+            DrawTile96(g, CaptureEmerald);
+            using var box1 = RoundedRect(new RectangleF(16f, 18f, 64f, 26f), 5f);
+            using var box2 = RoundedRect(new RectangleF(16f, 50f, 64f, 26f), 5f);
+            using var fill1 = new SolidBrush(Color.FromArgb(65, 16, 185, 129));
+            using var pen1 = new Pen(CaptureEmerald, 3.8f);
+            using var pen2 = new Pen(Color.White, 3.8f);
+            g.FillPath(fill1, box1);
+            g.DrawPath(pen1, box1);
+            g.DrawPath(pen2, box2);
+
+            using var white = new SolidBrush(Color.White);
+            g.FillEllipse(white, 24f, 25f, 12f, 12f);
+            g.FillEllipse(white, 24f, 57f, 12f, 12f);
+            using var linePen = new Pen(Color.White, 4f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            g.DrawLine(linePen, 44f, 31f, 70f, 31f);
+            g.DrawLine(linePen, 44f, 63f, 66f, 63f);
+        }
+
+        private static void DrawFormatPicker(Graphics g)
+        {
+            DrawTile96(g, CameraSky);
+            using var wide = RoundedRect(new RectangleF(14f, 24f, 68f, 40f), 5f);
+            using var wideFill = new SolidBrush(Color.FromArgb(45, 56, 189, 248));
+            using var widePen = new Pen(CameraSky, 4.2f);
+            g.FillPath(wideFill, wide);
+            g.DrawPath(widePen, wide);
+
+            using var inner = RoundedRect(new RectangleF(24f, 32f, 28f, 24f), 3f);
+            using var whitePen = new Pen(Color.White, 3.8f);
+            g.DrawPath(whitePen, inner);
+
+            using var tickPen = new Pen(Color.White, 4f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            g.DrawLine(tickPen, 16f, 74f, 80f, 74f);
+            g.DrawLine(tickPen, 38f, 69f, 38f, 79f);
+            g.DrawLine(tickPen, 58f, 69f, 58f, 79f);
         }
 
         private static void DrawMediaParam(Graphics g)

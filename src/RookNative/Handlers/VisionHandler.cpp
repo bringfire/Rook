@@ -1202,16 +1202,27 @@ bool TryPopulateNativeZBufferDepth(
                 struct ScopedZBufferVisibilityId
                 {
                     CRhinoViewport* vp = nullptr;
+                    ON_UUID originalId = ON_nil_uuid;
+                    bool modified = false;
                     ~ScopedZBufferVisibilityId()
                     {
-                        if (vp)
-                            vp->m_v.m_vp.ChangeViewportId(ON_nil_uuid);
+                        if (modified && vp)
+                            vp->m_v.m_vp.ChangeViewportId(originalId);
                     }
                 };
                 CRhinoViewport* pZVp = const_cast<CRhinoViewport*>(zbuffer.RhinoVP());
-                if (pZVp && ON_UuidIsNotNil(visibilityViewportId))
-                    pZVp->m_v.m_vp.ChangeViewportId(visibilityViewportId);
-                ScopedZBufferVisibilityId zbufVisGuard{ pZVp };
+                ScopedZBufferVisibilityId zbufVisGuard{};
+                if (pZVp && pZVp != &captureViewport && ON_UuidIsNotNil(visibilityViewportId))
+                {
+                    const ON_UUID currentId = pZVp->ViewportId();
+                    if (currentId != visibilityViewportId)
+                    {
+                        zbufVisGuard.vp = pZVp;
+                        zbufVisGuard.originalId = currentId;
+                        zbufVisGuard.modified = true;
+                        pZVp->m_v.m_vp.ChangeViewportId(visibilityViewportId);
+                    }
+                }
 
                 if (!zbuffer.Capture())
                     return nlohmann::json{ { "__error", "CRhinoZBuffer::Capture() returned false." } };
@@ -1674,6 +1685,103 @@ void HandleVisionPresentation(const httplib::Request& req, httplib::Response& re
         body);
 }
 
+bool ResolveDetachedDisplayModeAndAttrs(
+    const char* displayModeIdUtf8,
+    const CRhinoViewport* pSourceVp,
+    const CRhinoViewport* pHostVp,
+    ON_UUID& outModeUuid,
+    const CDisplayPipelineAttributes*& outAttrs)
+{
+    outModeUuid = ON_nil_uuid;
+    outAttrs = nullptr;
+
+    const bool hasExplicitMode = displayModeIdUtf8 && *displayModeIdUtf8;
+    if (hasExplicitMode)
+    {
+        outModeUuid = ON_UuidFromString(displayModeIdUtf8);
+        if (ON_UuidIsNil(outModeUuid))
+            return false;
+
+        outAttrs = CRhinoDisplayAttrsMgr::FindDisplayAttrs(outModeUuid);
+        return outAttrs != nullptr;
+    }
+
+    const CRhinoViewport* pEffectiveSource = pSourceVp ? pSourceVp : pHostVp;
+    outModeUuid = pEffectiveSource ? pEffectiveSource->m_v.m_display_mode_id : ON_nil_uuid;
+    if (ON_UuidIsNil(outModeUuid))
+        outModeUuid = CRhinoDisplayAttrsMgr::ShadedModeId();
+
+    outAttrs = CRhinoDisplayAttrsMgr::FindDisplayAttrs(outModeUuid);
+    if (!outAttrs)
+    {
+        outModeUuid = CRhinoDisplayAttrsMgr::ShadedModeId();
+        outAttrs = CRhinoDisplayAttrsMgr::FindDisplayAttrs(outModeUuid);
+    }
+    return outAttrs != nullptr;
+}
+
+std::unique_ptr<CRhinoDisplayPipeline> CreatePipelineForAttrs(const CDisplayPipelineAttributes* pAttrs)
+{
+    if (!pAttrs)
+        return nullptr;
+
+    CRhinoDisplayPipeline* raw = pAttrs->NewDisplayPipeline();
+    if (raw)
+        return std::unique_ptr<CRhinoDisplayPipeline>(raw);
+
+    if (const ON_ClassId* pClass = pAttrs->Pipeline())
+    {
+        raw = CreateDisplayPipeline(pClass);
+        return std::unique_ptr<CRhinoDisplayPipeline>(raw);
+    }
+
+    raw = CRhinoDisplayPipeline::CreateDefaultPipeline();
+    return std::unique_ptr<CRhinoDisplayPipeline>(raw);
+}
+
+bool ExpandFrustumToAspect(ON_Viewport& vp, double targetAspect)
+{
+    if (!std::isfinite(targetAspect) || !(targetAspect > 0.0))
+        return false;
+
+    double left = 0.0, right = 0.0, bottom = 0.0, top = 0.0, znear = 0.0, zfar = 0.0;
+    if (!vp.GetFrustum(&left, &right, &bottom, &top, &znear, &zfar))
+        return false;
+
+    const double width = right - left;
+    const double height = top - bottom;
+    if (!(width > 0.0) || !(height > 0.0))
+        return false;
+
+    const double currentAspect = width / height;
+    if (targetAspect > currentAspect)
+    {
+        const double centerX = 0.5 * (left + right);
+        const double halfNewW = 0.5 * height * targetAspect;
+        left = centerX - halfNewW;
+        right = centerX + halfNewW;
+    }
+    else if (targetAspect < currentAspect)
+    {
+        const double centerY = 0.5 * (bottom + top);
+        const double halfNewH = 0.5 * width / targetAspect;
+        bottom = centerY - halfNewH;
+        top = centerY + halfNewH;
+    }
+
+    return vp.SetFrustum(left, right, bottom, top, znear, zfar);
+}
+
+struct ScopedDetachedRgbPipeline
+{
+    CRhinoViewport& vp;
+    std::unique_ptr<CRhinoDisplayPipeline> dp;
+    ~ScopedDetachedRgbPipeline()
+    {
+        vp.AttachPipeline(nullptr);
+    }
+};
+
 } // namespace Handlers
 } // namespace Rook
 
@@ -1750,98 +1858,77 @@ extern "C" __declspec(dllexport) int RookNative_CaptureDetachedRgb(
         return 0;
     }
 
-    CRhinoDoc* pDoc = (docSerial > 0)
-        ? CRhinoDoc::FromRuntimeSerialNumber(docSerial)
-        : RhinoApp().ActiveDoc();
-    if (!pDoc)
-        return -1;
-
-    CRhinoViewport* pHostVp = nullptr;
-    const CRhinoViewport* pSourceVp = nullptr;
-    std::string resolvedName;
-    std::string resolveErr;
-    const std::string hostId = hostViewportIdUtf8 ? hostViewportIdUtf8 : "";
-    if (!Rook::Handlers::ResolveDetachedHostContext(pDoc, hostId, pHostVp, pSourceVp, resolvedName, resolveErr) || !pHostVp)
-        return -1;
-
-    Rook::Handlers::NativeCameraSpec spec;
-    spec.projection = (projectionKind == 1) ? "two_point" : ((projectionKind == 2) ? "parallel" : "perspective");
-    for (int i = 0; i < 3; ++i)
-    {
-        spec.location[i] = location[i];
-        spec.direction[i] = direction[i];
-        spec.up[i] = up[i];
-    }
-    for (int i = 0; i < 6; ++i)
-        spec.frustum[i] = frustum[i];
-    spec.axialTargetDistance = axialTargetDistance;
-    spec.lensMm = lensMm;
-
-    ON_Viewport camVp;
-    double clipNear = 0.0;
-    double clipFar = 0.0;
-    std::string camErr;
-    if (!Rook::Handlers::ApplyCameraSpecAndClipToViewport(pDoc, camVp, spec, width, height, clipNear, clipFar, camErr))
-        return 0;
-
-    const ON_UUID visibilityViewportId = Rook::Handlers::ResolveVisibilityViewportId(pSourceVp, pHostVp);
-    if (ON_UuidIsNotNil(visibilityViewportId))
-        camVp.ChangeViewportId(visibilityViewportId);
-
-    const std::string expectedHash = Rook::Handlers::ComputeAppliedCameraHash(camVp);
-    if (expectedHash.empty())
-        return 0;
-
-    CRhinoViewport captureViewport;
-    captureViewport.CopyFrom(*pHostVp, false, true);
-    if (!captureViewport.ParentView())
-        return -1;
-    Rook::Handlers::PreserveSourceVisibilityContext(captureViewport, visibilityViewportId);
-    // Armed before display-attribute lookup and pipeline allocation so any early return clears the borrowed UUID.
-    Rook::Handlers::ScopedDetachedViewportId visibilityIdGuard{ captureViewport };
-
-    captureViewport.m_v.m_bLockedProjection = false;
-    captureViewport.m_v.m_vp.UnlockCamera();
-    captureViewport.m_v.m_vp.UnlockFrustumSymmetry();
-
-    ON_UUID modeUuid = ON_nil_uuid;
-    if (displayModeIdUtf8 && *displayModeIdUtf8)
-        modeUuid = ON_UuidFromString(displayModeIdUtf8);
-    if (ON_UuidIsNil(modeUuid))
-        modeUuid = pSourceVp ? pSourceVp->m_v.m_display_mode_id : pHostVp->m_v.m_display_mode_id;
-    if (ON_UuidIsNil(modeUuid))
-        modeUuid = CRhinoDisplayAttrsMgr::ShadedModeId();
-
-    const CDisplayPipelineAttributes* pAttrs = CRhinoDisplayAttrsMgr::FindDisplayAttrs(modeUuid);
-    if (!pAttrs)
-    {
-        modeUuid = CRhinoDisplayAttrsMgr::ShadedModeId();
-        pAttrs = CRhinoDisplayAttrsMgr::FindDisplayAttrs(modeUuid);
-    }
-    if (!pAttrs)
-        return 0;
-
-    captureViewport.SetDisplayMode(modeUuid);
-
-    struct ScopedDetachedRgbPipeline
-    {
-        CRhinoViewport& vp;
-        std::unique_ptr<CRhinoDisplayPipeline> dp;
-        ~ScopedDetachedRgbPipeline()
-        {
-            vp.AttachPipeline(nullptr);
-        }
-    };
-
-    std::unique_ptr<CRhinoDisplayPipeline> detachedPipeline(CRhinoDisplayPipeline::CreateDefaultPipeline());
-    if (!detachedPipeline || !CRhinoDisplayPipeline::IsValidPipelinePointer(detachedPipeline.get()))
-        return 0;
-
-    captureViewport.AttachPipeline(detachedPipeline.get());
-    ScopedDetachedRgbPipeline pipelineGuard{ captureViewport, std::move(detachedPipeline) };
-
     try
     {
+        CRhinoDoc* pDoc = (docSerial > 0)
+            ? CRhinoDoc::FromRuntimeSerialNumber(docSerial)
+            : RhinoApp().ActiveDoc();
+        if (!pDoc)
+            return -1;
+
+        CRhinoViewport* pHostVp = nullptr;
+        const CRhinoViewport* pSourceVp = nullptr;
+        std::string resolvedName;
+        std::string resolveErr;
+        const std::string hostId = hostViewportIdUtf8 ? hostViewportIdUtf8 : "";
+        if (!Rook::Handlers::ResolveDetachedHostContext(pDoc, hostId, pHostVp, pSourceVp, resolvedName, resolveErr) || !pHostVp)
+            return -1;
+
+        Rook::Handlers::NativeCameraSpec spec;
+        spec.projection = (projectionKind == 1) ? "two_point" : ((projectionKind == 2) ? "parallel" : "perspective");
+        for (int i = 0; i < 3; ++i)
+        {
+            spec.location[i] = location[i];
+            spec.direction[i] = direction[i];
+            spec.up[i] = up[i];
+        }
+        for (int i = 0; i < 6; ++i)
+            spec.frustum[i] = frustum[i];
+        spec.axialTargetDistance = axialTargetDistance;
+        spec.lensMm = lensMm;
+
+        ON_Viewport camVp;
+        double clipNear = 0.0;
+        double clipFar = 0.0;
+        std::string camErr;
+        if (!Rook::Handlers::ApplyCameraSpecAndClipToViewport(pDoc, camVp, spec, width, height, clipNear, clipFar, camErr))
+            return 0;
+
+        const ON_UUID visibilityViewportId = Rook::Handlers::ResolveVisibilityViewportId(pSourceVp, pHostVp);
+        if (ON_UuidIsNotNil(visibilityViewportId))
+            camVp.ChangeViewportId(visibilityViewportId);
+
+        const std::string expectedHash = Rook::Handlers::ComputeAppliedCameraHash(camVp);
+        if (expectedHash.empty())
+            return 0;
+
+        CRhinoViewport captureViewport;
+        captureViewport.CopyFrom(*pHostVp, false, true);
+        if (!captureViewport.ParentView())
+            return -1;
+        Rook::Handlers::PreserveSourceVisibilityContext(captureViewport, visibilityViewportId);
+        // Armed before display-attribute lookup and pipeline allocation so any early return clears the borrowed UUID.
+        Rook::Handlers::ScopedDetachedViewportId visibilityIdGuard{ captureViewport };
+
+        captureViewport.m_v.m_bLockedProjection = false;
+        captureViewport.m_v.m_vp.UnlockCamera();
+        captureViewport.m_v.m_vp.UnlockFrustumSymmetry();
+
+        ON_UUID modeUuid = ON_nil_uuid;
+        const CDisplayPipelineAttributes* pAttrs = nullptr;
+        if (!Rook::Handlers::ResolveDetachedDisplayModeAndAttrs(displayModeIdUtf8, pSourceVp, pHostVp, modeUuid, pAttrs))
+            return 0;
+
+        if (!captureViewport.SetDisplayMode(modeUuid))
+            return 0;
+
+        std::unique_ptr<CRhinoDisplayPipeline> detachedPipeline = Rook::Handlers::CreatePipelineForAttrs(pAttrs);
+        if (!detachedPipeline || !CRhinoDisplayPipeline::IsValidPipelinePointer(detachedPipeline.get()))
+            return 0;
+
+        captureViewport.AttachPipeline(detachedPipeline.get());
+        Rook::Handlers::ScopedDetachedRgbPipeline pipelineGuard{ captureViewport, std::move(detachedPipeline) };
+
         captureViewport.SetScreenSize(width, height, false);
         if (!captureViewport.SetVP(camVp, FALSE, FALSE))
             return 0;
@@ -1872,6 +1959,111 @@ extern "C" __declspec(dllexport) int RookNative_CaptureDetachedRgb(
         *outClipNear = actualNear;
         *outClipFar = actualFar;
         std::memcpy(outHashBuf, actualHash.c_str(), actualHash.size() + 1);
+        return 1;
+    }
+    catch (...)
+    {
+        return 0;
+    }
+}
+
+extern "C" __declspec(dllexport) int RookNative_CaptureViewportWithDisplayMode(
+    unsigned int docSerial,
+    const char* hostViewportIdUtf8,
+    const char* displayModeIdUtf8,
+    int width,
+    int height,
+    int expandFrustumToAspect,
+    const wchar_t* outPngPath)
+{
+    if (!RhinoIsMainThread() || !outPngPath || !*outPngPath)
+        return 0;
+    if (width < 100 || width > 4000 || height < 100 || height > 4000)
+        return 0;
+
+    try
+    {
+        CRhinoDoc* pDoc = (docSerial > 0)
+            ? CRhinoDoc::FromRuntimeSerialNumber(docSerial)
+            : RhinoApp().ActiveDoc();
+        if (!pDoc)
+            return -1;
+
+        CRhinoViewport* pHostVp = nullptr;
+        const CRhinoViewport* pSourceVp = nullptr;
+        std::string resolvedName;
+        std::string resolveErr;
+        const std::string hostId = hostViewportIdUtf8 ? hostViewportIdUtf8 : "";
+        if (!Rook::Handlers::ResolveDetachedHostContext(pDoc, hostId, pHostVp, pSourceVp, resolvedName, resolveErr) || !pHostVp)
+            return -1;
+
+        const CRhinoViewport* pEffectiveSource = pSourceVp ? pSourceVp : pHostVp;
+        const ON_UUID visibilityViewportId = Rook::Handlers::ResolveVisibilityViewportId(pSourceVp, pHostVp);
+
+        CRhinoViewport captureViewport;
+        captureViewport.CopyFrom(*pHostVp, false, true);
+        if (!captureViewport.ParentView())
+            return -1;
+        Rook::Handlers::PreserveSourceVisibilityContext(captureViewport, visibilityViewportId);
+        // Armed before display-attribute lookup and pipeline allocation so any early return clears the borrowed UUID.
+        Rook::Handlers::ScopedDetachedViewportId visibilityIdGuard{ captureViewport };
+
+        captureViewport.m_v.m_bLockedProjection = false;
+        captureViewport.m_v.m_vp.UnlockCamera();
+        captureViewport.m_v.m_vp.UnlockFrustumSymmetry();
+
+        ON_UUID modeUuid = ON_nil_uuid;
+        const CDisplayPipelineAttributes* pAttrs = nullptr;
+        if (!Rook::Handlers::ResolveDetachedDisplayModeAndAttrs(displayModeIdUtf8, pSourceVp, pHostVp, modeUuid, pAttrs))
+            return 0;
+
+        if (!captureViewport.SetDisplayMode(modeUuid))
+            return 0;
+
+        std::unique_ptr<CRhinoDisplayPipeline> detachedPipeline = Rook::Handlers::CreatePipelineForAttrs(pAttrs);
+        if (!detachedPipeline || !CRhinoDisplayPipeline::IsValidPipelinePointer(detachedPipeline.get()))
+            return 0;
+
+        captureViewport.AttachPipeline(detachedPipeline.get());
+        Rook::Handlers::ScopedDetachedRgbPipeline pipelineGuard{ captureViewport, std::move(detachedPipeline) };
+
+        ON_Viewport vp = pEffectiveSource->VP();
+        if (ON_UuidIsNotNil(visibilityViewportId))
+            vp.ChangeViewportId(visibilityViewportId);
+
+        captureViewport.SetScreenSize(width, height, false);
+        if (!vp.SetScreenPort(0, width, height, 0, 0, 1))
+            return 0;
+
+        const double targetAspect = static_cast<double>(width) / static_cast<double>(height);
+        if (expandFrustumToAspect != 0)
+        {
+            if (!Rook::Handlers::ExpandFrustumToAspect(vp, targetAspect))
+                return 0;
+        }
+        else
+        {
+            if (!vp.SetFrustumAspect(targetAspect))
+                return 0;
+        }
+
+        if (!captureViewport.SetVP(vp, FALSE, FALSE))
+            return 0;
+        Rook::Handlers::PreserveSourceVisibilityContext(captureViewport, visibilityViewportId);
+
+        CRhinoDib dib;
+        if (!dib.CreateDib(width, height, 24, true))
+            return 0;
+
+        if (!pipelineGuard.dp || !pipelineGuard.dp->DrawToDib(dib, width, height, *pAttrs))
+            return 0;
+
+        if (dib.Width() != width || dib.Height() != height)
+            return 0;
+
+        if (!dib.WriteToFile(outPngPath))
+            return 0;
+
         return 1;
     }
     catch (...)

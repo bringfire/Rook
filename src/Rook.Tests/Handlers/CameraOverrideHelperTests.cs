@@ -218,5 +218,35 @@ namespace Rook.Tests.Handlers
             Assert.False(CameraOverrideHelper.IsDetachedProjectionAccepted(true, false, expected, expected));
             Assert.True(CameraOverrideHelper.IsDetachedProjectionAccepted(true, true, expected, expected));
         }
+
+        [Fact]
+        public void VisionHandler_ScopedZBufferVisibilityId_RestoresOriginalUuidInsteadOfClearingLiveViewport()
+        {
+            var dir = AppContext.BaseDirectory;
+            string? cppPath = null;
+            for (int up = 0; up < 8 && dir != null; up++)
+            {
+                var candidate = System.IO.Path.Combine(dir, "src", "RookNative", "Handlers", "VisionHandler.cpp");
+                if (System.IO.File.Exists(candidate))
+                {
+                    cppPath = candidate;
+                    break;
+                }
+                dir = System.IO.Directory.GetParent(dir)?.FullName;
+            }
+            Assert.NotNull(cppPath);
+            var cppSource = System.IO.File.ReadAllText(cppPath!);
+
+            var start = cppSource.IndexOf("struct ScopedZBufferVisibilityId", StringComparison.Ordinal);
+            Assert.True(start >= 0, "ScopedZBufferVisibilityId struct not found in VisionHandler.cpp");
+            var end = cppSource.IndexOf("zbuffer.Capture()", start, StringComparison.Ordinal);
+            Assert.True(end > start, "zbuffer.Capture() boundary not found after ScopedZBufferVisibilityId");
+            var snippet = cppSource.Substring(start, end - start);
+
+            Assert.Contains("ChangeViewportId(originalId)", snippet, StringComparison.Ordinal);
+            Assert.Contains("pZVp != &captureViewport", snippet, StringComparison.Ordinal);
+            Assert.Contains("currentId != visibilityViewportId", snippet, StringComparison.Ordinal);
+            Assert.DoesNotContain("vp->m_v.m_vp.ChangeViewportId(ON_nil_uuid)", snippet, StringComparison.Ordinal);
+        }
     }
 }

@@ -34,6 +34,7 @@ namespace Rook.GhMedia.Tokens
         string? ExpectedCacheKey = null)
     {
         public string? Provider { get; init; }
+        public string? ContentSha256 { get; init; }
 
         internal string StatusWithProvider(string status) =>
             string.IsNullOrWhiteSpace(Provider) ? status : $"{status} · {Provider}";
@@ -115,11 +116,15 @@ namespace Rook.GhMedia.Tokens
                     strippedRoles[k] = string.Empty;
             }
 
+            bool redactSummary = (ArtifactId == null && string.Equals(ArtifactKind, "imported_video", StringComparison.OrdinalIgnoreCase))
+                || (!IsMaterialized && string.IsNullOrWhiteSpace(ContentSha256) && !string.IsNullOrWhiteSpace(FilePath));
+
             return this with
             {
                 FilePath = null,
                 PreviewImagePath = null,
                 RolePaths = strippedRoles,
+                Summary = redactSummary ? null : Summary,
             };
         }
 

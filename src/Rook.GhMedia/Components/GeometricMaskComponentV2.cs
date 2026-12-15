@@ -99,9 +99,15 @@ namespace Rook.GhMedia.Components
         public override Guid ComponentGuid => new("3E7C8F92-45C4-4A84-9F1A-200000000012");
         public override GH_Exposure Exposure => GH_Exposure.primary;
         protected override Bitmap Icon => RookMediaIcons.GeometricMask();
+        public override string UnmaterializedPlaceholderText => "Ready\nClick Run to rasterize";
 
-        internal void ApplyUpgradedState(bool isFrozenButton, IReadOnlyList<MediaToken?> frozenTokens, float? cardW, float? cardH)
-            => RestoreUpgradeBaseState(isFrozenButton, frozenTokens, cardW, cardH);
+        internal void ApplyUpgradedState(
+            bool isFrozenButton,
+            IReadOnlyList<MediaToken?> frozenTokens,
+            float? cardW,
+            float? cardH,
+            bool isPreviewCollapsed = false)
+            => RestoreUpgradeBaseState(isFrozenButton, frozenTokens, cardW, cardH, isPreviewCollapsed);
 
         public override void RemovedFromDocument(GH_Document document)
         {
@@ -218,30 +224,30 @@ namespace Rook.GhMedia.Components
 
         protected override void RegisterInputParams(GH_InputParamManager pManager)
         {
-            pManager.AddGeometryParameter("Geometry", "G", "Unbaked GH Mesh, Brep, Surface, or closed Curve geometry.", GH_ParamAccess.list);
+            pManager.AddGeometryParameter("Geometry", "Geo", "Unbaked GH Mesh, Brep, Surface, or closed Curve geometry.", GH_ParamAccess.list);
             pManager[0].Optional = true;
-            pManager.AddTextParameter("Layers", "L", "Optional Rhino layer names to include in mask.", GH_ParamAccess.list);
+            pManager.AddTextParameter("Layers", "Layers", "Optional Rhino layer names to include in mask.", GH_ParamAccess.list);
             pManager[1].Optional = true;
-            pManager.AddTextParameter("ObjectIds", "Ids", "Optional Rhino object GUIDs to include in mask.", GH_ParamAccess.list);
+            pManager.AddTextParameter("ObjectIds", "ObjIds", "Optional Rhino object GUIDs to include in mask.", GH_ParamAccess.list);
             pManager[2].Optional = true;
-            pManager.AddTextParameter("View", "V", "Optional Rhino view name (ignored when Camera override is connected).", GH_ParamAccess.item);
+            pManager.AddTextParameter("View", "View", "Optional Rhino view name (ignored when Camera override is connected).", GH_ParamAccess.item);
             pManager[3].Optional = true;
-            pManager.AddIntegerParameter("Width", "W", "Mask width in pixels (100..4000).", GH_ParamAccess.item, 1024);
-            pManager.AddIntegerParameter("Height", "H", "Mask height in pixels (100..4000).", GH_ParamAccess.item, 1024);
-            pManager.AddIntegerParameter("Dilate", "Dil", "Morphological dilation radius in pixels.", GH_ParamAccess.item, 0);
-            pManager.AddIntegerParameter("Feather", "Fth", "Edge feather blur radius in pixels.", GH_ParamAccess.item, 0);
-            pManager.AddBooleanParameter("Invert", "Inv", "Invert mask foreground/background.", GH_ParamAccess.item, false);
-            pManager.AddBooleanParameter("Run", "R", "Rising-edge trigger to register mask artifact.", GH_ParamAccess.item, false);
-            pManager.AddBooleanParameter("Freeze", "F", "Freeze cached mask.", GH_ParamAccess.item, false);
+            pManager.AddIntegerParameter("Width", "Width", "Mask width in pixels (100..4000).", GH_ParamAccess.item, 1024);
+            pManager.AddIntegerParameter("Height", "Height", "Mask height in pixels (100..4000).", GH_ParamAccess.item, 1024);
+            pManager.AddIntegerParameter("Dilate", "Dilate", "Morphological dilation radius in pixels.", GH_ParamAccess.item, 0);
+            pManager.AddIntegerParameter("Feather", "Feather", "Edge feather blur radius in pixels.", GH_ParamAccess.item, 0);
+            pManager.AddBooleanParameter("Invert", "Invert", "Invert mask foreground/background.", GH_ParamAccess.item, false);
+            pManager.AddBooleanParameter("Run", "Run", "Rising-edge trigger to register mask artifact.", GH_ParamAccess.item, false);
+            pManager.AddBooleanParameter("Freeze", "Freeze", "Freeze cached mask.", GH_ParamAccess.item, false);
             pManager.AddParameter(new CameraTokenParam(), "Camera", "Cam", "Optional Rook CameraToken sharing the exact B_doc frustum clipping planes with RookView.", GH_ParamAccess.item);
             pManager[11].Optional = true;
         }
 
         protected override void RegisterOutputParams(GH_OutputParamManager pManager)
         {
-            pManager.AddParameter(new ImageTokenParam(), "Mask", "M", "Mask token.", GH_ParamAccess.item);
+            pManager.AddParameter(new ImageTokenParam(), "Mask", "Mask", "Mask token.", GH_ParamAccess.item);
             pManager.AddTextParameter("ArtifactId", "Id", "Rook ArtifactStore GUID once registered.", GH_ParamAccess.item);
-            pManager.AddTextParameter("Status", "S", "Mask status.", GH_ParamAccess.item);
+            pManager.AddTextParameter("Status", "Status", "Mask status.", GH_ParamAccess.item);
         }
 
         protected override void BeforeSolveInstance()
@@ -536,8 +542,7 @@ namespace Rook.GhMedia.Components
         {
             if (IsFrozen || specs.Count == 0) return;
 
-            RuntimeState.Phase = MediaNodePhase.Running;
-            RuntimeState.StatusText = "Importing mask...";
+            PublishRuntimeStatus(MediaNodePhase.Running, "Importing mask...");
 
             foreach (var spec in specs)
             {
@@ -579,8 +584,7 @@ namespace Rook.GhMedia.Components
                 }).ConfigureAwait(false);
             }
 
-            RuntimeState.Phase = MediaNodePhase.Cached;
-            RuntimeState.StatusText = "Mask Ready";
+            PublishRuntimeStatus(MediaNodePhase.Cached, "Mask Ready");
         }
 
         private static string GetTempPreviewPath(string hash)

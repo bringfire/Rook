@@ -53,9 +53,16 @@ namespace Rook.GhMedia.Components
         public override GH_Exposure Exposure => GH_Exposure.primary;
         protected override Bitmap Icon => RookMediaIcons.GetCamera();
 
+        public override void CreateAttributes()
+        {
+            m_attributes = new RookNodeAttributes(this);
+            OnAttributesChanged();
+            OnPingDocument()?.DestroyAttributeCache();
+        }
+
         protected override void RegisterInputParams(GH_InputParamManager pManager)
         {
-            pManager.AddTextParameter("View", "V", "Optional Rhino viewport or Named View name (defaults to active viewport).", GH_ParamAccess.item);
+            pManager.AddTextParameter("View", "View", "Optional Rhino viewport or Named View name (defaults to active viewport).", GH_ParamAccess.item);
             pManager[0].Optional = true;
             pManager.AddBooleanParameter("LiveTrack", "Live", "Optional live tracking (~100ms coalesced refresh) for live Rhino viewports.", GH_ParamAccess.item, false);
         }
@@ -66,9 +73,9 @@ namespace Rook.GhMedia.Components
             pManager.AddPointParameter("Location", "Loc", "Camera eye location.", GH_ParamAccess.item);
             pManager.AddPointParameter("LookAt", "Aim", "Camera target / look-at point.", GH_ParamAccess.item);
             pManager.AddNumberParameter("LensMm", "Lens", "35mm equivalent focal length.", GH_ParamAccess.item);
-            pManager.AddNumberParameter("Aspect", "Asp", "Viewport reference aspect ratio.", GH_ParamAccess.item);
+            pManager.AddNumberParameter("Aspect", "Aspect", "Viewport reference aspect ratio.", GH_ParamAccess.item);
             pManager.AddTextParameter("Projection", "Proj", "Resolved projection ('perspective', 'two_point', 'parallel').", GH_ParamAccess.item);
-            pManager.AddTextParameter("Status", "S", "Capture / tracking status.", GH_ParamAccess.item);
+            pManager.AddTextParameter("Status", "Status", "Capture / tracking status.", GH_ParamAccess.item);
         }
 
         public override void RemovedFromDocument(GH_Document document)

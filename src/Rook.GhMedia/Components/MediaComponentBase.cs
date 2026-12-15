@@ -45,8 +45,16 @@ namespace Rook.GhMedia.Components
         private Guid? _activeJobId;
         private bool _previousRunInput;
         private bool _runPinHighThisSolve;
+        private bool _sawSolveIterationThisPass;
         private bool _hasCompletedInitialSolve;
         private volatile bool _disposed;
+        private volatile bool _isLocked;
+
+        private float? _expandedCardWidth;
+        private float? _expandedCardHeight;
+        private bool _isPreviewCollapsed;
+        private bool _lastHadPager;
+        private (MediaNodePhase Phase, string? Status, string? Provider, string? Model, decimal? Cost, bool HasPager, bool Verifying) _lastStatusLayoutKey;
 
         private bool _isFrozenByButton;
         private bool _isFrozenByPin;
@@ -60,12 +68,117 @@ namespace Rook.GhMedia.Components
         {
         }
 
+        internal Action? TestExpireSolutionHook { get; set; }
         internal Action<Action>? TestUiDispatcherOverride { get; set; }
+        internal Action<MediaCardLayoutUndoAction>? TestOnLayoutUndoRecorded { get; set; }
+        internal Action<MediaToken?, bool>? TestOnThumbnailLoadFinished { get; set; }
         internal RecipeCacheStore? TestCacheStoreOverride { get; set; }
         internal IRookMediaClient? TestMediaClientOverride { get; set; }
+        internal Task? TestLastExecutionTask { get; private set; }
         protected virtual IRookMediaClient MediaClient => TestMediaClientOverride ?? SharedMediaServices.Client;
         protected virtual RecipeCacheStore CacheStore => TestCacheStoreOverride ?? RecipeCacheStore.Shared;
-        protected Action<Action> UiDispatcher => TestUiDispatcherOverride ?? (action => RhinoApp.InvokeOnUiThread(action));
+        protected Action<Action> UiDispatcher => TestUiDispatcherOverride ?? DispatchOnUiThreadOrInline;
+
+        protected virtual float DefaultExpandedCardWidth => MediaComponentAttributes.DefaultCardWidth;
+        protected virtual float DefaultExpandedCardHeight => MediaComponentAttributes.DefaultCardHeight;
+
+        public float ExpandedCardWidth
+        {
+            get => _expandedCardWidth ?? DefaultExpandedCardWidth;
+            set => _expandedCardWidth = Math.Clamp(value, MediaComponentAttributes.MinCardWidth, MediaComponentAttributes.MaxCardWidth);
+        }
+
+        public float ExpandedCardHeight
+        {
+            get => _expandedCardHeight ?? DefaultExpandedCardHeight;
+            set => _expandedCardHeight = Math.Clamp(value, MediaComponentAttributes.MinCardHeight, MediaComponentAttributes.MaxCardHeight);
+        }
+
+        public bool IsPreviewCollapsed
+        {
+            get => _isPreviewCollapsed;
+            set => _isPreviewCollapsed = value;
+        }
+
+        public virtual bool IsVerifyingLocalClip => false;
+
+        public virtual string UnmaterializedPlaceholderText => SupportsRunAndFreeze
+            ? "Ready\nClick Run to execute"
+            : "Pending upstream\nWaiting for upstream Run";
+
+        public override bool Locked
+        {
+            get => base.Locked;
+            set
+            {
+                bool changed = base.Locked != value;
+                base.Locked = value;
+                _isLocked = value;
+                if (changed || value)
+                {
+                    // GH skips BeforeSolveInstance/SolveInstance/AfterSolveInstance while Locked == true.
+                    // Disarm Run edge detection across lock transitions so unlocking establishes a fresh baseline
+                    // instead of firing on a Run toggle changed while locked.
+                    _hasCompletedInitialSolve = false;
+                    _previousRunInput = false;
+                    _runPinHighThisSolve = false;
+                }
+                if (value && m_attributes is MediaComponentAttributes mediaAttrs)
+                    mediaAttrs.CancelActiveInteraction(null);
+            }
+        }
+
+        public bool IsLocked => _isLocked;
+
+        internal void ApplyLayoutStateWithoutUndo(float width, float height, bool isCollapsed)
+        {
+            ExpandedCardWidth = width;
+            ExpandedCardHeight = height;
+            _isPreviewCollapsed = isCollapsed;
+        }
+
+        public void CommitLayoutChange(
+            string undoName,
+            float oldWidth,
+            float oldHeight,
+            bool oldCollapsed,
+            float newWidth,
+            float newHeight,
+            bool newCollapsed)
+        {
+            float clampedOldW = Math.Clamp(oldWidth, MediaComponentAttributes.MinCardWidth, MediaComponentAttributes.MaxCardWidth);
+            float clampedOldH = Math.Clamp(oldHeight, MediaComponentAttributes.MinCardHeight, MediaComponentAttributes.MaxCardHeight);
+            float clampedNewW = Math.Clamp(newWidth, MediaComponentAttributes.MinCardWidth, MediaComponentAttributes.MaxCardWidth);
+            float clampedNewH = Math.Clamp(newHeight, MediaComponentAttributes.MinCardHeight, MediaComponentAttributes.MaxCardHeight);
+
+            ApplyLayoutStateWithoutUndo(clampedNewW, clampedNewH, newCollapsed);
+
+            var undoAction = new MediaCardLayoutUndoAction(
+                InstanceGuid,
+                clampedOldW,
+                clampedOldH,
+                oldCollapsed,
+                clampedNewW,
+                clampedNewH,
+                newCollapsed);
+
+            TestOnLayoutUndoRecorded?.Invoke(undoAction);
+            try
+            {
+                var doc = OnPingDocument();
+                if (doc != null)
+                {
+                    RecordUndoEvent(undoName, undoAction);
+                    doc.Modified();
+                }
+            }
+            catch
+            {
+            }
+
+            m_attributes?.ExpireLayout();
+            OnDisplayExpired(true);
+        }
 
         internal void RunTestSolvePass(IEnumerable<IGH_DataAccess> iterations)
         {
@@ -118,12 +231,18 @@ namespace Rook.GhMedia.Components
 
         public override void CreateAttributes()
         {
+            if (m_attributes is MediaComponentAttributes prevMediaAttrs)
+                prevMediaAttrs.CancelActiveInteraction(null);
             m_attributes = new MediaComponentAttributes(this);
+            OnAttributesChanged();
+            OnPingDocument()?.DestroyAttributeCache();
         }
 
         public override void RemovedFromDocument(GH_Document document)
         {
             _disposed = true;
+            if (m_attributes is MediaComponentAttributes mediaAttrs)
+                mediaAttrs.CancelActiveInteraction(null);
             CancelActiveExecution(cancelRemote: true, cancelAllAttached: true);
             RuntimeState.Dispose();
             base.RemovedFromDocument(document);
@@ -135,6 +254,8 @@ namespace Rook.GhMedia.Components
             if (context == GH_DocumentContext.Close)
             {
                 _disposed = true;
+                if (m_attributes is MediaComponentAttributes mediaAttrs)
+                    mediaAttrs.CancelActiveInteraction(null);
                 CancelActiveExecution(cancelRemote: true, cancelAllAttached: true);
             }
             base.DocumentContextChanged(document, context);
@@ -145,40 +266,34 @@ namespace Rook.GhMedia.Components
             writer.SetBoolean("RookMedia_IsFrozenButton", _isFrozenByButton);
             var safeFrozen = FrozenTokens.Select(StripTokenPathsKeepRoleKeys).ToList();
             writer.SetString("RookMedia_FrozenTokensJson", JsonSerializer.Serialize(safeFrozen));
-            if (m_attributes is MediaComponentAttributes attrs)
-            {
-                writer.SetDouble("RookMedia_CardW", attrs.CardWidth);
-                writer.SetDouble("RookMedia_CardH", attrs.CardHeight);
-            }
+            writer.SetDouble("RookMedia_CardW", ExpandedCardWidth);
+            writer.SetDouble("RookMedia_CardH", ExpandedCardHeight);
+            writer.SetBoolean("RookMedia_IsCollapsed", _isPreviewCollapsed);
             return base.Write(writer);
         }
 
         internal bool IsFrozenByButton => _isFrozenByButton;
 
-        internal (bool IsFrozenButton, IReadOnlyList<MediaToken?> FrozenTokensSnapshot, float? CardW, float? CardH) CaptureBaseUpgradeState()
+        internal (bool IsFrozenButton, IReadOnlyList<MediaToken?> FrozenTokensSnapshot, float? CardW, float? CardH, bool IsPreviewCollapsed) CaptureBaseUpgradeState()
         {
-            float? cardW = null;
-            float? cardH = null;
-            if (m_attributes is MediaComponentAttributes attrs)
-            {
-                cardW = attrs.CardWidth;
-                cardH = attrs.CardHeight;
-            }
-            return (_isFrozenByButton, FrozenTokens.Select(StripTokenPathsKeepRoleKeys).ToList(), cardW, cardH);
+            return (_isFrozenByButton, FrozenTokens.Select(StripTokenPathsKeepRoleKeys).ToList(), ExpandedCardWidth, ExpandedCardHeight, _isPreviewCollapsed);
         }
 
-        internal void RestoreUpgradeBaseState(bool isFrozenButton, IReadOnlyList<MediaToken?> frozenTokens, float? cardW, float? cardH)
+        internal void RestoreUpgradeBaseState(
+            bool isFrozenButton,
+            IReadOnlyList<MediaToken?> frozenTokens,
+            float? cardW,
+            float? cardH,
+            bool isPreviewCollapsed = false)
         {
             _isFrozenByButton = isFrozenButton;
             RuntimeState.IsFrozen = IsFrozen;
             FrozenTokens.Clear();
             foreach (var tok in frozenTokens)
                 FrozenTokens.Add(StripTokenPathsKeepRoleKeys(tok));
-            if (m_attributes is MediaComponentAttributes attrs)
-            {
-                if (cardW.HasValue && cardW.Value > 0) attrs.CardWidth = cardW.Value;
-                if (cardH.HasValue && cardH.Value > 0) attrs.CardHeight = cardH.Value;
-            }
+            ExpandedCardWidth = cardW is > 0 ? cardW.Value : DefaultExpandedCardWidth;
+            ExpandedCardHeight = cardH is > 0 ? cardH.Value : DefaultExpandedCardHeight;
+            _isPreviewCollapsed = isPreviewCollapsed;
         }
 
         public override bool Read(GH_IReader reader)
@@ -207,14 +322,17 @@ namespace Rook.GhMedia.Components
                 }
             }
 
-            if (m_attributes is MediaComponentAttributes attrs)
-            {
-                if (reader.ItemExists("RookMedia_CardW"))
-                    attrs.CardWidth = (float)reader.GetDouble("RookMedia_CardW");
-                if (reader.ItemExists("RookMedia_CardH"))
-                    attrs.CardHeight = (float)reader.GetDouble("RookMedia_CardH");
-            }
-            return base.Read(reader);
+            ExpandedCardWidth = reader.ItemExists("RookMedia_CardW")
+                ? (float)reader.GetDouble("RookMedia_CardW")
+                : DefaultExpandedCardWidth;
+            ExpandedCardHeight = reader.ItemExists("RookMedia_CardH")
+                ? (float)reader.GetDouble("RookMedia_CardH")
+                : DefaultExpandedCardHeight;
+            _isPreviewCollapsed = reader.ItemExists("RookMedia_IsCollapsed") && reader.GetBoolean("RookMedia_IsCollapsed");
+
+            bool result = base.Read(reader);
+            _isLocked = base.Locked;
+            return result;
         }
 
         protected static MediaToken? StripTokenPathsKeepRoleKeys(MediaToken? token)
@@ -227,7 +345,16 @@ namespace Rook.GhMedia.Components
                 foreach (var k in token.RolePaths.Keys)
                     strippedRoles[k] = string.Empty;
             }
-            return token with { FilePath = null, PreviewImagePath = null, RolePaths = strippedRoles };
+            bool redactSummary = (token.ArtifactId == null && string.Equals(token.ArtifactKind, "imported_video", StringComparison.OrdinalIgnoreCase))
+                || (!token.IsMaterialized && string.IsNullOrWhiteSpace(token.ContentSha256) && !string.IsNullOrWhiteSpace(token.FilePath));
+
+            return token with
+            {
+                FilePath = null,
+                PreviewImagePath = null,
+                RolePaths = strippedRoles,
+                Summary = redactSummary ? null : token.Summary,
+            };
         }
 
         protected void SetFrozenFromPin(bool pinFrozen)
@@ -249,25 +376,44 @@ namespace Rook.GhMedia.Components
         protected void ResetRunPinCollection()
         {
             _runPinHighThisSolve = false;
+            _sawSolveIterationThisPass = false;
         }
 
         protected void RecordRunPinInSolve(bool runInput)
         {
+            _sawSolveIterationThisPass = true;
             _runPinHighThisSolve |= runInput;
         }
 
         protected void FinalizeRunPinAfterSolve()
         {
+            _isLocked = base.Locked;
+            NotifyStatusStripStateChanged();
+            if (!_sawSolveIterationThisPass)
+            {
+                _runPinHighThisSolve = false;
+                return;
+            }
+
             bool risingEdge = _hasCompletedInitialSolve && _runPinHighThisSolve && !_previousRunInput;
             _previousRunInput = _runPinHighThisSolve;
             _runPinHighThisSolve = false;
             _hasCompletedInitialSolve = true;
 
-            if (risingEdge && !IsFrozen && !HasValidationError)
+            if (risingEdge && !_isLocked)
             {
-                ClearNodeError();
-                OnDirectRunRequested();
-                TriggerCascadeAndExecute();
+                if (HasValidationError)
+                {
+                    TryHandleRetryableRun();
+                    return;
+                }
+
+                if (!IsFrozen)
+                {
+                    ClearNodeError();
+                    OnDirectRunRequested();
+                    TriggerCascadeAndExecute();
+                }
             }
         }
 
@@ -348,22 +494,32 @@ namespace Rook.GhMedia.Components
         public void OnRunOrCancelClicked()
         {
             if (!SupportsRunAndFreeze) return;
+            _isLocked = base.Locked;
 
             if (CancelActiveExecution(cancelRemote: true))
             {
                 RuntimeState.Phase = MediaNodePhase.Stale;
                 RuntimeState.StatusText = CancellationStatus;
+                NotifyStatusStripStateChanged();
                 SafeExpireSolution();
                 return;
             }
 
-            if (HasValidationError)
+            if (_isLocked)
                 return;
+
+            if (HasValidationError)
+            {
+                TryHandleRetryableRun();
+                return;
+            }
 
             ClearNodeError();
             OnDirectRunRequested();
             TriggerCascadeAndExecute();
         }
+
+        protected virtual bool TryHandleRetryableRun() => false;
 
         protected virtual void OnDirectRunRequested() { }
 
@@ -414,11 +570,33 @@ namespace Rook.GhMedia.Components
 
         protected virtual Task CancelServerJobAsync(Guid jobId, CancellationToken ct) => Task.CompletedTask;
 
-        public void OnFreezeToggled()
+        public bool HasActiveExecution
+        {
+            get
+            {
+                lock (_execLock)
+                {
+                    return _ownedCascadeHandle != null
+                        || _executingCascadeHandle != null
+                        || _activeJobId != null;
+                }
+            }
+        }
+
+        protected bool IsActiveCascadeTargetLockedOrDisposed()
+        {
+            lock (_execLock)
+            {
+                return _executingCascadeHandle?.IsTargetLockedOrDisposed() == true;
+            }
+        }
+
+        public virtual void OnFreezeToggled()
         {
             if (!SupportsRunAndFreeze) return;
             _isFrozenByButton = !_isFrozenByButton;
             RuntimeState.IsFrozen = IsFrozen;
+            NotifyStatusStripStateChanged();
             SafeExpireSolution();
         }
 
@@ -464,13 +642,18 @@ namespace Rook.GhMedia.Components
 
         protected void TriggerCascadeAndExecute()
         {
+            _isLocked = base.Locked;
             if (IsFrozen)
             {
                 RuntimeState.Phase = MediaNodePhase.Frozen;
                 RuntimeState.StatusText = "Frozen";
+                NotifyStatusStripStateChanged();
                 SafeExpireSolution();
                 return;
             }
+
+            if (_isLocked)
+                return;
 
             if (HasValidationError)
                 return;
@@ -489,7 +672,16 @@ namespace Rook.GhMedia.Components
             try
             {
                 plan = UpstreamCascadePlanner.BuildPlan(this);
-                capturedFailureSig = GetCurrentFailureSignature();
+                string? targetStepFailureSig = null;
+                for (int i = plan.Steps.Count - 1; i >= 0; i--)
+                {
+                    if (plan.Steps[i].Node.NodeId == NodeId)
+                    {
+                        targetStepFailureSig = plan.Steps[i].FailureSignature;
+                        break;
+                    }
+                }
+                capturedFailureSig = targetStepFailureSig ?? GetCurrentFailureSignature();
             }
             catch (Exception ex)
             {
@@ -512,15 +704,17 @@ namespace Rook.GhMedia.Components
                 }
                 RuntimeState.Phase = HasValidationError ? MediaNodePhase.Error : MediaNodePhase.Cached;
                 if (!HasValidationError) RuntimeState.StatusText = "Cached";
+                NotifyStatusStripStateChanged();
                 SafeExpireSolution();
                 return;
             }
 
             RuntimeState.Phase = MediaNodePhase.Queued;
             RuntimeState.StatusText = "Queued...";
+            NotifyStatusStripStateChanged();
 
             // Schedule with CancellationToken.None so immediate cancellation before start still runs finally cleanup.
-            _ = Task.Run(async () =>
+            TestLastExecutionTask = Task.Run(async () =>
             {
                 try
                 {
@@ -535,8 +729,7 @@ namespace Rook.GhMedia.Components
                 }
                 catch (OperationCanceledException)
                 {
-                    RuntimeState.Phase = MediaNodePhase.Stale;
-                    RuntimeState.StatusText = CancellationStatus;
+                    PublishRuntimeStatus(MediaNodePhase.Stale, CancellationStatus);
                     SafeExpireSolution();
                 }
                 catch (Exception ex)
@@ -558,12 +751,15 @@ namespace Rook.GhMedia.Components
         public virtual Func<CancellationToken, Task> CaptureExecutionSnapshot() => ExecuteNodeAsync;
 
         public virtual NodeExecutionPlan CaptureScopedExecutionPlan(IReadOnlySet<string>? requiredOutputKeys)
-            => new(
+        {
+            _isLocked = base.Locked;
+            return new(
                 CaptureExecutionSnapshot(),
                 Math.Max(0, PendingUncachedItemCount),
                 EstimatedPendingCostUsd is > 0m ? EstimatedPendingCostUsd.Value : 0m,
                 Math.Max(0, UnknownCostItemCount),
                 CaptureFailureSignature());
+        }
 
         public async Task ExecuteStepAsync(
             CascadeCancellationHandle? cascadeHandle,
@@ -577,6 +773,8 @@ namespace Rook.GhMedia.Components
                 ct.ThrowIfCancellationRequested();
                 if (_disposed)
                     throw new OperationCanceledException($"Node '{DisplayName}' was removed from the document.");
+                if (_isLocked)
+                    throw new OperationCanceledException($"Node '{DisplayName}' is locked.");
 
                 lock (_execLock)
                 {
@@ -626,8 +824,7 @@ namespace Rook.GhMedia.Components
 
         public virtual void NotifyCascadeStepCancelled()
         {
-            RuntimeState.Phase = MediaNodePhase.Stale;
-            RuntimeState.StatusText = CancellationStatus;
+            PublishRuntimeStatus(MediaNodePhase.Stale, CancellationStatus);
             SafeExpireSolution();
         }
 
@@ -637,8 +834,7 @@ namespace Rook.GhMedia.Components
         {
             LastFailedSignature = signature;
             LastErrorMessage = message;
-            RuntimeState.Phase = MediaNodePhase.Error;
-            RuntimeState.StatusText = message;
+            PublishRuntimeStatus(MediaNodePhase.Error, message);
         }
 
         protected void ClearNodeError()
@@ -687,17 +883,90 @@ namespace Rook.GhMedia.Components
 
         public abstract Task ExecuteNodeAsync(CancellationToken ct);
 
+        protected virtual (int MaxBytes, int MaxEdge)? StrictPreviewHeaderLimits => null;
+
+        protected internal void ExpireLayoutAndRedraw()
+        {
+            if (_disposed) return;
+            UiDispatcher(() =>
+            {
+                if (_disposed) return;
+                m_attributes?.ExpireLayout();
+                OnDisplayExpired(true);
+            });
+        }
+
+        protected internal void PublishRuntimeStatus(MediaNodePhase? phase, string statusText)
+        {
+            if (_disposed) return;
+            UiDispatcher(() =>
+            {
+                if (_disposed) return;
+                if (phase.HasValue)
+                    RuntimeState.Phase = phase.Value;
+                RuntimeState.StatusText = statusText;
+                NotifyStatusStripStateChanged();
+            });
+        }
+
+        protected internal void NotifyStatusStripStateChanged()
+        {
+            if (_disposed) return;
+            bool hasPager = RuntimeState.OutputTokens.Count > 1;
+            var selected = RuntimeState.SelectedToken;
+            bool isVerifyingSelected = selected != null
+                ? RookTokenReadinessClassifier.Classify(selected) == RookTokenReadiness.VerifyingLocal
+                : IsVerifyingLocalClip;
+
+            (MediaNodePhase Phase, string? Status, string? Provider, string? Model, decimal? Cost, bool HasPager, bool Verifying) key = (
+                RuntimeState.Phase,
+                RuntimeState.StatusText,
+                selected?.Provider,
+                RuntimeState.ModelBadge,
+                RuntimeState.EstimatedCostUsd,
+                hasPager,
+                isVerifyingSelected);
+
+            bool pagerChanged = hasPager != _lastHadPager;
+            if (!pagerChanged && key.Equals(_lastStatusLayoutKey))
+                return;
+
+            _lastHadPager = hasPager;
+            _lastStatusLayoutKey = key;
+            ExpireLayoutAndRedraw();
+        }
+
+        protected virtual bool ShouldAutoFetchArtifactThumbnail(MediaToken selected) => true;
+
         protected void UpdatePreviewFromTokens(IReadOnlyList<MediaToken> tokens)
         {
-            RuntimeState.OutputTokens = tokens;
+            RuntimeState.SetOutputTokens(tokens);
+            NotifyStatusStripStateChanged();
+            RefreshSelectedThumbnailForUi();
+        }
+
+        protected void RefreshSelectedThumbnailForUi()
+        {
+            long selectionGen = RuntimeState.BeginSelectionGeneration();
             var selected = RuntimeState.SelectedToken;
             if (selected == null)
             {
-                ClearThumbnail();
+                ClearThumbnailForGeneration(selectionGen);
                 return;
             }
 
-            var previewIdentity = $"{selected.RecipeHash}|{selected.ArtifactId:D}";
+            var previewIdentity = MediaNodeRuntimeState.BuildPreviewContentIdentity(selected);
+            var limits = StrictPreviewHeaderLimits;
+
+            RuntimeState.ClearDisplayedBitmapIfIdentityDiffers(
+                previewIdentity,
+                UiDispatcher,
+                () =>
+                {
+                    if (!_disposed && selectionGen == RuntimeState.CurrentSelectionGeneration)
+                        OnDisplayExpired(false);
+                },
+                selectionGen);
 
             if (!string.IsNullOrWhiteSpace(selected.PreviewImagePath))
             {
@@ -706,34 +975,54 @@ namespace Rook.GhMedia.Components
                     UiDispatcher,
                     () =>
                     {
-                        if (!_disposed)
+                        if (!_disposed && selectionGen == RuntimeState.CurrentSelectionGeneration)
                             OnDisplayExpired(false);
                     },
-                    contentIdentity: previewIdentity);
+                    contentIdentity: previewIdentity,
+                    strictMaxBytes: limits?.MaxBytes,
+                    strictMaxHeaderEdge: limits?.MaxEdge,
+                    expectedSelectionGeneration: selectionGen,
+                    onCompleted: applied => TestOnThumbnailLoadFinished?.Invoke(selected, applied));
                 return;
             }
 
             if (selected.ArtifactId is { } artifactId && artifactId != Guid.Empty)
             {
+                if (!ShouldAutoFetchArtifactThumbnail(selected))
+                    return;
+
                 var targetRole = selected.Kind == MediaKind.Video
                     ? "poster"
                     : (string.IsNullOrWhiteSpace(selected.Role) ? "image" : selected.Role);
+                bool isPrimaryImageRole = selected.Kind != MediaKind.Video
+                    && (string.IsNullOrWhiteSpace(selected.Role)
+                        || string.Equals(selected.Role, "image", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(selected.Role, "mask", StringComparison.OrdinalIgnoreCase));
 
                 _ = Task.Run(async () =>
                 {
                     try
                     {
+                        if (_disposed || selectionGen != RuntimeState.CurrentSelectionGeneration)
+                        {
+                            UiDispatcher(() => TestOnThumbnailLoadFinished?.Invoke(selected, false));
+                            return;
+                        }
+
                         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
                         var env = await MediaClient.GetArtifactAsync(artifactId, cts.Token).ConfigureAwait(false);
-                        if (_disposed || RuntimeState.SelectedToken?.ArtifactId != artifactId)
+                        if (_disposed || selectionGen != RuntimeState.CurrentSelectionGeneration)
+                        {
+                            UiDispatcher(() => TestOnThumbnailLoadFinished?.Invoke(selected, false));
                             return;
+                        }
 
                         string? resolvedPath = null;
                         if (env.RolePaths.TryGetValue(targetRole, out var rp))
                             resolvedPath = rp;
                         else if (selected.Kind == MediaKind.Video && env.RolePaths.TryGetValue("start_frame", out var sf))
                             resolvedPath = sf;
-                        else if (selected.Kind != MediaKind.Video)
+                        else if (isPrimaryImageRole)
                             resolvedPath = env.FilePath;
 
                         if (!string.IsNullOrWhiteSpace(resolvedPath)
@@ -744,42 +1033,58 @@ namespace Rook.GhMedia.Components
                                 UiDispatcher,
                                 () =>
                                 {
-                                    if (!_disposed)
+                                    if (!_disposed && selectionGen == RuntimeState.CurrentSelectionGeneration)
                                         OnDisplayExpired(false);
                                 },
-                                contentIdentity: previewIdentity);
+                                contentIdentity: previewIdentity,
+                                strictMaxBytes: null,
+                                strictMaxHeaderEdge: null,
+                                expectedSelectionGeneration: selectionGen,
+                                onCompleted: applied => TestOnThumbnailLoadFinished?.Invoke(selected, applied));
                         }
                         else
                         {
-                            ClearThumbnail();
+                            ClearThumbnailForGeneration(selectionGen, selected);
                         }
                     }
                     catch
                     {
+                        if (!_disposed && selectionGen == RuntimeState.CurrentSelectionGeneration)
+                            ClearThumbnailForGeneration(selectionGen, selected);
+                        else
+                            UiDispatcher(() => TestOnThumbnailLoadFinished?.Invoke(selected, false));
                     }
                 });
                 return;
             }
 
             // Planned/unmaterialized token (e.g. after editing prompt): clear any stale prior bitmap immediately.
-            ClearThumbnail();
+            ClearThumbnailForGeneration(selectionGen, selected);
         }
 
-        private void ClearThumbnail()
+        protected void ClearThumbnailForGeneration(long selectionGen, MediaToken? requestedToken = null)
         {
             RuntimeState.EnsureThumbnailLoadedAsync(
                 null,
                 UiDispatcher,
                 () =>
                 {
-                    if (!_disposed)
+                    if (!_disposed && selectionGen == RuntimeState.CurrentSelectionGeneration)
                         OnDisplayExpired(false);
-                });
+                },
+                expectedSelectionGeneration: selectionGen,
+                onCompleted: applied => TestOnThumbnailLoadFinished?.Invoke(requestedToken, applied));
         }
 
         protected void SafeExpireSolution()
         {
             if (_disposed) return;
+            if (TestExpireSolutionHook != null)
+            {
+                TestExpireSolutionHook();
+                return;
+            }
+
             try
             {
                 RhinoApp.InvokeOnUiThread(() =>
@@ -878,37 +1183,47 @@ namespace Rook.GhMedia.Components
             return true;
         }
 
+        public virtual void OnPageChanged(int clampedPage)
+        {
+            NotifyStatusStripStateChanged();
+            RefreshSelectedThumbnailForUi();
+        }
+
+        protected static (Guid? ArtifactId, string RolePart, bool IsMaterialized) ComputeCanonicalParentPart(
+            MediaToken? tok,
+            RecipeCacheStore cache)
+        {
+            if (tok == null)
+                return (null, "null", true);
+
+            var baseRole = string.IsNullOrWhiteSpace(tok.Role) ? "image" : tok.Role;
+            if (tok.ArtifactId is { } explicitId && explicitId != Guid.Empty)
+                return (explicitId, baseRole, true);
+
+            if (cache.TryGet(tok.GetPlannedCacheLookupKey(), out var cached) && cached != null)
+            {
+                if (cached.Token.ArtifactId is { } cachedId && cachedId != Guid.Empty)
+                    return (cachedId, baseRole, true);
+
+                if (!string.IsNullOrWhiteSpace(cached.Token.ContentSha256))
+                    return (null, $"{baseRole}|sha256:{cached.Token.ContentSha256}", true);
+            }
+
+            if (!string.IsNullOrWhiteSpace(tok.ContentSha256))
+                return (null, $"{baseRole}|sha256:{tok.ContentSha256}", true);
+
+            return (null, $"{baseRole}|planned:{tok.ExpectedCacheKey ?? tok.RecipeHash}", false);
+        }
+
         protected (string ParentSignature, bool AllMaterialized) ResolveInputParentSignature(IEnumerable<MediaToken?> tokens)
         {
             var parts = new List<(Guid? ArtifactId, string? Role)>();
             bool allMaterialized = true;
             foreach (var tok in tokens)
             {
-                if (tok == null)
-                {
-                    parts.Add((null, "null"));
-                    continue;
-                }
-
-                var baseRole = string.IsNullOrWhiteSpace(tok.Role) ? "image" : tok.Role;
-                Guid? effectiveId = null;
-                if (tok.ArtifactId is { } explicitId && explicitId != Guid.Empty)
-                {
-                    effectiveId = explicitId;
-                }
-                else if (CacheStore.TryGet(tok.GetPlannedCacheLookupKey(), out var cached)
-                    && cached?.Token.ArtifactId is { } cachedId && cachedId != Guid.Empty)
-                {
-                    effectiveId = cachedId;
-                }
-                else
-                {
+                var (effectiveId, partRole, isMat) = ComputeCanonicalParentPart(tok, CacheStore);
+                if (!isMat)
                     allMaterialized = false;
-                }
-
-                string partRole = effectiveId == null && !string.IsNullOrWhiteSpace(tok.ExpectedCacheKey)
-                    ? $"{baseRole}|planned:{tok.ExpectedCacheKey}"
-                    : baseRole;
                 parts.Add((effectiveId, partRole));
             }
             return (RecipeHasher.ComputeParentSignature(parts), allMaterialized);

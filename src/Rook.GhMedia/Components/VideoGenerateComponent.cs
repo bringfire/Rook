@@ -5,6 +5,7 @@ using System.Drawing;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Windows.Forms;
 using Grasshopper.Kernel;
 using Grasshopper.Kernel.Types;
 using Rook.GhMedia.Client;
@@ -37,8 +38,13 @@ namespace Rook.GhMedia.Components
         private readonly List<MediaToken> _solvedTokens = new();
         private readonly List<MediaToken?> _positionalTokens = new();
         private readonly ConcurrentDictionary<string, MediaEstimateDto?> _estimateCache = new(StringComparer.Ordinal);
+        private readonly HashSet<VideoSolveContext> _solvedContexts = new();
         private int _frozenReplayIndex;
         private volatile string? _vertexJobKey;
+
+        internal RookPickerCatalogService? TestPickerCatalogServiceOverride { get; set; }
+
+        internal IReadOnlyList<VideoSolveContext> GetSolvedContextsForMenu() => _solvedContexts.ToList();
 
         protected override string CancellationStatus => _vertexJobKey == null
             ? base.CancellationStatus : "Stopped locally · Vertex may still bill";
@@ -55,6 +61,7 @@ namespace Rook.GhMedia.Components
         public override Guid ComponentGuid => new("3E7C8F92-45C4-4A84-9F1A-200000000004");
         protected override Bitmap Icon => RookMediaIcons.VideoGenerate();
         public override bool IsPaidGenerationNode => true;
+        public override string UnmaterializedPlaceholderText => "Ready\nClick Run to generate";
 
         public override decimal? EstimatedPendingCostUsd
         {
@@ -90,8 +97,8 @@ namespace Rook.GhMedia.Components
 
         protected override void RegisterInputParams(GH_InputParamManager pManager)
         {
-            pManager.AddTextParameter("Prompt", "P", "Video motion & scene prompt.", GH_ParamAccess.item, string.Empty);
-            pManager.AddTextParameter("Model", "M", "Use omni for the preferred provider, gemini-omni-1.2-flash for Google or google/gemini-omni-flash/v1.2 for fal.", GH_ParamAccess.item, "fal-ai/veo3.1/fast");
+            pManager.AddTextParameter("Prompt", "Prompt", "Video motion & scene prompt.", GH_ParamAccess.item, string.Empty);
+            pManager.AddTextParameter("Model", "Model", "Use omni for the preferred provider, gemini-omni-1.2-flash for Google or google/gemini-omni-flash/v1.2 for fal.", GH_ParamAccess.item, "fal-ai/veo3.1/fast");
             pManager.AddParameter(new MediaTokenParam(), "StartFrame", "Start", "Optional start frame ImageToken (or EndFrame from previous shot).", GH_ParamAccess.item);
             pManager[2].Optional = true;
             pManager.AddParameter(new MediaTokenParam(), "EndFrame", "End", "Optional end frame ImageToken for interpolation.", GH_ParamAccess.item);
@@ -99,10 +106,10 @@ namespace Rook.GhMedia.Components
             pManager.AddParameter(new MediaTokenParam(), "Reference", "Ref", "Optional reference frame ImageTokens.", GH_ParamAccess.list);
             pManager[4].Optional = true;
             pManager.AddIntegerParameter("Duration", "Dur", "Seconds. Veo 3.1 accepts 4, 6 or 8. Omni accepts 3 to 15, up to 10 for interpolation or extension. Edits inherit clip length.", GH_ParamAccess.item, 4);
-            pManager.AddTextParameter("AspectRatio", "AR", "Aspect ratio (16:9 or 9:16). Edits and extensions inherit the source aspect ratio.", GH_ParamAccess.item, "16:9");
+            pManager.AddTextParameter("AspectRatio", "Aspect", "Aspect ratio (16:9 or 9:16). Edits and extensions inherit the source aspect ratio.", GH_ParamAccess.item, "16:9");
             pManager.AddTextParameter("Resolution", "Res", "Resolution (e.g. 720p, 1080p).", GH_ParamAccess.item, "720p");
-            pManager.AddBooleanParameter("Run", "R", "Rising-edge trigger to execute video job.", GH_ParamAccess.item, false);
-            pManager.AddBooleanParameter("Freeze", "F", "Lock cached video output.", GH_ParamAccess.item, false);
+            pManager.AddBooleanParameter("Run", "Run", "Rising-edge trigger to execute video job.", GH_ParamAccess.item, false);
+            pManager.AddBooleanParameter("Freeze", "Freeze", "Lock cached video output.", GH_ParamAccess.item, false);
             pManager.AddTextParameter("Mode", "Mode", "Auto selects t2v, i2v or interp from connected frames. Choose edit or extend for an Omni SourceVideo.", GH_ParamAccess.item, "auto");
             pManager.AddParameter(new VideoTokenParam(), "SourceVideo", "Clip", "MP4 VideoToken or video artifact ID for Omni edit or extend.", GH_ParamAccess.item);
             pManager[11].Optional = true;
@@ -113,10 +120,10 @@ namespace Rook.GhMedia.Components
         protected override void RegisterOutputParams(GH_OutputParamManager pManager)
         {
             pManager.AddParameter(new VideoTokenParam(), "Video", "Vid", "Generated VideoToken.", GH_ParamAccess.item);
-            pManager.AddParameter(new ImageTokenParam(), "Poster", "Post", "Display-only poster thumbnail (do not use for frame chaining).", GH_ParamAccess.item);
+            pManager.AddParameter(new ImageTokenParam(), "Poster", "Poster", "Display-only poster thumbnail (do not use for frame chaining).", GH_ParamAccess.item);
             pManager.AddParameter(new ImageTokenParam(), "EndFrame", "End", "Exact extracted 'end_frame' sidecar ImageToken for shot chaining.", GH_ParamAccess.item);
             pManager.AddTextParameter("ArtifactId", "Id", "Rook ArtifactStore GUID.", GH_ParamAccess.item);
-            pManager.AddTextParameter("Status", "S", "Video job status.", GH_ParamAccess.item);
+            pManager.AddTextParameter("Status", "Status", "Video job status.", GH_ParamAccess.item);
         }
 
         protected override void BeforeSolveInstance()
@@ -124,11 +131,18 @@ namespace Rook.GhMedia.Components
             _pendingSpecs.Clear();
             _solvedTokens.Clear();
             _positionalTokens.Clear();
+            _solvedContexts.Clear();
             _frozenReplayIndex = 0;
             HasValidationError = false;
             HasStaleOrUncachedWork = false;
             PendingUncachedItemCount = 0;
             ResetRunPinCollection();
+        }
+
+        protected override void AppendAdditionalComponentMenuItems(ToolStripDropDown menu)
+        {
+            base.AppendAdditionalComponentMenuItems(menu);
+            RookComponentPickerMenu.AppendVideoMenus(menu, this, _solvedContexts.ToList(), TestPickerCatalogServiceOverride);
         }
 
         protected override void SolveInstance(IGH_DataAccess DA)
@@ -237,6 +251,21 @@ namespace Rook.GhMedia.Components
             mode = string.IsNullOrWhiteSpace(mode) ? "auto" : mode.Trim().ToLowerInvariant();
             if (mode == "auto") mode = frameMode;
             bool usesVideo = mode is "edit" or "extend";
+            bool hasSourceVideoInput = sourceVideo != null || Params.Input[11].SourceCount > 0;
+
+            // Record resolved input context before mode/capability validation so wired pickers
+            // (e.g. RookVideoModel -> omni with SourceVideo & Mode=auto) still inform right-click menus
+            // even when SolveInstance returns a validation error on the current branch.
+            _solvedContexts.Add(new VideoSolveContext(
+                model,
+                frameMode,
+                hasSourceVideoInput,
+                refs.Count,
+                mode,
+                (usesVideo && mode == "edit") ? 15 : duration,
+                resolution,
+                usesVideo ? "16:9" : aspectRatio));
+
             if (usesVideo
                 ? sourceVideo?.Value is not { Kind: MediaKind.Video, Role: "video" } || startTok != null || refs.Count > 0
                 : mode != frameMode || sourceVideo != null || Params.Input[11].SourceCount > 0)
@@ -404,12 +433,14 @@ namespace Rook.GhMedia.Components
             {
                 RuntimeState.Phase = MediaNodePhase.Frozen;
                 RuntimeState.StatusText = _solvedTokens.Any(t => t.IsMaterialized) ? "Frozen" : "Frozen (empty)";
+                NotifyStatusStripStateChanged();
                 FinalizeRunPinAfterSolve();
                 return;
             }
 
             if (HasValidationError)
             {
+                NotifyStatusStripStateChanged();
                 FinalizeRunPinAfterSolve();
                 return;
             }
@@ -418,6 +449,7 @@ namespace Rook.GhMedia.Components
             {
                 RuntimeState.Phase = MediaNodePhase.Error;
                 RuntimeState.StatusText = LastErrorMessage;
+                NotifyStatusStripStateChanged();
                 FinalizeRunPinAfterSolve();
                 return;
             }
@@ -444,6 +476,7 @@ namespace Rook.GhMedia.Components
                 RuntimeState.StatusText = "Idle";
             }
 
+            NotifyStatusStripStateChanged();
             FinalizeRunPinAfterSolve();
         }
 
@@ -502,6 +535,7 @@ namespace Rook.GhMedia.Components
             {
                 if (_estimateCache.TryGetValue(_pendingSpecs[0].MaterializedCacheKey, out var quote) && quote?.QuotedProvider is { } name)
                     RuntimeState.ModelBadge = $"Quoted via {name}";
+                NotifyStatusStripStateChanged();
                 return;
             }
 
@@ -521,6 +555,7 @@ namespace Rook.GhMedia.Components
                 });
             }
             if (labels.Count > 0) RuntimeState.ModelBadge = string.Join(" + ", labels);
+            NotifyStatusStripStateChanged();
         }
 
         private void ScheduleEstimateIfNeeded(PendingVideoSpec spec)
@@ -564,9 +599,12 @@ namespace Rook.GhMedia.Components
                     {
                         UiDispatcher(() =>
                         {
-                            if (IsDisposed || RuntimeState.Phase != MediaNodePhase.Stale) return;
+                            if (IsDisposed
+                                || RuntimeState.Phase is not (MediaNodePhase.Stale or MediaNodePhase.Running)
+                                || !_pendingSpecs.Any(s => string.Equals(s.MaterializedCacheKey, spec.MaterializedCacheKey, StringComparison.Ordinal)))
+                                return;
                             UpdatePendingEstimate();
-                            if (OnPingDocument() != null) OnDisplayExpired(false);
+                            NotifyStatusStripStateChanged();
                         });
                     }
                 }
@@ -631,14 +669,14 @@ namespace Rook.GhMedia.Components
                 return;
 
             _vertexJobKey = null;
-            RuntimeState.Phase = MediaNodePhase.Running;
+            PublishRuntimeStatus(MediaNodePhase.Running, RuntimeState.StatusText);
             var confirmedNotices = new HashSet<string>(StringComparer.Ordinal);
 
             foreach (var spec in specs)
             {
                 ct.ThrowIfCancellationRequested();
 
-                RuntimeState.StatusText = "Estimating video...";
+                PublishRuntimeStatus(MediaNodePhase.Running, "Estimating video...");
 
                 var startRef = await ResolveLatestArtifactRefAsync(spec.StartFrame, ct).ConfigureAwait(false);
                 var endRef = await ResolveLatestArtifactRefAsync(spec.EndFrame, ct).ConfigureAwait(false);
@@ -684,7 +722,7 @@ namespace Rook.GhMedia.Components
                         return;
                     }
 
-                    RuntimeState.StatusText = "Estimating video...";
+                    PublishRuntimeStatus(null, "Estimating video...");
 
                     var estimate = await MediaClient.EstimateVideoAsync(new VideoEstimateRequestDto(
                         Model: spec.Model,
@@ -700,7 +738,14 @@ namespace Rook.GhMedia.Components
                     decimal? quotedCost = estimate.EstimatedMaximum;
                     _estimateCache[actualCacheKey] = estimate;
                     _estimateCache[spec.MaterializedCacheKey] = estimate;
-                    RuntimeState.EstimatedCostUsd = quotedCost;
+                    DispatchOnUiThreadOrInline(() =>
+                    {
+                        if (!IsDisposed && _pendingSpecs.Any(s => string.Equals(s.MaterializedCacheKey, spec.MaterializedCacheKey, StringComparison.Ordinal)))
+                        {
+                            UpdatePendingEstimate();
+                            NotifyStatusStripStateChanged();
+                        }
+                    });
                     if (spec.PlannedEstimate?.QuotedProvider is { } planned && spec.PlannedEstimate.PrimaryProvider != estimate.PrimaryProvider)
                         throw new RookMediaClientException($"{planned} → {estimate.QuotedProvider ?? "unknown"}. Review and rerun.");
                     estimate.EnsureWithinPlan(spec.PlannedEstimate?.EstimatedMaximum);
@@ -710,10 +755,12 @@ namespace Rook.GhMedia.Components
                         confirmedNotices.Add(note);
                     }
 
-                    RuntimeState.StatusText = "Generating video...";
+                    PublishRuntimeStatus(null, "Generating video...");
                     ct.ThrowIfCancellationRequested();
                     if (IsDisposed)
                         throw new OperationCanceledException($"Node '{DisplayName}' was removed from the document.");
+                    if (IsLocked || IsActiveCascadeTargetLockedOrDisposed())
+                        throw new OperationCanceledException($"Node '{DisplayName}' or its cascade target is locked.");
 
                     // Receive the submit acknowledgement with an independent bounded token so a mid-POST cancel
                     // still captures the job_id and immediately issues remote cancellation in SetActiveJobId.
@@ -773,8 +820,7 @@ namespace Rook.GhMedia.Components
                 }
             }
 
-            RuntimeState.Phase = MediaNodePhase.Cached;
-            RuntimeState.StatusText = "Complete";
+            PublishRuntimeStatus(MediaNodePhase.Cached, "Complete");
         }
 
         private async Task<Guid> PollUntilCompleteAsync(Guid jobId, CancellationToken ct)
@@ -784,7 +830,7 @@ namespace Rook.GhMedia.Components
                 ct.ThrowIfCancellationRequested();
                 var status = await MediaClient.GetVideoJobStatusAsync(jobId, ct).ConfigureAwait(false);
                 if (!string.IsNullOrWhiteSpace(status.Message))
-                    RuntimeState.StatusText = ShortError(status.Message!);
+                    PublishRuntimeStatus(null, ShortError(status.Message!));
 
                 if (status.IsTerminal)
                 {

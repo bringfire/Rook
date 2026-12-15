@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Windows.Forms;
 using Grasshopper.Kernel;
 using Grasshopper.Kernel.Types;
 using Rook.GhMedia.Client;
@@ -87,24 +88,36 @@ namespace Rook.GhMedia.Components
             base.DocumentContextChanged(document, context);
         }
 
+        public override string UnmaterializedPlaceholderText => "Ready\nClick Run to composite";
+
+        protected override void AppendAdditionalComponentMenuItems(ToolStripDropDown menu)
+        {
+            base.AppendAdditionalComponentMenuItems(menu);
+            RookComponentPickerMenu.AppendSimpleStringChoiceMenus(
+                menu,
+                this,
+                (Params.Input[3], "BlendMode", new[] { "Normal", "Multiply", "Screen", "Overlay", "SplitAB" }),
+                (Params.Input[5], "FitMode", new[] { "Cover", "Stretch", "Contain" }));
+        }
+
         protected override void RegisterInputParams(GH_InputParamManager pManager)
         {
-            pManager.AddParameter(new ImageTokenParam(), "Base", "B", "Base ImageToken defining output dimensions.", GH_ParamAccess.item);
-            pManager.AddParameter(new ImageTokenParam(), "Overlay", "Ov", "Overlay ImageToken fitted onto Base.", GH_ParamAccess.item);
-            pManager.AddParameter(new ImageTokenParam(), "Mask", "M", "Optional grayscale/alpha Mask token (luminance * alpha; ignored for SplitAB).", GH_ParamAccess.item);
+            pManager.AddParameter(new ImageTokenParam(), "Base", "Base", "Base ImageToken defining output dimensions.", GH_ParamAccess.item);
+            pManager.AddParameter(new ImageTokenParam(), "Overlay", "Overlay", "Overlay ImageToken fitted onto Base.", GH_ParamAccess.item);
+            pManager.AddParameter(new ImageTokenParam(), "Mask", "Mask", "Optional grayscale/alpha Mask token (luminance * alpha; ignored for SplitAB).", GH_ParamAccess.item);
             pManager[2].Optional = true;
             pManager.AddTextParameter("BlendMode", "Mode", "Normal, Multiply, Screen, Overlay, or SplitAB.", GH_ParamAccess.item, "Normal");
-            pManager.AddNumberParameter("Opacity", "Op", "Overlay opacity or SplitAB wipe fraction in [0..1].", GH_ParamAccess.item, 1.0);
+            pManager.AddNumberParameter("Opacity", "Opacity", "Overlay opacity or SplitAB wipe fraction in [0..1].", GH_ParamAccess.item, 1.0);
             pManager.AddTextParameter("FitMode", "Fit", "Cover (default), Stretch, or Contain.", GH_ParamAccess.item, "Cover");
-            pManager.AddBooleanParameter("Run", "R", "Rising-edge trigger to cascade & import composite.", GH_ParamAccess.item, false);
-            pManager.AddBooleanParameter("Freeze", "F", "Freeze cached composite.", GH_ParamAccess.item, false);
+            pManager.AddBooleanParameter("Run", "Run", "Rising-edge trigger to cascade & import composite.", GH_ParamAccess.item, false);
+            pManager.AddBooleanParameter("Freeze", "Freeze", "Freeze cached composite.", GH_ParamAccess.item, false);
         }
 
         protected override void RegisterOutputParams(GH_OutputParamManager pManager)
         {
             pManager.AddParameter(new ImageTokenParam(), "Image", "Img", "Composited ImageToken.", GH_ParamAccess.item);
             pManager.AddTextParameter("ArtifactId", "Id", "Rook ArtifactStore GUID once imported.", GH_ParamAccess.item);
-            pManager.AddTextParameter("Status", "S", "Composite status.", GH_ParamAccess.item);
+            pManager.AddTextParameter("Status", "Status", "Composite status.", GH_ParamAccess.item);
         }
 
         protected override void BeforeSolveInstance()
@@ -423,8 +436,7 @@ namespace Rook.GhMedia.Components
             if (IsFrozen || specs.Count == 0) return;
 
             _failedPreviewKeys.Clear();
-            RuntimeState.Phase = MediaNodePhase.Running;
-            RuntimeState.StatusText = "Compositing...";
+            PublishRuntimeStatus(MediaNodePhase.Running, "Compositing...");
 
             foreach (var spec in specs)
             {
@@ -478,8 +490,7 @@ namespace Rook.GhMedia.Components
                 }
             }
 
-            RuntimeState.Phase = MediaNodePhase.Cached;
-            RuntimeState.StatusText = "Composite Ready";
+            PublishRuntimeStatus(MediaNodePhase.Cached, "Composite Ready");
         }
 
         private async Task<byte[]> RenderCompositePngAsync(PendingCompositeSpec spec, CancellationToken ct)

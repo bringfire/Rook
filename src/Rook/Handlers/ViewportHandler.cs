@@ -128,7 +128,7 @@ namespace Rook.Handlers
             string? restoreError = null;
             ApiResponse response;
 
-            Bitmap? CaptureTargetBitmap(Size size, out string backend)
+            Bitmap? CaptureTargetBitmap(Size size, DisplayModeDescription? explicitMode, bool isRaytraced, out string backend)
             {
                 if (targetDetail != null)
                 {
@@ -155,6 +155,8 @@ namespace Rook.Handlers
                 Interlocked.Increment(ref ActiveCaptureCount);
                 try
                 {
+                    if (explicitMode != null && !isRaytraced)
+                        return view.CaptureToBitmap(size, explicitMode);
                     return view.CaptureToBitmap(size);
                 }
                 finally
@@ -165,6 +167,7 @@ namespace Rook.Handlers
 
             ApiResponse ExecuteCaptureCore()
             {
+                bool isLayoutPage = targetPageView != null && targetDetail == null;
                 string preResolvedDisplayMode =
                     resolvedViewport.DisplayMode?.EnglishName ?? "current";
                 DisplayModeDescription? preTargetMode = null;
@@ -199,7 +202,7 @@ namespace Rook.Handlers
                         ? request.Height
                         : ClampDimension(preViewportSize.Height, DefaultHeight));
 
-                if (request.Camera != null && request.PreferDetachedDraw && !preRunningRaytraced)
+                if (request.Camera != null && request.PreferDetachedDraw && !preRunningRaytraced && !isLayoutPage)
                 {
                     var detachedTempDir = Path.Combine(Path.GetTempPath(), "rook", "viewports");
                     Directory.CreateDirectory(detachedTempDir);
@@ -338,7 +341,7 @@ namespace Rook.Handlers
                     clipFar = cf;
                     resolvedViewName = "camera_override";
 
-                    if (request.PreferDetachedDraw && !runningRaytraced)
+                    if (request.PreferDetachedDraw && !runningRaytraced && !isLayoutPage)
                     {
                         var expectedCameraHash = CameraOverrideHelper.ComputeAppliedCameraHash(vpInfo);
                         using var detachedVp = new RhinoViewport(targetViewport);
@@ -435,7 +438,7 @@ namespace Rook.Handlers
                         clipFar = actualLiveInfo.FrustumFar;
                         resolvedDisplayMode = targetViewport.DisplayMode?.EnglishName ?? resolvedDisplayMode;
 
-                        bitmap = CaptureTargetBitmap(captureSize, out captureBackend);
+                        bitmap = CaptureTargetBitmap(captureSize, targetMode ?? savedDisplayMode, runningRaytraced, out captureBackend);
                         if (bitmap == null && targetDetail != null)
                         {
                             return new ApiResponse
@@ -451,16 +454,28 @@ namespace Rook.Handlers
                 {
                     bool viewNeedsChange = !string.IsNullOrEmpty(request.ViewName)
                         && !string.Equals(targetViewport.Name, request.ViewName, StringComparison.OrdinalIgnoreCase);
-                    bool modeNeedsChange = targetMode != null && targetViewport.DisplayMode?.Id != targetMode.Id;
-                    bool needsLiveMutation = viewNeedsChange || modeNeedsChange || request.ZoomExtents;
 
-                    if (needsLiveMutation)
+                    bool EnsureSnapshotAndMutation(out string? error)
                     {
+                        error = null;
+                        if (liveViewportMutated)
+                            return true;
+
                         if (!CameraOverrideHelper.TryPushViewportSnapshotNoHistory(
                                 doc.RuntimeSerialNumber,
                                 targetViewportIdStr,
                                 out nativeSnapshotHandle,
-                                out var snapErr))
+                                out error))
+                        {
+                            return false;
+                        }
+                        liveViewportMutated = true;
+                        return true;
+                    }
+
+                    if (viewNeedsChange || request.ZoomExtents)
+                    {
+                        if (!EnsureSnapshotAndMutation(out var snapErr))
                         {
                             return new ApiResponse
                             {
@@ -469,17 +484,10 @@ namespace Rook.Handlers
                                 Data = snapErr ?? "Failed snapshotting live viewport before temporary mutation.",
                             };
                         }
-                        liveViewportMutated = true;
 
                         var resolvedView = ApplyViewName(doc, view, targetViewport, request.ViewName);
                         if (!string.IsNullOrEmpty(resolvedView))
                             resolvedViewName = resolvedView!;
-
-                        if (modeNeedsChange && targetMode != null)
-                        {
-                            targetViewport.DisplayMode = targetMode;
-                            view.Redraw();
-                        }
 
                         if (request.ZoomExtents)
                         {
@@ -488,7 +496,84 @@ namespace Rook.Handlers
                         }
                     }
 
-                    if (request.RaytracedConverge && runningRaytraced)
+                    var currentModeAfterView = targetViewport.DisplayMode ?? savedDisplayMode;
+                    var capturePlan = ResolveNonCameraCapturePlan(
+                        hasExplicitTargetMode: targetMode != null,
+                        explicitTargetModeName: targetMode?.EnglishName,
+                        explicitTargetModeId: targetMode?.Id,
+                        explicitTargetIsRaytraced: targetMode != null && IsRaytracedMode(targetMode),
+                        currentViewportModeName: currentModeAfterView?.EnglishName,
+                        currentViewportModeId: currentModeAfterView?.Id,
+                        currentViewportIsRaytraced: IsRaytracedMode(currentModeAfterView),
+                        isLayoutPage: isLayoutPage);
+                    var effectiveMode = targetMode ?? currentModeAfterView;
+                    resolvedDisplayMode = capturePlan.ResolvedDisplayMode;
+
+                    if (capturePlan.UseDetachedDisplayModeCapture)
+                    {
+                        var detachedTempDir = Path.Combine(Path.GetTempPath(), "rook", "viewports");
+                        Directory.CreateDirectory(detachedTempDir);
+                        var detachedPath = Path.Combine(
+                            detachedTempDir,
+                            "viewport_" + DateTime.Now.ToString("yyyyMMdd_HHmmss_fff") + ".png");
+
+                        bool detachedCaptured = false;
+                        Interlocked.Increment(ref ActiveCaptureCount);
+                        try
+                        {
+                            detachedCaptured = CameraOverrideHelper.TryCaptureViewportWithDisplayMode(
+                                doc.RuntimeSerialNumber,
+                                targetViewportIdStr,
+                                capturePlan.EffectiveModeId,
+                                captureSize.Width,
+                                captureSize.Height,
+                                expandFrustumToAspect: request.ZoomExtents,
+                                detachedPath,
+                                out _);
+                        }
+                        finally
+                        {
+                            Interlocked.Decrement(ref ActiveCaptureCount);
+                        }
+
+                        if (detachedCaptured && File.Exists(detachedPath))
+                        {
+                            var detachedData = new Dictionary<string, object?>
+                            {
+                                ["format"] = "png",
+                                ["width"] = captureSize.Width,
+                                ["height"] = captureSize.Height,
+                                ["viewId"] = targetViewportIdStr,
+                                ["viewName"] = resolvedViewName,
+                                ["displayMode"] = resolvedDisplayMode,
+                                ["resolvedDisplayMode"] = resolvedDisplayMode,
+                                ["savedToFile"] = true,
+                                ["filePath"] = detachedPath,
+                                ["message"] = "Image saved to file. Use the Read tool to view the image.",
+                                ["captureBackend"] = "draw_to_bitmap",
+                            };
+                            return new ApiResponse { Success = true, Data = detachedData };
+                        }
+
+                        try { if (File.Exists(detachedPath)) File.Delete(detachedPath); } catch { }
+                    }
+
+                    if (capturePlan.ModeNeedsLiveChange && targetMode != null)
+                    {
+                        if (!EnsureSnapshotAndMutation(out var snapErr))
+                        {
+                            return new ApiResponse
+                            {
+                                Success = false,
+                                HttpStatus = 500,
+                                Data = snapErr ?? "Failed snapshotting live viewport before temporary mutation.",
+                            };
+                        }
+                        targetViewport.DisplayMode = targetMode;
+                        view.Redraw();
+                    }
+
+                    if (request.RaytracedConverge && capturePlan.IsRaytraced)
                     {
                         raytracedSamples = WaitForRaytracedRender(
                             view, request.RaytracedTimeoutMs);
@@ -506,7 +591,7 @@ namespace Rook.Handlers
 
                     resolvedDisplayMode = targetViewport.DisplayMode?.EnglishName ?? resolvedDisplayMode;
 
-                    bitmap = CaptureTargetBitmap(captureSize, out captureBackend);
+                    bitmap = CaptureTargetBitmap(captureSize, effectiveMode, capturePlan.IsRaytraced, out captureBackend);
                     if (bitmap == null && targetDetail != null)
                     {
                         return new ApiResponse
@@ -798,6 +883,42 @@ namespace Rook.Handlers
                 Camera = camera,
                 PreferDetachedDraw = GetBoolArg(args, "preferDetachedDraw"),
             };
+        }
+
+        internal sealed record NonCameraCapturePlan(
+            string ResolvedDisplayMode,
+            Guid? EffectiveModeId,
+            bool IsRaytraced,
+            bool ModeNeedsLiveChange,
+            bool UseDetachedDisplayModeCapture);
+
+        internal static NonCameraCapturePlan ResolveNonCameraCapturePlan(
+            bool hasExplicitTargetMode,
+            string? explicitTargetModeName,
+            Guid? explicitTargetModeId,
+            bool explicitTargetIsRaytraced,
+            string? currentViewportModeName,
+            Guid? currentViewportModeId,
+            bool currentViewportIsRaytraced,
+            bool isLayoutPage)
+        {
+            var resolvedDisplayMode = hasExplicitTargetMode
+                ? (explicitTargetModeName ?? "current")
+                : (currentViewportModeName ?? "current");
+            var effectiveModeId = hasExplicitTargetMode ? explicitTargetModeId : currentViewportModeId;
+            var isRaytraced = hasExplicitTargetMode ? explicitTargetIsRaytraced : currentViewportIsRaytraced;
+            var modeNeedsLiveChange = hasExplicitTargetMode
+                && explicitTargetModeId.HasValue
+                && explicitTargetModeId.Value != Guid.Empty
+                && explicitTargetModeId != currentViewportModeId;
+            var useDetached = !isRaytraced && !isLayoutPage;
+
+            return new NonCameraCapturePlan(
+                resolvedDisplayMode,
+                effectiveModeId,
+                isRaytraced,
+                modeNeedsLiveChange,
+                useDetached);
         }
 
         internal static int ClampRaytracedTimeoutMs(int? raw)

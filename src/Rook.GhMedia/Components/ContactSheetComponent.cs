@@ -88,23 +88,25 @@ namespace Rook.GhMedia.Components
             base.DocumentContextChanged(document, context);
         }
 
+        public override string UnmaterializedPlaceholderText => "Ready\nClick Run to build sheet";
+
         protected override void RegisterInputParams(GH_InputParamManager pManager)
         {
             pManager.AddParameter(new ImageTokenParam(), "Images", "Imgs", "List of input ImageTokens to arrange on the sheet.", GH_ParamAccess.list);
             pManager.AddIntegerParameter("Columns", "Cols", "Number of grid columns (>= 1).", GH_ParamAccess.item, 3);
-            pManager.AddTextParameter("Labels", "Lbl", "Optional per-cell labels (matched by index).", GH_ParamAccess.list);
+            pManager.AddTextParameter("Labels", "Labels", "Optional per-cell labels (matched by index).", GH_ParamAccess.list);
             pManager[2].Optional = true;
             pManager.AddIntegerParameter("Padding", "Pad", "Spacing in pixels around and between cells (>= 0).", GH_ParamAccess.item, 12);
             pManager.AddIntegerParameter("CellWidth", "CellW", "Target width of each grid cell in pixels (32..4096; total sheet <= 4096 px).", GH_ParamAccess.item, 512);
-            pManager.AddBooleanParameter("Run", "R", "Rising-edge trigger to cascade & import contact sheet.", GH_ParamAccess.item, false);
-            pManager.AddBooleanParameter("Freeze", "F", "Freeze cached contact sheet.", GH_ParamAccess.item, false);
+            pManager.AddBooleanParameter("Run", "Run", "Rising-edge trigger to cascade & import contact sheet.", GH_ParamAccess.item, false);
+            pManager.AddBooleanParameter("Freeze", "Freeze", "Freeze cached contact sheet.", GH_ParamAccess.item, false);
         }
 
         protected override void RegisterOutputParams(GH_OutputParamManager pManager)
         {
             pManager.AddParameter(new ImageTokenParam(), "Image", "Img", "Contact sheet ImageToken.", GH_ParamAccess.item);
             pManager.AddTextParameter("ArtifactId", "Id", "Rook ArtifactStore GUID once imported.", GH_ParamAccess.item);
-            pManager.AddTextParameter("Status", "S", "Contact sheet status.", GH_ParamAccess.item);
+            pManager.AddTextParameter("Status", "Status", "Contact sheet status.", GH_ParamAccess.item);
         }
 
         protected override void BeforeSolveInstance()
@@ -436,8 +438,7 @@ namespace Rook.GhMedia.Components
             if (IsFrozen || specs.Count == 0) return;
 
             _failedPreviewKeys.Clear();
-            RuntimeState.Phase = MediaNodePhase.Running;
-            RuntimeState.StatusText = "Building sheet...";
+            PublishRuntimeStatus(MediaNodePhase.Running, "Building sheet...");
 
             foreach (var spec in specs)
             {
@@ -491,8 +492,7 @@ namespace Rook.GhMedia.Components
                 }
             }
 
-            RuntimeState.Phase = MediaNodePhase.Cached;
-            RuntimeState.StatusText = "Sheet Ready";
+            PublishRuntimeStatus(MediaNodePhase.Cached, "Sheet Ready");
         }
 
         private async Task<byte[]> RenderSheetPngAsync(PendingSheetSpec spec, CancellationToken ct)

@@ -46,10 +46,11 @@ namespace Rook.GhMedia.Components
         public override GH_Exposure Exposure => GH_Exposure.hidden;
         protected override Bitmap Icon => RookMediaIcons.GeometricMask();
 
-        internal (bool IsFrozenButton, IReadOnlyList<MediaToken?> FrozenTokens, float? CardW, float? CardH) GetUpgradeSnapshot()
-            => (IsFrozenByButton, FrozenTokens.Select(StripTokenPathsKeepRoleKeys).ToList(),
-                (m_attributes as UI.MediaComponentAttributes)?.CardWidth,
-                (m_attributes as UI.MediaComponentAttributes)?.CardHeight);
+        internal (bool IsFrozenButton, IReadOnlyList<MediaToken?> FrozenTokens, float? CardW, float? CardH, bool IsPreviewCollapsed) GetUpgradeSnapshot()
+        {
+            var baseState = CaptureBaseUpgradeState();
+            return (baseState.IsFrozenButton, baseState.FrozenTokensSnapshot, baseState.CardW, baseState.CardH, baseState.IsPreviewCollapsed);
+        }
 
         protected override void RegisterInputParams(GH_InputParamManager pManager)
         {
@@ -331,8 +332,7 @@ namespace Rook.GhMedia.Components
         {
             if (IsFrozen || specs.Count == 0) return;
 
-            RuntimeState.Phase = MediaNodePhase.Running;
-            RuntimeState.StatusText = "Importing mask...";
+            PublishRuntimeStatus(MediaNodePhase.Running, "Importing mask...");
 
             foreach (var spec in specs)
             {
@@ -376,8 +376,7 @@ namespace Rook.GhMedia.Components
                 }).ConfigureAwait(false);
             }
 
-            RuntimeState.Phase = MediaNodePhase.Cached;
-            RuntimeState.StatusText = "Mask Ready";
+            PublishRuntimeStatus(MediaNodePhase.Cached, "Mask Ready");
         }
 
         private static string GetTempPreviewPath(string hash)

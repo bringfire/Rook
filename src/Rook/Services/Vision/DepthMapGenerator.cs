@@ -88,7 +88,7 @@ namespace Rook.Services.Vision
                     Math.Max(1, (int)(size.Height * scale)));
             }
 
-            Bitmap? CaptureTarget()
+            Bitmap? CaptureTarget(DisplayModeDescription? explicitMode)
             {
                 if (isDetailViewport)
                 {
@@ -100,10 +100,10 @@ namespace Rook.Services.Vision
                     }
                     return detailBmp;
                 }
+                if (explicitMode != null)
+                    return view.CaptureToBitmap(captureSize, explicitMode);
                 return view.CaptureToBitmap(captureSize);
             }
-
-            string resolvedMode = "fallback";
 
             try
             {
@@ -111,29 +111,37 @@ namespace Rook.Services.Vision
 
                 if (arcticMode != null)
                 {
-                    vp.DisplayMode = arcticMode;
-                    view.Redraw();
-                    resolvedMode = "Arctic";
+                    if (isDetailViewport)
+                    {
+                        vp.DisplayMode = arcticMode;
+                        view.Redraw();
+                    }
 
-                    using var capture = CaptureTarget();
+                    using var capture = CaptureTarget(arcticMode);
                     if (capture != null)
                     {
                         var gray = ConvertToGrayscale(capture);
                         return new DepthMapResult(
-                            gray, resolvedMode, gray.Width, gray.Height);
+                            gray, "Arctic", gray.Width, gray.Height);
+                    }
+
+                    if (isDetailViewport && savedDisplayMode != null && vp.DisplayMode?.Id != savedDisplayMode.Id)
+                    {
+                        vp.DisplayMode = savedDisplayMode;
+                        view.Redraw();
                     }
                 }
 
                 // Fallback: capture current view and convert to grayscale.
-                using var fallbackCapture = CaptureTarget();
+                using var fallbackCapture = CaptureTarget(null);
                 if (fallbackCapture != null)
                 {
                     var gray = ConvertToGrayscale(fallbackCapture);
                     return new DepthMapResult(
-                        gray, resolvedMode, gray.Width, gray.Height);
+                        gray, "fallback", gray.Width, gray.Height);
                 }
 
-                return new DepthMapResult(null, resolvedMode, 0, 0);
+                return new DepthMapResult(null, "none", 0, 0);
             }
             finally
             {
