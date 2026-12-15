@@ -2616,6 +2616,168 @@ public sealed class ReconstructionJobManagerTests : IDisposable
         Assert.Equal("http_401", submit.Failure.Details!["provider_error_code"]);
     }
 
+    [Fact]
+    public async Task PostprocessAsync_BrokenGlbAndObjMtllibAndDuplicateKeyManifest_EnforcesConfinement()
+    {
+        var store = new ArtifactStore(NewTempRoot());
+        var ledger = new JsonlReconstructionJobLedger(Path.Combine(NewTempRoot(), "ledger.jsonl"));
+        var tripo = new FakePostprocessTripoProvider();
+        var catalog = ReconstructionModelCatalog.FromJson("""
+        {
+          "schema_version": 1,
+          "models": [
+            {
+              "model_id": "tripo/convert",
+              "provider": "tripo",
+              "task": "postprocess_3d",
+              "operation_kind": "convert",
+              "status": "stable",
+              "enabled": true,
+              "pipeline_roles": ["postprocess_convert"],
+              "input_types": ["model_package"],
+              "output_roles": ["model_glb"],
+              "preferred_asset_role": "model_glb",
+              "fallback_order": ["model_glb"],
+              "supports_pbr": true,
+              "input": { "mode": "single_image", "source_field": "input" },
+              "preprocessing": { "recommended": false, "required": false },
+              "options": [
+                { "key": "target_format", "label": "Target Format", "kind": "enum", "default": "GLB", "allowed_values": ["GLB"] }
+              ]
+            }
+          ]
+        }
+        """);
+        var downloader = new FakeDownloader();
+        var manager = new ReconstructionJobManager(
+            store,
+            catalog,
+            ledger,
+            new ReconstructionProviderRegistry(new[]
+            {
+                new ReconstructionProviderRegistration("tripo", tripo, new FakeSourceImagePublisher(), _ => true, new[] { ".png" }, ModelAssetPublisher: tripo),
+            }),
+            new ReconstructionPackageMaterializer(store, downloader),
+            new ReconstructionPreprocessMaterializer(store, downloader));
+        _managers.Add(manager);
+
+        static byte[] MakeGlbWithJsonOnly(string rawJson)
+        {
+            var json = System.Text.Encoding.UTF8.GetBytes(rawJson);
+            var pad = (4 - (json.Length % 4)) % 4;
+            var padded = new byte[json.Length + pad];
+            Buffer.BlockCopy(json, 0, padded, 0, json.Length);
+            for (var i = json.Length; i < padded.Length; i++) padded[i] = 0x20;
+            using var ms = new MemoryStream();
+            using var bw = new BinaryWriter(ms);
+            bw.Write(0x46546C67u);
+            bw.Write(2u);
+            bw.Write((uint)(20 + padded.Length));
+            bw.Write((uint)padded.Length);
+            bw.Write(0x4E4F534Au);
+            bw.Write(padded);
+            return ms.ToArray();
+        }
+
+        static byte[] MakeValidEmbeddedFbx()
+        {
+            using var ms = new MemoryStream();
+            using var bw = new BinaryWriter(ms);
+            bw.Write(System.Text.Encoding.ASCII.GetBytes("Kaydara FBX Binary  \0"));
+            bw.Write(new byte[] { 0x1A, 0x00 });
+            bw.Write(7400u);
+            void WriteNode(string nodeName, (char Type, byte[] Data)[]? props, Action<Action<string, (char, byte[])[]?, Action?>>? children)
+            {
+                var start = ms.Position;
+                var nb = System.Text.Encoding.ASCII.GetBytes(nodeName);
+                using var pm = new MemoryStream();
+                using var pb = new BinaryWriter(pm);
+                if (props is not null)
+                    foreach (var p in props) { pb.Write((byte)p.Type); pb.Write((uint)p.Data.Length); pb.Write(p.Data); }
+                bw.Write(0u);
+                bw.Write((uint)(props?.Length ?? 0));
+                bw.Write((uint)pm.Length);
+                bw.Write((byte)nb.Length);
+                bw.Write(nb);
+                bw.Write(pm.ToArray());
+                if (children is not null) { children((c, pp, a) => WriteNode(c, pp, a is null ? null : _ => a())); bw.Write(new byte[13]); }
+                var end = ms.Position;
+                ms.Position = start;
+                bw.Write((uint)end);
+                ms.Position = end;
+            }
+            WriteNode("Objects", null, addObj =>
+                addObj("Video", new[] { ('S', System.Text.Encoding.UTF8.GetBytes("v0\0\x01Video")) }, () =>
+                    WriteNode("Content", new[] { ('R', new byte[] { 0x89, 0x50, 0x4E, 0x47 }) }, null)));
+            bw.Write(new byte[13]);
+            return ms.ToArray();
+        }
+
+        var brokenGlb = MakeGlbWithJsonOnly("""{"asset":{"version":"2.0"},"buffers":[{"byteLength":36}]}""");
+
+        // 1. GLB declaring embedded buffer without BIN chunk is rejected as sole candidate before billing.
+        var glbOnlyPkg = store.Create(
+            ReconstructionArtifactKinds.Package,
+            new[] { new BlobInput(ReconstructionFileRoles.ModelGlb, brokenGlb, "glb") },
+            metadata: new Dictionary<string, JsonNode?> { ["provider"] = JsonValue.Create("tripo") });
+        var brokenGlbRes = await manager.PostprocessAsync(
+            new ReconstructionPostprocessRequest(glbOnlyPkg.Id, ReconstructionOperationKind.Convert, "tripo/convert", new JsonObject { ["target_format"] = "GLB" }),
+            CancellationToken.None);
+        Assert.False(brokenGlbRes.Success);
+        Assert.Equal("postprocess_source_ineligible", brokenGlbRes.Failure!.Code);
+        Assert.Empty(tripo.PublishedFileNames);
+
+        // 2. Broken GLB + valid embedded FBX falls back to uploading FBX.
+        var fallbackPkg = store.Create(
+            ReconstructionArtifactKinds.Package,
+            new[]
+            {
+                new BlobInput(ReconstructionFileRoles.ModelGlb, brokenGlb, "glb"),
+                new BlobInput(ReconstructionFileRoles.ModelFbx, MakeValidEmbeddedFbx(), "fbx"),
+            },
+            metadata: new Dictionary<string, JsonNode?> { ["provider"] = JsonValue.Create("tripo") });
+        var fallbackRes = await manager.PostprocessAsync(
+            new ReconstructionPostprocessRequest(fallbackPkg.Id, ReconstructionOperationKind.Convert, "tripo/convert", new JsonObject { ["target_format"] = "GLB" }),
+            CancellationToken.None);
+        Assert.True(fallbackRes.Success);
+        Assert.Single(tripo.PublishedFileNames);
+        Assert.EndsWith(".fbx", tripo.PublishedFileNames[0], StringComparison.OrdinalIgnoreCase);
+
+        // 3. Standalone OBJ referencing missing mtllib is rejected before billing; geometry-only OBJ succeeds.
+        var objMissingMtlPkg = store.Create(
+            ReconstructionArtifactKinds.Package,
+            new[] { new BlobInput(ReconstructionFileRoles.ModelObj, System.Text.Encoding.UTF8.GetBytes("mtllib mesh.mtl\nv 0 0 0\n"), "obj") },
+            metadata: new Dictionary<string, JsonNode?> { ["provider"] = JsonValue.Create("tripo") });
+        var objRejected = await manager.PostprocessAsync(
+            new ReconstructionPostprocessRequest(objMissingMtlPkg.Id, ReconstructionOperationKind.Convert, "tripo/convert", new JsonObject { ["target_format"] = "GLB" }),
+            CancellationToken.None);
+        Assert.False(objRejected.Success);
+        Assert.Equal("postprocess_source_ineligible", objRejected.Failure!.Code);
+
+        var objCleanPkg = store.Create(
+            ReconstructionArtifactKinds.Package,
+            new[] { new BlobInput(ReconstructionFileRoles.ModelObj, System.Text.Encoding.UTF8.GetBytes("v 0 0 0\n"), "obj") },
+            metadata: new Dictionary<string, JsonNode?> { ["provider"] = JsonValue.Create("tripo") });
+        var objAccepted = await manager.PostprocessAsync(
+            new ReconstructionPostprocessRequest(objCleanPkg.Id, ReconstructionOperationKind.Convert, "tripo/convert", new JsonObject { ["target_format"] = "GLB" }),
+            CancellationToken.None);
+        Assert.True(objAccepted.Success);
+
+        // 4. Duplicate JSON key in manifest.json triggers ArgumentException -> postprocess_source_ineligible.
+        var dupKeyPkg = store.Create(
+            ReconstructionArtifactKinds.Package,
+            new[] { new BlobInput(ReconstructionFileRoles.ModelGlb, MinimalValidGlbBytes, "glb") },
+            metadata: new Dictionary<string, JsonNode?> { ["provider"] = JsonValue.Create("tripo") });
+        File.WriteAllText(
+            Path.Combine(store.TryFindFinalizedDir(dupKeyPkg.Id)!, "manifest.json"),
+            """{"schema_version":1,"schema_version":1,"id":"00000000-0000-0000-0000-000000000001"}""");
+        var dupRes = await manager.PostprocessAsync(
+            new ReconstructionPostprocessRequest(dupKeyPkg.Id, ReconstructionOperationKind.Convert, "tripo/convert", new JsonObject { ["target_format"] = "GLB" }),
+            CancellationToken.None);
+        Assert.False(dupRes.Success);
+        Assert.Equal("postprocess_source_ineligible", dupRes.Failure!.Code);
+    }
+
     private sealed class Reject401TripoTransport : Rook.Services.Reconstruction.Tripo.ITripoTransport
     {
         public Task<Rook.Services.Reconstruction.Tripo.TripoHttpResponse> PostJsonAsync(string relativePath, string bodyJson, CancellationToken ct)
@@ -2630,6 +2792,7 @@ public sealed class ReconstructionJobManagerTests : IDisposable
 
     private sealed class FakePostprocessTripoProvider : IReconstructionProvider, IReconstructionModelAssetPublisher
     {
+        public List<string> PublishedFileNames { get; } = new();
         public Task<ProviderSubmitOutcome> SubmitAsync(ReconstructionProviderSubmitRequest request, CancellationToken cancellationToken)
             => Task.FromResult<ProviderSubmitOutcome>(new QueuedSubmitOutcome(new ProviderJobHandle("tripo-1")));
         public Task<ProviderStatusOutcome> GetStatusAsync(ProviderJobHandle handle, CancellationToken cancellationToken)
@@ -2639,7 +2802,10 @@ public sealed class ReconstructionJobManagerTests : IDisposable
         public Task<ProviderCancelOutcome> CancelAsync(ProviderJobHandle handle, CancellationToken cancellationToken)
             => Task.FromResult<ProviderCancelOutcome>(new LocalStopOnlyOutcome());
         public Task<PublishedSourceAsset> PublishModelAsync(string localPath, string mimeType, string fileName, CancellationToken ct)
-            => Task.FromResult(new PublishedSourceAsset("tripo_file_token", null, "tok", "glb"));
+        {
+            PublishedFileNames.Add(fileName);
+            return Task.FromResult(new PublishedSourceAsset("tripo_file_token", null, "tok", "glb"));
+        }
     }
 
     private static readonly byte[] MinimalValidGlbBytes = BuildMinimalGlbBytes();

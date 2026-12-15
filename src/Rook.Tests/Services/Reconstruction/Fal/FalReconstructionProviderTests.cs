@@ -549,6 +549,44 @@ public sealed class FalReconstructionProviderTests
         Assert.Equal(expected, FalReconstructionProvider.IsAllowedDownloadUri(new Uri(rawUrl)));
     }
 
+    [Fact]
+    public async Task Submit_MeshyTopLevelPrompt_MapsToTexturePromptWithPrecedence()
+    {
+        var transport = new FakeTransport();
+        for (var i = 0; i < 3; i++)
+        {
+            transport.Posts.Enqueue(Resp(200, """
+            {
+              "request_id": "req-meshy",
+              "status_url": "https://queue.fal.run/s",
+              "response_url": "https://queue.fal.run/r",
+              "cancel_url": "https://queue.fal.run/c"
+            }
+            """));
+        }
+
+        var provider = new FalReconstructionProvider(transport);
+        var views = new[] { new ReconstructionProviderViewInput("front", "image_url", new PublishedSourceAsset("fal_file", new Uri("https://v3.fal.media/x.png"), Token: null)) };
+
+        await provider.SubmitAsync(
+            new ReconstructionProviderSubmitRequest("fal-ai/meshy/v6/image-to-3d", "fal-ai/meshy/v6/image-to-3d", ReconstructionOperationKind.ImageToModel, "brushed bronze", views, null, null, new JsonObject()),
+            CancellationToken.None);
+        var sent1 = JsonNode.Parse(transport.LastPostBody!)!.AsObject();
+        Assert.Equal("brushed bronze", sent1["texture_prompt"]!.GetValue<string>());
+
+        await provider.SubmitAsync(
+            new ReconstructionProviderSubmitRequest("fal-ai/meshy/v6/image-to-3d", "fal-ai/meshy/v6/image-to-3d", ReconstructionOperationKind.ImageToModel, "brushed bronze", views, null, null, new JsonObject { ["texture_prompt"] = "weathered brass" }),
+            CancellationToken.None);
+        var sent2 = JsonNode.Parse(transport.LastPostBody!)!.AsObject();
+        Assert.Equal("weathered brass", sent2["texture_prompt"]!.GetValue<string>());
+
+        await provider.SubmitAsync(
+            new ReconstructionProviderSubmitRequest("fal-ai/meshy/v6/image-to-3d", "fal-ai/meshy/v6/image-to-3d", ReconstructionOperationKind.ImageToModel, "brushed bronze", views, null, null, new JsonObject { ["should_texture"] = false }),
+            CancellationToken.None);
+        var sent3 = JsonNode.Parse(transport.LastPostBody!)!.AsObject();
+        Assert.False(sent3.ContainsKey("texture_prompt"));
+    }
+
     private static async Task<IReadOnlyList<ResultArtifact>> FetchArtifacts(string resultJson)
     {
         var transport = new FakeTransport();

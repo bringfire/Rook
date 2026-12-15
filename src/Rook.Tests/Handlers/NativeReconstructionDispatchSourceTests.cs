@@ -431,6 +431,8 @@ public sealed class NativeReconstructionDispatchSourceTests
         var rollbackFn = ExtractFunction(cpp, "static bool RollbackImportedObjects");
         Assert.Contains("restoreCurrentLayerId", rollbackFn);
         Assert.Contains("!pDoc->m_layer_table.SetCurrentLayerIndex(", rollbackFn);
+        Assert.Contains("candidate.IsVisible() && !candidate.IsLocked()", rollbackFn);
+        Assert.DoesNotContain("anySurvivingIdx", rollbackFn);
         Assert.Contains("\"import_failed_rolled_back\"", handler);
         Assert.Contains("DeleteOrphanedImportMaterials", cpp);
 

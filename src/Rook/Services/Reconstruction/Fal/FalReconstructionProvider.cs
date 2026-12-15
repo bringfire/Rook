@@ -395,6 +395,19 @@ public sealed class FalReconstructionProvider : IReconstructionProvider
             if (!string.IsNullOrWhiteSpace(url))
                 payload[view.Field] = url;
         }
+        if (!string.IsNullOrWhiteSpace(request.Prompt))
+        {
+            var shouldTextureDisabled = payload.TryGetPropertyValue("should_texture", out var stNode)
+                && stNode is JsonValue stVal
+                && stVal.TryGetValue<bool>(out var shouldTex)
+                && !shouldTex;
+            var hasExplicitTexturePrompt = payload.TryGetPropertyValue("texture_prompt", out var tpNode)
+                && tpNode is JsonValue tpVal
+                && tpVal.TryGetValue<string>(out var explicitPrompt)
+                && !string.IsNullOrWhiteSpace(explicitPrompt);
+            if (!shouldTextureDisabled && !hasExplicitTexturePrompt)
+                payload["texture_prompt"] = request.Prompt!.Trim();
+        }
         return payload;
     }
 

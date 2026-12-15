@@ -317,7 +317,7 @@ public sealed class ReconstructionJobManager : IDisposable
         {
             sourcePackage = _store.Get(request.SourcePackageId);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or ArgumentException)
         {
             return SubmitFail("postprocess_source_ineligible", "Source package metadata could not be read or is corrupted.", "source_package_id");
         }
@@ -2145,7 +2145,7 @@ public sealed class ReconstructionJobManager : IDisposable
         {
             packageDir = _store.TryFindFinalizedDir(package.Id);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
         {
             return false;
         }
@@ -2185,12 +2185,22 @@ public sealed class ReconstructionJobManager : IDisposable
                 {
                     continue;
                 }
+                if (string.Equals(candidateRole, ReconstructionFileRoles.ModelObj, StringComparison.Ordinal)
+                    && !ReconstructionAssetConfinement.ValidateObjAndMtlBundle(
+                        candidatePath,
+                        Array.Empty<string>(),
+                        Array.Empty<string>(),
+                        Array.Empty<string>(),
+                        out _))
+                {
+                    continue;
+                }
 
                 role = candidateRole;
                 path = candidatePath;
                 return true;
             }
-            catch (Exception ex) when (ex is IOException or KeyNotFoundException or UnauthorizedAccessException or InvalidDataException)
+            catch (Exception ex) when (ex is IOException or KeyNotFoundException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
             {
             }
         }

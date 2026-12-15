@@ -1,6 +1,6 @@
 # Tripo v3 API Payload & Binary Container Audit (Slice 0)
 
-- **Status:** Steps 0A & 0B live captures complete (`2026-12-14`). Step 0C (live Rhino 8 `_-Import` verification) pending Rhino 8 launch before Slice 4.
+- **Status:** Steps 0A, 0B, and 0C (live Rhino 8 `_-Import` verification in Section 9) complete (`2026-12-14`).
 - **API Base Origin:** `https://openapi.tripo3d.ai/v3/`
 - **Authentication:** `Authorization: Bearer <apiKey>` (HTTP `401` on invalid key: `{"code": 2, "status": "error", "message": "Invalid API key", ...}`)
 - **Fixtures Directory:** [`src/Rook.Tests/Services/Reconstruction/Tripo/Fixtures/`](../../src/Rook.Tests/Services/Reconstruction/Tripo/Fixtures)

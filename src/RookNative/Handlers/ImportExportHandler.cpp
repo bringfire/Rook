@@ -504,14 +504,11 @@ static bool RollbackImportedObjects(
     else if (!newLayerIds.empty() && curLayerId != ON_nil_uuid && layerTargets.find(curLayerId) != layerTargets.end())
     {
         int fallbackIdx = -1;
-        int anySurvivingIdx = -1;
         for (int i = 0; i < pDoc->m_layer_table.LayerCount(); ++i)
         {
             const CRhinoLayer& candidate = pDoc->m_layer_table[i];
             if (candidate.IsDeleted() || layerTargets.find(candidate.Id()) != layerTargets.end())
                 continue;
-            if (anySurvivingIdx < 0)
-                anySurvivingIdx = i;
             if (candidate.IsVisible() && !candidate.IsLocked())
             {
                 fallbackIdx = i;
@@ -519,8 +516,12 @@ static bool RollbackImportedObjects(
             }
         }
         if (fallbackIdx < 0)
-            fallbackIdx = anySurvivingIdx;
-        if (fallbackIdx < 0 || !pDoc->m_layer_table.SetCurrentLayerIndex(fallbackIdx, true))
+        {
+            ok = false;
+            if (rollbackError.empty())
+                rollbackError = "No visible, unlocked pre-existing layer available to restore current layer during rollback.";
+        }
+        else if (!pDoc->m_layer_table.SetCurrentLayerIndex(fallbackIdx, true))
         {
             ok = false;
             if (rollbackError.empty())

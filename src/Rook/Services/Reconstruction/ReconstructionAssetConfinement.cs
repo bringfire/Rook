@@ -23,6 +23,7 @@ public static class ReconstructionAssetConfinement
     private static readonly byte[] ZipMagic = { 0x50, 0x4B, 0x03, 0x04 }; // "PK\x03\x04"
     private static readonly byte[] BinaryFbxMagic = Encoding.ASCII.GetBytes("Kaydara FBX Binary  \0");
     private const uint GlbJsonChunkType = 0x4E4F534A; // "JSON" little-endian
+    private const uint GlbBinChunkType = 0x004E4942;  // "BIN\0" little-endian
 
     public static bool IsSingleSegmentSafeFileName(string? value)
     {
@@ -150,6 +151,62 @@ public static class ReconstructionAssetConfinement
             return false;
         if (!CheckGlbUriArray(root["images"] as JsonArray, "image", out error))
             return false;
+
+        stream.Position = 20L + chunkLen;
+        var hasBinChunk = false;
+        var binChunkLen = 0u;
+        while ((ulong)stream.Position < totalLen)
+        {
+            if (totalLen - (ulong)stream.Position < 8)
+            {
+                error = "GLB contains a truncated chunk header.";
+                return false;
+            }
+
+            var nextLen = br.ReadUInt32();
+            var nextType = br.ReadUInt32();
+            if (nextLen > totalLen - (ulong)stream.Position)
+            {
+                error = "GLB chunk length exceeds container length.";
+                return false;
+            }
+
+            if (nextType == GlbBinChunkType && !hasBinChunk)
+            {
+                hasBinChunk = true;
+                binChunkLen = nextLen;
+            }
+
+            stream.Position += nextLen;
+        }
+
+        if (root["buffers"] is JsonArray buffers)
+        {
+            foreach (var item in buffers)
+            {
+                if (item is not JsonObject bufObj) continue;
+                var hasUri = bufObj.TryGetPropertyValue("uri", out var uriNode)
+                    && uriNode is JsonValue uv
+                    && uv.TryGetValue<string>(out var uriText)
+                    && !string.IsNullOrWhiteSpace(uriText);
+                if (hasUri) continue;
+
+                if (!hasBinChunk)
+                {
+                    error = "GLB declares an embedded buffer without a BIN chunk.";
+                    return false;
+                }
+
+                if (bufObj.TryGetPropertyValue("byteLength", out var blNode)
+                    && blNode is JsonValue blVal
+                    && blVal.TryGetValue<long>(out var requiredBytes)
+                    && (requiredBytes < 0 || requiredBytes > binChunkLen))
+                {
+                    error = "GLB embedded buffer byteLength exceeds BIN chunk size.";
+                    return false;
+                }
+            }
+        }
 
         return true;
     }
