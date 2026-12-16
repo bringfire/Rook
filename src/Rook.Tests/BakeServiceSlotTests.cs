@@ -181,5 +181,19 @@ namespace Rook.Tests
             Assert.Equal(BakeSlotAction.Replace, BakeService.DetermineSlotAction(hasExistingMatch: true, sameLayerTag: false, geometryEqual: true));
             Assert.Equal(BakeSlotAction.Replace, BakeService.DetermineSlotAction(hasExistingMatch: true, sameLayerTag: true, geometryEqual: false));
         }
+
+        [Fact]
+        public void ShouldNormalizeSurfaceToBrep_ExcludesNativeExtrusionAndClippingPlaneSurface()
+        {
+            Assert.True(BakeService.ShouldNormalizeSurfaceToBrep(typeof(Rhino.Geometry.NurbsSurface)));
+            Assert.True(BakeService.ShouldNormalizeSurfaceToBrep(typeof(Rhino.Geometry.PlaneSurface)));
+            Assert.True(BakeService.ShouldNormalizeSurfaceToBrep(typeof(Rhino.Geometry.RevSurface)));
+            Assert.True(BakeService.ShouldNormalizeSurfaceToBrep(typeof(Rhino.Geometry.SumSurface)));
+
+            Assert.False(BakeService.ShouldNormalizeSurfaceToBrep(typeof(Rhino.Geometry.Extrusion)));
+            Assert.False(BakeService.ShouldNormalizeSurfaceToBrep(typeof(Rhino.Geometry.ClippingPlaneSurface)));
+            Assert.False(BakeService.ShouldNormalizeSurfaceToBrep(typeof(Rhino.Geometry.Brep)));
+            Assert.False(BakeService.ShouldNormalizeSurfaceToBrep(typeof(Rhino.Geometry.LineCurve)));
+        }
     }
 }

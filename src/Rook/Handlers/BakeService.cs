@@ -580,6 +580,11 @@ namespace Rook.Handlers
         /// Handles struct-to-class conversions (Line → LineCurve, etc.) and skips
         /// non-geometry data types with explicit reasons.
         /// </summary>
+        internal static bool ShouldNormalizeSurfaceToBrep(Type geometryType) =>
+            typeof(Surface).IsAssignableFrom(geometryType) &&
+            !typeof(Extrusion).IsAssignableFrom(geometryType) &&
+            !typeof(ClippingPlaneSurface).IsAssignableFrom(geometryType);
+
         internal static bool TryNormalizeBakeGeometry(
             object? value,
             out GeometryBase? geometry,
@@ -598,8 +603,9 @@ namespace Rook.Handlers
 
             sourceType = value.GetType().Name;
 
-            // Rhino materializes Surface as BrepObject; normalize Surface -> Brep so SkipUnchanged matches on rebake
-            if (value is Surface surface)
+            // Rhino materializes pure Surface subclasses as BrepObject, whereas Extrusion and
+            // ClippingPlaneSurface have dedicated native RhinoObject types and must remain untouched.
+            if (value is Surface surface && ShouldNormalizeSurfaceToBrep(surface.GetType()))
             {
                 if (!surface.IsValid) { skipReason = "Invalid Surface"; return false; }
                 var brep = surface.ToBrep();
