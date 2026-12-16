@@ -234,15 +234,15 @@ def diff_element_sets(
             dist = math.sqrt(
                 (tc[0] - bc[0]) ** 2 + (tc[1] - bc[1]) ** 2 + (tc[2] - bc[2]) ** 2
             )
-            rounded_dist = round(dist, 6)
-            if rounded_dist > 0.0:
-                displacement_m = rounded_dist
             deltas = [round(tb[i] - bb[i], 6) for i in range(6)]
             if any(abs(d) > 1e-9 for d in deltas):
                 bounds_changed = True
                 bounds_delta = dict(
                     zip(("minX", "minY", "minZ", "maxX", "maxY", "maxZ"), deltas)
                 )
+            rounded_dist = round(dist, 6)
+            if bounds_changed and rounded_dist > 0.0:
+                displacement_m = rounded_dist
         else:
             geometry_unavailable_count += 1
 

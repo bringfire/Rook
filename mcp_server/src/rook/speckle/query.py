@@ -35,6 +35,7 @@ MAX_3DM_BLOB_BYTES = 16 * 1024 * 1024
 MAX_FULL_PULL_BYTES = 64 * 1024 * 1024
 _MAX_CONTAINER_DEPTH = 16
 _MAX_CONTAINER_NODES = 50_000
+_DIFF_MIN_PLACE_CAP = 10_000
 _VIRTUAL_LAYER_FIELDS = frozenset({"layer", "layerPath", "container"})
 _NUMERIC_FILTER_OPS = frozenset({"lt", "lte", "gt", "gte", "between"})
 
@@ -1844,28 +1845,7 @@ def enrich_parquet_pull_rows(
 ) -> list[dict[str, Any]] | tuple[list[dict[str, Any]], dict[int, TrustedFullGeometry]]:
     """Enrich Parquet v4 `objects` rows with `nodes` + `DISPLAY_INSTANCE` and geometry blobs."""
     is_full = str(detail).strip().lower() == "full"
-    shards_map: dict[str, str] = {}
-    geom_shard_rel_paths: list[str] = []
-    for entry in bundle_manifest.get("shards") or []:
-        if isinstance(entry, Mapping) and entry.get("table") and entry.get("path"):
-            tbl = str(entry["table"])
-            path_str = str(entry["path"])
-            if tbl == "geometries":
-                geom_shard_rel_paths.append(path_str)
-            else:
-                if tbl in shards_map:
-                    raise SpeckleClientError(
-                        "incomplete_bundle",
-                        f"Bundle manifest contains duplicate shards for singleton table {tbl!r}",
-                    )
-                shards_map[tbl] = path_str
-    if not shards_map and isinstance(bundle_manifest.get("files"), Mapping):
-        for k, v in bundle_manifest["files"].items():
-            tbl = str(k)
-            if tbl == "geometries" or tbl.startswith("geometries."):
-                geom_shard_rel_paths.append(str(v))
-            else:
-                shards_map[tbl] = str(v)
+    shards_map, geom_shard_rel_paths = _extract_bundle_shard_maps(bundle_manifest)
 
     if is_full and not geom_shard_rel_paths:
         raise SpeckleClientError(
@@ -1909,53 +1889,12 @@ def enrich_parquet_pull_rows(
     deadline_timer.daemon = True
     deadline_timer.start()
     try:
-        default_units: str | None = None
-        node_cols: set[str] = set()
-        try:
-            cur_desc = _execute_sql(
-                conn,
-                "DESCRIBE SELECT * FROM read_parquet(?)",
-                [shard_by_table["nodes"]],
-                deadline=deadline,
-                timeout_seconds=timeout_seconds,
-            )
-            node_cols = {str(r[0]).lower() for r in cur_desc.fetchall() if r}
-            if "kind" in node_cols and "node_kinds" in shard_by_table:
-                units_sql = (
-                    "SELECT n.units FROM read_parquet(?) n "
-                    "LEFT JOIN read_parquet(?) nk ON nk.kind = n.kind "
-                    "WHERE LOWER(COALESCE(CAST(nk.name AS VARCHAR), '')) IN ('root', 'model', 'document') "
-                    "AND n.units IS NOT NULL AND TRIM(CAST(n.units AS VARCHAR)) <> '' "
-                    "ORDER BY n.id ASC LIMIT 1"
-                )
-                units_params: list[Any] = [shard_by_table["nodes"], shard_by_table["node_kinds"]]
-            elif "subtype" in node_cols:
-                units_sql = (
-                    "SELECT units FROM read_parquet(?) "
-                    "WHERE LOWER(COALESCE(CAST(subtype AS VARCHAR), '')) IN ('root', 'model', 'document') "
-                    "AND units IS NOT NULL AND TRIM(CAST(units AS VARCHAR)) <> '' "
-                    "ORDER BY id ASC LIMIT 1"
-                )
-                units_params = [shard_by_table["nodes"]]
-            else:
-                units_sql = (
-                    "SELECT units FROM read_parquet(?) "
-                    "WHERE id = 0 AND units IS NOT NULL AND TRIM(CAST(units AS VARCHAR)) <> '' "
-                    "ORDER BY id ASC LIMIT 1"
-                )
-                units_params = [shard_by_table["nodes"]]
-            cur_u = _execute_sql(
-                conn,
-                units_sql,
-                units_params,
-                deadline=deadline,
-                timeout_seconds=timeout_seconds,
-            )
-            urow = cur_u.fetchone()
-            if urow and urow[0]:
-                default_units = str(urow[0])
-        except Exception:
-            default_units = None
+        default_units, node_cols = _query_nodes_default_units_and_cols(
+            conn,
+            shard_by_table,
+            deadline=deadline,
+            timeout_seconds=timeout_seconds,
+        )
 
         if max_rows is not None and len(rows) > int(max_rows):
             raise SpeckleClientError(
@@ -2818,7 +2757,12 @@ def _extract_bundle_shard_maps(
             path_str = str(entry["path"])
             if tbl == "geometries":
                 geom_shard_rel_paths.append(path_str)
-            elif tbl not in shards_map:
+            else:
+                if tbl in shards_map:
+                    raise SpeckleClientError(
+                        "incomplete_bundle",
+                        f"Bundle manifest contains duplicate shards for singleton table {tbl!r}",
+                    )
                 shards_map[tbl] = path_str
     if not shards_map and isinstance(bundle_manifest.get("files"), Mapping):
         for k, v in bundle_manifest["files"].items():
@@ -2882,6 +2826,10 @@ def _query_nodes_default_units_and_cols(
         ).fetchone()
         if urow and urow[0]:
             default_units = str(urow[0]).strip() or None
+    except SpeckleClientError as exc:
+        if exc.code == "query_timeout":
+            raise
+        default_units = None
     except Exception:
         default_units = None
     return default_units, node_cols
@@ -3067,7 +3015,7 @@ def enrich_parquet_diff_bounds(
         has_def_ref = "def_ref" in node_cols
         def_ref_cte_col = ", def_ref" if has_def_ref else ""
         def_ref_sel_col = "n.def_ref" if has_def_ref else "NULL AS def_ref"
-        place_cap = max(len(target_oids) * 16, 10_000)
+        place_cap = max(len(target_oids) * 16, _DIFF_MIN_PLACE_CAP)
         place_sql = (
             "WITH rels AS (SELECT rel, src, dst FROM read_parquet(?)), "
             "rtypes AS (SELECT rel, name FROM read_parquet(?)), "
@@ -3093,18 +3041,18 @@ def enrich_parquet_diff_bounds(
             deadline=deadline,
             timeout_seconds=timeout_seconds,
         ).fetchall()
-        placements_capped = len(fetched_rels) > place_cap
+        if len(fetched_rels) > place_cap:
+            return [dict(r) for r in rows]
         by_oid: dict[int, list[tuple[Any, Any, int | None]]] = {}
         bad_placement_oids: set[int] = set()
-        if not placements_capped:
-            for raw_oid, dst_node_id, ntransform, nunits, ndef_ref in fetched_rels:
-                oid_int = int(raw_oid)
-                if dst_node_id is None:
-                    bad_placement_oids.add(oid_int)
-                    continue
-                by_oid.setdefault(oid_int, []).append(
-                    (ntransform, nunits, int(ndef_ref) if ndef_ref is not None else None)
-                )
+        for raw_oid, dst_node_id, ntransform, nunits, ndef_ref in fetched_rels:
+            oid_int = int(raw_oid)
+            if dst_node_id is None:
+                bad_placement_oids.add(oid_int)
+                continue
+            by_oid.setdefault(oid_int, []).append(
+                (ntransform, nunits, int(ndef_ref) if ndef_ref is not None else None)
+            )
 
         # 2. Decode direct geometry blobs (`DISPLAY` > `CENTERLINE` > `SOLID`)
         q_idx = _quote_ident(idx_col)
@@ -3279,7 +3227,7 @@ def enrich_parquet_diff_bounds(
                 or fb_clean
             )
 
-            placements = None if placements_capped else by_oid.get(oid_int)
+            placements = by_oid.get(oid_int)
             world_bounds: tuple[float, float, float, float, float, float] | None = None
 
             if placements:
@@ -3342,7 +3290,7 @@ def enrich_parquet_diff_bounds(
                         max(b[4] for b in accum),
                         max(b[5] for b in accum),
                     )
-            elif not placements_capped or oid_int in direct_primary_oids:
+            else:
                 geom = geom_by_oid.get(oid_int)
                 local_bounds = _lightweight_geom_to_local_bounds(geom)
                 if geom is not None and local_bounds is not None:

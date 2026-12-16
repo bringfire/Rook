@@ -11,6 +11,8 @@ from rook.speckle.client import SpeckleClientError
 from rook.speckle.diff import diff_element_sets
 from rook.speckle.principals import PrincipalStorage
 from rook.speckle.query import (
+    _extract_bundle_shard_maps,
+    enrich_parquet_diff_bounds,
     open_locked_duckdb,
     query_legacy_objects,
     query_parquet_bundle,
@@ -988,5 +990,82 @@ async def test_handle_speckle_diff_sgeo_world_bounds_and_mixed_units(tmp_path: P
     assert dp["incomplete"] is True
     assert dp["definitive"] is False
     assert "geometry_not_compared" in dp["incompletenessReasons"]
+
+
+def test_diff_bounds_cap_duplicate_shards_and_submicron_consistency(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+    import struct
+    import zlib
+    import rook.speckle.query as qmod
+    from rook.speckle.sgeo import MAGIC, PrimitiveType
+
+    # 1. _extract_bundle_shard_maps rejects duplicate singleton shards
+    with pytest.raises(SpeckleClientError) as exc_info:
+        _extract_bundle_shard_maps(
+            {
+                "shards": [
+                    {"table": "nodes", "path": "v1.envelope.nodes.0.parquet"},
+                    {"table": "nodes", "path": "v1.envelope.nodes.1.parquet"},
+                ]
+            }
+        )
+    assert exc_info.value.code == "incomplete_bundle"
+
+    # 2. (4e-7, 4e-7, 4e-7) sub-micron shift keeps boundsChanged=False & no displacement
+    base_sub = [{"bundleRowId": 0, "applicationId": "sub", "minX": 0.0, "minY": 0.0, "minZ": 0.0, "maxX": 1.0, "maxY": 1.0, "maxZ": 1.0, "units": "m"}]
+    target_sub = [{"bundleRowId": 0, "applicationId": "sub", "minX": 4e-7, "minY": 4e-7, "minZ": 4e-7, "maxX": 1.0 + 4e-7, "maxY": 1.0 + 4e-7, "maxZ": 1.0 + 4e-7, "units": "m"}]
+    sub_diff = diff_element_sets(base_sub, target_sub)
+    assert sub_diff["summary"] == {"addedCount": 0, "removedCount": 0, "modifiedCount": 0, "unchangedCount": 1}
+
+    # 3. Capped DISPLAY_INSTANCE rows fail closed even for direct DISPLAY rows
+    bdir = tmp_path / "capped_bundle"
+    bdir.mkdir(parents=True, exist_ok=True)
+    body = bytearray(struct.pack("<II", 3, 4))
+    for x, y, z in [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 1.0, 1.0)]:
+        body += struct.pack("<3d", x, y, z)
+    body += struct.pack("<4i", 3, 0, 1, 2)
+    blob = struct.pack("<4sBBHHHI", MAGIC, 1, int(PrimitiveType.MESH), 0, 3, 0, zlib.crc32(body) & 0xFFFFFFFF) + bytes(body)
+    ident = json.dumps([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])
+
+    _write_table(
+        bdir / "v1.envelope.nodes.parquet",
+        "CREATE TABLE t (id BIGINT, kind BIGINT, name VARCHAR, def_ref BIGINT, transform VARCHAR, units VARCHAR, subtype VARCHAR, elevation DOUBLE)",
+        [(i, 2, f"Inst{i}", None, ident, "m", "Instance", 0.0) for i in range(1, 18)],
+    )
+    _write_table(
+        bdir / "v1.envelope.rel_types.parquet",
+        "CREATE TABLE t (rel BIGINT, name VARCHAR, src_ns VARCHAR, dst_ns VARCHAR)",
+        [(1, "DISPLAY", "OBJECTS", "GEOMETRIES"), (8, "DISPLAY_INSTANCE", "OBJECTS", "NODES")],
+    )
+    _write_table(
+        bdir / "v1.envelope.relations.parquet",
+        "CREATE TABLE t (rel BIGINT, src BIGINT, dst BIGINT, ord BIGINT)",
+        [(1, 0, 0, 0), *[(8, 0, i, i - 1) for i in range(1, 18)]],
+    )
+    _write_table(
+        bdir / "v1.geometries.parquet",
+        "CREATE TABLE t (geometry_index BIGINT, content BLOB)",
+        [(0, blob)],
+    )
+    manifest = {
+        "shards": [
+            {"table": "nodes", "path": "v1.envelope.nodes.parquet"},
+            {"table": "rel_types", "path": "v1.envelope.rel_types.parquet"},
+            {"table": "relations", "path": "v1.envelope.relations.parquet"},
+            {"table": "geometries", "path": "v1.geometries.parquet"},
+        ]
+    }
+    monkeypatch.setattr(qmod, "_DIFF_MIN_PLACE_CAP", 1)
+    out = enrich_parquet_diff_bounds(
+        manifest,
+        bundle_dir=bdir,
+        rows=[{"bundleRowId": 0, "applicationId": "obj-0"}],
+        fallback_units="m",
+    )
+    assert len(out) == 1
+    assert "minX" not in out[0]
+
 
 
