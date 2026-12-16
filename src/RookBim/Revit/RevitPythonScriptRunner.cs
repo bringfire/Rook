@@ -43,14 +43,17 @@ namespace RookBim.Revit
             try
             {
                 var language = RhinoCode.Languages.QueryLatest(LanguageSpec.Python3);
+                string? warmupError = null;
                 if (language == null)
                 {
-                    language = TryLoadPython3Language();
+                    language = TryLoadPython3Language(out warmupError);
                 }
 
                 if (language == null)
                 {
-                    return "Rhino's Python 3 script engine is not available in this session.";
+                    return string.IsNullOrWhiteSpace(warmupError)
+                        ? "Rhino's Python 3 script engine is not available in this session."
+                        : $"Rhino's Python 3 script engine is not available in this session ({warmupError}).";
                 }
 
                 var code = language.CreateCode(ReadWrapperBody());
@@ -71,15 +74,16 @@ namespace RookBim.Revit
             }
         }
 
-        private static ILanguage? TryLoadPython3Language()
+        private static ILanguage? TryLoadPython3Language(out string? warmupError)
         {
+            warmupError = null;
             try
             {
                 PlugIn.LoadPlugIn(RhinoCodePluginId, loadQuietly: true, forceLoad: false);
             }
-            catch
+            catch (Exception ex)
             {
-                // Best-effort plugin activation; language registry below determines readiness.
+                warmupError = $"LoadPlugIn: {ex.GetType().Name}: {ex.Message}";
             }
 
             try
@@ -87,9 +91,10 @@ namespace RookBim.Revit
                 RhinoCode.Languages.WaitLoadComplete(LanguageSpec.Python3, SilentLoadReporter);
                 RhinoCode.Languages.WaitStatusComplete(LanguageSpec.Python3);
             }
-            catch
+            catch (Exception ex)
             {
-                // Fall through and let QueryLatest report availability deterministically.
+                var detail = $"WaitLoadComplete: {ex.GetType().Name}: {ex.Message}";
+                warmupError = string.IsNullOrWhiteSpace(warmupError) ? detail : warmupError + "; " + detail;
             }
 
             return RhinoCode.Languages.QueryLatest(LanguageSpec.Python3);

@@ -348,3 +348,151 @@ def test_wrapper_leaves_no_script_source_behind_in_linecache(revit):
     _run(revit, "raise ValueError('x')\n")
 
     assert "<rookbim_run_transaction>" not in linecache.cache
+
+
+def _install_fake_system_for_helpers(monkeypatch, *, f3_factory):
+    system_mod = types.ModuleType("System")
+    system_mod.String = str
+    system_mod.Type = type
+    system_mod.Object = object
+
+    class _ArrayFactory:
+        def __getitem__(self, _item):
+            return lambda seq: list(seq)
+
+    system_mod.Array = _ArrayFactory()
+
+    class _FakeAssembly:
+        def __init__(self, name):
+            self._name = name
+
+        def GetName(self):
+            return types.SimpleNamespace(Name=self._name)
+
+        def GetType(self, type_name):
+            assert type_name == "Rhino.FileIO.File3dm"
+
+            class _FakeRead:
+                def Invoke(self, _target, args):
+                    return f3_factory(args[0])
+
+            class _FakeFile3dmType:
+                def GetMethod(self, name, _param_types):
+                    assert name == "Read"
+                    return _FakeRead()
+
+            return _FakeFile3dmType()
+
+    system_mod.AppDomain = types.SimpleNamespace(
+        CurrentDomain=types.SimpleNamespace(GetAssemblies=lambda: [_FakeAssembly("RhinoCommon")])
+    )
+
+    generics_mod = types.ModuleType("System.Collections.Generic")
+
+    class _GenericType:
+        def __init__(self, kind):
+            self._kind = kind
+
+        def __getitem__(self, item_type):
+            if self._kind == "List":
+                class _FakeList(list):
+                    def Add(self, item):
+                        self.append(item)
+                return _FakeList
+            return ("IList", item_type)
+
+    generics_mod.List = _GenericType("List")
+    generics_mod.IList = _GenericType("IList")
+
+    collections_mod = types.ModuleType("System.Collections")
+    collections_mod.Generic = generics_mod
+    system_mod.Collections = collections_mod
+
+    for mod_name, mod in {
+        "System": system_mod,
+        "System.Collections": collections_mod,
+        "System.Collections.Generic": generics_mod,
+    }.items():
+        monkeypatch.setitem(sys.modules, mod_name, mod)
+
+
+def test_read_3dm_geometries_helper_happy_and_error_paths(revit, monkeypatch):
+    disposed = []
+
+    class _FakeGeom:
+        def __init__(self, tag):
+            self.tag = tag
+
+        def Duplicate(self):
+            return ("dup", self.tag)
+
+    class _FakeFile3dm:
+        Objects = [
+            types.SimpleNamespace(Geometry=_FakeGeom("g1")),
+            types.SimpleNamespace(Geometry=None),
+            types.SimpleNamespace(Geometry=_FakeGeom("g2")),
+        ]
+        Settings = types.SimpleNamespace(ModelUnitSystem="Millimeters")
+
+        def Dispose(self):
+            disposed.append(True)
+
+    def _f3_factory(path):
+        return None if path.endswith("missing.3dm") else _FakeFile3dm()
+
+    _install_fake_system_for_helpers(monkeypatch, f3_factory=_f3_factory)
+
+    ch_ok, err_ok = _run(
+        revit,
+        "geoms, units = read_3dm_geometries('C:/tmp/part.3dm')\n"
+        "result = {'geoms': [list(g) for g in geoms], 'units': units}\n",
+    )
+    assert err_ok is None
+    assert ch_ok.ResultJson == '{"geoms": [["dup", "g1"], ["dup", "g2"]], "units": "Millimeters"}'
+    assert disposed == [True]
+
+    ch_empty, err_empty = _run(revit, "read_3dm_geometries('   ')\n")
+    assert isinstance(err_empty, ValueError)
+    assert ch_empty.Completed is False
+
+    ch_missing, err_missing = _run(revit, "read_3dm_geometries('C:/tmp/missing.3dm')\n")
+    assert isinstance(err_missing, RuntimeError)
+    assert ch_missing.Completed is False
+
+
+def test_set_directshape_geometry_helper_happy_and_rejection_paths(revit, monkeypatch):
+    class _FakeGeometryObject:
+        def __init__(self, tag):
+            self.tag = tag
+
+    revit.db.GeometryObject = _FakeGeometryObject
+    _install_fake_system_for_helpers(monkeypatch, f3_factory=lambda _p: None)
+
+    recorded = []
+
+    class _Overloads:
+        def __getitem__(self, key):
+            assert key == ("IList", _FakeGeometryObject)
+            return lambda geom_list: recorded.append([g.tag for g in geom_list])
+
+    revit.document.ds = types.SimpleNamespace(SetShape=types.SimpleNamespace(Overloads=_Overloads()))
+    revit.document.g1 = _FakeGeometryObject("s1")
+    revit.document.g2 = _FakeGeometryObject("s2")
+
+    ch_ok, err_ok = _run(
+        revit,
+        "set_directshape_geometry(doc.ds, doc.g1)\n"
+        "set_directshape_geometry(doc.ds, [doc.g1, doc.g2])\n",
+    )
+    assert err_ok is None
+    assert ch_ok.Completed is True
+    assert recorded == [["s1"], ["s1", "s2"]]
+
+    for bad_code, exc_type in (
+        ("set_directshape_geometry(None, doc.g1)\n", ValueError),
+        ("set_directshape_geometry(doc.ds, 'abc')\n", TypeError),
+        ("set_directshape_geometry(doc.ds, [doc.g1, None])\n", TypeError),
+    ):
+        ch_bad, err_bad = _run(revit, bad_code)
+        assert isinstance(err_bad, exc_type)
+        assert ch_bad.Completed is False

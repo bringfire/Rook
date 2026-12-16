@@ -28,6 +28,14 @@ namespace RookBim.Revit
                     409);
             }
 
+            if (evidence == null || !RevitDocumentIdentityResolver.IsSameDocument(document, evidence.Owner))
+            {
+                return BimApiResponse.Fail(
+                    BimErrorCode.DocumentIdentityInvalid,
+                    "Catalog document does not match the captured identity evidence.",
+                    400);
+            }
+
             request ??= new BimDocumentCatalogRequest();
             var validation = request.Validate();
             if (!validation.Success)
@@ -111,8 +119,8 @@ namespace RookBim.Revit
                 {
                     Id = l.Id.Value,
                     Name = NullIfWhiteSpace(l.Name),
-                    ElevationMeters = Math.Round(l.Elevation * FeetToMeters, 6),
-                    ProjectElevationMeters = Math.Round(l.ProjectElevation * FeetToMeters, 6),
+                    ElevationMeters = SafeRoundMeters(l.Elevation * FeetToMeters),
+                    ProjectElevationMeters = SafeRoundMeters(l.ProjectElevation * FeetToMeters),
                 })
                 .Where(l => ContainsMatch(contains, l.Name))
                 .OrderBy(l => l.ElevationMeters)
@@ -157,9 +165,20 @@ namespace RookBim.Revit
                     return (null, resolution, response);
                 }
 
-                var catId = new ElementId((long)resolution.Category.Id);
+                if (!resolution.Category.Id.HasValue)
+                {
+                    resolution.Queryable = false;
+                    var response = BimApiResponse.Fail(
+                        BimErrorCode.CategoryNotQueryable,
+                        $"Revit category '{categoryName}' cannot be filtered for element types.",
+                        400);
+                    response.Data = new { resolution };
+                    return (null, resolution, response);
+                }
+
                 try
                 {
+                    var catId = new ElementId((long)resolution.Category.Id.Value);
                     collector.WherePasses(new ElementCategoryFilter(catId));
                 }
                 catch (Exception)
@@ -186,7 +205,7 @@ namespace RookBim.Revit
                         ? null
                         : new BimCategorySummary
                         {
-                            Id = (int)t.Category.Id.Value,
+                            Id = ToInt32OrNull(t.Category.Id),
                             Name = NullIfWhiteSpace(t.Category.Name),
                         },
                 })
@@ -233,6 +252,32 @@ namespace RookBim.Revit
         private static string? NullIfWhiteSpace(string? value)
         {
             return string.IsNullOrWhiteSpace(value) ? null : value;
+        }
+
+        private static double SafeRoundMeters(double meters)
+        {
+            if (double.IsNaN(meters) || double.IsInfinity(meters))
+            {
+                return 0.0;
+            }
+
+            return Math.Round(meters, 6);
+        }
+
+        private static int? ToInt32OrNull(ElementId? id)
+        {
+            if (id == null)
+            {
+                return null;
+            }
+
+            var value = id.Value;
+            if (value < int.MinValue || value > int.MaxValue)
+            {
+                return null;
+            }
+
+            return (int)value;
         }
     }
 }

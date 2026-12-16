@@ -128,12 +128,19 @@ namespace RookBim.Revit
 
         public static double[]? SerializeLocationPointMeters(Element element)
         {
-            if (element?.Location is not LocationPoint locationPoint || locationPoint.Point == null)
+            try
+            {
+                if (element?.Location is not LocationPoint locationPoint || locationPoint.Point == null)
+                {
+                    return null;
+                }
+
+                return PointMeters(locationPoint.Point);
+            }
+            catch
             {
                 return null;
             }
-
-            return PointMeters(locationPoint.Point);
         }
 
         public static object? SerializeLocationCurveMeters(Element element)

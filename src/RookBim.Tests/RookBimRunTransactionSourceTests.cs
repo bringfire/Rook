@@ -483,7 +483,7 @@ namespace RookBim.Tests
             var tryLoad = ExtractExecutableMember(
                 runner,
                 "public static class RevitPythonScriptRunner",
-                "private static ILanguage? TryLoadPython3Language()");
+                "private static ILanguage? TryLoadPython3Language(out string? warmupError)");
 
             Assert.Contains("new Guid(\"c9cba87a-23ce-4f15-a918-97645c05cde7\")", runner);
             Assert.Contains("PlugIn.LoadPlugIn(RhinoCodePluginId", tryLoad);
