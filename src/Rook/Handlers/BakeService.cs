@@ -179,6 +179,28 @@ namespace Rook.Handlers
                 : BakeSlotAction.Replace;
         }
 
+        internal static bool ValidateTargets(IReadOnlyList<BakeTargetDto> targets, out string? error)
+        {
+            error = null;
+            if (targets.Count == 0)
+            {
+                error = "No targets to bake";
+                return false;
+            }
+
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var target in targets)
+            {
+                string key = $"{target.InstanceGuid.Trim()}:{target.OutputIndex}";
+                if (!seen.Add(key))
+                {
+                    error = $"Duplicate bake target '{target.InstanceGuid}' outputIndex={target.OutputIndex}";
+                    return false;
+                }
+            }
+            return true;
+        }
+
         internal static bool ValidateClearMode(BakeRequest request, out string? error)
         {
             error = null;
@@ -233,8 +255,8 @@ namespace Rook.Handlers
 
         public static BakeResult Execute(BakeRequest request)
         {
-            if (request.Targets.Count == 0)
-                return new BakeResult { Success = false, Error = "No targets to bake" };
+            if (!ValidateTargets(request.Targets, out var targetError))
+                return new BakeResult { Success = false, Error = targetError };
 
             if (!ValidateClearMode(request, out var validationError))
                 return new BakeResult { Success = false, Error = validationError };
@@ -259,6 +281,9 @@ namespace Rook.Handlers
                 int parentLayerIndex = EnsureLayer(doc, request.LayerName);
                 if (parentLayerIndex < 0)
                     return new BakeResult { Success = false, Error = $"Failed to create layer '{request.LayerName}'" };
+
+                if (!request.CreateSublayers && doc.Layers[parentLayerIndex].IsLocked)
+                    return new BakeResult { Success = false, Error = $"Target layer is locked: {request.LayerName}" };
 
                 bool recreate = ShouldUseRecreateMode(request);
                 BakeSlotIndex<RhinoObject>? sharedSlotIndex = null;
@@ -300,7 +325,7 @@ namespace Rook.Handlers
                 {
                     foreach (var stale in sharedSlotIndex.GetUnmatched(sharedMatchedIds))
                     {
-                        if (doc.Objects.Delete(stale, true))
+                        if (doc.Objects.Delete(stale, true, true))
                             sharedRemoved++;
                     }
                 }
@@ -369,6 +394,19 @@ namespace Rook.Handlers
 
             BakeSlotIndex<RhinoObject>? slotIndex = sharedSlotIndex;
             HashSet<Guid>? matchedIds = sharedMatchedIds;
+            string targetLayerPath = sublayerPath ?? request.LayerName;
+
+            if (doc.Layers[targetLayerIndex].IsLocked)
+            {
+                return new BakeTargetResult
+                {
+                    InstanceGuid = target.InstanceGuid,
+                    OutputIndex = target.OutputIndex,
+                    Sublayer = sublayerPath,
+                    SkippedCount = target.Items.Count,
+                    SkippedReasons = new List<string> { $"Target layer is locked: {targetLayerPath}" }
+                };
+            }
 
             if (request.ClearExisting && request.CreateSublayers)
             {
@@ -385,7 +423,6 @@ namespace Rook.Handlers
 
             // Bake each item
             string bakeSource = $"{target.InstanceGuid}:{target.OutputIndex}";
-            string targetLayerPath = sublayerPath ?? request.LayerName;
 
             foreach (var item in target.Items)
             {
@@ -417,7 +454,7 @@ namespace Rook.Handlers
                     updatedAttrs.LayerIndex = targetLayerIndex;
                     StampBakeMetadata(updatedAttrs, bakeSource, targetLayerPath, bakeTime, item.BranchPath, item.ItemIndex);
 
-                    if (doc.Objects.Replace(existingId, geometry!, false))
+                    if (doc.Objects.Replace(existingId, geometry!, true))
                     {
                         doc.Objects.ModifyAttributes(existingId, updatedAttrs, true);
                         replacedCount++;
@@ -426,21 +463,26 @@ namespace Rook.Handlers
                     }
                     else
                     {
-                        // Incompatible ObjectType change (e.g. Curve -> Brep): fall back to delete + add while preserving user attributes
+                        // Incompatible ObjectType change (e.g. Curve -> Brep): add before deleting so Add failure never loses the existing object.
                         updatedAttrs.ObjectId = Guid.Empty;
-                        if (doc.Objects.Delete(existingObj, true))
-                            removedCount++;
-
                         var replacementId = doc.Objects.Add(geometry!, updatedAttrs);
-                        if (replacementId != Guid.Empty)
+                        if (replacementId == Guid.Empty)
                         {
+                            skippedReasons.Add($"[{item.BranchPath}][{item.ItemIndex}] Replace and Add fallback failed; preserved existing object {existingId} (type: {sourceType})");
+                        }
+                        else if (doc.Objects.Delete(existingObj, true, true))
+                        {
+                            removedCount++;
                             addedCount++;
                             bakedIds.Add(replacementId.ToString());
                             geometryTypes.Add(sourceType);
                         }
                         else
                         {
-                            skippedReasons.Add($"[{item.BranchPath}][{item.ItemIndex}] doc.Objects.Add returned empty GUID after incompatible Replace (type: {sourceType})");
+                            var rollbackObj = doc.Objects.FindId(replacementId);
+                            if (rollbackObj != null)
+                                doc.Objects.Delete(rollbackObj, true, true);
+                            skippedReasons.Add($"[{item.BranchPath}][{item.ItemIndex}] Failed to delete prior object {existingId} during type swap; rolled back replacement (type: {sourceType})");
                         }
                     }
                     continue;
@@ -468,7 +510,7 @@ namespace Rook.Handlers
             {
                 foreach (var stale in slotIndex.GetUnmatched(matchedIds))
                 {
-                    if (doc.Objects.Delete(stale, true))
+                    if (doc.Objects.Delete(stale, true, true))
                         removedCount++;
                 }
             }
@@ -508,12 +550,16 @@ namespace Rook.Handlers
         private static BakeSlotIndex<RhinoObject> SnapshotLayerObjects(RhinoDoc doc, int layerIndex)
         {
             var index = new BakeSlotIndex<RhinoObject>();
-            var objects = doc.Objects.FindByLayer(doc.Layers[layerIndex]);
+            var layer = doc.Layers[layerIndex];
+            if (layer.IsLocked)
+                return index;
+
+            var objects = doc.Objects.FindByLayer(layer);
             if (objects != null)
             {
                 foreach (var obj in objects)
                 {
-                    if (obj == null || obj.IsDeleted || obj.IsLocked)
+                    if (obj == null || obj.IsDeleted || obj.IsLocked || obj.IsReference)
                         continue;
 
                     index.Add(
@@ -552,9 +598,20 @@ namespace Rook.Handlers
 
             sourceType = value.GetType().Name;
 
+            // Rhino materializes Surface as BrepObject; normalize Surface -> Brep so SkipUnchanged matches on rebake
+            if (value is Surface surface)
+            {
+                if (!surface.IsValid) { skipReason = "Invalid Surface"; return false; }
+                var brep = surface.ToBrep();
+                if (brep == null || !brep.IsValid) { skipReason = "Surface.ToBrep() returned invalid Brep"; return false; }
+                geometry = brep;
+                return true;
+            }
+
             // Pass through if already GeometryBase
             if (value is GeometryBase gb)
             {
+                if (!gb.IsValid) { skipReason = $"Invalid {sourceType}"; return false; }
                 geometry = gb;
                 return true;
             }
@@ -727,14 +784,18 @@ namespace Rook.Handlers
         private static int ClearObjectsOnLayer(RhinoDoc doc, int layerIndex)
         {
             int removed = 0;
-            var objects = doc.Objects.FindByLayer(doc.Layers[layerIndex]);
+            var layer = doc.Layers[layerIndex];
+            if (layer.IsLocked)
+                return 0;
+
+            var objects = doc.Objects.FindByLayer(layer);
             if (objects != null)
             {
                 foreach (var obj in objects)
                 {
-                    if (obj == null || obj.IsDeleted || obj.IsLocked)
+                    if (obj == null || obj.IsDeleted || obj.IsLocked || obj.IsReference)
                         continue;
-                    if (doc.Objects.Delete(obj, true))
+                    if (doc.Objects.Delete(obj, true, true))
                         removed++;
                 }
             }

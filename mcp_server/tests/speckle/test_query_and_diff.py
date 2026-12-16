@@ -444,6 +444,8 @@ def test_diff_ignores_volatile_rook_bake_time() -> None:
             "maxZ": 1.0,
             "units": "mm",
             "properties.rook:bake_time": "2026-12-16T02:00:00Z",
+            "properties.User Strings.rook:bake_time": "2026-12-16T02:00:00Z",
+            "userStrings.rook:bake_time": "2026-12-16T02:00:00Z",
             "rook:bake_time": "2026-12-16T02:00:00Z",
             "properties.rook:bake_branch": "{0;0}",
         }
@@ -460,6 +462,8 @@ def test_diff_ignores_volatile_rook_bake_time() -> None:
             "maxZ": 1.0,
             "units": "mm",
             "properties.rook:bake_time": "2026-12-16T03:00:00Z",
+            "properties.User Strings.rook:bake_time": "2026-12-16T03:00:00Z",
+            "userStrings.rook:bake_time": "2026-12-16T03:00:00Z",
             "rook:bake_time": "2026-12-16T03:00:00Z",
             "properties.rook:bake_branch": "{0;0}",
         }
@@ -623,7 +627,76 @@ async def test_handle_speckle_diff_scales_past_500_and_bounds_detail_payload(tmp
     assert res_b["success"] is True, res_b
     assert res_b["data"]["summary"]["modifiedCount"] == 600
     assert res_b["data"]["detailsTruncated"] is True
+    assert res_b["data"]["incomplete"] is True
+    assert res_b["data"]["definitive"] is False
+    assert "details_truncated" in res_b["data"]["incompletenessReasons"]
+    assert res_b["data"]["truncatedSides"] == []
     assert res_b["data"]["returnedDetailCounts"]["modified"] == len(res_b["data"]["modified"]) < 600
     wire_bytes = len(json.dumps(res_b["data"], indent=2, default=str, ensure_ascii=True).encode("ascii"))
     assert wire_bytes <= DEFAULT_MAX_RESPONSE_BYTES
+
+    # Case C: High-volume 2,000-element detail truncation finishes fast (<2s) via O(log N) trimming & preserves complete bbox metadata check
+    import time as _time
+    _build_parquet_version("v-base-2k", 2000, set())
+    _build_parquet_version("v-mod-2k", 2000, set(range(2000)), extra_val_len=450)
+    t0 = _time.perf_counter()
+    res_2k = await handle_speckle_diff(
+        {"project_id": "p1", "base_model_id": "m1", "base_version_id": "v-base-2k", "target_version_id": "v-mod-2k"},
+        env=env,
+        data_root=data_root,
+        client_factory=factory,
+    )
+    elapsed_2k = _time.perf_counter() - t0
+    assert res_2k["success"] is True, res_2k
+    assert res_2k["data"]["summary"]["modifiedCount"] == 2000
+    assert res_2k["data"]["detailsTruncated"] is True
+    assert res_2k["data"]["incomplete"] is True
+    assert res_2k["data"]["definitive"] is False
+    assert "details_truncated" in res_2k["data"]["incompletenessReasons"]
+    assert elapsed_2k < 2.0
+    assert len(json.dumps(res_2k["data"], indent=2, default=str, ensure_ascii=True).encode("ascii")) <= DEFAULT_MAX_RESPONSE_BYTES
+
+    # Case D: limit validation rejects invalid values fail-closed before touching client, while limit=None uses default 2000
+    for bad_lim in ("abc", True, False, 0, -5, 5001):
+        bad_res = await handle_speckle_diff(
+            {
+                "project_id": "p1",
+                "base_model_id": "m1",
+                "base_version_id": "v-base",
+                "target_version_id": "v-target",
+                "limit": bad_lim,
+            },
+            env=env,
+            data_root=data_root,
+            client_factory=factory,
+        )
+        assert bad_res["success"] is False, bad_lim
+        assert bad_res["data"]["errorCode"] == "invalid_arguments", bad_lim
+
+    none_lim_res = await handle_speckle_diff(
+        {
+            "project_id": "p1",
+            "base_model_id": "m1",
+            "base_version_id": "v-base",
+            "target_version_id": "v-target",
+            "limit": None,
+        },
+        env=env,
+        data_root=data_root,
+        client_factory=factory,
+    )
+    assert none_lim_res["success"] is True
+    assert none_lim_res["data"]["summary"]["unchangedCount"] == 590
+
+    # Case E: max_limit isolation — handle_speckle_query(limit=2000) still caps at 500
+    from rook.speckle.impl import handle_speckle_query
+    q_cap_res = await handle_speckle_query(
+        {"project_id": "p1", "model_id": "m1", "version_id": "v-base", "limit": 2000},
+        env=env,
+        data_root=data_root,
+        client_factory=factory,
+    )
+    assert q_cap_res["success"] is True, q_cap_res
+    assert q_cap_res["data"]["count"] == 500
+    assert q_cap_res["data"]["truncated"] is True
 

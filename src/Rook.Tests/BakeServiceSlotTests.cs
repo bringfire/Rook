@@ -127,6 +127,49 @@ namespace Rook.Tests
             };
             Assert.False(BakeService.ValidateClearMode(invalidMode, out err));
             Assert.Contains("bogus", err);
+
+            var sharedRecreate = new BakeRequest
+            {
+                Targets = validSublayer.Targets,
+                CreateSublayers = false,
+                ClearExisting = true,
+                ClearMode = "recreate",
+            };
+            Assert.True(BakeService.ValidateClearMode(sharedRecreate, out _));
+            Assert.True(BakeService.ShouldUseRecreateMode(sharedRecreate));
+
+            var invalidWithoutClear = new BakeRequest
+            {
+                Targets = validSublayer.Targets,
+                CreateSublayers = true,
+                ClearExisting = false,
+                ClearMode = "bogus",
+            };
+            Assert.False(BakeService.ValidateClearMode(invalidWithoutClear, out _));
+        }
+
+        [Fact]
+        public void ValidateTargets_RejectsEmptyAndDuplicateTargets()
+        {
+            Assert.False(BakeService.ValidateTargets(new List<BakeTargetDto>(), out var emptyErr));
+            Assert.Contains("No targets", emptyErr);
+
+            var distinct = new List<BakeTargetDto>
+            {
+                new() { InstanceGuid = "aaaa-1111", OutputIndex = 0 },
+                new() { InstanceGuid = "aaaa-1111", OutputIndex = 1 },
+                new() { InstanceGuid = "bbbb-2222", OutputIndex = 0 },
+            };
+            Assert.True(BakeService.ValidateTargets(distinct, out var okErr));
+            Assert.Null(okErr);
+
+            var dup = new List<BakeTargetDto>
+            {
+                new() { InstanceGuid = "AAAA-1111", OutputIndex = 0 },
+                new() { InstanceGuid = "aaaa-1111", OutputIndex = 0 },
+            };
+            Assert.False(BakeService.ValidateTargets(dup, out var dupErr));
+            Assert.Contains("Duplicate bake target", dupErr);
         }
 
         [Fact]

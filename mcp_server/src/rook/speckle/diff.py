@@ -42,6 +42,10 @@ _IGNORED_DIFF_KEYS = frozenset(
 )
 
 
+def _is_ignored_diff_key(key: str) -> bool:
+    return key in _IGNORED_DIFF_KEYS or key.endswith(".rook:bake_time")
+
+
 def _unit_scale_to_meters(units: str | None) -> float | None:
     if not units:
         return None
@@ -163,7 +167,7 @@ def diff_element_sets(
         b = base_idx[app_id]
         t = target_idx[app_id]
         prop_deltas: dict[str, dict[str, Any]] = {}
-        all_keys = (set(b.keys()) | set(t.keys())) - _IGNORED_DIFF_KEYS
+        all_keys = {k for k in (set(b.keys()) | set(t.keys())) if not _is_ignored_diff_key(k)}
         for k in sorted(all_keys):
             bv = b.get(k)
             tv = t.get(k)
