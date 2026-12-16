@@ -1337,6 +1337,7 @@ void CRookServer::RegisterRoutes()
     m_server->Post("/bim/clear-selection", Rook::Handlers::HandleBimClearSelection);
     m_server->Post("/bim/export-elements", Rook::Handlers::HandleBimExportElements);
     m_server->Post("/bim/export-preset", Rook::Handlers::HandleBimExportPreset);
+    m_server->Post("/bim/document-catalog", Rook::Handlers::HandleBimDocumentCatalog);
     m_server->Post("/bim/run-transaction", Rook::Handlers::HandleBimRunTransaction);
     m_server->Post("/bim/transaction-receipt", Rook::Handlers::HandleBimTransactionReceipt);
 

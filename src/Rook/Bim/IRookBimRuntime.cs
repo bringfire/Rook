@@ -22,6 +22,8 @@ namespace Rook.Bim
 
         BimApiResponse ExportPreset(BimDiagnosticContext diagnostics, BimExportPresetRequest request);
 
+        BimApiResponse DocumentCatalog(BimDiagnosticContext diagnostics, BimDocumentCatalogRequest request);
+
         /// <summary>
         /// The only operation that writes the host BIM document: runs a script
         /// inside one named transaction and reports commit or rollback.

@@ -208,6 +208,7 @@ PUBLIC_READONLY_TOOL_NAMES = frozenset({
     "rhino_workbench_list",
     "road_intersection_candidates",
     "rookbim_active_document",
+    "rookbim_document_catalog",
     "rookbim_element_info",
     "rookbim_element_parameters",
     "rookbim_list_categories",

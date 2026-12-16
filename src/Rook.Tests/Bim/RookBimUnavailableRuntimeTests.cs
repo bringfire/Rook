@@ -35,6 +35,7 @@ namespace Rook.Tests.Bim
             AssertUnavailable(runtime.ElementParameters(BimDiagnosticContext.Disabled, new BimElementRequest()), configuredMessage);
             AssertUnavailable(runtime.SelectElements(BimDiagnosticContext.Disabled, new BimSelectElementsRequest()), configuredMessage);
             AssertUnavailable(runtime.ClearSelection(BimDiagnosticContext.Disabled), configuredMessage);
+            AssertUnavailable(runtime.DocumentCatalog(BimDiagnosticContext.Disabled, new BimDocumentCatalogRequest()), configuredMessage);
         }
 
         private static void AssertUnavailable(BimApiResponse response, string expectedMessage)

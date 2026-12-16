@@ -853,6 +853,10 @@ namespace Rook.Tests.Handlers
                 BimDiagnosticContext diagnostics,
                 BimExportPresetRequest request) => BimApiResponse.Ok(null);
 
+            public BimApiResponse DocumentCatalog(
+                BimDiagnosticContext diagnostics,
+                BimDocumentCatalogRequest request) => BimApiResponse.Ok(null);
+
             protected void Record(BimDiagnosticContext context)
             {
                 contexts.Enqueue(context);

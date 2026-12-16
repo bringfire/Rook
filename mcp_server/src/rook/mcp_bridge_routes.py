@@ -268,6 +268,7 @@ MCP_BRIDGE_ROUTES: dict[str, McpBridgeRoute] = {
     'rookbim_status': McpBridgeRoute('/bim/status', method='GET', payload='none', forward_port=True),
     'rookbim_active_document': McpBridgeRoute('/bim/active-document', method='GET', payload='none', forward_port=True),
     'rookbim_list_categories': McpBridgeRoute('/bim/categories', method='GET', payload='none', forward_port=True),
+    'rookbim_document_catalog': McpBridgeRoute('/bim/document-catalog', forward_port=True),
     'rookbim_query_elements': McpBridgeRoute('/bim/query-elements', forward_port=True),
     'rookbim_element_info': McpBridgeRoute('/bim/element-info', forward_port=True),
     'rookbim_element_parameters': McpBridgeRoute('/bim/element-parameters', forward_port=True),

@@ -51,6 +51,7 @@ namespace Rook.Handlers
             "clear_selection",
             "export_elements",
             "export_preset",
+            "document_catalog",
             "run_transaction",
             "transaction_receipt",
         };
@@ -247,6 +248,8 @@ namespace Rook.Handlers
                     "export_preset",
                     body,
                     request => runtime.ExportPreset(diagnostics, request)),
+                "document_catalog" => DispatchDocumentCatalog(
+                    runtime, diagnostics, control, body),
                 "run_transaction" => DispatchRunTransaction(
                     runtime, diagnostics, control, body),
                 _ => Fail(
@@ -283,6 +286,47 @@ namespace Rook.Handlers
                 InvokeRuntime(
                     diagnostics,
                     () => runtime.QueryElements(diagnostics, request)));
+        }
+
+        private ApiResponse DispatchDocumentCatalog(
+            IRookBimRuntime runtime,
+            BimDiagnosticContext diagnostics,
+            DispatchControlState control,
+            string? body)
+        {
+            BimDocumentCatalogRequest request;
+            try
+            {
+                request = DeserializeRequest<BimDocumentCatalogRequest>(diagnostics, body);
+            }
+            catch (JsonException ex)
+            {
+                return Fail(
+                    diagnostics,
+                    control,
+                    BimErrorCode.InvalidRequest,
+                    "document-catalog arguments have the wrong JSON type: " + ex.Message,
+                    400);
+            }
+
+            var validation = request.Validate();
+            if (!validation.Success)
+            {
+                return Fail(
+                    diagnostics,
+                    control,
+                    validation.ErrorCode,
+                    validation.Message ?? "BIM document catalog validation failed.",
+                    400);
+            }
+
+            return FromBimResponse(
+                diagnostics,
+                control,
+                "document_catalog",
+                InvokeRuntime(
+                    diagnostics,
+                    () => runtime.DocumentCatalog(diagnostics, request)));
         }
 
         private ApiResponse DispatchTransactionReceipt(
@@ -958,6 +1002,7 @@ namespace Rook.Handlers
                 "clear_selection" => "POST /bim/clear-selection",
                 "export_elements" => "POST /bim/export-elements",
                 "export_preset" => "POST /bim/export-preset",
+                "document_catalog" => "POST /bim/document-catalog",
                 "run_transaction" => "POST /bim/run-transaction",
                 "transaction_receipt" => "POST /bim/transaction-receipt",
                 _ => "POST /bim",

@@ -429,5 +429,40 @@ namespace Rook.Tests.Bim
             Assert.Single(result.Diagnostics.Examples);
             Assert.Equal("Parent", result.Categories[0].Parent!.Name);
         }
+
+        [Fact]
+        public void DocumentCatalogRequest_ValidatesDefaultsIncludesAndLimitBounds()
+        {
+            var defaults = new BimDocumentCatalogRequest();
+            Assert.True(defaults.Validate().Success);
+            Assert.Equal(200, defaults.EffectiveLimit);
+            Assert.True(defaults.IncludesSection("materials"));
+            Assert.True(defaults.IncludesSection("levels"));
+            Assert.False(defaults.IncludesSection("family_types"));
+
+            var filtered = new BimDocumentCatalogRequest
+            {
+                Include = new List<string> { "family_types" },
+                Category = "Structural Framing",
+                Contains = "Glulam",
+                Limit = 500,
+            };
+            Assert.True(filtered.Validate().Success);
+            Assert.True(filtered.IncludesSection("family_types"));
+            Assert.False(filtered.IncludesSection("materials"));
+
+            var badSection = new BimDocumentCatalogRequest
+            {
+                Include = new List<string> { "schedules" },
+            };
+            var badSectionValidation = badSection.Validate();
+            Assert.False(badSectionValidation.Success);
+            Assert.Equal(BimErrorCode.InvalidRequest, badSectionValidation.ErrorCode);
+
+            var badLimit = new BimDocumentCatalogRequest { Limit = 501 };
+            var badLimitValidation = badLimit.Validate();
+            Assert.False(badLimitValidation.Success);
+            Assert.Equal(BimErrorCode.InvalidRequest, badLimitValidation.ErrorCode);
+        }
     }
 }

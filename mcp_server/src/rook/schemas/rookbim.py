@@ -128,7 +128,11 @@ _ROOKBIM_RUN_TRANSACTION_DESCRIPTION = (
     "`final` is true the record will not change: if it is still unresolved, read "
     "the model back in that document before any further write.\n\n"
     "Names already bound in the script: doc (the active Autodesk.Revit.DB.Document), "
-    "uidoc, uiapp, app, DB (the Autodesk.Revit.DB namespace), UI (Autodesk.Revit.UI). "
+    "uidoc, uiapp, app, DB (the Autodesk.Revit.DB namespace), UI (Autodesk.Revit.UI), "
+    "read_3dm_geometries(path) -> (geoms, units) (reads a local .3dm cleanly from live "
+    "RhinoCommon without Rhino3dmIO add-in shadowing), and "
+    "set_directshape_geometry(ds, geom_or_list) (invokes the IList<GeometryObject> "
+    "SetShape overload directly). "
     "Example: `lvl = doc.GetElement(DB.ElementId(311)); lvl.Name = 'Level 02'; "
     "result = {'renamed': lvl.Id.Value}`. Lengths are Revit internal units (feet); "
     "convert with DB.UnitUtils.ConvertToInternalUnits. print() text comes back as "
@@ -462,6 +466,51 @@ def _rookbim_export_preset_to_rhino_schema() -> dict[str, Any]:
     }
 
 
+def _rookbim_document_catalog_schema() -> dict[str, Any]:
+    return {
+        "type": "object",
+        "properties": {
+            "include": {
+                "type": "array",
+                "items": {
+                    "type": "string",
+                    "enum": ["materials", "levels", "family_types"],
+                },
+                "minItems": 1,
+                "default": ["materials", "levels"],
+                "description": (
+                    "Catalog sections to return: 'materials', 'levels', and/or 'family_types'. "
+                    "Defaults to ['materials', 'levels']."
+                ),
+            },
+            "category": {
+                "type": "string",
+                "description": (
+                    "Optional Revit category filter (e.g. 'Structural Framing') applied to "
+                    "the 'family_types' section."
+                ),
+            },
+            "contains": {
+                "type": "string",
+                "description": (
+                    "Optional case-insensitive substring filter matched against material names/"
+                    "classes, level names, or family/type names."
+                ),
+            },
+            "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 500,
+                "default": 200,
+                "description": "Maximum items returned per requested catalog section (1..500).",
+            },
+            "port": _rookbim_port_schema(),
+        },
+        "required": [],
+        "additionalProperties": False,
+    }
+
+
 ROOKBIM_TOOLS: tuple[Tool, ...] = (
     Tool(
         name="rookbim_status",
@@ -474,7 +523,9 @@ ROOKBIM_TOOLS: tuple[Tool, ...] = (
     Tool(
         name="rookbim_active_document",
         description=(
-            "Return active Revit document identity and summary metadata from the RookBIM bridge."
+            "Return active Revit document identity, view summary, project coordinate frame "
+            "(ActiveProjectLocation / ProjectBasePoint / SurveyPoint / True North angle in "
+            "meters and radians), and length units from the RookBIM bridge."
             + _ROOKBIM_READS_ONLY
         ),
         inputSchema=_rookbim_empty_input_schema(),
@@ -488,6 +539,15 @@ ROOKBIM_TOOLS: tuple[Tool, ...] = (
         inputSchema=_rookbim_empty_input_schema(),
     ),
     Tool(
+        name="rookbim_document_catalog",
+        description=(
+            "Query bounded Revit document catalogs for materials, levels (elevations in meters), "
+            "and loaded family types (optionally filtered by category and substring)."
+            + _ROOKBIM_READS_ONLY
+        ),
+        inputSchema=_rookbim_document_catalog_schema(),
+    ),
+    Tool(
         name="rookbim_query_elements",
         description=(
             "Query Revit elements in the active view or whole document by category and parameter filters."
@@ -498,7 +558,8 @@ ROOKBIM_TOOLS: tuple[Tool, ...] = (
     Tool(
         name="rookbim_element_info",
         description=(
-            "Return core metadata for one Revit element identity envelope."
+            "Return core metadata for one Revit element identity envelope, including "
+            "ifcGuid, boundingBoxMeters, locationPointMeters, and locationCurveMeters."
             + _ROOKBIM_READS_ONLY
         ),
         inputSchema=_rookbim_identity_input_schema(),

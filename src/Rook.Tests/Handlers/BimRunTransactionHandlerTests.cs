@@ -373,6 +373,8 @@ namespace Rook.Tests.Handlers
             public BimApiResponse ClearSelection(BimDiagnosticContext diagnostics) => throw Touched();
             public BimApiResponse ExportElements(BimDiagnosticContext diagnostics, BimExportElementsRequest request) => throw Touched();
             public BimApiResponse ExportPreset(BimDiagnosticContext diagnostics, BimExportPresetRequest request) => throw Touched();
+
+            public BimApiResponse DocumentCatalog(BimDiagnosticContext diagnostics, BimDocumentCatalogRequest request) => throw Touched();
         }
 
         private sealed class RecordingRuntime : IRookBimRuntime
@@ -417,6 +419,8 @@ namespace Rook.Tests.Handlers
             public BimApiResponse ClearSelection(BimDiagnosticContext diagnostics) => BimApiResponse.Ok(null);
             public BimApiResponse ExportElements(BimDiagnosticContext diagnostics, BimExportElementsRequest request) => BimApiResponse.Ok(null);
             public BimApiResponse ExportPreset(BimDiagnosticContext diagnostics, BimExportPresetRequest request) => BimApiResponse.Ok(null);
+
+            public BimApiResponse DocumentCatalog(BimDiagnosticContext diagnostics, BimDocumentCatalogRequest request) => BimApiResponse.Ok(null);
         }
     }
 }

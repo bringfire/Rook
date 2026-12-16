@@ -268,6 +268,11 @@ namespace Rook.Tests.Plugin
             {
                 throw new NotSupportedException();
             }
+
+            public BimApiResponse DocumentCatalog(BimDiagnosticContext diagnostics, BimDocumentCatalogRequest request)
+            {
+                throw new NotSupportedException();
+            }
         }
     }
 }

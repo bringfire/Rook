@@ -256,6 +256,11 @@ namespace Rook.Tests.Capabilities
             {
                 throw new NotSupportedException();
             }
+
+            public BimApiResponse DocumentCatalog(BimDiagnosticContext diagnostics, BimDocumentCatalogRequest request)
+            {
+                throw new NotSupportedException();
+            }
         }
     }
 }
