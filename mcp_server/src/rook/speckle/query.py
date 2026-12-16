@@ -943,6 +943,9 @@ def query_parquet_bundle(
                     pos = 0
                     cur_props: dict[str, Any] = {}
                     prop_count_for_cur = 0
+                    cur_prop_bytes_est = 0
+                    next_byte_check = max_response_bytes
+                    next_size_check = 25
                     budget_exhausted = False
 
                     def _merge_cand(cand: dict[str, Any], props: dict[str, Any]) -> dict[str, Any]:
@@ -985,6 +988,9 @@ def query_parquet_bundle(
                                     break
                                 cur_props = {}
                                 prop_count_for_cur = 0
+                                cur_prop_bytes_est = 0
+                                next_byte_check = max_response_bytes
+                                next_size_check = 25
                                 pos += 1
                             if budget_exhausted or pos >= len(cand_rows):
                                 budget_exhausted = True
@@ -996,15 +1002,24 @@ def query_parquet_bundle(
                             if v_unit is not None and str(ppath) == "units":
                                 cur_props["units"] = v_unit
                             prop_count_for_cur += 1
-                            if prop_count_for_cur % 25 == 0:
+                            cur_prop_bytes_est += len(str(ppath)) + (len(val) if isinstance(val, str) else 16) + 12
+                            if (
+                                used_bytes + cur_prop_bytes_est > next_byte_check
+                                or prop_count_for_cur >= next_size_check
+                            ):
                                 preview = _merge_cand(cand_rows[pos], cur_props)
-                                if used_bytes + _rendered_mcp_row_bytes(preview) > max_response_bytes:
+                                exact_bytes = _rendered_mcp_row_bytes(preview)
+                                if used_bytes + exact_bytes > max_response_bytes:
                                     obj_truncated = True
                                     obj_trunc_reason = (
                                         "row_exceeds_max_response_bytes" if not obj_rows else "byte_limit"
                                     )
                                     budget_exhausted = True
                                     break
+                                cur_prop_bytes_est = exact_bytes
+                                next_byte_check = max(max_response_bytes, used_bytes + exact_bytes + 4096)
+                                if prop_count_for_cur >= next_size_check:
+                                    next_size_check *= 2
 
                     while not budget_exhausted and pos < len(cand_rows):
                         _check_deadline(deadline, timeout_seconds)
@@ -1893,6 +1908,7 @@ def enrich_parquet_pull_rows(
     deadline_timer.start()
     try:
         default_units: str | None = None
+        node_cols: set[str] = set()
         try:
             cur_desc = _execute_sql(
                 conn,
@@ -1954,13 +1970,16 @@ def enrich_parquet_pull_rows(
             return (list(rows), {}) if return_trusted_full else rows
         placeholders = ", ".join("?" for _ in row_ids)
         limit_clause = " LIMIT ?" if max_rows is not None else ""
+        has_def_ref = "def_ref" in node_cols
+        def_ref_cte_col = ", def_ref" if has_def_ref else ""
+        def_ref_sel_col = "n.def_ref" if has_def_ref else "NULL AS def_ref"
         if "rel_types" in shard_by_table:
             sql = (
                 "WITH rels AS (SELECT rel, src, dst FROM read_parquet(?)), "
                 "rtypes AS (SELECT rel, name FROM read_parquet(?)), "
-                "nds AS (SELECT id, name, transform, units, elevation FROM read_parquet(?)) "
+                f"nds AS (SELECT id, name, transform, units, elevation{def_ref_cte_col} FROM read_parquet(?)) "
                 "SELECT r.src AS object_index, r.dst AS rel_dst, n.id AS dst_node_id, "
-                "n.name, n.transform, n.units, n.elevation "
+                f"n.name, n.transform, n.units, n.elevation, {def_ref_sel_col} "
                 "FROM rels r JOIN rtypes rt ON rt.rel = r.rel "
                 "LEFT JOIN nds n ON n.id = r.dst "
                 f"WHERE rt.name = 'DISPLAY_INSTANCE' AND r.src IN ({placeholders}) "
@@ -1975,9 +1994,9 @@ def enrich_parquet_pull_rows(
         else:
             sql = (
                 "WITH rels AS (SELECT src, dst FROM read_parquet(?)), "
-                "nds AS (SELECT id, name, transform, units, elevation FROM read_parquet(?)) "
+                f"nds AS (SELECT id, name, transform, units, elevation{def_ref_cte_col} FROM read_parquet(?)) "
                 "SELECT r.src AS object_index, r.dst AS rel_dst, n.id AS dst_node_id, "
-                "n.name, n.transform, n.units, n.elevation "
+                f"n.name, n.transform, n.units, n.elevation, {def_ref_sel_col} "
                 f"FROM rels r LEFT JOIN nds n ON n.id = r.dst WHERE r.src IN ({placeholders}) "
                 f"ORDER BY r.src, r.dst{limit_clause}"
             )
@@ -1998,14 +2017,16 @@ def enrich_parquet_pull_rows(
                 "incomplete_slice_manifest",
                 f"Parquet placement expansion exceeded max_rows limit ({int(max_rows)}); narrow filters before pulling.",
             )
-        by_oid: dict[int, list[tuple[Any, Any, Any, Any]]] = {}
-        for oid, rel_dst, dst_node_id, nname, ntransform, nunits, nelev in fetched_rels:
+        by_oid: dict[int, list[tuple[Any, Any, Any, Any, int | None]]] = {}
+        for oid, rel_dst, dst_node_id, nname, ntransform, nunits, nelev, ndef_ref in fetched_rels:
             if dst_node_id is None:
                 raise SpeckleClientError(
                     "incomplete_bundle",
                     f"Object {int(oid)} references dangling DISPLAY_INSTANCE placement node {rel_dst}",
                 )
-            by_oid.setdefault(int(oid), []).append((nname, ntransform, nunits, nelev))
+            by_oid.setdefault(int(oid), []).append(
+                (nname, ntransform, nunits, nelev, int(ndef_ref) if ndef_ref is not None else None)
+            )
 
         # Count total expanded instances referencing each bundleRowId for accurate pull byte budget.
         inst_counts_by_oid: dict[int, int] = {}
@@ -2019,6 +2040,9 @@ def enrich_parquet_pull_rows(
 
         geom_by_oid: dict[int, dict[str, Any]] = {}
         full_raw_by_oid: dict[int, dict[str, Any]] = {}
+        geom_by_def_ref: dict[int, dict[str, Any]] = {}
+        full_raw_by_def_ref: dict[int, dict[str, Any]] = {}
+        direct_primary_oids: set[int] = set()
 
         if geom_shard_canonical and "rel_types" in shard_by_table:
             cur_gdesc = _execute_sql(
@@ -2256,6 +2280,51 @@ def enrich_parquet_pull_rows(
                         f"Parquet geometry expansion exceeded limit ({geom_fetch_cap}); narrow filters before pulling.",
                     )
 
+                def _decode_sgeo_display_blobs(
+                    owner_label: str, raw_blobs: list[bytes], *, rel_label: str = "DISPLAY"
+                ) -> dict[str, Any]:
+                    d_items: list[dict[str, Any]] = []
+                    for dblob in raw_blobs:
+                        if not is_sgeo_blob(dblob):
+                            raise SpeckleClientError(
+                                "unsupported_multi_display_object"
+                                if len(raw_blobs) > 1
+                                else "unsupported_slice_geometry",
+                                f"{owner_label} {rel_label} payload is not valid SGEO",
+                            )
+                        try:
+                            dec = decode_sgeo_to_full(dblob, verify_crc=True)
+                        except SgeoDecodeError as exc:
+                            raise SpeckleClientError(exc.code, str(exc)) from exc
+                        if dec is None:
+                            raise SpeckleClientError(
+                                "unsupported_multi_display_object"
+                                if len(raw_blobs) > 1
+                                else "unsupported_slice_geometry",
+                                f"{owner_label} contains unsupported {rel_label} SGEO primitive",
+                            )
+                        d_items.append(dec)
+                    if d_items:
+                        mesh_items = [d for d in d_items if d.get("kind") == "mesh"]
+                        if len(mesh_items) == len(d_items):
+                            return {
+                                "kind": "mesh",
+                                "meshes": mesh_items,
+                            }
+                        if len(d_items) == 1 and d_items[0].get("kind") in ("line", "polyline", "bbox"):
+                            return {
+                                "kind": "lightweight",
+                                "lightweight": d_items[0],
+                            }
+                        raise SpeckleClientError(
+                            "unsupported_multi_display_object",
+                            f"{owner_label} has unsupported multi-{rel_label} primitive combination",
+                        )
+                    raise SpeckleClientError(
+                        "unsupported_slice_geometry",
+                        f"{owner_label} has no decodable SGEO geometry blobs",
+                    )
+
                 if is_full:
                     solid_blobs: dict[int, bytes] = {}
                     display_blobs_by_oid: dict[int, list[bytes]] = {}
@@ -2302,45 +2371,9 @@ def enrich_parquet_pull_rows(
                                 "fallback_meshes": fb_meshes,
                             }
                         elif oid_int in display_blobs_by_oid:
-                            raw_displays = display_blobs_by_oid[oid_int]
-                            d_items: list[dict[str, Any]] = []
-                            for dblob in raw_displays:
-                                if not is_sgeo_blob(dblob):
-                                    raise SpeckleClientError(
-                                        "unsupported_multi_display_object"
-                                        if len(raw_displays) > 1
-                                        else "unsupported_slice_geometry",
-                                        f"Object {oid_int} DISPLAY payload is not valid SGEO",
-                                    )
-                                try:
-                                    dec = decode_sgeo_to_full(dblob, verify_crc=True)
-                                except SgeoDecodeError as exc:
-                                    raise SpeckleClientError(exc.code, str(exc)) from exc
-                                if dec is None:
-                                    raise SpeckleClientError(
-                                        "unsupported_multi_display_object"
-                                        if len(raw_displays) > 1
-                                        else "unsupported_slice_geometry",
-                                        f"Object {oid_int} contains unsupported DISPLAY SGEO primitive",
-                                    )
-                                d_items.append(dec)
-                            if d_items:
-                                mesh_items = [d for d in d_items if d.get("kind") == "mesh"]
-                                if len(mesh_items) == len(d_items):
-                                    full_raw_by_oid[oid_int] = {
-                                        "kind": "mesh",
-                                        "meshes": mesh_items,
-                                    }
-                                elif len(d_items) == 1 and d_items[0].get("kind") in ("line", "polyline", "bbox"):
-                                    full_raw_by_oid[oid_int] = {
-                                        "kind": "lightweight",
-                                        "lightweight": d_items[0],
-                                    }
-                                else:
-                                    raise SpeckleClientError(
-                                        "unsupported_multi_display_object",
-                                        f"Object {oid_int} has unsupported multi-DISPLAY primitive combination",
-                                    )
+                            full_raw_by_oid[oid_int] = _decode_sgeo_display_blobs(
+                                f"Object {oid_int}", display_blobs_by_oid[oid_int]
+                            )
                         elif oid_int in centerline_blobs_by_oid:
                             raw_cls = centerline_blobs_by_oid[oid_int]
                             if len(raw_cls) != 1 or not is_sgeo_blob(raw_cls[0]):
@@ -2363,6 +2396,128 @@ def enrich_parquet_pull_rows(
                                 "kind": "lightweight",
                                 "lightweight": dec_cl,
                             }
+
+                    # Resolve DISPLAY_INSTANCE -> def_ref -> DEFINES for objects lacking direct primary SOLID/DISPLAY geometry.
+                    direct_primary_oids = {
+                        oid_int
+                        for oid_int, edges in by_oid_edges.items()
+                        if edges.get("SOLID") or edges.get("DISPLAY")
+                    }
+                    needed_def_ref_counts: dict[int, int] = {}
+                    for row in rows:
+                        bid_val = row.get("bundleRowId")
+                        if bid_val is None:
+                            continue
+                        oid_int = int(bid_val)
+                        if oid_int in direct_primary_oids:
+                            continue
+                        for _, _, _, _, ndef_ref in by_oid.get(oid_int) or []:
+                            if ndef_ref is not None:
+                                needed_def_ref_counts[ndef_ref] = needed_def_ref_counts.get(ndef_ref, 0) + 1
+
+                    if needed_def_ref_counts:
+                        def_fetch_cap = max(len(needed_def_ref_counts) * 16, 2000)
+                        conn.execute("CREATE TEMP TABLE _rook_def_refs (def_id BIGINT)")
+                        conn.executemany(
+                            "INSERT INTO _rook_def_refs (def_id) VALUES (?)",
+                            [(d,) for d in sorted(needed_def_ref_counts)],
+                        )
+                        def_preflight_sql = (
+                            f"WITH g_all AS ({union_sql}), "
+                            "rels AS (SELECT rel, src, dst, ord FROM read_parquet(?)), "
+                            "rtypes AS (SELECT rel, name FROM read_parquet(?)) "
+                            "SELECT r.src AS def_id, r.dst AS dst, "
+                            "g_all.content IS NULL AS is_missing, "
+                            "CAST(COALESCE(octet_length(g_all.content), 0) AS BIGINT) AS byte_len "
+                            "FROM rels r "
+                            "JOIN rtypes rt ON rt.rel = r.rel "
+                            "JOIN _rook_def_refs dr ON dr.def_id = r.src "
+                            "LEFT JOIN g_all ON g_all.geom_idx = r.dst "
+                            "WHERE rt.name = 'DEFINES' "
+                            "ORDER BY r.src ASC, r.ord ASC LIMIT ?"
+                        )
+                        def_preflight_params: list[Any] = [
+                            *geom_shard_canonical,
+                            shard_by_table["relations"],
+                            shard_by_table["rel_types"],
+                            def_fetch_cap + 1,
+                        ]
+                        def_preflight_rows = _execute_sql(
+                            conn,
+                            def_preflight_sql,
+                            def_preflight_params,
+                            deadline=deadline,
+                            timeout_seconds=timeout_seconds,
+                        ).fetchall()
+                        if len(def_preflight_rows) > def_fetch_cap:
+                            raise SpeckleClientError(
+                                "incomplete_slice_manifest",
+                                f"Parquet DEFINES relation count exceeded limit ({def_fetch_cap}); narrow filters.",
+                            )
+                        wanted_def_pairs: list[tuple[int, int]] = []
+                        for raw_def_id, raw_dst, is_missing, raw_byte_len in def_preflight_rows:
+                            def_id_int = int(raw_def_id)
+                            if bool(is_missing):
+                                raise SpeckleClientError(
+                                    "incomplete_bundle",
+                                    f"Definition node {def_id_int} references dangling DEFINES geometry row {raw_dst}",
+                                )
+                            def_mult = needed_def_ref_counts.get(def_id_int, 1)
+                            total_preflight_bytes += def_mult * (int(raw_byte_len or 0) * 4 + 1024)
+                            if total_preflight_bytes > MAX_FULL_PULL_BYTES:
+                                raise SpeckleClientError(
+                                    "payload_limit_exceeded",
+                                    f"Estimated full pull payload bytes exceed {MAX_FULL_PULL_BYTES} byte limit before fetch",
+                                )
+                            wanted_def_pairs.append((def_id_int, int(raw_dst)))
+
+                        if wanted_def_pairs:
+                            conn.execute(
+                                "CREATE TEMP TABLE _rook_wanted_def_geoms (def_id BIGINT, geom_idx BIGINT)"
+                            )
+                            conn.executemany(
+                                "INSERT INTO _rook_wanted_def_geoms (def_id, geom_idx) VALUES (?, ?)",
+                                list(dict.fromkeys(wanted_def_pairs)),
+                            )
+                            def_geom_sql = (
+                                f"WITH g_all AS ({union_sql}), "
+                                "rels AS (SELECT rel, src, dst, ord FROM read_parquet(?)), "
+                                "rtypes AS (SELECT rel, name FROM read_parquet(?)) "
+                                "SELECT r.src AS def_id, g_all.content "
+                                "FROM rels r "
+                                "JOIN rtypes rt ON rt.rel = r.rel "
+                                "JOIN _rook_wanted_def_geoms w ON w.def_id = r.src AND w.geom_idx = r.dst "
+                                "JOIN g_all ON g_all.geom_idx = r.dst "
+                                "WHERE rt.name = 'DEFINES' "
+                                "ORDER BY r.src ASC, r.ord ASC LIMIT ?"
+                            )
+                            def_geom_params: list[Any] = [
+                                *geom_shard_canonical,
+                                shard_by_table["relations"],
+                                shard_by_table["rel_types"],
+                                def_fetch_cap + 1,
+                            ]
+                            fetched_def_geoms = _execute_sql(
+                                conn,
+                                def_geom_sql,
+                                def_geom_params,
+                                deadline=deadline,
+                                timeout_seconds=timeout_seconds,
+                            ).fetchall()
+                            if len(fetched_def_geoms) > def_fetch_cap:
+                                raise SpeckleClientError(
+                                    "incomplete_slice_manifest",
+                                    f"Parquet DEFINES expansion exceeded limit ({def_fetch_cap}); narrow filters before pulling.",
+                                )
+                            defines_blobs_by_def: dict[int, list[bytes]] = {}
+                            for raw_def_id, raw_content in fetched_def_geoms:
+                                if raw_content is None:
+                                    continue
+                                defines_blobs_by_def.setdefault(int(raw_def_id), []).append(bytes(raw_content))
+                            for def_id_int, def_blobs in defines_blobs_by_def.items():
+                                full_raw_by_def_ref[def_id_int] = _decode_sgeo_display_blobs(
+                                    f"Definition {def_id_int}", def_blobs, rel_label="DEFINES"
+                                )
                 else:
                     buckets_by_oid: dict[int, tuple[str, list[dict[str, Any]]]] = {}
                     for oid, rel_name, raw_content in fetched_geoms:
@@ -2389,8 +2544,76 @@ def enrich_parquet_pull_rows(
                         if merged is not None:
                             geom_by_oid[oid_int] = merged
 
+                    direct_primary_oids = {
+                        oid_int
+                        for oid_int, (rel_str, _decoded_list) in buckets_by_oid.items()
+                        if rel_str == "DISPLAY"
+                    }
+                    lw_def_refs = sorted(
+                        {
+                            ndef_ref
+                            for row in rows
+                            if row.get("bundleRowId") is not None
+                            and int(row["bundleRowId"]) not in direct_primary_oids
+                            for _, _, _, _, ndef_ref in (by_oid.get(int(row["bundleRowId"])) or [])
+                            if ndef_ref is not None
+                        }
+                    )
+                    if lw_def_refs:
+                        def_fetch_cap = max(len(lw_def_refs) * 16, 2000)
+                        conn.execute("CREATE TEMP TABLE _rook_lw_def_refs (def_id BIGINT)")
+                        conn.executemany(
+                            "INSERT INTO _rook_lw_def_refs (def_id) VALUES (?)",
+                            [(d,) for d in lw_def_refs],
+                        )
+                        lw_def_sql = (
+                            f"WITH g_all AS ({union_sql}), "
+                            "rels AS (SELECT rel, src, dst, ord FROM read_parquet(?)), "
+                            "rtypes AS (SELECT rel, name FROM read_parquet(?)) "
+                            "SELECT r.src AS def_id, g_all.content "
+                            "FROM rels r "
+                            "JOIN rtypes rt ON rt.rel = r.rel "
+                            "JOIN _rook_lw_def_refs dr ON dr.def_id = r.src "
+                            "JOIN g_all ON g_all.geom_idx = r.dst "
+                            "WHERE rt.name = 'DEFINES' "
+                            "ORDER BY r.src ASC, r.ord ASC LIMIT ?"
+                        )
+                        lw_def_params: list[Any] = [
+                            *geom_shard_canonical,
+                            shard_by_table["relations"],
+                            shard_by_table["rel_types"],
+                            def_fetch_cap + 1,
+                        ]
+                        fetched_lw_def = _execute_sql(
+                            conn,
+                            lw_def_sql,
+                            lw_def_params,
+                            deadline=deadline,
+                            timeout_seconds=timeout_seconds,
+                        ).fetchall()
+                        if len(fetched_lw_def) > def_fetch_cap:
+                            raise SpeckleClientError(
+                                "incomplete_slice_manifest",
+                                f"Parquet DEFINES expansion exceeded limit ({def_fetch_cap}); narrow filters before pulling.",
+                            )
+                        lw_buckets_by_def: dict[int, list[dict[str, Any]]] = {}
+                        for raw_def_id, raw_content in fetched_lw_def:
+                            if raw_content is None:
+                                continue
+                            raw_view = memoryview(raw_content)
+                            if not is_sgeo_blob(raw_view):
+                                continue
+                            decoded = decode_sgeo_to_lightweight(raw_view, verify_crc=True)
+                            if decoded is None:
+                                continue
+                            lw_buckets_by_def.setdefault(int(raw_def_id), []).append(decoded)
+                        for def_id_int, decoded_list in lw_buckets_by_def.items():
+                            merged = merge_lightweight_geometries(decoded_list)
+                            if merged is not None:
+                                geom_by_def_ref[def_id_int] = merged
+
         def _row_has_explicit_geom(target: Mapping[str, Any]) -> bool:
-            if {"minX", "minY", "maxX", "maxY"} <= set(target):
+            if all(target.get(k) is not None for k in ("minX", "minY", "maxX", "maxY")):
                 return True
             if any(
                 target.get(k) is not None
@@ -2399,10 +2622,21 @@ def enrich_parquet_pull_rows(
                 return True
             return False
 
-        def _attach_decoded_geom(target: dict[str, Any], oid_value: Any) -> None:
+        def _attach_decoded_geom(
+            target: dict[str, Any],
+            oid_value: Any,
+            *,
+            def_ref: int | None = None,
+        ) -> None:
             if is_full or oid_value is None or _row_has_explicit_geom(target):
                 return
-            decoded_geom = geom_by_oid.get(int(oid_value))
+            oid_int = int(oid_value)
+            if oid_int in direct_primary_oids:
+                decoded_geom = geom_by_oid.get(oid_int)
+            elif def_ref is not None:
+                decoded_geom = geom_by_def_ref.get(int(def_ref))
+            else:
+                decoded_geom = geom_by_oid.get(oid_int)
             if not decoded_geom:
                 return
             kind = decoded_geom.get("kind")
@@ -2424,10 +2658,16 @@ def enrich_parquet_pull_rows(
         def _build_trusted_entry(
             oid_int: int,
             *,
+            def_ref: int | None = None,
             eav_units: str | None,
             fallback_units: str | None,
         ) -> TrustedFullGeometry | None:
-            raw_entry = full_raw_by_oid.get(oid_int)
+            if oid_int in direct_primary_oids:
+                raw_entry = full_raw_by_oid.get(oid_int)
+            elif def_ref is not None:
+                raw_entry = full_raw_by_def_ref.get(int(def_ref))
+            else:
+                raw_entry = full_raw_by_oid.get(oid_int)
             if raw_entry is None:
                 return None
             r_kind = raw_entry["kind"]
@@ -2481,6 +2721,7 @@ def enrich_parquet_pull_rows(
             copy_row: dict[str, Any],
             oid_int: int | None,
             *,
+            def_ref: int | None = None,
             eav_units: str | None,
             fallback_units: str | None,
         ) -> None:
@@ -2493,7 +2734,7 @@ def enrich_parquet_pull_rows(
             enriched.append(copy_row)
             if is_full and oid_int is not None:
                 trusted = _build_trusted_entry(
-                    oid_int, eav_units=eav_units, fallback_units=fallback_units
+                    oid_int, def_ref=def_ref, eav_units=eav_units, fallback_units=fallback_units
                 )
                 if trusted is not None:
                     trusted_full_by_idx[idx_out] = trusted
@@ -2519,9 +2760,9 @@ def enrich_parquet_pull_rows(
                 continue
 
             total_p = len(placements)
-            for idx, (nname, ntransform, nunits, nelev) in enumerate(placements):
+            for idx, (nname, ntransform, nunits, nelev, ndef_ref) in enumerate(placements):
                 copy_row = dict(row)
-                _attach_decoded_geom(copy_row, bid)
+                _attach_decoded_geom(copy_row, bid, def_ref=ndef_ref)
                 placement_units = (
                     str(nunits).strip() if nunits and str(nunits).strip() else default_units
                 )
@@ -2552,6 +2793,7 @@ def enrich_parquet_pull_rows(
                 _append_enriched_row(
                     copy_row,
                     oid_int,
+                    def_ref=ndef_ref,
                     eav_units=orig_eav_units,
                     fallback_units=placement_units,
                 )
