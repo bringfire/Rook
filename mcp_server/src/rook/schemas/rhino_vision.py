@@ -9,12 +9,13 @@ VISION_CAPTURE_AND_3D_TOOLS: tuple[Tool, ...] = (
     Tool(
         name="rhino_render_view",
         description=(
-            "Synchronous shortcut to generate a styled image of a Rhino view "
-            "using an image-to-image sync model (Gemini / fal Nano Banana). "
-            "Prompt-only sync models (such as FLUX Schnell) and full model "
-            "switching across all registered models (including GPT Image 2.6, "
-            "FLUX 2, GPT Image 2 Edit, etc.) and batch local-file workflows use "
-            "rhino_vision_import_image + rhino_image_models + "
+            "Legacy synchronous shortcut to generate a styled image ONLY with "
+            "the older sync Nano Banana models ('nano-banana-2' default / 'nano-banana-pro', "
+            "or built-in sync fal equivalents 'fal-ai/nano-banana-2', 'fal-ai/nano-banana-pro'). "
+            "Does NOT support flagship Nano Banana 3 ('nano-banana-3' / 'gemini-nano-banana-3' fails "
+            "with image_job_required). For flagship Nano Banana 3 (1K–8K, thinking_level), "
+            "layer decomposition, prompt-only sync models (FLUX Schnell), or other registered models "
+            "(GPT Image 2.6, FLUX 2, GPT Image 2 Edit), use rhino_vision_import_image + rhino_image_models + "
             "rhino_image_estimate + rhino_generate_image. "
             "Prompt limit 16 KB. Inline Nano Banana accepts 15 MiB total. Explicit fal Nano Banana 2 and Pro accept 30 MiB per image and 64 MiB total."
         ),
@@ -28,7 +29,7 @@ VISION_CAPTURE_AND_3D_TOOLS: tuple[Tool, ...] = (
                     "items": {"type": "string"},
                     "description": "Optional reference images (max 8, combined size includes the primary image).",
                 },
-                "model": {"type": "string", "description": "Sync image model id or short alias (e.g. 'nano-banana-2', 'nano-banana-pro', 'fal-ai/nano-banana-2'). Call rhino_image_models to inspect all models."},
+                "model": {"type": "string", "description": "Legacy sync model id or short alias ONLY ('nano-banana-2' default, 'nano-banana-pro', 'fal-ai/nano-banana-2', 'fal-ai/nano-banana-pro'). Use rhino_generate_image for 'nano-banana-3'."},
                 "resolution": {"type": "string", "description": "Output resolution: '1K', '2K', or '4K' (default '1K')."},
                 "aspect_ratio": {"type": "string", "description": "Output aspect ratio, e.g. '1:1', '16:9' (default '1:1')."},
                 "port": {"type": "integer", "description": "Specific Rhino port to target (multi-instance support)."},
@@ -60,17 +61,102 @@ VISION_CAPTURE_AND_3D_TOOLS: tuple[Tool, ...] = (
     Tool(
         name="rhino_capture_depth",
         description=(
-            "Capture a depth map of the active Rhino view using the "
-            "Arctic display mode. Stores the result as a depth_map "
-            "artifact and returns artifact_id + file_path. Use this "
-            "as a conditioning input for ControlNet-style depth-guided "
-            "generation or as a standalone analysis output. No Gemini "
-            "API key required — the capture is entirely local."
+            "Capture a metric Z-buffer depth map using Rhino's native CRhinoZBuffer "
+            "on a detached viewport without modifying the user's docked viewport, falling back "
+            "to managed grayscale viewport capture unless require_zbuffer=true or camera is provided. "
+            "Pass BOTH width and height (plus optional view) to match rhino_viewport output resolution "
+            "and aspect ratio without resizing Rhino's window, or pass camera with explicit width/height "
+            "to lock to an exact detached camera frustum. Stores a depth_map artifact and returns "
+            "artifact_id + file_path. No API key required — capture is local."
         ),
         inputSchema={
             "type": "object",
             "properties": {
-                "max_edge": {"type": "integer", "description": "Maximum edge length of the captured bitmap in pixels (100 <= n <= 4096, default 1024)."},
+                "width": {
+                    "type": "integer",
+                    "minimum": 100,
+                    "maximum": 4000,
+                    "description": "Explicit detached output width in pixels (100 <= width <= 4000). BOTH width and height must be provided together (supplying only one is ignored without camera); required when camera is provided.",
+                },
+                "height": {
+                    "type": "integer",
+                    "minimum": 100,
+                    "maximum": 4000,
+                    "description": "Explicit detached output height in pixels (100 <= height <= 4000). BOTH width and height must be provided together (supplying only one is ignored without camera); required when camera is provided.",
+                },
+                "view": {
+                    "type": "string",
+                    "description": "Optional standard view ('Top', 'Bottom', 'Front', 'Back', 'Left', 'Right', 'Perspective') or saved named view name. Ignored when camera is provided.",
+                },
+                "view_id": {
+                    "type": "string",
+                    "description": "Optional Rhino viewport/layout detail UUID or numeric Rhino view runtime serial number to target explicitly.",
+                },
+                "invert": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "Depth polarity: true = near-white / far-black (default), false = near-black / far-white. Ignored by managed grayscale fallback.",
+                },
+                "require_zbuffer": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Require native CRhinoZBuffer metric depth and fail instead of falling back to managed grayscale viewport capture (automatically enforced when camera is provided; default false).",
+                },
+                "camera": {
+                    "type": "object",
+                    "description": "Optional explicit detached camera specification; overrides view, enforces require_zbuffer=true, and requires explicit width and height in [100, 4000].",
+                    "properties": {
+                        "projection": {
+                            "type": "string",
+                            "enum": ["perspective", "two_point", "parallel"],
+                            "description": "Camera projection type.",
+                        },
+                        "location": {
+                            "type": "array",
+                            "items": {"type": "number"},
+                            "minItems": 3,
+                            "maxItems": 3,
+                            "description": "Camera eye location [x, y, z].",
+                        },
+                        "direction": {
+                            "type": "array",
+                            "items": {"type": "number"},
+                            "minItems": 3,
+                            "maxItems": 3,
+                            "description": "Normalized forward view direction [dx, dy, dz].",
+                        },
+                        "up": {
+                            "type": "array",
+                            "items": {"type": "number"},
+                            "minItems": 3,
+                            "maxItems": 3,
+                            "description": "Normalized camera up vector [ux, uy, uz].",
+                        },
+                        "frustum": {
+                            "type": "array",
+                            "items": {"type": "number"},
+                            "minItems": 6,
+                            "maxItems": 6,
+                            "description": "Camera frustum bounds [left, right, bottom, top, near, far].",
+                        },
+                        "axial_target_distance": {
+                            "type": "number",
+                            "description": "Positive finite axial distance from camera location to target plane.",
+                        },
+                        "lens_mm": {
+                            "type": "number",
+                            "description": "Positive finite focal length in millimeters (e.g. 50.0).",
+                        },
+                    },
+                    "required": ["projection", "location", "direction", "up", "frustum", "axial_target_distance", "lens_mm"],
+                },
+                "max_edge": {
+                    "type": "integer",
+                    "minimum": 100,
+                    "maximum": 4096,
+                    "default": 1024,
+                    "description": "Maximum edge length in pixels when explicit width/height are omitted (100 <= n <= 4096, default 1024).",
+                },
                 "port": {"type": "integer", "description": "Specific Rhino port to target."},
             },
             "required": [],
@@ -506,14 +592,17 @@ VISION_GENERATION_TOOLS: tuple[Tool, ...] = (
     Tool(
         name="rhino_generate_image",
         description=(
-            "Submit an asynchronous image job for any model from rhino_image_models "
-            "(Nano Banana, GPT Image 2.6, FLUX 2, GPT Image 2 Edit, etc.). Pass "
-            "source images uniformly via media ([{semantic_role:'primary_image', "
-            "artifact_id, artifact_role:'image'}]; import local files first with "
-            "rhino_vision_import_image). Models with requires_quote_confirmation=true "
-            "require quote_fingerprint and max_estimated_cost_usd from "
-            "rhino_image_estimate. Returns job_id and state; poll "
-            "rhino_image_status then rhino_image_result."
+            "Recommended flagship image generation workflow across all models from "
+            "rhino_image_models — including Nano Banana 3 ('nano-banana-3' / "
+            "'gemini-nano-banana-3', up to 8K + thinking_level), "
+            "'nano-banana-3-layer-decomposition', GPT Image 2.6, FLUX 2, GPT Image 2 Edit, "
+            "and legacy sync tiers. Pass source/depth images uniformly via media "
+            "([{semantic_role:'primary_image', artifact_id, artifact_role:'image'}]; "
+            "import local PNG/JPEG files first with rhino_vision_import_image, or pass "
+            "depth_map/captured_viewport artifacts directly). Models with "
+            "requires_quote_confirmation=true require quote_fingerprint and "
+            "max_estimated_cost_usd from rhino_image_estimate. Returns job_id and state; "
+            "poll rhino_image_status then rhino_image_result."
         ),
         inputSchema={
             "type": "object",
