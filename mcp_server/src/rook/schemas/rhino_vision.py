@@ -11,11 +11,11 @@ VISION_CAPTURE_AND_3D_TOOLS: tuple[Tool, ...] = (
         description=(
             "Legacy synchronous shortcut to generate a styled image ONLY with "
             "the older sync Nano Banana models ('nano-banana-2' default / 'nano-banana-pro', "
-            "or configured fal equivalents). Does NOT support flagship Nano Banana 3 "
-            "('nano-banana-3' / 'gemini-nano-banana-3' fails with image_job_required). "
-            "For flagship Nano Banana 3 (1K–8K, thinking_level), layer decomposition, "
-            "prompt-only sync models (FLUX Schnell), or other registered models (GPT Image 2.6, "
-            "FLUX 2, GPT Image 2 Edit), use rhino_vision_import_image + rhino_image_models + "
+            "or built-in sync fal equivalents 'fal-ai/nano-banana-2', 'fal-ai/nano-banana-pro'). "
+            "Does NOT support flagship Nano Banana 3 ('nano-banana-3' / 'gemini-nano-banana-3' fails "
+            "with image_job_required). For flagship Nano Banana 3 (1K–8K, thinking_level), "
+            "layer decomposition, prompt-only sync models (FLUX Schnell), or other registered models "
+            "(GPT Image 2.6, FLUX 2, GPT Image 2 Edit), use rhino_vision_import_image + rhino_image_models + "
             "rhino_image_estimate + rhino_generate_image. "
             "Prompt limit 16 KB. Inline Nano Banana accepts 15 MiB total. Explicit fal Nano Banana 2 and Pro accept 30 MiB per image and 64 MiB total."
         ),
@@ -62,11 +62,12 @@ VISION_CAPTURE_AND_3D_TOOLS: tuple[Tool, ...] = (
         name="rhino_capture_depth",
         description=(
             "Capture a metric Z-buffer depth map using Rhino's native CRhinoZBuffer "
-            "on a detached viewport without modifying the user's docked viewport or display mode. "
-            "Pass explicit width and height (and optional view or camera) to lock the depth "
-            "frustum and resolution pixel-for-pixel to a matching rhino_viewport capture (e.g. "
-            "width=1920, height=1080). Stores the result as a depth_map artifact and returns "
-            "artifact_id + file_path. No API key required — the capture is entirely local."
+            "on a detached viewport without modifying the user's docked viewport, falling back "
+            "to managed grayscale viewport capture unless require_zbuffer=true or camera is provided. "
+            "Pass BOTH width and height (plus optional view) to match rhino_viewport output resolution "
+            "and aspect ratio without resizing Rhino's window, or pass camera with explicit width/height "
+            "to lock to an exact detached camera frustum. Stores a depth_map artifact and returns "
+            "artifact_id + file_path. No API key required — capture is local."
         ),
         inputSchema={
             "type": "object",
@@ -75,30 +76,35 @@ VISION_CAPTURE_AND_3D_TOOLS: tuple[Tool, ...] = (
                     "type": "integer",
                     "minimum": 100,
                     "maximum": 4000,
-                    "description": "Explicit detached output width in pixels (100 <= width <= 4000). Pair with height to match a rhino_viewport capture aspect ratio/frustum without resizing Rhino's window; required when camera is provided.",
+                    "description": "Explicit detached output width in pixels (100 <= width <= 4000). BOTH width and height must be provided together (supplying only one is ignored without camera); required when camera is provided.",
                 },
                 "height": {
                     "type": "integer",
                     "minimum": 100,
                     "maximum": 4000,
-                    "description": "Explicit detached output height in pixels (100 <= height <= 4000). Pair with width to match a rhino_viewport capture aspect ratio/frustum; required when camera is provided.",
+                    "description": "Explicit detached output height in pixels (100 <= height <= 4000). BOTH width and height must be provided together (supplying only one is ignored without camera); required when camera is provided.",
                 },
                 "view": {
                     "type": "string",
-                    "description": "Optional standard view ('Top', 'Bottom', 'Front', 'Back', 'Left', 'Right', 'Perspective') or saved named view name.",
+                    "description": "Optional standard view ('Top', 'Bottom', 'Front', 'Back', 'Left', 'Right', 'Perspective') or saved named view name. Ignored when camera is provided.",
                 },
                 "view_id": {
                     "type": "string",
-                    "description": "Optional Rhino viewport or layout detail UUID to target explicitly.",
+                    "description": "Optional Rhino viewport/layout detail UUID or numeric Rhino view runtime serial number to target explicitly.",
                 },
                 "invert": {
                     "type": "boolean",
                     "default": True,
-                    "description": "Depth polarity: true = near-white / far-black (default), false = near-black / far-white.",
+                    "description": "Depth polarity: true = near-white / far-black (default), false = near-black / far-white. Ignored by managed grayscale fallback.",
+                },
+                "require_zbuffer": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Require native CRhinoZBuffer metric depth and fail instead of falling back to managed grayscale viewport capture (automatically enforced when camera is provided; default false).",
                 },
                 "camera": {
                     "type": "object",
-                    "description": "Optional explicit detached camera specification requiring width and height in [100, 4000].",
+                    "description": "Optional explicit detached camera specification; overrides view, enforces require_zbuffer=true, and requires explicit width and height in [100, 4000].",
                     "properties": {
                         "projection": {
                             "type": "string",
@@ -137,10 +143,20 @@ VISION_CAPTURE_AND_3D_TOOLS: tuple[Tool, ...] = (
                             "type": "number",
                             "description": "Positive finite axial distance from camera location to target plane.",
                         },
+                        "lens_mm": {
+                            "type": "number",
+                            "description": "Positive finite focal length in millimeters (e.g. 50.0).",
+                        },
                     },
-                    "required": ["projection", "location", "direction", "up", "frustum", "axial_target_distance"],
+                    "required": ["projection", "location", "direction", "up", "frustum", "axial_target_distance", "lens_mm"],
                 },
-                "max_edge": {"type": "integer", "description": "Maximum edge length in pixels when explicit width/height are omitted (100 <= n <= 4096, default 1024)."},
+                "max_edge": {
+                    "type": "integer",
+                    "minimum": 100,
+                    "maximum": 4096,
+                    "default": 1024,
+                    "description": "Maximum edge length in pixels when explicit width/height are omitted (100 <= n <= 4096, default 1024).",
+                },
                 "port": {"type": "integer", "description": "Specific Rhino port to target."},
             },
             "required": [],
