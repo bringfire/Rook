@@ -103,12 +103,16 @@ public sealed class ProvenanceStampAndReceiptPaginatorTests
             BakeKey = "k1",
             UpdateMode = "replace",
             BakedCount = 5,
+            UnchangedCount = 2,
             InputsDigestSha256 = new string('b', 64),
             CreatedUtc = "2026-12-09T00:00:00Z",
+            TargetParamIds = [Guid.NewGuid().ToString("D")],
             Inputs = [new ExecutionInputEntry("n1", "Parameter", "Slider", "S1", new string('c', 64), "{\"value\":1}")],
             RhinoRefs = [new ExecutionRhinoRefEntry("p1", "n2", Guid.NewGuid().ToString("D"), true, "Curve", new string('d', 64))],
             DeletedRhinoGuids = [Guid.NewGuid().ToString("D")],
             BakedArtifacts = artifacts,
+            PreservedArtifactIds = [Guid.NewGuid().ToString("D"), Guid.NewGuid().ToString("D")],
+            PreservedRhinoGuids = [Guid.NewGuid().ToString("D")],
         };
 
         var seenSections = new HashSet<string>();
@@ -332,5 +336,59 @@ public sealed class ProvenanceStampAndReceiptPaginatorTests
             Assert.Equal(actual, embedded);
         }
         Assert.True(sawUnder1000 && sawAtLeast1000, "Expected sweep to span decimal boundary <1000 to >=1000 UTF-8 bytes.");
+    }
+
+    [Fact]
+    public void ReceiptPaginator_EmptyPreservedSectionsAutoSkip_AndLegacyHeaderDefaults()
+    {
+        var paramId = Guid.NewGuid().ToString("D");
+        var receipt = new ExecutionReceipt
+        {
+            ExecutionId = Guid.NewGuid().ToString("D"),
+            OperationId = "op-empty-preserved",
+            Gh2DocIdentity = Guid.NewGuid().ToString("D"),
+            VersionId = Guid.NewGuid().ToString("D"),
+            BakedCount = 1,
+            UnchangedCount = 0,
+            TargetParamIds = [paramId],
+            InputsDigestSha256 = new string('e', 64),
+            CreatedUtc = "2026-12-09T00:00:00Z",
+            BakedArtifacts =
+            [
+                new BakedArtifactEntry
+                {
+                    ArtifactId = Guid.NewGuid().ToString("D"),
+                    RhinoObjectGuid = Guid.NewGuid().ToString("D"),
+                    SourceObjectId = Guid.NewGuid().ToString("D"),
+                    SourceParamId = paramId,
+                    BakeKey = "k1",
+                    StampedUserString = true,
+                },
+            ],
+        };
+
+        var seenSections = new System.Collections.Generic.List<string>();
+        string? cursor = null;
+        do
+        {
+            var page = ReceiptPaginator.ReadPage(
+                receipt,
+                cursor,
+                maxPageBytes: GraphRootsConstants.DefaultMaxPageBytes,
+                (sec, items, next, more) => new { executionId = receipt.ExecutionId, section = sec, items, nextCursor = next, hasMore = more });
+            seenSections.Add(page.SectionName);
+            cursor = page.NextCursor;
+        } while (cursor != null);
+
+        Assert.Equal(["executionHeader", "bakedArtifacts"], seenSections);
+
+        const string legacyJson = """
+            {"executionId":"e1","operationId":"op1","gh2DocIdentity":"d1","versionId":"v1","bakedCount":2}
+            """;
+        var parsed = System.Text.Json.JsonSerializer.Deserialize<ExecutionReceipt>(legacyJson, GraphRootsJson.Portable)!;
+        Assert.Equal(0, parsed.UnchangedCount);
+        Assert.Empty(parsed.TargetParamIds);
+        Assert.Empty(parsed.PreservedArtifactIds);
+        Assert.Empty(parsed.PreservedRhinoGuids);
     }
 }

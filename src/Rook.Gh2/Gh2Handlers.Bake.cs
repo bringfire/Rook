@@ -7,11 +7,15 @@ using System.Threading;
 using Grasshopper2.Bake;
 using Grasshopper2.Components;
 using Grasshopper2.Data;
+using Grasshopper2.Data.Meta;
 using Grasshopper2.Doc;
 using Grasshopper2.Parameters;
+using Grasshopper2.Types.Assistant;
 using Rhino;
 using Rhino.DocObjects;
+using Rhino.Geometry;
 using Rook.Gh2.GraphRoots;
+using GhColour = Grasshopper2.Types.Colour.Colour;
 
 namespace Rook.Gh2
 {
@@ -44,6 +48,7 @@ namespace Rook.Gh2
             uint RhinoUndoSerial,
             int BakedCount,
             int ReplacedCount,
+            int UnchangedCount,
             int RemovedCount,
             int SkippedCount,
             List<object> BakedObjects,
@@ -140,6 +145,10 @@ namespace Rook.Gh2
             if (!Gh2EditValueParsers.ValidateRhinoLayerPath(layer, out var layerErr))
             {
                 return Gh2Responses.Error(400, "invalid_layer_name", layerErr, "Pass a valid Rhino layer path such as 'Facade::Panels'.");
+            }
+            if (layer != null)
+            {
+                layer = string.Join("::", layer.Split("::", StringSplitOptions.None).Select(seg => seg.Trim()));
             }
 
             var objName = req.TryGetProperty("name", out var nmEl) && nmEl.ValueKind == JsonValueKind.String
@@ -466,7 +475,7 @@ namespace Rook.Gh2
                             return new BakeCommitUiResult(409, "rhino_doc_changed_during_solve",
                                 "Active Rhino document changed or closed before bake commit.",
                                 "Refresh rhino_sessions / gh2_status and retry.", capturedEpoch, expectedSolveGen, 0u,
-                                0, 0, 0, 0, new List<object>(), new List<string>(), false, true);
+                                0, 0, 0, 0, 0, new List<object>(), new List<string>(), false, true);
                         }
 
                         var reResolved = _runtime.ResolveDocumentOnUiThread(docIdStr, out var reErrCode, out var reErrMsg);
@@ -475,7 +484,7 @@ namespace Rook.Gh2
                             return new BakeCommitUiResult(409, "document_closed_or_reopened_during_solve",
                                 reErrMsg ?? "GH2 document closed or reopened during pre-bake solve.",
                                 "Call gh2_snapshot and retry.", capturedEpoch, expectedSolveGen, 0u,
-                                0, 0, 0, 0, new List<object>(), new List<string>(), false, true);
+                                0, 0, 0, 0, 0, new List<object>(), new List<string>(), false, true);
                         }
 
                         var rec = _runtime.EnsureTrackedOnUiThread(reResolved);
@@ -484,7 +493,7 @@ namespace Rook.Gh2
                             return new BakeCommitUiResult(409, "epoch_or_solve_changed_during_bake",
                                 $"Document epoch/solve changed before bake commit (epoch {rec.Epoch}, solveGen {rec.SolveGeneration}; expected {capturedEpoch}, {expectedSolveGen}).",
                                 "Refresh gh2_snapshot / gh2_inspect_output and retry.", rec.Epoch, rec.SolveGeneration, 0u,
-                                0, 0, 0, 0, new List<object>(), new List<string>(), false, true);
+                                0, 0, 0, 0, 0, new List<object>(), new List<string>(), false, true);
                         }
 
                         // Re-resolve every target parameter and confirm settled non-faulted output trees BEFORE touching RhinoDoc
@@ -498,7 +507,7 @@ namespace Rook.Gh2
                                 return new BakeCommitUiResult(409, "epoch_or_solve_changed_during_bake",
                                     $"Target object/parameter '{spec.SourceParamId:D}' is no longer present.",
                                     "Refresh gh2_snapshot and retry.", rec.Epoch, rec.SolveGeneration, 0u,
-                                    0, 0, 0, 0, new List<object>(), new List<string>(), false, true);
+                                    0, 0, 0, 0, 0, new List<object>(), new List<string>(), false, true);
                             }
 
                             var ownerComp = param.ParentObject as Component;
@@ -510,7 +519,7 @@ namespace Rook.Gh2
                                 return new BakeCommitUiResult(409, "bake_outputs_stale_or_faulted",
                                     $"Output parameter '{param.UserName}' is stale or faulted (phase={st?.Phase.ToString() ?? "null"}, compFaulted={compFaulted}).",
                                     "Inspect gh2_errors / gh2_inspect_output and fix upstream faults before baking.", rec.Epoch, rec.SolveGeneration, 0u,
-                                    0, 0, 0, 0, new List<object>(), new List<string>(), false, true);
+                                    0, 0, 0, 0, 0, new List<object>(), new List<string>(), false, true);
                             }
 
                             resolvedTrees.Add((spec.SourceObjectId, spec.SourceParamId, st!.Data?.Tree()));
@@ -526,21 +535,29 @@ namespace Rook.Gh2
                                 "RhinoDoc.BeginUndoRecord returned 0 (undo recording disabled or nested undo active).",
                                 "Enable Rhino undo recording or retry outside another active Rhino undo bracket.",
                                 rec.Epoch, rec.SolveGeneration, 0u,
-                                0, 0, 0, 0, new List<object>(), new List<string>(), false, true);
+                                0, 0, 0, 0, 0, new List<object>(), new List<string>(), false, true);
                         }
 
                         var preLayerCount = 0;
                         var bakedObjects = new List<object>();
                         var bakedArtifacts = new List<BakedArtifactEntry>();
+                        var preservedArtifactIds = new List<string>();
+                        var preservedRhinoGuids = new List<string>();
                         var warnings = new List<string>();
                         var stampWarnings = new List<string>();
+                        var targetParamIds = validation.Targets
+                            .Select(t => t.SourceParamId.ToString("D"))
+                            .Distinct(StringComparer.OrdinalIgnoreCase)
+                            .ToList();
                         var totalBaked = 0;
                         var totalReplaced = 0;
+                        var totalUnchanged = 0;
                         var totalRemoved = 0;
                         var totalSkipped = 0;
-                        var pendingLedgerUpdates = new List<(Guid ParamId, List<Guid> NewIds)>();
+                        var pendingLedgerUpdates = new List<(Guid ParamId, List<Guid> OwnedIds)>();
                         var addedGuidsForRollbackCheck = new List<Guid>();
                         var deletedPriorGuids = new List<Guid>();
+                        var replacedPriorsForRollbackCheck = new List<ReplacedPriorRollbackSnapshot>();
                         var mutatedRhino = false;
                         Exception? bakeEx = null;
 
@@ -548,7 +565,6 @@ namespace Rook.Gh2
                         {
                             preLayerCount = rdoc.Layers.Count;
                             var preGh2UndoDepth = reResolved.Undo.CentralUndoSequence.Count();
-                            var fallback = rdoc.CreateDefaultAttributes();
                             var userPat = new UserPattern();
                             var metaPat = new MetaPattern(honorMetadata, honorMetadata);
                             if (layer != null)
@@ -562,6 +578,8 @@ namespace Rook.Gh2
                                 metaPat.UseName = false;
                             }
 
+                            var targetLayerCache = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
                             foreach (var (srcObjId, srcParamId, tree) in resolvedTrees)
                             {
                                 var processGuid = bakeKey != null
@@ -569,180 +587,406 @@ namespace Rook.Gh2
                                     : Guid.NewGuid();
                                 var processName = bakeKey ?? "RookBake";
 
-                                var priorAliveSet = new HashSet<Guid>();
+                                var priorByGuid = new Dictionary<Guid, RhinoObject>();
                                 if (updateMode == "replace" && bakeKey != null)
                                 {
                                     foreach (var lg in _bakeLedger.GetOwnedGuids(capturedSerial, reResolved.Identity, srcParamId, bakeKey))
                                     {
                                         var existing = rdoc.Objects.FindId(lg);
-                                        if (existing != null && !existing.IsDeleted) priorAliveSet.Add(lg);
+                                        if (existing != null && !existing.IsDeleted)
+                                            priorByGuid[lg] = existing;
                                     }
 
-                                    foreach (var (_, ro) in BakeContext.FindBakedObjects(rdoc, BakeDataState.Valid))
+                                    foreach (var searchState in new[] { BakeDataState.Valid, BakeDataState.Expired })
                                     {
-                                        if (ro == null || ro.IsDeleted) continue;
-                                        if (BakeKey.HarvestFromObject(ro, out var hk) == BakeDataState.Valid &&
-                                            hk.ProcessGuid == processGuid &&
-                                            string.Equals(hk.ProcessName, processName, StringComparison.Ordinal))
+                                        foreach (var (_, ro) in BakeContext.FindBakedObjects(rdoc, searchState))
                                         {
-                                            priorAliveSet.Add(ro.Id);
+                                            if (ro == null || ro.IsDeleted) continue;
+                                            var hkState = BakeKey.HarvestFromObject(ro, out var hk);
+                                            if ((hkState is BakeDataState.Valid or BakeDataState.Expired) &&
+                                                hk.ProcessGuid == processGuid &&
+                                                string.Equals(hk.ProcessName, processName, StringComparison.Ordinal))
+                                            {
+                                                priorByGuid[ro.Id] = ro;
+                                            }
                                         }
                                     }
                                 }
 
-                                var priorDeletedCount = 0;
-                                if (updateMode == "replace" && bakeKey != null && priorAliveSet.Count > 0)
+                                var priorCandidates = new List<PriorSlotCandidate>(priorByGuid.Count);
+                                foreach (var (pGuid, priorCandidateRo) in priorByGuid)
                                 {
-                                    // Rhino 9 BakeUpdateMode.Update skips unmatched/new items; replace atomically within this undo record.
-                                    foreach (var pidToDel in priorAliveSet)
+                                    var hkState = BakeKey.HarvestFromObject(priorCandidateRo, out var hk);
+                                    var hkMatchesTarget = (hkState is BakeDataState.Valid or BakeDataState.Expired) &&
+                                        hk.ProcessGuid == processGuid &&
+                                        string.Equals(hk.ProcessName, processName, StringComparison.Ordinal);
+                                    var partIdx = hkMatchesTarget ? BakeSlotKey.NormalizePartIndex(hk.PartIndex) : 0;
+
+                                    BakeSlotKey? resolvedSlot = null;
+                                    string? resolutionSrc = null;
+
+                                    var rawStamp = priorCandidateRo.Attributes.GetUserString(ProvenanceStamp.UserStringKey);
+                                    if (!string.IsNullOrWhiteSpace(rawStamp) &&
+                                        ProvenanceStamp.TryParseStamp(rawStamp, out var parsedPriorStamp) &&
+                                        parsedPriorStamp != null &&
+                                        string.Equals(parsedPriorStamp.Doc, reResolved.Identity.ToString("D"), StringComparison.OrdinalIgnoreCase) &&
+                                        string.Equals(parsedPriorStamp.Port, srcParamId.ToString("D"), StringComparison.OrdinalIgnoreCase) &&
+                                        string.Equals(parsedPriorStamp.Bk, bakeKey, StringComparison.Ordinal) &&
+                                        !string.IsNullOrEmpty(parsedPriorStamp.Path) &&
+                                        parsedPriorStamp.Idx.HasValue &&
+                                        parsedPriorStamp.Idx.Value >= 0)
                                     {
-                                        Interlocked.Exchange(ref bakeCommittedFlag, 1);
-                                        if (!rdoc.Objects.Delete(pidToDel, quiet: true))
-                                        {
-                                            throw new InvalidOperationException(
-                                                $"RhinoDoc refused deleting previously baked object '{pidToDel:D}' (object or layer may be locked).");
-                                        }
-                                        mutatedRhino = true;
-                                        deletedPriorGuids.Add(pidToDel);
-                                        priorDeletedCount++;
+                                        resolvedSlot = new BakeSlotKey(parsedPriorStamp.Path!, parsedPriorStamp.Idx.Value, partIdx);
+                                        resolutionSrc = "provenance_stamp";
                                     }
+                                    else if (hkMatchesTarget &&
+                                        tree != null &&
+                                        hk.TwigIndex >= 0 &&
+                                        hk.TwigIndex < tree.PathCount &&
+                                        hk.ItemIndex >= 0)
+                                    {
+                                        resolvedSlot = new BakeSlotKey(tree.Paths[hk.TwigIndex].ToString(), hk.ItemIndex, partIdx);
+                                        resolutionSrc = "bake_key";
+                                    }
+
+                                    priorCandidates.Add(new PriorSlotCandidate(pGuid, resolvedSlot, resolutionSrc));
                                 }
 
-                                var newGuids = new List<Guid>();
+                                var slotIndex = Gh2BakePlanner.BuildPriorSlotIndex(priorCandidates);
+                                warnings.AddRange(slotIndex.Warnings);
+
+                                var finalOwnedGuids = new List<Guid>();
+                                var claimedPriorGuids = new HashSet<Guid>();
+
                                 if (tree != null && tree.LeafCount > 0)
                                 {
-                                    Interlocked.Exchange(ref bakeCommittedFlag, 1);
-                                    mutatedRhino = true;
-                                    BakeContext.EnsureLayers(tree, rdoc, fallback, userPat, metaPat);
-                                    // Pass null attributes so BakeContext applies userPat overrides (layer, name).
                                     var ctx = new BakeContext(processName, processGuid, rdoc, (ObjectAttributes)null!, userPat, metaPat);
-                                    var rawIds = ctx.BakeTree(tree, BakeUpdateMode.Add) ?? Array.Empty<string>();
 
-                                    foreach (var rawId in rawIds)
+                                    for (var ti = 0; ti < tree.PathCount; ti++)
                                     {
-                                        if (!Guid.TryParse(rawId, out var g) || g == Guid.Empty) continue;
-                                        mutatedRhino = true;
-                                        newGuids.Add(g);
-                                        addedGuidsForRollbackCheck.Add(g);
-                                        totalBaked++;
+                                        var twigPathStr = tree.Paths[ti].ToString();
+                                        var twig = tree.Twigs[ti];
 
-                                        var ro = rdoc.Objects.FindId(g);
-                                        string? twigPathStr = null;
-                                        int? itemIndexVal = null;
-                                        string? actualLayer = null;
-                                        string? actualName = null;
-                                        string? geomType = null;
-                                        string? outputGeomSha256 = null;
-                                        var artifactId = ProvenanceStamp.ComputeArtifactId(executionGuid, g);
-                                        var stampedUserString = false;
-                                        string? stampError = null;
-                                        int? stampUtf8Bytes = null;
-
-                                        if (ro != null)
+                                        for (var ii = 0; ii < twig.LeafCount; ii++)
                                         {
-                                            if (ro.Attributes.LayerIndex >= 0 && ro.Attributes.LayerIndex < rdoc.Layers.Count)
+                                            if (twig.NullAt(ii))
                                             {
-                                                actualLayer = rdoc.Layers[ro.Attributes.LayerIndex].FullPath;
-                                            }
-                                            actualName = string.IsNullOrEmpty(ro.Attributes.Name) ? null : ro.Attributes.Name;
-                                            geomType = ro.ObjectType.ToString();
-                                            outputGeomSha256 = ComputeGeometrySha256(ro.Geometry);
-                                            if (BakeKey.HarvestFromObject(ro, out var bakedKey) == BakeDataState.Valid)
-                                            {
-                                                if (bakedKey.TwigIndex >= 0 && bakedKey.TwigIndex < tree.PathCount)
-                                                {
-                                                    twigPathStr = tree.Paths[bakedKey.TwigIndex].ToString();
-                                                }
-                                                itemIndexVal = bakedKey.ItemIndex;
+                                                totalSkipped++;
+                                                continue;
                                             }
 
-                                            if (stampProvenance)
+                                            var pear = twig[ii];
+                                            if (pear == null)
                                             {
-                                                try
+                                                totalSkipped++;
+                                                continue;
+                                            }
+
+                                            var assistant = TypeAssistantServer.FindByType(pear.Type);
+                                            if (assistant == null || !assistant.ZupportsBake)
+                                            {
+                                                totalSkipped++;
+                                                continue;
+                                            }
+
+                                            var rawGeoms = assistant.ToGeometry(pear)?.Where(g => g != null).ToArray();
+                                            if (rawGeoms == null || rawGeoms.Length == 0)
+                                            {
+                                                totalSkipped++;
+                                                continue;
+                                            }
+
+                                            var leafMeta = twig.MetaAt(ii);
+                                            var desiredMetaStrings = ExtractDesiredMetaStrings(leafMeta, honorMetadata, warnings);
+                                            var explicitLayerPath = ResolveExplicitLayerPath(userPat, metaPat, leafMeta, honorMetadata, warnings);
+                                            var curLayerIdx = rdoc.Layers.CurrentLayerIndex;
+                                            var curLayerPath = (curLayerIdx >= 0 && curLayerIdx < rdoc.Layers.Count)
+                                                ? rdoc.Layers[curLayerIdx].FullPath
+                                                : "Default";
+                                            var desiredLayerFullPath = explicitLayerPath ?? curLayerPath;
+                                            var desiredAttrs = ctx.SpecificAttributes(pear) ?? rdoc.CreateDefaultAttributes();
+
+                                            for (var p = 0; p < rawGeoms.Length; p++)
+                                            {
+                                                var rawGeom = rawGeoms[p];
+                                                var candidateGeom = NormalizeCandidateGeometry(rawGeom, pear.Item);
+                                                var desiredGeomSha = ComputeGeometrySha256(candidateGeom);
+
+                                                var slot = new BakeSlotKey(twigPathStr, ii, p);
+                                                var forceAddNew = slotIndex.CollidedSlots.Contains(slot);
+                                                RhinoObject? priorRo = null;
+                                                if (!forceAddNew &&
+                                                    slotIndex.SlotToGuid.TryGetValue(slot, out var matchedPriorGuid) &&
+                                                    priorByGuid.TryGetValue(matchedPriorGuid, out var foundPriorRo))
                                                 {
-                                                    var stampJson = ProvenanceStamp.BuildBoundedStampJson(
+                                                    priorRo = foundPriorRo;
+                                                }
+
+                                                var desiredState = BuildDesiredSlotState(
+                                                    desiredGeomSha,
+                                                    desiredLayerFullPath,
+                                                    desiredAttrs,
+                                                    stampProvenance,
+                                                    desiredMetaStrings);
+
+                                                PriorSlotState? priorState = null;
+                                                ProvenanceStampPointer? validPriorStamp = null;
+                                                string[] priorManagedKeys = Array.Empty<string>();
+                                                string? priorLayerFullPath = null;
+                                                string? priorRawStamp = null;
+                                                string? priorGeomSha = null;
+
+                                                if (priorRo != null)
+                                                {
+                                                    priorLayerFullPath = ResolvePriorLayerFullPath(rdoc, priorRo);
+                                                    priorGeomSha = ComputeGeometrySha256(priorRo.Geometry);
+                                                    var exactGeom = priorRo.Geometry != null &&
+                                                        GeometryBase.GeometryEquals(priorRo.Geometry, candidateGeom);
+
+                                                    priorManagedKeys = ReadManagedMetaKeys(priorRo.Attributes);
+                                                    var priorManagedVals = new Dictionary<string, string?>(StringComparer.Ordinal);
+                                                    foreach (var pmk in priorManagedKeys)
+                                                        priorManagedVals[pmk] = priorRo.Attributes.GetUserString(pmk);
+
+                                                    var hkPriorState = BakeKey.HarvestFromObject(priorRo, out var hkPrior);
+                                                    var bkValid = hkPriorState == BakeDataState.Valid;
+                                                    var bkMatches = bkValid &&
+                                                        hkPrior.ProcessGuid == processGuid &&
+                                                        string.Equals(hkPrior.ProcessName, processName, StringComparison.Ordinal) &&
+                                                        hkPrior.TwigIndex == ti &&
+                                                        hkPrior.ItemIndex == ii &&
+                                                        BakeSlotKey.NormalizePartIndex(hkPrior.PartIndex) == p;
+
+                                                    priorRawStamp = priorRo.Attributes.GetUserString(ProvenanceStamp.UserStringKey);
+                                                    var stampValid = IsStampValidForSlot(
+                                                        priorRawStamp,
                                                         reResolved.Identity,
-                                                        docVerInfo.VersionId,
-                                                        executionGuid,
-                                                        artifactId,
-                                                        srcObjId,
                                                         srcParamId,
+                                                        bakeKey,
                                                         twigPathStr,
-                                                        itemIndexVal,
-                                                        bakeKey);
-                                                    stampUtf8Bytes = System.Text.Encoding.UTF8.GetByteCount(stampJson);
-                                                    var attrs = ro.Attributes.Duplicate();
-                                                    var setOk = attrs.SetUserString(ProvenanceStamp.UserStringKey, stampJson);
-                                                    var commitOk = setOk && rdoc.Objects.ModifyAttributes(ro, attrs, true);
-                                                    if (commitOk)
+                                                        ii,
+                                                        out validPriorStamp);
+
+                                                    priorState = BuildPriorSlotState(
+                                                        priorRo,
+                                                        priorGeomSha,
+                                                        exactGeom,
+                                                        priorLayerFullPath,
+                                                        bkValid,
+                                                        bkMatches,
+                                                        stampValid,
+                                                        priorManagedKeys,
+                                                        priorManagedVals);
+                                                }
+
+                                                var action = Gh2BakePlanner.DecideSlotAction(priorState, desiredState, forceAddNew);
+
+                                                if (action == BakeSlotAction.SkipUnchanged && priorRo != null)
+                                                {
+                                                    claimedPriorGuids.Add(priorRo.Id);
+                                                    finalOwnedGuids.Add(priorRo.Id);
+                                                    totalUnchanged++;
+
+                                                    string? preservedAid = null;
+                                                    if (validPriorStamp != null &&
+                                                        Guid.TryParse(validPriorStamp.Aid, out var parsedPriorAid) &&
+                                                        parsedPriorAid != Guid.Empty)
                                                     {
-                                                        stampedUserString = true;
+                                                        preservedAid = parsedPriorAid.ToString("D");
+                                                        preservedArtifactIds.Add(preservedAid);
                                                     }
                                                     else
                                                     {
-                                                        stampError = !setOk
-                                                            ? "Attributes.SetUserString returned false."
-                                                            : "RhinoDoc.Objects.ModifyAttributes returned false.";
-                                                        stampWarnings.Add($"Failed stamping provenance on '{g:D}': {stampError}");
+                                                        preservedRhinoGuids.Add(priorRo.Id.ToString("D"));
                                                     }
+
+                                                    bakedObjects.Add(new
+                                                    {
+                                                        action = "unchanged",
+                                                        preserved = true,
+                                                        replacedInPlace = false,
+                                                        artifactId = preservedAid,
+                                                        rhinoObjectGuid = priorRo.Id.ToString("D"),
+                                                        sourceObjectId = srcObjId.ToString("D"),
+                                                        sourceParamId = srcParamId.ToString("D"),
+                                                        twigPath = twigPathStr,
+                                                        itemIndex = ii,
+                                                        partIndex = p,
+                                                        layer = priorLayerFullPath,
+                                                        name = string.IsNullOrEmpty(priorRo.Attributes.Name) ? null : priorRo.Attributes.Name,
+                                                        geometryType = priorRo.ObjectType.ToString(),
+                                                        outputGeometrySha256 = priorGeomSha,
+                                                    });
+                                                    continue;
                                                 }
-                                                catch (Exception stampEx)
+
+                                                if (action == BakeSlotAction.ReplaceInPlace && priorRo != null)
                                                 {
-                                                    stampError = stampEx.Message;
-                                                    stampWarnings.Add($"Exception stamping provenance on '{g:D}': {stampEx.Message}");
+                                                    claimedPriorGuids.Add(priorRo.Id);
+                                                    EnsureTargetLayerLockedSafeForReplace(
+                                                        rdoc,
+                                                        priorRo,
+                                                        explicitLayerPath,
+                                                        targetLayerCache,
+                                                        ref bakeCommittedFlag,
+                                                        ref mutatedRhino,
+                                                        out var targetLayerIndex);
+
+                                                    var snapshotDict = ReadManagedSnapshotMap(priorRo.Attributes, priorManagedKeys);
+                                                    replacedPriorsForRollbackCheck.Add(new ReplacedPriorRollbackSnapshot(
+                                                        priorRo.Id,
+                                                        priorGeomSha,
+                                                        priorRo.Attributes.LayerIndex,
+                                                        string.IsNullOrEmpty(priorRo.Attributes.Name) ? null : priorRo.Attributes.Name,
+                                                        Gh2BakePlanner.ComputeManagedStringsSha256(snapshotDict),
+                                                        priorRawStamp));
+
+                                                    Interlocked.Exchange(ref bakeCommittedFlag, 1);
+                                                    mutatedRhino = true;
+
+                                                    var geomChanged = priorState == null ||
+                                                        !priorState.ExactGeometryMatches ||
+                                                        !string.Equals(priorState.GeometrySha256, desiredGeomSha, StringComparison.OrdinalIgnoreCase);
+
+                                                    RhinoObject? targetRo = priorRo;
+                                                    var replaceOk = true;
+                                                    if (geomChanged)
+                                                    {
+                                                        replaceOk = rdoc.Objects.Replace(priorRo.Id, candidateGeom, ignoreModes: true);
+                                                        targetRo = replaceOk ? rdoc.Objects.FindId(priorRo.Id) : null;
+                                                        if (!replaceOk || targetRo == null || targetRo.IsDeleted)
+                                                        {
+                                                            replaceOk = false;
+                                                        }
+                                                    }
+
+                                                    if (!replaceOk)
+                                                    {
+                                                        warnings.Add($"In-place geometry Replace failed for '{priorRo.Id:D}' at slot {slot}; falling back to delete+recreate.");
+                                                        DeleteForFallbackRecreate(rdoc, priorRo.Id, deletedPriorGuids);
+                                                        AddNewSlotGeometry(
+                                                            rdoc, reResolved.Identity, docVerInfo.VersionId, executionGuid,
+                                                            srcObjId, srcParamId, bakeKey, processName, processGuid,
+                                                            ti, ii, p, twigPathStr, explicitLayerPath, targetLayerCache,
+                                                            candidateGeom, desiredAttrs, desiredMetaStrings, stampProvenance,
+                                                            isFallbackReplace: true, replacedPriorGuid: priorRo.Id,
+                                                            addedGuidsForRollbackCheck, finalOwnedGuids,
+                                                            bakedArtifacts, bakedObjects, stampWarnings,
+                                                            ref bakeCommittedFlag, ref mutatedRhino, ref totalBaked, ref totalReplaced);
+                                                        continue;
+                                                    }
+
+                                                    var newArtifactId = ProvenanceStamp.ComputeArtifactId(executionGuid, targetRo!.Id);
+                                                    var metaDiff = Gh2BakePlanner.ComputeManagedMetaDiff(
+                                                        priorManagedKeys,
+                                                        desiredMetaStrings,
+                                                        k => targetRo.Attributes.GetUserString(k));
+
+                                                    var modAttrs = BuildMergedDesiredAttributes(
+                                                        targetRo,
+                                                        desiredAttrs,
+                                                        targetLayerIndex,
+                                                        metaDiff,
+                                                        processName,
+                                                        processGuid,
+                                                        ti,
+                                                        ii,
+                                                        p,
+                                                        targetRo.Geometry?.DataCRC(0).ToString() ?? "0");
+
+                                                    string? stampError = null;
+                                                    var stampedUserString = false;
+                                                    int? stampUtf8Bytes = null;
+                                                    if (stampProvenance)
+                                                    {
+                                                        stampedUserString = TryStampAttributeProvenance(
+                                                            modAttrs, reResolved.Identity, docVerInfo.VersionId,
+                                                            executionGuid, newArtifactId, srcObjId, srcParamId,
+                                                            twigPathStr, ii, bakeKey, targetRo.Id, stampWarnings,
+                                                            out stampError, out stampUtf8Bytes);
+                                                    }
+
+                                                    var modOk = rdoc.Objects.ModifyAttributes(targetRo, modAttrs, quiet: true);
+                                                    var verifiedRo = modOk ? rdoc.Objects.FindId(targetRo.Id) : null;
+                                                    var postHkValid = verifiedRo != null &&
+                                                        !verifiedRo.IsDeleted &&
+                                                        BakeKey.HarvestFromObject(verifiedRo, out var hkPost) == BakeDataState.Valid &&
+                                                        hkPost.ProcessGuid == processGuid;
+
+                                                    if (!modOk || !postHkValid)
+                                                    {
+                                                        warnings.Add($"Post-replace BakeKey/attribute verification failed for '{priorRo.Id:D}' at slot {slot}; falling back to delete+recreate.");
+                                                        DeleteForFallbackRecreate(rdoc, priorRo.Id, deletedPriorGuids);
+                                                        AddNewSlotGeometry(
+                                                            rdoc, reResolved.Identity, docVerInfo.VersionId, executionGuid,
+                                                            srcObjId, srcParamId, bakeKey, processName, processGuid,
+                                                            ti, ii, p, twigPathStr, explicitLayerPath, targetLayerCache,
+                                                            candidateGeom, desiredAttrs, desiredMetaStrings, stampProvenance,
+                                                            isFallbackReplace: true, replacedPriorGuid: priorRo.Id,
+                                                            addedGuidsForRollbackCheck, finalOwnedGuids,
+                                                            bakedArtifacts, bakedObjects, stampWarnings,
+                                                            ref bakeCommittedFlag, ref mutatedRhino, ref totalBaked, ref totalReplaced);
+                                                        continue;
+                                                    }
+
+                                                    RecordCommittedArtifact(
+                                                        rdoc, verifiedRo!, newArtifactId, srcObjId, srcParamId, bakeKey,
+                                                        twigPathStr, ii, p, stampedUserString, stampError, stampUtf8Bytes,
+                                                        actionName: "replaced", replacedInPlace: true, replacedPriorGuid: null,
+                                                        bakedArtifacts, bakedObjects);
+                                                    finalOwnedGuids.Add(verifiedRo!.Id);
+                                                    totalReplaced++;
+                                                    totalBaked++;
+                                                    continue;
                                                 }
+
+                                                AddNewSlotGeometry(
+                                                    rdoc, reResolved.Identity, docVerInfo.VersionId, executionGuid,
+                                                    srcObjId, srcParamId, bakeKey, processName, processGuid,
+                                                    ti, ii, p, twigPathStr, explicitLayerPath, targetLayerCache,
+                                                    candidateGeom, desiredAttrs, desiredMetaStrings, stampProvenance,
+                                                    isFallbackReplace: false, replacedPriorGuid: null,
+                                                    addedGuidsForRollbackCheck, finalOwnedGuids,
+                                                    bakedArtifacts, bakedObjects, stampWarnings,
+                                                    ref bakeCommittedFlag, ref mutatedRhino, ref totalBaked, ref totalReplaced);
                                             }
                                         }
-                                        else if (stampProvenance)
-                                        {
-                                            stampError = "Baked RhinoObject could not be located in ActiveDoc for provenance stamping.";
-                                            stampWarnings.Add($"Failed stamping provenance on '{g:D}': {stampError}");
-                                        }
-
-                                        bakedArtifacts.Add(new BakedArtifactEntry
-                                        {
-                                            ArtifactId = artifactId.ToString("D"),
-                                            RhinoObjectGuid = g.ToString("D"),
-                                            SourceObjectId = srcObjId.ToString("D"),
-                                            SourceParamId = srcParamId.ToString("D"),
-                                            BakeKey = bakeKey,
-                                            TreePath = twigPathStr,
-                                            LeafIndex = itemIndexVal,
-                                            Layer = actualLayer,
-                                            Name = actualName,
-                                            GeometryType = geomType,
-                                            OutputGeometrySha256 = outputGeomSha256,
-                                            StampedUserString = stampedUserString,
-                                            StampError = stampError,
-                                            StampUtf8Bytes = stampUtf8Bytes,
-                                        });
-
-                                        bakedObjects.Add(new
-                                        {
-                                            artifactId = artifactId.ToString("D"),
-                                            rhinoObjectGuid = g.ToString("D"),
-                                            sourceObjectId = srcObjId.ToString("D"),
-                                            sourceParamId = srcParamId.ToString("D"),
-                                            twigPath = twigPathStr,
-                                            itemIndex = itemIndexVal,
-                                            layer = actualLayer,
-                                            name = actualName,
-                                            geometryType = geomType,
-                                            outputGeometrySha256 = outputGeomSha256,
-                                            stampedUserString,
-                                            stampError,
-                                        });
                                     }
-
-                                    var nonNullItems = Math.Max(0, tree.ItemCount - newGuids.Count);
-                                    totalSkipped += nonNullItems + tree.NullCount;
                                 }
 
                                 if (updateMode == "replace" && bakeKey != null)
                                 {
-                                    totalReplaced += Math.Min(priorDeletedCount, newGuids.Count);
-                                    totalRemoved += Math.Max(0, priorDeletedCount - newGuids.Count);
-                                    pendingLedgerUpdates.Add((srcParamId, newGuids));
+                                    foreach (var orphanGuid in priorByGuid.Keys)
+                                    {
+                                        if (claimedPriorGuids.Contains(orphanGuid))
+                                            continue;
+                                        if (!priorByGuid.TryGetValue(orphanGuid, out var orphanRo) || orphanRo.IsDeleted)
+                                            continue;
+
+                                        var lockRefusal = Gh2BakePlanner.EvaluateLockRefusal(
+                                            orphanGuid,
+                                            orphanRo.IsLocked,
+                                            orphanRo.IsReference,
+                                            orphanRo.Attributes.LayerIndex >= 0 && orphanRo.Attributes.LayerIndex < rdoc.Layers.Count,
+                                            orphanRo.Attributes.LayerIndex >= 0 && orphanRo.Attributes.LayerIndex < rdoc.Layers.Count &&
+                                                rdoc.Layers[orphanRo.Attributes.LayerIndex].IsLocked,
+                                            targetLayerLocked: false,
+                                            targetLayerPath: null);
+                                        if (lockRefusal != null)
+                                            throw new InvalidOperationException(lockRefusal);
+
+                                        Interlocked.Exchange(ref bakeCommittedFlag, 1);
+                                        if (!rdoc.Objects.Delete(orphanGuid, quiet: true))
+                                        {
+                                            throw new InvalidOperationException(
+                                                $"RhinoDoc refused deleting previously baked object '{orphanGuid:D}' (object or layer may be locked).");
+                                        }
+                                        mutatedRhino = true;
+                                        deletedPriorGuids.Add(orphanGuid);
+                                        totalRemoved++;
+                                    }
+
+                                    pendingLedgerUpdates.Add((srcParamId, finalOwnedGuids));
                                 }
                             }
 
@@ -793,6 +1037,17 @@ namespace Rook.Gh2
                                             }
                                         }
                                     }
+                                    if (rolledBack)
+                                    {
+                                        foreach (var snap in replacedPriorsForRollbackCheck)
+                                        {
+                                            if (!VerifyReplacedPriorRollback(rdoc, snap))
+                                            {
+                                                rolledBack = false;
+                                                break;
+                                            }
+                                        }
+                                    }
                                     if (rolledBack && rdoc.Layers.Count != preLayerCount)
                                     {
                                         rolledBack = false;
@@ -809,9 +1064,12 @@ namespace Rook.Gh2
                             }
                             else if (topUndoSerial != undoSerial)
                             {
-                                rolledBack = addedGuidsForRollbackCheck.Count == 0 &&
-                                    deletedPriorGuids.Count == 0 &&
-                                    rdoc.Layers.Count == preLayerCount;
+                                rolledBack = Gh2BakePlanner.IsNoUndoRecordRollbackSafe(
+                                    addedGuidsForRollbackCheck.Count,
+                                    deletedPriorGuids.Count,
+                                    replacedPriorsForRollbackCheck.Count,
+                                    preLayerCount,
+                                    rdoc.Layers.Count);
                             }
 
                             if (rolledBack)
@@ -821,7 +1079,7 @@ namespace Rook.Gh2
                                     $"Bake failed mid-batch and was rolled back cleanly: {bakeEx.Message}",
                                     "Fix target geometry/layer arguments and retry.",
                                     rec.Epoch, rec.SolveGeneration, undoSerial,
-                                    0, 0, 0, 0, new List<object>(), warnings, false, true);
+                                    0, 0, 0, 0, 0, new List<object>(), warnings, false, true);
                             }
 
                             Interlocked.Exchange(ref bakeCommittedFlag, 1);
@@ -829,14 +1087,14 @@ namespace Rook.Gh2
                                 $"Bake failed mid-batch and Rhino undo rollback was incomplete: {bakeEx.Message}",
                                 $"Use Rhino undo serial {undoSerial} or inspect RhinoDoc objects.",
                                 rec.Epoch, rec.SolveGeneration, undoSerial,
-                                totalBaked, totalReplaced, totalRemoved, totalSkipped, bakedObjects, warnings, true, false);
+                                totalBaked, totalReplaced, totalUnchanged, totalRemoved, totalSkipped, bakedObjects, warnings, true, false);
                         }
 
                         if (updateMode == "replace" && bakeKey != null)
                         {
-                            foreach (var (pid, newIds) in pendingLedgerUpdates)
+                            foreach (var (pid, ownedIds) in pendingLedgerUpdates)
                             {
-                                _bakeLedger.UpdateOwnedGuids(capturedSerial, reResolved.Identity, pid, bakeKey, newIds);
+                                _bakeLedger.UpdateOwnedGuids(capturedSerial, reResolved.Identity, pid, bakeKey, ownedIds);
                             }
                         }
 
@@ -868,16 +1126,20 @@ namespace Rook.Gh2
                             Changed = mutatedRhino,
                             BakedCount = totalBaked,
                             ReplacedCount = totalReplaced,
+                            UnchangedCount = totalUnchanged,
                             RemovedCount = totalRemoved,
                             SkippedCount = totalSkipped,
                             InputsDigestSha256 = fullInputsInfo.InputsDigestSha256,
                             CreatedUtc = DateTimeOffset.UtcNow.ToString("O"),
+                            TargetParamIds = targetParamIds,
                             Warnings = warnings,
                             StampWarnings = stampWarnings,
                             Inputs = fullInputsInfo.Inputs,
                             RhinoRefs = fullInputsInfo.RhinoRefs,
                             DeletedRhinoGuids = deletedPriorGuids.Select(x => x.ToString("D")).ToList(),
                             BakedArtifacts = bakedArtifacts,
+                            PreservedArtifactIds = preservedArtifactIds,
+                            PreservedRhinoGuids = preservedRhinoGuids,
                         };
                         string? pendingPath = null;
                         try
@@ -892,7 +1154,7 @@ namespace Rook.Gh2
 
                         return new BakeCommitUiResult(200, "", "", "",
                             rec.Epoch, rec.SolveGeneration, undoSerial,
-                            totalBaked, totalReplaced, totalRemoved, totalSkipped,
+                            totalBaked, totalReplaced, totalUnchanged, totalRemoved, totalSkipped,
                             bakedObjects, warnings, mutatedRhino, true, receipt, pendingPath);
                     },
                     onLateComplete: (lateRes, lateEx) =>
@@ -920,7 +1182,9 @@ namespace Rook.Gh2
                                     rhinoUndoSerial = lateRes.RhinoUndoSerial,
                                     bakedCount = lateRes.BakedCount,
                                     replacedCount = lateRes.ReplacedCount,
+                                    unchangedCount = lateRes.UnchangedCount,
                                     removedCount = lateRes.RemovedCount,
+                                    skippedCount = lateRes.SkippedCount,
                                     epoch = lateRes.Epoch,
                                 },
                                 executionId: executionIdStr,
@@ -961,6 +1225,7 @@ namespace Rook.Gh2
                             rhinoUndoSerial = commitRes.RhinoUndoSerial,
                             bakedCount = commitRes.BakedCount,
                             replacedCount = commitRes.ReplacedCount,
+                            unchangedCount = commitRes.UnchangedCount,
                             removedCount = commitRes.RemovedCount,
                             epoch = commitRes.Epoch,
                             solveGeneration = commitRes.SolveGeneration,
@@ -994,6 +1259,7 @@ namespace Rook.Gh2
                         rhinoUndoSerial = commitRes.RhinoUndoSerial,
                         bakedCount = commitRes.BakedCount,
                         replacedCount = commitRes.ReplacedCount,
+                        unchangedCount = commitRes.UnchangedCount,
                         removedCount = commitRes.RemovedCount,
                         skippedCount = commitRes.SkippedCount,
                         epoch = commitRes.Epoch,
@@ -1165,6 +1431,7 @@ namespace Rook.Gh2
                     rhinoUndoSerial = fullReceipt.RhinoUndoSerial,
                     bakedCount = fullReceipt.BakedCount,
                     replacedCount = fullReceipt.ReplacedCount,
+                    unchangedCount = fullReceipt.UnchangedCount,
                     removedCount = fullReceipt.RemovedCount,
                     skippedCount = fullReceipt.SkippedCount,
                     receiptComplete = true,
@@ -1192,6 +1459,7 @@ namespace Rook.Gh2
                 rhinoUndoSerial = fullReceipt?.RhinoUndoSerial ?? summary?.RhinoUndoSerial ?? 0u,
                 bakedCount = fullReceipt?.BakedCount ?? summary?.BakedCount ?? 0,
                 replacedCount = fullReceipt?.ReplacedCount ?? summary?.ReplacedCount ?? 0,
+                unchangedCount = fullReceipt?.UnchangedCount ?? summary?.UnchangedCount ?? 0,
                 removedCount = fullReceipt?.RemovedCount ?? summary?.RemovedCount ?? 0,
                 skippedCount = fullReceipt?.SkippedCount ?? summary?.SkippedCount ?? 0,
                 receiptComplete = false,
@@ -1241,6 +1509,7 @@ namespace Rook.Gh2
                     rhinoUndoSerial = res.RhinoUndoSerial,
                     bakedCount = res.BakedCount,
                     replacedCount = res.ReplacedCount,
+                    unchangedCount = res.UnchangedCount,
                     removedCount = res.RemovedCount,
                     skippedCount = res.SkippedCount,
                     bakedObjects = bakedSlice,
@@ -1321,6 +1590,714 @@ namespace Rook.Gh2
                 includeCallerScalars: false,
                 inlineReceipt: null,
                 isComplete: false);
+        }
+
+        private static GeometryBase NormalizeCandidateGeometry(GeometryBase rawGeom, object? pearItem)
+        {
+            GeometryBase candidate = rawGeom;
+            if (rawGeom is Surface surface &&
+                rawGeom is not Extrusion &&
+                rawGeom is not ClippingPlaneSurface)
+            {
+                var brep = surface.ToBrep();
+                if (brep != null)
+                    candidate = brep;
+            }
+
+            if (ReferenceEquals(candidate, pearItem))
+            {
+                candidate = candidate.Duplicate();
+            }
+
+            return candidate;
+        }
+
+        private static Dictionary<string, string> ExtractDesiredMetaStrings(
+            MetaData? leafMeta,
+            bool honorMetadata,
+            List<string> warnings)
+        {
+            if (!honorMetadata || leafMeta == null || leafMeta.Count == 0)
+            {
+                return new Dictionary<string, string>(StringComparer.Ordinal);
+            }
+
+            leafMeta.GetNamesAndValues(out MetaName[] names, out MetaValue[] values);
+            var rawEntries = new List<(string Key, bool IsTransient, string? FormattedValue)>(names.Length);
+            for (var i = 0; i < names.Length; i++)
+            {
+                var key = names[i].ToString();
+                var formatted = FormatMetaValueForUserString(values[i], key, warnings);
+                rawEntries.Add((key, names[i].IsTransient, formatted));
+            }
+
+            Gh2BakePlanner.ApplyMetaBudgets(rawEntries, out var accepted, out var budgetWarnings);
+            warnings.AddRange(budgetWarnings);
+            return accepted;
+        }
+
+        private static string? FormatMetaValueForUserString(MetaValue mv, string key, List<string> warnings)
+        {
+            if (mv.Type == MetaType.None) return null;
+            // OpenNURBS SetUserString(key, "") deletes the user string, so omit empty strings consistently.
+            if (mv.Get(out string sVal)) return string.IsNullOrEmpty(sVal) ? null : sVal;
+            if (mv.Get(out bool bVal)) return bVal ? "true" : "false";
+            if (mv.Get(out int iVal)) return iVal.ToString(CultureInfo.InvariantCulture);
+            if (mv.Get(out double dVal))
+            {
+                var formatted = Gh2BakePlanner.FormatDouble(dVal);
+                if (formatted == null)
+                    warnings.Add($"Skipped non-finite numeric GH2 MetaData key '{key}'.");
+                return formatted;
+            }
+            if (mv.Get(out Guid gVal)) return gVal.ToString("D");
+            if (mv.Get(out Point3d pVal))
+            {
+                var formatted = Gh2BakePlanner.FormatXyzArray(pVal.X, pVal.Y, pVal.Z);
+                if (formatted == null)
+                    warnings.Add($"Skipped non-finite Point3d GH2 MetaData key '{key}'.");
+                return formatted;
+            }
+            if (mv.Get(out Vector3d vVal))
+            {
+                var formatted = Gh2BakePlanner.FormatXyzArray(vVal.X, vVal.Y, vVal.Z);
+                if (formatted == null)
+                    warnings.Add($"Skipped non-finite Vector3d GH2 MetaData key '{key}'.");
+                return formatted;
+            }
+            if (mv.Get(out GhColour ghCol))
+            {
+                var (r, g, b, a, _) = FromGhColour(ghCol);
+                return Gh2BakePlanner.FormatRgbaArray(r, g, b, a);
+            }
+            if (mv.Get(out Eto.Drawing.Color etoCol))
+            {
+                return Gh2BakePlanner.FormatRgbaArray(
+                    (byte)Math.Clamp((int)Math.Round(etoCol.R * 255.0), 0, 255),
+                    (byte)Math.Clamp((int)Math.Round(etoCol.G * 255.0), 0, 255),
+                    (byte)Math.Clamp((int)Math.Round(etoCol.B * 255.0), 0, 255),
+                    (byte)Math.Clamp((int)Math.Round(etoCol.A * 255.0), 0, 255));
+            }
+
+            var text = MetaValue.FormatValue(mv.IntendedData ?? mv.InternalData);
+            return string.IsNullOrEmpty(text) ? null : text;
+        }
+
+        private static string? ResolveExplicitLayerPath(
+            UserPattern userPat,
+            MetaPattern metaPat,
+            MetaData? leafMeta,
+            bool honorMetadata,
+            List<string> warnings)
+        {
+            if (!string.IsNullOrWhiteSpace(userPat.Layer))
+                return userPat.Layer;
+
+            if (honorMetadata &&
+                metaPat.UseLayer &&
+                leafMeta != null &&
+                leafMeta.Get(StandardNames.Rhino.Layer, out string? metaLayerRaw) &&
+                !string.IsNullOrWhiteSpace(metaLayerRaw))
+            {
+                var trimmed = string.Join("::", metaLayerRaw.Split("::", StringSplitOptions.None).Select(seg => seg.Trim()));
+                if (Gh2EditValueParsers.ValidateRhinoLayerPath(metaLayerRaw, out var errMsg) &&
+                    Gh2EditValueParsers.ValidateRhinoLayerPath(trimmed, out errMsg))
+                    return trimmed;
+
+                warnings.Add($"Ignored invalid Rhino.Layer MetaData value '{trimmed}': {errMsg}");
+            }
+
+            return null;
+        }
+
+        private static string ResolvePriorLayerFullPath(RhinoDoc rdoc, RhinoObject ro)
+        {
+            var idx = ro.Attributes.LayerIndex;
+            if (idx >= 0 && idx < rdoc.Layers.Count)
+                return rdoc.Layers[idx].FullPath;
+            return "";
+        }
+
+        private static string[] ReadManagedMetaKeys(ObjectAttributes attrs)
+        {
+            if (attrs.UserDictionary.TryGetValue(Gh2BakePlanner.ManagedMetaKeysDictionaryKey, out var raw))
+            {
+                if (raw is IEnumerable<string> strSeq)
+                    return strSeq.Where(s => !string.IsNullOrWhiteSpace(s)).ToArray();
+                if (raw is string single && !string.IsNullOrWhiteSpace(single))
+                    return [single];
+            }
+            return Array.Empty<string>();
+        }
+
+        private static Dictionary<string, string?> ReadManagedSnapshotMap(
+            ObjectAttributes attrs,
+            IReadOnlyCollection<string> managedKeys)
+        {
+            var map = new Dictionary<string, string?>(StringComparer.Ordinal);
+            foreach (var key in managedKeys)
+            {
+                if (!string.IsNullOrWhiteSpace(key))
+                    map[key] = attrs.GetUserString(key);
+            }
+            return map;
+        }
+
+        private static bool IsStampValidForSlot(
+            string? rawStamp,
+            Guid docId,
+            Guid paramId,
+            string? bakeKey,
+            string twigPathStr,
+            int itemIndex,
+            out ProvenanceStampPointer? parsed)
+        {
+            parsed = null;
+            if (string.IsNullOrWhiteSpace(rawStamp) ||
+                !ProvenanceStamp.TryParseStamp(rawStamp, out parsed) ||
+                parsed == null)
+            {
+                return false;
+            }
+
+            return string.Equals(parsed.Doc, docId.ToString("D"), StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(parsed.Port, paramId.ToString("D"), StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(parsed.Bk, bakeKey, StringComparison.Ordinal) &&
+                string.Equals(parsed.Path, twigPathStr, StringComparison.Ordinal) &&
+                parsed.Idx == itemIndex &&
+                Guid.TryParse(parsed.Aid, out var aidGuid) &&
+                aidGuid != Guid.Empty;
+        }
+
+        private static DesiredSlotState BuildDesiredSlotState(
+            string? geomSha,
+            string desiredLayerFullPath,
+            ObjectAttributes desiredAttrs,
+            bool requireValidStamp,
+            IReadOnlyDictionary<string, string> desiredMetaStrings)
+            => new(
+                geomSha,
+                desiredLayerFullPath,
+                string.IsNullOrEmpty(desiredAttrs.Name) ? null : desiredAttrs.Name,
+                (int)desiredAttrs.ColorSource,
+                desiredAttrs.ObjectColor.ToArgb(),
+                (int)desiredAttrs.LinetypeSource,
+                desiredAttrs.LinetypeIndex,
+                desiredAttrs.LinetypePatternScale,
+                (int)desiredAttrs.PlotColorSource,
+                desiredAttrs.PlotColor.ToArgb(),
+                (int)desiredAttrs.PlotWeightSource,
+                desiredAttrs.PlotWeight,
+                desiredAttrs.WireDensity,
+                (int)desiredAttrs.Mode,
+                requireValidStamp,
+                desiredMetaStrings);
+
+        private static PriorSlotState BuildPriorSlotState(
+            RhinoObject ro,
+            string? priorGeomSha,
+            bool exactGeomMatches,
+            string priorLayerFullPath,
+            bool bakeKeyValid,
+            bool bakeKeyMatchesTarget,
+            bool stampValid,
+            IReadOnlyList<string> priorManagedKeys,
+            IReadOnlyDictionary<string, string?> priorManagedValues)
+        {
+            var attrs = ro.Attributes;
+            return new PriorSlotState(
+                ro.Id,
+                priorGeomSha,
+                exactGeomMatches,
+                priorLayerFullPath,
+                string.IsNullOrEmpty(attrs.Name) ? null : attrs.Name,
+                (int)attrs.ColorSource,
+                attrs.ObjectColor.ToArgb(),
+                (int)attrs.LinetypeSource,
+                attrs.LinetypeIndex,
+                attrs.LinetypePatternScale,
+                (int)attrs.PlotColorSource,
+                attrs.PlotColor.ToArgb(),
+                (int)attrs.PlotWeightSource,
+                attrs.PlotWeight,
+                attrs.WireDensity,
+                (int)attrs.Mode,
+                bakeKeyValid,
+                bakeKeyMatchesTarget,
+                stampValid,
+                priorManagedKeys,
+                priorManagedValues);
+        }
+
+        private static void EnsureLayerHierarchy(
+            RhinoDoc rdoc,
+            string? explicitLayerPath,
+            Dictionary<string, int> layerCache,
+            ref int bakeCommittedFlag,
+            ref bool mutatedRhino,
+            out int targetLayerIndex)
+        {
+            if (string.IsNullOrWhiteSpace(explicitLayerPath))
+            {
+                targetLayerIndex = rdoc.Layers.CurrentLayerIndex;
+                if (targetLayerIndex < 0 || targetLayerIndex >= rdoc.Layers.Count)
+                    throw new InvalidOperationException("RhinoDoc current layer index is invalid.");
+                if (rdoc.Layers[targetLayerIndex].IsLocked)
+                {
+                    throw new InvalidOperationException(
+                        $"RhinoDoc refused baking onto locked current layer '{rdoc.Layers[targetLayerIndex].FullPath}'.");
+                }
+                return;
+            }
+
+            if (layerCache.TryGetValue(explicitLayerPath, out var cachedIdx) &&
+                cachedIdx >= 0 &&
+                cachedIdx < rdoc.Layers.Count &&
+                !rdoc.Layers[cachedIdx].IsDeleted)
+            {
+                if (rdoc.Layers[cachedIdx].IsLocked)
+                {
+                    throw new InvalidOperationException(
+                        $"RhinoDoc refused baking onto locked layer '{rdoc.Layers[cachedIdx].FullPath}'.");
+                }
+                targetLayerIndex = cachedIdx;
+                return;
+            }
+
+            var segments = explicitLayerPath.Split("::", StringSplitOptions.None);
+            var parentId = Guid.Empty;
+            var currentIdx = -1;
+
+            foreach (var segment in segments)
+            {
+                currentIdx = FindActiveChildLayerIndex(rdoc, parentId, segment);
+                if (currentIdx < 0)
+                {
+                    Interlocked.Exchange(ref bakeCommittedFlag, 1);
+                    mutatedRhino = true;
+                    var newLayer = new Layer { Name = segment };
+                    if (parentId != Guid.Empty)
+                        newLayer.ParentLayerId = parentId;
+                    currentIdx = rdoc.Layers.Add(newLayer);
+                    if (currentIdx < 0 || currentIdx >= rdoc.Layers.Count)
+                        throw new InvalidOperationException($"RhinoDoc refused creating layer '{explicitLayerPath}'.");
+                }
+                parentId = rdoc.Layers[currentIdx].Id;
+            }
+
+            if (rdoc.Layers[currentIdx].IsLocked)
+            {
+                throw new InvalidOperationException(
+                    $"RhinoDoc refused baking onto locked target layer '{rdoc.Layers[currentIdx].FullPath}'.");
+            }
+
+            layerCache[explicitLayerPath] = currentIdx;
+            targetLayerIndex = currentIdx;
+        }
+
+        private static int FindActiveChildLayerIndex(RhinoDoc rdoc, Guid parentId, string name)
+        {
+            for (var i = 0; i < rdoc.Layers.Count; i++)
+            {
+                var lyr = rdoc.Layers[i];
+                if (!lyr.IsDeleted &&
+                    lyr.ParentLayerId == parentId &&
+                    string.Equals(lyr.Name, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    return i;
+                }
+            }
+            return -1;
+        }
+
+        private static void EnsureTargetLayerLockedSafeForReplace(
+            RhinoDoc rdoc,
+            RhinoObject priorRo,
+            string? explicitLayerPath,
+            Dictionary<string, int> layerCache,
+            ref int bakeCommittedFlag,
+            ref bool mutatedRhino,
+            out int targetLayerIndex)
+        {
+            var srcLayerIdx = priorRo.Attributes.LayerIndex;
+            var srcLayerValid = srcLayerIdx >= 0 && srcLayerIdx < rdoc.Layers.Count;
+            var srcLayerLocked = srcLayerValid && rdoc.Layers[srcLayerIdx].IsLocked;
+
+            var preLockedTarget = false;
+            string? preLockedTargetPath = explicitLayerPath;
+            if (!string.IsNullOrWhiteSpace(explicitLayerPath))
+            {
+                var existingTargetIdx = FindExistingActiveLayerIndex(rdoc, explicitLayerPath);
+                if (existingTargetIdx >= 0 && rdoc.Layers[existingTargetIdx].IsLocked)
+                    preLockedTarget = true;
+            }
+            else
+            {
+                var curIdx = rdoc.Layers.CurrentLayerIndex;
+                if (curIdx >= 0 && curIdx < rdoc.Layers.Count && rdoc.Layers[curIdx].IsLocked)
+                {
+                    preLockedTarget = true;
+                    preLockedTargetPath = rdoc.Layers[curIdx].FullPath;
+                }
+            }
+
+            var lockRefusal = Gh2BakePlanner.EvaluateLockRefusal(
+                priorRo.Id,
+                priorRo.IsLocked,
+                priorRo.IsReference,
+                srcLayerValid,
+                srcLayerLocked,
+                preLockedTarget,
+                preLockedTargetPath);
+            if (lockRefusal != null)
+                throw new InvalidOperationException(lockRefusal);
+
+            EnsureLayerHierarchy(rdoc, explicitLayerPath, layerCache, ref bakeCommittedFlag, ref mutatedRhino, out targetLayerIndex);
+        }
+
+        private static int FindExistingActiveLayerIndex(RhinoDoc rdoc, string fullPath)
+        {
+            var segments = fullPath.Split("::", StringSplitOptions.None);
+            var parentId = Guid.Empty;
+            var currentIdx = -1;
+            foreach (var seg in segments)
+            {
+                currentIdx = FindActiveChildLayerIndex(rdoc, parentId, seg);
+                if (currentIdx < 0) return -1;
+                parentId = rdoc.Layers[currentIdx].Id;
+            }
+            return currentIdx;
+        }
+
+        private static void CopyGh2ControlledAttributes(ObjectAttributes targetAttrs, ObjectAttributes desiredAttrs, int targetLayerIndex)
+        {
+            targetAttrs.LayerIndex = targetLayerIndex;
+            targetAttrs.Name = desiredAttrs.Name;
+            targetAttrs.ColorSource = desiredAttrs.ColorSource;
+            targetAttrs.ObjectColor = desiredAttrs.ObjectColor;
+            targetAttrs.LinetypeSource = desiredAttrs.LinetypeSource;
+            targetAttrs.LinetypeIndex = desiredAttrs.LinetypeIndex;
+            targetAttrs.LinetypePatternScale = desiredAttrs.LinetypePatternScale;
+            targetAttrs.PlotColorSource = desiredAttrs.PlotColorSource;
+            targetAttrs.PlotColor = desiredAttrs.PlotColor;
+            targetAttrs.PlotWeightSource = desiredAttrs.PlotWeightSource;
+            targetAttrs.PlotWeight = desiredAttrs.PlotWeight;
+            targetAttrs.WireDensity = desiredAttrs.WireDensity;
+            targetAttrs.Mode = desiredAttrs.Mode;
+        }
+
+        // Cached exact-overload delegates bypass Roslyn's overload resolution against System.Drawing.Font (unreferenced in Rook.Gh2.csproj).
+        private static readonly Func<Rhino.Collections.ArchivableDictionary, string, IEnumerable<string>, bool> SetArchivableStringArray =
+            CreateArchivableSetDelegate<IEnumerable<string>>();
+        private static readonly Func<Rhino.Collections.ArchivableDictionary, string, Guid, bool> SetArchivableGuid =
+            CreateArchivableSetDelegate<Guid>();
+        private static readonly Func<Rhino.Collections.ArchivableDictionary, string, string, bool> SetArchivableString =
+            CreateArchivableSetDelegate<string>();
+
+        private static Func<Rhino.Collections.ArchivableDictionary, string, TValue, bool> CreateArchivableSetDelegate<TValue>()
+        {
+            var method = typeof(Rhino.Collections.ArchivableDictionary).GetMethod(
+                nameof(Rhino.Collections.ArchivableDictionary.Set),
+                new[] { typeof(string), typeof(TValue) })
+                ?? throw new MissingMethodException(nameof(Rhino.Collections.ArchivableDictionary), $"Set(string, {typeof(TValue).Name})");
+            return method.CreateDelegate<Func<Rhino.Collections.ArchivableDictionary, string, TValue, bool>>();
+        }
+
+        private static void ApplyManagedMetaAndBakeKey(
+            ObjectAttributes attrs,
+            ManagedMetaDiffResult metaDiff,
+            string processName,
+            Guid processGuid,
+            int ti,
+            int ii,
+            int partIndex,
+            Guid objectGuid,
+            string geomCrcHash)
+        {
+            foreach (var keyToDel in metaDiff.KeysToDelete)
+            {
+                if (!Gh2BakePlanner.IsReservedInfraKey(keyToDel))
+                    attrs.DeleteUserString(keyToDel);
+            }
+
+            foreach (var (keyToSet, valToSet) in metaDiff.KeysToSet)
+            {
+                if (!Gh2BakePlanner.IsReservedInfraKey(keyToSet))
+                    attrs.SetUserString(keyToSet, valToSet);
+            }
+
+            if (metaDiff.NextManagedKeys.Length > 0)
+                SetArchivableStringArray(attrs.UserDictionary, Gh2BakePlanner.ManagedMetaKeysDictionaryKey, metaDiff.NextManagedKeys);
+            else
+                attrs.UserDictionary.Remove(Gh2BakePlanner.ManagedMetaKeysDictionaryKey);
+
+            var bk = new BakeKey(processName, processGuid, ti, ii, partIndex);
+            bk.AssignToDictionary(attrs.UserDictionary);
+            SetArchivableGuid(attrs.UserDictionary, BakeKey.BakeObjectGuid, objectGuid);
+            SetArchivableString(attrs.UserDictionary, BakeKey.BakeObjectHash, geomCrcHash);
+        }
+
+        private static ObjectAttributes BuildMergedDesiredAttributes(
+            RhinoObject targetRo,
+            ObjectAttributes desiredAttrs,
+            int targetLayerIndex,
+            ManagedMetaDiffResult metaDiff,
+            string processName,
+            Guid processGuid,
+            int ti,
+            int ii,
+            int partIndex,
+            string geomCrcHash)
+        {
+            // Clone targetRo.Attributes to preserve manual user UserStrings and third-party UserDictionary entries.
+            var attrs = targetRo.Attributes.Duplicate();
+            CopyGh2ControlledAttributes(attrs, desiredAttrs, targetLayerIndex);
+            ApplyManagedMetaAndBakeKey(attrs, metaDiff, processName, processGuid, ti, ii, partIndex, targetRo.Id, geomCrcHash);
+            return attrs;
+        }
+
+        private static bool TryStampAttributeProvenance(
+            ObjectAttributes attrs,
+            Guid docId,
+            Guid versionId,
+            Guid executionGuid,
+            Guid artifactId,
+            Guid srcObjId,
+            Guid srcParamId,
+            string? twigPathStr,
+            int itemIndex,
+            string? bakeKey,
+            Guid rhinoObjGuid,
+            List<string> stampWarnings,
+            out string? stampError,
+            out int? stampUtf8Bytes)
+        {
+            stampError = null;
+            stampUtf8Bytes = null;
+            try
+            {
+                var stampJson = ProvenanceStamp.BuildBoundedStampJson(
+                    docId, versionId, executionGuid, artifactId,
+                    srcObjId, srcParamId, twigPathStr, itemIndex, bakeKey);
+                stampUtf8Bytes = System.Text.Encoding.UTF8.GetByteCount(stampJson);
+                if (!attrs.SetUserString(ProvenanceStamp.UserStringKey, stampJson))
+                {
+                    stampError = "Attributes.SetUserString returned false.";
+                    stampWarnings.Add($"Failed stamping provenance on '{rhinoObjGuid:D}': {stampError}");
+                    return false;
+                }
+                return true;
+            }
+            catch (Exception stampEx)
+            {
+                stampError = stampEx.Message;
+                stampWarnings.Add($"Exception stamping provenance on '{rhinoObjGuid:D}': {stampEx.Message}");
+                return false;
+            }
+        }
+
+        private static void DeleteForFallbackRecreate(
+            RhinoDoc rdoc,
+            Guid priorGuid,
+            List<Guid> deletedPriorGuids)
+        {
+            if (!rdoc.Objects.Delete(priorGuid, quiet: true))
+            {
+                throw new InvalidOperationException(
+                    $"RhinoDoc refused deleting object '{priorGuid:D}' during fallback recreate.");
+            }
+            deletedPriorGuids.Add(priorGuid);
+        }
+
+        private static void AddNewSlotGeometry(
+            RhinoDoc rdoc,
+            Guid gh2DocIdentity,
+            Guid gh2VersionId,
+            Guid executionGuid,
+            Guid srcObjId,
+            Guid srcParamId,
+            string? bakeKey,
+            string processName,
+            Guid processGuid,
+            int ti,
+            int ii,
+            int partIndex,
+            string twigPathStr,
+            string? explicitLayerPath,
+            Dictionary<string, int> layerCache,
+            GeometryBase candidateGeom,
+            ObjectAttributes desiredAttrs,
+            IReadOnlyDictionary<string, string> desiredMetaStrings,
+            bool stampProvenance,
+            bool isFallbackReplace,
+            Guid? replacedPriorGuid,
+            List<Guid> addedGuidsForRollbackCheck,
+            List<Guid> finalOwnedGuids,
+            List<BakedArtifactEntry> bakedArtifacts,
+            List<object> bakedObjects,
+            List<string> stampWarnings,
+            ref int bakeCommittedFlag,
+            ref bool mutatedRhino,
+            ref int totalBaked,
+            ref int totalReplaced)
+        {
+            EnsureLayerHierarchy(rdoc, explicitLayerPath, layerCache, ref bakeCommittedFlag, ref mutatedRhino, out var targetLayerIndex);
+
+            var initialAttrs = desiredAttrs.Duplicate();
+            initialAttrs.LayerIndex = targetLayerIndex;
+
+            Interlocked.Exchange(ref bakeCommittedFlag, 1);
+            mutatedRhino = true;
+
+            var newGuid = rdoc.Objects.Add(candidateGeom, initialAttrs);
+            if (newGuid == Guid.Empty)
+            {
+                throw new InvalidOperationException(
+                    $"RhinoDoc.Objects.Add returned Guid.Empty for slot {twigPathStr}[{ii}:{partIndex}].");
+            }
+
+            addedGuidsForRollbackCheck.Add(newGuid);
+            finalOwnedGuids.Add(newGuid);
+            totalBaked++;
+            if (isFallbackReplace)
+                totalReplaced++;
+
+            var addedRo = rdoc.Objects.FindId(newGuid)
+                ?? throw new InvalidOperationException($"Baked RhinoObject '{newGuid:D}' could not be re-fetched after Add.");
+
+            var postAttrs = addedRo.Attributes.Duplicate();
+            var metaDiff = Gh2BakePlanner.ComputeManagedMetaDiff(
+                Array.Empty<string>(),
+                desiredMetaStrings,
+                _ => null);
+            var postCrc = addedRo.Geometry?.DataCRC(0).ToString() ?? "0";
+            ApplyManagedMetaAndBakeKey(postAttrs, metaDiff, processName, processGuid, ti, ii, partIndex, newGuid, postCrc);
+
+            var artifactId = ProvenanceStamp.ComputeArtifactId(executionGuid, newGuid);
+            var stampedUserString = false;
+            string? stampError = null;
+            int? stampUtf8Bytes = null;
+            if (stampProvenance)
+            {
+                stampedUserString = TryStampAttributeProvenance(
+                    postAttrs, gh2DocIdentity, gh2VersionId, executionGuid, artifactId,
+                    srcObjId, srcParamId, twigPathStr, ii, bakeKey, newGuid, stampWarnings,
+                    out stampError, out stampUtf8Bytes);
+            }
+
+            if (!rdoc.Objects.ModifyAttributes(addedRo, postAttrs, quiet: true))
+            {
+                var errMsg = "RhinoDoc.Objects.ModifyAttributes failed finalizing BakeKey/provenance after Add.";
+                if (stampProvenance && stampError == null)
+                {
+                    stampError = errMsg;
+                    stampWarnings.Add($"Failed finalizing attributes on '{newGuid:D}': {errMsg}");
+                }
+                throw new InvalidOperationException(errMsg);
+            }
+
+            var finalizedRo = rdoc.Objects.FindId(newGuid) ?? addedRo;
+            RecordCommittedArtifact(
+                rdoc, finalizedRo, artifactId, srcObjId, srcParamId, bakeKey,
+                twigPathStr, ii, partIndex, stampedUserString, stampError, stampUtf8Bytes,
+                actionName: isFallbackReplace ? "replaced" : "added",
+                replacedInPlace: false,
+                replacedPriorGuid: replacedPriorGuid,
+                bakedArtifacts,
+                bakedObjects);
+        }
+
+        private static void RecordCommittedArtifact(
+            RhinoDoc rdoc,
+            RhinoObject ro,
+            Guid artifactId,
+            Guid srcObjId,
+            Guid srcParamId,
+            string? bakeKey,
+            string twigPathStr,
+            int itemIndex,
+            int partIndex,
+            bool stampedUserString,
+            string? stampError,
+            int? stampUtf8Bytes,
+            string actionName,
+            bool replacedInPlace,
+            Guid? replacedPriorGuid,
+            List<BakedArtifactEntry> bakedArtifacts,
+            List<object> bakedObjects)
+        {
+            var actualLayer = ResolvePriorLayerFullPath(rdoc, ro);
+            if (string.IsNullOrEmpty(actualLayer))
+                actualLayer = null;
+            var actualName = string.IsNullOrEmpty(ro.Attributes.Name) ? null : ro.Attributes.Name;
+            var geomType = ro.ObjectType.ToString();
+            var outputGeomSha256 = ComputeGeometrySha256(ro.Geometry);
+
+            bakedArtifacts.Add(new BakedArtifactEntry
+            {
+                ArtifactId = artifactId.ToString("D"),
+                RhinoObjectGuid = ro.Id.ToString("D"),
+                SourceObjectId = srcObjId.ToString("D"),
+                SourceParamId = srcParamId.ToString("D"),
+                BakeKey = bakeKey,
+                TreePath = twigPathStr,
+                LeafIndex = itemIndex,
+                Layer = actualLayer,
+                Name = actualName,
+                GeometryType = geomType,
+                OutputGeometrySha256 = outputGeomSha256,
+                StampedUserString = stampedUserString,
+                StampError = stampError,
+                StampUtf8Bytes = stampUtf8Bytes,
+            });
+
+            bakedObjects.Add(new
+            {
+                action = actionName,
+                preserved = false,
+                replacedInPlace,
+                replacedPriorGuid = replacedPriorGuid?.ToString("D"),
+                artifactId = artifactId.ToString("D"),
+                rhinoObjectGuid = ro.Id.ToString("D"),
+                sourceObjectId = srcObjId.ToString("D"),
+                sourceParamId = srcParamId.ToString("D"),
+                twigPath = twigPathStr,
+                itemIndex,
+                partIndex,
+                layer = actualLayer,
+                name = actualName,
+                geometryType = geomType,
+                outputGeometrySha256 = outputGeomSha256,
+                stampedUserString,
+                stampError,
+            });
+        }
+
+        private static bool VerifyReplacedPriorRollback(RhinoDoc rdoc, ReplacedPriorRollbackSnapshot snap)
+        {
+            var restored = rdoc.Objects.FindId(snap.RhinoObjectGuid);
+            if (restored == null || restored.IsDeleted)
+                return false;
+
+            if (restored.Attributes.LayerIndex != snap.PriorLayerIndex)
+                return false;
+
+            var restoredName = string.IsNullOrEmpty(restored.Attributes.Name) ? null : restored.Attributes.Name;
+            if (!string.Equals(restoredName, snap.PriorName, StringComparison.Ordinal))
+                return false;
+
+            var restoredStamp = restored.Attributes.GetUserString(ProvenanceStamp.UserStringKey);
+            if (!string.Equals(restoredStamp, snap.PriorRawStamp, StringComparison.Ordinal))
+                return false;
+
+            var restoredManagedKeys = ReadManagedMetaKeys(restored.Attributes);
+            var restoredManagedMap = ReadManagedSnapshotMap(restored.Attributes, restoredManagedKeys);
+            var restoredManagedSha = Gh2BakePlanner.ComputeManagedStringsSha256(restoredManagedMap);
+            if (!string.Equals(restoredManagedSha, snap.PriorManagedStringsSha, StringComparison.Ordinal))
+                return false;
+
+            var restoredGeomSha = ComputeGeometrySha256(restored.Geometry);
+            return string.Equals(restoredGeomSha, snap.PriorGeomSha, StringComparison.OrdinalIgnoreCase);
         }
     }
 }

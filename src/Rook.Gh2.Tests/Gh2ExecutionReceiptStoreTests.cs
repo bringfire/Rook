@@ -319,4 +319,71 @@ public sealed class Gh2ExecutionReceiptStoreTests
                 Directory.Delete(tempDir, recursive: true);
         }
     }
+
+    [Fact]
+    public void PureNoOpReceipt_PreservesUnchangedCountAndPreservedIds_AndLegacyJsonlReplayDefaults()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "rook_gh2_noop_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var legacyExecId = Guid.NewGuid().ToString("D");
+            var ledgerPath = Path.Combine(tempDir, "committed-executions.jsonl");
+            var legacyLine = $$"""
+                {"executionId":"{{legacyExecId}}","operationId":"op-old","gh2DocIdentity":"{{Guid.NewGuid():D}}","versionId":"{{Guid.NewGuid():D}}","versionBasis":"canonical_live_graph","epoch":1,"solveGeneration":1,"rhinoDocSerial":1,"rhinoUndoSerial":2,"bakeKey":"k1","updateMode":"replace","bakedCount":2,"replacedCount":0,"removedCount":0,"skippedCount":0,"inputsDigestSha256":"abc","createdUtc":"2026-12-09T00:00:00Z"}
+                """ + "\n";
+            File.WriteAllText(ledgerPath, legacyLine, new System.Text.UTF8Encoding(false));
+
+            var execId = Guid.NewGuid().ToString("D");
+            var paramId = Guid.NewGuid().ToString("D");
+            var aid1 = Guid.NewGuid().ToString("D");
+            var rg1 = Guid.NewGuid().ToString("D");
+
+            var receipt = new ExecutionReceipt
+            {
+                ExecutionId = execId,
+                OperationId = "op-noop",
+                Gh2DocIdentity = Guid.NewGuid().ToString("D"),
+                VersionId = Guid.NewGuid().ToString("D"),
+                Changed = false,
+                BakedCount = 0,
+                ReplacedCount = 0,
+                UnchangedCount = 2,
+                RemovedCount = 0,
+                SkippedCount = 0,
+                TargetParamIds = [paramId],
+                PreservedArtifactIds = [aid1],
+                PreservedRhinoGuids = [rg1],
+                CreatedUtc = "2026-12-10T00:00:00Z",
+            };
+
+            var store = new Gh2ExecutionReceiptStore(tempDir);
+            var pendingPath = store.RecordCompleted(receipt);
+            Assert.True(File.Exists(pendingPath));
+
+            Assert.True(store.TryLookupCompleted(legacyExecId, out _, out var legacySummary));
+            Assert.NotNull(legacySummary);
+            Assert.Equal(0, legacySummary!.UnchangedCount);
+
+            Assert.True(store.TryLookupCompleted(execId, out var fullNoop, out var summaryNoop));
+            Assert.NotNull(fullNoop);
+            Assert.False(fullNoop!.Changed);
+            Assert.Equal(2, fullNoop.UnchangedCount);
+            Assert.Equal([paramId], fullNoop.TargetParamIds);
+            Assert.Equal([aid1], fullNoop.PreservedArtifactIds);
+            Assert.Equal([rg1], fullNoop.PreservedRhinoGuids);
+            Assert.Equal(2, summaryNoop!.UnchangedCount);
+
+            Assert.True(store.Acknowledge(execId));
+            var restarted = new Gh2ExecutionReceiptStore(tempDir);
+            Assert.True(restarted.TryLookupCompleted(execId, out var restartedFull, out var restartedSummary));
+            Assert.Null(restartedFull);
+            Assert.Equal(2, restartedSummary!.UnchangedCount);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
 }

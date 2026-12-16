@@ -61,10 +61,14 @@ CREATE TABLE IF NOT EXISTS executions (
     inputs_json TEXT NOT NULL,
     rhino_refs_json TEXT NOT NULL,
     deleted_rhino_guids_json TEXT NOT NULL,
+    target_param_ids_json TEXT NOT NULL DEFAULT '[]',
+    preserved_artifact_ids_json TEXT NOT NULL DEFAULT '[]',
+    preserved_rhino_guids_json TEXT NOT NULL DEFAULT '[]',
     warnings_json TEXT NOT NULL,
     stamp_warnings_json TEXT NOT NULL,
     baked_count INTEGER NOT NULL,
     replaced_count INTEGER NOT NULL,
+    unchanged_count INTEGER NOT NULL DEFAULT 0,
     removed_count INTEGER NOT NULL,
     skipped_count INTEGER NOT NULL,
     created_utc TEXT NOT NULL
@@ -90,6 +94,7 @@ CREATE TABLE IF NOT EXISTS baked_artifacts (
     stamp_error TEXT,
     stamp_utf8_bytes INTEGER,
     external_artifact_refs_json TEXT NOT NULL DEFAULT '[]',
+    verified_by_execution_id TEXT,
     superseded_by_execution_id TEXT,
     deleted_by_execution_id TEXT,
     created_utc TEXT NOT NULL
@@ -139,11 +144,39 @@ def _norm_guid(raw: Any) -> str:
         return raw.strip().lower()
 
 
+def _load_norm_guid_list(raw_json: str | None) -> list[str]:
+    if not raw_json:
+        return []
+    try:
+        parsed = json.loads(raw_json)
+    except ValueError:
+        return []
+    if not isinstance(parsed, list):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in parsed:
+        ng = _norm_guid(item)
+        if ng and ng not in seen:
+            seen.add(ng)
+            out.append(ng)
+    return out
+
+
+def _host_gen_compatible(hg_a: str | None, hg_b: str | None) -> bool:
+    return (not hg_a) or (not hg_b) or (hg_a == hg_b)
+
+
+def _table_columns(conn: sqlite3.Connection, table_name: str) -> set[str]:
+    return {str(r[1]) for r in conn.execute(f"PRAGMA table_info({table_name})").fetchall()}
+
+
 def _execution_row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+    keys = set(row.keys())
     return {
         "executionId": row["execution_id"],
         "operationId": row["operation_id"],
-        "hostGenerationId": row["host_generation_id"] if "host_generation_id" in row.keys() else None,
+        "hostGenerationId": row["host_generation_id"] if "host_generation_id" in keys else None,
         "gh2DocIdentity": row["doc_id"],
         "versionId": row["version_id"],
         "versionBasis": row["version_basis"],
@@ -163,10 +196,14 @@ def _execution_row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
         "inputs": json.loads(row["inputs_json"] or "[]"),
         "rhinoRefs": json.loads(row["rhino_refs_json"] or "[]"),
         "deletedRhinoGuids": json.loads(row["deleted_rhino_guids_json"] or "[]"),
+        "targetParamIds": json.loads(row["target_param_ids_json"] or "[]") if "target_param_ids_json" in keys else [],
+        "preservedArtifactIds": json.loads(row["preserved_artifact_ids_json"] or "[]") if "preserved_artifact_ids_json" in keys else [],
+        "preservedRhinoGuids": json.loads(row["preserved_rhino_guids_json"] or "[]") if "preserved_rhino_guids_json" in keys else [],
         "warnings": json.loads(row["warnings_json"] or "[]"),
         "stampWarnings": json.loads(row["stamp_warnings_json"] or "[]"),
         "bakedCount": row["baked_count"],
         "replacedCount": row["replaced_count"],
+        "unchangedCount": row["unchanged_count"] if "unchanged_count" in keys else 0,
         "removedCount": row["removed_count"],
         "skippedCount": row["skipped_count"],
         "createdUtc": row["created_utc"],
@@ -174,6 +211,7 @@ def _execution_row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
 
 
 def _artifact_row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+    keys = set(row.keys())
     return {
         "artifactId": row["artifact_id"],
         "executionId": row["execution_id"],
@@ -194,6 +232,7 @@ def _artifact_row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
         "stampError": row["stamp_error"],
         "stampUtf8Bytes": row["stamp_utf8_bytes"],
         "externalArtifactRefs": json.loads(row["external_artifact_refs_json"] or "[]"),
+        "verifiedByExecutionId": row["verified_by_execution_id"] if "verified_by_execution_id" in keys else None,
         "supersededByExecutionId": row["superseded_by_execution_id"],
         "deletedByExecutionId": row["deleted_by_execution_id"],
         "createdUtc": row["created_utc"],
@@ -234,13 +273,284 @@ def ensure_writable_schema(conn: sqlite3.Connection, *, busy_timeout_ms: int = 5
     conn.execute(f"PRAGMA busy_timeout = {max(0, int(busy_timeout_ms))};")
     conn.execute("PRAGMA journal_mode = WAL;")
     conn.executescript(_SCHEMA_DDL)
-    cols = {r[1] for r in conn.execute("PRAGMA table_info(executions)").fetchall()}
-    if "host_generation_id" not in cols:
+    exec_cols = _table_columns(conn, "executions")
+    if "host_generation_id" not in exec_cols:
         conn.execute("ALTER TABLE executions ADD COLUMN host_generation_id TEXT;")
+    if "unchanged_count" not in exec_cols:
+        conn.execute("ALTER TABLE executions ADD COLUMN unchanged_count INTEGER NOT NULL DEFAULT 0;")
+    if "target_param_ids_json" not in exec_cols:
+        conn.execute("ALTER TABLE executions ADD COLUMN target_param_ids_json TEXT NOT NULL DEFAULT '[]';")
+    if "preserved_artifact_ids_json" not in exec_cols:
+        conn.execute("ALTER TABLE executions ADD COLUMN preserved_artifact_ids_json TEXT NOT NULL DEFAULT '[]';")
+    if "preserved_rhino_guids_json" not in exec_cols:
+        conn.execute("ALTER TABLE executions ADD COLUMN preserved_rhino_guids_json TEXT NOT NULL DEFAULT '[]';")
+
+    art_cols = _table_columns(conn, "baked_artifacts")
+    if "verified_by_execution_id" not in art_cols:
+        conn.execute("ALTER TABLE baked_artifacts ADD COLUMN verified_by_execution_id TEXT;")
+
     conn.execute(
         "INSERT OR IGNORE INTO schema_meta(key, value) VALUES (?, ?)",
         ("schema_version", PROVENANCE_SCHEMA_VERSION),
     )
+
+
+def _recompute_lifecycle_for_scopes(
+    conn: sqlite3.Connection,
+    *,
+    rhino_doc_serial: int,
+    host_gen_id: str | None,
+    seed_scopes: set[tuple[str, str, str]],
+    seed_aids: set[str],
+    seed_guids: set[str],
+) -> None:
+    """
+    Recompute verified_by_execution_id, superseded_by_execution_id, and deleted_by_execution_id
+    chronologically inside BEGIN IMMEDIATE across all touched scopes/GUIDs/AIDs.
+    Guarantees strict commutativity under any out-of-order replay or Rhino Undo re-adoption.
+    """
+    ex_rows = conn.execute(
+        """
+        SELECT execution_id, host_generation_id, doc_id, bake_key, update_mode, created_utc,
+               deleted_rhino_guids_json, target_param_ids_json,
+               preserved_artifact_ids_json, preserved_rhino_guids_json
+        FROM executions
+        WHERE rhino_doc_serial = ?
+        ORDER BY created_utc ASC, execution_id ASC
+        """,
+        (rhino_doc_serial,),
+    ).fetchall()
+    if not ex_rows:
+        return
+
+    art_rows = conn.execute(
+        """
+        SELECT ba.artifact_id, ba.execution_id, ba.doc_id, ba.rhino_object_guid, ba.source_param_id,
+               ba.bake_key, ba.verified_by_execution_id, ba.superseded_by_execution_id,
+               ba.deleted_by_execution_id, ba.created_utc, e.host_generation_id AS creator_host_gen
+        FROM baked_artifacts ba
+        JOIN executions e ON e.execution_id = ba.execution_id
+        WHERE ba.rhino_doc_serial = ?
+        """,
+        (rhino_doc_serial,),
+    ).fetchall()
+
+    compatible_execs: dict[str, dict[str, Any]] = {}
+    for row in ex_rows:
+        row_hg = row["host_generation_id"]
+        if not _host_gen_compatible(row_hg, host_gen_id):
+            continue
+        eid = _norm_guid(row["execution_id"])
+        if not eid:
+            continue
+        compatible_execs[eid] = {
+            "execution_id": eid,
+            "host_gen": row_hg,
+            "doc_id": _norm_guid(row["doc_id"]),
+            "bake_key": row["bake_key"],
+            "update_mode": str(row["update_mode"] or "append").lower(),
+            "created_utc": str(row["created_utc"] or ""),
+            "order": (str(row["created_utc"] or ""), eid),
+            "deleted_guids": set(_load_norm_guid_list(row["deleted_rhino_guids_json"])),
+            "target_param_ids": set(_load_norm_guid_list(row["target_param_ids_json"])),
+            "preserved_aids": set(_load_norm_guid_list(row["preserved_artifact_ids_json"])),
+            "preserved_guids": set(_load_norm_guid_list(row["preserved_rhino_guids_json"])),
+            "created_aids": set(),
+            "eff_param_ids": set(_load_norm_guid_list(row["target_param_ids_json"])),
+        }
+
+    compatible_arts: dict[str, dict[str, Any]] = {}
+    for row in art_rows:
+        creator_eid = _norm_guid(row["execution_id"])
+        if creator_eid not in compatible_execs:
+            continue
+        aid = _norm_guid(row["artifact_id"])
+        if not aid:
+            continue
+        doc_norm = _norm_guid(row["doc_id"])
+        param_norm = _norm_guid(row["source_param_id"])
+        bk = row["bake_key"]
+        guid_norm = _norm_guid(row["rhino_object_guid"])
+        compatible_arts[aid] = {
+            "artifact_id": aid,
+            "execution_id": creator_eid,
+            "creator_order": compatible_execs[creator_eid]["order"],
+            "doc_id": doc_norm,
+            "source_param_id": param_norm,
+            "bake_key": bk,
+            "scope": (doc_norm, param_norm, bk) if isinstance(bk, str) and bk else None,
+            "rhino_object_guid": guid_norm,
+            "orig_verified": _norm_guid(row["verified_by_execution_id"]) or None,
+            "orig_superseded": _norm_guid(row["superseded_by_execution_id"]) or None,
+            "orig_deleted": _norm_guid(row["deleted_by_execution_id"]) or None,
+        }
+        compatible_execs[creator_eid]["created_aids"].add(aid)
+        if param_norm:
+            compatible_execs[creator_eid]["eff_param_ids"].add(param_norm)
+
+    # For legacy receipts without target_param_ids_json, infer param scope from preserved artifact rows too
+    for ex in compatible_execs.values():
+        if not ex["target_param_ids"] and ex["preserved_aids"]:
+            for paid in ex["preserved_aids"]:
+                part = compatible_arts.get(paid)
+                if part and part["source_param_id"]:
+                    ex["eff_param_ids"].add(part["source_param_id"])
+
+    touched_scopes: set[tuple[str, str, str]] = set(seed_scopes)
+    touched_aids: set[str] = set(seed_aids)
+    touched_guids: set[str] = set(seed_guids)
+    touched_exec_ids: set[str] = set()
+
+    changed = True
+    while changed:
+        changed = False
+        for aid, art in compatible_arts.items():
+            matches_art = (
+                aid in touched_aids
+                or (art["rhino_object_guid"] and art["rhino_object_guid"] in touched_guids)
+                or (art["scope"] is not None and art["scope"] in touched_scopes)
+            )
+            if matches_art:
+                if aid not in touched_aids:
+                    touched_aids.add(aid)
+                    changed = True
+                if art["rhino_object_guid"] and art["rhino_object_guid"] not in touched_guids:
+                    touched_guids.add(art["rhino_object_guid"])
+                    changed = True
+                if art["scope"] is not None and art["scope"] not in touched_scopes:
+                    touched_scopes.add(art["scope"])
+                    changed = True
+
+        for eid, ex in compatible_execs.items():
+            ex_scopes: set[tuple[str, str, str]] = set()
+            if ex["update_mode"] == "replace" and isinstance(ex["bake_key"], str) and ex["bake_key"]:
+                ex_scopes = {(ex["doc_id"], pid, ex["bake_key"]) for pid in ex["eff_param_ids"] if pid}
+            overlaps = (
+                bool(ex_scopes & touched_scopes)
+                or bool(ex["deleted_guids"] & touched_guids)
+                or bool(ex["preserved_guids"] & touched_guids)
+                or bool(ex["preserved_aids"] & touched_aids)
+                or bool(ex["created_aids"] & touched_aids)
+            )
+            if overlaps and eid not in touched_exec_ids:
+                touched_exec_ids.add(eid)
+                touched_scopes.update(ex_scopes)
+                touched_guids.update(ex["deleted_guids"])
+                touched_guids.update(ex["preserved_guids"])
+                touched_aids.update(ex["preserved_aids"])
+                touched_aids.update(ex["created_aids"])
+                changed = True
+
+    if not touched_aids:
+        return
+
+    state: dict[str, dict[str, str | None]] = {
+        aid: {"verified": None, "superseded": None, "deleted": None}
+        for aid in touched_aids
+        if aid in compatible_arts
+    }
+
+    ordered_touched_execs = sorted(
+        (compatible_execs[eid] for eid in touched_exec_ids),
+        key=lambda e: e["order"],
+    )
+
+    for ex in ordered_touched_execs:
+        eid = ex["execution_id"]
+        e_order = ex["order"]
+        e_hg = ex["host_gen"]
+
+        # Resolve preservedArtifactIds + preservedRhinoGuids chronologically at E's timestamp
+        eff_preserved_aids = set(ex["preserved_aids"])
+        if ex["preserved_guids"]:
+            for g in ex["preserved_guids"]:
+                best_art: dict[str, Any] | None = None
+                for aid in state:
+                    cand = compatible_arts[aid]
+                    if cand["rhino_object_guid"] != g:
+                        continue
+                    if cand["creator_order"] >= e_order:
+                        continue
+                    if not _host_gen_compatible(e_hg, compatible_execs[cand["execution_id"]]["host_gen"]):
+                        continue
+                    if ex["doc_id"] and cand["doc_id"] != ex["doc_id"]:
+                        continue
+                    if isinstance(ex["bake_key"], str) and ex["bake_key"]:
+                        if cand["bake_key"] != ex["bake_key"]:
+                            continue
+                        if ex["eff_param_ids"] and cand["source_param_id"] not in ex["eff_param_ids"]:
+                            continue
+                    if best_art is None or cand["creator_order"] > best_art["creator_order"]:
+                        best_art = cand
+                if best_art is not None:
+                    eff_preserved_aids.add(best_art["artifact_id"])
+
+        # Rule 1 (+ Undo re-adoption reset before any >= E superseder)
+        for aid in eff_preserved_aids:
+            st = state.get(aid)
+            cand = compatible_arts.get(aid)
+            if st is None or cand is None or cand["creator_order"] >= e_order:
+                continue
+            if not _host_gen_compatible(e_hg, compatible_execs[cand["execution_id"]]["host_gen"]):
+                continue
+            st["verified"] = eid
+            st["superseded"] = None
+            st["deleted"] = None
+
+        # Rule 2a: Explicit deletedRhinoGuids (can cross bake_key / append boundaries)
+        if ex["deleted_guids"]:
+            for aid, st in state.items():
+                if aid in eff_preserved_aids:
+                    continue
+                cand = compatible_arts[aid]
+                if cand["creator_order"] >= e_order or cand["rhino_object_guid"] not in ex["deleted_guids"]:
+                    continue
+                if not _host_gen_compatible(e_hg, compatible_execs[cand["execution_id"]]["host_gen"]):
+                    continue
+                if st["deleted"] is None:
+                    st["deleted"] = eid
+                if st["superseded"] is None:
+                    st["superseded"] = eid
+
+        # Rule 2b: Replace-mode supersession on (doc_id, source_param_id, bake_key) excluding preserved items
+        if ex["update_mode"] == "replace" and isinstance(ex["bake_key"], str) and ex["bake_key"] and ex["eff_param_ids"]:
+            for aid, st in state.items():
+                if aid in eff_preserved_aids:
+                    continue
+                cand = compatible_arts[aid]
+                if cand["creator_order"] >= e_order:
+                    continue
+                if not _host_gen_compatible(e_hg, compatible_execs[cand["execution_id"]]["host_gen"]):
+                    continue
+                if (
+                    cand["doc_id"] == ex["doc_id"]
+                    and cand["bake_key"] == ex["bake_key"]
+                    and cand["source_param_id"] in ex["eff_param_ids"]
+                ):
+                    if st["superseded"] is None:
+                        st["superseded"] = eid
+
+    updates: list[tuple[str | None, str | None, str | None, str]] = []
+    for aid, st in state.items():
+        orig = compatible_arts[aid]
+        if (
+            st["verified"] != orig["orig_verified"]
+            or st["superseded"] != orig["orig_superseded"]
+            or st["deleted"] != orig["orig_deleted"]
+        ):
+            updates.append((st["verified"], st["superseded"], st["deleted"], aid))
+
+    if updates:
+        conn.executemany(
+            """
+            UPDATE baked_artifacts
+            SET verified_by_execution_id = ?,
+                superseded_by_execution_id = ?,
+                deleted_by_execution_id = ?
+            WHERE artifact_id = ?
+            """,
+            updates,
+        )
 
 
 def record_execution_receipt(
@@ -273,6 +583,15 @@ def record_execution_receipt(
 
     artifacts = receipt.get("bakedArtifacts") or []
     deleted_guids = [_norm_guid(g) for g in (receipt.get("deletedRhinoGuids") or []) if _norm_guid(g)]
+    preserved_aids = [_norm_guid(a) for a in (receipt.get("preservedArtifactIds") or []) if _norm_guid(a)]
+    preserved_guids = [_norm_guid(g) for g in (receipt.get("preservedRhinoGuids") or []) if _norm_guid(g)]
+    raw_target_params = [_norm_guid(p) for p in (receipt.get("targetParamIds") or []) if _norm_guid(p)]
+    for art in artifacts:
+        if isinstance(art, dict):
+            sp = _norm_guid(art.get("sourceParamId"))
+            if sp and sp not in raw_target_params:
+                raw_target_params.append(sp)
+    unchanged_count = int(receipt.get("unchangedCount") or 0)
 
     db_path = provenance_db_path(storage_root)
     db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -317,9 +636,10 @@ def record_execution_receipt(
                 source_file_path, source_file_sha256, epoch, solve_generation, solve_id, solve_state,
                 rhino_doc_serial, rhino_undo_serial, bake_key, update_mode, stamp_provenance,
                 inputs_digest_sha256, inputs_json, rhino_refs_json, deleted_rhino_guids_json,
-                warnings_json, stamp_warnings_json, baked_count, replaced_count, removed_count,
-                skipped_count, created_utc
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                target_param_ids_json, preserved_artifact_ids_json, preserved_rhino_guids_json,
+                warnings_json, stamp_warnings_json, baked_count, replaced_count, unchanged_count,
+                removed_count, skipped_count, created_utc
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 exec_id,
@@ -344,10 +664,14 @@ def record_execution_receipt(
                 json.dumps(receipt.get("inputs") or [], separators=(",", ":"), ensure_ascii=False),
                 json.dumps(receipt.get("rhinoRefs") or [], separators=(",", ":"), ensure_ascii=False),
                 json.dumps(deleted_guids, separators=(",", ":"), ensure_ascii=False),
+                json.dumps(raw_target_params, separators=(",", ":"), ensure_ascii=False),
+                json.dumps(preserved_aids, separators=(",", ":"), ensure_ascii=False),
+                json.dumps(preserved_guids, separators=(",", ":"), ensure_ascii=False),
                 json.dumps(receipt.get("warnings") or [], separators=(",", ":"), ensure_ascii=False),
                 json.dumps(receipt.get("stampWarnings") or [], separators=(",", ":"), ensure_ascii=False),
                 int(receipt.get("bakedCount") or 0),
                 int(receipt.get("replacedCount") or 0),
+                unchanged_count,
                 int(receipt.get("removedCount") or 0),
                 int(receipt.get("skippedCount") or 0),
                 created_utc,
@@ -357,113 +681,13 @@ def record_execution_receipt(
         host_gen_id_raw = receipt.get("hostGenerationId")
         host_gen_id = str(host_gen_id_raw) if isinstance(host_gen_id_raw, str) and host_gen_id_raw else None
 
-        # Mark prior rows superseded per (rhino_doc_serial, doc_id, source_param_id, bake_key) on replace
-        # using chronological ordering (created_utc, execution_id) scoped to the same host generation.
+        incoming_aids: set[str] = set()
+        incoming_guids: set[str] = set(deleted_guids) | set(preserved_guids)
+        seed_scopes: set[tuple[str, str, str]] = set()
         if update_mode == "replace" and isinstance(bake_key, str) and bake_key:
-            param_ids = {
-                _norm_guid(art.get("sourceParamId"))
-                for art in artifacts
-                if isinstance(art, dict) and _norm_guid(art.get("sourceParamId"))
-            }
-            for param_id in sorted(param_ids):
-                conn.execute(
-                    """
-                    UPDATE baked_artifacts
-                    SET superseded_by_execution_id = ?
-                    WHERE rhino_doc_serial = ?
-                      AND doc_id = ?
-                      AND source_param_id = ?
-                      AND bake_key = ?
-                      AND execution_id != ?
-                      AND EXISTS (
-                          SELECT 1 FROM executions e
-                          WHERE e.execution_id = baked_artifacts.execution_id
-                            AND (e.created_utc < ? OR (e.created_utc = ? AND e.execution_id < ?))
-                            AND (? IS NULL OR e.host_generation_id IS NULL OR e.host_generation_id = ?)
-                      )
-                      AND (
-                          superseded_by_execution_id IS NULL
-                          OR EXISTS (
-                              SELECT 1 FROM executions s
-                              WHERE s.execution_id = baked_artifacts.superseded_by_execution_id
-                                AND (? < s.created_utc OR (? = s.created_utc AND ? < s.execution_id))
-                          )
-                      )
-                    """,
-                    (
-                        exec_id, rhino_doc_serial, doc_id, param_id, bake_key, exec_id,
-                        created_utc, created_utc, exec_id,
-                        host_gen_id, host_gen_id,
-                        created_utc, created_utc, exec_id,
-                    ),
-                )
-
-        for del_guid in deleted_guids:
-            conn.execute(
-                """
-                UPDATE baked_artifacts
-                SET deleted_by_execution_id = CASE
-                        WHEN deleted_by_execution_id IS NULL THEN ?
-                        WHEN EXISTS (
-                            SELECT 1 FROM executions d
-                            WHERE d.execution_id = baked_artifacts.deleted_by_execution_id
-                              AND (? < d.created_utc OR (? = d.created_utc AND ? < d.execution_id))
-                        ) THEN ?
-                        ELSE deleted_by_execution_id
-                    END,
-                    superseded_by_execution_id = CASE
-                        WHEN superseded_by_execution_id IS NULL THEN ?
-                        WHEN EXISTS (
-                            SELECT 1 FROM executions s
-                            WHERE s.execution_id = baked_artifacts.superseded_by_execution_id
-                              AND (? < s.created_utc OR (? = s.created_utc AND ? < s.execution_id))
-                        ) THEN ?
-                        ELSE superseded_by_execution_id
-                    END
-                WHERE rhino_doc_serial = ?
-                  AND rhino_object_guid = ?
-                  AND execution_id != ?
-                  AND EXISTS (
-                      SELECT 1 FROM executions e
-                      WHERE e.execution_id = baked_artifacts.execution_id
-                        AND (e.created_utc < ? OR (e.created_utc = ? AND e.execution_id < ?))
-                        AND (? IS NULL OR e.host_generation_id IS NULL OR e.host_generation_id = ?)
-                  )
-                """,
-                (
-                    exec_id, created_utc, created_utc, exec_id, exec_id,
-                    exec_id, created_utc, created_utc, exec_id, exec_id,
-                    rhino_doc_serial, del_guid, exec_id,
-                    created_utc, created_utc, exec_id,
-                    host_gen_id, host_gen_id,
-                ),
-            )
-
-        # Pre-index any already-recorded STRICTLY NEWER executions that deleted GUIDs in this RhinoDoc & host
-        prior_deleters_rows = conn.execute(
-            """
-            SELECT execution_id, created_utc, deleted_rhino_guids_json
-            FROM executions
-            WHERE rhino_doc_serial = ?
-              AND execution_id != ?
-              AND deleted_rhino_guids_json IS NOT NULL
-              AND deleted_rhino_guids_json != '[]'
-              AND (created_utc > ? OR (created_utc = ? AND execution_id > ?))
-              AND (? IS NULL OR host_generation_id IS NULL OR host_generation_id = ?)
-            ORDER BY created_utc ASC, execution_id ASC
-            """,
-            (rhino_doc_serial, exec_id, created_utc, created_utc, exec_id, host_gen_id, host_gen_id),
-        ).fetchall()
-        already_deleted_by: dict[str, tuple[str, str]] = {}
-        for drow in prior_deleters_rows:
-            try:
-                dguids = json.loads(drow["deleted_rhino_guids_json"] or "[]")
-            except ValueError:
-                dguids = []
-            for dg in dguids:
-                ng = _norm_guid(dg)
-                if ng and ng not in already_deleted_by:
-                    already_deleted_by[ng] = (str(drow["created_utc"] or ""), drow["execution_id"])
+            for pid in raw_target_params:
+                if pid:
+                    seed_scopes.add((doc_id, pid, bake_key))
 
         for art in artifacts:
             if not isinstance(art, dict):
@@ -475,42 +699,10 @@ def record_execution_receipt(
             src_obj_id = _norm_guid(art.get("sourceObjectId"))
             src_param_id = _norm_guid(art.get("sourceParamId"))
             art_bake_key = art.get("bakeKey") if art.get("bakeKey") is not None else bake_key
-
-            # Reconcile chronological minimum across matching Replace and explicit GUID-deletion candidates
-            rep_pair: tuple[str, str] | None = None
+            incoming_aids.add(aid)
+            incoming_guids.add(r_guid)
             if isinstance(art_bake_key, str) and art_bake_key and src_param_id:
-                newer_rep = conn.execute(
-                    """
-                    SELECT e.execution_id, e.created_utc
-                    FROM executions e
-                    WHERE e.rhino_doc_serial = ?
-                      AND e.doc_id = ?
-                      AND e.update_mode = 'replace'
-                      AND e.bake_key = ?
-                      AND e.execution_id != ?
-                      AND (e.created_utc > ? OR (e.created_utc = ? AND e.execution_id > ?))
-                      AND (? IS NULL OR e.host_generation_id IS NULL OR e.host_generation_id = ?)
-                      AND EXISTS (
-                          SELECT 1 FROM baked_artifacts ba2
-                          WHERE ba2.execution_id = e.execution_id AND ba2.source_param_id = ?
-                      )
-                    ORDER BY e.created_utc ASC, e.execution_id ASC
-                    LIMIT 1
-                    """,
-                    (
-                        rhino_doc_serial, doc_id, art_bake_key, exec_id,
-                        created_utc, created_utc, exec_id,
-                        host_gen_id, host_gen_id,
-                        src_param_id,
-                    ),
-                ).fetchone()
-                if newer_rep is not None:
-                    rep_pair = (str(newer_rep["created_utc"] or ""), newer_rep["execution_id"])
-
-            del_pair = already_deleted_by.get(r_guid)
-            existing_del_by = del_pair[1] if del_pair is not None else None
-            sup_candidates = [p for p in (rep_pair, del_pair) if p is not None]
-            existing_sup_by = min(sup_candidates)[1] if sup_candidates else None
+                seed_scopes.add((doc_id, src_param_id, art_bake_key))
 
             tree_path = art.get("treePath")
             leaf_idx = art.get("leafIndex")
@@ -521,9 +713,9 @@ def record_execution_receipt(
                     rhino_object_guid, source_object_id, source_param_id, bake_key,
                     tree_path, leaf_index, layer, name, geometry_type,
                     output_geometry_sha256, stamped_userstring, stamp_error, stamp_utf8_bytes,
-                    external_artifact_refs_json, superseded_by_execution_id, deleted_by_execution_id,
-                    created_utc
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    external_artifact_refs_json, verified_by_execution_id,
+                    superseded_by_execution_id, deleted_by_execution_id, created_utc
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?)
                 """,
                 (
                     aid,
@@ -545,11 +737,18 @@ def record_execution_receipt(
                     art.get("stampError"),
                     art.get("stampUtf8Bytes"),
                     json.dumps(art.get("externalArtifactRefs") or [], separators=(",", ":"), ensure_ascii=False),
-                    existing_sup_by,
-                    existing_del_by,
                     created_utc,
                 ),
             )
+
+        _recompute_lifecycle_for_scopes(
+            conn,
+            rhino_doc_serial=rhino_doc_serial,
+            host_gen_id=host_gen_id,
+            seed_scopes=seed_scopes,
+            seed_aids=incoming_aids | set(preserved_aids),
+            seed_guids=incoming_guids,
+        )
 
         conn.execute("COMMIT")
         return {
@@ -693,6 +892,8 @@ def lookup_artifacts_ownership_batch(
     if conn is None:
         return {}, {}, False
     try:
+        art_cols = _table_columns(conn, "baked_artifacts")
+        verified_select = ", verified_by_execution_id" if "verified_by_execution_id" in art_cols else ""
         artifacts_by_aid: dict[str, dict[str, Any]] = {}
         exec_ids: list[str] = []
         seen_eids: set[str] = set()
@@ -703,7 +904,7 @@ def lookup_artifacts_ownership_batch(
             rows = conn.execute(
                 f"""
                 SELECT artifact_id, execution_id, doc_id, version_id,
-                       rhino_doc_serial, rhino_object_guid, source_object_id, source_param_id, bake_key
+                       rhino_doc_serial, rhino_object_guid, source_object_id, source_param_id, bake_key{verified_select}
                 FROM baked_artifacts
                 WHERE artifact_id IN ({placeholders})
                 """,
@@ -712,6 +913,7 @@ def lookup_artifacts_ownership_batch(
             for row in rows:
                 aid = str(row["artifact_id"] or "")
                 eid = str(row["execution_id"] or "")
+                r_keys = set(row.keys())
                 artifacts_by_aid[aid] = {
                     "artifactId": aid,
                     "executionId": eid,
@@ -722,6 +924,7 @@ def lookup_artifacts_ownership_batch(
                     "sourceObjectId": row["source_object_id"],
                     "sourceParamId": row["source_param_id"],
                     "bakeKey": row["bake_key"],
+                    "verifiedByExecutionId": row["verified_by_execution_id"] if "verified_by_execution_id" in r_keys else None,
                 }
                 if eid and eid not in seen_eids:
                     seen_eids.add(eid)
@@ -761,9 +964,66 @@ def lookup_artifacts_ownership_batch(
         conn.close()
 
 
+def lookup_execution_record(
+    execution_id: str,
+    *,
+    storage_root: str | os.PathLike[str] | None = None,
+) -> tuple[dict[str, Any] | None, bool]:
+    """Read-only lookup returning (execution_dict, db_exists)."""
+    conn = open_readonly_connection(storage_root)
+    if conn is None:
+        return None, False
+    try:
+        exec_norm = _norm_guid(execution_id)
+        if not exec_norm:
+            return None, True
+        ex_row = conn.execute(
+            "SELECT * FROM executions WHERE execution_id = ?",
+            (exec_norm,),
+        ).fetchone()
+        return (_execution_row_to_dict(ex_row) if ex_row is not None else None), True
+    finally:
+        conn.close()
+
+
+def lookup_execution_order_map(
+    execution_ids: Sequence[str],
+    *,
+    storage_root: str | os.PathLike[str] | None = None,
+) -> dict[str, tuple[str, str, str | None]]:
+    """Read-only lookup mapping execution_id -> (created_utc, execution_id, host_generation_id)."""
+    norm_ids = list(dict.fromkeys(eid for eid in (_norm_guid(raw) for raw in execution_ids) if eid))
+    if not norm_ids:
+        return {}
+    conn = open_readonly_connection(storage_root)
+    if conn is None:
+        return {}
+    try:
+        ex_cols = _table_columns(conn, "executions")
+        hg_select = ", host_generation_id" if "host_generation_id" in ex_cols else ""
+        out: dict[str, tuple[str, str, str | None]] = {}
+        chunk_size = 500
+        for idx in range(0, len(norm_ids), chunk_size):
+            chunk = norm_ids[idx : idx + chunk_size]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = conn.execute(
+                f"SELECT execution_id, created_utc{hg_select} FROM executions WHERE execution_id IN ({placeholders})",
+                chunk,
+            ).fetchall()
+            for r in rows:
+                eid = _norm_guid(r["execution_id"])
+                r_keys = set(r.keys())
+                hg = r["host_generation_id"] if "host_generation_id" in r_keys else None
+                out[eid] = (str(r["created_utc"] or ""), eid, hg)
+        return out
+    finally:
+        conn.close()
+
+
 def lookup_execution(
     execution_id: str,
     *,
+    include_preserved: bool = False,
     storage_root: str | os.PathLike[str] | None = None,
 ) -> tuple[dict[str, Any] | None, list[dict[str, Any]], bool]:
     """Read-only lookup returning (execution_dict, artifacts_list, db_exists)."""
@@ -782,11 +1042,70 @@ def lookup_execution(
             "SELECT * FROM baked_artifacts WHERE execution_id = ? ORDER BY rowid ASC",
             (exec_norm,),
         ).fetchall()
-        return (
-            _execution_row_to_dict(ex_row),
-            [_artifact_row_to_dict(r) for r in art_rows],
-            True,
-        )
+        ex_dict = _execution_row_to_dict(ex_row)
+        artifacts = [_artifact_row_to_dict(r) for r in art_rows]
+
+        if include_preserved:
+            seen_aids = {a["artifactId"] for a in artifacts if a.get("artifactId")}
+            pres_aids = [_norm_guid(a) for a in (ex_dict.get("preservedArtifactIds") or []) if _norm_guid(a)]
+            missing_aids = [aid for aid in pres_aids if aid not in seen_aids]
+            for idx in range(0, len(missing_aids), 500):
+                chunk = missing_aids[idx : idx + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                prows = conn.execute(
+                    f"SELECT * FROM baked_artifacts WHERE artifact_id IN ({placeholders})",
+                    chunk,
+                ).fetchall()
+                for pr in prows:
+                    pdict = _artifact_row_to_dict(pr)
+                    if pdict["artifactId"] not in seen_aids:
+                        seen_aids.add(pdict["artifactId"])
+                        artifacts.append(pdict)
+
+            pres_guids = [_norm_guid(g) for g in (ex_dict.get("preservedRhinoGuids") or []) if _norm_guid(g)]
+            if pres_guids:
+                ex_created = str(ex_dict.get("createdUtc") or "")
+                ex_hg = ex_dict.get("hostGenerationId")
+                ex_doc = _norm_guid(ex_dict.get("gh2DocIdentity"))
+                ex_bk = ex_dict.get("bakeKey")
+                ex_pids = {_norm_guid(p) for p in (ex_dict.get("targetParamIds") or []) if _norm_guid(p)}
+                ex_serial = int(ex_dict.get("rhinoDocSerial") or 0)
+                ex_cols = _table_columns(conn, "executions")
+                hg_join_select = ", e.host_generation_id AS creator_host_gen" if "host_generation_id" in ex_cols else ""
+                for g in pres_guids:
+                    g_rows = conn.execute(
+                        f"""
+                        SELECT ba.*, e.created_utc AS ex_created_utc{hg_join_select}
+                        FROM baked_artifacts ba
+                        JOIN executions e ON e.execution_id = ba.execution_id
+                        WHERE ba.rhino_doc_serial = ?
+                          AND ba.rhino_object_guid = ?
+                          AND (e.created_utc < ? OR (e.created_utc = ? AND e.execution_id < ?))
+                        ORDER BY e.created_utc DESC, e.execution_id DESC
+                        """,
+                        (ex_serial, g, ex_created, ex_created, exec_norm),
+                    ).fetchall()
+                    chosen_row: sqlite3.Row | None = None
+                    for grow in g_rows:
+                        gkeys = set(grow.keys())
+                        cand_hg = grow["creator_host_gen"] if "creator_host_gen" in gkeys else None
+                        if not _host_gen_compatible(ex_hg, cand_hg):
+                            continue
+                        if ex_doc and _norm_guid(grow["doc_id"]) != ex_doc:
+                            continue
+                        if isinstance(ex_bk, str) and ex_bk and grow["bake_key"] != ex_bk:
+                            continue
+                        if ex_pids and _norm_guid(grow["source_param_id"]) not in ex_pids:
+                            continue
+                        chosen_row = grow
+                        break
+                    if chosen_row is not None:
+                        pdict = _artifact_row_to_dict(chosen_row)
+                        if pdict["artifactId"] not in seen_aids:
+                            seen_aids.add(pdict["artifactId"])
+                            artifacts.append(pdict)
+
+        return ex_dict, artifacts, True
     finally:
         conn.close()
 
@@ -962,6 +1281,7 @@ def ensure_committed_summary_recorded(
         "updateMode": str(receipt.get("updateMode") or "append"),
         "bakedCount": int(receipt.get("bakedCount") or 0),
         "replacedCount": int(receipt.get("replacedCount") or 0),
+        "unchangedCount": int(receipt.get("unchangedCount") or 0),
         "removedCount": int(receipt.get("removedCount") or 0),
         "skippedCount": int(receipt.get("skippedCount") or 0),
         "inputsDigestSha256": str(receipt.get("inputsDigestSha256") or ""),
