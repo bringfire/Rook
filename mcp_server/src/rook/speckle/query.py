@@ -944,6 +944,7 @@ def query_parquet_bundle(
                     cur_props: dict[str, Any] = {}
                     prop_count_for_cur = 0
                     cur_prop_bytes_est = 0
+                    next_byte_check = max_response_bytes
                     next_size_check = 25
                     budget_exhausted = False
 
@@ -988,6 +989,7 @@ def query_parquet_bundle(
                                 cur_props = {}
                                 prop_count_for_cur = 0
                                 cur_prop_bytes_est = 0
+                                next_byte_check = max_response_bytes
                                 next_size_check = 25
                                 pos += 1
                             if budget_exhausted or pos >= len(cand_rows):
@@ -1002,17 +1004,20 @@ def query_parquet_bundle(
                             prop_count_for_cur += 1
                             cur_prop_bytes_est += len(str(ppath)) + (len(val) if isinstance(val, str) else 16) + 12
                             if (
-                                used_bytes + cur_prop_bytes_est > max_response_bytes
+                                used_bytes + cur_prop_bytes_est > next_byte_check
                                 or prop_count_for_cur >= next_size_check
                             ):
                                 preview = _merge_cand(cand_rows[pos], cur_props)
-                                if used_bytes + _rendered_mcp_row_bytes(preview) > max_response_bytes:
+                                exact_bytes = _rendered_mcp_row_bytes(preview)
+                                if used_bytes + exact_bytes > max_response_bytes:
                                     obj_truncated = True
                                     obj_trunc_reason = (
                                         "row_exceeds_max_response_bytes" if not obj_rows else "byte_limit"
                                     )
                                     budget_exhausted = True
                                     break
+                                cur_prop_bytes_est = exact_bytes
+                                next_byte_check = max(max_response_bytes, used_bytes + exact_bytes + 4096)
                                 if prop_count_for_cur >= next_size_check:
                                     next_size_check *= 2
 

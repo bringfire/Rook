@@ -2767,3 +2767,47 @@ async def test_pull_context_allows_large_eav_property_bags_while_query_caps_at_2
     assert pull_lw_res["success"] is True, pull_lw_res
     assert pull_lw_res["data"]["createdCount"] == n_objs
     assert len(json.dumps(pull_lw_res).encode("utf-8")) < 64_000
+
+
+def test_query_eav_byte_estimator_syncs_and_avoids_per_property_thrashing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Overestimated numeric/boolean EAV byte estimates must sync back to exact rendered bytes without per-property thrashing."""
+    from rook.speckle import query as speckle_query
+
+    n_props = 400
+    b_wide = tmp_path / "b_wide_bools"
+    m_wide = _build_bundle(
+        b_wide,
+        obj_rows=[(0, "wide-bool-obj")],
+        eav_rows=[(0, i, None, None, True, None) for i in range(n_props)],
+        path_rows=[(i, f"b{i:03d}") for i in range(n_props)],
+        nodes_rows=[],
+        relations_rows=[],
+    )
+
+    # First measure exact rendered bytes for this 400-property object
+    full_res = query_parquet_bundle(m_wide, bundle_dir=b_wide, dataset="objects", max_response_bytes=500_000)
+    assert full_res["count"] == 1
+    exact_row_bytes = speckle_query._rendered_mcp_row_bytes(full_res["rows"][0])
+    # Set budget slightly above actual rendered size (e.g. +1024 B) so cur_prop_bytes_est (n_props * ~32 B)
+    # exceeds max_response_bytes partway through while exact_row_bytes still fits cleanly.
+    tight_budget = exact_row_bytes + 1024
+
+    render_calls = 0
+    orig_rendered = speckle_query._rendered_mcp_row_bytes
+
+    def _spy_rendered(row: Any) -> int:
+        nonlocal render_calls
+        render_calls += 1
+        return orig_rendered(row)
+
+    monkeypatch.setattr(speckle_query, "_rendered_mcp_row_bytes", _spy_rendered)
+    tight_res = query_parquet_bundle(m_wide, bundle_dir=b_wide, dataset="objects", max_response_bytes=tight_budget)
+    assert tight_res["truncated"] is False
+    assert tight_res["count"] == 1
+    assert len(tight_res["rows"][0]) == len(full_res["rows"][0])
+    assert all(f"b{i:03d}" in tight_res["rows"][0] for i in range(n_props))
+    # Exponential checks + synced estimator + 1 final _emit_object check must stay O(log P), never per-property (400x)
+    assert render_calls <= 15
+
