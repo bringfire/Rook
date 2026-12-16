@@ -51,6 +51,7 @@ from .ref_sync import (
 )
 
 ClientFactory = Callable[[SpeckleAccount, PrincipalStorage | None], SpeckleClient]
+DEFAULT_MAX_PULL_QUERY_BYTES = 16 * 1024 * 1024
 
 
 def _default_client_factory(
@@ -1109,6 +1110,7 @@ async def handle_speckle_pull_context(
             dataset="objects",
             filters=arguments.get("filters"),
             limit=int(arguments.get("limit", 500)),
+            max_response_bytes=DEFAULT_MAX_PULL_QUERY_BYTES,
             offline_only=offline_only,
             require_online_auth=require_online,
             for_pull=True,

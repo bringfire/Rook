@@ -2187,3 +2187,271 @@ async def test_round1_sync_and_recovery_regressions(
     assert r_dang_src["data"]["errorCode"] == "invalid_container_hierarchy"
     assert harness.delete_calls == del_calls_before
     assert set(harness.objects.keys()) == surviving_ids
+
+
+def _polyline_blob(
+    points: list[tuple[float, float, float]] | None = None,
+    *,
+    unit_code: int = 3,
+) -> bytes:
+    pts = points or [(0.0, 0.0, 0.0), (2.0, 0.0, 0.0), (2.0, 1.0, 0.0)]
+    body = bytearray(struct.pack("<II", len(pts), 0))
+    for x, y, z in pts:
+        body += struct.pack("<3d", x, y, z)
+    return _pack_sgeo(PrimitiveType.POLYLINE, body, unit_code=unit_code)
+
+
+def test_display_instance_def_ref_defines_geometry_resolution(tmp_path: Path) -> None:
+    """IFC parquet_v4 DISPLAY_INSTANCE -> nodes.def_ref -> DEFINES -> geometries resolution."""
+    storage = PrincipalStorage.for_principal(
+        data_root=tmp_path / "data",
+        canonical_origin="https://app.speckle.systems",
+        user_id="uid-1",
+    )
+
+    # 1. Single-instance mesh + multi-instance mixed mesh/polyline via def_ref -> DEFINES
+    b_ifc = tmp_path / "b_ifc"
+    m_ifc = _build_bundle(
+        b_ifc,
+        obj_rows=[(0, "ifc-col-1"), (1, "ifc-win-multi")],
+        eav_rows=[
+            (0, 0, "m", None, None, None),
+            (0, 1, "IfcColumn", None, None, None),
+            (1, 0, "m", None, None, None),
+            (1, 1, "IfcWindow", None, None, None),
+        ],
+        path_rows=[(0, "units"), (1, "ifcType")],
+        nodes_rows=[
+            # Definition nodes (kind=1)
+            (10, 1, "DefMesh", None, None, None, "Definition", None),
+            (11, 1, "DefLine", None, None, None, "Definition", None),
+            # Instance nodes (kind=2)
+            (20, 2, "ColInst", 10, "1,0,0,5, 0,1,0,2, 0,0,1,1, 0,0,0,1", "m", "Instance", None),
+            (21, 2, "WinMeshInst", 10, "1,0,0,10, 0,1,0,0, 0,0,1,0, 0,0,0,1", "m", "Instance", None),
+            (22, 2, "WinLineInst", 11, "1,0,0,0, 0,1,0,3, 0,0,1,0, 0,0,0,1", "m", "Instance", None),
+        ],
+        relations_rows=[
+            (4, 10, 0, 0),  # DEFINES def 10 -> geom 0 (mesh)
+            (4, 11, 1, 0),  # DEFINES def 11 -> geom 1 (polyline)
+            (3, 0, 20, 0),  # DISPLAY_INSTANCE obj 0 -> node 20
+            (3, 1, 21, 0),  # DISPLAY_INSTANCE obj 1 -> node 21
+            (3, 1, 22, 1),  # DISPLAY_INSTANCE obj 1 -> node 22
+        ],
+        rel_types_rows=[
+            (1, "DISPLAY"),
+            (2, "SOLID"),
+            (3, "DISPLAY_INSTANCE"),
+            (4, "DEFINES"),
+            (10, "IN_COLLECTION"),
+        ],
+        geometries_rows=[
+            (0, "mesh", _mesh_blob([(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)], unit_code=3)),
+            (1, "polyline", _polyline_blob([(0.0, 0.0, 0.0), (2.0, 0.0, 0.0)], unit_code=3)),
+        ],
+    )
+
+    q_res = query_parquet_bundle(m_ifc, bundle_dir=b_ifc, dataset="objects")
+    enriched_full, trusted_full = enrich_parquet_pull_rows(
+        m_ifc,
+        bundle_dir=b_ifc,
+        rows=q_res["rows"],
+        detail="full",
+        return_trusted_full=True,
+    )
+    assert [r["applicationId"] for r in enriched_full] == ["ifc-col-1", "ifc-win-multi#inst0", "ifc-win-multi#inst1"]
+    assert trusted_full[0].kind == "mesh"
+    assert trusted_full[1].kind == "mesh"
+    assert trusted_full[2].kind == "lightweight"
+    assert trusted_full[2].lightweight is not None and trusted_full[2].lightweight["kind"] == "polyline"
+
+    specs_full = build_reference_create_specs(
+        enriched_full,
+        storage=storage,
+        project_id="proj-1",
+        model_id="mod-1",
+        version_id="ver-1",
+        slice_id="s-ifc",
+        generation_id="gen-1",
+        layer_id="layer-1",
+        doc_units="millimeters",
+        detail="full",
+        reader_format="parquet_v4",
+        trusted_full_geometries=trusted_full,
+    )
+    assert [s["type"] for s in specs_full] == ["MESH", "MESH", "POLYLINE"]
+    assert specs_full[0]["vertices"][0] == pytest.approx([5000.0, 2000.0, 1000.0])
+    assert specs_full[1]["vertices"][0] == pytest.approx([10000.0, 0.0, 0.0])
+    assert specs_full[2]["points"][0] == pytest.approx([0.0, 3000.0, 0.0])
+    assert specs_full[2]["points"][1] == pytest.approx([2000.0, 3000.0, 0.0])
+
+    # Lightweight mode attaches bbox/polyline bounds via def_ref -> DEFINES
+    enriched_lw = enrich_parquet_pull_rows(
+        m_ifc,
+        bundle_dir=b_ifc,
+        rows=q_res["rows"],
+        detail="lightweight",
+    )
+    assert enriched_lw[0]["minX"] == pytest.approx(0.0)
+    assert enriched_lw[0]["maxX"] == pytest.approx(1.0)
+    assert enriched_lw[2]["curvePoints"] == [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0]]
+
+    # 2. Dangling DEFINES geometry row -> incomplete_bundle
+    b_dangling = tmp_path / "b_ifc_dangling"
+    m_dangling = _build_bundle(
+        b_dangling,
+        obj_rows=[(0, "ifc-dangling")],
+        eav_rows=[(0, 0, "m", None, None, None)],
+        path_rows=[(0, "units")],
+        nodes_rows=[
+            (10, 1, "DefMissing", None, None, None, "Definition", None),
+            (20, 2, "InstMissing", 10, "1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1", "m", "Instance", None),
+        ],
+        relations_rows=[(4, 10, 999, 0), (3, 0, 20, 0)],
+        rel_types_rows=[(3, "DISPLAY_INSTANCE"), (4, "DEFINES"), (10, "IN_COLLECTION")],
+        geometries_rows=[(0, "mesh", _mesh_blob(unit_code=3))],
+    )
+    with pytest.raises(Exception) as exc_dang:
+        enrich_parquet_pull_rows(
+            m_dangling,
+            bundle_dir=b_dangling,
+            rows=[{"bundleRowId": 0, "applicationId": "ifc-dangling", "units": "m"}],
+            detail="full",
+            return_trusted_full=True,
+        )
+    assert getattr(exc_dang.value, "code", None) == "incomplete_bundle"
+
+
+@pytest.mark.asyncio
+async def test_pull_context_allows_large_eav_property_bags_while_query_caps_at_256k(tmp_path: Path) -> None:
+    """Internal pull uses 16 MiB query budget so rich IFC EAV bags don't trip incomplete_slice_manifest."""
+    _seed_account(tmp_path / "appdata")
+    storage = PrincipalStorage.for_principal(
+        data_root=tmp_path / "data",
+        canonical_origin="https://app.speckle.systems",
+        user_id="uid-1",
+    )
+
+    n_objs = 10
+    big_val = "PSET_" + ("X" * 36_000)  # 10 * ~36 KiB = ~360 KiB > 262 KiB DEFAULT_MAX_RESPONSE_BYTES
+    obj_rows = [(i, f"ifc-elem-{i}") for i in range(n_objs)]
+    eav_rows: list[tuple[int, int, str | None, float | None, bool | None, str | None]] = []
+    for i in range(n_objs):
+        eav_rows.append((i, 0, "m", None, None, None))
+        eav_rows.append((i, 1, big_val, None, None, None))
+    nodes_rows: list[tuple[int, int, str | None, int | None, Any, str | None, str | None, float | None]] = [
+        (100, 1, "DefColMesh", None, None, None, "Definition", None),
+    ]
+    relations_rows: list[tuple[int, int, int, int]] = [(4, 100, 0, 0)]
+    for i in range(n_objs):
+        inst_id = 200 + i
+        nodes_rows.append(
+            (inst_id, 2, f"Col-{i}", 100, f"1,0,0,{float(i)}, 0,1,0,0, 0,0,1,0, 0,0,0,1", "m", "Instance", None)
+        )
+        relations_rows.append((3, i, inst_id, 0))
+
+    _build_bundle(
+        storage.bundle_cache_dir("proj-1", "mod-1", "ver-big-eav"),
+        obj_rows=obj_rows,
+        eav_rows=eav_rows,
+        path_rows=[(0, "units"), (1, "pset_long_payload")],
+        nodes_rows=nodes_rows,
+        relations_rows=relations_rows,
+        rel_types_rows=[(3, "DISPLAY_INSTANCE"), (4, "DEFINES"), (10, "IN_COLLECTION")],
+        geometries_rows=[(0, "mesh", _mesh_blob(unit_code=3))],
+        principal_key=storage.principal_key,
+        project_id="proj-1",
+        model_id="mod-1",
+        version_id="ver-big-eav",
+    )
+
+    # handle_speckle_query must STILL cap at 256 KiB and report truncated=True
+    q_res = await handle_speckle_query(
+        {
+            "project_id": "proj-1",
+            "model_id": "mod-1",
+            "version_id": "ver-big-eav",
+            "offline_only": True,
+            "limit": 100,
+        },
+        env={},
+        userdata_dir=tmp_path / "appdata" / "Speckle",
+        data_root=tmp_path / "data",
+    )
+    assert q_res["success"] is True, q_res
+    assert q_res["data"]["truncated"] is True
+    assert q_res["data"]["truncatedReason"] == "byte_limit"
+    assert q_res["data"]["count"] < n_objs
+
+    class _MockRhinoBigEav:
+        def __init__(self) -> None:
+            self.layers: dict[str, dict[str, Any]] = {}
+            self.objects: dict[str, dict[str, Any]] = {}
+            self._next = 1
+            self._lid = 1
+
+        async def __call__(
+            self, endpoint: str, method: str = "GET", data: dict[str, Any] | None = None, **_kw: Any
+        ) -> dict[str, Any]:
+            req = dict(data or {})
+            if endpoint == "/document":
+                return {
+                    "success": True,
+                    "data": {
+                        "hostGenerationId": "gen-big",
+                        "documentSerialNumber": 42,
+                        "name": "big.3dm",
+                        "path": "",
+                        "units": "Millimeters",
+                    },
+                }
+            if endpoint == "/layers" and method == "GET":
+                return {"success": True, "data": {"layers": list(self.layers.values())}}
+            if endpoint == "/layers" and method == "POST":
+                lid = f"l-{self._lid}"
+                self._lid += 1
+                self.layers[lid] = {
+                    "id": lid,
+                    "name": req["name"],
+                    "fullPath": f"{req.get('parent')}::{req['name']}" if req.get("parent") else req["name"],
+                    "locked": False,
+                }
+                return {"success": True, "data": self.layers[lid]}
+            if endpoint == "/layers/lock":
+                self.layers[req["layerId"]]["locked"] = bool(req["locked"])
+                return {"success": True, "data": {"id": req["layerId"]}}
+            if endpoint == "/objects":
+                lid = req.get("layerId")
+                matched = [o for o in self.objects.values() if o["layerId"] == lid]
+                return {"success": True, "data": {"totalCount": len(matched), "objects": matched}}
+            if endpoint == "/create":
+                oid = f"obj-{self._next}"
+                self._next += 1
+                self.objects[oid] = {
+                    "id": oid,
+                    "layerId": req["layerId"],
+                    "type": req["type"],
+                    "userStrings": dict(req["userStrings"]),
+                }
+                return {"success": True, "data": self.objects[oid]}
+            raise AssertionError(f"Unexpected call {method} {endpoint}")
+
+    mock_rhino = _MockRhinoBigEav()
+    pull_res = await handle_speckle_pull_context(
+        {
+            "project_id": "proj-1",
+            "model_id": "mod-1",
+            "version_id": "ver-big-eav",
+            "slice_id": "s_big",
+            "detail": "full",
+            "offline_only": True,
+            "limit": 100,
+        },
+        env={"ROOK_MCP_TOOL_PROFILE": "full"},
+        userdata_dir=tmp_path / "appdata" / "Speckle",
+        data_root=tmp_path / "data",
+        call_rhino_fn=mock_rhino,
+    )
+    assert pull_res["success"] is True, pull_res
+    assert pull_res["data"]["createdCount"] == n_objs
+    assert len(pull_res["data"]["createdIds"]) == n_objs
+    assert all(mock_rhino.objects[cid]["type"] == "MESH" for cid in pull_res["data"]["createdIds"])
