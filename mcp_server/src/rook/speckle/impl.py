@@ -52,6 +52,21 @@ from .ref_sync import (
 
 ClientFactory = Callable[[SpeckleAccount, PrincipalStorage | None], SpeckleClient]
 DEFAULT_MAX_PULL_QUERY_BYTES = 16 * 1024 * 1024
+_PULL_FULL_PARQUET_COLUMNS: tuple[str, ...] = (
+    "bundleRowId",
+    "applicationId",
+    "legacyObjectId",
+    "layer",
+    "layerPath",
+    "name",
+    "units",
+    "transform",
+    "transformUnits",
+    "placementTransform",
+    "placementTransformUnits",
+    "elevation",
+    "elevationUnits",
+)
 
 
 def _default_client_factory(
@@ -381,13 +396,18 @@ async def _fetch_version_elements_for_query(
         bundle_dir = assert_contained_path(
             storage.bundle_cache_dir(project_id, model_id, version_id), storage.speckle_root
         )
+        effective_columns = (
+            columns
+            if columns is not None
+            else (_PULL_FULL_PARQUET_COLUMNS if (for_pull and detail_norm == "full") else None)
+        )
         result = await asyncio.to_thread(
             query_parquet_bundle,
             cached,
             bundle_dir=bundle_dir,
             dataset=dataset,
             filters=filters,
-            columns=columns,
+            columns=effective_columns,
             limit=limit,
             max_response_bytes=max_response_bytes,
             envelope_overhead_bytes=envelope_overhead_bytes,
@@ -445,13 +465,18 @@ async def _fetch_version_elements_for_query(
         bundle_dir = assert_contained_path(
             storage.bundle_cache_dir(project_id, model_id, version_id), storage.speckle_root
         )
+        effective_columns = (
+            columns
+            if columns is not None
+            else (_PULL_FULL_PARQUET_COLUMNS if (for_pull and detail_norm == "full") else None)
+        )
         result = await asyncio.to_thread(
             query_parquet_bundle,
             manifest,
             bundle_dir=bundle_dir,
             dataset=dataset,
             filters=filters,
-            columns=columns,
+            columns=effective_columns,
             limit=limit,
             max_response_bytes=max_response_bytes,
             envelope_overhead_bytes=envelope_overhead_bytes,
