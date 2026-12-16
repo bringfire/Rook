@@ -477,6 +477,32 @@ namespace RookBim.Tests
         }
 
         [Fact]
+        public void Runner_WarmsUpRhinoCodePython3OnColdRiRSessions()
+        {
+            var runner = Read("src/RookBim/Revit/RevitPythonScriptRunner.cs");
+            var tryLoad = ExtractExecutableMember(
+                runner,
+                "public static class RevitPythonScriptRunner",
+                "private static ILanguage? TryLoadPython3Language()");
+
+            Assert.Contains("new Guid(\"c9cba87a-23ce-4f15-a918-97645c05cde7\")", runner);
+            Assert.Contains("PlugIn.LoadPlugIn(RhinoCodePluginId", tryLoad);
+            Assert.Contains("WaitLoadComplete(LanguageSpec.Python3", tryLoad);
+            Assert.Contains("WaitStatusComplete(LanguageSpec.Python3)", tryLoad);
+            Assert.Contains("RhinoCode.Languages.QueryLatest(LanguageSpec.Python3)", tryLoad);
+        }
+
+        [Fact]
+        public void Wrapper_BindsLiveRhinoCommon3dmAndDirectShapeHelpers()
+        {
+            var wrapper = Read("src/RookBim/Revit/Scripts/run_transaction_wrapper.py");
+            Assert.Contains("_rook_globals[\"read_3dm_geometries\"]", wrapper);
+            Assert.Contains("_rook_globals[\"set_directshape_geometry\"]", wrapper);
+            Assert.Contains("a.GetName().Name == \"RhinoCommon\"", wrapper);
+            Assert.Contains("SetShape.Overloads[_rook_IList[_rook_db.GeometryObject]]", wrapper);
+        }
+
+        [Fact]
         public void Channel_BoundsOutputAsItArrivesAndAgreesWithTheResultLimits()
         {
             var channel = Read("src/RookBim/Revit/RevitScriptChannel.cs");

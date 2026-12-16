@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Text;
+using Rhino.PlugIns;
 using Rhino.Runtime.Code;
 using Rhino.Runtime.Code.Execution;
 using Rhino.Runtime.Code.Languages;
@@ -23,6 +24,9 @@ namespace RookBim.Revit
     {
         public const string ChannelInputName = "__rook__";
         private const string WrapperResourceName = "RookBim.run_transaction_wrapper.py";
+        private static readonly Guid RhinoCodePluginId = new Guid("c9cba87a-23ce-4f15-a918-97645c05cde7");
+        private static readonly LanguageRegistry.ILanguageLoadReporter SilentLoadReporter =
+            new SilentLanguageLoadReporter();
 
         /// <summary>
         /// Returns null when the host saw the engine return normally, otherwise
@@ -39,6 +43,11 @@ namespace RookBim.Revit
             try
             {
                 var language = RhinoCode.Languages.QueryLatest(LanguageSpec.Python3);
+                if (language == null)
+                {
+                    language = TryLoadPython3Language();
+                }
+
                 if (language == null)
                 {
                     return "Rhino's Python 3 script engine is not available in this session.";
@@ -59,6 +68,37 @@ namespace RookBim.Revit
                 // ExecuteException carries the Python traceback in its message.
                 var text = ex.Message;
                 return string.IsNullOrWhiteSpace(text) ? ex.GetType().Name : text;
+            }
+        }
+
+        private static ILanguage? TryLoadPython3Language()
+        {
+            try
+            {
+                PlugIn.LoadPlugIn(RhinoCodePluginId, loadQuietly: true, forceLoad: false);
+            }
+            catch
+            {
+                // Best-effort plugin activation; language registry below determines readiness.
+            }
+
+            try
+            {
+                RhinoCode.Languages.WaitLoadComplete(LanguageSpec.Python3, SilentLoadReporter);
+                RhinoCode.Languages.WaitStatusComplete(LanguageSpec.Python3);
+            }
+            catch
+            {
+                // Fall through and let QueryLatest report availability deterministically.
+            }
+
+            return RhinoCode.Languages.QueryLatest(LanguageSpec.Python3);
+        }
+
+        private sealed class SilentLanguageLoadReporter : LanguageRegistry.ILanguageLoadReporter
+        {
+            public void LoadProgressChanged(LanguageLoadProgressReport report)
+            {
             }
         }
 

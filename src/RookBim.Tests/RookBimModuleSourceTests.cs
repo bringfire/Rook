@@ -1187,6 +1187,34 @@ Assert.Contains(""required"", member);";
         }
 
         [Fact]
+        public void RevitRuntime_WiresDocumentCatalogAndSpatialSerializationThroughDispatcher()
+        {
+            var runtime = Read("src/RookBim/Revit/RevitRookBimRuntime.cs");
+            var catalogOp = ExtractExecutableMember(
+                runtime,
+                RuntimeType,
+                "public BimApiResponse DocumentCatalog(BimDiagnosticContext diagnostics, BimDocumentCatalogRequest request)");
+            var activeDocOp = ExtractExecutableMember(
+                runtime,
+                RuntimeType,
+                "public BimApiResponse ActiveDocument(BimDiagnosticContext diagnostics)");
+            var elementInfoOp = ExtractExecutableMember(
+                runtime,
+                RuntimeType,
+                "private static object BuildElementInfo(Document document, RevitDocumentIdentityEvidence evidence, Element element)");
+
+            Assert.Contains("return ExecuteInDocumentContext", catalogOp);
+            Assert.Contains("catalog.Execute(", catalogOp);
+            Assert.DoesNotContain("BimErrorCode.NotRhinoInside", catalogOp);
+            Assert.Contains("RevitDocumentSpatialSerializer.SerializeCoordinates(document)", activeDocOp);
+            Assert.Contains("RevitDocumentSpatialSerializer.SerializeUnits(document)", activeDocOp);
+            Assert.Contains("RevitDocumentSpatialSerializer.ExtractIfcGuid(element)", elementInfoOp);
+            Assert.Contains("RevitDocumentSpatialSerializer.SerializeBoundingBoxMeters(element)", elementInfoOp);
+            Assert.Contains("RevitDocumentSpatialSerializer.SerializeLocationPointMeters(element)", elementInfoOp);
+            Assert.Contains("RevitDocumentSpatialSerializer.SerializeLocationCurveMeters(element)", elementInfoOp);
+        }
+
+        [Fact]
         public void RevitQueryService_UsesCategoryResolverAndReturnsResolutionEvidence()
         {
             var service = Read("src/RookBim/Revit/RevitQueryService.cs");

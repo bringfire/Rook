@@ -31,6 +31,7 @@ namespace RookBim.Revit
         private readonly RevitSelectionService selection;
         private readonly RevitExportService export;
         private readonly RevitPresetResolver presetResolver;
+        private readonly RevitCatalogService catalog;
         private readonly RevitTransactionService transactions;
 
         public RevitRookBimRuntime()
@@ -46,6 +47,7 @@ namespace RookBim.Revit
             this.selection = new RevitSelectionService();
             this.export = new RevitExportService();
             this.presetResolver = new RevitPresetResolver();
+            this.catalog = new RevitCatalogService();
             this.transactions = new RevitTransactionService();
         }
 
@@ -149,7 +151,9 @@ namespace RookBim.Revit
                     return BimApiResponse.Ok(new ActiveDocumentResult
                     {
                         Document = RevitDocumentIdentityResolver.ProjectDocument(evidence),
-                        View = SerializeActiveView(uidoc, diagnostics)
+                        View = SerializeActiveView(uidoc, diagnostics),
+                        Coordinates = RevitDocumentSpatialSerializer.SerializeCoordinates(document),
+                        Units = RevitDocumentSpatialSerializer.SerializeUnits(document)
                     });
                 });
         }
@@ -180,6 +184,16 @@ namespace RookBim.Revit
                 "list_categories",
                 (_uidoc, document, evidence) =>
                     BimApiResponse.Ok(categories.List(document, evidence, diagnostics)));
+        }
+
+        public BimApiResponse DocumentCatalog(BimDiagnosticContext diagnostics, BimDocumentCatalogRequest request)
+        {
+            var effectiveRequest = request ?? new BimDocumentCatalogRequest();
+            return ExecuteInDocumentContext(
+                diagnostics,
+                "document_catalog",
+                (_uidoc, document, evidence) =>
+                    catalog.Execute(document, effectiveRequest, evidence, diagnostics));
         }
 
         public BimApiResponse ElementInfo(BimDiagnosticContext diagnostics, BimElementRequest request)
@@ -772,7 +786,11 @@ namespace RookBim.Revit
                 },
                 type = BuildElementTypeSummary(document, element),
                 className = element.GetType().Name,
-                location = element.Location?.GetType().Name
+                location = element.Location?.GetType().Name,
+                ifcGuid = RevitDocumentSpatialSerializer.ExtractIfcGuid(element),
+                boundingBoxMeters = RevitDocumentSpatialSerializer.SerializeBoundingBoxMeters(element),
+                locationPointMeters = RevitDocumentSpatialSerializer.SerializeLocationPointMeters(element),
+                locationCurveMeters = RevitDocumentSpatialSerializer.SerializeLocationCurveMeters(element)
             };
         }
 
@@ -821,6 +839,10 @@ namespace RookBim.Revit
             public BimDocumentIdentity Document { get; set; } = new BimDocumentIdentity();
 
             public BimViewIdentity? View { get; set; }
+
+            public object? Coordinates { get; set; }
+
+            public object? Units { get; set; }
         }
     }
 }

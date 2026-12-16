@@ -19,6 +19,7 @@ ROOKBIM_TOOL_ROUTES = {
     "rookbim_status": ("/bim/status", "GET"),
     "rookbim_active_document": ("/bim/active-document", "GET"),
     "rookbim_list_categories": ("/bim/categories", "GET"),
+    "rookbim_document_catalog": ("/bim/document-catalog", "POST"),
     "rookbim_query_elements": ("/bim/query-elements", "POST"),
     "rookbim_element_info": ("/bim/element-info", "POST"),
     "rookbim_element_parameters": ("/bim/element-parameters", "POST"),
@@ -39,6 +40,7 @@ ROOKBIM_READONLY_TOOLS = [
     "rookbim_status",
     "rookbim_active_document",
     "rookbim_list_categories",
+    "rookbim_document_catalog",
     "rookbim_query_elements",
     "rookbim_element_info",
     "rookbim_element_parameters",
@@ -238,6 +240,7 @@ def test_rookbim_tools_in_bridge_routes(name, expected):
 async def test_rookbim_server_dispatches_to_expected_bridge_route(name, route):
     endpoint, method = route
     body = {
+        "rookbim_document_catalog": {"include": ["materials", "levels"]},
         "rookbim_query_elements": {"category": "Walls"},
         "rookbim_element_info": {"identity": {"documentGuidSource": "unavailable"}},
         "rookbim_element_parameters": {"identity": {"documentGuidSource": "unavailable"}},
@@ -324,6 +327,7 @@ async def test_rookbim_identity_consumers_forward_strong_identity_dictionary_byt
 async def test_rookbim_dispatcher_dispatches_to_expected_bridge_route(name, route):
     endpoint, method = route
     body = {
+        "rookbim_document_catalog": {"include": ["materials", "levels"]},
         "rookbim_query_elements": {"category": "Walls"},
         "rookbim_element_info": {"identity": {"documentGuidSource": "unavailable"}},
         "rookbim_element_parameters": {"identity": {"documentGuidSource": "unavailable"}},
@@ -626,3 +630,30 @@ async def test_rookbim_transaction_receipt_without_id_lists_recent_receipts():
     endpoint, method, data, port = _normalize_call_rhino_args(mock.call_args)
     assert (endpoint, method, port) == ("/bim/transaction-receipt", "POST", None)
     assert not data
+
+
+@pytest.mark.asyncio
+async def test_rookbim_document_catalog_schema_and_dispatch():
+    schema = (await _tools_by_name())["rookbim_document_catalog"].inputSchema
+    assert schema["type"] == "object"
+    assert schema["required"] == []
+    assert schema["additionalProperties"] is False
+    assert set(schema["properties"]) == {"include", "category", "contains", "limit", "port", "session"}
+    assert schema["properties"]["include"]["items"]["enum"] == ["materials", "levels", "family_types"]
+    assert schema["properties"]["limit"]["maximum"] == 500
+
+    with patch.object(server, "call_rhino", new_callable=AsyncMock) as mock:
+        mock.return_value = {"success": True, "data": {"materials": {"items": []}}}
+        await server.call_tool(
+            "rookbim_document_catalog",
+            {"include": ["materials", "family_types"], "category": "Structural Framing", "contains": "Glulam", "limit": 50},
+        )
+
+    endpoint, method, data, port = _normalize_call_rhino_args(mock.call_args)
+    assert (endpoint, method, port) == ("/bim/document-catalog", "POST", None)
+    assert data == {
+        "include": ["materials", "family_types"],
+        "category": "Structural Framing",
+        "contains": "Glulam",
+        "limit": 50,
+    }

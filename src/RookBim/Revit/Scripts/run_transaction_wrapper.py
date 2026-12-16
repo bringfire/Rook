@@ -114,11 +114,43 @@ try:
         "result": None,
     }
     if __rook__.BindRevitNamespaces:
+        import System as _rook_sys
+        from System.Collections.Generic import IList as _rook_IList, List as _rook_List
         import Autodesk.Revit.DB as _rook_db
         import Autodesk.Revit.UI as _rook_ui
 
+        def _rook_read_3dm_geometries(path):
+            rc_asm = next(
+                (a for a in _rook_sys.AppDomain.CurrentDomain.GetAssemblies() if a.GetName().Name == "RhinoCommon"),
+                None,
+            )
+            if rc_asm is None:
+                raise RuntimeError("RhinoCommon assembly is not loaded in this Revit session.")
+            f3_type = rc_asm.GetType("Rhino.FileIO.File3dm")
+            read_method = f3_type.GetMethod("Read", _rook_sys.Array[_rook_sys.Type]([_rook_sys.String]))
+            f3 = read_method.Invoke(None, _rook_sys.Array[_rook_sys.Object]([str(path)]))
+            try:
+                geoms = [obj.Geometry.Duplicate() for obj in f3.Objects if obj is not None and obj.Geometry is not None]
+                units = str(f3.Settings.ModelUnitSystem)
+                return geoms, units
+            finally:
+                dispose_fn = getattr(f3, "Dispose", None)
+                if callable(dispose_fn):
+                    dispose_fn()
+
+        def _rook_set_directshape_geometry(direct_shape, geom_objects):
+            geom_list = _rook_List[_rook_db.GeometryObject]()
+            if isinstance(geom_objects, _rook_db.GeometryObject):
+                geom_list.Add(geom_objects)
+            else:
+                for item in geom_objects:
+                    geom_list.Add(item)
+            direct_shape.SetShape.Overloads[_rook_IList[_rook_db.GeometryObject]](geom_list)
+
         _rook_globals["DB"] = _rook_db
         _rook_globals["UI"] = _rook_ui
+        _rook_globals["read_3dm_geometries"] = _rook_read_3dm_geometries
+        _rook_globals["set_directshape_geometry"] = _rook_set_directshape_geometry
 
     __rook__.SetStage("compile")
     _rook_code = __rook__.Code

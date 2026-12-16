@@ -25,6 +25,7 @@ namespace Rook.Tests.Handlers
             "clear_selection",
             "export_elements",
             "export_preset",
+            "document_catalog",
             "run_transaction",
             "transaction_receipt",
         };
@@ -33,6 +34,24 @@ namespace Rook.Tests.Handlers
         public void ExpectedBimOps_HasExactlyPhase1Ops()
         {
             Assert.Equal(Phase1Ops, BimHandler.ExpectedBimOps);
+        }
+
+        [Fact]
+        public void Dispatch_DocumentCatalog_ValidatesIncludesAndForwardsToRuntime()
+        {
+            var recording = new IdentityContractRuntime();
+            RookBimRuntimeRegistry.Install(recording, "test.dll");
+            var handler = new BimHandler(() => true);
+
+            var badResponse = handler.Dispatch("{\"op\":\"document_catalog\",\"include\":[\"schedules\"]}");
+            var badData = ToJsonElement(badResponse.Data);
+            Assert.Equal(400, badResponse.HttpStatus);
+            Assert.False(badResponse.Success);
+            Assert.Equal("invalid_request", badData.GetProperty("errorCode").GetString());
+
+            var okResponse = handler.Dispatch("{\"op\":\"document_catalog\",\"include\":[\"materials\",\"levels\"],\"limit\":50}");
+            Assert.Equal(200, okResponse.HttpStatus);
+            Assert.True(okResponse.Success);
         }
 
         [Fact]
@@ -636,6 +655,8 @@ namespace Rook.Tests.Handlers
             public BimApiResponse ClearSelection(BimDiagnosticContext diagnostics) => BimApiResponse.Ok(null);
             public BimApiResponse ExportElements(BimDiagnosticContext diagnostics, BimExportElementsRequest request) => BimApiResponse.Ok(null);
             public BimApiResponse ExportPreset(BimDiagnosticContext diagnostics, BimExportPresetRequest request) => BimApiResponse.Ok(null);
+
+            public BimApiResponse DocumentCatalog(BimDiagnosticContext diagnostics, BimDocumentCatalogRequest request) => BimApiResponse.Ok(null);
         }
 
         private sealed class NoActiveDocumentRuntime : IRookBimRuntime
@@ -671,6 +692,8 @@ namespace Rook.Tests.Handlers
             public BimApiResponse ClearSelection(BimDiagnosticContext diagnostics) => BimApiResponse.Ok(null);
             public BimApiResponse ExportElements(BimDiagnosticContext diagnostics, BimExportElementsRequest request) => BimApiResponse.Ok(null);
             public BimApiResponse ExportPreset(BimDiagnosticContext diagnostics, BimExportPresetRequest request) => BimApiResponse.Ok(null);
+
+            public BimApiResponse DocumentCatalog(BimDiagnosticContext diagnostics, BimDocumentCatalogRequest request) => BimApiResponse.Ok(null);
         }
 
         private sealed class DetailFailureRuntime : IRookBimRuntime
@@ -736,6 +759,11 @@ namespace Rook.Tests.Handlers
             }
 
             public BimApiResponse ExportPreset(BimDiagnosticContext diagnostics, BimExportPresetRequest request)
+            {
+                return BimApiResponse.Ok(null);
+            }
+
+            public BimApiResponse DocumentCatalog(BimDiagnosticContext diagnostics, BimDocumentCatalogRequest request)
             {
                 return BimApiResponse.Ok(null);
             }
@@ -807,6 +835,11 @@ namespace Rook.Tests.Handlers
             {
                 return BimApiResponse.Ok(null);
             }
+
+            public BimApiResponse DocumentCatalog(BimDiagnosticContext diagnostics, BimDocumentCatalogRequest request)
+            {
+                return BimApiResponse.Ok(null);
+            }
         }
 
         private sealed class IdentityContractRuntime : IRookBimRuntime
@@ -842,6 +875,8 @@ namespace Rook.Tests.Handlers
             public BimApiResponse ClearSelection(BimDiagnosticContext diagnostics) => BimApiResponse.Ok(null);
             public BimApiResponse ExportElements(BimDiagnosticContext diagnostics, BimExportElementsRequest request) => BimApiResponse.Ok(null);
             public BimApiResponse ExportPreset(BimDiagnosticContext diagnostics, BimExportPresetRequest request) => BimApiResponse.Ok(null);
+
+            public BimApiResponse DocumentCatalog(BimDiagnosticContext diagnostics, BimDocumentCatalogRequest request) => BimApiResponse.Ok(null);
         }
 
         private sealed class IdentityFailureRuntime : IRookBimRuntime
@@ -871,6 +906,8 @@ namespace Rook.Tests.Handlers
             public BimApiResponse ClearSelection(BimDiagnosticContext diagnostics) => BimApiResponse.Ok(null);
             public BimApiResponse ExportElements(BimDiagnosticContext diagnostics, BimExportElementsRequest request) => BimApiResponse.Ok(null);
             public BimApiResponse ExportPreset(BimDiagnosticContext diagnostics, BimExportPresetRequest request) => BimApiResponse.Ok(null);
+
+            public BimApiResponse DocumentCatalog(BimDiagnosticContext diagnostics, BimDocumentCatalogRequest request) => BimApiResponse.Ok(null);
         }
     }
 }

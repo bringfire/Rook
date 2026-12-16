@@ -119,6 +119,7 @@ void HandleBimSelectElements(const httplib::Request& req, httplib::Response& res
 void HandleBimClearSelection(const httplib::Request& req, httplib::Response& res);
 void HandleBimExportElements(const httplib::Request& req, httplib::Response& res);
 void HandleBimExportPreset(const httplib::Request& req, httplib::Response& res);
+void HandleBimDocumentCatalog(const httplib::Request& req, httplib::Response& res);
 void HandleBimRunTransaction(const httplib::Request& req, httplib::Response& res);
 void HandleBimTransactionReceipt(const httplib::Request& req, httplib::Response& res);
 // GH2 bridge routes (Rhino 9+ isolated net8.0 dispatch, ABI v1)

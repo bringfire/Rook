@@ -929,4 +929,135 @@ namespace Rook.Bim
 
         public bool RoomsDriven { get; set; }
     }
+
+    public sealed class BimDocumentCatalogRequest
+    {
+        public const int DefaultLimit = 200;
+        public const int MaxLimit = 500;
+
+        public static readonly IReadOnlyList<string> DefaultInclude = new[] { "materials", "levels" };
+        private static readonly HashSet<string> AllowedInclude =
+            new HashSet<string>(new[] { "materials", "levels", "family_types" }, StringComparer.OrdinalIgnoreCase);
+
+        public List<string>? Include { get; set; }
+
+        public string? Category { get; set; }
+
+        public string? Contains { get; set; }
+
+        public int? Limit { get; set; }
+
+        public int EffectiveLimit => Limit ?? DefaultLimit;
+
+        public IReadOnlyList<string> EffectiveInclude =>
+            Include != null && Include.Count > 0 ? Include : DefaultInclude;
+
+        public bool IncludesSection(string section)
+        {
+            foreach (var item in EffectiveInclude)
+            {
+                if (string.Equals(item?.Trim(), section, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        public BimValidationResult Validate()
+        {
+            if (Include != null && Include.Count == 0)
+            {
+                return Fail("include must not be empty when specified; omit it or choose from materials, levels, family_types.");
+            }
+
+            if (Include != null)
+            {
+                foreach (var entry in Include)
+                {
+                    var normalized = entry?.Trim() ?? string.Empty;
+                    if (!AllowedInclude.Contains(normalized))
+                    {
+                        return Fail(
+                            $"Unsupported catalog include section '{entry}'. Expected materials, levels, or family_types.");
+                    }
+                }
+            }
+
+            if (Limit.HasValue && (Limit.Value < 1 || Limit.Value > MaxLimit))
+            {
+                return Fail($"limit must be between 1 and {MaxLimit}; got {Limit.Value}.");
+            }
+
+            return BimValidationResult.Ok;
+        }
+
+        private static BimValidationResult Fail(string message)
+        {
+            return new BimValidationResult
+            {
+                Success = false,
+                ErrorCode = BimErrorCode.InvalidRequest,
+                Message = message,
+            };
+        }
+    }
+
+    public sealed class BimMaterialSummary
+    {
+        public long Id { get; set; }
+
+        public string? Name { get; set; }
+
+        public string? MaterialClass { get; set; }
+    }
+
+    public sealed class BimLevelSummary
+    {
+        public long Id { get; set; }
+
+        public string? Name { get; set; }
+
+        public double ElevationMeters { get; set; }
+
+        public double ProjectElevationMeters { get; set; }
+    }
+
+    public sealed class BimFamilyTypeSummary
+    {
+        public long Id { get; set; }
+
+        public string? UniqueId { get; set; }
+
+        public string? FamilyName { get; set; }
+
+        public string? Name { get; set; }
+
+        public BimCategorySummary? Category { get; set; }
+    }
+
+    public sealed class BimCatalogSection<T>
+    {
+        public int TotalCount { get; set; }
+
+        public int Returned { get; set; }
+
+        public bool Truncated { get; set; }
+
+        public List<T> Items { get; set; } = new List<T>();
+    }
+
+    public sealed class BimDocumentCatalogResult
+    {
+        public BimDocumentIdentity Document { get; set; } = new BimDocumentIdentity();
+
+        public BimCatalogSection<BimMaterialSummary>? Materials { get; set; }
+
+        public BimCatalogSection<BimLevelSummary>? Levels { get; set; }
+
+        public BimCatalogSection<BimFamilyTypeSummary>? FamilyTypes { get; set; }
+
+        public BimCategoryResolution? CategoryResolution { get; set; }
+    }
 }
