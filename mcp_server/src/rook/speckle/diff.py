@@ -29,6 +29,8 @@ _IGNORED_DIFF_KEYS = frozenset(
         "legacyObjectId",
         "objectId",
         "versionId",
+        "properties.rook:bake_time",
+        "rook:bake_time",
         "minX",
         "minY",
         "minZ",

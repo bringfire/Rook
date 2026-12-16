@@ -600,6 +600,7 @@ def query_parquet_bundle(
     filters: Sequence[Mapping[str, Any]] | None = None,
     columns: Sequence[str] | None = None,
     limit: int = DEFAULT_QUERY_LIMIT,
+    max_limit: int = MAX_QUERY_LIMIT,
     max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
     envelope_overhead_bytes: int = 0,
     timeout_seconds: float = DEFAULT_DUCKDB_TIMEOUT_SECONDS,
@@ -610,7 +611,7 @@ def query_parquet_bundle(
             "invalid_query",
             f"Unsupported dataset {dataset!r}; allowed: {sorted(SUPPORTED_DATASETS)}",
         )
-    clamped_limit = max(1, min(int(limit), MAX_QUERY_LIMIT))
+    clamped_limit = max(1, min(int(limit), max(1, int(max_limit))))
     parsed_filters = parse_structured_filters(filters)
 
     if any(f.op == "bbox_intersects" for f in parsed_filters):
@@ -1637,6 +1638,7 @@ def query_legacy_objects(
     filters: Sequence[Mapping[str, Any]] | None = None,
     columns: Sequence[str] | None = None,
     limit: int = DEFAULT_QUERY_LIMIT,
+    max_limit: int = MAX_QUERY_LIMIT,
     max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
     envelope_overhead_bytes: int = 0,
     include_pull_geometry: bool = False,
@@ -1647,7 +1649,7 @@ def query_legacy_objects(
             "unsupported_format",
             f"Legacy GraphQL reader supports only dataset='objects', not {dataset!r}",
         )
-    clamped_limit = max(1, min(int(limit), MAX_QUERY_LIMIT))
+    clamped_limit = max(1, min(int(limit), max(1, int(max_limit))))
     parsed_filters = parse_structured_filters(filters)
     flattened = flatten_legacy_object_tree(root_object)
     has_bbox_filter = any(f.op == "bbox_intersects" for f in parsed_filters)

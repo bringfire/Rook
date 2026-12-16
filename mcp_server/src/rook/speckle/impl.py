@@ -33,6 +33,7 @@ from .publish import MAX_PUBLISH_DEADLINE_SECONDS, publish_from_rhino
 from .query import (
     DEFAULT_MAX_RESPONSE_BYTES,
     DEFAULT_QUERY_LIMIT,
+    MAX_QUERY_LIMIT,
     SUPPORTED_OPERATORS,
     TrustedFullGeometry,
     _import_duckdb,
@@ -52,6 +53,8 @@ from .ref_sync import (
 
 ClientFactory = Callable[[SpeckleAccount, PrincipalStorage | None], SpeckleClient]
 DEFAULT_MAX_PULL_QUERY_BYTES = 16 * 1024 * 1024
+DEFAULT_DIFF_ELEMENT_LIMIT = 2000
+MAX_DIFF_ELEMENT_LIMIT = 5000
 _PULL_FULL_PARQUET_COLUMNS: tuple[str, ...] = (
     "bundleRowId",
     "applicationId",
@@ -370,6 +373,7 @@ async def _fetch_version_elements_for_query(
     filters: Any = None,
     columns: Any = None,
     limit: int = DEFAULT_QUERY_LIMIT,
+    max_limit: int = MAX_QUERY_LIMIT,
     max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
     envelope_overhead_bytes: int = 0,
     offline_only: bool = False,
@@ -409,6 +413,7 @@ async def _fetch_version_elements_for_query(
             filters=filters,
             columns=effective_columns,
             limit=limit,
+            max_limit=max_limit,
             max_response_bytes=max_response_bytes,
             envelope_overhead_bytes=envelope_overhead_bytes,
         )
@@ -478,6 +483,7 @@ async def _fetch_version_elements_for_query(
             filters=filters,
             columns=effective_columns,
             limit=limit,
+            max_limit=max_limit,
             max_response_bytes=max_response_bytes,
             envelope_overhead_bytes=envelope_overhead_bytes,
         )
@@ -519,6 +525,7 @@ async def _fetch_version_elements_for_query(
             filters=filters,
             columns=columns,
             limit=limit,
+            max_limit=max_limit,
             max_response_bytes=max_response_bytes,
             envelope_overhead_bytes=envelope_overhead_bytes,
             include_pull_geometry=for_pull,
@@ -670,6 +677,10 @@ async def handle_speckle_diff(
             client_factory=client_factory,
             allow_online_user_lookup=True,
         )
+        diff_limit = max(
+            1,
+            min(int(arguments.get("limit", DEFAULT_DIFF_ELEMENT_LIMIT)), MAX_DIFF_ELEMENT_LIMIT),
+        )
         base_res = await _fetch_version_elements_for_query(
             client=client,
             storage=storage,
@@ -677,7 +688,9 @@ async def handle_speckle_diff(
             model_id=base_model_id,
             version_id=base_version_id,
             filters=arguments.get("filters"),
-            limit=500,
+            limit=diff_limit,
+            max_limit=MAX_DIFF_ELEMENT_LIMIT,
+            max_response_bytes=DEFAULT_MAX_PULL_QUERY_BYTES,
         )
         target_res = await _fetch_version_elements_for_query(
             client=client,
@@ -686,7 +699,9 @@ async def handle_speckle_diff(
             model_id=target_model_id,
             version_id=target_version_id,
             filters=arguments.get("filters"),
-            limit=500,
+            limit=diff_limit,
+            max_limit=MAX_DIFF_ELEMENT_LIMIT,
+            max_response_bytes=DEFAULT_MAX_PULL_QUERY_BYTES,
         )
         units = arguments.get("units")
         diff_res = diff_element_sets(
@@ -698,16 +713,44 @@ async def handle_speckle_diff(
             base_truncated=bool(base_res.get("truncated", False)),
             target_truncated=bool(target_res.get("truncated", False)),
         )
-        return _ok(
-            {
-                "principalKey": storage.principal_key,
-                "canonicalOrigin": account.canonical_origin,
-                "projectId": project_id,
-                "baseFormat": base_res["readerFormat"],
-                "targetFormat": target_res["readerFormat"],
-                **diff_res,
-            }
-        )
+        payload = {
+            "principalKey": storage.principal_key,
+            "canonicalOrigin": account.canonical_origin,
+            "projectId": project_id,
+            "baseFormat": base_res["readerFormat"],
+            "targetFormat": target_res["readerFormat"],
+            **diff_res,
+            "detailsTruncated": False,
+            "returnedDetailCounts": {
+                "added": len(diff_res["added"]),
+                "removed": len(diff_res["removed"]),
+                "modified": len(diff_res["modified"]),
+            },
+        }
+        # Preserve exact summary counts while bounding returned detail lists within the 256 KiB MCP cap
+        detail_budget = DEFAULT_MAX_RESPONSE_BYTES - 64
+        while (
+            len(json.dumps(payload, indent=2, default=str, ensure_ascii=True).encode("ascii"))
+            > detail_budget
+        ):
+            longest_key = max(
+                ("modified", "added", "removed"),
+                key=lambda k: len(payload[k]),
+            )
+            if not payload[longest_key]:
+                break
+            payload[longest_key].pop()
+            payload["detailsTruncated"] = True
+            payload["returnedDetailCounts"][longest_key] = len(payload[longest_key])
+        if (
+            len(json.dumps(payload, indent=2, default=str, ensure_ascii=True).encode("ascii"))
+            > detail_budget
+        ):
+            return _err(
+                "response_limit_exceeded",
+                "Diff response metadata alone exceeds max_response_bytes limit",
+            )
+        return _ok(payload)
     except (
         KeyError,
         AccountResolutionError,

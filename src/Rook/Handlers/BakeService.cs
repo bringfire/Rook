@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using Rhino;
 using Rhino.DocObjects;
@@ -38,6 +39,10 @@ namespace Rook.Handlers
         public bool Success { get; init; }
         public string? Error { get; init; }
         public int TotalBaked { get; init; }
+        public int TotalAdded { get; init; }
+        public int TotalReplaced { get; init; }
+        public int TotalUnchanged { get; init; }
+        public int TotalRemoved { get; init; }
         public int TotalSkipped { get; init; }
         public List<BakeTargetResult> PerTarget { get; init; } = new();
     }
@@ -48,10 +53,102 @@ namespace Rook.Handlers
         public int OutputIndex { get; init; }
         public string? Sublayer { get; init; }
         public int BakedCount { get; init; }
+        public int AddedCount { get; init; }
+        public int ReplacedCount { get; init; }
+        public int UnchangedCount { get; init; }
+        public int RemovedCount { get; init; }
         public List<string> BakedIds { get; init; } = new();
         public List<string> GeometryTypes { get; init; } = new();
         public int SkippedCount { get; init; }
         public List<string> SkippedReasons { get; init; } = new();
+    }
+
+    internal readonly struct BakeSlotKey : IEquatable<BakeSlotKey>
+    {
+        public BakeSlotKey(string bakeSource, string branchPath, int itemIndex)
+        {
+            BakeSource = bakeSource ?? "";
+            BranchPath = branchPath ?? "{0}";
+            ItemIndex = itemIndex;
+        }
+
+        public string BakeSource { get; }
+        public string BranchPath { get; }
+        public int ItemIndex { get; }
+
+        public bool Equals(BakeSlotKey other) =>
+            string.Equals(BakeSource, other.BakeSource, StringComparison.Ordinal) &&
+            string.Equals(BranchPath, other.BranchPath, StringComparison.Ordinal) &&
+            ItemIndex == other.ItemIndex;
+
+        public override bool Equals(object? obj) => obj is BakeSlotKey other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                int hash = 17;
+                hash = (hash * 31) + StringComparer.Ordinal.GetHashCode(BakeSource);
+                hash = (hash * 31) + StringComparer.Ordinal.GetHashCode(BranchPath);
+                hash = (hash * 31) + ItemIndex.GetHashCode();
+                return hash;
+            }
+        }
+    }
+
+    internal sealed class BakeSlotIndex<T> where T : class
+    {
+        private readonly List<(T Item, Guid Id)> _entries = new();
+        private readonly Dictionary<BakeSlotKey, Queue<int>> _bySlot = new();
+
+        public int Count => _entries.Count;
+
+        public void Add(T item, Guid id, string? bakeSource, string? branchPath, string? itemIndexText)
+        {
+            int entryIdx = _entries.Count;
+            _entries.Add((item, id));
+            if (BakeService.TryParseSlotKey(bakeSource, branchPath, itemIndexText, out var key))
+            {
+                if (!_bySlot.TryGetValue(key, out var queue))
+                {
+                    queue = new Queue<int>();
+                    _bySlot[key] = queue;
+                }
+                queue.Enqueue(entryIdx);
+            }
+        }
+
+        public bool TryTakeMatch(BakeSlotKey key, ISet<Guid> matchedIds, out T? item, out Guid id)
+        {
+            item = null;
+            id = Guid.Empty;
+            if (!_bySlot.TryGetValue(key, out var queue))
+                return false;
+
+            while (queue.Count > 0)
+            {
+                int idx = queue.Dequeue();
+                var entry = _entries[idx];
+                if (matchedIds.Add(entry.Id))
+                {
+                    item = entry.Item;
+                    id = entry.Id;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public List<T> GetUnmatched(ISet<Guid> matchedIds)
+        {
+            var unmatched = new List<T>();
+            foreach (var entry in _entries)
+            {
+                if (!matchedIds.Contains(entry.Id))
+                    unmatched.Add(entry.Item);
+            }
+            return unmatched;
+        }
     }
 
     #endregion
@@ -61,24 +158,86 @@ namespace Rook.Handlers
     /// never sees Grasshopper objects. GrasshopperHandler owns the GH reflection;
     /// this class owns materialization into the Rhino document.
     /// </summary>
+    internal enum BakeSlotAction
+    {
+        Add,
+        SkipUnchanged,
+        Replace,
+    }
+
     internal static class BakeService
     {
+        internal static BakeSlotAction DetermineSlotAction(
+            bool hasExistingMatch,
+            bool sameLayerTag,
+            bool geometryEqual)
+        {
+            if (!hasExistingMatch)
+                return BakeSlotAction.Add;
+            return sameLayerTag && geometryEqual
+                ? BakeSlotAction.SkipUnchanged
+                : BakeSlotAction.Replace;
+        }
+
+        internal static bool ValidateClearMode(BakeRequest request, out string? error)
+        {
+            error = null;
+            if (!string.IsNullOrWhiteSpace(request.ClearMode) &&
+                !string.Equals(request.ClearMode, "layer", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(request.ClearMode, "recreate", StringComparison.OrdinalIgnoreCase))
+            {
+                error = $"Unsupported clearMode '{request.ClearMode}'. Expected 'layer' or 'recreate'.";
+                return false;
+            }
+
+            if (request.ClearExisting && !request.CreateSublayers &&
+                !string.Equals(request.ClearMode, "layer", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(request.ClearMode, "recreate", StringComparison.OrdinalIgnoreCase))
+            {
+                error = "clearExisting with createSublayers=false requires clearMode=\"layer\" or clearMode=\"recreate\". " +
+                        "Whole-layer clearing must be explicitly opted into.";
+                return false;
+            }
+
+            return true;
+        }
+
+        internal static bool ShouldUseRecreateMode(BakeRequest request) =>
+            request.ClearExisting &&
+            string.Equals(request.ClearMode, "recreate", StringComparison.OrdinalIgnoreCase);
+
+        internal static bool TryParseSlotKey(
+            string? bakeSource,
+            string? branchPath,
+            string? itemIndexText,
+            out BakeSlotKey key)
+        {
+            key = default;
+            if (string.IsNullOrWhiteSpace(bakeSource) || branchPath == null || string.IsNullOrWhiteSpace(itemIndexText))
+                return false;
+            if (!int.TryParse(itemIndexText!.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int itemIdx) || itemIdx < 0)
+                return false;
+
+            key = new BakeSlotKey(bakeSource!.Trim(), branchPath.Trim(), itemIdx);
+            return true;
+        }
+
+        internal static bool AreGeometriesEqual(GeometryBase? a, GeometryBase? b)
+        {
+            if (a == null || b == null)
+                return false;
+            if (a.GetType() != b.GetType())
+                return false;
+            return GeometryBase.GeometryEquals(a, b);
+        }
+
         public static BakeResult Execute(BakeRequest request)
         {
             if (request.Targets.Count == 0)
                 return new BakeResult { Success = false, Error = "No targets to bake" };
 
-            // Validate clearing semantics
-            if (request.ClearExisting && !request.CreateSublayers &&
-                !string.Equals(request.ClearMode, "layer", StringComparison.OrdinalIgnoreCase))
-            {
-                return new BakeResult
-                {
-                    Success = false,
-                    Error = "clearExisting with createSublayers=false requires clearMode=\"layer\". " +
-                            "Whole-layer clearing must be explicitly opted into."
-                };
-            }
+            if (!ValidateClearMode(request, out var validationError))
+                return new BakeResult { Success = false, Error = validationError };
 
             var doc = DocumentContext.GetDocument();
             if (doc == null)
@@ -87,30 +246,85 @@ namespace Rook.Handlers
             var bakeTime = DateTime.UtcNow.ToString("o");
             var perTarget = new List<BakeTargetResult>();
             int totalBaked = 0;
+            int totalAdded = 0;
+            int totalReplaced = 0;
+            int totalUnchanged = 0;
+            int sharedRemoved = 0;
             int totalSkipped = 0;
 
-            // Ensure parent layer exists
-            int parentLayerIndex = EnsureLayer(doc, request.LayerName);
-            if (parentLayerIndex < 0)
-                return new BakeResult { Success = false, Error = $"Failed to create layer '{request.LayerName}'" };
-
-            foreach (var target in request.Targets)
+            uint undoSerial = doc.BeginUndoRecord("Rook GH Bake");
+            try
             {
-                var targetResult = BakeTarget(doc, request, target, parentLayerIndex, bakeTime);
-                perTarget.Add(targetResult);
-                totalBaked += targetResult.BakedCount;
-                totalSkipped += targetResult.SkippedCount;
+                // Ensure parent layer exists
+                int parentLayerIndex = EnsureLayer(doc, request.LayerName);
+                if (parentLayerIndex < 0)
+                    return new BakeResult { Success = false, Error = $"Failed to create layer '{request.LayerName}'" };
+
+                bool recreate = ShouldUseRecreateMode(request);
+                BakeSlotIndex<RhinoObject>? sharedSlotIndex = null;
+                HashSet<Guid>? sharedMatchedIds = null;
+
+                if (request.ClearExisting && !request.CreateSublayers)
+                {
+                    if (recreate)
+                    {
+                        sharedRemoved += ClearObjectsOnLayer(doc, parentLayerIndex);
+                    }
+                    else
+                    {
+                        sharedSlotIndex = SnapshotLayerObjects(doc, parentLayerIndex);
+                        sharedMatchedIds = new HashSet<Guid>();
+                    }
+                }
+
+                foreach (var target in request.Targets)
+                {
+                    var targetResult = BakeTarget(
+                        doc,
+                        request,
+                        target,
+                        parentLayerIndex,
+                        bakeTime,
+                        recreate,
+                        sharedSlotIndex,
+                        sharedMatchedIds);
+                    perTarget.Add(targetResult);
+                    totalBaked += targetResult.BakedCount;
+                    totalAdded += targetResult.AddedCount;
+                    totalReplaced += targetResult.ReplacedCount;
+                    totalUnchanged += targetResult.UnchangedCount;
+                    totalSkipped += targetResult.SkippedCount;
+                }
+
+                if (sharedSlotIndex != null && sharedMatchedIds != null)
+                {
+                    foreach (var stale in sharedSlotIndex.GetUnmatched(sharedMatchedIds))
+                    {
+                        if (doc.Objects.Delete(stale, true))
+                            sharedRemoved++;
+                    }
+                }
+
+                doc.Views.Redraw();
+
+                int totalRemoved = perTarget.Sum(t => t.RemovedCount) + sharedRemoved;
+                return new BakeResult
+                {
+                    Success = true,
+                    TotalBaked = totalBaked,
+                    TotalAdded = totalAdded,
+                    TotalReplaced = totalReplaced,
+                    TotalUnchanged = totalUnchanged,
+                    TotalRemoved = totalRemoved,
+                    TotalSkipped = totalSkipped,
+                    PerTarget = perTarget
+                };
             }
-
-            doc.Views.Redraw();
-
-            return new BakeResult
+            finally
             {
-                Success = true,
-                TotalBaked = totalBaked,
-                TotalSkipped = totalSkipped,
-                PerTarget = perTarget
-            };
+                if (undoSerial > 0)
+                    doc.EndUndoRecord(undoSerial);
+            }
         }
 
         private static BakeTargetResult BakeTarget(
@@ -118,11 +332,18 @@ namespace Rook.Handlers
             BakeRequest request,
             BakeTargetDto target,
             int parentLayerIndex,
-            string bakeTime)
+            string bakeTime,
+            bool recreate,
+            BakeSlotIndex<RhinoObject>? sharedSlotIndex,
+            HashSet<Guid>? sharedMatchedIds)
         {
             var bakedIds = new List<string>();
             var geometryTypes = new List<string>();
             var skippedReasons = new List<string>();
+            int addedCount = 0;
+            int replacedCount = 0;
+            int unchangedCount = 0;
+            int removedCount = 0;
 
             // Resolve target layer
             string? sublayerPath = null;
@@ -146,21 +367,25 @@ namespace Rook.Handlers
                 }
             }
 
-            // Clear if requested
-            if (request.ClearExisting)
+            BakeSlotIndex<RhinoObject>? slotIndex = sharedSlotIndex;
+            HashSet<Guid>? matchedIds = sharedMatchedIds;
+
+            if (request.ClearExisting && request.CreateSublayers)
             {
-                if (request.CreateSublayers)
+                if (recreate)
                 {
-                    ClearObjectsOnLayer(doc, targetLayerIndex);
+                    removedCount += ClearObjectsOnLayer(doc, targetLayerIndex);
                 }
-                else if (string.Equals(request.ClearMode, "layer", StringComparison.OrdinalIgnoreCase))
+                else
                 {
-                    ClearObjectsOnLayer(doc, parentLayerIndex);
+                    slotIndex = SnapshotLayerObjects(doc, targetLayerIndex);
+                    matchedIds = new HashSet<Guid>();
                 }
             }
 
             // Bake each item
             string bakeSource = $"{target.InstanceGuid}:{target.OutputIndex}";
+            string targetLayerPath = sublayerPath ?? request.LayerName;
 
             foreach (var item in target.Items)
             {
@@ -170,17 +395,65 @@ namespace Rook.Handlers
                     continue;
                 }
 
+                var slotKey = new BakeSlotKey(bakeSource, item.BranchPath, item.ItemIndex);
+                if (slotIndex != null && matchedIds != null &&
+                    slotIndex.TryTakeMatch(slotKey, matchedIds, out var existingObj, out var existingId) &&
+                    existingObj != null)
+                {
+                    bool sameLayerTag = string.Equals(
+                        existingObj.Attributes.GetUserString("rook:bake_layer"),
+                        targetLayerPath,
+                        StringComparison.Ordinal);
+
+                    if (DetermineSlotAction(true, sameLayerTag, AreGeometriesEqual(existingObj.Geometry, geometry)) == BakeSlotAction.SkipUnchanged)
+                    {
+                        unchangedCount++;
+                        bakedIds.Add(existingId.ToString());
+                        geometryTypes.Add(sourceType);
+                        continue;
+                    }
+
+                    var updatedAttrs = existingObj.Attributes.Duplicate();
+                    updatedAttrs.LayerIndex = targetLayerIndex;
+                    StampBakeMetadata(updatedAttrs, bakeSource, targetLayerPath, bakeTime, item.BranchPath, item.ItemIndex);
+
+                    if (doc.Objects.Replace(existingId, geometry!, false))
+                    {
+                        doc.Objects.ModifyAttributes(existingId, updatedAttrs, true);
+                        replacedCount++;
+                        bakedIds.Add(existingId.ToString());
+                        geometryTypes.Add(sourceType);
+                    }
+                    else
+                    {
+                        // Incompatible ObjectType change (e.g. Curve -> Brep): fall back to delete + add while preserving user attributes
+                        updatedAttrs.ObjectId = Guid.Empty;
+                        if (doc.Objects.Delete(existingObj, true))
+                            removedCount++;
+
+                        var replacementId = doc.Objects.Add(geometry!, updatedAttrs);
+                        if (replacementId != Guid.Empty)
+                        {
+                            addedCount++;
+                            bakedIds.Add(replacementId.ToString());
+                            geometryTypes.Add(sourceType);
+                        }
+                        else
+                        {
+                            skippedReasons.Add($"[{item.BranchPath}][{item.ItemIndex}] doc.Objects.Add returned empty GUID after incompatible Replace (type: {sourceType})");
+                        }
+                    }
+                    continue;
+                }
+
                 var attrs = new ObjectAttributes();
                 attrs.LayerIndex = targetLayerIndex;
-                attrs.SetUserString("rook:bake_source", bakeSource);
-                attrs.SetUserString("rook:bake_layer", sublayerPath ?? request.LayerName);
-                attrs.SetUserString("rook:bake_time", bakeTime);
-                attrs.SetUserString("rook:bake_branch", item.BranchPath);
-                attrs.SetUserString("rook:bake_item_index", item.ItemIndex.ToString());
+                StampBakeMetadata(attrs, bakeSource, targetLayerPath, bakeTime, item.BranchPath, item.ItemIndex);
 
                 var id = doc.Objects.Add(geometry!, attrs);
                 if (id != Guid.Empty)
                 {
+                    addedCount++;
                     bakedIds.Add(id.ToString());
                     geometryTypes.Add(sourceType);
                 }
@@ -190,17 +463,68 @@ namespace Rook.Handlers
                 }
             }
 
+            if (request.ClearExisting && request.CreateSublayers && !recreate &&
+                slotIndex != null && matchedIds != null)
+            {
+                foreach (var stale in slotIndex.GetUnmatched(matchedIds))
+                {
+                    if (doc.Objects.Delete(stale, true))
+                        removedCount++;
+                }
+            }
+
             return new BakeTargetResult
             {
                 InstanceGuid = target.InstanceGuid,
                 OutputIndex = target.OutputIndex,
                 Sublayer = sublayerPath,
-                BakedCount = bakedIds.Count,
+                BakedCount = addedCount + replacedCount + unchangedCount,
+                AddedCount = addedCount,
+                ReplacedCount = replacedCount,
+                UnchangedCount = unchangedCount,
+                RemovedCount = removedCount,
                 BakedIds = bakedIds,
                 GeometryTypes = geometryTypes.Distinct().ToList(),
                 SkippedCount = skippedReasons.Count,
                 SkippedReasons = skippedReasons
             };
+        }
+
+        private static void StampBakeMetadata(
+            ObjectAttributes attrs,
+            string bakeSource,
+            string bakeLayer,
+            string bakeTime,
+            string branchPath,
+            int itemIndex)
+        {
+            attrs.SetUserString("rook:bake_source", bakeSource);
+            attrs.SetUserString("rook:bake_layer", bakeLayer);
+            attrs.SetUserString("rook:bake_time", bakeTime);
+            attrs.SetUserString("rook:bake_branch", branchPath);
+            attrs.SetUserString("rook:bake_item_index", itemIndex.ToString(CultureInfo.InvariantCulture));
+        }
+
+        private static BakeSlotIndex<RhinoObject> SnapshotLayerObjects(RhinoDoc doc, int layerIndex)
+        {
+            var index = new BakeSlotIndex<RhinoObject>();
+            var objects = doc.Objects.FindByLayer(doc.Layers[layerIndex]);
+            if (objects != null)
+            {
+                foreach (var obj in objects)
+                {
+                    if (obj == null || obj.IsDeleted || obj.IsLocked)
+                        continue;
+
+                    index.Add(
+                        obj,
+                        obj.Id,
+                        obj.Attributes.GetUserString("rook:bake_source"),
+                        obj.Attributes.GetUserString("rook:bake_branch"),
+                        obj.Attributes.GetUserString("rook:bake_item_index"));
+                }
+            }
+            return index;
         }
 
         #region Geometry Normalization
@@ -400,14 +724,21 @@ namespace Rook.Handlers
             return -1;
         }
 
-        private static void ClearObjectsOnLayer(RhinoDoc doc, int layerIndex)
+        private static int ClearObjectsOnLayer(RhinoDoc doc, int layerIndex)
         {
+            int removed = 0;
             var objects = doc.Objects.FindByLayer(doc.Layers[layerIndex]);
             if (objects != null)
             {
                 foreach (var obj in objects)
-                    doc.Objects.Delete(obj, true);
+                {
+                    if (obj == null || obj.IsDeleted || obj.IsLocked)
+                        continue;
+                    if (doc.Objects.Delete(obj, true))
+                        removed++;
+                }
             }
+            return removed;
         }
 
         #endregion

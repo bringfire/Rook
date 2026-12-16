@@ -429,3 +429,201 @@ def test_array_legacy_bbox_rejected_and_fetchmany_errors_translated() -> None:
     with pytest.raises(SpeckleClientError) as exc_int:
         _fetch_bounded_rows(_FailingCursor(RuntimeError("Interrupted!")), limit=10, max_bytes=1024)
     assert exc_int.value.code == "query_timeout"
+
+
+def test_diff_ignores_volatile_rook_bake_time() -> None:
+    base = [
+        {
+            "bundleRowId": 0,
+            "applicationId": "guid-1",
+            "minX": 0.0,
+            "minY": 0.0,
+            "minZ": 0.0,
+            "maxX": 1.0,
+            "maxY": 1.0,
+            "maxZ": 1.0,
+            "units": "mm",
+            "properties.rook:bake_time": "2026-12-16T02:00:00Z",
+            "rook:bake_time": "2026-12-16T02:00:00Z",
+            "properties.rook:bake_branch": "{0;0}",
+        }
+    ]
+    target = [
+        {
+            "bundleRowId": 0,
+            "applicationId": "guid-1",
+            "minX": 0.0,
+            "minY": 0.0,
+            "minZ": 0.0,
+            "maxX": 1.0,
+            "maxY": 1.0,
+            "maxZ": 1.0,
+            "units": "mm",
+            "properties.rook:bake_time": "2026-12-16T03:00:00Z",
+            "rook:bake_time": "2026-12-16T03:00:00Z",
+            "properties.rook:bake_branch": "{0;0}",
+        }
+    ]
+    res = diff_element_sets(base, target)
+    assert res["summary"] == {
+        "addedCount": 0,
+        "removedCount": 0,
+        "modifiedCount": 0,
+        "unchangedCount": 1,
+    }
+    assert res["modified"] == []
+
+
+@pytest.mark.asyncio
+async def test_handle_speckle_diff_scales_past_500_and_bounds_detail_payload(tmp_path: Path) -> None:
+    import hashlib
+    import json
+    import sqlite3
+    import httpx
+    from rook.speckle.client import SpeckleClient
+    from rook.speckle.impl import handle_speckle_diff
+    from rook.speckle.paths import atomic_write_json
+    from rook.speckle.query import DEFAULT_MAX_RESPONSE_BYTES
+
+    userdata = tmp_path / "AppData"
+    db = userdata / "Speckle" / "Accounts.db"
+    db.parent.mkdir(parents=True, exist_ok=True)
+    sconn = sqlite3.connect(db)
+    try:
+        sconn.execute("CREATE TABLE IF NOT EXISTS objects (hash TEXT PRIMARY KEY, content TEXT NOT NULL)")
+        sconn.execute(
+            "INSERT OR REPLACE INTO objects VALUES (?, ?)",
+            (
+                "h-uid-1",
+                json.dumps(
+                    {
+                        "token": "tok-1",
+                        "isDefault": True,
+                        "serverInfo": {"url": "https://app.speckle.systems"},
+                        "userInfo": {"id": "uid-1", "email": "uid-1@example.com", "name": "uid-1"},
+                    }
+                ),
+            ),
+        )
+        sconn.commit()
+    finally:
+        sconn.close()
+
+    data_root = tmp_path / "data"
+    storage = PrincipalStorage.for_principal(
+        canonical_origin="https://app.speckle.systems", user_id="uid-1", data_root=data_root
+    )
+    env = {"SPECKLE_USERDATA_PATH": str(userdata)}
+
+    def _build_parquet_version(version_id: str, count: int, changed_indices: set[int], extra_val_len: int = 0) -> None:
+        bdir = storage.bundle_cache_dir("p1", "m1", version_id)
+        bdir.mkdir(parents=True, exist_ok=True)
+        objs = [(i, f"guid-{i:04d}") for i in range(count)]
+        paths = [(0, "units"), (1, "tag"), (2, "properties.rook:bake_time")]
+        eav = []
+        for i in range(count):
+            eav.append((i, 0, "m", None, None, None, None))
+            val = f"changed-{'X' * extra_val_len}-{i}" if i in changed_indices else f"base-{i}"
+            eav.append((i, 1, val, None, None, None, None))
+            eav.append((i, 2, f"t-{version_id}", None, None, None, None))
+        shards = []
+        for tname, ddl, rdata in (
+            ("objects", "CREATE TABLE t (object_index BIGINT, application_id VARCHAR)", objs),
+            ("paths", "CREATE TABLE t (path_index BIGINT, path VARCHAR)", paths),
+            (
+                "eav",
+                "CREATE TABLE t (object_index BIGINT, path_index BIGINT, value_string VARCHAR, value_double DOUBLE, value_boolean BOOLEAN, unit VARCHAR, internal_definition_name VARCHAR)",
+                eav,
+            ),
+            ("nodes", "CREATE TABLE t (id BIGINT, kind BIGINT, name VARCHAR, def_ref BIGINT, transform VARCHAR, units VARCHAR, subtype VARCHAR, elevation DOUBLE)", []),
+            ("relations", "CREATE TABLE t (rel BIGINT, src BIGINT, dst BIGINT, ord BIGINT)", []),
+            ("rel_types", "CREATE TABLE t (rel BIGINT, name VARCHAR, src_ns VARCHAR, dst_ns VARCHAR)", [(10, "IN_COLLECTION", "OBJECTS", "NODES")]),
+            ("node_kinds", "CREATE TABLE t (kind BIGINT, name VARCHAR)", [(7, "CONTAINER")]),
+            ("meta", "CREATE TABLE t (schema_version VARCHAR, produced_by VARCHAR)", [("1.5.0", "rhinoextract")]),
+        ):
+            p = bdir / f"{tname}.parquet"
+            _write_table(p, ddl, rdata)
+            raw = p.read_bytes()
+            shards.append({"name": p.name, "table": tname, "path": str(p), "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()})
+        atomic_write_json(
+            bdir / "manifest.json",
+            {
+                "format": "parquet_v4",
+                "schemaVersion": "1.5.0",
+                "principalKey": storage.principal_key,
+                "canonicalOrigin": storage.canonical_origin,
+                "projectId": "p1",
+                "modelId": "m1",
+                "versionId": version_id,
+                "shards": shards,
+            },
+            storage.speckle_root,
+        )
+
+    # Case A: 600 elements (past the old 500 cap) -> zero truncation on rows and exact summary counts
+    _build_parquet_version("v-base", 600, set())
+    _build_parquet_version("v-target", 600, set(range(10)))
+
+    # Case B: 600 elements with huge modified deltas exceeding 256 KiB -> summary stays exact while detail list is bounded
+    _build_parquet_version("v-huge-mod", 600, set(range(600)), extra_val_len=450)
+
+    def _mock_transport(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        q = body.get("query") or ""
+        if "activeUser" in q:
+            return httpx.Response(200, json={"data": {"activeUser": {"id": "uid-1", "email": "uid-1@example.com"}}})
+        if "version(" in q:
+            vid = (body.get("variables") or {}).get("versionId")
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "project": {
+                            "version": {
+                                "id": vid,
+                                "referencedObject": f"bundle.p1.m1.{vid}",
+                                "sourceApplication": "rhino3d",
+                                "model": {"id": "m1"},
+                            }
+                        }
+                    }
+                },
+            )
+        return httpx.Response(404, json={"errors": [{"message": "unexpected"}]})
+
+    factory = lambda acct, st: SpeckleClient(
+        canonical_origin=acct.canonical_origin,
+        token=acct.token,
+        storage=st,
+        api_transport=httpx.MockTransport(_mock_transport),
+    )
+
+    res_a = await handle_speckle_diff(
+        {"project_id": "p1", "base_model_id": "m1", "base_version_id": "v-base", "target_version_id": "v-target"},
+        env=env,
+        data_root=data_root,
+        client_factory=factory,
+    )
+    assert res_a["success"] is True, res_a
+    assert res_a["data"]["truncatedSides"] == []
+    assert res_a["data"]["detailsTruncated"] is False
+    assert res_a["data"]["summary"] == {
+        "addedCount": 0,
+        "removedCount": 0,
+        "modifiedCount": 10,
+        "unchangedCount": 590,
+    }
+
+    res_b = await handle_speckle_diff(
+        {"project_id": "p1", "base_model_id": "m1", "base_version_id": "v-base", "target_version_id": "v-huge-mod"},
+        env=env,
+        data_root=data_root,
+        client_factory=factory,
+    )
+    assert res_b["success"] is True, res_b
+    assert res_b["data"]["summary"]["modifiedCount"] == 600
+    assert res_b["data"]["detailsTruncated"] is True
+    assert res_b["data"]["returnedDetailCounts"]["modified"] == len(res_b["data"]["modified"]) < 600
+    wire_bytes = len(json.dumps(res_b["data"], indent=2, default=str, ensure_ascii=True).encode("ascii"))
+    assert wire_bytes <= DEFAULT_MAX_RESPONSE_BYTES
+
