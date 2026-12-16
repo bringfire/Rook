@@ -4,7 +4,7 @@ using System.Text.Json;
 namespace Rook.Gh2.GraphRoots;
 
 /// <summary>
-/// Byte-bounded page slicer over all 5 ExecutionReceipt sections honoring exact wire envelope+row byte budgets.
+/// Byte-bounded page slicer over all 7 ExecutionReceipt sections honoring exact wire envelope+row byte budgets.
 /// </summary>
 public static class ReceiptPaginator
 {
@@ -15,6 +15,8 @@ public static class ReceiptPaginator
         "rhinoRefs",
         "deletedRhinoGuids",
         "bakedArtifacts",
+        "preservedArtifactIds",
+        "preservedRhinoGuids",
     ];
 
     public sealed record ReceiptCursor(int SectionIndex, int ItemOffset)
@@ -96,6 +98,8 @@ public static class ReceiptPaginator
             AsList(receipt.RhinoRefs),
             AsList(receipt.DeletedRhinoGuids),
             AsList(receipt.BakedArtifacts),
+            AsList(receipt.PreservedArtifactIds),
+            AsList(receipt.PreservedRhinoGuids),
         ];
 
         var res = SectionPaginatorCore.ReadPage(

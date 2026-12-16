@@ -61,9 +61,11 @@ public sealed class ExecutionReceiptHeader
     public int BakedCount { get; init; }
     public int ReplacedCount { get; init; }
     public int RemovedCount { get; init; }
+    public int UnchangedCount { get; init; }
     public int SkippedCount { get; init; }
     public string InputsDigestSha256 { get; init; } = "";
     public string CreatedUtc { get; init; } = "";
+    public IReadOnlyList<string> TargetParamIds { get; init; } = [];
     public IReadOnlyList<string> Warnings { get; init; } = [];
     public IReadOnlyList<string> StampWarnings { get; init; } = [];
 }
@@ -94,15 +96,19 @@ public sealed class ExecutionReceipt
     public int BakedCount { get; init; }
     public int ReplacedCount { get; init; }
     public int RemovedCount { get; init; }
+    public int UnchangedCount { get; init; }
     public int SkippedCount { get; init; }
     public string InputsDigestSha256 { get; init; } = "";
     public string CreatedUtc { get; init; } = "";
+    public IReadOnlyList<string> TargetParamIds { get; init; } = [];
     public IReadOnlyList<string> Warnings { get; init; } = [];
     public IReadOnlyList<string> StampWarnings { get; init; } = [];
     public IReadOnlyList<ExecutionInputEntry> Inputs { get; init; } = [];
     public IReadOnlyList<ExecutionRhinoRefEntry> RhinoRefs { get; init; } = [];
     public IReadOnlyList<string> DeletedRhinoGuids { get; init; } = [];
     public IReadOnlyList<BakedArtifactEntry> BakedArtifacts { get; init; } = [];
+    public IReadOnlyList<string> PreservedArtifactIds { get; init; } = [];
+    public IReadOnlyList<string> PreservedRhinoGuids { get; init; } = [];
 
     public ExecutionReceiptHeader ToHeader() => new()
     {
@@ -130,9 +136,11 @@ public sealed class ExecutionReceipt
         BakedCount = BakedCount,
         ReplacedCount = ReplacedCount,
         RemovedCount = RemovedCount,
+        UnchangedCount = UnchangedCount,
         SkippedCount = SkippedCount,
         InputsDigestSha256 = InputsDigestSha256,
         CreatedUtc = CreatedUtc,
+        TargetParamIds = TargetParamIds,
         Warnings = Warnings,
         StampWarnings = StampWarnings,
     };
@@ -154,7 +162,8 @@ public sealed class ExecutionReceipt
         RemovedCount,
         SkippedCount,
         InputsDigestSha256,
-        CreatedUtc);
+        CreatedUtc,
+        UnchangedCount);
 }
 
 public sealed record CommittedExecutionSummary(
@@ -174,4 +183,5 @@ public sealed record CommittedExecutionSummary(
     int RemovedCount,
     int SkippedCount,
     string InputsDigestSha256,
-    string CreatedUtc);
+    string CreatedUtc,
+    int UnchangedCount = 0);

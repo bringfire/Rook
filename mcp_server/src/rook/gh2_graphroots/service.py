@@ -460,6 +460,8 @@ async def _fetch_live_execution_receipt(
     rhino_refs: list[dict[str, Any]] = []
     deleted_guids: list[str] = []
     baked_artifacts: list[dict[str, Any]] = []
+    preserved_aids: list[str] = []
+    preserved_guids: list[str] = []
     cursor: str | None = None
 
     while True:
@@ -522,6 +524,10 @@ async def _fetch_live_execution_receipt(
             deleted_guids.extend(items)
         elif section == "bakedArtifacts":
             baked_artifacts.extend(items)
+        elif section == "preservedArtifactIds":
+            preserved_aids.extend(items)
+        elif section == "preservedRhinoGuids":
+            preserved_guids.extend(items)
 
         has_more = bool(data.get("hasMore"))
         next_cursor = data.get("nextCursor")
@@ -538,6 +544,8 @@ async def _fetch_live_execution_receipt(
         "rhinoRefs": rhino_refs,
         "deletedRhinoGuids": deleted_guids,
         "bakedArtifacts": baked_artifacts,
+        "preservedArtifactIds": preserved_aids,
+        "preservedRhinoGuids": preserved_guids,
     }
     return full_receipt, None, None
 
@@ -748,6 +756,7 @@ async def dispatch_gh2_bake(
                         "rhinoUndoSerial": receipt.get("rhinoUndoSerial"),
                         "bakedCount": receipt.get("bakedCount", 0),
                         "replacedCount": receipt.get("replacedCount", 0),
+                        "unchangedCount": receipt.get("unchangedCount", 0),
                         "removedCount": receipt.get("removedCount", 0),
                         "skippedCount": receipt.get("skippedCount", 0),
                         "receiptComplete": False,
@@ -755,6 +764,8 @@ async def dispatch_gh2_bake(
                         "ledgerStatus": status,
                         "stampWarnings": receipt.get("stampWarnings") or [],
                         "bakedArtifacts": receipt.get("bakedArtifacts") or [],
+                        "preservedArtifactIds": receipt.get("preservedArtifactIds") or [],
+                        "preservedRhinoGuids": receipt.get("preservedRhinoGuids") or [],
                     },
                 }
 
@@ -1010,12 +1021,23 @@ async def handle_provenance(arguments: dict[str, Any], ctx: DispatchContext) -> 
     db_exists_any = ledger.provenance_db_path().is_file()
 
     def _harvest_exec_hints(ex_rec: dict[str, Any] | None, art_rec: dict[str, Any] | None = None) -> None:
-        if isinstance(ex_rec, dict):
-            ex_doc = ex_rec.get("gh2DocIdentity")
+        eff_rec = ex_rec
+        if isinstance(art_rec, dict):
+            verified_by = art_rec.get("verifiedByExecutionId")
+            if (
+                verified_by
+                and not art_rec.get("supersededByExecutionId")
+                and not art_rec.get("deletedByExecutionId")
+            ):
+                ver_rec, _ = ledger.lookup_execution_record(verified_by)
+                if ver_rec is not None:
+                    eff_rec = ver_rec
+        if isinstance(eff_rec, dict):
+            ex_doc = eff_rec.get("gh2DocIdentity")
             if isinstance(ex_doc, str) and ex_doc and ex_doc not in seen_doc_ids:
                 seen_doc_ids.add(ex_doc)
                 expected_doc_ids.append(ex_doc)
-            for rf in ex_rec.get("rhinoRefs") or []:
+            for rf in eff_rec.get("rhinoRefs") or []:
                 if isinstance(rf, dict) and rf.get("rhinoObjectGuid"):
                     rg = str(rf["rhinoObjectGuid"])
                     if rg not in seen_ref_guids:
@@ -1042,7 +1064,7 @@ async def handle_provenance(arguments: dict[str, Any], ctx: DispatchContext) -> 
             query_guids.append(lookup_art_direct["rhinoObjectGuid"])
 
     if norm_exec_id:
-        ex_rec, ex_arts, _ = ledger.lookup_execution(norm_exec_id)
+        ex_rec, ex_arts, _ = ledger.lookup_execution(norm_exec_id, include_preserved=True)
         populate_from_exec = not query_guids
         for art in ex_arts:
             _harvest_exec_hints(ex_rec, art)

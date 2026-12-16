@@ -613,16 +613,17 @@ def _harvest_provenance_from_prepare(
             aid_norm = _norm_guid(art_row["artifactId"])
             if aid_norm and aid_norm not in seen_target_aids:
                 seen_target_aids.add(aid_norm)
-                owned_targets.append(
-                    {
-                        "artifactId": aid_norm,
-                        "rhinoObjectGuid": obj_id,
-                        "executionId": _norm_guid(art_row.get("executionId")) or stamp_exec,
-                        "gh2DocIdentity": _norm_guid(art_row.get("gh2DocIdentity")) or stamp_doc,
-                        "versionId": art_row.get("versionId") or stamp.get("ver"),
-                        "inDefinition": is_member,
-                    }
-                )
+                target_entry = {
+                    "artifactId": aid_norm,
+                    "rhinoObjectGuid": obj_id,
+                    "executionId": _norm_guid(art_row.get("executionId")) or stamp_exec,
+                    "gh2DocIdentity": _norm_guid(art_row.get("gh2DocIdentity")) or stamp_doc,
+                    "versionId": art_row.get("versionId") or stamp.get("ver"),
+                    "inDefinition": is_member,
+                }
+                if art_row.get("verifiedByExecutionId"):
+                    target_entry["verifiedByExecutionId"] = art_row["verifiedByExecutionId"]
+                owned_targets.append(target_entry)
             if exec_row is not None:
                 eid = str(exec_row.get("executionId") or stamp_exec)
                 owned_exec_records[eid] = {

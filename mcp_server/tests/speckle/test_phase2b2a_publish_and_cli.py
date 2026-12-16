@@ -2936,3 +2936,95 @@ async def test_pr658_http403_graphql_recovery_and_unverified_state_redaction(
         assert out_cli["data"]["authorizationState"] == "unverified_retryable"
         for secret_key in ("modelName", "fileId", "ingestionId", "versionId"):
             assert secret_key not in out_cli["data"]
+
+
+def test_harvest_provenance_from_prepare_preserves_ownership_for_verified_preserved_artifacts(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    import uuid
+    from rook.gh2_graphroots import models as gh2_models
+
+    gh2_root = tmp_path / "gh2_data"
+    monkeypatch.setenv("ROOK_GH2_DATA_DIR", str(gh2_root))
+
+    e1 = str(uuid.uuid4())
+    e2 = str(uuid.uuid4())
+    doc_id = str(uuid.uuid4())
+    param_id = str(uuid.uuid4())
+    v1 = str(uuid.uuid4())
+    v2 = str(uuid.uuid4())
+    guid = str(uuid.uuid4())
+    aid = gh2_models.compute_artifact_id(e1, guid)
+
+    # E1 creates artifact; E2 preserves it unchanged (verified_by_execution_id = E2) while stamp keeps E1/v1
+    gh2_ledger.record_execution_receipt(
+        {
+            "executionId": e1,
+            "operationId": "op-1",
+            "gh2DocIdentity": doc_id,
+            "versionId": v1,
+            "versionBasis": "canonical_live_graph",
+            "extractionSource": "live_rhino9",
+            "rhinoDocSerial": 1,
+            "bakeKey": "k1",
+            "updateMode": "replace",
+            "stampProvenance": True,
+            "bakedCount": 1,
+            "targetParamIds": [param_id],
+            "createdUtc": "2026-12-10T01:00:00Z",
+            "bakedArtifacts": [
+                {
+                    "artifactId": aid,
+                    "rhinoObjectGuid": guid,
+                    "sourceObjectId": str(uuid.uuid4()),
+                    "sourceParamId": param_id,
+                    "bakeKey": "k1",
+                    "stampedUserString": True,
+                }
+            ],
+        },
+        storage_root=gh2_root,
+    )
+    gh2_ledger.record_execution_receipt(
+        {
+            "executionId": e2,
+            "operationId": "op-2",
+            "gh2DocIdentity": doc_id,
+            "versionId": v2,
+            "versionBasis": "canonical_live_graph",
+            "extractionSource": "live_rhino9",
+            "rhinoDocSerial": 1,
+            "bakeKey": "k1",
+            "updateMode": "replace",
+            "stampProvenance": True,
+            "bakedCount": 0,
+            "unchangedCount": 1,
+            "targetParamIds": [param_id],
+            "preservedArtifactIds": [aid],
+            "createdUtc": "2026-12-10T02:00:00Z",
+            "bakedArtifacts": [],
+        },
+        storage_root=gh2_root,
+    )
+
+    stamp_raw = json.dumps({"v": 1, "doc": doc_id, "ver": v1, "exec": e1, "aid": aid, "bk": "k1"})
+    _els, _up, summary, owned_targets = speckle_publish._harvest_provenance_from_prepare(
+        {
+            "objects": [
+                {
+                    "id": guid,
+                    "objectType": "Brep",
+                    "layerPath": "Canopy",
+                    "provenanceV1Raw": stamp_raw,
+                }
+            ],
+            "definitionMembers": [],
+        },
+        gh2_storage_root=gh2_root,
+    )
+    assert len(owned_targets) == 1
+    assert owned_targets[0]["artifactId"] == aid
+    assert owned_targets[0]["executionId"] == e1
+    assert owned_targets[0]["verifiedByExecutionId"] == e2
+    assert summary is not None and summary["copiedProvenanceReferences"] == []
