@@ -11,6 +11,8 @@ from rook.speckle.client import SpeckleClientError
 from rook.speckle.diff import diff_element_sets
 from rook.speckle.principals import PrincipalStorage
 from rook.speckle.query import (
+    _extract_bundle_shard_maps,
+    enrich_parquet_diff_bounds,
     open_locked_duckdb,
     query_legacy_objects,
     query_parquet_bundle,
@@ -545,7 +547,8 @@ async def test_handle_speckle_diff_scales_past_500_and_bounds_detail_payload(tmp
             ("node_kinds", "CREATE TABLE t (kind BIGINT, name VARCHAR)", [(7, "CONTAINER")]),
             ("meta", "CREATE TABLE t (schema_version VARCHAR, produced_by VARCHAR)", [("1.5.0", "rhinoextract")]),
         ):
-            p = bdir / f"{tname}.parquet"
+            ns = "eav" if tname in ("objects", "paths", "eav") else "envelope"
+            p = bdir / f"v1.{ns}.{tname}.parquet"
             _write_table(p, ddl, rdata)
             raw = p.read_bytes()
             shards.append({"name": p.name, "table": tname, "path": str(p), "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()})
@@ -572,6 +575,11 @@ async def test_handle_speckle_diff_scales_past_500_and_bounds_detail_payload(tmp
     _build_parquet_version("v-huge-mod", 600, set(range(600)), extra_val_len=450)
 
     def _mock_transport(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path.endswith("/artifacts"):
+            vid = request.url.path.split("/")[-2]
+            bdir = storage.bundle_cache_dir("p1", "m1", vid)
+            files = [{"name": p.name, "url": f"https://cdn.example.test/{p.name}"} for p in sorted(bdir.glob("*.parquet"))]
+            return httpx.Response(200, json={"files": files})
         body = json.loads(request.content.decode("utf-8"))
         q = body.get("query") or ""
         if "activeUser" in q:
@@ -699,4 +707,365 @@ async def test_handle_speckle_diff_scales_past_500_and_bounds_detail_payload(tmp
     assert q_cap_res["success"] is True, q_cap_res
     assert q_cap_res["data"]["count"] == 500
     assert q_cap_res["data"]["truncated"] is True
+
+
+def test_diff_float_tolerance_id_preservation_and_submicron_displacement() -> None:
+    base = [
+        {
+            "bundleRowId": 0,
+            "applicationId": "unchanged-jitter",
+            "properties.area": "3356799.9999999222",
+            "properties.volume": 79212000.00002217,
+            "properties.stepId": "688341",
+            "properties.code": "001",
+            "properties.longId": "10000000000000001",
+            "properties.flag": True,
+            "minX": 0.0,
+            "minY": 0.0,
+            "minZ": 0.0,
+            "maxX": 1.0,
+            "maxY": 1.0,
+            "maxZ": 1.0,
+            "units": "m",
+        },
+        {
+            "bundleRowId": 1,
+            "applicationId": "real-delta",
+            "properties.area": "73467427.24435902",
+            "properties.stepId": "688341",
+            "properties.code": "001",
+            "properties.longId": "10000000000000001",
+            "properties.flag": True,
+            "properties.typed": "1.0",
+            "minX": 0.0,
+            "minY": 0.0,
+            "minZ": 0.0,
+            "maxX": 2.0,
+            "maxY": 2.0,
+            "maxZ": 2.0,
+            "units": "m",
+        },
+    ]
+    target = [
+        {
+            "bundleRowId": 0,
+            "applicationId": "unchanged-jitter",
+            "properties.area": "3356800.000000018",
+            "properties.volume": 79211999.99999979,
+            "properties.stepId": "688341",
+            "properties.code": "001",
+            "properties.longId": "10000000000000001",
+            "properties.flag": True,
+            "minX": 1e-8,
+            "minY": 0.0,
+            "minZ": 0.0,
+            "maxX": 1.0 + 1e-8,
+            "maxY": 1.0,
+            "maxZ": 1.0,
+            "units": "m",
+        },
+        {
+            "bundleRowId": 1,
+            "applicationId": "real-delta",
+            "properties.area": "75163635.22618528",
+            "properties.stepId": "688342",
+            "properties.code": "1",
+            "properties.longId": "10000000000000002",
+            "properties.flag": 1,
+            "properties.typed": 1.0,
+            "minX": 0.0,
+            "minY": 0.0,
+            "minZ": 0.0,
+            "maxX": 2.0,
+            "maxY": 2.0,
+            "maxZ": 2.0,
+            "units": "m",
+        },
+    ]
+    diff = diff_element_sets(base, target)
+    assert diff["geometryComparisonState"] == "complete"
+    assert diff["definitive"] is True
+    assert diff["summary"] == {"addedCount": 0, "removedCount": 0, "modifiedCount": 1, "unchangedCount": 1}
+    mod = diff["modified"][0]
+    assert mod["applicationId"] == "real-delta"
+    assert "centroidDisplacementMeters" not in mod
+    assert set(mod["propertyDeltas"]) == {
+        "properties.area",
+        "properties.stepId",
+        "properties.code",
+        "properties.longId",
+        "properties.flag",
+        "properties.typed",
+    }
+
+
+@pytest.mark.asyncio
+async def test_handle_speckle_diff_sgeo_world_bounds_and_mixed_units(tmp_path: Path) -> None:
+    import hashlib
+    import json
+    import sqlite3
+    import struct
+    import zlib
+    import httpx
+    from rook.speckle.client import SpeckleClient
+    from rook.speckle.impl import handle_speckle_diff
+    from rook.speckle.principals import PrincipalStorage
+    from rook.speckle.sgeo import MAGIC, PrimitiveType
+
+    def _pack_mesh(verts: list[tuple[float, float, float]], *, unit_code: int) -> bytes:
+        body = bytearray(struct.pack("<II", len(verts), 4))
+        for x, y, z in verts:
+            body += struct.pack("<3d", x, y, z)
+        body += struct.pack("<4i", 3, 0, 1, 2)
+        crc = zlib.crc32(body) & 0xFFFFFFFF
+        return struct.pack("<4sBBHHHI", MAGIC, 1, int(PrimitiveType.MESH), 0, unit_code, 0, crc) + bytes(body)
+
+    userdata = tmp_path / "AppData"
+    db = userdata / "Speckle" / "Accounts.db"
+    db.parent.mkdir(parents=True, exist_ok=True)
+    sconn = sqlite3.connect(db)
+    try:
+        sconn.execute("CREATE TABLE IF NOT EXISTS objects (hash TEXT PRIMARY KEY, content TEXT NOT NULL)")
+        sconn.execute(
+            "INSERT OR REPLACE INTO objects VALUES (?, ?)",
+            (
+                "h-uid-1",
+                json.dumps(
+                    {
+                        "id": "h-uid-1",
+                        "isDefault": True,
+                        "token": "tok-diff-sgeo",
+                        "serverInfo": {"url": "https://app.speckle.systems"},
+                        "userInfo": {"id": "uid-1", "email": "uid-1@example.com"},
+                    }
+                ),
+            ),
+        )
+        sconn.commit()
+    finally:
+        sconn.close()
+
+    data_root = tmp_path / "data"
+    env = {"SPECKLE_USERDATA_PATH": str(userdata)}
+
+    def _build_version_bytes(version_id: str, *, dx_beam: float, dy_inst: float, area_jit: str, bad_tf: bool = False) -> dict[str, bytes]:
+        vdir = tmp_path / "remote_builds" / version_id
+        vdir.mkdir(parents=True, exist_ok=True)
+        # 0: beam (direct DISPLAY in m), 1: louver (direct DISPLAY in m, unchanged w/ float jitter),
+        # 2: canopy rib instance (DISPLAY_INSTANCE -> def_ref -> DEFINES in mm with m transform),
+        # 3: malformed placement transform item (should fail-closed for that element when bad_tf=True)
+        objs = [(0, "beam-rigid"), (1, "louver-jitter"), (2, "rib-inst"), (3, "broken-tf")]
+        paths = [(0, "units"), (1, "properties.area")]
+        eav = [
+            (0, 0, "m", None, None, None, None),
+            (0, 1, "10.0", None, None, None, None),
+            (1, 0, "mm", None, None, None, None),
+            (1, 1, area_jit, None, None, None, None),
+            (2, 0, "mm", None, None, None, None),
+            (3, 0, "m", None, None, None, None),
+        ]
+        # Beam in m; louver in mm (1000mm = 1m); rib definition in mm (0..1000mm = 0..1m)
+        geoms = [
+            (0, _pack_mesh([(0.0 + dx_beam, 0.0, 0.0), (1.0 + dx_beam, 0.0, 0.0), (1.0 + dx_beam, 1.0, 2.0)], unit_code=3)),
+            (1, _pack_mesh([(0.0, 0.0, 0.0), (1000.0, 500.0, 250.0), (0.0, 500.0, 0.0)], unit_code=1)),
+            (2, _pack_mesh([(0.0, 0.0, 0.0), (1000.0, 1000.0, 1000.0), (0.0, 1000.0, 0.0)], unit_code=1)),
+        ]
+        inst_tf = json.dumps([1, 0, 0, 0, 0, 1, 0, dy_inst, 0, 0, 1, 0, 0, 0, 0, 1])
+        static_tf = json.dumps([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])
+        nodes = [
+            (0, 1, "Root", None, None, "m", "Document", 0.0),
+            (10, 2, "RibPlace", 20, inst_tf, "m", "Instance", 0.0),
+            (20, 3, "RibDef", None, None, "mm", "Definition", 0.0),
+            (30, 2, "BrokenPlace", 20, "not-a-matrix" if bad_tf else static_tf, "m", "Instance", 0.0),
+        ]
+        rel_types = [
+            (1, "DISPLAY", "OBJECTS", "GEOMETRIES"),
+            (4, "DEFINES", "NODES", "GEOMETRIES"),
+            (8, "DISPLAY_INSTANCE", "OBJECTS", "NODES"),
+        ]
+        relations = [
+            (1, 0, 0, 0),
+            (1, 1, 1, 0),
+            (8, 2, 10, 0),
+            (4, 20, 2, 0),
+            (8, 3, 30, 0),
+        ]
+        bundle_files: dict[str, bytes] = {}
+        for name, ddl, rows in (
+            ("v1.eav.objects.parquet", "CREATE TABLE t (object_index BIGINT, application_id VARCHAR)", objs),
+            ("v1.eav.paths.parquet", "CREATE TABLE t (path_index BIGINT, path VARCHAR)", paths),
+            ("v1.eav.eav.parquet", "CREATE TABLE t (object_index BIGINT, path_index BIGINT, value_string VARCHAR, value_double DOUBLE, value_boolean BOOLEAN, unit VARCHAR, internal_definition_name VARCHAR)", eav),
+            ("v1.envelope.nodes.parquet", "CREATE TABLE t (id BIGINT, kind BIGINT, name VARCHAR, def_ref BIGINT, transform VARCHAR, units VARCHAR, subtype VARCHAR, elevation DOUBLE)", nodes),
+            ("v1.envelope.relations.parquet", "CREATE TABLE t (rel BIGINT, src BIGINT, dst BIGINT, ord BIGINT)", relations),
+            ("v1.envelope.rel_types.parquet", "CREATE TABLE t (rel BIGINT, name VARCHAR, src_ns VARCHAR, dst_ns VARCHAR)", rel_types),
+            ("v1.envelope.node_kinds.parquet", "CREATE TABLE t (kind BIGINT, name VARCHAR)", [(1, "Document"), (2, "Instance"), (3, "Definition")]),
+            ("v1.envelope.meta.parquet", "CREATE TABLE t (schema_version VARCHAR, produced_by VARCHAR)", [("1.5.0", "rhinoextract")]),
+            ("v1.geometries.parquet", "CREATE TABLE t (geometry_index BIGINT, content BLOB)", geoms),
+        ):
+            p = vdir / name
+            _write_table(p, ddl, rows)
+            bundle_files[name] = p.read_bytes()
+        return bundle_files
+
+    versions_data = {
+        "v-a": _build_version_bytes("v-a", dx_beam=0.0, dy_inst=0.0, area_jit="3356799.9999999222", bad_tf=False),
+        "v-b": _build_version_bytes("v-b", dx_beam=2.0, dy_inst=3.5, area_jit="3356800.000000018", bad_tf=False),
+        "v-bad": _build_version_bytes("v-bad", dx_beam=2.0, dy_inst=3.5, area_jit="3356800.000000018", bad_tf=True),
+    }
+
+    def _api_handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path.endswith("/artifacts"):
+            vid = request.url.path.split("/")[-2]
+            files = [
+                {"name": name, "url": f"https://cdn.example.test/{vid}/{name}"}
+                for name in sorted(versions_data[vid])
+            ]
+            return httpx.Response(200, json={"files": files})
+        body = json.loads(request.content.decode("utf-8"))
+        q = body.get("query") or ""
+        if "activeUser" in q:
+            return httpx.Response(200, json={"data": {"activeUser": {"id": "uid-1", "email": "uid-1@example.com"}}})
+        if "version(" in q:
+            vid = (body.get("variables") or {}).get("versionId")
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "project": {
+                            "version": {
+                                "id": vid,
+                                "referencedObject": f"bundle.p1.m1.{vid}",
+                                "sourceApplication": "rhino3d",
+                                "model": {"id": "m1"},
+                            }
+                        }
+                    }
+                },
+            )
+        return httpx.Response(404)
+
+    def _artifact_handler(request: httpx.Request) -> httpx.Response:
+        parts = request.url.path.lstrip("/").split("/", 1)
+        vid, name = parts[0], parts[1]
+        return httpx.Response(200, content=versions_data[vid][name])
+
+    factory = lambda acct, st: SpeckleClient(
+        canonical_origin=acct.canonical_origin,
+        token=acct.token,
+        storage=st,
+        api_transport=httpx.MockTransport(_api_handler),
+        artifact_transport=httpx.MockTransport(_artifact_handler),
+    )
+
+    clean_res = await handle_speckle_diff(
+        {"project_id": "p1", "base_model_id": "m1", "base_version_id": "v-a", "target_version_id": "v-b"},
+        env=env,
+        data_root=data_root,
+        client_factory=factory,
+    )
+    assert clean_res["success"] is True, clean_res
+    d = clean_res["data"]
+    assert d["geometryComparisonState"] == "complete"
+    assert d["definitive"] is True
+    assert d["incomplete"] is False
+    assert d["summary"] == {"addedCount": 0, "removedCount": 0, "modifiedCount": 2, "unchangedCount": 2}
+    by_app = {item["applicationId"]: item for item in d["modified"]}
+    assert set(by_app) == {"beam-rigid", "rib-inst"}
+    assert by_app["beam-rigid"]["boundsChanged"] is True
+    assert by_app["beam-rigid"]["centroidDisplacementMeters"] == pytest.approx(2.0)
+    assert by_app["beam-rigid"]["boundsDeltaMeters"]["minX"] == pytest.approx(2.0)
+    assert by_app["rib-inst"]["boundsChanged"] is True
+    assert by_app["rib-inst"]["centroidDisplacementMeters"] == pytest.approx(3.5)
+
+    # Malformed placement transform fails closed on that element without breaking valid comparisons
+    partial_res = await handle_speckle_diff(
+        {"project_id": "p1", "base_model_id": "m1", "base_version_id": "v-a", "target_version_id": "v-bad"},
+        env=env,
+        data_root=data_root,
+        client_factory=factory,
+    )
+    assert partial_res["success"] is True, partial_res
+    dp = partial_res["data"]
+    assert dp["geometryComparisonState"] == "partial"
+    assert dp["incomplete"] is True
+    assert dp["definitive"] is False
+    assert "geometry_not_compared" in dp["incompletenessReasons"]
+
+
+def test_diff_bounds_cap_duplicate_shards_and_submicron_consistency(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+    import struct
+    import zlib
+    import rook.speckle.query as qmod
+    from rook.speckle.sgeo import MAGIC, PrimitiveType
+
+    # 1. _extract_bundle_shard_maps rejects duplicate singleton shards
+    with pytest.raises(SpeckleClientError) as exc_info:
+        _extract_bundle_shard_maps(
+            {
+                "shards": [
+                    {"table": "nodes", "path": "v1.envelope.nodes.0.parquet"},
+                    {"table": "nodes", "path": "v1.envelope.nodes.1.parquet"},
+                ]
+            }
+        )
+    assert exc_info.value.code == "incomplete_bundle"
+
+    # 2. (4e-7, 4e-7, 4e-7) sub-micron shift keeps boundsChanged=False & no displacement
+    base_sub = [{"bundleRowId": 0, "applicationId": "sub", "minX": 0.0, "minY": 0.0, "minZ": 0.0, "maxX": 1.0, "maxY": 1.0, "maxZ": 1.0, "units": "m"}]
+    target_sub = [{"bundleRowId": 0, "applicationId": "sub", "minX": 4e-7, "minY": 4e-7, "minZ": 4e-7, "maxX": 1.0 + 4e-7, "maxY": 1.0 + 4e-7, "maxZ": 1.0 + 4e-7, "units": "m"}]
+    sub_diff = diff_element_sets(base_sub, target_sub)
+    assert sub_diff["summary"] == {"addedCount": 0, "removedCount": 0, "modifiedCount": 0, "unchangedCount": 1}
+
+    # 3. Capped DISPLAY_INSTANCE rows fail closed even for direct DISPLAY rows
+    bdir = tmp_path / "capped_bundle"
+    bdir.mkdir(parents=True, exist_ok=True)
+    body = bytearray(struct.pack("<II", 3, 4))
+    for x, y, z in [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 1.0, 1.0)]:
+        body += struct.pack("<3d", x, y, z)
+    body += struct.pack("<4i", 3, 0, 1, 2)
+    blob = struct.pack("<4sBBHHHI", MAGIC, 1, int(PrimitiveType.MESH), 0, 3, 0, zlib.crc32(body) & 0xFFFFFFFF) + bytes(body)
+    ident = json.dumps([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])
+
+    _write_table(
+        bdir / "v1.envelope.nodes.parquet",
+        "CREATE TABLE t (id BIGINT, kind BIGINT, name VARCHAR, def_ref BIGINT, transform VARCHAR, units VARCHAR, subtype VARCHAR, elevation DOUBLE)",
+        [(i, 2, f"Inst{i}", None, ident, "m", "Instance", 0.0) for i in range(1, 18)],
+    )
+    _write_table(
+        bdir / "v1.envelope.rel_types.parquet",
+        "CREATE TABLE t (rel BIGINT, name VARCHAR, src_ns VARCHAR, dst_ns VARCHAR)",
+        [(1, "DISPLAY", "OBJECTS", "GEOMETRIES"), (8, "DISPLAY_INSTANCE", "OBJECTS", "NODES")],
+    )
+    _write_table(
+        bdir / "v1.envelope.relations.parquet",
+        "CREATE TABLE t (rel BIGINT, src BIGINT, dst BIGINT, ord BIGINT)",
+        [(1, 0, 0, 0), *[(8, 0, i, i - 1) for i in range(1, 18)]],
+    )
+    _write_table(
+        bdir / "v1.geometries.parquet",
+        "CREATE TABLE t (geometry_index BIGINT, content BLOB)",
+        [(0, blob)],
+    )
+    manifest = {
+        "shards": [
+            {"table": "nodes", "path": "v1.envelope.nodes.parquet"},
+            {"table": "rel_types", "path": "v1.envelope.rel_types.parquet"},
+            {"table": "relations", "path": "v1.envelope.relations.parquet"},
+            {"table": "geometries", "path": "v1.geometries.parquet"},
+        ]
+    }
+    monkeypatch.setattr(qmod, "_DIFF_MIN_PLACE_CAP", 1)
+    out = enrich_parquet_diff_bounds(
+        manifest,
+        bundle_dir=bdir,
+        rows=[{"bundleRowId": 0, "applicationId": "obj-0"}],
+        fallback_units="m",
+    )
+    assert len(out) == 1
+    assert "minX" not in out[0]
+
+
 

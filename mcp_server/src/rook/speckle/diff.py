@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from typing import Any, Mapping, Sequence
 
 _UNIT_TO_METERS = {
@@ -42,8 +43,51 @@ _IGNORED_DIFF_KEYS = frozenset(
 )
 
 
+_STRICT_FLOAT_STR_RE = re.compile(
+    r"^[+-]?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$|^[+-]?\.\d+(?:[eE][+-]?\d+)?$"
+)
+
+
 def _is_ignored_diff_key(key: str) -> bool:
     return key in _IGNORED_DIFF_KEYS or key.endswith(".rook:bake_time")
+
+
+def _values_equal_for_diff(
+    bv: Any,
+    tv: Any,
+    *,
+    rel_tol: float = 1e-6,
+    abs_tol: float = 1e-6,
+) -> bool:
+    """Compare element property values with numeric tolerance for floats while keeping IDs/bools exact."""
+    if isinstance(bv, bool) != isinstance(tv, bool):
+        return False
+    if isinstance(bv, bool):
+        return bv == tv
+    if isinstance(bv, (int, float)) and isinstance(tv, (int, float)):
+        if isinstance(bv, int) and isinstance(tv, int):
+            return bv == tv
+        fb = float(bv)
+        ft = float(tv)
+        return math.isfinite(fb) and math.isfinite(ft) and math.isclose(
+            fb, ft, rel_tol=rel_tol, abs_tol=abs_tol
+        )
+    if bv == tv:
+        return True
+    if isinstance(bv, str) and isinstance(tv, str):
+        if not (_STRICT_FLOAT_STR_RE.match(bv) and _STRICT_FLOAT_STR_RE.match(tv)):
+            return False
+        if not any(ch in bv or ch in tv for ch in (".", "e", "E")):
+            return False
+        try:
+            fb = float(bv)
+            ft = float(tv)
+        except ValueError:
+            return False
+        return math.isfinite(fb) and math.isfinite(ft) and math.isclose(
+            fb, ft, rel_tol=rel_tol, abs_tol=abs_tol
+        )
+    return False
 
 
 def _unit_scale_to_meters(units: str | None) -> float | None:
@@ -171,7 +215,7 @@ def diff_element_sets(
         for k in sorted(all_keys):
             bv = b.get(k)
             tv = t.get(k)
-            if bv != tv:
+            if not _values_equal_for_diff(bv, tv):
                 prop_deltas[k] = {"base": bv, "target": tv}
 
         b_cid = str(b.get("legacyObjectId") or "").strip()
@@ -190,14 +234,15 @@ def diff_element_sets(
             dist = math.sqrt(
                 (tc[0] - bc[0]) ** 2 + (tc[1] - bc[1]) ** 2 + (tc[2] - bc[2]) ** 2
             )
-            if dist > 1e-9:
-                displacement_m = round(dist, 6)
             deltas = [round(tb[i] - bb[i], 6) for i in range(6)]
             if any(abs(d) > 1e-9 for d in deltas):
                 bounds_changed = True
                 bounds_delta = dict(
                     zip(("minX", "minY", "minZ", "maxX", "maxY", "maxZ"), deltas)
                 )
+            rounded_dist = round(dist, 6)
+            if bounds_changed and rounded_dist > 0.0:
+                displacement_m = rounded_dist
         else:
             geometry_unavailable_count += 1
 

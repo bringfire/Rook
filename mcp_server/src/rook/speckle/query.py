@@ -35,6 +35,7 @@ MAX_3DM_BLOB_BYTES = 16 * 1024 * 1024
 MAX_FULL_PULL_BYTES = 64 * 1024 * 1024
 _MAX_CONTAINER_DEPTH = 16
 _MAX_CONTAINER_NODES = 50_000
+_DIFF_MIN_PLACE_CAP = 10_000
 _VIRTUAL_LAYER_FIELDS = frozenset({"layer", "layerPath", "container"})
 _NUMERIC_FILTER_OPS = frozenset({"lt", "lte", "gt", "gte", "between"})
 
@@ -1844,28 +1845,7 @@ def enrich_parquet_pull_rows(
 ) -> list[dict[str, Any]] | tuple[list[dict[str, Any]], dict[int, TrustedFullGeometry]]:
     """Enrich Parquet v4 `objects` rows with `nodes` + `DISPLAY_INSTANCE` and geometry blobs."""
     is_full = str(detail).strip().lower() == "full"
-    shards_map: dict[str, str] = {}
-    geom_shard_rel_paths: list[str] = []
-    for entry in bundle_manifest.get("shards") or []:
-        if isinstance(entry, Mapping) and entry.get("table") and entry.get("path"):
-            tbl = str(entry["table"])
-            path_str = str(entry["path"])
-            if tbl == "geometries":
-                geom_shard_rel_paths.append(path_str)
-            else:
-                if tbl in shards_map:
-                    raise SpeckleClientError(
-                        "incomplete_bundle",
-                        f"Bundle manifest contains duplicate shards for singleton table {tbl!r}",
-                    )
-                shards_map[tbl] = path_str
-    if not shards_map and isinstance(bundle_manifest.get("files"), Mapping):
-        for k, v in bundle_manifest["files"].items():
-            tbl = str(k)
-            if tbl == "geometries" or tbl.startswith("geometries."):
-                geom_shard_rel_paths.append(str(v))
-            else:
-                shards_map[tbl] = str(v)
+    shards_map, geom_shard_rel_paths = _extract_bundle_shard_maps(bundle_manifest)
 
     if is_full and not geom_shard_rel_paths:
         raise SpeckleClientError(
@@ -1909,53 +1889,12 @@ def enrich_parquet_pull_rows(
     deadline_timer.daemon = True
     deadline_timer.start()
     try:
-        default_units: str | None = None
-        node_cols: set[str] = set()
-        try:
-            cur_desc = _execute_sql(
-                conn,
-                "DESCRIBE SELECT * FROM read_parquet(?)",
-                [shard_by_table["nodes"]],
-                deadline=deadline,
-                timeout_seconds=timeout_seconds,
-            )
-            node_cols = {str(r[0]).lower() for r in cur_desc.fetchall() if r}
-            if "kind" in node_cols and "node_kinds" in shard_by_table:
-                units_sql = (
-                    "SELECT n.units FROM read_parquet(?) n "
-                    "LEFT JOIN read_parquet(?) nk ON nk.kind = n.kind "
-                    "WHERE LOWER(COALESCE(CAST(nk.name AS VARCHAR), '')) IN ('root', 'model', 'document') "
-                    "AND n.units IS NOT NULL AND TRIM(CAST(n.units AS VARCHAR)) <> '' "
-                    "ORDER BY n.id ASC LIMIT 1"
-                )
-                units_params: list[Any] = [shard_by_table["nodes"], shard_by_table["node_kinds"]]
-            elif "subtype" in node_cols:
-                units_sql = (
-                    "SELECT units FROM read_parquet(?) "
-                    "WHERE LOWER(COALESCE(CAST(subtype AS VARCHAR), '')) IN ('root', 'model', 'document') "
-                    "AND units IS NOT NULL AND TRIM(CAST(units AS VARCHAR)) <> '' "
-                    "ORDER BY id ASC LIMIT 1"
-                )
-                units_params = [shard_by_table["nodes"]]
-            else:
-                units_sql = (
-                    "SELECT units FROM read_parquet(?) "
-                    "WHERE id = 0 AND units IS NOT NULL AND TRIM(CAST(units AS VARCHAR)) <> '' "
-                    "ORDER BY id ASC LIMIT 1"
-                )
-                units_params = [shard_by_table["nodes"]]
-            cur_u = _execute_sql(
-                conn,
-                units_sql,
-                units_params,
-                deadline=deadline,
-                timeout_seconds=timeout_seconds,
-            )
-            urow = cur_u.fetchone()
-            if urow and urow[0]:
-                default_units = str(urow[0])
-        except Exception:
-            default_units = None
+        default_units, node_cols = _query_nodes_default_units_and_cols(
+            conn,
+            shard_by_table,
+            deadline=deadline,
+            timeout_seconds=timeout_seconds,
+        )
 
         if max_rows is not None and len(rows) > int(max_rows):
             raise SpeckleClientError(
@@ -2801,6 +2740,589 @@ def enrich_parquet_pull_rows(
                 )
 
         return (enriched, trusted_full_by_idx) if return_trusted_full else enriched
+    finally:
+        deadline_timer.cancel()
+        conn.close()
+
+
+def _extract_bundle_shard_maps(
+    bundle_manifest: Mapping[str, Any],
+) -> tuple[dict[str, str], list[str]]:
+    """Extract singleton table map and geometries shard paths from a Parquet v4 manifest."""
+    shards_map: dict[str, str] = {}
+    geom_shard_rel_paths: list[str] = []
+    for entry in bundle_manifest.get("shards") or []:
+        if isinstance(entry, Mapping) and entry.get("table") and entry.get("path"):
+            tbl = str(entry["table"])
+            path_str = str(entry["path"])
+            if tbl == "geometries":
+                geom_shard_rel_paths.append(path_str)
+            else:
+                if tbl in shards_map:
+                    raise SpeckleClientError(
+                        "incomplete_bundle",
+                        f"Bundle manifest contains duplicate shards for singleton table {tbl!r}",
+                    )
+                shards_map[tbl] = path_str
+    if not shards_map and isinstance(bundle_manifest.get("files"), Mapping):
+        for k, v in bundle_manifest["files"].items():
+            tbl = str(k)
+            if tbl == "geometries" or tbl.startswith("geometries."):
+                geom_shard_rel_paths.append(str(v))
+            else:
+                shards_map[tbl] = str(v)
+    return shards_map, geom_shard_rel_paths
+
+
+def _query_nodes_default_units_and_cols(
+    conn: Any,
+    shard_by_table: Mapping[str, str],
+    *,
+    deadline: float,
+    timeout_seconds: float,
+) -> tuple[str | None, set[str]]:
+    """Inspect `nodes` schema columns and extract bundle root/document default length units."""
+    default_units: str | None = None
+    node_cols: set[str] = set()
+    try:
+        cur_desc = _execute_sql(
+            conn,
+            "DESCRIBE SELECT * FROM read_parquet(?)",
+            [shard_by_table["nodes"]],
+            deadline=deadline,
+            timeout_seconds=timeout_seconds,
+        )
+        node_cols = {str(r[0]).lower() for r in cur_desc.fetchall() if r}
+        if "kind" in node_cols and "node_kinds" in shard_by_table:
+            units_sql = (
+                "SELECT n.units FROM read_parquet(?) n "
+                "LEFT JOIN read_parquet(?) nk ON nk.kind = n.kind "
+                "WHERE LOWER(COALESCE(CAST(nk.name AS VARCHAR), '')) IN ('root', 'model', 'document') "
+                "AND n.units IS NOT NULL AND TRIM(CAST(n.units AS VARCHAR)) <> '' "
+                "ORDER BY n.id ASC LIMIT 1"
+            )
+            units_params: list[Any] = [shard_by_table["nodes"], shard_by_table["node_kinds"]]
+        elif "subtype" in node_cols:
+            units_sql = (
+                "SELECT units FROM read_parquet(?) "
+                "WHERE LOWER(COALESCE(CAST(subtype AS VARCHAR), '')) IN ('root', 'model', 'document') "
+                "AND units IS NOT NULL AND TRIM(CAST(units AS VARCHAR)) <> '' "
+                "ORDER BY id ASC LIMIT 1"
+            )
+            units_params = [shard_by_table["nodes"]]
+        else:
+            units_sql = (
+                "SELECT units FROM read_parquet(?) "
+                "WHERE id = 0 AND units IS NOT NULL AND TRIM(CAST(units AS VARCHAR)) <> '' "
+                "ORDER BY id ASC LIMIT 1"
+            )
+            units_params = [shard_by_table["nodes"]]
+        urow = _execute_sql(
+            conn,
+            units_sql,
+            units_params,
+            deadline=deadline,
+            timeout_seconds=timeout_seconds,
+        ).fetchone()
+        if urow and urow[0]:
+            default_units = str(urow[0]).strip() or None
+    except SpeckleClientError as exc:
+        if exc.code == "query_timeout":
+            raise
+        default_units = None
+    except Exception:
+        default_units = None
+    return default_units, node_cols
+
+
+def _lightweight_geom_to_local_bounds(
+    geom: Mapping[str, Any] | None,
+) -> tuple[float, float, float, float, float, float] | None:
+    """Convert a decoded lightweight SGEO dict (`bbox`/`line`/`polyline`) to finite local bounds."""
+    if not isinstance(geom, Mapping):
+        return None
+    kind = geom.get("kind")
+    if kind == "bbox":
+        vals = (
+            geom.get("minX"),
+            geom.get("minY"),
+            geom.get("minZ"),
+            geom.get("maxX"),
+            geom.get("maxY"),
+            geom.get("maxZ"),
+        )
+        if any(v is None for v in vals):
+            return None
+        nums = tuple(float(v) for v in vals)  # type: ignore[arg-type]
+        if not all(math.isfinite(x) for x in nums):
+            return None
+        return (
+            min(nums[0], nums[3]),
+            min(nums[1], nums[4]),
+            min(nums[2], nums[5]),
+            max(nums[0], nums[3]),
+            max(nums[1], nums[4]),
+            max(nums[2], nums[5]),
+        )
+    pts: Sequence[Sequence[Any]] = ()
+    if kind == "line":
+        s_pt, e_pt = geom.get("start"), geom.get("end")
+        if isinstance(s_pt, Sequence) and isinstance(e_pt, Sequence):
+            pts = (s_pt, e_pt)
+    elif kind == "polyline":
+        raw_pts = geom.get("curvePoints")
+        if isinstance(raw_pts, Sequence):
+            pts = raw_pts
+    if not pts:
+        return None
+    xs: list[float] = []
+    ys: list[float] = []
+    zs: list[float] = []
+    for pt in pts:
+        if not isinstance(pt, Sequence) or len(pt) < 3:
+            return None
+        fx, fy, fz = float(pt[0]), float(pt[1]), float(pt[2])
+        if not (math.isfinite(fx) and math.isfinite(fy) and math.isfinite(fz)):
+            return None
+        xs.append(fx)
+        ys.append(fy)
+        zs.append(fz)
+    return (min(xs), min(ys), min(zs), max(xs), max(ys), max(zs))
+
+
+def _world_bounds_meters_for_box(
+    local_bounds: tuple[float, float, float, float, float, float],
+    *,
+    geom_units: str,
+    obj_tf: Sequence[float] | None,
+    obj_tf_units: str | None,
+    place_tf: Sequence[float] | None,
+    place_tf_units: str | None,
+) -> tuple[float, float, float, float, float, float] | None:
+    """Transform local AABB into world coordinates in meters; returns None on invalid math."""
+    geom_scale = unit_to_meters(geom_units)
+    lx0, ly0, lz0, lx1, ly1, lz1 = local_bounds
+    if obj_tf is None and place_tf is None:
+        return (
+            lx0 * geom_scale,
+            ly0 * geom_scale,
+            lz0 * geom_scale,
+            lx1 * geom_scale,
+            ly1 * geom_scale,
+            lz1 * geom_scale,
+        )
+    xs: list[float] = []
+    ys: list[float] = []
+    zs: list[float] = []
+    for x in (lx0, lx1):
+        for y in (ly0, ly1):
+            for z in (lz0, lz1):
+                cur = (x, y, z)
+                if obj_tf is not None:
+                    cur = apply_matrix4_in_units(
+                        cur, obj_tf, tf_units=obj_tf_units, target_units=geom_units
+                    )
+                if place_tf is not None:
+                    cur = apply_matrix4_in_units(
+                        cur, place_tf, tf_units=place_tf_units, target_units=geom_units
+                    )
+                if not all(math.isfinite(v) for v in cur):
+                    return None
+                xs.append(cur[0] * geom_scale)
+                ys.append(cur[1] * geom_scale)
+                zs.append(cur[2] * geom_scale)
+    return (min(xs), min(ys), min(zs), max(xs), max(ys), max(zs))
+
+
+def enrich_parquet_diff_bounds(
+    bundle_manifest: Mapping[str, Any],
+    *,
+    bundle_dir: Path,
+    rows: list[dict[str, Any]],
+    fallback_units: str | None = None,
+    timeout_seconds: float = DEFAULT_DUCKDB_TIMEOUT_SECONDS,
+) -> list[dict[str, Any]]:
+    """Attach world-space `minX..maxZ` bounds (meters) from SGEO shards for diffing without mutating row identity."""
+    if not rows:
+        return []
+
+    shards_map, geom_shard_rel_paths = _extract_bundle_shard_maps(bundle_manifest)
+    if (
+        not geom_shard_rel_paths
+        or "nodes" not in shards_map
+        or "relations" not in shards_map
+        or "rel_types" not in shards_map
+    ):
+        return [dict(r) for r in rows]
+
+    bounds_keys = ("minX", "minY", "minZ", "maxX", "maxY", "maxZ")
+    target_oids = sorted(
+        {
+            int(r["bundleRowId"])
+            for r in rows
+            if r.get("bundleRowId") is not None
+            and not all(r.get(k) is not None for k in bounds_keys)
+        }
+    )
+    if not target_oids:
+        return [dict(r) for r in rows]
+
+    core_tables = [t for t in ("nodes", "relations", "rel_types", "node_kinds", "meta") if t in shards_map]
+    shard_paths = [
+        assert_contained_regular_file(bundle_dir / str(shards_map[t]), bundle_dir)
+        for t in core_tables
+    ]
+    geom_input_paths = [
+        assert_contained_regular_file(bundle_dir / g_rel, bundle_dir)
+        for g_rel in geom_shard_rel_paths
+    ]
+    conn, canonical_shards, _ = open_locked_duckdb(
+        [*shard_paths, *geom_input_paths], cache_root=bundle_dir
+    )
+    shard_by_table = dict(zip(core_tables, canonical_shards[: len(core_tables)]))
+    geom_shard_canonical = canonical_shards[len(core_tables) :]
+    deadline = time.monotonic() + max(0.05, float(timeout_seconds))
+    deadline_timer = threading.Timer(max(0.05, float(timeout_seconds)), conn.interrupt)
+    deadline_timer.daemon = True
+    deadline_timer.start()
+    try:
+        default_units, node_cols = _query_nodes_default_units_and_cols(
+            conn,
+            shard_by_table,
+            deadline=deadline,
+            timeout_seconds=timeout_seconds,
+        )
+        cur_gdesc = _execute_sql(
+            conn,
+            "DESCRIBE SELECT * FROM read_parquet(?)",
+            [geom_shard_canonical[0]],
+            deadline=deadline,
+            timeout_seconds=timeout_seconds,
+        )
+        gcols = {str(r[0]).lower(): str(r[0]) for r in cur_gdesc.fetchall() if r}
+        idx_col = gcols.get("geometryindex") or gcols.get("geometry_index")
+        content_col = gcols.get("content")
+        if not idx_col or not content_col:
+            return [dict(r) for r in rows]
+
+        conn.execute("CREATE TEMP TABLE _rook_diff_oids (oid BIGINT)")
+        conn.executemany(
+            "INSERT INTO _rook_diff_oids (oid) VALUES (?)",
+            [(oid,) for oid in target_oids],
+        )
+
+        # 1. Resolve DISPLAY_INSTANCE placements (`transform`, `units`, `def_ref`)
+        has_def_ref = "def_ref" in node_cols
+        def_ref_cte_col = ", def_ref" if has_def_ref else ""
+        def_ref_sel_col = "n.def_ref" if has_def_ref else "NULL AS def_ref"
+        place_cap = max(len(target_oids) * 16, _DIFF_MIN_PLACE_CAP)
+        place_sql = (
+            "WITH rels AS (SELECT rel, src, dst FROM read_parquet(?)), "
+            "rtypes AS (SELECT rel, name FROM read_parquet(?)), "
+            f"nds AS (SELECT id, transform, units{def_ref_cte_col} FROM read_parquet(?)) "
+            "SELECT r.src AS object_index, n.id AS dst_node_id, n.transform, n.units, "
+            f"{def_ref_sel_col} "
+            "FROM rels r "
+            "JOIN rtypes rt ON rt.rel = r.rel "
+            "JOIN _rook_diff_oids d ON d.oid = r.src "
+            "LEFT JOIN nds n ON n.id = r.dst "
+            "WHERE rt.name = 'DISPLAY_INSTANCE' "
+            "ORDER BY r.src ASC, r.dst ASC LIMIT ?"
+        )
+        fetched_rels = _execute_sql(
+            conn,
+            place_sql,
+            [
+                shard_by_table["relations"],
+                shard_by_table["rel_types"],
+                shard_by_table["nodes"],
+                place_cap + 1,
+            ],
+            deadline=deadline,
+            timeout_seconds=timeout_seconds,
+        ).fetchall()
+        if len(fetched_rels) > place_cap:
+            return [dict(r) for r in rows]
+        by_oid: dict[int, list[tuple[Any, Any, int | None]]] = {}
+        bad_placement_oids: set[int] = set()
+        for raw_oid, dst_node_id, ntransform, nunits, ndef_ref in fetched_rels:
+            oid_int = int(raw_oid)
+            if dst_node_id is None:
+                bad_placement_oids.add(oid_int)
+                continue
+            by_oid.setdefault(oid_int, []).append(
+                (ntransform, nunits, int(ndef_ref) if ndef_ref is not None else None)
+            )
+
+        # 2. Decode direct geometry blobs (`DISPLAY` > `CENTERLINE` > `SOLID`)
+        q_idx = _quote_ident(idx_col)
+        q_content = _quote_ident(content_col)
+        union_sql = " UNION ALL ".join(
+            f"SELECT {q_idx} AS geom_idx, {q_content} AS content FROM read_parquet(?)"
+            for _ in geom_shard_canonical
+        )
+        geom_cap = max(len(target_oids) * 16, 20_000)
+        geom_sql = (
+            f"WITH g_all AS ({union_sql}), "
+            "rels AS (SELECT rel, src, dst, ord FROM read_parquet(?)), "
+            "rtypes AS (SELECT rel, name FROM read_parquet(?)) "
+            "SELECT r.src AS object_index, rt.name AS rel_name, g_all.content "
+            "FROM rels r "
+            "JOIN rtypes rt ON rt.rel = r.rel "
+            "JOIN _rook_diff_oids d ON d.oid = r.src "
+            "JOIN g_all ON g_all.geom_idx = r.dst "
+            "WHERE rt.name IN ('DISPLAY', 'SOLID', 'CENTERLINE') "
+            "ORDER BY r.src ASC, "
+            "CASE rt.name WHEN 'DISPLAY' THEN 0 WHEN 'CENTERLINE' THEN 1 ELSE 2 END ASC, "
+            "r.ord ASC LIMIT ?"
+        )
+        fetched_geoms = _execute_sql(
+            conn,
+            geom_sql,
+            [
+                *geom_shard_canonical,
+                shard_by_table["relations"],
+                shard_by_table["rel_types"],
+                geom_cap + 1,
+            ],
+            deadline=deadline,
+            timeout_seconds=timeout_seconds,
+        ).fetchall()
+        if len(fetched_geoms) > geom_cap:
+            return [dict(r) for r in rows]
+
+        buckets_by_oid: dict[int, tuple[str, list[dict[str, Any]]]] = {}
+        bad_geom_oids: set[int] = set()
+        for raw_oid, rel_name, raw_content in fetched_geoms:
+            if raw_content is None:
+                continue
+            oid_int = int(raw_oid)
+            if oid_int in bad_geom_oids:
+                continue
+            rel_str = str(rel_name)
+            existing = buckets_by_oid.get(oid_int)
+            if existing is not None and existing[0] != rel_str:
+                continue
+            raw_view = memoryview(raw_content)
+            if not is_sgeo_blob(raw_view):
+                continue
+            try:
+                decoded = decode_sgeo_to_lightweight(raw_view, verify_crc=True)
+            except SgeoDecodeError:
+                bad_geom_oids.add(oid_int)
+                buckets_by_oid.pop(oid_int, None)
+                continue
+            if decoded is None:
+                continue
+            if existing is None:
+                buckets_by_oid[oid_int] = (rel_str, [decoded])
+            else:
+                existing[1].append(decoded)
+
+        geom_by_oid: dict[int, dict[str, Any]] = {}
+        for oid_int, (_rel_str, decoded_list) in buckets_by_oid.items():
+            merged = merge_lightweight_geometries(decoded_list)
+            if merged is not None:
+                geom_by_oid[oid_int] = merged
+
+        direct_primary_oids = {
+            oid_int
+            for oid_int, (rel_str, _decoded_list) in buckets_by_oid.items()
+            if rel_str == "DISPLAY"
+        }
+
+        # 3. Decode `DEFINES` blobs referenced by `DISPLAY_INSTANCE` nodes for non-direct objects
+        geom_by_def_ref: dict[int, dict[str, Any]] = {}
+        bad_def_refs: set[int] = set()
+        diff_def_refs = sorted(
+            {
+                ndef_ref
+                for oid_int in target_oids
+                if oid_int not in direct_primary_oids
+                for _ntf, _nu, ndef_ref in (by_oid.get(oid_int) or [])
+                if ndef_ref is not None
+            }
+        )
+        if diff_def_refs:
+            def_cap = max(len(diff_def_refs) * 16, 20_000)
+            conn.execute("CREATE TEMP TABLE _rook_diff_def_refs (def_id BIGINT)")
+            conn.executemany(
+                "INSERT INTO _rook_diff_def_refs (def_id) VALUES (?)",
+                [(d,) for d in diff_def_refs],
+            )
+            def_sql = (
+                f"WITH g_all AS ({union_sql}), "
+                "rels AS (SELECT rel, src, dst, ord FROM read_parquet(?)), "
+                "rtypes AS (SELECT rel, name FROM read_parquet(?)) "
+                "SELECT r.src AS def_id, g_all.content "
+                "FROM rels r "
+                "JOIN rtypes rt ON rt.rel = r.rel "
+                "JOIN _rook_diff_def_refs dr ON dr.def_id = r.src "
+                "JOIN g_all ON g_all.geom_idx = r.dst "
+                "WHERE rt.name = 'DEFINES' "
+                "ORDER BY r.src ASC, r.ord ASC LIMIT ?"
+            )
+            fetched_def = _execute_sql(
+                conn,
+                def_sql,
+                [
+                    *geom_shard_canonical,
+                    shard_by_table["relations"],
+                    shard_by_table["rel_types"],
+                    def_cap + 1,
+                ],
+                deadline=deadline,
+                timeout_seconds=timeout_seconds,
+            ).fetchall()
+            if len(fetched_def) <= def_cap:
+                def_buckets: dict[int, list[dict[str, Any]]] = {}
+                for raw_def_id, raw_content in fetched_def:
+                    if raw_content is None:
+                        continue
+                    def_id_int = int(raw_def_id)
+                    if def_id_int in bad_def_refs:
+                        continue
+                    raw_view = memoryview(raw_content)
+                    if not is_sgeo_blob(raw_view):
+                        continue
+                    try:
+                        decoded = decode_sgeo_to_lightweight(raw_view, verify_crc=True)
+                    except SgeoDecodeError:
+                        bad_def_refs.add(def_id_int)
+                        def_buckets.pop(def_id_int, None)
+                        continue
+                    if decoded is not None:
+                        def_buckets.setdefault(def_id_int, []).append(decoded)
+                for def_id_int, decoded_list in def_buckets.items():
+                    merged = merge_lightweight_geometries(decoded_list)
+                    if merged is not None:
+                        geom_by_def_ref[def_id_int] = merged
+
+        # 4. Compute world-space bounds (meters) per row without mutating identity or non-ignored properties
+        fb_clean = str(fallback_units).strip() if fallback_units and str(fallback_units).strip() else None
+        out_rows: list[dict[str, Any]] = []
+        for row in rows:
+            copy_row = dict(row)
+            bid = row.get("bundleRowId")
+            if bid is None or all(row.get(k) is not None for k in bounds_keys):
+                out_rows.append(copy_row)
+                continue
+            oid_int = int(bid)
+            if oid_int in bad_geom_oids or oid_int in bad_placement_oids:
+                out_rows.append(copy_row)
+                continue
+
+            row_units_clean = (
+                str(row["units"]).strip() if row.get("units") and str(row["units"]).strip() else None
+            )
+            try:
+                obj_tf = parse_transform_matrix(row)
+            except SpeckleClientError:
+                out_rows.append(copy_row)
+                continue
+            obj_tf_units = (
+                (str(row["transformUnits"]).strip() if row.get("transformUnits") and str(row["transformUnits"]).strip() else None)
+                or row_units_clean
+                or default_units
+                or fb_clean
+            )
+
+            placements = by_oid.get(oid_int)
+            world_bounds: tuple[float, float, float, float, float, float] | None = None
+
+            if placements:
+                accum: list[tuple[float, float, float, float, float, float]] = []
+                all_ok = True
+                for ntransform, nunits, ndef_ref in placements:
+                    if oid_int in direct_primary_oids:
+                        geom = geom_by_oid.get(oid_int)
+                    elif ndef_ref is not None:
+                        if ndef_ref in bad_def_refs:
+                            all_ok = False
+                            break
+                        geom = geom_by_def_ref.get(ndef_ref)
+                    else:
+                        geom = geom_by_oid.get(oid_int)
+                    local_bounds = _lightweight_geom_to_local_bounds(geom)
+                    if geom is None or local_bounds is None:
+                        all_ok = False
+                        break
+                    place_units_clean = (
+                        str(nunits).strip() if nunits and str(nunits).strip() else None
+                    )
+                    geom_units = (
+                        (str(geom["units"]).strip() if geom.get("units") and str(geom["units"]).strip() else None)
+                        or row_units_clean
+                        or place_units_clean
+                        or default_units
+                        or fb_clean
+                    )
+                    if not geom_units:
+                        all_ok = False
+                        break
+                    try:
+                        place_tf = (
+                            parse_transform_matrix({"transform": ntransform})
+                            if ntransform is not None
+                            else None
+                        )
+                        wb = _world_bounds_meters_for_box(
+                            local_bounds,
+                            geom_units=geom_units,
+                            obj_tf=obj_tf,
+                            obj_tf_units=obj_tf_units or geom_units,
+                            place_tf=place_tf,
+                            place_tf_units=place_units_clean or default_units or fb_clean or geom_units,
+                        )
+                    except (SpeckleClientError, TypeError, ValueError, ArithmeticError):
+                        all_ok = False
+                        break
+                    if wb is None:
+                        all_ok = False
+                        break
+                    accum.append(wb)
+                if all_ok and accum:
+                    world_bounds = (
+                        min(b[0] for b in accum),
+                        min(b[1] for b in accum),
+                        min(b[2] for b in accum),
+                        max(b[3] for b in accum),
+                        max(b[4] for b in accum),
+                        max(b[5] for b in accum),
+                    )
+            else:
+                geom = geom_by_oid.get(oid_int)
+                local_bounds = _lightweight_geom_to_local_bounds(geom)
+                if geom is not None and local_bounds is not None:
+                    geom_units = (
+                        (str(geom["units"]).strip() if geom.get("units") and str(geom["units"]).strip() else None)
+                        or row_units_clean
+                        or default_units
+                        or fb_clean
+                    )
+                    if geom_units:
+                        try:
+                            world_bounds = _world_bounds_meters_for_box(
+                                local_bounds,
+                                geom_units=geom_units,
+                                obj_tf=obj_tf,
+                                obj_tf_units=obj_tf_units or geom_units,
+                                place_tf=None,
+                                place_tf_units=None,
+                            )
+                        except (SpeckleClientError, TypeError, ValueError, ArithmeticError):
+                            world_bounds = None
+
+            if world_bounds is not None:
+                copy_row["minX"] = world_bounds[0]
+                copy_row["minY"] = world_bounds[1]
+                copy_row["minZ"] = world_bounds[2]
+                copy_row["maxX"] = world_bounds[3]
+                copy_row["maxY"] = world_bounds[4]
+                copy_row["maxZ"] = world_bounds[5]
+                copy_row["units"] = "m"
+            out_rows.append(copy_row)
+        return out_rows
     finally:
         deadline_timer.cancel()
         conn.close()
