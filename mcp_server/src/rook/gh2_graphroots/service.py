@@ -1217,6 +1217,7 @@ async def handle_provenance(arguments: dict[str, Any], ctx: DispatchContext) -> 
                 live_rhino_doc_serial=live_rhino_doc_serial,
                 live_host_generation_id=live_host_gen_id,
                 fallback_reason=fallback_reason,
+                expected_artifact_id=norm_art_id or (art_out or {}).get("artifactId"),
             )
             if target_guid
             else None

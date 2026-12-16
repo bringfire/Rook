@@ -146,6 +146,10 @@ namespace Rook.Gh2
             {
                 return Gh2Responses.Error(400, "invalid_layer_name", layerErr, "Pass a valid Rhino layer path such as 'Facade::Panels'.");
             }
+            if (layer != null)
+            {
+                layer = string.Join("::", layer.Split("::", StringSplitOptions.None).Select(seg => seg.Trim()));
+            }
 
             var objName = req.TryGetProperty("name", out var nmEl) && nmEl.ValueKind == JsonValueKind.String
                 ? nmEl.GetString()
@@ -695,7 +699,11 @@ namespace Rook.Gh2
                                             var leafMeta = twig.MetaAt(ii);
                                             var desiredMetaStrings = ExtractDesiredMetaStrings(leafMeta, honorMetadata, warnings);
                                             var explicitLayerPath = ResolveExplicitLayerPath(userPat, metaPat, leafMeta, honorMetadata, warnings);
-                                            var desiredLayerFullPath = explicitLayerPath ?? rdoc.Layers[rdoc.Layers.CurrentLayerIndex].FullPath;
+                                            var curLayerIdx = rdoc.Layers.CurrentLayerIndex;
+                                            var curLayerPath = (curLayerIdx >= 0 && curLayerIdx < rdoc.Layers.Count)
+                                                ? rdoc.Layers[curLayerIdx].FullPath
+                                                : "Default";
+                                            var desiredLayerFullPath = explicitLayerPath ?? curLayerPath;
                                             var desiredAttrs = ctx.SpecificAttributes(pear) ?? rdoc.CreateDefaultAttributes();
 
                                             for (var p = 0; p < rawGeoms.Length; p++)
@@ -820,6 +828,8 @@ namespace Rook.Gh2
                                                         priorRo,
                                                         explicitLayerPath,
                                                         targetLayerCache,
+                                                        ref bakeCommittedFlag,
+                                                        ref mutatedRhino,
                                                         out var targetLayerIndex);
 
                                                     var snapshotDict = ReadManagedSnapshotMap(priorRo.Attributes, priorManagedKeys);
@@ -1629,7 +1639,8 @@ namespace Rook.Gh2
         private static string? FormatMetaValueForUserString(MetaValue mv, string key, List<string> warnings)
         {
             if (mv.Type == MetaType.None) return null;
-            if (mv.Get(out string sVal)) return sVal;
+            // OpenNURBS SetUserString(key, "") deletes the user string, so omit empty strings consistently.
+            if (mv.Get(out string sVal)) return string.IsNullOrEmpty(sVal) ? null : sVal;
             if (mv.Get(out bool bVal)) return bVal ? "true" : "false";
             if (mv.Get(out int iVal)) return iVal.ToString(CultureInfo.InvariantCulture);
             if (mv.Get(out double dVal))
@@ -1688,8 +1699,9 @@ namespace Rook.Gh2
                 leafMeta.Get(StandardNames.Rhino.Layer, out string? metaLayerRaw) &&
                 !string.IsNullOrWhiteSpace(metaLayerRaw))
             {
-                var trimmed = metaLayerRaw.Trim();
-                if (Gh2EditValueParsers.ValidateRhinoLayerPath(trimmed, out var errMsg))
+                var trimmed = string.Join("::", metaLayerRaw.Split("::", StringSplitOptions.None).Select(seg => seg.Trim()));
+                if (Gh2EditValueParsers.ValidateRhinoLayerPath(metaLayerRaw, out var errMsg) &&
+                    Gh2EditValueParsers.ValidateRhinoLayerPath(trimmed, out errMsg))
                     return trimmed;
 
                 warnings.Add($"Ignored invalid Rhino.Layer MetaData value '{trimmed}': {errMsg}");
@@ -1821,6 +1833,8 @@ namespace Rook.Gh2
             RhinoDoc rdoc,
             string? explicitLayerPath,
             Dictionary<string, int> layerCache,
+            ref int bakeCommittedFlag,
+            ref bool mutatedRhino,
             out int targetLayerIndex)
         {
             if (string.IsNullOrWhiteSpace(explicitLayerPath))
@@ -1859,6 +1873,8 @@ namespace Rook.Gh2
                 currentIdx = FindActiveChildLayerIndex(rdoc, parentId, segment);
                 if (currentIdx < 0)
                 {
+                    Interlocked.Exchange(ref bakeCommittedFlag, 1);
+                    mutatedRhino = true;
                     var newLayer = new Layer { Name = segment };
                     if (parentId != Guid.Empty)
                         newLayer.ParentLayerId = parentId;
@@ -1899,6 +1915,8 @@ namespace Rook.Gh2
             RhinoObject priorRo,
             string? explicitLayerPath,
             Dictionary<string, int> layerCache,
+            ref int bakeCommittedFlag,
+            ref bool mutatedRhino,
             out int targetLayerIndex)
         {
             var srcLayerIdx = priorRo.Attributes.LayerIndex;
@@ -1934,7 +1952,7 @@ namespace Rook.Gh2
             if (lockRefusal != null)
                 throw new InvalidOperationException(lockRefusal);
 
-            EnsureLayerHierarchy(rdoc, explicitLayerPath, layerCache, out targetLayerIndex);
+            EnsureLayerHierarchy(rdoc, explicitLayerPath, layerCache, ref bakeCommittedFlag, ref mutatedRhino, out targetLayerIndex);
         }
 
         private static int FindExistingActiveLayerIndex(RhinoDoc rdoc, string fullPath)
@@ -2123,7 +2141,7 @@ namespace Rook.Gh2
             ref int totalBaked,
             ref int totalReplaced)
         {
-            EnsureLayerHierarchy(rdoc, explicitLayerPath, layerCache, out var targetLayerIndex);
+            EnsureLayerHierarchy(rdoc, explicitLayerPath, layerCache, ref bakeCommittedFlag, ref mutatedRhino, out var targetLayerIndex);
 
             var initialAttrs = desiredAttrs.Duplicate();
             initialAttrs.LayerIndex = targetLayerIndex;

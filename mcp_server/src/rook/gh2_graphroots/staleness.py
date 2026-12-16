@@ -163,6 +163,41 @@ def _has_active_newer_bake_owner(
     return False
 
 
+def _collect_live_doc_stale_reasons(
+    doc_state: dict[str, Any],
+    exec_rec: dict[str, Any],
+    refs_by_guid: dict[str, dict[str, Any]],
+) -> list[str]:
+    reasons: list[str] = []
+    live_ver = _norm_guid(doc_state.get("versionId"))
+    rec_ver = _norm_guid(exec_rec.get("versionId"))
+    if live_ver and rec_ver and live_ver != rec_ver:
+        reasons.append("gh2_graph_version_changed")
+
+    live_inputs = str(doc_state.get("inputsDigestSha256") or "")
+    rec_inputs = str(exec_rec.get("inputsDigestSha256") or "")
+    if live_inputs and rec_inputs and live_inputs != rec_inputs:
+        reasons.append("gh2_inputs_changed")
+
+    for rec_ref in exec_rec.get("rhinoRefs") or []:
+        if not isinstance(rec_ref, dict):
+            continue
+        r_guid = _norm_guid(rec_ref.get("rhinoObjectGuid"))
+        if not r_guid:
+            continue
+        was_present = bool(rec_ref.get("existsInActiveDoc"))
+        prev_sha = rec_ref.get("geometrySha256")
+        live_ref = refs_by_guid.get(r_guid)
+        now_present = bool(live_ref and live_ref.get("exists"))
+        now_sha = live_ref.get("geometrySha256") if live_ref else None
+        if (was_present and not now_present) or (not was_present and now_present) or (
+            prev_sha and now_sha and str(prev_sha).lower() != str(now_sha).lower()
+        ):
+            if "rhino_ref_geometry_changed" not in reasons:
+                reasons.append("rhino_ref_geometry_changed")
+    return reasons
+
+
 def evaluate_object_provenance(
     rhino_object_guid: str,
     *,
@@ -174,9 +209,11 @@ def evaluate_object_provenance(
     live_rhino_doc_serial: int | None = None,
     live_host_generation_id: str | None = None,
     fallback_reason: str | None = None,
+    expected_artifact_id: str | None = None,
     storage_root: Any = None,
 ) -> dict[str, Any]:
     norm_guid = _norm_guid(rhino_object_guid)
+    norm_expected_aid = _norm_guid(expected_artifact_id)
     parsed_stamp: dict[str, Any] | None = None
     if isinstance(live_obj, dict):
         ps = live_obj.get("parsedStamp")
@@ -190,7 +227,32 @@ def evaluate_object_provenance(
     match_source = "unknown_not_tracked"
     db_exists = True
 
-    if parsed_stamp is not None:
+    if norm_expected_aid:
+        artifact, exec_rec, db_exists = ledger.lookup_artifact(
+            artifact_id=norm_expected_aid,
+            storage_root=storage_root,
+        )
+        if artifact is not None and exec_rec is not None:
+            stored_guid = _norm_guid(artifact.get("rhinoObjectGuid"))
+            if parsed_stamp is not None and _norm_guid(parsed_stamp.get("aid")) == norm_expected_aid:
+                match_source = "userstring_aid" if stored_guid == norm_guid else "userstring_copy"
+            elif parsed_stamp is None:
+                match_source = "guid_ledger"
+            else:
+                match_source = "expected_aid_ledger"
+        else:
+            return {
+                "rhinoObjectGuid": norm_guid,
+                "artifactId": norm_expected_aid,
+                "status": "unknown_ledger_missing" if not db_exists else "unknown_not_tracked",
+                "matchSource": "expected_aid_missing_ledger",
+                "reasons": ["provenance_ledger_not_initialized" if not db_exists else "artifact_not_in_ledger"],
+                "supersededInLedger": False,
+                "supersededByExecutionId": None,
+                "fileMatches": None,
+                **({"stampPointer": parsed_stamp} if parsed_stamp is not None else {}),
+            }
+    elif parsed_stamp is not None:
         artifact, exec_rec, db_exists = ledger.lookup_artifact(
             artifact_id=parsed_stamp["aid"],
             storage_root=storage_root,
@@ -318,10 +380,28 @@ def evaluate_object_provenance(
                 "reasons": stale_reasons,
             }
 
+        if norm_expected_aid:
+            if parsed_stamp is not None:
+                live_stamp_aid = _norm_guid(parsed_stamp.get("aid"))
+                if live_stamp_aid != _norm_guid(artifact["artifactId"]):
+                    stale_reasons.append("superseded_by_rebake" if (superseded_in_ledger or deleted_by) else "stamp_artifact_mismatch")
+            elif superseded_in_ledger:
+                latest_guid_art, _, _ = ledger.lookup_artifact(
+                    rhino_object_guid=norm_guid,
+                    storage_root=storage_root,
+                )
+                if (
+                    latest_guid_art is not None
+                    and _norm_guid(latest_guid_art.get("artifactId")) != _norm_guid(artifact["artifactId"])
+                    and not latest_guid_art.get("deletedByExecutionId")
+                ):
+                    stale_reasons.append("superseded_by_rebake")
+
         if superseded_in_ledger and _has_active_newer_bake_owner(
             artifact, bake_owners, effective_exec, storage_root=storage_root
         ):
-            stale_reasons.append("superseded_by_rebake")
+            if "superseded_by_rebake" not in stale_reasons:
+                stale_reasons.append("superseded_by_rebake")
 
         expected_geom_sha = artifact.get("outputGeometrySha256")
         live_geom_sha = live_obj.get("liveOutputGeometrySha256")
@@ -330,32 +410,9 @@ def evaluate_object_provenance(
 
         doc_state = docs_by_id.get(_norm_guid(effective_exec["gh2DocIdentity"]))
         if isinstance(doc_state, dict) and doc_state.get("isLoaded"):
-            live_ver = _norm_guid(doc_state.get("versionId"))
-            rec_ver = _norm_guid(effective_exec.get("versionId"))
-            if live_ver and rec_ver and live_ver != rec_ver:
-                stale_reasons.append("gh2_graph_version_changed")
-
-            live_inputs = str(doc_state.get("inputsDigestSha256") or "")
-            rec_inputs = str(effective_exec.get("inputsDigestSha256") or "")
-            if live_inputs and rec_inputs and live_inputs != rec_inputs:
-                stale_reasons.append("gh2_inputs_changed")
-
-            for rec_ref in effective_exec.get("rhinoRefs") or []:
-                if not isinstance(rec_ref, dict):
-                    continue
-                r_guid = _norm_guid(rec_ref.get("rhinoObjectGuid"))
-                if not r_guid:
-                    continue
-                was_present = bool(rec_ref.get("existsInActiveDoc"))
-                prev_sha = rec_ref.get("geometrySha256")
-                live_ref = refs_by_guid.get(r_guid)
-                now_present = bool(live_ref and live_ref.get("exists"))
-                now_sha = live_ref.get("geometrySha256") if live_ref else None
-                if (was_present and not now_present) or (not was_present and now_present) or (
-                    prev_sha and now_sha and str(prev_sha).lower() != str(now_sha).lower()
-                ):
-                    if "rhino_ref_geometry_changed" not in stale_reasons:
-                        stale_reasons.append("rhino_ref_geometry_changed")
+            for r in _collect_live_doc_stale_reasons(doc_state, effective_exec, refs_by_guid):
+                if r not in stale_reasons:
+                    stale_reasons.append(r)
 
             status = "stale" if stale_reasons else "fresh"
             return {
@@ -442,6 +499,7 @@ def evaluate_execution_staleness(
                 live_rhino_doc_serial=live_serial,
                 live_host_generation_id=live_host_gen,
                 fallback_reason=fallback_reason,
+                expected_artifact_id=art["artifactId"],
                 storage_root=storage_root,
             )
             for art in artifacts
@@ -475,36 +533,9 @@ def evaluate_execution_staleness(
         }
 
     if live_verified:
-        stale_reasons: list[str] = []
         doc_state = docs_by_id.get(_norm_guid(exec_rec["gh2DocIdentity"]))
         if isinstance(doc_state, dict) and doc_state.get("isLoaded"):
-            live_ver = _norm_guid(doc_state.get("versionId"))
-            rec_ver = _norm_guid(exec_rec.get("versionId"))
-            if live_ver and rec_ver and live_ver != rec_ver:
-                stale_reasons.append("gh2_graph_version_changed")
-
-            live_inputs = str(doc_state.get("inputsDigestSha256") or "")
-            rec_inputs = str(exec_rec.get("inputsDigestSha256") or "")
-            if live_inputs and rec_inputs and live_inputs != rec_inputs:
-                stale_reasons.append("gh2_inputs_changed")
-
-            for rec_ref in exec_rec.get("rhinoRefs") or []:
-                if not isinstance(rec_ref, dict):
-                    continue
-                r_guid = _norm_guid(rec_ref.get("rhinoObjectGuid"))
-                if not r_guid:
-                    continue
-                was_present = bool(rec_ref.get("existsInActiveDoc"))
-                prev_sha = rec_ref.get("geometrySha256")
-                live_ref = refs_by_guid.get(r_guid)
-                now_present = bool(live_ref and live_ref.get("exists"))
-                now_sha = live_ref.get("geometrySha256") if live_ref else None
-                if (was_present and not now_present) or (not was_present and now_present) or (
-                    prev_sha and now_sha and str(prev_sha).lower() != str(now_sha).lower()
-                ):
-                    if "rhino_ref_geometry_changed" not in stale_reasons:
-                        stale_reasons.append("rhino_ref_geometry_changed")
-
+            stale_reasons = _collect_live_doc_stale_reasons(doc_state, exec_rec, refs_by_guid)
             return {
                 "executionId": exec_rec["executionId"],
                 "status": "stale" if stale_reasons else "fresh",

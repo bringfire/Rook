@@ -531,3 +531,103 @@ def test_zero_artifact_execution_verifies_live_doc_and_refs(tmp_path: Path) -> N
     )
     st = staleness.evaluate_execution_staleness(e_empty, live_data=live_stale_ver, live_verified=True, storage_root=tmp_path)
     assert st["status"] == "stale" and "gh2_graph_version_changed" in st["reasons"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stamped", [True, False])
+async def test_prior_execution_and_lookup_artifact_report_stale_after_inplace_replace(
+    monkeypatch, tmp_path: Path, stamped: bool
+) -> None:
+    monkeypatch.delenv("ROOK_MCP_TOOL_PROFILE", raising=False)
+    monkeypatch.setenv("ROOK_GH2_DATA_DIR", str(tmp_path / "data"))
+
+    doc_id = str(uuid.uuid4())
+    param_id = str(uuid.uuid4())
+    v1, v2 = str(uuid.uuid4()), str(uuid.uuid4())
+    e1, e2 = str(uuid.uuid4()), str(uuid.uuid4())
+    g1 = str(uuid.uuid4())
+    a1 = models.compute_artifact_id(e1, g1)
+    a2 = models.compute_artifact_id(e2, g1)
+
+    ledger.record_execution_receipt(
+        _receipt(
+            exec_id=e1, doc_id=doc_id, version_id=v1, created_utc="2026-12-10T01:00:00Z",
+            stamp_provenance=stamped, target_param_ids=[param_id], artifacts=[(g1, param_id, "sha-1")],
+        )
+    )
+    ledger.record_execution_receipt(
+        _receipt(
+            exec_id=e2, doc_id=doc_id, version_id=v2, created_utc="2026-12-10T02:00:00Z",
+            stamp_provenance=stamped, target_param_ids=[param_id], artifacts=[(g1, param_id, "sha-2")],
+        )
+    )
+
+    live_obj = {"rhinoObjectGuid": g1, "exists": True, "liveOutputGeometrySha256": "sha-2"}
+    if stamped:
+        live_obj["parsedStamp"] = {"v": 1, "doc": doc_id, "ver": v2, "exec": e2, "aid": a2, "bk": "k1"}
+
+    live_e2 = _live_doc_data(
+        doc_id=doc_id,
+        version_id=v2,
+        inputs_digest="digest-1",
+        objects=[live_obj],
+        bake_owners=[
+            {
+                "docId": doc_id, "sourceParamId": param_id, "bakeKey": "k1",
+                "aliveOwners": [{"rhinoObjectGuid": g1, "exec": e2 if stamped else "", "aid": a2 if stamped else ""}],
+            }
+        ],
+    )
+
+    # Evaluating old execution E1 MUST report stale (superseded_by_rebake), NOT fresh!
+    st_e1 = staleness.evaluate_execution_staleness(e1, live_data=live_e2, live_verified=True)
+    assert st_e1["status"] == "stale"
+    assert st_e1["objects"][0]["artifactId"] == a1
+    assert "superseded_by_rebake" in st_e1["objects"][0]["reasons"]
+
+    # lookup_artifact(artifact_id=A1, verify_live=True) MUST also report stale (superseded_by_rebake), NOT fresh!
+    fake_inst = {
+        "host": "127.0.0.1", "port": 50009, "processId": 99, "pluginType": "native",
+        "rhinoMajorVersion": 9, "capabilities": {"hostGenerationId": "hg-1", "domainSummary": [{"domainId": "gh2.bridge", "ready": True}]},
+    }
+
+    async def _fake_call_rhino(_route, _method, _payload, **_kw):
+        return {"success": True, "data": live_e2}
+
+    with patch("rook.gh2_graphroots.service._resolve_live_target", return_value=(None, "hg-1", 50009, fake_inst)):
+        class _Ctx:
+            call_rhino = staticmethod(_fake_call_rhino)
+
+        res_lookup = await service.handle_provenance(
+            {"action": "lookup_artifact", "artifact_id": a1, "verify_live": True},
+            _Ctx(),
+        )
+        assert res_lookup["success"] is True
+        assert res_lookup["data"]["status"] == "stale"
+        assert res_lookup["data"]["evaluation"]["artifactId"] == a1
+        assert "superseded_by_rebake" in res_lookup["data"]["evaluation"]["reasons"]
+
+    # If user ran Rhino Undo restoring G1 back to stamped A1 (and bake_owners no longer shows E2), A1 is fresh!
+    if stamped:
+        live_undo_e1 = _live_doc_data(
+            doc_id=doc_id,
+            version_id=v1,
+            inputs_digest="digest-1",
+            objects=[
+                {
+                    "rhinoObjectGuid": g1,
+                    "exists": True,
+                    "liveOutputGeometrySha256": "sha-1",
+                    "parsedStamp": {"v": 1, "doc": doc_id, "ver": v1, "exec": e1, "aid": a1, "bk": "k1"},
+                }
+            ],
+            bake_owners=[
+                {
+                    "docId": doc_id, "sourceParamId": param_id, "bakeKey": "k1",
+                    "aliveOwners": [{"rhinoObjectGuid": g1, "exec": e1, "aid": a1}],
+                }
+            ],
+        )
+        st_undo = staleness.evaluate_execution_staleness(e1, live_data=live_undo_e1, live_verified=True)
+        assert st_undo["status"] == "fresh"
+        assert st_undo["objects"][0]["artifactId"] == a1

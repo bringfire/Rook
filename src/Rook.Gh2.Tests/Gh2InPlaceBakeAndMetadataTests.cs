@@ -180,6 +180,7 @@ public sealed class Gh2InPlaceBakeAndMetadataTests
             ("rook.provenance.v1", false, "{}"),
             ("speckle:tag", false, "bad"),
             ("material", false, "Glulam"),
+            ("empty_notes", false, ""), // omitted silently so SetUserString("") deletion never defeats SkipUnchanged
             ("oversized_val", false, new string('v', 513)), // strictly skip+warn, never truncated
             (new string('k', 129), false, "ok"),
         };

@@ -324,7 +324,7 @@ namespace Rook.Gh2
                     continue;
                 }
 
-                if (formattedVal == null)
+                if (string.IsNullOrEmpty(formattedVal))
                     continue;
 
                 var keyBytes = Encoding.UTF8.GetByteCount(key);
