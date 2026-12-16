@@ -2252,8 +2252,9 @@ Sublayer naming is deterministic: {layerName}::{nickname}_{guid8}::O{index}
 This enables idempotent rebakes with clearExisting=true.
 
 Clearing semantics:
-- With sublayers (default): clearExisting only removes prior bake on that specific sublayer
-- Without sublayers: clearExisting requires explicit clearMode="layer" (safety gate)
+- With sublayers (default): clearExisting replaces prior baked objects in place (preserving Rhino UUIDs for changed geometry and skipping unchanged items) while removing surplus tail objects on that sublayer
+- Without sublayers: clearExisting requires clearMode="layer" (in-place whole-layer replacement) or clearMode="recreate" (hard delete-and-add)
+- Set clearMode="recreate" with clearExisting=true at any time to force hard delete-and-add
 
 Provenance tags are set on every baked object for traceability.""",
             inputSchema={
@@ -2286,12 +2287,12 @@ Provenance tags are set on every baked object for traceability.""",
                     },
                     "clearExisting": {
                         "type": "boolean",
-                        "description": "Clear prior geometry before baking (default: false)"
+                        "description": "Replace prior geometry in place by bake slot (default: false; use clearMode='recreate' to force hard delete-and-add)"
                     },
                     "clearMode": {
                         "type": "string",
-                        "enum": ["layer"],
-                        "description": "Required when clearExisting=true and createSublayers=false. Set to 'layer' to explicitly opt into whole-layer clearing."
+                        "enum": ["layer", "recreate"],
+                        "description": "Set to 'layer' for in-place whole-layer replacement when createSublayers=false, or 'recreate' to force hard delete-and-add."
                     }
                 }
             }

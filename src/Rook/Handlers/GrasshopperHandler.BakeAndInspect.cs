@@ -305,6 +305,10 @@ namespace Rook.Handlers
                         ? new Dictionary<string, object?>
                         {
                             ["totalBaked"] = result.TotalBaked,
+                            ["totalAdded"] = result.TotalAdded,
+                            ["totalReplaced"] = result.TotalReplaced,
+                            ["totalUnchanged"] = result.TotalUnchanged,
+                            ["totalRemoved"] = result.TotalRemoved,
                             ["totalSkipped"] = result.TotalSkipped,
                             ["perTarget"] = result.PerTarget.Select(t => new Dictionary<string, object?>
                             {
@@ -312,6 +316,10 @@ namespace Rook.Handlers
                                 ["outputIndex"] = t.OutputIndex,
                                 ["sublayer"] = t.Sublayer,
                                 ["bakedCount"] = t.BakedCount,
+                                ["addedCount"] = t.AddedCount,
+                                ["replacedCount"] = t.ReplacedCount,
+                                ["unchangedCount"] = t.UnchangedCount,
+                                ["removedCount"] = t.RemovedCount,
                                 ["bakedIds"] = t.BakedIds,
                                 ["geometryTypes"] = t.GeometryTypes,
                                 ["skippedCount"] = t.SkippedCount,

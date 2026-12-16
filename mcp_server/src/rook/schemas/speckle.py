@@ -202,6 +202,13 @@ SPECKLE_TOOLS: tuple[Tool, ...] = (
                     "type": "string",
                     "description": "Fallback length unit (e.g. m, mm, ft) if not present on version rows.",
                 },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 5000,
+                    "default": 2000,
+                    "description": "Maximum elements compared per version (default 2000, max 5000).",
+                },
             },
             "required": ["project_id", "base_model_id", "base_version_id", "target_version_id"],
             "additionalProperties": False,
