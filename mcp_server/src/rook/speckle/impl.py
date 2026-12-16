@@ -37,6 +37,7 @@ from .query import (
     SUPPORTED_OPERATORS,
     TrustedFullGeometry,
     _import_duckdb,
+    enrich_parquet_diff_bounds,
     enrich_parquet_pull_rows,
     query_legacy_objects,
     query_parquet_bundle,
@@ -380,6 +381,8 @@ async def _fetch_version_elements_for_query(
     require_online_auth: bool = False,
     for_pull: bool = False,
     detail: str = "lightweight",
+    include_diff_bounds: bool = False,
+    fallback_units: str | None = None,
 ) -> dict[str, Any]:
     detail_norm = str(detail).strip().lower()
     if offline_only or client is None:
@@ -438,6 +441,14 @@ async def _fetch_version_elements_for_query(
                     rows=result["rows"],
                     max_rows=max(1, min(int(limit), 500)),
                 )
+        elif include_diff_bounds and result.get("rows"):
+            result["rows"] = await asyncio.to_thread(
+                enrich_parquet_diff_bounds,
+                cached,
+                bundle_dir=bundle_dir,
+                rows=result["rows"],
+                fallback_units=fallback_units,
+            )
         result["authorizationState"] = "unverified_offline"
         result["stale"] = "unknown"
         result["staleReason"] = "unverified_offline"
@@ -465,7 +476,7 @@ async def _fetch_version_elements_for_query(
             model_id=model_id,
             version_id=version_id,
             version_meta=version_meta,
-            include_geometry=for_pull,
+            include_geometry=for_pull or include_diff_bounds,
         )
         bundle_dir = assert_contained_path(
             storage.bundle_cache_dir(project_id, model_id, version_id), storage.speckle_root
@@ -508,6 +519,14 @@ async def _fetch_version_elements_for_query(
                     rows=result["rows"],
                     max_rows=max(1, min(int(limit), 500)),
                 )
+        elif include_diff_bounds and result.get("rows"):
+            result["rows"] = await asyncio.to_thread(
+                enrich_parquet_diff_bounds,
+                manifest,
+                bundle_dir=bundle_dir,
+                rows=result["rows"],
+                fallback_units=fallback_units,
+            )
         result["authorizationState"] = "verified_online"
         return result
 
@@ -693,6 +712,7 @@ async def handle_speckle_diff(
             client_factory=client_factory,
             allow_online_user_lookup=True,
         )
+        units = arguments.get("units")
         base_res = await _fetch_version_elements_for_query(
             client=client,
             storage=storage,
@@ -703,6 +723,8 @@ async def handle_speckle_diff(
             limit=diff_limit,
             max_limit=MAX_DIFF_ELEMENT_LIMIT,
             max_response_bytes=DEFAULT_MAX_PULL_QUERY_BYTES,
+            include_diff_bounds=True,
+            fallback_units=str(units) if units else None,
         )
         target_res = await _fetch_version_elements_for_query(
             client=client,
@@ -714,8 +736,9 @@ async def handle_speckle_diff(
             limit=diff_limit,
             max_limit=MAX_DIFF_ELEMENT_LIMIT,
             max_response_bytes=DEFAULT_MAX_PULL_QUERY_BYTES,
+            include_diff_bounds=True,
+            fallback_units=str(units) if units else None,
         )
-        units = arguments.get("units")
         diff_res = diff_element_sets(
             base_res["rows"],
             target_res["rows"],
