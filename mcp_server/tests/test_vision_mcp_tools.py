@@ -509,3 +509,52 @@ async def test_legacy_render_view_schema_and_response_remain_compatible():
         call.return_value = {"success": True, "data": baseline}
         result = await server.call_tool("rhino_render_view", {"prompt": "stone facade", "input_image_path": "C:/renders/input.png"})
         assert json.loads(result[0].text) == baseline
+
+
+@pytest.mark.asyncio
+async def test_capture_depth_exposes_frustum_locked_params_and_nb3_guidance():
+    tools = {t.name: t for t in await server.list_tools()}
+
+    depth_tool = tools["rhino_capture_depth"]
+    assert depth_tool.inputSchema["required"] == []
+    assert "CRhinoZBuffer" in depth_tool.description
+    assert "Arctic" not in depth_tool.description
+    depth_props = depth_tool.inputSchema["properties"]
+    assert {k: depth_props[k]["type"] for k in ("width", "height", "view", "view_id", "invert", "camera", "max_edge", "port")} == {
+        "width": "integer",
+        "height": "integer",
+        "view": "string",
+        "view_id": "string",
+        "invert": "boolean",
+        "camera": "object",
+        "max_edge": "integer",
+        "port": "integer",
+    }
+
+    render_tool = tools["rhino_render_view"]
+    assert "nano-banana-3" in render_tool.description
+    assert "rhino_generate_image" in render_tool.description
+
+    gen_tool = tools["rhino_generate_image"]
+    assert "nano-banana-3" in gen_tool.description
+
+    payload = {
+        "width": 1920,
+        "height": 1080,
+        "view": "Hero_SW_SE_Overview",
+        "invert": True,
+        "camera": {
+            "projection": "perspective",
+            "location": [0.0, -50.0, 20.0],
+            "direction": [0.0, 1.0, -0.2],
+            "up": [0.0, 0.2, 1.0],
+            "frustum": [-16.0, 16.0, -9.0, 9.0, 10.0, 500.0],
+            "axial_target_distance": 50.0,
+        },
+    }
+    with patch.object(server, "call_rhino", new_callable=AsyncMock) as call:
+        call.return_value = {"success": True, "data": {"artifact_id": "depth-1"}}
+        result = await server.call_tool("rhino_capture_depth", payload)
+        assert json.loads(result[0].text) == {"artifact_id": "depth-1"}
+        call.assert_awaited_once_with("/vision/capture-depth", "POST", payload, port=None)
+
