@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 import os
 import re
 from pathlib import Path
@@ -18,6 +19,8 @@ EXPORT_FIELD_NAMES = {
     "layerPolicy",
     "namePolicy",
     "metadataProfile",
+    "colorPolicy",
+    "levels",
     "rooms",
     "limitPerCategory",
     "allowTruncated",
@@ -148,6 +151,7 @@ def stage_failure(
     import_result: Any = None,
     projection: Any = None,
     bimFacts: Any = None,
+    warnings: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     result = {
         "success": False,
@@ -167,6 +171,8 @@ def stage_failure(
         result["projection"] = projection
     if bimFacts is not None:
         result["bimFacts"] = bimFacts
+    if warnings:
+        result["warnings"] = list(warnings)
     return result
 
 
@@ -244,6 +250,16 @@ async def export_preset_to_rhino(
             import_result=import_block,
         )
 
+    warnings: list[dict[str, Any]] = []
+    handoff_warning = _record_last_bundle_for_pyrevit(
+        paths=paths,
+        preset=str(request.get("preset") or ""),
+        imported_count=len(ids),
+        export_response=export_response,
+    )
+    if handoff_warning is not None:
+        warnings.append(handoff_warning)
+
     projection_block: dict[str, Any] | None = None
     if arguments.get("projectRelationships", True):
         if not ids:
@@ -254,6 +270,7 @@ async def export_preset_to_rhino(
                 export=export_block,
                 paths=paths,
                 import_result=import_block,
+                warnings=warnings,
             )
         try:
             projection_block = await project_relationships_fn(
@@ -272,6 +289,7 @@ async def export_preset_to_rhino(
                 export=export_block,
                 paths=paths,
                 import_result=import_block,
+                warnings=warnings,
             )
         if isinstance(projection_block, dict) and projection_block.get("success") is False:
             return stage_failure(
@@ -282,6 +300,7 @@ async def export_preset_to_rhino(
                 paths=paths,
                 import_result=import_block,
                 projection=projection_block,
+                warnings=warnings,
             )
 
     facts_block: dict[str, Any] | None = None
@@ -300,6 +319,7 @@ async def export_preset_to_rhino(
                 import_result=import_block,
                 projection=projection_block,
                 bimFacts=facts_block,
+                warnings=warnings,
             )
 
     return {
@@ -310,5 +330,49 @@ async def export_preset_to_rhino(
         "import": import_block,
         "projection": projection_block or {},
         "bimFacts": facts_block or {},
-        "warnings": [],
+        "warnings": warnings,
     }
+
+
+def _resolve_pyrevit_handoff_dir() -> Path | None:
+    data_dir = os.environ.get("ROOK_DATA_DIR")
+    if data_dir:
+        return Path(data_dir) / "pyrevit"
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    if local_app_data:
+        return Path(local_app_data) / "Rook" / "data" / "pyrevit"
+    return None
+
+
+def _record_last_bundle_for_pyrevit(
+    *,
+    paths: dict[str, str],
+    preset: str,
+    imported_count: int,
+    export_response: dict[str, Any],
+) -> dict[str, Any] | None:
+    try:
+        pyrevit_dir = _resolve_pyrevit_handoff_dir()
+        if pyrevit_dir is None:
+            return None
+        pyrevit_dir.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "preset": preset,
+            "model3dm": paths.get("model3dm"),
+            "sidecar": paths.get("sidecar"),
+            "validation": paths.get("validation"),
+            "bundleDirectory": paths.get("bundleDirectory"),
+            "importedObjectCount": imported_count,
+            "summary": _nested_get(export_response, ("data", "summary")),
+            "updatedAt": dt.datetime.now(dt.timezone.utc).isoformat(),
+        }
+        target = pyrevit_dir / "last_bundle.json"
+        tmp_path = pyrevit_dir / f"last_bundle.{os.getpid()}.tmp"
+        tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        os.replace(str(tmp_path), str(target))
+        return None
+    except Exception as exc:
+        return {
+            "code": "pyrevit_handoff_write_failed",
+            "message": f"Failed to write pyRevit last_bundle.json handoff: {exc}",
+        }

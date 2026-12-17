@@ -406,6 +406,16 @@ def _rookbim_export_preset_schema() -> dict[str, Any]:
                 "enum": ["none", "revit_name", "type_only", "readable", "readable_with_id"],
             },
             "metadataProfile": {"type": "string", "enum": ["minimal", "standard", "full"]},
+            "colorPolicy": {
+                "type": "string",
+                "enum": ["none", "by_category"],
+                "description": "Layer color scheme for exported Rhino layers (default 'by_category' on presets).",
+            },
+            "levels": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Optional Revit level names to include (case-insensitive exact match).",
+            },
             "rooms": {"type": "string", "enum": ["both", "labels_only", "exclude"]},
             "limitPerCategory": {"type": "integer", "minimum": 1, "maximum": 1000, "default": 1000},
             "allowTruncated": {"type": "boolean", "default": False},
@@ -458,6 +468,35 @@ def _rookbim_export_preset_to_rhino_schema() -> dict[str, Any]:
         "type": "object",
         "properties": props,
         "required": ["preset"],
+        "additionalProperties": False,
+    }
+
+
+def _rookbim_select_from_rhino_schema() -> dict[str, Any]:
+    return {
+        "type": "object",
+        "properties": {
+            "objectIds": {
+                "type": "array",
+                "items": {"type": "string"},
+                "minItems": 1,
+                "maxItems": 1000,
+                "description": (
+                    "Optional Rhino object GUIDs to map back to Revit. When omitted, reads the "
+                    "currently selected Rhino objects via GET /selection."
+                ),
+            },
+            "verifyDocumentKey": {
+                "type": "boolean",
+                "default": True,
+                "description": (
+                    "Verify each Rhino object's revit.documentKey against the active Revit "
+                    "document before selecting in Revit."
+                ),
+            },
+            "port": _rookbim_port_schema(),
+        },
+        "required": [],
         "additionalProperties": False,
     }
 
@@ -518,6 +557,15 @@ ROOKBIM_TOOLS: tuple[Tool, ...] = (
             + _ROOKBIM_SELECTS_ONLY
         ),
         inputSchema=_rookbim_select_elements_schema(),
+    ),
+    Tool(
+        name="rookbim_select_from_rhino",
+        description=(
+            "Read Revit identity stamps from the current Rhino selection (or specified Rhino object IDs), "
+            "verify document provenance against the active Revit model, and select the matching elements in Revit."
+            + _ROOKBIM_SELECTS_ONLY
+        ),
+        inputSchema=_rookbim_select_from_rhino_schema(),
     ),
     Tool(
         name="rookbim_clear_selection",

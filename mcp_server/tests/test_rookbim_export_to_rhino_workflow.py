@@ -559,3 +559,80 @@ async def test_workflow_relationship_summary_false_skips_bim_facts(tmp_path):
         }
     ]
     assert fact_calls == []
+
+
+@pytest.mark.asyncio
+async def test_workflow_writes_pyrevit_handoff_under_rook_data_dir_before_projection_failure(monkeypatch, tmp_path):
+    import json
+
+    data_dir = tmp_path / "isolated-data"
+    monkeypatch.setenv("ROOK_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "unused-localappdata"))
+
+    async def fake_call_rhino(path, method="GET", payload=None, *, port=None):
+        if path == "/bim/export-preset":
+            return {"success": True, "data": {"summary": {"preset": "structural"}}}
+        if path == "/import":
+            return {"success": True, "data": {"importedIds": ["rh-1", "rh-2"]}}
+        raise AssertionError(path)
+
+    async def failing_project(**kwargs):
+        return {"success": False, "error": "projection_failed", "message": "boom"}
+
+    result = await workflow.export_preset_to_rhino(
+        {
+            "preset": "structural",
+            "output": {"directory": str(tmp_path / "bundle"), "name": "frame"},
+        },
+        call_rhino_fn=fake_call_rhino,
+        project_relationships_fn=failing_project,
+        query_bim_facts_fn=lambda **kwargs: {"success": True},
+    )
+
+    assert result["success"] is False
+    assert result["stage"] == "projection"
+    handoff = data_dir / "pyrevit" / "last_bundle.json"
+    assert handoff.is_file()
+    assert not (tmp_path / "unused-localappdata").exists()
+    data = json.loads(handoff.read_text(encoding="utf-8"))
+    assert data["preset"] == "structural"
+    assert data["importedObjectCount"] == 2
+    assert data["model3dm"] == str(tmp_path / "bundle" / "frame.3dm")
+
+
+def test_resolve_pyrevit_handoff_dir_defaults_to_localappdata_rook_data(monkeypatch, tmp_path):
+    monkeypatch.delenv("ROOK_DATA_DIR", raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+
+    assert workflow._resolve_pyrevit_handoff_dir() == tmp_path / "Rook" / "data" / "pyrevit"
+
+
+@pytest.mark.asyncio
+async def test_workflow_preserves_handoff_warning_on_subsequent_stage_failure(monkeypatch, tmp_path):
+    file_collision = tmp_path / "not-a-dir"
+    file_collision.write_text("x", encoding="utf-8")
+    monkeypatch.setenv("ROOK_DATA_DIR", str(file_collision))
+
+    async def fake_call_rhino(path, method="GET", payload=None, *, port=None):
+        if path == "/bim/export-preset":
+            return {"success": True, "data": {}}
+        if path == "/import":
+            return {"success": True, "data": {"importedIds": ["rh-1"]}}
+        raise AssertionError(path)
+
+    async def failing_project(**kwargs):
+        return {"success": False, "error": "projection_failed", "message": "boom"}
+
+    result = await workflow.export_preset_to_rhino(
+        {
+            "preset": "structural",
+            "output": {"directory": str(tmp_path / "bundle"), "name": "frame"},
+        },
+        call_rhino_fn=fake_call_rhino,
+        project_relationships_fn=failing_project,
+        query_bim_facts_fn=lambda **kwargs: {"success": True},
+    )
+
+    assert result["success"] is False
+    assert result["stage"] == "projection"
+    assert result["warnings"][0]["code"] == "pyrevit_handoff_write_failed"

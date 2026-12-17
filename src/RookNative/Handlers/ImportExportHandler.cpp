@@ -397,6 +397,14 @@ static bool ApplyReconstructionMaterialRepair(
 void HandleImport(const httplib::Request& req, httplib::Response& res)
 {
     auto [docSn, body] = ParseBodyAndDocSn(req);
+    (void)docSn;
+    const StrictDocRequest strictReq = ParseStrictDocRequest(req, &body);
+    if (!strictReq.parseErrorCode.empty())
+    {
+        CRookServer::SendError(res, strictReq.parseErrorMessage);
+        return;
+    }
+    const std::string liveGenId = CRookServer::Instance().HostGenerationId();
 
     if (!body.contains("path") || !body["path"].is_string())
     {
@@ -426,9 +434,9 @@ void HandleImport(const httplib::Request& req, httplib::Response& res)
     std::string format = ext.empty() ? "unknown" : ext.substr(1); // remove dot
 
     auto future = CMainThreadDispatcher::Instance().Dispatch(
-        [docSn, path, targetLayer, format]() -> WriteResult
+        [strictReq, liveGenId, path, targetLayer, format]() -> WriteResult
     {
-        CRhinoDoc* pDoc = ResolveDoc(docSn);
+        CRhinoDoc* pDoc = ResolveDocStrict(strictReq, liveGenId, true);
         UndoScope undo(pDoc, L"Import");
 
         ObjectDiffTracker tracker(pDoc);
@@ -511,6 +519,14 @@ void HandleImport(const httplib::Request& req, httplib::Response& res)
             CRookServer::SendSuccess(res, result.data);
         else
             CRookServer::SendError(res, result.error);
+    }
+    catch (const StrictDocError& ex)
+    {
+        nlohmann::json err = {
+            {"errorCode", ex.code},
+            {"errorMessage", ex.what()},
+        };
+        CRookServer::SendErrorData(res, err);
     }
     catch (const std::exception& ex)
     {

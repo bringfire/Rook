@@ -1,0 +1,9 @@
+{
+  "type": "extension",
+  "builtin": "False",
+  "default_enabled": "True",
+  "name": "Rook",
+  "description": "RookBIM provenance-verified Revit <-> Rhino bridge",
+  "author": "Aaron Ryan",
+  "url": "https://github.com/bringfire/Rook"
+}

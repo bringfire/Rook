@@ -21,6 +21,8 @@ namespace RookBim.Revit
 
         public List<string> EffectiveCategories { get; set; } = new List<string>();
 
+        public List<string> EffectiveLevels { get; set; } = new List<string>();
+
         public List<RevitPresetCategoryCount> ResolvedCategories { get; set; } = new List<RevitPresetCategoryCount>();
 
         public List<RevitPresetWarning> Warnings { get; set; } = new List<RevitPresetWarning>();

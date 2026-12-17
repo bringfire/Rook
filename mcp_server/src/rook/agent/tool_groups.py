@@ -292,6 +292,7 @@ TOOL_GROUPS: Dict[str, List[str]] = {
         "rookbim_run_transaction",
         "rookbim_transaction_receipt",
         "rookbim_export_preset_to_rhino",
+        "rookbim_select_from_rhino",
     ],
     "rookbim_readonly": [
         "rookbim_status",

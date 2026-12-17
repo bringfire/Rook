@@ -28,7 +28,7 @@ namespace RookBim.Revit
             }
 
             var policyResult = BimExportOrganizationPolicy.Resolve(
-                definition, request.LayerPolicy, request.NamePolicy, request.MetadataProfile, out var policy);
+                definition, request.LayerPolicy, request.NamePolicy, request.MetadataProfile, request.ColorPolicy, out var policy);
             if (!policyResult.Success)
             {
                 return RevitPresetResolution.Fail(BimApiResponse.Fail(
@@ -51,6 +51,12 @@ namespace RookBim.Revit
 
             var limitPerCategory = request.LimitPerCategory ?? definition.DefaultLimitPerCategory;
             var categories = EffectiveCategories(definition, request);
+            var effectiveLevels = (request.Levels ?? Enumerable.Empty<string>())
+                .Where(level => !string.IsNullOrWhiteSpace(level))
+                .Select(level => level.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            var levelFilter = new HashSet<string>(effectiveLevels, StringComparer.OrdinalIgnoreCase);
 
             var context = new RevitPresetContext
             {
@@ -60,12 +66,14 @@ namespace RookBim.Revit
                 RoomsDriven = definition.RoomsDriven,
                 LimitPerCategory = limitPerCategory,
                 EffectiveCategories = categories.ToList(),
+                EffectiveLevels = effectiveLevels,
             };
 
             // First category to surface a same-operation live element wins ordering.
             var seen = new HashSet<long>();
             var ordered = new List<Element>();
             var totalResolved = 0;
+            var anyTruncated = false;
 
             foreach (var category in categories)
             {
@@ -74,6 +82,7 @@ namespace RookBim.Revit
                     Scope = request.EffectiveScope,
                     Category = category,
                     Limit = limitPerCategory,
+                    LevelNamesFilter = levelFilter.Count > 0 ? levelFilter : null,
                 };
 
                 var execution = query.Execute(document, activeView, selector, evidence, diagnostics);
@@ -102,6 +111,11 @@ namespace RookBim.Revit
                         409);
                     failure.Data = new { category, returned = result.Query.Returned, limit = result.Query.Limit };
                     return RevitPresetResolution.Fail(failure);
+                }
+
+                if (result.Query.Truncated)
+                {
+                    anyTruncated = true;
                 }
 
                 foreach (var element in execution.Elements)
@@ -143,7 +157,7 @@ namespace RookBim.Revit
             return new RevitPresetResolution
             {
                 Elements = ordered,
-                Truncated = false,
+                Truncated = anyTruncated,
                 RequestedCount = totalResolved,
                 Context = context,
             };

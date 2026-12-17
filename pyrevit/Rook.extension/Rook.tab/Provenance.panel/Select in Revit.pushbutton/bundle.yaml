@@ -1,0 +1,3 @@
+title: "Select in\nRevit"
+tooltip: "Read RookBIM identity stamps from the selected Rhino object(s), verify documentKey provenance, and select them in Revit."
+author: "RookBIM"

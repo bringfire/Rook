@@ -1597,6 +1597,20 @@ def build_local_tools() -> Dict[str, Any]:
     except ImportError:
         logger.debug("rookbim_export_preset_to_rhino local tool unavailable (import failed)")
 
+    # --- rookbim_select_from_rhino (Python-side bidirectional Rhino -> Revit workflow) ---
+    try:
+        from .. import rookbim_select_from_rhino
+
+        async def _rookbim_select_from_rhino(**kwargs) -> dict:
+            return await rookbim_select_from_rhino.select_from_rhino(
+                dict(kwargs),
+                call_rhino_fn=call_rhino,
+            )
+
+        tools["rookbim_select_from_rhino"] = _rookbim_select_from_rhino
+    except ImportError:
+        logger.debug("rookbim_select_from_rhino local tool unavailable (import failed)")
+
     tools["gh_update_script"] = _local_gh_update_script
     tools["gh_set_script_pins"] = _local_gh_set_script_pins
 

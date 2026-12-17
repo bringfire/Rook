@@ -10666,6 +10666,21 @@ async def _call_tool_dispatch(name: str, arguments: dict[str, Any]) -> dict[str,
             else:
                 result = {"success": True, "data": payload}
 
+        case "rookbim_select_from_rhino":
+            from . import rookbim_select_from_rhino
+
+            workflow_arguments = dict(arguments)
+            if port is not None:
+                workflow_arguments["port"] = port
+            payload = await rookbim_select_from_rhino.select_from_rhino(
+                workflow_arguments,
+                call_rhino_fn=call_rhino,
+            )
+            if payload.get("success") is False:
+                result = {"success": False, "data": payload}
+            else:
+                result = {"success": True, "data": payload}
+
         # ─── Vision Video (PR-V4) ────────────────────────────────────
         # All seven calls pass explicit method + data so the wire
         # request matches the dispatcher's transform output. The parity

@@ -133,16 +133,63 @@ namespace RookBim.Revit
                 }
             }
 
+            var levelFilter = request.LevelNamesFilter;
+            var hasLevelFilter = levelFilter != null && levelFilter.Count > 0;
+            var labelExtractor = hasLevelFilter ? new RevitLabelExtractor() : null;
+            bool MatchesLevel(Element element)
+            {
+                if (!hasLevelFilter)
+                {
+                    return true;
+                }
+
+                var val = labelExtractor!.Extract(document, element).Level.Value;
+                return !string.IsNullOrWhiteSpace(val) && levelFilter!.Contains(val!.Trim());
+            }
+
             if (filters.Count == 0)
             {
-                var capped = CollectUnfilteredResults(collector, request.EffectiveLimit);
+                if (!hasLevelFilter)
+                {
+                    var capped = CollectUnfilteredResults(collector, request.EffectiveLimit);
+                    return Success(
+                        document,
+                        activeView,
+                        request,
+                        evidence,
+                        capped.Elements,
+                        capped.Truncated,
+                        new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase),
+                        categoryResolution);
+                }
+
+                var levelMatched = new List<Element>();
+                var levelTruncated = false;
+                foreach (var element in collector)
+                {
+                    if (!MatchesLevel(element))
+                    {
+                        continue;
+                    }
+
+                    if (levelMatched.Count < request.EffectiveLimit)
+                    {
+                        levelMatched.Add(element);
+                    }
+                    else
+                    {
+                        levelTruncated = true;
+                        break;
+                    }
+                }
+
                 return Success(
                     document,
                     activeView,
                     request,
                     evidence,
-                    capped.Elements,
-                    capped.Truncated,
+                    levelMatched,
+                    levelTruncated,
                     new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase),
                     categoryResolution);
             }
@@ -160,7 +207,7 @@ namespace RookBim.Revit
 
             foreach (var element in candidates)
             {
-                if (!MatchesAllFilters(element, document, filters, missingCounts))
+                if (!MatchesLevel(element) || !MatchesAllFilters(element, document, filters, missingCounts))
                 {
                     continue;
                 }

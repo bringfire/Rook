@@ -122,6 +122,7 @@ TOOL_CATEGORIES = {
     "rookbim_element_info": "document",
     "rookbim_element_parameters": "document",
     "rookbim_select_elements": "select",
+    "rookbim_select_from_rhino": "select",
     "rookbim_clear_selection": "select",
     "rookbim_run_transaction": "document",
     "rookbim_transaction_receipt": "document",

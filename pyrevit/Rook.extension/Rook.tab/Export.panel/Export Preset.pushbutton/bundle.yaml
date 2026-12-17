@@ -1,0 +1,3 @@
+title: "Export\nPreset"
+tooltip: "Export a curated RookBIM preset (structural, architectural_shell, etc.) to color-coded Rhino layers with verified element identity provenance."
+author: "RookBIM"
