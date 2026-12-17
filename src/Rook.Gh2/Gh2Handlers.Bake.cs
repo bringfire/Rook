@@ -585,6 +585,9 @@ namespace Rook.Gh2
                                 var processGuid = bakeKey != null
                                     ? Gh2EditValueParsers.DeriveDeterministicBakeProcessGuid(srcParamId, bakeKey)
                                     : Guid.NewGuid();
+                                var legacyProcessGuid = bakeKey != null
+                                    ? Gh2EditValueParsers.DeriveLegacyDocScopedBakeProcessGuid(reResolved.Identity, srcParamId, bakeKey)
+                                    : Guid.Empty;
                                 var processName = bakeKey ?? "RookBake";
 
                                 var priorByGuid = new Dictionary<Guid, RhinoObject>();
@@ -608,6 +611,7 @@ namespace Rook.Gh2
                                             if (!hkMatchesName) continue;
 
                                             if (hk.ProcessGuid == processGuid ||
+                                                (legacyProcessGuid != Guid.Empty && hk.ProcessGuid == legacyProcessGuid) ||
                                                 IsLegacyStampMatchForSlotProcess(ro, srcParamId, bakeKey))
                                             {
                                                 priorByGuid[ro.Id] = ro;
@@ -622,7 +626,9 @@ namespace Rook.Gh2
                                     var hkState = BakeKey.HarvestFromObject(priorCandidateRo, out var hk);
                                     var hkMatchesName = (hkState is BakeDataState.Valid or BakeDataState.Expired) &&
                                         string.Equals(hk.ProcessName, processName, StringComparison.Ordinal);
-                                    var hkMatchesTarget = hkMatchesName && hk.ProcessGuid == processGuid;
+                                    var hkMatchesTarget = hkMatchesName &&
+                                        (hk.ProcessGuid == processGuid ||
+                                         (legacyProcessGuid != Guid.Empty && hk.ProcessGuid == legacyProcessGuid));
                                     var partIdx = hkMatchesName ? BakeSlotKey.NormalizePartIndex(hk.PartIndex) : 0;
 
                                     BakeSlotKey? resolvedSlot = null;

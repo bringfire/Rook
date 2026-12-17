@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import uuid
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,12 @@ def _norm_guid(raw: Any) -> str:
         return str(uuid.UUID(raw.strip()))
     except ValueError:
         return raw.strip().lower()
+
+
+def _norm_path(raw: Any) -> str:
+    if not isinstance(raw, str) or not raw.strip():
+        return ""
+    return os.path.normpath(raw.strip()).replace("\\", "/").rstrip("/").lower()
 
 
 def compute_file_sha256(path_str: str | None) -> str | None:
@@ -88,7 +95,12 @@ def _index_live_data(live_data: dict[str, Any] | None) -> tuple[
     docs_by_id: dict[str, dict[str, Any]] = {}
     for doc_entry in live_data.get("documents") or []:
         if isinstance(doc_entry, dict) and doc_entry.get("docIdentity"):
-            docs_by_id[_norm_guid(doc_entry["docIdentity"])] = doc_entry
+            for raw_key in (doc_entry.get("docIdentity"), doc_entry.get("resolvedForDocIdentity")):
+                dk = _norm_guid(raw_key)
+                if dk:
+                    prev = docs_by_id.get(dk)
+                    if prev is None or (not prev.get("isLoaded") and doc_entry.get("isLoaded")):
+                        docs_by_id[dk] = doc_entry
             for rf in doc_entry.get("rhinoRefs") or []:
                 if isinstance(rf, dict) and rf.get("rhinoObjectGuid"):
                     rk = _norm_guid(rf["rhinoObjectGuid"])
@@ -100,6 +112,35 @@ def _index_live_data(live_data: dict[str, Any] | None) -> tuple[
                         }
 
     return objects_by_guid, refs_by_guid, bake_owners, docs_by_id
+
+
+def _resolve_live_doc_state(
+    exec_rec: dict[str, Any],
+    docs_by_id: dict[str, dict[str, Any]],
+) -> dict[str, Any] | None:
+    doc_state = docs_by_id.get(_norm_guid(exec_rec.get("gh2DocIdentity")))
+    if isinstance(doc_state, dict) and doc_state.get("isLoaded"):
+        return doc_state
+
+    target_path = _norm_path(exec_rec.get("sourceFilePath"))
+    if target_path:
+        path_matches: list[dict[str, Any]] = []
+        seen_live_ids: set[str] = set()
+        for cand in docs_by_id.values():
+            if not isinstance(cand, dict) or not cand.get("isLoaded"):
+                continue
+            live_id = _norm_guid(cand.get("docIdentity"))
+            if not live_id or live_id in seen_live_ids:
+                continue
+            seen_live_ids.add(live_id)
+            if _norm_path(cand.get("sourceFilePath")) == target_path:
+                path_matches.append(cand)
+        if len(path_matches) == 1:
+            return path_matches[0]
+        if len(path_matches) > 1:
+            return None
+
+    return doc_state
 
 
 def _has_active_newer_bake_owner(
@@ -408,7 +449,7 @@ def evaluate_object_provenance(
         if expected_geom_sha and live_geom_sha and str(expected_geom_sha).lower() != str(live_geom_sha).lower():
             stale_reasons.append("output_geometry_modified")
 
-        doc_state = docs_by_id.get(_norm_guid(effective_exec["gh2DocIdentity"]))
+        doc_state = _resolve_live_doc_state(effective_exec, docs_by_id)
         if isinstance(doc_state, dict) and doc_state.get("isLoaded"):
             for r in _collect_live_doc_stale_reasons(doc_state, effective_exec, refs_by_guid):
                 if r not in stale_reasons:
@@ -533,7 +574,7 @@ def evaluate_execution_staleness(
         }
 
     if live_verified:
-        doc_state = docs_by_id.get(_norm_guid(exec_rec["gh2DocIdentity"]))
+        doc_state = _resolve_live_doc_state(exec_rec, docs_by_id)
         if isinstance(doc_state, dict) and doc_state.get("isLoaded"):
             stale_reasons = _collect_live_doc_stale_reasons(doc_state, exec_rec, refs_by_guid)
             return {
